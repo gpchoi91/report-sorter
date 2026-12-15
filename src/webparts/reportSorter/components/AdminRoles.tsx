@@ -7,7 +7,6 @@ import {
   IAppSettings,
   IPerson,
   GUARD_FIELDS_TEXT,
-  GUARD_LINKS_TEXT,
   IRoleRequest,
   RequestAuthor,
   adoptRoles,
@@ -30,6 +29,7 @@ import {
   startGuard
 } from '../services/config';
 import { IRoleGuard, IRoles, getAt, handoverRecorded, rolePaths, setAt } from '../services/adminRecord';
+import { RequestRecheckError, guardPendingText } from '../services/roleGuard';
 import { adoptConfirmText, requestWhoText, roleGainLose, roleName, successorAskText, unconfirmedKey, unconfirmedPeople } from '../services/roles';
 import { featureLabel } from '../services/featureLabels';
 import { Graph, friendlyError } from '../services/graph';
@@ -311,7 +311,7 @@ export function RolesPanel(props: IRolesPanelProps): React.ReactElement {
   };
   const body: React.ReactNode[] = [];
   let clearRun: ((drop: boolean) => Promise<void>) | undefined;
-  let clearInfo: { name: string; email: string; done: boolean } | undefined;
+  let clearInfo: { name: string; email: string; done: boolean; unknown?: boolean } | undefined;
   if (st.kind === 'absent' || st.kind === 'untrusted') {
     const why =
       st.kind === 'untrusted'
@@ -398,7 +398,7 @@ export function RolesPanel(props: IRolesPanelProps): React.ReactElement {
   } else {
     const succMail0 = st.successor ? String(st.successor.email || '').toLowerCase() : '';
     // 넘기기가 끝났는데(앱 구성의 기본 관리자 = 다음 기본 관리자) 아직 새 기본 관리자가 명단을 다시 저장하지 않음: 그 안내의 단추 하나만 보인다(R5U-5)
-    const succResave = act.successor && !!succMail0 && st.origin.some((o) => String(o.email || '').toLowerCase() === succMail0) && !handoverRecorded(st.handover);
+    const succResave = act.successor && !!succMail0 && st.origin.some((o) => String(o.email || '').toLowerCase() === succMail0) && !handoverRecorded(st.handover) && !(st.handover && st.handover.unknown);
     if (st.originStale && act.resave && !st.tampered && !succResave)
       body.push(
         <MessageBar
@@ -473,7 +473,16 @@ export function RolesPanel(props: IRolesPanelProps): React.ReactElement {
                   ].join('\n');
                   if (!(await ask(text, '이대로 반영', { cancelText: '그대로 두기' }))) return;
                   // 반영 직전에 지금 파일의 요청 내용과 고친 사람 기록을 한 번 더 본다(R5C-1)
-                  await run(() => approveRoleRequest(props.graph, props.data, r.id, by, { key: requestKey(r), state: a ? a.state : 'unknown' }), '인수인계 요청을 반영했습니다');
+                  await run(async () => {
+                    try {
+                      return await approveRoleRequest(props.graph, props.data, r.id, by, { key: requestKey(r), state: a ? a.state : 'unknown' });
+                    } catch (e) {
+                      // 거절되면 줄도 새 확인 결과로 바꾸고 '반영'을 끈다(R6U-2: 다른 분이 고쳤거나 내용이 바뀜)
+                      const au = e instanceof RequestRecheckError ? e.author : undefined;
+                      if (au) setAuthors((m) => ({ ...m, [requestKey(r)]: au }));
+                      throw e;
+                    }
+                  }, '인수인계 요청을 반영했습니다');
                 }}
                 onDrop={async () => {
                   if (!(await ask('이 인수인계 요청을 반영하지 않고 지울까요? 요청한 분께는 따로 알려 주세요.', '지우기', { cancelText: '그대로 두기' }))) return;
@@ -488,7 +497,8 @@ export function RolesPanel(props: IRolesPanelProps): React.ReactElement {
       body.push(
         <div key="guard" style={{ margin: '8px 0' }}>
           <MessageBar messageBarType={MessageBarType.warning} isMultiline>
-            {st.guarded ? GUARD_LINKS_TEXT : GUARD_FIELDS_TEXT}는 아직 누구나 고칠 수 있는 설정 파일 값을 그대로 씁니다. 아래 값이 맞으면 &apos;지금 값으로 보호 시작&apos;을 눌러 주세요. 그 뒤로는 관리자가 앱에서 바꾼 값만 쓰고, 설정 파일을 직접 고쳐 넓히거나 바꾼 값은 무시합니다.
+            {guardPendingText(st.guard)} 아래 값이 맞으면 &apos;지금 값으로 보호 시작&apos;을 {st.guarded ? '한 번 더 ' : ''}눌러 주세요. 그 뒤로는 관리자가 앱에서 바꾼 값만 쓰고, 설정 파일을 직접 고쳐
+            넓히거나 바꾼 값은 무시합니다.
           </MessageBar>
           <GuardValues settings={props.data.settings} refGuard={ref && ref.guard} refLabel={ref && ref.label} loading={!sources} onlyLinks={st.guarded} />
           <DefaultButton text="지금 값으로 보호 시작" disabled={busy} onClick={() => run(() => startGuard(props.graph, props.data), `${GUARD_FIELDS_TEXT} 보호를 시작했습니다`)} />
@@ -511,19 +521,21 @@ export function RolesPanel(props: IRolesPanelProps): React.ReactElement {
           done ? '넘기기 기록을 지웠습니다' : drop ? '다음 기본 관리자 지정을 지우고 관리자 명단에서도 뺐습니다' : '다음 기본 관리자 지정을 지웠습니다(관리자 명단에는 남아 있습니다)'
         );
       };
-      clearInfo = succ ? { name: succ.name, email: succ.email || '', done } : undefined;
+      clearInfo = succ ? { name: succ.name, email: succ.email || '', done, unknown: !!(st.handover && st.handover.unknown) } : undefined;
       body.push(
         <div key="succ" style={{ margin: '8px 0' }} className={styles.muted}>
-          {succ && done && handoverRecorded(st.handover) ? (
+          {succ && done && (handoverRecorded(st.handover) || (st.handover && st.handover.unknown)) ? (
             <>
-              넘기기를 마쳤습니다(지금 기본 관리자: {succ.name}, 명단 다시 저장 완료). &apos;넘기기 기록 지우기&apos;로 이 안내를 닫을 수 있습니다.{' '}
+              {handoverRecorded(st.handover)
+                ? `넘기기를 마쳤습니다(지금 기본 관리자: ${succ.name}, 명단 다시 저장 완료). '넘기기 기록 지우기'로 이 안내를 닫을 수 있습니다.`
+                : `넘기기를 마쳤습니다(지금 기본 관리자: ${succ.name}). 다만 다음 기본 관리자를 예전 앱 버전에서 정해 앞 기본 관리자가 누구인지 앱이 알 수 없습니다. 그래서 넘기기 전에 남긴 연수증 '확인'이 '다시 확인 필요'로 보일 수 있으니, 그때는 지금 담당자가 한 번 더 확인해 주세요. 명단을 다시 저장해도 이 기록은 생기지 않습니다. '넘기기 기록 지우기'로 이 안내를 닫을 수 있습니다.`}{' '}
               <DefaultButton text="넘기기 기록 지우기" disabled={busy} onClick={clear} />
             </>
           ) : succ && done ? (
             <>
-              기본 관리자 넘기기가 끝났습니다(지금 기본 관리자: {succ.name}). 아래 명단이 맞으면 &apos;명단 다시 저장&apos;을 눌러 주세요. 앞 기본 관리자가 관리자로 더 필요 없으면 관리자 명단에서 빼 주세요.{' '}
-              <PrimaryButton text="명단 다시 저장" disabled={busy} onClick={() => run(() => resaveRoles(props.graph, props.data), '권한 명단을 다시 저장했습니다')} />{' '}
-              <DefaultButton text="넘기기 기록 지우기" disabled={busy} onClick={clear} />
+              기본 관리자 넘기기가 끝났습니다(지금 기본 관리자: {succ.name}). 아래 명단이 맞으면 &apos;명단 다시 저장&apos;을 눌러 주세요. 누르면 앞 기본 관리자와 넘긴 날이 권한 명단에
+              남아, 넘기기 전에 남긴 연수증 &apos;확인&apos;도 그대로 인정됩니다. 앞 기본 관리자가 관리자로 더 필요 없으면 그다음에 관리자 명단에서 빼 주세요.{' '}
+              <PrimaryButton text="명단 다시 저장" disabled={busy} onClick={() => run(() => resaveRoles(props.graph, props.data), '권한 명단을 다시 저장했습니다')} />
             </>
           ) : succ ? (
             <>
@@ -620,7 +632,11 @@ export function RolesPanel(props: IRolesPanelProps): React.ReactElement {
           modalProps={{ isBlocking: true }}
         >
           {clearInfo.done ? (
-            <div>넘기기가 끝나 지워도 권한은 달라지지 않습니다. 담당자·권한 맨 위의 넘기기 안내만 사라집니다. 지울까요?</div>
+            <div>
+              넘기기가 끝나 지워도 권한은 달라지지 않습니다.{' '}
+              {clearInfo.unknown ? '' : '앞 기본 관리자와 넘긴 날은 권한 명단에 그대로 남고, '}담당자·권한 맨 위의 넘기기 안내만 사라집니다. 앞 기본 관리자가 관리자 명단에 남아
+              있다면 더 필요 없을 때 따로 빼 주세요. 지울까요?
+            </div>
           ) : (
             <>
               <div>

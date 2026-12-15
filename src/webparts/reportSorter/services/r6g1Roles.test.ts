@@ -14,7 +14,7 @@ import { requestWhoText } from './roles';
 import { GRAPH_RUNBOOK_VERSION, graphRunbookScript } from './graphRunbook';
 import { pastVerdict, readRoleHistory } from './training';
 import { Graph } from './graph';
-import { ROLES_PENDING_TEXT, resultText } from '../components/AdminGraphRunner';
+import { resultText, rolesPendingText } from '../components/AdminGraphRunner';
 
 const g0 = global as unknown as { TextEncoder?: unknown; TextDecoder?: unknown };
 if (!g0.TextEncoder) g0.TextEncoder = NodeTextEncoder;
@@ -94,7 +94,7 @@ describe('요청 승인 주의 글은 마우스를 올리지 않아도 보인다
 describe('실행기 v22: 권한 명단을 믿기 전에는 폴더 권한을 빼지 않는다(R5F-1)', () => {
   const ps = graphRunbookScript();
   it('버전·동작·ASCII', () => {
-    expect(GRAPH_RUNBOOK_VERSION).toBe(22);
+    expect(GRAPH_RUNBOOK_VERSION).toBeGreaterThanOrEqual(22);
     expect(ps).toMatch(/function Roles-Confirmed/);
     expect(ps).toMatch(/elseif \(-not \(Roles-Confirmed\)\) \{[\s\S]{0,200}\$res\.rolesPending = \$true/);
     expect(ps).toMatch(/rolesPending = \(-not \(Roles-Confirmed\)\)/);
@@ -103,11 +103,11 @@ describe('실행기 v22: 권한 명단을 믿기 전에는 폴더 권한을 빼�
   });
   it('결과 글: 빼지 않은 까닭과 풀리는 길', () => {
     const t = resultText('folder', { ok: true, added: ['a@x'], removed: [], heldRemove: 3, rolesPending: true });
-    expect(t).toContain('권한 명단 확인 전이라 3명을 빼지 않음');
-    expect(t).toContain(ROLES_PENDING_TEXT);
+    expect(t).toContain('3명은 빼지 않음');
+    expect(t).toContain(rolesPendingText().fix);
     expect(resultText('folder', { ok: true, added: [], removed: [], heldRemove: 2 })).toContain('넣기 실패가 있어 빼기 미룸');
     expect(resultText('au', { ok: false, error: 'want file edited by someone who is not an admin or manager', rolesPending: true })).toContain("'명단 옮기기 확인'");
-    expect(resultText('au', { ok: false, error: 'want file edited by someone who is not an admin or manager' })).not.toContain(ROLES_PENDING_TEXT);
+    expect(resultText('au', { ok: false, error: 'want file edited by someone who is not an admin or manager' })).not.toContain('명단 옮기기 확인');
   });
 });
 
@@ -226,7 +226,7 @@ describe('지도 당번 선생님(duty.pool) 보호(R5F-3)', () => {
 
   it('요약·다른 값·믿지 못한 파일 값', () => {
     const lines = guardSummary(settings);
-    expect(lines[lines.length - 3]).toMatch(/^지도 당번 선생님: 중식지도 \(그룹 교사 · 더한 분 a · 뺀 분 1명\)/);
+    expect(lines[lines.length - 3]).toMatch(/^지도 당번 선생님: 중식지도 \(그룹 교사 · 더한 분 a · 뺀 분 b@x\)/);
     const wide = guardDiffLines({ duty: { pool: { lunch: { groups: [{ mail: 'evil@x' }] } } } } as unknown as IAppSettings, g);
     expect(wide.join('\n')).toMatch(/지도 당번 선생님: 중식지도 다름/);
     // 예전 기록(dutyPool 없음)과는 견주지 않는다

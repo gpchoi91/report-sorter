@@ -18,6 +18,7 @@ import {
   dismissNote,
   getAt,
   handoverFields,
+  handoverUnknown,
   lastGoodRoles,
   noteDismissed,
   originVersionOf,
@@ -36,7 +37,7 @@ import {
 } from './adminRecord';
 import { secureAdminRecord } from './centerFolder';
 import type { IRoleRequest } from './roleGuard';
-import { GUARD_FIELDS_TEXT, GUARD_LINKS_TEXT, REQUESTS_MANY, adoptableGuard, applyGuard, cleanRequests, guardLinksMissing, guardSnapshot, mergeGuard, mergePeople, recheckRequest, requestPathAllowed } from './roleGuard';
+import { REQUESTS_MANY, adoptableGuard, applyGuard, cleanRequests, guardLinksMissing, guardPendingText, guardSnapshot, mergeGuard, mergePeople, recheckRequest, requestPathAllowed } from './roleGuard';
 import { ITexts } from './guides';
 import { INeisSettings } from './neis';
 import { ISchoolCalSettings } from './schoolCal';
@@ -326,7 +327,6 @@ export interface IAppSettings {
   roleRequests?: IRoleRequest[];
 }
 
-
 /** 인수인계 요청·넓히는 칸 보호(R2F-6·7)는 roleGuard.ts에 있다(여기서도 내보냄) */
 export type { IRoleRequest } from './roleGuard';
 export { GUARD_FIELDS_TEXT, GUARD_LINKS_TEXT, adoptableGuard, applyGuard, cleanRequests, guardDiffLines, guardSnapshot, guardSummary, linkLabel, mergeGuard, mergePeople, requestAuthor, requestAuthorChecker, requestKey, requestResult } from './roleGuard';
@@ -394,7 +394,6 @@ const noteListeners: (() => void)[] = [];
 export function settingsUnavailable(): boolean {
   return settingsReadFailed || shareLinkFailed;
 }
-
 
 /** 이 환경의 앱 설정 폴더 이름(테스트 환경은 '00. 앱 설정(테스트)') */
 export function settingsFolderName(): string {
@@ -549,12 +548,13 @@ export interface IRoleStatus {
   requests: IRoleRequest[];
   /** 넓히는 칸 보호를 시작했는지(R2F-6) */
   guarded: boolean;
+  /** 지금 보호값(새로 보호할 칸 안내에 씀, R6U-4) */ guard?: IRoleGuard;
   /** 판 기록이 꺼져 있음(R2F-14) */
   versioningOff: boolean;
   /** 다음 기본 관리자와 그분의 인수 확인(R2F-12) */
   successor?: IPerson;
   successorSaved: boolean;
-  /** 넘기기 기록(R5F-2·R5U-5): 다음 기본 관리자를 정한 분·지난 기본 관리자 */ handover?: Pick<IRoleRecord, 'successorBy' | 'pastOrigins'>;
+  /** 넘기기 기록(R5F-2·R5U-5). unknown = 앞 기본 관리자를 알 수 없음(예전 앱 버전에서 정함, R6C-3) */ handover?: Pick<IRoleRecord, 'successorBy' | 'pastOrigins'> & { unknown?: boolean };
   /** 믿을 수 없는 파일의 지금 내용(기본 관리자가 보고 고를 때만, R2F-12) */
   latest?: IRoleRecord;
   /** 기본 관리자가 저장한 판이 오래되었거나 판 기록에서 밀려남: 기본 관리자가 '명단 다시 저장'(R3F-6) */
@@ -594,12 +594,13 @@ export function roleStatus(): IRoleStatus {
     origin: roleOrigin.slice(),
     requests: roleState.requests.slice(),
     guarded: !!roleState.guard,
+    ...(roleState.guard ? { guard: roleState.guard } : {}),
     versioningOff: (r.kind === 'record' || r.kind === 'untrusted') && !!r.versioningOff,
     ...(rec && rec.successor ? { successor: rec.successor } : {}),
     // 기본 관리자를 그분으로 바꿔 배포한 뒤(그분이 이미 기본 관리자)에는 넘기기가 끝난 것(R4F-3)
     successorSaved: r.kind === 'record' && (!!r.successorSaved || succIsOrigin(rec)),
     ...(r.kind === 'untrusted' && r.latest ? { latest: r.latest } : {}),
-    ...(rec ? { handover: { successorBy: rec.successorBy, pastOrigins: rec.pastOrigins } } : {}),
+    ...(rec ? { handover: { successorBy: rec.successorBy, pastOrigins: rec.pastOrigins, ...(handoverUnknown(rec, mailsOf(roleOrigin), r.kind === 'record' ? r.succSetBy : undefined) ? { unknown: true } : {}) } } : {}),
     originStale: r.kind === 'record' && !!r.originStale,
     requestsMany: roleState.requests.length >= REQUESTS_MANY,
     ...(r.kind === 'error' ? { why: r.why } : {})
@@ -764,7 +765,7 @@ export function roleNoteInfo(me: Pick<IAppData['me'], 'mail' | 'userPrincipalNam
   else if (admin && act.guard)
     note = info(
       roleState.guard ? 'guard-files' : 'guard',
-      `${roleState.guard ? GUARD_LINKS_TEXT : GUARD_FIELDS_TEXT}는 아직 누구나 고칠 수 있는 설정 파일 값을 그대로 씁니다. ⚙️ 관리 › 담당자·권한 맨 위에서 값을 확인하고 '지금 값으로 보호 시작'을 눌러 주세요.`
+      `${guardPendingText(roleState.guard)} ⚙️ 관리 › 담당자·권한 맨 위에서 값을 확인하고 '지금 값으로 보호 시작'을 ${roleState.guard ? '한 번 더 ' : ''}눌러 주세요.`
     );
   else if (lockNote && (lockNote.who === 'admins' ? admin : def)) note = info('lock', lockNote.text);
   if (!note) return undefined;
@@ -948,7 +949,9 @@ async function saveRoles(
       // 옮기기 말고는 믿는 명단이 없을 때 쓰지 않는다: 바탕이 기본 관리자(+ 기억한 명단)뿐이라 다른 관리자·담당자가 빠진 첫 판이 된다(R2C-1)
       if (!o.adopt) throw new Error(ROLES_ADOPT_FIRST_MSG);
       if (!def) throw new Error('명단 옮기기는 기본 관리자만 할 수 있습니다.');
-      cur = { v: 2, roles: roleState.roles, ids: {} };
+      // 지난 기본 관리자 기록(R5F-2)은 이 기기가 판 사슬로 확인해 기억한 명단에서만 이어 받는다(R6F-1, 파일 칸은 꾸밀 수 있음)
+      const good = lastGoodRoles(loc);
+      cur = { v: 2, roles: roleState.roles, ids: {}, ...(good && good.pastOrigins ? { pastOrigins: good.pastOrigins } : {}) };
       tag = read.kind === 'untrusted' ? read.tag : undefined;
     }
     if (read.kind !== 'absent' && read.versioningOff && !def) throw new Error(VERSIONING_OFF_MSG);
@@ -1021,7 +1024,7 @@ async function saveRoles(
       ...(guard ? { guard } : {}),
       ...(successor ? { successor } : {}),
       // 넘기기 기록: 다음 기본 관리자를 정한 분, 넘기기를 마치면 지난 기본 관리자로(R5F-2)
-      ...handoverFields(cur, successor, { def, me: myMails(who)[0] || '', named: o.successor !== undefined, originMails: mailsOf(roleOrigin) })
+      ...handoverFields(cur, successor, { def, me: myMails(who)[0] || '', named: o.successor !== undefined, originMails: mailsOf(roleOrigin), setBy: read.kind === 'record' ? read.succSetBy : undefined })
     };
     try {
       await writeRoleRecord(graph, loc, rec, tag);
@@ -1494,7 +1497,6 @@ export function missingConfiguredSheetText(cfg: IAppConfig, settings: IAppSettin
   const want = file === 'roster' ? STUDENT_FILE_NAME : TEACHER_FILE_NAME;
   return `${base} 관리 › 파일·연결에 연결된 ${FILE_LABEL[file]} 파일이 통합 자료로 바꾸기 전의 옛 파일로 보입니다. ⚙️ 관리 › 파일·연결에서 '${want}'를 연결하거나 링크를 지워 기본 위치로 되돌려 주세요.`;
 }
-
 
 /** 시트를 읽다 난 오류에 파일·시트 이름을 붙인다(머리글 이름이 다를 때 어디를 고칠지 알게) */
 export function sheetParse<T>(kind: FileKind, sheet: string, fn: () => T): T {

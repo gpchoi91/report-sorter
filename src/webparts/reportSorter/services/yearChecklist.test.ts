@@ -1183,8 +1183,11 @@ describe('2.4.x 6회차 인수인계: 6회차에 바뀐 내용이 체크리스�
   it(`실행기 v${GRAPH_RUNBOOK_VERSION}: 명단 확인 전에는 더하기만, 배포 순서는 명단 확인 먼저 → 자동 작업 다시 준비하기`, () => {
     expect(GRAPH_RUNBOOK_VERSION).toBeGreaterThanOrEqual(22);
     expect(src('src/webparts/reportSorter/services/graphRunbook.ts')).toContain('heldRemove');
-    expect(comp('AdminGraphRunner.tsx')).toContain('권한 명단 확인 전이라');
-    expect(all('runnerTasks')).toContain('권한 명단 확인 전이라 N명을 빼지 않음');
+    expect(comp('AdminGraphRunner.tsx')).toContain('명은 빼지 않음');
+    expect(all('runnerTasks')).toContain('…N명은 빼지 않음’과 그 까닭');
+    // 7회차: 명단 확인 전·예전 실행기에서는 '켜기/끄기·요일·시각 저장'이 막힘(R6F-2), 상속 중인 폴더는 기다림(R6C-2)
+    expect(all('runnerTasks')).toContain('막히고 ‘자동 작업 다시 준비하기’로 안내');
+    expect(all('runnerTasks')).toContain('상속을 끊지 않고 기다립니다');
     const deploy = fact('소스와 배포');
     expect(deploy).toContain(`실행 프로그램 v${GRAPH_RUNBOOK_VERSION}`);
     before(deploy, '명단 옮기기 확인', '자동 작업 다시 준비하기');

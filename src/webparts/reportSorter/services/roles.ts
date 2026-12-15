@@ -191,11 +191,13 @@ export function successorAskText(p: IPerson): string {
  */
 export function requestWhoText(
   r: { by: string; byMail: string },
-  author?: { state: 'ok' | 'other' | 'unknown'; by?: string },
+  author?: { state: 'ok' | 'other' | 'unknown'; by?: string; changed?: boolean },
   checking: boolean = true
 ): { text: string; warn: boolean; note?: string; ready: boolean } {
   const named = r.by || r.byMail || '알 수 없음';
   if (!author) return { text: checking ? `${named}(확인 중…)` : `${named}(아직 확인하지 않음)`, warn: false, ready: false };
+  // 반영 직전 다시 확인에서 내용이 바뀐 것을 알았음(R6U-2): 반영하지 않고 다시 열어 확인
+  if (author.changed) return { text: `${named} ⚠ 화면을 연 뒤 바뀐 요청입니다. 앱을 다시 열어 바뀐 내용과 요청한 분을 확인해 주세요.`, warn: true, ready: false };
   if (author.state === 'ok')
     return {
       text: `${named} (고친 사람 기록으로도 이분)`,
@@ -205,7 +207,12 @@ export function requestWhoText(
       ready: true
     };
   if (author.state === 'other')
-    return { text: `${named} ⚠ 고친 사람 기록으로는 다른 분(${author.by || '알 수 없음'})이 마지막으로 바꾼 요청입니다. 반영하지 마세요.`, warn: true, ready: true };
+    return {
+      text: `${named} ⚠ 고친 사람 기록으로는 다른 분(${author.by || '알 수 없음'})이 마지막으로 바꾼 요청입니다. 반영하지 마세요.`,
+      note: "요청한 분께 직접 확인하고, 모르는 요청이면 '반영하지 않고 지우기'를 눌러 주세요.",
+      warn: true,
+      ready: true
+    };
   return { text: `${named} ⚠ 누가 남겼는지 확인하지 못함 — 요청한 분께 직접 물어본 뒤 반영해 주세요`, warn: true, ready: true };
 }
 

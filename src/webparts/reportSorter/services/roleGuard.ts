@@ -319,8 +319,35 @@ export const guardLinksMissing = (g: IRoleGuard | undefined): boolean => !!g && 
 
 /** 보호하는 칸 이름(관리 탭 이름과 맞춤, R3U-8). 체크리스트·인수인계 문서·관리 안내도 이 글을 쓴다(R4U-9) */
 export const GUARD_FIELDS_TEXT = '기능 켜기·끄기(누구에게 여는지)·부서 공간의 부서 인원·같은 이름 선생님 연결·지도 당번 선생님·학교 자료와 당번표 링크';
-/** 링크 칸 이름(이미 보호를 시작한 학교에 다시 알릴 때) */
-export const GUARD_LINKS_TEXT = '학교 자료 링크(학생 통합 자료·선생님 통합 자료·학적변동 엑셀)와 지도 당번표 링크·지도 당번 선생님';
+/** 링크 칸 이름(이미 보호를 시작한 학교에 다시 알릴 때). 끝이 '명단'이라 뒤에는 '은'(R6U-4) */
+export const GUARD_LINKS_TEXT = '학교 자료 링크(학생 통합 자료·선생님 통합 자료·학적변동 엑셀)와 지도 당번표 링크·지도 당번 선생님 명단';
+
+/** 받침이 있으면 a, 없으면 b(한글 끝 글자. 한글이 아니면 b) */
+export function josa(word: string, a: string, b: string): string {
+  const c = String(word || '').trim().slice(-1).charCodeAt(0);
+  return c >= 0xac00 && c <= 0xd7a3 && (c - 0xac00) % 28 > 0 ? a : b;
+}
+
+/**
+ * 아직 보호하지 않는 칸 안내 첫 문장(R6U-4). 보호 전이면 보호하는 칸 모두, 예전 보호값이면 새로 보호할 칸만 말하고
+ * 이미 보호 중인 칸은 '이미 보호 중'으로 따로 적는다(링크 보호가 풀린 것처럼 읽히지 않게). 조사는 끝 글자에 맞춘다
+ */
+export function guardPendingText(g: IRoleGuard | undefined): string {
+  if (!g) return `${GUARD_FIELDS_TEXT}${josa(GUARD_FIELDS_TEXT, '은', '는')} 아직 누구나 고칠 수 있는 설정 파일 값을 그대로 씁니다.`;
+  const items: { name: string; missing: boolean }[] = [
+    { name: '학교 자료 링크(학생 통합 자료·선생님 통합 자료·학적변동 엑셀)', missing: !g.files },
+    { name: '지도 당번표 링크', missing: !g.dutyFiles },
+    { name: '지도 당번 선생님 명단', missing: !g.dutyPool }
+  ];
+  const miss = items.filter((x) => x.missing).map((x) => x.name);
+  const have = items.filter((x) => !x.missing).map((x) => x.name.replace(/\(.*\)$/, ''));
+  if (!miss.length) return '';
+  const subj = miss.join('·');
+  const kept = have.join('·');
+  return `이 버전부터 새로 보호하는 ${subj}${josa(subj, '은', '는')} 아직 누구나 고칠 수 있는 설정 파일 값을 그대로 씁니다(${
+    kept ? `${kept}${josa(kept, '과', '와')} ` : ''
+  }다른 칸은 이미 보호 중).`;
+}
 
 const FILE_NAME: Record<GuardFileKind, string> = { roster: '학생 통합 자료', schedule: '선생님 통합 자료', enroll: '학적변동 엑셀' };
 const dutyName = (k: string): string => {
@@ -373,8 +400,36 @@ function namers(s: IAppSettings): { dept: (k: string) => string; person: (dept: 
   };
 }
 
+/** 앞 몇 명만 보이고 나머지는 수로(관리자 화면 안내용) */
+function fewNames(list: string[], max: number = 5): string {
+  return list.length > max ? `${list.slice(0, max).join(', ')} 외 ${list.length - max}명` : list.join(', ');
+}
+/** 지도 당번 선생님 한 지도(그룹·더한 분·뺀 분). 뺀 분도 메일로 보인다(R6F-4: 누가 빠졌는지 관리자가 알아보게) */
 const poolText = (x: IGuardPool): string =>
-  `(그룹 ${x.groups.map((g) => g.name || g.mail).join(', ') || '없음'}${x.include.length ? ` · 더한 분 ${x.include.map((q) => q.name).join(', ')}` : ''}${x.exclude.length ? ` · 뺀 분 ${x.exclude.length}명` : ''})`;
+  `(그룹 ${x.groups.map((g) => g.name || g.mail).join(', ') || '없음'}${x.include.length ? ` · 더한 분 ${fewNames(x.include.map((q) => q.name))}` : ''}${
+    x.exclude.length ? ` · 뺀 분 ${fewNames(x.exclude)}` : ''
+  })`;
+/** 견줄 값(ref)과 다른 곳만(R6F-4): 더해지거나 빠진 그룹·더한 분·뺀 분 */
+function poolDiffText(x: IGuardPool | undefined, ref: IGuardPool | undefined): string {
+  if (!x) return '(정하지 않음)';
+  if (!ref) return poolText(x);
+  const gk = (g: { mail: string; name?: string }): string => g.mail;
+  const gName = (g: { mail: string; name?: string }): string => g.name || g.mail;
+  const pk = (p: IPerson): string => `${String(p.email || '').toLowerCase()}\u0001${p.name}`;
+  const onlyIn = <T>(a: T[], b: T[], key: (v: T) => string): T[] => a.filter((v) => !b.some((w) => key(w) === key(v)));
+  const id = (v: string): string => v;
+  const parts = [
+    onlyIn(x.groups, ref.groups, gk).map(gName),
+    onlyIn(ref.groups, x.groups, gk).map(gName),
+    onlyIn(x.include, ref.include, pk).map((p) => p.name),
+    onlyIn(ref.include, x.include, pk).map((p) => p.name),
+    onlyIn(x.exclude, ref.exclude, id),
+    onlyIn(ref.exclude, x.exclude, id)
+  ];
+  const labels = ['그룹 더함', '그룹 빠짐', '더한 분 새로', '더한 분에서 빠짐', '뺀 분 새로', '뺀 분에서 다시 넣음'];
+  const out = parts.map((l, i) => (l.length ? `${labels[i]} ${fewNames(l)}` : '')).filter(Boolean);
+  return out.length ? `(${out.join(' · ')})` : poolText(x);
+}
 /** 지도 당번 선생님 요약 한 줄(지도마다 그룹 이름, 더한 분·뺀 분 수) */
 function poolLine(p: { [kind: string]: IGuardPool }): string {
   const ks = Object.keys(p);
@@ -462,7 +517,7 @@ function guardWider(g: IRoleGuard, ref: IRoleGuard, s: IAppSettings, name: (key:
     Object.keys(gp)
       .concat(Object.keys(rp))
       .filter((k, i, a) => a.indexOf(k) === i && JSON.stringify(gp[k] || null) !== JSON.stringify(rp[k] || null))
-      .forEach((k) => out.push(`지도 당번 선생님: ${dutyName(k)} ${how === 'wide' ? '다름' : '확인된 값과 달라 받지 않음'}${gp[k] ? poolText(gp[k]) : '(정하지 않음)'}`));
+      .forEach((k) => out.push(`지도 당번 선생님: ${dutyName(k)} ${how === 'wide' ? '다름' : '확인된 값과 달라 받지 않음'}${how === 'wide' ? poolDiffText(gp[k], rp[k]) : gp[k] ? poolText(gp[k]) : '(정하지 않음)'}`));
   }
   return out;
 }
@@ -642,10 +697,25 @@ export function requestAuthorChecker(graph: Graph, data: Pick<IAppData, 'setting
 
 export const REQUEST_CHANGED_MSG = '그사이 이 요청의 내용이 바뀌어 반영하지 않았습니다. 앱을 다시 열어 바뀐 요청과 요청한 분을 확인한 뒤 반영해 주세요.';
 
+/** 반영 직전 다시 확인이 거절한 까닭(R6U-2). author = 화면 줄에 새로 보일 확인 결과(없으면 줄은 그대로: 잠시 뒤 다시 누름) */
+export class RequestRecheckError extends Error {
+  public readonly author?: RequestAuthor;
+  public constructor(message: string, author?: RequestAuthor) {
+    super(message);
+    this.name = 'RequestRecheckError';
+    this.author = author;
+    Object.setPrototypeOf(this, RequestRecheckError.prototype);
+  }
+}
+
+/** 'other'로 거절할 때 글(다음 할 일까지) */
+export const requestOtherMsg = (by?: string): string =>
+  `고친 사람 기록으로는 다른 분${by ? `(${by})` : ''}이 마지막으로 바꾼 요청이라 반영하지 않았습니다. 요청한 분께 직접 확인하고, 모르는 요청이면 '반영하지 않고 지우기'를 눌러 주세요.`;
+
 /**
  * 반영 바로 앞 다시 확인(R5C-1). shown = 화면이 확인한 요청 열쇠(requestKey)와 그때 확인 결과.
  * 지금 파일의 요청이 그 내용과 같고, 고친 사람 기록으로 다시 본 결과가 'other'가 아니며, 화면이 'ok'로 보였다면 여전히 'ok'일 때만 통과.
- * 아니면 까닭을 던진다(반영하지 않음). check는 시험용
+ * 아니면 RequestRecheckError를 던진다(반영하지 않음). 화면은 그 author로 줄을 바꾸고 '반영'을 끈다(R6U-2). check는 시험용
  */
 export async function recheckRequest(
   graph: Graph,
@@ -654,11 +724,11 @@ export async function recheckRequest(
   shown: { key: string; state: RequestAuthor['state'] },
   check: (r: IRoleRequest) => Promise<RequestAuthor> = requestAuthorChecker(graph, data, { now: true })
 ): Promise<void> {
-  if (requestKey(r) !== shown.key) throw new Error(REQUEST_CHANGED_MSG);
+  if (requestKey(r) !== shown.key) throw new RequestRecheckError(REQUEST_CHANGED_MSG, { state: 'unknown', changed: true });
   const a = await check(r);
-  if (a.changed) throw new Error(REQUEST_CHANGED_MSG);
-  if (a.state === 'other') throw new Error(`고친 사람 기록으로는 다른 분${a.by ? `(${a.by})` : ''}이 마지막으로 바꾼 요청이라 반영하지 않았습니다.`);
-  if (shown.state === 'ok' && a.state !== 'ok') throw new Error('반영 직전에 요청한 분을 다시 확인하지 못해 반영하지 않았습니다. 잠시 뒤 다시 눌러 주세요.');
+  if (a.changed) throw new RequestRecheckError(REQUEST_CHANGED_MSG, { state: 'unknown', changed: true });
+  if (a.state === 'other') throw new RequestRecheckError(requestOtherMsg(a.by), a);
+  if (shown.state === 'ok' && a.state !== 'ok') throw new RequestRecheckError('반영 직전에 요청한 분을 다시 확인하지 못해 반영하지 않았습니다. 잠시 뒤 다시 눌러 주세요.');
 }
 
 /** 요청 하나만 볼 때(requestAuthorChecker를 한 번 쓰고 버림) */

@@ -328,20 +328,48 @@ function parsePast(v: unknown): IPastOrigin[] | undefined {
  * 넘기기 기록 칸(R5F-2). 기본 관리자가 저장할 때만 부른다(그 밖의 판은 acceptVersion이 앞 값을 지킴).
  *  - 다음 기본 관리자를 정하면 정한 분(me) 메일을 successorBy로 적는다(그 전에 정해 둔 지정은 넘기기 전 저장 때 지금 기본 관리자로 채움).
  *  - 다음 기본 관리자가 이미 지금 기본 관리자이면(앱 구성을 바꿔 배포함: 넘기기 끝) successorBy를 지난 기본 관리자로 적는다(끝난 때 = now).
+ *  - 넘기기를 마친 뒤 '명단 다시 저장' 없이 지정을 지워도(넘기기 기록 지우기) 앞 기본 관리자를 먼저 적고 지운다(R6F-1).
+ *  - successorBy가 없는 넘기기(이 칸이 생기기 전 앱 버전에서 정함): setBy = 판 사슬에서 다음 기본 관리자가 처음 보인 판을
+ *    고친 분(R6C-3). 지금 기본 관리자 자신이면 앞 기본 관리자를 알 수 없어 적지 않는다(화면이 알림: handoverUnknown).
  */
 export function handoverFields(
-  cur: Pick<IRoleRecord, 'successorBy' | 'pastOrigins'>,
+  cur: Pick<IRoleRecord, 'successor' | 'successorBy' | 'pastOrigins'>,
   successor: IPerson | undefined,
-  o: { def: boolean; me: string; named: boolean; originMails: string[]; now?: string }
+  o: { def: boolean; me: string; named: boolean; originMails: string[]; now?: string; setBy?: string }
 ): Pick<IRoleRecord, 'successorBy' | 'pastOrigins'> {
   const past = (cur.pastOrigins || []).slice();
-  let by = successor ? cur.successorBy : undefined;
+  const origins = o.originMails.map(lower);
+  const isDone = (p: IPerson | undefined): boolean => !!p && origins.indexOf(lower(p.email)) >= 0;
+  // 앞 기본 관리자 후보: 적힌 successorBy, 없으면 다음 기본 관리자를 정한 판을 고친 분(지금 기본 관리자가 아닐 때만)
+  const byOf = (p: IPerson | undefined): string | undefined => {
+    if (cur.successorBy) return cur.successorBy;
+    const s = lower(o.setBy);
+    return isDone(p) && s && origins.indexOf(s) < 0 ? s : undefined;
+  };
+  const record = (by: string | undefined): void => {
+    if (o.def && by && origins.indexOf(by) < 0 && !past.some((p) => p.email === by)) past.push({ email: by, until: o.now || new Date().toISOString() });
+  };
+  // 넘기기를 마친 지정을 지움: 지우기 전에 앞 기본 관리자를 지난 기본 관리자로 남긴다(R6F-1)
+  if (!successor && isDone(cur.successor)) record(byOf(cur.successor));
+  let by = successor ? byOf(successor) : undefined;
   if (o.def && o.named && successor) by = lower(o.me) || undefined;
-  const done = !!successor && o.originMails.map(lower).indexOf(lower(successor.email)) >= 0;
+  const done = isDone(successor);
   // 이 칸이 생기기 전에 정한 다음 기본 관리자: 넘기기 전(지금 기본 관리자가 넘기는 분)에 저장하면 지금 기본 관리자로 채운다
-  if (successor && !by && !done) by = lower(o.originMails[0]) || undefined;
-  if (o.def && done && by && o.originMails.map(lower).indexOf(by) < 0 && !past.some((p) => p.email === by)) past.push({ email: by, until: o.now || new Date().toISOString() });
+  if (successor && !by && !done) by = origins[0] || undefined;
+  if (done) record(by);
   return { ...(by ? { successorBy: by } : {}), ...(past.length ? { pastOrigins: past.slice(-20) } : {}) };
+}
+
+/**
+ * 넘기기를 마쳤는데 앞 기본 관리자를 알 수 없는가(R6C-3): 이 기록 칸이 생기기 전 앱 버전에서 다음 기본 관리자를 정했고,
+ * 정한 판을 고친 분도 판 사슬에서 찾지 못함. '명단 다시 저장'을 눌러도 넘기기 기록이 남지 않는다
+ */
+export function handoverUnknown(rec: Pick<IRoleRecord, 'successor' | 'successorBy' | 'pastOrigins'> | undefined, originMails: string[], setBy?: string): boolean {
+  if (!rec || !rec.successor) return false;
+  const origins = originMails.map(lower);
+  if (origins.indexOf(lower(rec.successor.email)) < 0 || rec.successorBy) return false;
+  const s = lower(setBy);
+  return !s || origins.indexOf(s) >= 0;
 }
 
 /** 넘기기를 마친 뒤 새 기본 관리자가 명단을 다시 저장했는가(앞 기본 관리자가 지난 기본 관리자 목록에 들어감, R5U-5) */
@@ -789,6 +817,8 @@ export type RoleRead =
       originStale?: boolean;
       /** 지금 판의 고친 분과 내용의 쓴 분이 달라 지금 판을 받아들이지 않음(R3C-13: 메일·로그인 이름이 다른 계정일 수 있음) */
       latestMismatch?: boolean;
+      /** 다음 기본 관리자가 판 사슬에 처음 보인 판을 고친 분 메일(R6C-3: 정한 분을 적지 않은 예전 앱 버전의 넘기기) */
+      succSetBy?: string;
     }
   /** 파일이 없음(아직 옮기기 전이거나 지워짐·이름 바뀜) */
   | { kind: 'absent' }
@@ -959,6 +989,7 @@ export async function readRoleRecord(graph: Graph, loc: IStoreLocation, origin: 
   const rec = t.rec;
   const succ = rec.successor;
   const successorSaved = !!succ && savedAfter(versions, t.succFrom, (v) => inList([succ], rec.ids, v));
+  const succSetBy = succ && o.mails.indexOf(lower(succ.email)) >= 0 && !rec.successorBy ? await successorSetter(versions, load, t, o).catch(() => undefined) : undefined;
   const latestMismatch = !t.latestOk && !!(await load(0).then((r) => !!r && authorMismatch(r, versions[0])).catch(() => false));
   return {
     kind: 'record',
@@ -971,8 +1002,54 @@ export async function readRoleRecord(graph: Graph, loc: IStoreLocation, origin: 
     ...(versioningOff ? { versioningOff } : {}),
     ...(succ ? { successorSaved } : {}),
     ...(!versioningOff && originStale(versions, o) ? { originStale: true } : {}),
-    ...(latestMismatch ? { latestMismatch } : {})
+    ...(latestMismatch ? { latestMismatch } : {}),
+    ...(succSetBy ? { succSetBy } : {})
   };
+}
+
+/** 앞 기본 관리자를 찾으려고 거슬러 읽을 지난 판 수(R6C-3) */
+const SETTER_SCAN_MAX = 30;
+
+/**
+ * 넘기기를 마쳤는데 정한 분(successorBy)이 적혀 있지 않을 때(예전 앱 버전에서 다음 기본 관리자를 정함, R6C-3) 정한 분 메일을 찾는다.
+ *  ① 판 사슬에서 다음 기본 관리자가 처음 보인 판의 고친 분(지금 기본 관리자가 아니면)
+ *  ② 아니면 최근 판부터 거슬러, 다음 기본 관리자가 이어서 적혀 있는 판들 가운데 가장 오래된 판(지정한 판)의 고친 분.
+ *     그분이 판 사슬이 믿은 관리자 명단에 있었던 분일 때만 쓴다(앞 기본 관리자는 지정 동안 관리자 명단에 남음).
+ * 못 찾으면 undefined(화면이 '앞 기본 관리자를 알 수 없음'을 알림)
+ */
+async function successorSetter(
+  versions: IRoleVersion[],
+  load: (i: number) => Promise<IRoleRecord | undefined>,
+  t: IRoleTrust,
+  o: IRoleOrigin
+): Promise<string | undefined> {
+  const succ = t.rec.successor;
+  if (!succ) return undefined;
+  const mail = lower(succ.email);
+  const notOrigin = (m: string): boolean => !!m && o.mails.indexOf(m) < 0;
+  const from = t.succFrom;
+  const first = from ? versions.filter((v) => sameMark(from, v))[0] : undefined;
+  if (first && notOrigin(first.by)) return first.by;
+  const admins: string[] = [];
+  t.history.concat([{ at: '', roles: t.rec.roles }]).forEach((h) =>
+    (cleanPeople(h.roles.admins) || []).forEach((p) => {
+      const m = lower(p.email);
+      if (m && admins.indexOf(m) < 0) admins.push(m);
+    })
+  );
+  let oldest = -1;
+  for (let i = 0; i < versions.length && i < SETTER_SCAN_MAX; i++) {
+    const r = await load(i);
+    if (!r || authorMismatch(r, versions[i]) || !r.successor || lower(r.successor.email) !== mail) {
+      if (oldest >= 0) break;
+      continue;
+    }
+    oldest = i;
+  }
+  // 거슬러 볼 수 있는 끝까지 이어졌으면 지정한 판이 더 앞일 수 있어 모른다
+  if (oldest < 0 || oldest + 1 >= Math.min(versions.length, SETTER_SCAN_MAX)) return undefined;
+  const by = versions[oldest].by;
+  return notOrigin(by) && admins.indexOf(by) >= 0 ? by : undefined;
 }
 
 /** 표시한 판(mark)보다 뒤에(최근에) 이 조건의 판이 있는가. 그 판이 목록에서 사라졌으면 고친 때로 견준다. 표시가 없으면 false */

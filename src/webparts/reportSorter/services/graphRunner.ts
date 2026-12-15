@@ -351,6 +351,23 @@ export function rosterRunBlock(saved: { runbookVersion?: number } | undefined): 
   return (saved.runbookVersion || 0) < ROSTER_RUNBOOK_VERSION ? ROSTER_OLD_RUNNER_TEXT : undefined;
 }
 
+/** 권한 명단을 확인하기 전에는 관리자 기록 폴더에서 사람을 빼지 않는 첫 실행 프로그램 버전(R5F-1) */
+export const ROLE_SAFE_RUNBOOK_VERSION = 22;
+
+/**
+ * '켜기/끄기·요일·시각 저장'을 막는 까닭(R6F-2). 이 저장은 실행기 설정의 관리자·담당자 명단을 지금 화면 명단으로 덮는다.
+ * 권한 명단을 믿기 전에는 화면 명단이 기본 관리자 한 명뿐이고, 예전 실행 프로그램(v22 앞)은 그 명단대로 관리자 기록 폴더에서
+ * 다른 관리자·담당자를 뺀다. 그래서 명단을 확인하고 '자동 작업 다시 준비하기'(새 실행 프로그램을 올리며 저장)로 안내한다. 막지 않으면 undefined
+ */
+export function runnerSaveBlock(saved: { runbookVersion?: number } | undefined, rolesTrusted: boolean): string | undefined {
+  if (!saved) return undefined;
+  if (!rolesTrusted)
+    return "관리자·담당자 권한 명단을 아직 확인하지 않아(명단 옮기기 전이거나 권한 명단을 믿을 수 없음) 지금 저장하면 실행기에 관리자가 기본 관리자 한 분만 적혀, 다른 관리자·담당자가 관리자 기록 폴더에서 빠질 수 있습니다. 그래서 '켜기/끄기·요일·시각 저장'을 막았습니다. 먼저 기본 관리자가 ⚙️ 관리 › 담당자·권한에서 '명단 옮기기 확인'(또는 명단 확인 뒤 다시 만들기)을 누르고, 그다음 위 '자동 작업 다시 준비하기'를 눌러 주세요(누르면 저장까지 됩니다).";
+  if ((saved.runbookVersion || 0) < ROLE_SAFE_RUNBOOK_VERSION)
+    return `실행기가 예전 버전(${saved.runbookVersion ? `v${saved.runbookVersion}` : '버전 모름'})이라, 여기서 저장하면 실행기가 관리자 기록 폴더에서 관리자·담당자를 잘못 뺄 수 있어 '켜기/끄기·요일·시각 저장'을 막았습니다. Azure 구독 소유자이면서 전역 관리자인 계정으로 위 '자동 작업 다시 준비하기'를 눌러 주세요(누르면 저장까지 됩니다).`;
+  return undefined;
+}
+
 export function cleanTaskConfig(x: unknown): ITaskConfig {
   const o = (x && typeof x === 'object' ? x : {}) as Partial<ITaskConfig>;
   const f = (o.features || {}) as { [k: string]: unknown };

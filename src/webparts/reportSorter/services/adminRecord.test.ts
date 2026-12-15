@@ -1259,3 +1259,79 @@ describe('4회차: 권한 명단 지키기 더하기', () => {
     expect(await mod.requestAuthor(graph, { settingsLoc: LOC }, q)).toEqual({ state: 'unknown' });
   });
 });
+
+// ------------------------------------------------------------------ 7회차 g1: 넘기기 기록(R6U-1·R6F-1·R6C-3)
+
+describe('넘기기 기록이 빠지지 않게(7회차 R6U-1·R6F-1·R6C-3)', () => {
+  /** boss가 n을 다음 기본 관리자로 정하고, n이 인수 확인. stripBy = 예전 앱 버전처럼 정한 분(successorBy)을 모든 판에서 지움 */
+  async function handover(stripBy: boolean): Promise<FakeDrive> {
+    const g = new FakeDrive();
+    g.files.set(SETTINGS, JSON.stringify({ admins: [P('a@x')] }));
+    await migrate(g);
+    const boss = await open(g, DEF);
+    await boss.mod.setSuccessor(asGraph(g), boss.data, P('n@x'));
+    const N = await open(g, 'n@x');
+    await N.mod.resaveRoles(asGraph(g), N.data);
+    if (stripBy)
+      g.versions.forEach((v) => {
+        const o = JSON.parse(v.body) as Record<string, unknown>;
+        delete o.successorBy;
+        v.body = JSON.stringify(o);
+      });
+    return g;
+  }
+  const NEW_CFG: IAppConfig = { ...CFG, feedbackEmail: 'n@x' };
+  const past = (g: FakeDrive): string[] => ((JSON.parse(g.versions[0].body) as IRoleRecord).pastOrigins || []).map((p) => p.email);
+
+  it("'명단 다시 저장' 전에 '넘기기 기록 지우기'를 눌러도 앞 기본 관리자가 남는다(R6F-1)", async () => {
+    const g = await handover(false);
+    const N = await open(g, 'n@x', NEW_CFG);
+    expect(N.mod.roleStatus().handover!.unknown).toBeUndefined();
+    await N.mod.setSuccessor(asGraph(g), N.data, undefined);
+    expect(past(g)).toEqual([DEF]);
+    // 그 뒤 저장에서도 남는다
+    const N2 = await open(g, 'n@x', NEW_CFG);
+    await N2.mod.resaveRoles(asGraph(g), N2.data);
+    expect(past(g)).toEqual([DEF]);
+  });
+
+  it('예전 앱 버전에서 정한 넘기기: 정한 판을 고친 분으로 앞 기본 관리자를 찾는다(R6C-3)', async () => {
+    const g = await handover(true);
+    const N = await open(g, 'n@x', NEW_CFG);
+    const st = N.mod.roleStatus();
+    expect(st.handover!.successorBy).toBeUndefined();
+    expect(st.handover!.unknown).toBeUndefined();
+    await N.mod.resaveRoles(asGraph(g), N.data);
+    expect(past(g)).toEqual([DEF]);
+    const after = await open(g, 'n@x', NEW_CFG);
+    expect(after.mod.roleStatus().handover!.successorBy).toBe(DEF);
+  });
+
+  it('정한 판을 찾을 수 없으면 알 수 없음으로 알린다(R6C-3)', async () => {
+    const g = await handover(true);
+    // 다음 기본 관리자가 처음부터 적혀 있던 것처럼(정한 판을 알 수 없음)
+    g.versions.forEach((v) => {
+      const o = JSON.parse(v.body) as Record<string, unknown>;
+      o.successor = P('n@x');
+      v.body = JSON.stringify(o);
+    });
+    const N = await open(g, 'n@x', NEW_CFG);
+    expect(N.mod.roleStatus().handover!.unknown).toBe(true);
+    await N.mod.resaveRoles(asGraph(g), N.data);
+    expect(past(g)).toEqual([]);
+  });
+
+  it('권한 명단을 다시 만들어도(옮기기) 이 기기가 믿었던 지난 기본 관리자 기록을 이어 받는다(R6F-1)', async () => {
+    const g = await handover(false);
+    const N = await open(g, 'n@x', NEW_CFG);
+    await N.mod.resaveRoles(asGraph(g), N.data);
+    expect(past(g)).toEqual([DEF]);
+    // 이 기기가 믿은 명단을 기억한 뒤 권한 명단 파일이 지워짐
+    await open(g, 'n@x', NEW_CFG);
+    g.versions = [];
+    const N2 = await open(g, 'n@x', NEW_CFG);
+    expect(N2.mod.roleStatus().kind).toBe('absent');
+    await N2.mod.adoptRoles(asGraph(g), N2.data, N2.mod.roleStatus().roles, '새 기본');
+    expect(past(g)).toEqual([DEF]);
+  });
+});

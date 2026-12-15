@@ -67,9 +67,9 @@ describe('K1 실행기: 명단 학년도 표시가 없으면 파일로 명단 �
     expect(/[^ -~\r\n\t]/.test(ps)).toBe(false);
   });
   it('버전 17과 체크리스트', () => {
-    expect(GRAPH_RUNBOOK_VERSION).toBe(22);
+    expect(GRAPH_RUNBOOK_VERSION).toBe(23);
     expect(ROSTER_RUNBOOK_VERSION).toBe(17);
-    expect(ps).toContain('RS_RUNBOOK_VERSION=22');
+    expect(ps).toContain('RS_RUNBOOK_VERSION=23');
     const all = JSON.stringify(YEAR_STEPS);
     expect(all).not.toContain('v16');
     // 2회차 인수인계: 낡은 '(v17)' 대신 지금 실행 프로그램 버전(v18), 명단 맞추기 동작은 'v17부터'

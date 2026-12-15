@@ -25,7 +25,7 @@ export const GRAD_FILE = '졸업생 계정 정리.json';
 
 export const GRAPH_RUNBOOK_NAME = 'rs-graph-tasks';
 /** 메일 그룹 runbook(1~5)과 겹치지 않게 6부터 */
-export const GRAPH_RUNBOOK_VERSION = 22;
+export const GRAPH_RUNBOOK_VERSION = 23;
 
 const SCRIPT = String.raw`<#
   __NAME__  RS_RUNBOOK_VERSION=__VERSION__
@@ -414,6 +414,10 @@ function Roles-Confirmed() {
   $t = Trusted-People
   return ([string]$t.source -eq 'record')
 }
+# where the trusted lists came from (the app shows why the role list is not confirmed yet, v23)
+function Roles-Source() {
+  try { return [string](Trusted-People).source } catch { return '' }
+}
 
 function Item-Path([string]$folderId, [string]$name) {
   return '/drives/' + $script:cfg.driveId + '/items/' + $folderId + ':/' + [uri]::EscapeDataString($name)
@@ -678,7 +682,7 @@ function Plan-Au($classes, $aus, [hashtable]$idOf, [hashtable]$admins, [string]$
 function Task-Au($inp) {
   $f = Read-JsonFile $script:cfg.adminFolderId $FILE_AU
   if ($f.missing) { return @{ ok = $false; error = 'want file missing' } }
-  if (-not (Who-Ok $f (Allowed-Editors))) { return @{ ok = $false; error = 'want file edited by someone who is not an admin or manager'; by = $f.by; rolesPending = (-not (Roles-Confirmed)) } }
+  if (-not (Who-Ok $f (Allowed-Editors))) { return @{ ok = $false; error = 'want file edited by someone who is not an admin or manager'; by = $f.by; rolesPending = (-not (Roles-Confirmed)); people = (Roles-Source) } }
   $w = $f.body
   $roleId = [string]$w.roleId
   if ($AU_ROLES -notcontains $roleId) { return @{ ok = $false; error = 'role not allowed' } }
@@ -768,6 +772,10 @@ function Task-Folder() {
   $res = @{ ok = $true; broke = $false; added = @(); removed = @(); failed = @() }
   $u = Sp-Call $site 'GET' ($item + '?$select=HasUniqueRoleAssignments') $null
   if ($u.s -ge 400 -or $u.s -eq 0) { return @{ ok = $false; error = ('item unreadable: ' + $u.e) } }
+  if (-not $u.b.HasUniqueRoleAssignments -and -not (Roles-Confirmed)) {
+    # still inheriting and the role list is not confirmed: breaking inheritance would drop every other admin and manager (v23)
+    return @{ ok = $true; rolesPending = $true; waitInherit = $true; heldRemove = 0; added = @(); removed = @(); failed = @(); people = (Roles-Source) }
+  }
   if (-not $u.b.HasUniqueRoleAssignments) {
     $b = Sp-Call $site 'POST' ($item + '/breakroleinheritance(copyRoleAssignments=false,clearSubscopes=true)') $null
     if ($b.s -ge 400 -or $b.s -eq 0) { return @{ ok = $false; error = ('break inheritance: ' + $b.e) } }
@@ -810,6 +818,7 @@ function Task-Folder() {
     # role list not confirmed yet (missing or untrusted): add only, never remove (v22)
     $res.heldRemove = @($drop).Count
     $res.rolesPending = $true
+    $res.people = (Roles-Source)
   }
   else {
     foreach ($r in $drop) {
@@ -845,7 +854,7 @@ function Task-Graduates() {
   $f = Read-JsonFile $script:cfg.adminFolderId $FILE_GRAD
   if ($f.missing) { return @{ ok = $true; note = 'no list'; items = $prevItems } }
   $trustedAdmins = Trusted-Admins
-  if (-not (Who-Ok $f $trustedAdmins)) { return @{ ok = $false; error = 'graduate list edited by someone who is not an admin'; by = $f.by; items = $prevItems; rolesPending = (-not (Roles-Confirmed)) } }
+  if (-not (Who-Ok $f $trustedAdmins)) { return @{ ok = $false; error = 'graduate list edited by someone who is not an admin'; by = $f.by; items = $prevItems; rolesPending = (-not (Roles-Confirmed)); people = (Roles-Source) } }
   $studentRe = [string]$script:cfg.studentPattern
   if (-not $studentRe) { $studentRe = '^(?:\d{2}_)?\d{3,5}@' }
   $now = Kst
