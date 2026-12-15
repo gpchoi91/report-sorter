@@ -1,6 +1,6 @@
 import { Graph, GraphError, IDriveItem, getAllPages, isStatus } from './graph';
 import { IAppConfig } from './config';
-import { CLAIM_MARK, DutyReminders, IRemindFields, ensureRemindColumns, ifMatchCall, stuckItem } from './dutyRemind';
+import { CLAIM_MARK, CancelResult, DutyReminders, IRemindFields, claimedItem, ensureRemindColumns, ifMatchCall, stuckItem } from './dutyRemind';
 import { isoDate } from './dates';
 import { IBannerImage, IChannelRef, PostResult, postToChannel } from './enrollment';
 import { attachmentId } from './teachers';
@@ -62,6 +62,8 @@ const EXAM_SELECT = 'Title,NotifyDate,NotifyTime,ToEmail,Sent,Message,SendError,
  */
 export class ExamSender {
   private list: DutyReminders;
+  /** 이 화면이 잡은 옛 예약의 잡은 순간 모습(id → 줄). 되돌릴 때 쓴다(R13C-3) */
+  private held: { [id: string]: IExamItem } = {};
 
   constructor(private graph: Graph, cfg: IAppConfig) {
     this.list = new DutyReminders(graph, cfg);
@@ -100,6 +102,8 @@ export class ExamSender {
     for (let i = 0; i < 3; i++) {
       try {
         await ifMatchCall(this.graph, path, cur.etag, (h) => this.graph.call('PATCH', `${path}/fields`, { Sent: true, SendError: CLAIM_MARK }, h));
+        // 잡은 순간의 실패 표시·횟수(R13C-3): 되돌릴 때 처음 읽은 값이 아니라 이 값으로(그사이 흐름이 올린 실패 횟수를 잃지 않게)
+        this.held[x.id] = cur;
         return 'ok';
       } catch (e) {
         if (isStatus(e, 404)) return 'gone';
@@ -113,10 +117,27 @@ export class ExamSender {
     throw new GraphError(412, '그사이 옛 예약이 계속 바뀌어 잡지 못했습니다.');
   }
 
-  /** 잡은 옛 예약을 원래대로(보냄 = 아니요, 원래 실패 표시·횟수). 잡은 줄은 흐름이 건드리지 않으므로 판을 걸지 않는다 */
+  /**
+   * 잡은 옛 예약을 원래대로(보냄 = 아니요, 잡은 순간의 실패 표시·횟수, R13C-3).
+   * 먼저 다시 읽어 아직 잡힌 줄(CLAIM_MARK)일 때만 그 판(If-Match)으로 되돌린다: 다른 화면이 그사이 마무리했거나 바꾼 줄은 덮지 않는다.
+   * 이미 없으면 그대로 끝. 되돌리지 못하면 던진다(기록에 '확인 필요'로 남음)
+   */
   public async release(x: IExamItem): Promise<void> {
     const { siteId, listId } = await this.list.list();
-    await this.graph.call('PATCH', `/sites/${siteId}/lists/${listId}/items/${x.id}/fields`, { Sent: false, SendError: x.failed || '', Tries: x.tries || 0 });
+    const path = `/sites/${siteId}/lists/${listId}/items/${x.id}`;
+    const orig = this.held[x.id] || x;
+    const now = await this.item(x.id);
+    if (!now) {
+      delete this.held[x.id];
+      return;
+    }
+    // 그사이 다른 화면이 마무리했거나(지움·'보냄') 바꾼 줄: 이 화면이 잡은 줄이 아니니 덮지 않는다
+    if (!claimedItem(now)) {
+      delete this.held[x.id];
+      return;
+    }
+    await ifMatchCall(this.graph, path, now.etag, (h) => this.graph.call('PATCH', `${path}/fields`, { Sent: false, SendError: orig.failed || '', Tries: orig.tries || 0 }, h));
+    delete this.held[x.id];
   }
 
   /**
@@ -144,6 +165,11 @@ export class ExamSender {
   /** 지우기. etag를 주면 If-Match로 걸어 그사이 흐름이 보낸 줄(412)은 지우지 않고 false(R12C-10) */
   public remove(id: string, etag?: string): Promise<boolean> {
     return this.list.remove(id, etag);
+  }
+
+  /** 보내기 전 옛 예약 취소(R13C-1): 412면 다시 읽어 보냈으면 'sent', 아직 안 갔으면 새 판으로 다시 지우고, 못 지우면 'kept' */
+  public cancel(id: string, etag?: string): Promise<CancelResult> {
+    return this.list.cancel(id, etag);
   }
 
   /**
@@ -257,18 +283,39 @@ export interface IReplaceOutcome {
   unfinished: number;
   /** act가 실패했는데 잡은 옛 예약을 되돌리지 못함(기록에 '확인 필요'로 남음) */
   unreleased: number;
+  /**
+   * act가 시간 초과·연결 끊김·서버 오류로 실패해 실제로 됐는지 알 수 없음(R13C-3). 잡은 옛 예약은 되돌리지 않고
+   * '확인 필요'로 둔다(되돌리면 이미 간 새 일과 옛 예약이 두 번 갈 수 있음). verify로 확인되면 이 값은 없다
+   */
+  unknownAct?: boolean;
+  /** 그때 '확인 필요'로 남긴 옛 예약 수 */
+  unknown: number;
+}
+
+/** 요청이 서버에 닿아 실제로 됐는지 알 수 없는 실패(시간 초과·연결 끊김·5xx, R13C-3) */
+export function outcomeUnknown(e: unknown): boolean {
+  const x = (e || {}) as { status?: number; code?: string };
+  return (x.status === 0 && (x.code === 'timeout' || x.code === 'network')) || (typeof x.status === 'number' && x.status >= 500);
 }
 
 /**
  * 옛 예약을 새 일로 바꾼다(R12C-5): ① 옛 예약을 잡고(보냄 = 예 + '앱이 바꾸는 중', 흐름이 더는 집지 않음) ② 새 일(act: 새 예약 걸기·지금 보내기)
  * ③ 잡은 옛 예약을 지우거나(done = 'delete', 바꿔 걸기) '보냄'으로 적는다(done = 'sent', 지금 보내기가 그 예약을 대신함).
- *  - act가 실패하면 잡은 옛 예약을 원래대로 되돌린다(예약을 잃지 않게)
+ *  - act가 실패하면 잡은 옛 예약을 원래대로 되돌린다(예약을 잃지 않게). 시간 초과처럼 됐는지 모르는 실패면 verify로 확인하고,
+ *    알 수 없으면 되돌리지 않고 '확인 필요'로 둔다(R13C-3: 두 번 가지 않게)
  *  - 잡기 전에 흐름이 옛 예약을 이미 보냈으면(raced) act를 하지 않는다(두 번 가지 않게). 잡은 다른 줄은 바꿔 걸기면 지우고, 아니면 되돌린다
  *  - 잡기가 실패하면 act를 하지 않고 잡은 줄을 되돌린다(옛 예약 그대로)
  * 흐름은 판(If-Match)을 보지 않아, 흐름이 목록을 읽은 바로 뒤 보내는 몇 초 사이는 막을 수 없다
  */
-export async function replaceOldRows(s: IOldRows, rows: IExamItem[], act: () => Promise<void>, done: 'delete' | 'sent', now: Date = new Date()): Promise<IReplaceOutcome> {
-  const out: IReplaceOutcome = { ok: false, raced: 0, unfinished: 0, unreleased: 0 };
+export async function replaceOldRows(
+  s: IOldRows,
+  rows: IExamItem[],
+  act: () => Promise<void>,
+  done: 'delete' | 'sent',
+  now: Date = new Date(),
+  verify?: () => Promise<boolean | undefined>
+): Promise<IReplaceOutcome> {
+  const out: IReplaceOutcome = { ok: false, raced: 0, unfinished: 0, unreleased: 0, unknown: 0 };
   const held: IExamItem[] = [];
   const undo = async (drop: boolean): Promise<void> => {
     for (const x of held) {
@@ -298,8 +345,24 @@ export async function replaceOldRows(s: IOldRows, rows: IExamItem[], act: () => 
   try {
     await act();
   } catch (e) {
-    await undo(false);
-    return { ...out, error: e };
+    // 시간 초과처럼 됐는지 모르는 실패(R13C-3): 되돌리면 이미 간 새 일과 옛 예약이 두 번 갈 수 있다.
+    // verify(다시 읽어 새 예약이 걸렸는지)가 '됨'이면 마무리, '안 됨'이면 되돌리고, 알 수 없으면 옛 예약을 잡힌 채('확인 필요') 둔다
+    let did: boolean | undefined = false;
+    if (outcomeUnknown(e)) {
+      did = undefined;
+      if (verify) {
+        try {
+          did = await verify();
+        } catch {
+          did = undefined;
+        }
+      }
+    }
+    if (did === undefined) return { ...out, error: e, unknownAct: true, unknown: held.length };
+    if (!did) {
+      await undo(false);
+      return { ...out, error: e };
+    }
   }
   for (const x of held) {
     try {

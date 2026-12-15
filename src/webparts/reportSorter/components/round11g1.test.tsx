@@ -498,7 +498,8 @@ describe('R11C-1·R11C-10 지도 당번 예약 현황 취소(동작)', () => {
       // 확인 창을 보는 사이 w1을 흐름이 이미 보냄
       itemsOn: jest.fn(async () => (flowSent ? [{ ...waiting, sent: true }, waiting2] : [waiting, waiting2])),
       replace: jest.fn(),
-      remove: jest.fn(async () => undefined)
+      // 13회차(R13C-1): 취소는 412를 다시 읽어 가리는 cancel(결과 'removed'·'sent'·'kept')로
+      cancel: jest.fn(async () => 'removed')
     };
     const teachers = [
       { id: 't1', name: '가나', email: 'a@x' },
@@ -538,9 +539,9 @@ describe('R11C-1·R11C-10 지도 당번 예약 현황 취소(동작)', () => {
     expect(text()).toContain("당번표를 다시 저장하거나 '예약하기'를 누르면 다시 걸립니다");
     flowSent = true;
     await click(button('예약 알림 취소하기'));
-    expect(reminders.remove).toHaveBeenCalledTimes(1);
+    expect(reminders.cancel).toHaveBeenCalledTimes(1);
     // 12회차(R12C-10): 다시 읽은 줄의 판(etag)을 넘긴다(가짜 줄은 판이 없어 undefined)
-    expect(reminders.remove).toHaveBeenCalledWith('w2', undefined);
+    expect(reminders.cancel).toHaveBeenCalledWith('w2', undefined);
     expect(text()).toContain('예약 알림 1건을 취소했습니다. 그사이 자동 보내기가 보냈거나 이미 없어진 1건은 건드리지 않았습니다.');
   });
 

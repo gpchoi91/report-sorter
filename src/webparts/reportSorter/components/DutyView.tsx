@@ -1948,6 +1948,13 @@ function SlotEditor(p: { ctx: ICtx; kind: IDutyKind; onSaved: () => void }): Rea
   );
 }
 
+/** 취소 사이에 흐름이 보냈거나 이미 없어져 건드리지 않은 알림 안내(다시 읽어 보냄이었던 것만 센다, R13C-1) */
+const sentMeanwhile = (n: number): string => (n > 0 ? ` 그사이 자동 보내기가 보냈거나 이미 없어진 ${n}건은 건드리지 않았습니다.` : '');
+
+/** 취소하지 못해 아직 갈 수 있는 알림 안내(R13C-1) */
+const keptNote = (n: number, then: string = '예약 현황을 다시 읽었으니 남은 것을 다시 취소해 주세요.'): string =>
+  n > 0 ? ` ${n}건은 그사이 다른 곳에서 바뀌어 취소하지 못했습니다(아직 갈 수 있음). ${then}` : '';
+
 function PlanTab(ctx: ICtx): React.ReactElement {
   const { book, myKinds } = ctx;
   const [ask, askEl] = useConfirm();
@@ -2050,6 +2057,8 @@ function PlanTab(ctx: ICtx): React.ReactElement {
       const has = keys.filter((k) => !!val(date, k).trim()).length;
       // 당번 없는 날로 정하면 그날 당번의 걸어 둔 예약 알림(모든 지도)을 취소할지 묻는다(D-27: 쉬는 날에 알림이 가지 않게)
       let remindNote = '';
+      /** 취소하지 못해 아직 갈 수 있는 알림 수(R13C-1) */
+      let remindKept = 0;
       if (note !== undefined && note !== WORK_DAY && date >= ctx.today) {
         let waiting: IRemindItem[] | undefined;
         try {
@@ -2064,17 +2073,20 @@ function PlanTab(ctx: ICtx): React.ReactElement {
         ) {
           let n = 0;
           try {
-            // 읽은 판(If-Match)으로: 확인 창을 보는 사이 흐름이 보낸 알림은 지우지 않는다(보낸 기록이 사라지면 다시 걸림, R12C-10)
-            for (const x of waiting) if ((await ctx.reminders.remove(x.id, x.etag)) !== false) n++;
-            remindNote = ` 이 날 예약 알림 ${n}건도 취소했습니다.`;
+            // 읽은 판(If-Match)으로: 확인 창을 보는 사이 흐름이 보낸 알림은 지우지 않는다(보낸 기록이 사라지면 다시 걸림, R12C-10).
+            // 412는 '흐름이 한 번 못 보내 실패 횟수만 올림(아직 안 감)'일 수도 있어 다시 읽어 가리고, 안 갔으면 새 판으로 다시 지운다(R13C-1)
+            const r = await cancelEach(ctx.reminders, waiting, () => n++);
+            remindNote = ` 이 날 예약 알림 ${r.removed}건도 취소했습니다.${sentMeanwhile(r.sent)}${keptNote(r.kept, '안내 보내기 탭의 예약 현황에서 취소해 주세요.')}`;
+            remindKept = r.kept;
           } catch (e) {
             remindNote = ` 예약 알림 ${waiting.length}건 중 ${n}건만 취소하고 멈췄습니다(${friendlyError(e)}). 안내 보내기 탭의 예약 현황에서 남은 것을 취소해 주세요.`;
+            remindKept = waiting.length - n;
           }
           if (n) audit('duty', '예약 알림 취소', n, date);
         } else if (waiting && waiting.length) remindNote = ` 이 날 예약 알림 ${waiting.length}건은 그대로 두었습니다.`;
       }
       setMsg({
-        ok: !remindNote || remindNote.indexOf('취소했습니다') >= 0,
+        ok: !remindKept && (!remindNote || remindNote.indexOf('취소했습니다') >= 0),
         warn: true,
         text:
           (note === WORK_DAY
@@ -2399,11 +2411,27 @@ function RotatePanel(p: {
 
 // ---------------------------------------------------------------- 안내 보내기·예약 알림
 
+/**
+ * 당번 예약 알림 여러 줄 취소(R13C-1). 줄마다 읽은 판으로 지우고, 412면 다시 읽어 보냈으면 sent, 아직 안 갔으면 새 판으로 다시 지운다.
+ * 지우지 못한 줄은 kept(화면이 '취소 못 함'으로 알림). onRemoved는 하나 지울 때마다(도중에 멈춰도 몇 건까지 됐는지 알게)
+ */
+async function cancelEach(
+  store: Pick<DutyReminders, 'cancel'>,
+  list: IRemindItem[],
+  onRemoved: () => void = () => undefined
+): Promise<{ removed: number; sent: number; kept: number }> {
+  const out = { removed: 0, sent: 0, kept: 0 };
+  for (const x of list) {
+    const r = await store.cancel(x.id, x.etag);
+    out[r]++;
+    if (r === 'removed') onRemoved();
+  }
+  return out;
+}
+
 /** 지도 당번 예약 취소 확인 창에 덧붙이는 말(R11F-7·R11C-10): 취소해도 당번표를 다시 저장하거나 예약하면 다시 걸린다 */
 const RECANCEL_NOTE = "당번표를 다시 저장하거나 '예약하기'를 누르면 다시 걸립니다. 계속 빼려면 '받는 선생님'에서 그 선생님 체크를 끄고 예약해 주세요.";
 
-/** 취소 사이에 흐름이 보내 건드리지 않은 알림 안내 */
-const sentMeanwhile = (n: number): string => (n > 0 ? ` 그사이 자동 보내기가 보냈거나 이미 없어진 ${n}건은 건드리지 않았습니다.` : '');
 
 function NoticeTab(ctx: ICtx): React.ReactElement {
   const { book, myKinds, data, graph } = ctx;
@@ -2799,12 +2827,14 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
     // 다시 읽은 줄(그 판 eTag)로 지운다
     return fresh.filter((f) => !f.sent && list.some((x) => x.id === f.id));
   };
-  /** 다시 읽은 판(If-Match)을 걸어 지운다. 그 짧은 사이 흐름이 보낸 줄(412)은 지우지 않는다(R12C-10). 지운 수 */
-  const removeOpen = async (open: IRemindItem[]): Promise<number> => {
-    let n = 0;
-    for (const x of open) if ((await ctx.reminders.remove(x.id, x.etag)) !== false) n++;
-    return n;
-  };
+  /**
+   * 다시 읽은 판(If-Match)을 걸어 지운다. 그 짧은 사이 흐름이 보낸 줄(412)은 지우지 않는다(R12C-10).
+   * 412가 '한 번 못 보냄(아직 안 감)'이면 새 판으로 다시 지우고, 그래도 못 지우면 kept로 센다(R13C-1)
+   */
+  const removeOpen = (open: IRemindItem[]): Promise<{ removed: number; sent: number; kept: number }> => cancelEach(ctx.reminders, open);
+  /** 취소 결과 글 */
+  const cancelText = (asked: number, open: number, r: { removed: number; sent: number; kept: number }): string =>
+    `예약 알림 ${r.removed}건을 취소했습니다.${sentMeanwhile(asked - open + r.sent)}${keptNote(r.kept)}`;
   const cancelAll = async (): Promise<void> => {
     if (!Array.isArray(items)) return;
     const waiting = items.filter((x) => !x.sent);
@@ -2812,9 +2842,10 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
     if (!(await ask(`이 기간 ${kind.name} 예약 알림 ${waiting.length}건(보내기 전)을 모두 취소할까요?\n• ${RECANCEL_NOTE}`, '예약 알림 취소하기', { cancelText: '닫기' }))) return;
     setBusy(true);
     try {
-      const n = await removeOpen(await stillOpen(waiting));
-      audit('duty', '예약 알림 취소', n);
-      setResult({ ok: true, text: `예약 알림 ${n}건을 취소했습니다.${sentMeanwhile(waiting.length - n)}` });
+      const open = await stillOpen(waiting);
+      const r = await removeOpen(open);
+      audit('duty', '예약 알림 취소', r.removed);
+      setResult({ ok: !r.kept, text: cancelText(waiting.length, open.length, r) });
       loadItems();
     } catch (e) {
       setResult({ ok: false, text: `취소하다 멈췄습니다(${friendlyError(e)}). 목록을 다시 읽었으니 남은 것을 확인해 주세요.` });
@@ -2841,15 +2872,23 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
   // 오늘 갈 알림은 '예약하기'로도 바꾸지 않으므로(두 번 가지 않게) 막대에 세지 않는다
   const outdated = Array.isArray(items) ? outdatedWeekendReminders(items).filter((x) => (x.notifyDate || '').slice(0, 10) > ctx.today) : [];
   const pickedNow = pickedRows.filter((k) => openRows.indexOf(k) >= 0);
+  /**
+   * '날마다 받는 분 보기' 펼침(R13U-8). 선생님이 펼치거나 접으면 그대로 기억해 취소 뒤 다시 읽어도 유지하고,
+   * 정하지 않았으면 다시 시도 중·못 보냄·확인 필요·안 감 줄이 있을 때 펼친다
+   */
+  const [showRows, setShowRows] = React.useState<boolean | undefined>(undefined);
+  const needsLook = Array.isArray(items) && items.some((x) => !!x.failed || !!x.tries || (!x.sent && (x.notifyDate || '').slice(0, 10) < ctx.today));
+  const rowsOpen = showRows === undefined ? needsLook : showRows;
   const cancelPicked = async (): Promise<void> => {
     const list = pickedNow.reduce((acc: IRemindItem[], k) => acc.concat(rowItems(k)), []);
     if (!list.length) return;
     if (!(await ask(`고른 ${pickedNow.length}줄의 ${kind.name} 예약 알림 ${list.length}건(보내기 전)을 취소할까요?\n• ${RECANCEL_NOTE}`, '고른 알림 취소하기', { cancelText: '닫기' }))) return;
     setBusy(true);
     try {
-      const n = await removeOpen(await stillOpen(list));
-      audit('duty', '예약 알림 골라 취소', n);
-      setResult({ ok: true, text: `예약 알림 ${n}건을 취소했습니다.${sentMeanwhile(list.length - n)}` });
+      const open = await stillOpen(list);
+      const r = await removeOpen(open);
+      audit('duty', '예약 알림 골라 취소', r.removed);
+      setResult({ ok: !r.kept, text: cancelText(list.length, open.length, r) });
       setPickedRows([]);
       loadItems();
     } catch (e) {
@@ -3020,7 +3059,7 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
             text={pickedNow.length ? `고른 ${pickedNow.length}줄 취소` : '고른 것 취소'}
             disabled={busy || !pickedNow.length}
             onClick={cancelPicked}
-            title="아래 예약 현황에서 체크한 줄만 취소합니다"
+            title="아래 ‘날마다 받는 분 보기’를 펼쳐 체크한 줄만 취소합니다"
           />
           <DefaultButton text="이 기간 예약 모두 취소" disabled={busy || !Array.isArray(items) || !items.some((x) => !x.sent)} onClick={cancelAll} />
         </div>
@@ -3041,7 +3080,7 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
           </MessageBar>
         )}
         {Array.isArray(items) && items.length > 0 && (
-          <details open={items.some((x) => !!x.failed || !!x.tries) || undefined}>
+          <details open={rowsOpen} onToggle={(e) => setShowRows((e.currentTarget as HTMLDetailsElement).open)}>
           <summary className={styles.muted}>날마다 받는 분 보기·골라 취소하기</summary>
           <div className={styles.tableWrap}>
             <table className={styles.table}>

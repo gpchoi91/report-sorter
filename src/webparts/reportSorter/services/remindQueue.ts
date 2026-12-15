@@ -1,7 +1,7 @@
 import { IAppConfig } from './config';
 import { findRemindList } from './remindList';
 import { Graph, GraphError, isStatus } from './graph';
-import { ifMatchCall } from './dutyRemind';
+import { CancelResult, cancelRow, ifMatchCall, readRowNow, rowNowState } from './dutyRemind';
 import { htmlToText, noticeLines } from './today';
 import { isExamTitle } from './examProctor';
 import { QUIET_SENT_AT, gaveUp } from './remindLog';
@@ -107,6 +107,13 @@ export function toQueued(items: IRaw[], today?: string, keepSentOn?: string): IQ
   return out;
 }
 
+/** 고치려던 알림을 그사이 흐름이 보냄(R13C-9) */
+export const UPDATE_SENT_MSG = "그사이 자동 보내기가 앞 알림을 보내 고치지 않았습니다. '다시 시도'하면 새 알림으로 겁니다.";
+/** 고치려던 알림이 그사이 다른 화면에서 바뀜(아직 안 감, R13C-9) */
+export const UPDATE_CHANGED_MSG = "그사이 다른 화면에서 이 알림이 바뀌어 고치지 않았습니다(아직 가지 않았습니다). '다시 시도'해 주세요.";
+/** 지우려던 알림을 지우지 못함(아직 갈 수 있음, R13C-1) */
+export const REMOVE_KEPT_MSG = '그사이 바뀌어 지우지 못했습니다. 아직 갈 수 있으니 다시 지워 주세요';
+
 export class RemindQueue {
   private ref: { siteId: string; listId: string; webUrl: string } | undefined;
 
@@ -171,33 +178,50 @@ export class RemindQueue {
 
   /**
    * 이미 걸린 알림의 내용 바꾸기(같은 사람·같은 날 알림을 다시 걸 때 새로 더하지 않고 고친다).
-   * etag(읽은 판)를 주면 If-Match로 건다: 읽은 뒤 흐름이 그 알림을 보냈으면 보낸 줄에 새 내용을 덮어써 새 변경이 영영 안 가게 되므로,
-   * 고치지 않고 '다시 시도하면 새 알림으로 건다'는 오류를 던진다(화면은 그분을 실패로 보이고 다시 시도로 새로 건다, 12회차)
+   * etag(읽은 판)를 주면 If-Match로 건다: 읽은 뒤 흐름이 그 알림을 보냈으면 보낸 줄에 새 내용을 덮어써 새 변경이 영영 안 가게 되므로
+   * 고치지 않는다(12회차). 412는 '보냈다'만이 아니라 '흐름이 한 번 못 보내 실패 횟수만 올렸다(아직 안 감)'일 수도 있어(R13C-9)
+   * 다시 읽어 가린다.
+   *  - 보냄: '다시 시도하면 새 알림으로 건다'는 오류(화면은 그분을 실패로 보이고 다시 시도로 새로 건다)
+   *  - 아직 안 감이고 내용(before = 읽을 때의 Message)이 그대로면(흐름이 실패 표시만 고침) 새 판으로 한 번 더 고친다
+   *  - 그 밖(다른 화면이 내용을 바꿈·바꾸는 중): '그사이 바뀌어 고치지 않았다, 다시 시도해 달라'는 오류
    */
-  public async update(id: string, fields: Record<string, unknown>, etag?: string): Promise<void> {
+  public async update(id: string, fields: Record<string, unknown>, etag?: string, before?: string): Promise<void> {
     const l = await this.list();
     if (!l) throw new Error('예약 알림 목록을 찾지 못했습니다.');
     const item = `/sites/${l.siteId}/lists/${l.listId}/items/${id}`;
-    try {
-      await ifMatchCall(this.graph, item, etag, (h) => this.graph.call('PATCH', `${item}/fields`, fields, h));
-    } catch (e) {
-      if (isStatus(e, 412) || (etag && isStatus(e, 404)))
-        throw new GraphError(412, "그사이 자동 보내기가 앞 알림을 보냈거나 바뀌어 고치지 않았습니다. '다시 시도'하면 새 알림으로 겁니다.");
-      throw e;
+    let tag = etag;
+    for (let i = 0; i < 2; i++) {
+      try {
+        await ifMatchCall(this.graph, item, tag, (h) => this.graph.call('PATCH', `${item}/fields`, fields, h));
+        return;
+      } catch (e) {
+        if (!tag || !(isStatus(e, 412) || isStatus(e, 404))) throw e;
+        if (isStatus(e, 404)) throw new GraphError(412, UPDATE_SENT_MSG);
+      }
+      let now: Awaited<ReturnType<typeof readRowNow>>;
+      try {
+        now = await readRowNow(this.graph, item);
+      } catch {
+        throw new GraphError(412, UPDATE_CHANGED_MSG);
+      }
+      if (now === 'gone') throw new GraphError(412, UPDATE_SENT_MSG);
+      const st = rowNowState(now);
+      if (st === 'sent') throw new GraphError(412, UPDATE_SENT_MSG);
+      if (st === 'claimed' || !now.etag || before === undefined || (now.message || '') !== before) throw new GraphError(412, UPDATE_CHANGED_MSG);
+      tag = now.etag;
     }
+    throw new GraphError(412, UPDATE_CHANGED_MSG);
   }
 
-  /** 지우기. 이미 없으면(흐름·다른 담당자가 먼저 지움) 지운 것으로 본다 */
-  public async remove(id: string, etag?: string): Promise<void> {
+  /**
+   * 지우기(R13C-1). 읽은 판(etag)을 주면 If-Match로 걸고, 412면 다시 읽어
+   * 흐름이 보냈으면 'sent'(보낸 기록은 지우지 않음: 옛 내용은 이미 갔다), 아직 안 갔으면(실패 횟수만 올라감) 새 판으로 다시 지운다.
+   * 그래도 못 지우면 'kept'(아직 갈 수 있음: 화면이 '지우지 못함'으로 알린다). 이미 없으면(흐름·다른 담당자가 먼저 지움) 'removed'
+   */
+  public async remove(id: string, etag?: string): Promise<CancelResult> {
     const l = await this.list();
-    if (!l) return;
-    const item = `/sites/${l.siteId}/lists/${l.listId}/items/${id}`;
-    try {
-      await ifMatchCall(this.graph, item, etag, (h) => this.graph.call('DELETE', item, undefined, h));
-    } catch (e) {
-      // 412: 읽은 뒤 흐름이 보냈다. 보낸 기록은 지우지 않고 둔다(옛 내용은 이미 갔고, 새 내용은 따로 건다)
-      if ((e as { status?: number }).status !== 404 && !(etag && isStatus(e, 412))) throw e;
-    }
+    if (!l) return 'removed';
+    return cancelRow(this.graph, `/sites/${l.siteId}/lists/${l.listId}/items/${id}`, etag);
   }
 }
 

@@ -1,7 +1,7 @@
 import { Graph, getAllPages, isStatus } from './graph';
 import { IAppConfig } from './config';
 import { findRemindList } from './remindList';
-import { CLAIM_MARK, SAME_DAY_LAST_MIN, claimedItem, ensureRemindColumns, ifMatchCall, sameDayClosed } from './dutyRemind';
+import { CLAIM_MARK, CancelResult, SAME_DAY_LAST_MIN, cancelRow, claimedItem, ensureRemindColumns, ifMatchCall, sameDayClosed } from './dutyRemind';
 import { isoDate } from './dates';
 import { QUIET_SENT_AT } from './classChange';
 
@@ -218,6 +218,17 @@ export function overdue(r: { notifyDate?: string; time?: string; changedAt?: num
   return at !== undefined && now.getTime() >= at + MISSED_AFTER_MIN * 60000;
 }
 
+/**
+ * 예약 시각이 지난 뒤에 걸거나 고친 줄인지(R13U-4: '곧 감' 줄의 설명은 이럴 때만 '지난 뒤 걸거나 다시 걸어'라고 말한다).
+ * 고친 때(changedAt)를 모르면 false
+ */
+export function setAfterTime(r: { notifyDate?: string; time?: string; changedAt?: number }): boolean {
+  const d = /^(\d{4})-(\d{2})-(\d{2})$/.exec((r.notifyDate || '').slice(0, 10));
+  const t = hmMin(r.time || DEFAULT_NOTIFY_TIME);
+  if (!d || t < 0 || !r.changedAt) return false;
+  return r.changedAt > new Date(+d[1], +d[2] - 1, +d[3], Math.floor(t / 60), t % 60).getTime();
+}
+
 /** 예약 시각(또는 건 때)이 이미 지나 다음 흐름을 기다리는 오늘 줄(R12F-5: '예약 중 · 곧 감') */
 function pastTime(r: { notifyDate?: string; time?: string }, now: Date): boolean {
   if ((r.notifyDate || '').slice(0, 10) !== isoDate(now)) return false;
@@ -268,7 +279,8 @@ export function failReason(reason: string | undefined): string {
 /** 상태 칸 글 */
 export function statusText(s: ILogStatus): string {
   if (s.state === 'waiting')
-    return s.failures ? `예약 중 · 다시 시도 중(${s.failures}/${MAX_TRIES})` : s.due ? `예약 중 · 곧 감(${FLOW_EVERY_MIN}분 안)` : '예약 중';
+    // '곧 감'만: '안 감'이 되기까지 흐름이 두 번 더 돌 수 있어 '10분 안'은 약속하지 않는다(R13U-4)
+    return s.failures ? `예약 중 · 다시 시도 중(${s.failures}/${MAX_TRIES})` : s.due ? '예약 중 · 곧 감' : '예약 중';
   // 선생님 화면에도 보이므로 Power Automate '흐름' 대신 '자동 보내기'(R12U-14)
   if (s.state === 'missed') return `안 감(자동 보내기 확인)${s.failures ? ` · 실패 ${s.failures}번` : ''}`;
   if (s.state === 'failed' && s.unsure) return '확인 필요(바꾸다 멈춤)';
@@ -279,39 +291,49 @@ export function statusText(s: ILogStatus): string {
   return `못 보냄 · ${s.failures || MAX_TRIES}번 실패${why ? `(${why})` : ''}`;
 }
 
-export type LogTab = 'all' | LogState;
+/** 거르기 칸. unsure = 앱이 바꾸다 멈춘 줄(확인 필요, R13U-3): 못 보냄(3번 실패)과 따로 센다 */
+export type LogTab = 'all' | LogState | 'unsure';
 
 export const LOG_TABS: { key: LogTab; text: string }[] = [
   { key: 'all', text: '전체' },
   { key: 'waiting', text: '예약 중' },
   { key: 'sent', text: '보냄' },
   { key: 'failed', text: '못 보냄' },
-  /** 아래 둘은 화면에서 이 칸에 줄이 있을 때만 보인다 */
+  /** 아래 셋은 화면에서 이 칸에 줄이 있을 때만 보인다 */
   { key: 'missed', text: '안 감(자동 보내기 확인)' },
+  { key: 'unsure', text: '확인 필요' },
   { key: 'quiet', text: '보내지 않음' }
 ];
 
+/** 한 줄이 들어갈 거르기 칸(확인 필요는 못 보냄과 따로) */
+export function logTabOf(r: IRemindLogRow, now?: Date): Exclude<LogTab, 'all'> {
+  const s = logStatus(r, now);
+  return s.unsure ? 'unsure' : s.state;
+}
+
 /** now를 주면 예약 시각이 한참 지난 줄을 missed로 센다 */
 export function logCounts(rows: IRemindLogRow[], now?: Date): { [k in LogTab]: number } {
-  const out = { all: rows.length, waiting: 0, sent: 0, failed: 0, quiet: 0, missed: 0 };
-  rows.forEach((r) => out[logStatus(r, now).state]++);
+  const out = { all: rows.length, waiting: 0, sent: 0, failed: 0, quiet: 0, missed: 0, unsure: 0 };
+  rows.forEach((r) => out[logTabOf(r, now)]++);
   return out;
 }
 
 export function filterLog(rows: IRemindLogRow[], tab: LogTab, now?: Date): IRemindLogRow[] {
-  return tab === 'all' ? rows.slice() : rows.filter((r) => logStatus(r, now).state === tab);
+  return tab === 'all' ? rows.slice() : rows.filter((r) => logTabOf(r, now) === tab);
 }
 
 /**
  * 관리 › 알림·자동화 '오늘 예약 알림' 한 줄(R11C-5·R11U-5). '보내지 않음'(오늘 한눈에만) 줄은 보낼 알림 수에 넣지 않고 따로 적고,
  * '아직 안 보낸 것이 정상' 안내는 예약 시각 전 줄이 있을 때만 붙인다
  */
-export function todayCountsText(c: { [k in LogTab]: number }): string {
+export function todayCountsText(c: { [k in Exclude<LogTab, 'unsure'>]: number } & { unsure?: number }): string {
   const total = c.all - c.quiet;
   if (!total) return c.quiet ? `오늘 보낼 알림이 없습니다(오늘 한눈에만 적은 줄 ${c.quiet}건).` : '오늘 보낼 알림이 없습니다.';
   return (
     `오늘 보낼 알림 ${total}건 중 ${c.sent}건 보냄` +
     (c.failed ? `, ⚠ ${c.failed}건 못 보냄(3번 실패, 흐름 실행 기록 확인)` : '') +
+    // 앱이 옛 예약을 바꾸다 멈춘 줄은 흐름 잘못이 아니다(R13U-3): 따로 적고 받는 분께 확인하게
+    (c.unsure ? `, ⚠ 앱이 바꾸다 멈춘 ${c.unsure}건(갔는지 모름, 받는 분께 확인)` : '') +
     (c.missed ? `, ⚠ 예약 시각이 지났는데 보낸 기록이 없는 ${c.missed}건(흐름이 도는지 확인)` : '') +
     (c.waiting ? `, 예약 중 ${c.waiting}건(예약 시각 전이면 정상)` : '') +
     (c.quiet ? `. 그 밖에 오늘 한눈에만 적은 줄 ${c.quiet}건` : '') +
@@ -492,8 +514,11 @@ export function resendFields(r: IRemindLogRow, now: Date = new Date()): { fields
   const slot = nextSlot(now);
   // 날이 바뀌는 다음 10분(23:50 뒤)이면 옮기지 않는다(resendSkip이 이미 뺌. 여기 와도 날은 그대로)
   const at = later || slot.date !== r.notifyDate ? { date: r.notifyDate, time: r.time } : slot;
+  // 저녁 9시 전에 갈 알림을 9시 뒤 칸으로 옮길 때는 목록에 원래 시각을 그대로 둔다(R13C-2). 흐름은 시각이 지난 줄을 다음 회차에 보내므로
+  // 가는 때는 같고, 다시 실패해도 밤 규칙(예약 시각 21시 전 오늘 줄은 21시 뒤 다시 보내지 않음)이 원래 시각으로 판정해 밤에 다시 가지 않는다
+  const keep = at === slot && hmMin(slot.time) >= SAME_DAY_LAST_MIN && hmMin(r.time) >= 0 && hmMin(r.time) < SAME_DAY_LAST_MIN;
   return {
-    fields: { Sent: false, SendError: '', Tries: 0, NotifyDate: r.notifyDate, NotifyTime: at.time },
+    fields: { Sent: false, SendError: '', Tries: 0, NotifyDate: r.notifyDate, NotifyTime: keep ? r.time : at.time },
     date: r.notifyDate,
     time: at.time,
     moved: !later && at === slot
@@ -576,6 +601,16 @@ export class RemindLogStore {
       if (!isStatus(e, 404)) throw e;
       return true;
     }
+  }
+
+  /**
+   * 보내기 전 예약 취소(R13C-1). 읽은 판으로 지우고, 412면 다시 읽어 흐름이 보냈으면 'sent'(보낸 기록은 남김),
+   * 아직 안 갔으면(흐름이 한 번 못 보내 실패 횟수만 올림) 새 판으로 다시 지운다. 그래도 못 지우면 'kept'(아직 갈 수 있음)
+   */
+  public async cancel(id: string, etag?: string): Promise<CancelResult> {
+    const l = await this.list();
+    if (!l) return 'removed';
+    return cancelRow(this.graph, `/sites/${l.siteId}/lists/${l.listId}/items/${id}`, etag);
   }
 
   /**

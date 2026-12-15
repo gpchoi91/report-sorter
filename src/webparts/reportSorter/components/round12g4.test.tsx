@@ -83,7 +83,7 @@ describe("R12F-5 방금 건 알림은 '안 감'이 아니다(걸어 둔 때와 �
     const r = row({ Sent: false, NotifyTime: '07:30' }, '1', { createdDateTime: iso(at(15, 0)) });
     const s = logStatus(r, at(15, 3));
     expect(s.state).toBe('waiting');
-    expect(statusText(s)).toBe('예약 중 · 곧 감(10분 안)');
+    expect(statusText(s)).toBe('예약 중 · 곧 감');
     expect(logStatus(r, at(15, 19)).state).toBe('waiting');
     expect(logStatus(r, at(15, 20)).state).toBe('missed');
   });
@@ -95,7 +95,7 @@ describe("R12F-5 방금 건 알림은 '안 감'이 아니다(걸어 둔 때와 �
   it('예약 시각 전에 걸어 둔 줄은 예약 시각으로 센다(예전과 같음), 고친 때를 모르면 예약 시각만', () => {
     const r = row({ Sent: false, NotifyTime: '09:00' }, '1', { createdDateTime: iso(at(6, 0)) });
     expect(logStatus(r, at(8, 59)).state).toBe('waiting');
-    expect(statusText(logStatus(r, at(9, 5)))).toBe('예약 중 · 곧 감(10분 안)');
+    expect(statusText(logStatus(r, at(9, 5)))).toBe('예약 중 · 곧 감');
     expect(logStatus(r, at(9, 20)).state).toBe('missed');
     expect(logStatus(row({ Sent: false, NotifyTime: '09:00' }, '2'), at(9, 20)).state).toBe('missed');
   });
@@ -246,10 +246,10 @@ describe('R12C-5 시험 감독 옛 예약 바꾸기(잡기 → 새 일 → 마�
     });
     expect(await sender(call).claim(ex({ etag: '"e,1"' }))).toBe('gone');
   });
-  it('ExamSender.release: 원래 실패 표시·횟수로 되돌린다', async () => {
-    const call = jest.fn(async () => undefined);
-    await sender(call).release(ex({ failed: '실패 07:50', tries: 3 }));
-    expect(call).toHaveBeenCalledWith('PATCH', '/sites/s/lists/l/items/o1/fields', { Sent: false, SendError: '실패 07:50', Tries: 3 });
+  it('ExamSender.release: 원래 실패 표시·횟수로 되돌린다(13회차: 다시 읽어 아직 잡힌 줄일 때만 그 판으로)', async () => {
+    const call = jest.fn(async (m: string) => (m === 'GET' ? rawExam({ Sent: true, SendError: CLAIM_MARK, Tries: 3 }, '"e,5"') : undefined));
+    await sender(call as unknown as jest.Mock).release(ex({ failed: '실패 07:50', tries: 3 }));
+    expect(call).toHaveBeenCalledWith('PATCH', '/sites/s/lists/l/items/o1/fields', { Sent: false, SendError: '실패 07:50', Tries: 3 }, { 'If-Match': '"e,5"' });
   });
 
   it("잡다 멈춘 줄은 '확인 필요(바꾸다 멈춤)', 다시 보내기에서 빠지고 같은 알림의 다른 줄도 막는다", () => {
@@ -343,12 +343,12 @@ describe('R12C-10 If-Match(판) 걸기', () => {
     });
     await expect(queue(c412).update('7', { Message: '새' }, '"e,1"')).rejects.toMatchObject({ status: 412 });
   });
-  it('수업 변경 RemindQueue.remove: 412(흐름이 그사이 보냄)는 지우지 않고 넘어간다', async () => {
+  it("수업 변경 RemindQueue.remove: 412이고 다시 읽기도 못 하면 지우지 않고 'kept'(13회차: 성공으로 삼키지 않음)", async () => {
     const c412 = jest.fn(async () => {
       throw err(412);
     });
-    await expect(queue(c412).remove('7', '"e,1"')).resolves.toBeUndefined();
-    expect(c412).toHaveBeenCalledTimes(1);
+    await expect(queue(c412).remove('7', '"e,1"')).resolves.toBe('kept');
+    expect(c412.mock.calls.filter((c) => (c as unknown[])[0] === 'DELETE')).toHaveLength(1);
   });
 });
 
@@ -431,7 +431,7 @@ describe('R12U-13·14 기록 화면 글(동작)', () => {
 
   it("방금 건 오늘 알림은 '안 감' 막대가 뜨지 않고 '곧 감'으로 보인다(R12F-5)", async () => {
     await mount([row({ Title: '감독|2026-12-15|a@x', Sent: false }, '1', { createdDateTime: iso(at(15, 0)) })]);
-    expect(text()).toContain('예약 중 · 곧 감(10분 안)');
+    expect(text()).toContain('예약 중 · 곧 감');
     expect(text()).not.toContain('보낸 기록이 없는');
     expect(text()).not.toContain('안 감(');
   });

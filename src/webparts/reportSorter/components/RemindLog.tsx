@@ -22,6 +22,7 @@ import {
   resendFields,
   resendPlan,
   sentAtLabel,
+  setAfterTime,
   sortLog,
   statusText
 } from '../services/remindLog';
@@ -71,7 +72,14 @@ export interface IRemindLogProps {
   /** 사용 기록의 기능 이름 */
   feature: string;
   /** 시험용: 목록 읽기·쓰기와 지금 시각을 바꿔 넣음 */
-  store?: { rowsOn: RemindLogStore['rowsOn']; remove: (id: string, etag?: string) => Promise<boolean | void>; resend: RemindLogStore['resend']; noSentAt?: boolean };
+  store?: {
+    rowsOn: RemindLogStore['rowsOn'];
+    remove: (id: string, etag?: string) => Promise<boolean | void>;
+    /** 보내기 전 줄 취소(412면 다시 읽어 가림, R13C-1). 없으면 remove */
+    cancel?: RemindLogStore['cancel'];
+    resend: RemindLogStore['resend'];
+    noSentAt?: boolean;
+  };
   now?: () => Date;
 }
 
@@ -167,17 +175,30 @@ export function RemindLog(p: IRemindLogProps): React.ReactElement {
     setMsg(undefined);
     let done = 0;
     let changed = 0;
+    /** 보내기 전 줄인데 지우지 못해 아직 갈 수 있음(R13C-1) */
+    let kept = 0;
     let total = picked.length;
     try {
       const re = recheckCancel(picked, await fresh(), !!p.bulk);
       changed = re.changed;
       total = re.targets.length;
       for (const r of re.targets) {
-        if ((await own.remove(r.id, r.etag)) === false) changed++;
+        // 보내기 전 줄: 412는 '흐름이 한 번 못 보냄(아직 안 감)'일 수도 있어 다시 읽어 가리고, 안 갔으면 새 판으로 다시 지운다(R13C-1)
+        if (!r.sent && own.cancel) {
+          const c = await own.cancel(r.id, r.etag);
+          if (c === 'removed') done++;
+          else if (c === 'sent') changed++;
+          else kept++;
+        } else if ((await own.remove(r.id, r.etag)) === false) changed++;
         else done++;
       }
       audit(p.feature, s && !o ? `${p.what} 보낸 기록 지우기` : `${p.what} 취소`, done, date);
-      if (changed || re.gone) setMsg({ ok: !changed, text: `${done}건을 ${o ? '취소' : '지우기'}했습니다.${changedText(changed, '건드리지 않았습니다')}${re.gone ? ` ${re.gone}건은 이미 없었습니다.` : ''}` });
+      const keptText = kept ? ` ${kept}건은 그사이 다른 곳에서 바뀌어 취소하지 못했습니다(아직 갈 수 있음). 다시 골라 취소해 주세요.` : '';
+      if (changed || re.gone || kept)
+        setMsg({
+          ok: !changed && !kept,
+          text: `${done}건을 ${o ? '취소' : '지우기'}했습니다.${changedText(changed, '건드리지 않았습니다')}${keptText}${re.gone ? ` ${re.gone}건은 이미 없었습니다.` : ''}`
+        });
     } catch (e) {
       // 일부만 됐을 수 있다: 몇 건까지 됐는지 알리고 다시 읽는다(D-24)
       setMsg({ ok: false, text: `${total}건 중 ${done}건만 ${o ? '취소' : '지우기'}하고 멈췄습니다(${friendlyError(e)}). 목록을 다시 읽었으니 남은 것을 다시 골라 주세요.` });
@@ -265,11 +286,12 @@ export function RemindLog(p: IRemindLogProps): React.ReactElement {
     if (s.state === 'failed') return '관리자가 Power Automate 실행 기록에서 까닭을 볼 수 있습니다.';
     if (s.state === 'missed') return '자동 보내기가 보낸 기록이 없습니다.';
     if (s.failures) return `자동 보내기가 한 번 못 보냈습니다(${failReason(r.failed) || '실패'}). 곧 다시 보냅니다.`;
-    if (s.due) return '예약 시각이 지나 걸었거나 다시 걸어 다음 자동 보내기에 갑니다.';
+    // 예약 시각이 지난 뒤 걸거나 다시 건 줄만(R13U-4). 제때 건 줄은 설명 없이 '곧 감'
+    if (s.due && setAfterTime(r)) return '예약 시각이 지난 뒤 걸거나 다시 걸어, 다음 자동 보내기 때 갑니다.';
     return '';
   };
   const Head = `h${p.level || 3}` as 'h3' | 'h4' | 'h5';
-  const showTab = (k: LogTab): boolean => (k !== 'quiet' && k !== 'missed') || counts[k] > 0 || tab === k;
+  const showTab = (k: LogTab): boolean => (k !== 'quiet' && k !== 'missed' && k !== 'unsure') || counts[k] > 0 || tab === k;
 
   return (
     <div className={styles.section}>

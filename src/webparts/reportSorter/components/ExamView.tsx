@@ -282,6 +282,8 @@ export function ExamView(props: IProps): React.ReactElement {
       ? 0
       : (personal === 'now' ? old.filter((x) => !x.channel && nowMails.indexOf(x.to.toLowerCase()) >= 0 && dueSoon(x)).length : 0) +
         (chWhen === 'now' ? oldOf().filter((x) => dueSoon(x)).length : 0);
+    /** 바꿔 잡을 이전 예약 가운데 예약 시각이 다 된 줄(자동 보내기가 막 보내는 중일 수 있음, R13F-10) */
+    const nearN = replaceOld ? old.filter((x) => dueSoon(x)).length : dueN;
     const ok = await ask(
       `${examDayLabel(date)} ${examName} 감독 안내를 보냅니다: ${what}.` +
         // 10회차: 예약 알림 흐름이 매일(토·일 포함) 돌아서 주말·쉬는 날 예약도 그대로 간다(막지 않고 날짜만 확인)
@@ -295,7 +297,11 @@ export function ExamView(props: IProps): React.ReactElement {
             ? `\n• 이 날 이미 걸어 둔 감독 예약 ${old.length}건(보내기 전)은 새로 건 뒤에 지웁니다.`
             : `\n• 이 날 이미 걸어 둔 감독 예약 ${old.length}건(보내기 전)은 그대로 두고 새로 더 겁니다.`
           : '') +
-        (dueN ? `\n• 그 가운데 지금 보내는 분·채널의, 예약 시각이 다 된 ${dueN}건은 두 번 가지 않게 '보냄'으로 바꿉니다.` : ''),
+        (dueN ? `\n• 그 가운데 지금 보내는 분·채널의, 예약 시각이 다 된 ${dueN}건은 두 번 가지 않게 '보냄'으로 바꿉니다.` : '') +
+        // R13F-10: 자동 보내기가 목록을 읽고 보내는 사이(10분마다 도는 때 바로 뒤 몇 분)는 앱이 막지 못한다
+        (nearN
+          ? `\n• 다만 예약 시각이 다 된 이전 예약 ${nearN}건은 자동 보내기가 막 보내는 중(10분마다 도는 때 바로 뒤 몇 분)이면 막지 못해 두 번 갈 수 있습니다. 예약 시각 10분 전부터 10분 뒤까지는 기다렸다가 하면 안전합니다.`
+          : ''),
       off || noAccount.length || twins.length ? '그래도 보내기' : '보내기'
     );
     if (!ok) return;
@@ -348,6 +354,12 @@ export function ExamView(props: IProps): React.ReactElement {
       let keptOld = 0;
       /** 이번에 잡아 바꾼(또는 되돌린) 옛 예약. 나머지만 아래에서 지운다 */
       const handled: string[] = [];
+      /** 연결이 끊기거나 시간이 넘어 보냈는지(걸렸는지) 알 수 없는 분(R13C-3: 두 번 가지 않게 옛 예약을 되돌리지 않음) */
+      const unsure: string[] = [];
+      /** 시간 초과 뒤 새 예약이 실제로 걸렸는지 다시 읽어 본다(이 날 처음 읽은 줄이 아닌, 보내기 전 같은 제목·받는 곳 줄) */
+      const knownIds = dayItems.map((x) => x.id);
+      const madeNew = (title: string, to: string): (() => Promise<boolean>) => async (): Promise<boolean> =>
+        (await sender.itemsOn(date)).some((y) => knownIds.indexOf(y.id) < 0 && !y.sent && y.title === title && y.to.toLowerCase() === to.toLowerCase());
       let channelDone = chWhen === 'none';
       if (personal !== 'none')
         for (const { p, t, shared } of targets) {
@@ -367,9 +379,15 @@ export function ExamView(props: IProps): React.ReactElement {
                 await sender.add({ Title: examTitle(date, t.email), NotifyDate: date, ToEmail: t.email, Message: html, Sent: false, Sender: myName }, personalTime);
               else if (!mine) await graph.sendOneOnOne(data.me.id, t.id, html);
             },
-            replaceOld ? 'delete' : 'sent'
+            replaceOld ? 'delete' : 'sent',
+            new Date(),
+            personal === 'morning' ? madeNew(examTitle(date, t.email), t.email) : undefined
           );
-          stuckOld += res.unfinished + res.unreleased;
+          stuckOld += res.unfinished + res.unreleased + res.unknown;
+          if (res.unknownAct) {
+            unsure.push(p.name);
+            continue;
+          }
           if (res.raced) {
             raced.push(p.name);
             continue;
@@ -435,9 +453,14 @@ export function ExamView(props: IProps): React.ReactElement {
         }
         const rows = claimOf(oldOf(), chWhen);
         rows.forEach((x) => handled.push(x.id));
-        const res = await replaceOldRows(sender, rows, chAct, replaceOld ? 'delete' : 'sent');
-        stuckOld += res.unfinished + res.unreleased;
+        const chVerify = chWhen === 'morning' ? madeNew(examChannelTitle(date), channelTarget(channel.teamId, channel.channelId)) : undefined;
+        const res = await replaceOldRows(sender, rows, chAct, replaceOld ? 'delete' : 'sent', new Date(), chVerify);
+        stuckOld += res.unfinished + res.unreleased + res.unknown;
         if (res.ok) channelDone = true;
+        else if (res.unknownAct)
+          warn.push(
+            `채널 게시가 연결이 끊기거나 시간이 넘어 ${chWhen === 'morning' ? '예약됐는지' : '올라갔는지'} 알 수 없습니다(${friendlyError(res.error)}). 두 번 가지 않게 다시 하지 않았으니 채널과 아래 기록을 확인해 주세요.`
+          );
         else if (res.raced) warn.push('그사이 자동 보내기가 채널 옛 예약을 먼저 올려, 두 번 가지 않게 이번 채널 게시는 하지 않았습니다(내용이 바뀌었으면 다시 해 주세요).');
         else warn.push(`채널 게시를 하지 못했습니다(${friendlyError(res.error)}). 채널의 이전 예약은 그대로 두었습니다.`);
         // 채널이 끝나지 않았으면 아래 '나머지 지우기'에서 채널 옛 예약을 건드리지 않는다
@@ -447,15 +470,21 @@ export function ExamView(props: IProps): React.ReactElement {
       // 읽은 판(If-Match)을 걸어, 그사이 흐름이 보낸 줄은 보낸 기록으로 남긴다(R12C-10). 채널을 못 올렸으면 채널 옛 예약은 그대로
       if (replaceOld) {
         const notRemoved: string[] = [];
+        /** 지우려 했는데 그사이 자동 보내기가 먼저 보낸 이전 예약 */
+        let sentOld = 0;
         for (const x of old) {
           if (handled.indexOf(x.id) >= 0 || (x.channel && !channelDone)) continue;
           try {
-            await sender.remove(x.id, x.etag);
+            // 412면 다시 읽어 보냈는지·아직 안 갔는지(실패 횟수만 올라감) 가리고, 안 갔으면 새 판으로 다시 지운다(R13C-1)
+            const r = await sender.cancel(x.id, x.etag);
+            if (r === 'sent') sentOld++;
+            else if (r === 'kept') notRemoved.push(x.channel ? '채널 게시' : x.to);
           } catch {
             notRemoved.push(x.channel ? '채널 게시' : x.to);
           }
         }
-        if (notRemoved.length) warn.push(`이전 예약 ${notRemoved.length}건을 지우지 못했습니다. 아래 예약 목록에서 지워 주세요(두 번 갈 수 있음).`);
+        if (sentOld) warn.push(`이전 예약 ${sentOld}건은 그사이 자동 보내기가 먼저 보내 지우지 못했습니다(이번에 빠진 분께 이전 안내가 갔을 수 있으니 확인해 주세요).`);
+        if (notRemoved.length) warn.push(`이전 예약 ${notRemoved.length}건을 지우지 못했습니다(아직 갈 수 있음). 아래 예약 목록에서 지워 주세요.`);
       }
       if (keptOld) warn.push(`새로 걸지 못한 ${keptOld}건은 이전 예약을 그대로 두었습니다.`);
       // 지금 바로 보낸 분·채널의, 흐름이 3번 실패해 멈춘 옛 예약은 '보냄'으로 바꾼다: 그대로 두면 아래 기록의 '다시 보내기'로 한 번 더 간다(R11C-6).
@@ -475,7 +504,7 @@ export function ExamView(props: IProps): React.ReactElement {
         warn.push(`옛 예약 ${stuckOld}건은 바꾸다 멈춰 아래 기록에 '확인 필요'로 남았습니다. 갔는지 알 수 없어 다시 보내기에서 빠지니 받는 분께 확인해 주세요.`);
       audit('exam', personal === 'morning' ? '감독 안내 예약' : '감독 안내 보냄', n, `${date} ${examName}`);
       setResult({
-        ok: !failed.length && !missing.length && !warn.length && !raced.length,
+        ok: !failed.length && !missing.length && !warn.length && !raced.length && !unsure.length,
         text:
           `${personal === 'morning' ? '예약했습니다' : '보냈습니다'}: 개인 ${n}명${self ? '(본인 제외)' : ''}` +
           (chWhen === 'none' ? '' : channelDone ? `, 채널 ${chWhen === 'morning' ? '게시 예약' : '게시'}(파일은 채널 파일 › 감독배정표 폴더에 올림)` : '') +
@@ -483,6 +512,9 @@ export function ExamView(props: IProps): React.ReactElement {
           (noAccount.length ? ` 계정을 못 찾은 분: ${noAccount.join(', ')}.` : '') +
           (twins.length ? ` 같은 이름이 여럿이라 못 보낸 분: ${twins.join(', ')}.` : '') +
           (failed.length ? ` 실패: ${failed.join(', ')}.` : '') +
+          (unsure.length
+            ? ` 연결이 끊기거나 시간이 넘어 ${personal === 'morning' ? '예약됐는지' : '보냈는지'} 알 수 없는 분(${unsure.join(', ')}): 두 번 가지 않게 다시 하지 않았습니다(이전 예약이 있으면 '확인 필요'로 남김). 받는 분께 확인해 주세요.`
+            : '') +
           (raced.length
             ? ` 그사이 자동 보내기가 옛 예약을 먼저 보낸 분(${raced.join(', ')})께는 두 번 가지 않게 이번에 ${personal === 'morning' ? '새로 걸지' : '보내지'} 않았습니다(내용이 바뀌었으면 다시 해 주세요).`
             : '') +

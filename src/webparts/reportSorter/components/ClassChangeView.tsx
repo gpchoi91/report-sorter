@@ -30,7 +30,7 @@ import {
   saveSettingsAs
 } from '../services/config';
 import { Graph, IChatAttachment, friendlyError, isStatus } from '../services/graph';
-import { IQueued, RemindQueue } from '../services/remindQueue';
+import { IQueued, REMOVE_KEPT_MSG, RemindQueue } from '../services/remindQueue';
 import { shortName } from '../services/classify';
 import { ACCOUNTS_LOADING_MSG, denyMessage, managerDenyMsg, HOMONYM_CELL_MSG, ambiguousName, appHomonyms, homonymEmail, homonymKnown, homonymMissingMsg, nameBase, nameKey, nameParen, sharedEmails } from '../services/names';
 import { loadWorkbook, sheetToRows } from '../services/excelSplit';
@@ -157,6 +157,8 @@ export function ClassChangeView(props: IProps): React.ReactElement {
         ok: number;
         updated?: number;
         removed?: number;
+        /** 지우려던 알림을 그사이 자동 보내기가 이미 보냄(R13C-1) */
+        sentBefore?: number;
         today?: number;
         same?: number;
         error?: string;
@@ -433,6 +435,8 @@ export function ClassChangeView(props: IProps): React.ReactElement {
       const stale = prune ? staleReminders(queued, changes) : [];
       const quiet = quietDates(at);
       const etagOf = (id: string): string | undefined => (queued.find((q) => q.id === id) || { etag: undefined }).etag;
+      /** 읽을 때의 내용: 고치다 412가 나면 내용이 그대로인지(흐름이 실패 표시만 고침) 견준다(R13C-9) */
+      const msgOf = (id: string): string | undefined => (queued.find((q) => q.id === id) || { message: undefined }).message;
       if (!plan.add.length && !plan.update.length && !plan.remove.length && !plan.same) {
         setStepText('');
         if (stale.length) {
@@ -476,17 +480,22 @@ export function ClassChangeView(props: IProps): React.ReactElement {
       for (const u of plan.update) {
         try {
           // 읽은 판(If-Match)으로: 그사이 흐름이 보낸 줄에 새 내용을 덮어쓰지 않게(12회차)
-          await queue.update(u.id, u.fields, etagOf(u.id));
+          await queue.update(u.id, u.fields, etagOf(u.id), msgOf(u.id));
           if (quiet.indexOf(u.date) >= 0) todayFixed++;
           else updated++;
         } catch (e) {
           note(u.name, u.email, u.date, e);
         }
       }
+      /** 지우려던 알림을 그사이 흐름이 이미 보냄(옛 선생님께 이미 감, R13C-1) */
+      let sentBefore = 0;
       for (const x of plan.remove) {
         try {
-          await queue.remove(x.id, etagOf(x.id));
-          removed++;
+          // 412면 다시 읽어 보냈는지·아직 안 갔는지 가린다. 안 갔으면 새 판으로 다시 지우고, 못 지우면 '지우지 못함'으로 알린다(R13C-1)
+          const r = await queue.remove(x.id, etagOf(x.id));
+          if (r === 'removed') removed++;
+          else if (r === 'sent') sentBefore++;
+          else failed.push(`${x.name} ${dateLabel(x.date)}(${REMOVE_KEPT_MSG} — 아래 '예약된 당일 알림'에서 지워 주세요)`);
         } catch (e) {
           note(x.name, x.email, x.date, e);
         }
@@ -498,6 +507,7 @@ export function ClassChangeView(props: IProps): React.ReactElement {
         ok,
         updated,
         removed,
+        sentBefore,
         today: todayFixed,
         same: plan.same,
         url: l.webUrl,
@@ -970,7 +980,7 @@ export function ClassChangeView(props: IProps): React.ReactElement {
           )}
           {remindResult && (
             <MessageBar
-              messageBarType={remindResult.error ? MessageBarType.error : remindResult.failed ? MessageBarType.warning : MessageBarType.info}
+              messageBarType={remindResult.error ? MessageBarType.error : remindResult.failed || remindResult.sentBefore ? MessageBarType.warning : MessageBarType.info}
               isMultiline
               styles={{ root: { marginTop: 8 } }}
             >

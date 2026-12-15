@@ -86,7 +86,7 @@ describe('B. 상태 나누기(예약 중 / 보냄 / 못 보냄)', () => {
       row({ Sent: true, SendError: '실패 07:30', Tries: 1 }),
       row({ Sent: true, SendError: '실패 07:50', Tries: 3 })
     ];
-    expect(logCounts(rows)).toEqual({ all: 5, waiting: 2, sent: 2, failed: 1, quiet: 0, missed: 0 });
+    expect(logCounts(rows)).toEqual({ all: 5, waiting: 2, sent: 2, failed: 1, quiet: 0, missed: 0, unsure: 0 });
     expect(filterLog(rows, 'failed').map((r) => r.id)).toEqual([rows[4].id]);
     expect(filterLog(rows, 'all').length).toBe(5);
   });

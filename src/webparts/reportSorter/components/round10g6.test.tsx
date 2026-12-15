@@ -128,7 +128,7 @@ describe("R10X-4 7:20 뒤 올린 오늘 수업 변경 = '보내지 않음'", () 
     expect(logStatus(r).state).toBe('quiet');
     expect(statusText(logStatus(r))).toBe('보내지 않음(오늘 한눈에만)');
     expect(sentAtLabel(r)).toBe('—');
-    expect(logCounts([r, row({ Sent: false })])).toEqual({ all: 2, waiting: 1, sent: 0, failed: 0, quiet: 1, missed: 0 });
+    expect(logCounts([r, row({ Sent: false })])).toEqual({ all: 2, waiting: 1, sent: 0, failed: 0, quiet: 1, missed: 0, unsure: 0 });
     expect(LOG_TABS.map((t) => t.key)).toContain('quiet');
     // quiet 줄은 다시 보내기 대상이 아니다
     expect(resendTargets([r], new Date(2026, 11, 15, 9, 0))).toEqual([]);

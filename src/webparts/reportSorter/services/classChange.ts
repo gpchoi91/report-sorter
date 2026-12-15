@@ -1002,11 +1002,13 @@ export function staleExamples(list: { name: string; date: string }[]): string {
 }
 
 /** 당일 알림 결과 한 줄(2회차 C1·C13: 바뀐 게 없으면 '0건 예약' 대신 '이미 같은 내용') */
-export function remindResultText(r: { ok: number; updated?: number; removed?: number; same?: number; today?: number }): string {
+export function remindResultText(r: { ok: number; updated?: number; removed?: number; sentBefore?: number; same?: number; today?: number }): string {
   const parts: string[] = [];
   if (r.ok) parts.push(`당일 알림 ${r.ok}건을 예약했습니다.`);
   if (r.updated) parts.push(`이미 걸린 알림 ${r.updated}건을 새 내용으로 고쳤습니다.`);
   if (r.removed) parts.push(`이번 엑셀에서 빠진 알림 ${r.removed}건을 지웠습니다.`);
+  // 지우려던 알림을 그사이 자동 보내기가 먼저 보냄: 옛 안내가 이미 갔으니 필요하면 받은 분께 알린다(R13C-1)
+  if (r.sentBefore) parts.push(`이번 엑셀에서 빠진 알림 ${r.sentBefore}건은 그사이 자동 보내기가 이미 보내 지우지 못했습니다(받은 분께 바뀐 것을 알려 주세요).`);
   if (r.today) parts.push(`오늘 한눈에 '바뀐 수업' ${r.today}건을 새 내용으로 맞췄습니다(알림은 다시 가지 않습니다).`);
   if (r.same) parts.push(`이미 같은 내용으로 예약돼 있습니다 ${r.same}건.`);
   return parts.join(' ') || '예약할 당일 알림이 없습니다.';
