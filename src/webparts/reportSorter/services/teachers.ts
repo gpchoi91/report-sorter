@@ -241,6 +241,30 @@ export function deptTree(teachers: ITeacher[], setting?: { name: string; people:
 }
 
 /** 계정 정보(부서 등)를 바꾼 뒤 이 앱에서 바로 새 값을 쓰게 명단 기억을 비운다(1.76.0) */
+/**
+ * 메일 → 보일 이름(R8U-5: 관리자 안내에서 메일만으로는 누군지 알아보기 어려움). 선생님 목록·담임 명단·설정의 사람으로 찾는다.
+ * 같은 이름이 둘 이상이면 '이름(메일)', 이름을 모르면 메일 그대로.
+ */
+export function mailLabeler(people: { name?: string; email?: string; upn?: string }[]): (mail: string) => string {
+  const byMail: { [mail: string]: string } = {};
+  const mailsOf: { [name: string]: string[] } = {};
+  people.forEach((p) => {
+    const n = String((p && p.name) || '').trim();
+    const ms = [p && p.email, p && p.upn].map((x) => lower(x).trim()).filter((x) => !!x);
+    if (!n || !ms.length) return;
+    ms.forEach((m) => {
+      if (!byMail[m]) byMail[m] = n;
+    });
+    const l = mailsOf[n] || (mailsOf[n] = []);
+    if (!ms.some((m) => l.indexOf(m) >= 0)) l.push(ms[0]);
+  });
+  return (mail: string): string => {
+    const n = byMail[lower(mail).trim()];
+    if (!n) return mail;
+    return (mailsOf[n] || []).length > 1 ? `${n}(${mail})` : n;
+  };
+}
+
 export function clearTeacherCache(): void {
   Object.keys(listCache).forEach((k) => delete listCache[k]);
 }

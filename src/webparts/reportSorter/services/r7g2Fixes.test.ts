@@ -151,7 +151,8 @@ describe('R6C-1 학생 정보 파일: 기록 줄이 없을 때', () => {
     expect(m.saved).toEqual([{ c: { 'l|1': [7, 8], 'l|2': [7, 11] }, o: { classes: true } }]);
     const note = classLockNote(r)!;
     expect(note.ok).toBe(false);
-    expect(note.text).toContain('파일 권한 기록이 아직 없어');
+    expect(note.text).toContain('파일 권한 기록이 없어(처음 맞춤이거나 기록 파일이 지워짐)');
+    expect(r.firstAbsent).toBe(true);
     expect(note.text).toContain('반별로 남은 분');
     expect(note.detail).toBe('1-1: old-homeroom@x, co-teacher@x\n1-2: counsel@x');
   });
@@ -163,6 +164,11 @@ describe('R6C-1 학생 정보 파일: 기록 줄이 없을 때', () => {
     expect(deletes(f.log)).toEqual([]);
     expect(r.firstKept).toBe(true);
     expect(m.saved[0].o).toEqual({ classes: true });
+    // 기록 파일은 있으므로 '기록 파일이 지워짐'이라 하지 않음(R8U-4)
+    expect(r.firstAbsent).toBeUndefined();
+    const note = classLockNote(r)!;
+    expect(note.text).toContain('이 앱 버전에서 처음 맞춰');
+    expect(note.text).not.toContain('지워짐');
   });
 
   it('믿는 기록(표시 있음)에 줄이 없는 반 파일: 앞 버전처럼 사람은 앱이 넣은 분으로 보아 지금 담임·관리자가 아니면 뺌', async () => {
@@ -363,14 +369,15 @@ describe('R6U-5 채널 권한 글', () => {
     expect(auth).toContain("권한 확인 창에서 두 번 모두 '동의'를 누르지 않아(또는 창이 닫혀) 채널 기능을 멈췄습니다");
     expect(auth).not.toContain("'동의'를 두 번 누르지 않아");
     expect(auth).not.toContain("'대진고 편의 기능'(웹 버전");
-    expect(auth).toContain('로 찾은 앱');
-    expect(auth).toContain('이 앱의 이름은 학교가 등록할 때 정한 이름');
+    // 위치 글은 서비스(env.entraAppWhere) 하나로(R8U-6)
+    expect(auth).toContain("import { entraAppWhere } from '../src/webparts/reportSorter/services/env'");
+    expect(src('src/webparts/reportSorter/services/env.ts')).toContain('인 앱(앱 이름은 학교마다 다릅니다)');
     const id = (JSON.parse(src('web/public/app-config.json')) as { clientId: string }).clientId;
     const yc = src('src/webparts/reportSorter/services/yearChecklist.ts');
     const hd = src('src/webparts/reportSorter/services/handoverDoc.ts');
     const guide = src('src/webparts/reportSorter/components/AdminGuide.tsx');
     [yc, hd].forEach((t) => {
-      expect(t).toContain(`클라이언트 ID ${id}로 찾은 앱`);
+      expect(t).toContain(`클라이언트 ID가 ${id}인 앱`);
       expect(t).not.toContain('모든 애플리케이션 › ‘대진고 편의 기능’');
       expect(t).not.toContain('앱 등록 › 이 앱 ›');
     });

@@ -13,7 +13,7 @@ import { KeyBook, TOUCH_EVERY_MS } from '../src/keys';
 import { API_VERSION, Limiter, clientIp, createServer } from '../src/server';
 import { createHash } from 'crypto';
 import { OPS, TEACHER_KEY_OPS, choiceArgs, opAllowed, findOp, decodeFiles, parseClass, pickHomeroom, pickStudents, reportMatrix, gridRows, UPLOAD_BODY_MAX, rosterFromLog, writableYears, checkWritableYear, ITEM_ID_RE, LIST_LIMIT_MAX } from '../src/ops';
-import { guideText, keyName, setupDoneHtml, setupHtml } from '../src/pages';
+import { guideText, keyName, keysHtml, setupDoneHtml, setupHtml } from '../src/pages';
 import { LOOKUP_LANES, classRoster } from '../src/classRoster';
 import type { ILogRow } from '../../src/webparts/reportSorter/services/activities';
 import { toolsOf } from '../src/mcp';
@@ -2137,7 +2137,9 @@ test('채널 권한: 관리자 승인이 필요한 학교는 한 번 알리고 �
   }
   // 관리자 쪽 위치는 클라이언트 ID로 찾게(Entra 앱 이름은 저장소에 정해져 있지 않아 단정하지 않음, R6U-5), '이 창에서는' 대신 '앱을 다시 열기 전까지는'(R5U-1)
   for (const t of [channelAdminText('00000000-0000-0000-0000-000000000001'), channelStoppedText('00000000-0000-0000-0000-000000000001')]) {
-    assert.match(t, /앱 등록 › 모든 애플리케이션에서 클라이언트 ID 00000000-0000-0000-0000-000000000001로 찾은 앱/);
+    // 'ID가 ○○인 앱'으로 써서 ID 끝 글자에 따른 조사 문제가 없게(R8U-6)
+    assert.match(t, /앱 등록 › 모든 애플리케이션에서 클라이언트 ID가 00000000-0000-0000-0000-000000000001인 앱\(앱 이름은 학교마다 다릅니다\) › API 사용 권한/);
+    assert.doesNotMatch(t, /학교가 등록할 때 정한 이름/);
     assert.doesNotMatch(t, /'대진고 편의 기능'/);
     assert.doesNotMatch(t, /이 앱 ›|이 창에서/);
   }
@@ -2352,4 +2354,22 @@ test('키 장부: 마지막 사용은 키 기록에 하루에 한 번, 예전 ke
   assert.equal(await st.get(`keys-used/${hash}.json`), undefined);
   assert.equal(await book.touch(hash, t0 + 3 * 24 * 60 * 60 * 1000), false);
   assert.equal(await st.get(`keys/${hash}.json`), undefined);
+});
+
+test('키 목록·내 키 화면 글: 마지막 사용 설명, 로그인 끝나면 다시 로그인 링크, 읽기 프로그램용 이름(R8U-8)', () => {
+  const page = keysHtml(false, { session: 's'.repeat(24), name: '김○○', email: 't000@example.com' });
+  // 키 자체가 안 보인다는 뜻으로 읽히지 않게
+  assert.doesNotMatch(page, /써야 나옵니다/);
+  assert.match(page, /키는 모두 목록에 나옵니다/);
+  assert.match(page, /'마지막 사용'이 채워집니다\(그전에는 '기록 없음'\)/);
+  // 401이면 오류 글 뒤에 다시 로그인 링크
+  assert.match(page, /r\.status===401/);
+  assert.match(page, /a\.href='\/keys'/);
+  assert.match(page, /'다시 로그인'/);
+  // 찾기 칸·지우기 단추 라벨
+  assert.match(page, /aria-label="키 찾기"/);
+  assert.match(page, /setAttribute\('aria-label',k\.name\+' 선생님의 '\+keyName\(/);
+  const mine = setupDoneHtml(false, { manage: 'm1' });
+  assert.match(mine, /마지막 사용은 하루에 한 번만 적어, 오늘 쓴 키도 어제 날짜로 보일 수 있습니다/);
+  assert.match(mine, /setAttribute\('aria-label',name\+' 지우기'\)/);
 });
