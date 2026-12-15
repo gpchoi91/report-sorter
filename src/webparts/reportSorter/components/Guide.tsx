@@ -4,6 +4,7 @@ import styles from './ReportSorter.module.scss';
 import { tileVars } from './tint';
 import { userGet, userSet } from '../services/store';
 import { tabAfterCheck } from '../services/access';
+import { HELPER_AGENT_LABEL, HELPER_AGENT_TITLE, HELPER_AGENT_URL } from '../services/helperAgent';
 import { IGuideLine, ITexts, featureIntro, featureName, featureTabs, firstTab, resolveGuide, richParts, visibleLines } from '../services/guides';
 
 /** 안내 상자가 알아야 할 것: 관리자가 고친 설명, 관리자인지, 처음 화면에 보이는 기능 */
@@ -54,6 +55,19 @@ export function HelpToggle(): React.ReactElement {
     <button type="button" className={styles.navBtn} onClick={() => set(!on)} title={on ? '안내 상자를 숨깁니다' : '안내 상자를 다시 보여 줍니다'}>
       {on ? '🙈' : '💡'} <span className={styles.navText}>{on ? '설명 숨기기' : '설명 보기'}</span>
     </button>
+  );
+}
+
+/**
+ * 상단 '🤖 도우미에게 묻기'(10회차 g7): Microsoft 365 Copilot에 공유한 학교 도우미를 새 탭으로 연다.
+ * 이 앱의 다른 바깥 링크처럼 a target=_blank를 쓴다: 웹은 새 탭, Teams 데스크톱 탭 안에서는 Teams가 기본 브라우저로,
+ * Teams 모바일은 앱 밖 브라우저로 넘긴다(공용 화면이라 SPFx 웹 파트에서도 Teams JS 없이 같게 동작)
+ */
+export function AskHelperLink(): React.ReactElement {
+  return (
+    <a className={styles.navBtn} href={HELPER_AGENT_URL} target="_blank" rel="noopener noreferrer" title={HELPER_AGENT_TITLE} aria-label={`${HELPER_AGENT_LABEL}(새 탭)`}>
+      🤖 <span className={`${styles.navText} ${styles.navWide}`}>{HELPER_AGENT_LABEL}</span>
+    </a>
   );
 }
 

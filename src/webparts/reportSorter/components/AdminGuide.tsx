@@ -18,6 +18,8 @@ import { PHOTO_FOLDER } from '../services/studentPhotos';
 import { FORMAL_NAME_EXAMPLE } from '../services/studentName';
 import { LEGACY_PAGE_NOTE, RUNNER_REPREPARE_NOTE, TEAMS_TAB_NOTE } from '../services/yearChecklist';
 import { ROSTER_RUNBOOK_VERSION, RUNNER_MARK_FILE } from '../services/graphRunner';
+import { HELPER_AGENT_NOTE } from '../services/helperAgent';
+import { Rich } from './Guide';
 
 interface IProps {
   data: IAppData;
@@ -168,6 +170,10 @@ export function AdminFilesHelp({ data, graph, config }: IProps): React.ReactElem
           <li>
             ✨ Copilot 버튼은 Microsoft 365 Copilot 라이선스가 있는 교사만 쓸 수 있고, Entra 앱에 Copilot 권한 7가지(Sites.Read.All, Mail.Read,
             People.Read.All, OnlineMeetingTranscript.Read.All, Chat.Read, ChannelMessage.Read.All, ExternalItem.Read.All)와 관리자 동의가 필요합니다.
+          </li>
+          <li>
+            <Rich text={HELPER_AGENT_NOTE} /> 학교 계정으로 공유한 에이전트 주소라 에이전트를 다시 만들거나 공유 링크가 바뀌면 소스{' '}
+            <code>src/webparts/reportSorter/services/helperAgent.ts</code>의 <code>HELPER_AGENT_URL</code>을 고쳐 다시 배포합니다.
           </li>
           <li>
             채팅 보내기의 1:1 대화는 위임 권한 Chat.Read, 📅 모임 예약(모임 만들기·Outlook 바쁜 시간 보기)은 위임 권한 Calendars.ReadWrite, 학교 학사력 바로 읽기(모든 선생님의 이번 주 학사일정·당번 비고·아침 채팅)와 ⚙️ 관리 › 학사력 일정 넣기·되돌리기는 위임 권한 Calendars.ReadWrite.Shared(관리자 동의 필요. 학사력 계정이 전 교직원에게 일정을 공유해 두어야 하고, 읽는 분은 보기·넣는 분은 편집 권한), 1:1 대화의 내 메시지 삭제와 Teams 안 읽음 숫자 지우기(앱에서 읽으면 Teams에서도 읽음 처리)는 위임 권한 Chat.ReadWrite가 필요합니다. Entra 관리 센터 › 앱 등록 ›

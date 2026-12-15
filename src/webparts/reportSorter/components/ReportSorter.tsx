@@ -42,7 +42,7 @@ import { cleanKeys, homeOrder, nextMyOrder, tileSizeOf } from '../services/homeT
 import { FeedbackButton } from './Feedback';
 import { LOGO_URI } from './logo';
 import { tileVars } from './tint';
-import { Guide, GuideContext, HelpToggle, Rich } from './Guide';
+import { AskHelperLink, Guide, GuideContext, HelpToggle, Rich } from './Guide';
 import { isoDate } from '../services/dates';
 import { featureName } from '../services/guides';
 import { IDeptData, cleanDept, deptBadge, deptFile, myDeptSpaces, openableDept } from '../services/deptSpace';
@@ -808,6 +808,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                 ← 처음 화면
               </button>
             )}
+            {data && <AskHelperLink />}
             {data && <HelpToggle />}
             {only && props.onSignOut && (
               <button type="button" className={styles.navBtn} onClick={props.onSignOut} title="이 컴퓨터에서 로그아웃합니다(공용 컴퓨터)">
