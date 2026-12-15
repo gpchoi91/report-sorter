@@ -17,12 +17,16 @@ import {
   goReady,
   progress,
   withRecord,
-  yearRecords
+  yearRecords,
+  LEGACY_PAGE_NOTE,
+  RUNNER_MARK_NOTE
 } from './yearChecklist';
+import { RUNNER_MARK_FILE, cleanTaskConfig, runnerDowngradeText } from './graphRunner';
+import { legacyEditText } from './legacyWatch';
 import { FEATURE_TABS, featureTabs } from './guides';
 import { NEW_VERSION_TEXT, REQUIRED_SCOPES } from './version';
 import { buildHandoverXml, handoverFacts, handoverFileName, handoverParts, IHandoverInput, IHandoverRole, orderedSteps, roleStatus, xmlText } from './handoverDoc';
-import { ORIGIN_STALE_DAYS, ORIGIN_STALE_VERSIONS, ROLE_RECORD_FILE } from './adminRecord';
+import { ORIGIN_STALE_DAYS, ORIGIN_STALE_VERSIONS, ROLE_RECORD_FILE, handoverGuessText } from './adminRecord';
 import { LEGACY_VERSIONS_ADMIN_STEPS, SAVED_DIR, SAVED_NAME, USER_VERSIONS_BUTTON } from './savedMsgs';
 import { GUARD_FIELDS_TEXT, GUARD_LINKS_TEXT, REQUESTS_MANY, REQUESTS_MAX } from './roleGuard';
 import { REMIND_NOTICE_SAVED } from './dutyRemind';
@@ -1264,5 +1268,70 @@ describe('2.4.x 6회차 인수인계: 6회차에 바뀐 내용이 체크리스�
       expect(guides()).toContain(w);
     });
     expect(comp('AdminGuide.tsx')).toContain('관리자용 자세히');
+  });
+});
+
+describe('8회차 인수인계: 8회차에 바뀐 동작이 체크리스트·인수인계 문서·관리 안내·README에 있다', () => {
+  const ROOT = path.join(__dirname, '../../../..');
+  const src = (rel: string): string => fs.readFileSync(path.join(ROOT, rel), 'utf8');
+  const all = (id: string): string => {
+    const s = YEAR_STEPS.find((x) => x.id === id)!;
+    return [s.title, s.what, s.where, s.when || '', s.perms || '', ...(s.cautions || [])].join(' ');
+  };
+  const fact = (label: string): string =>
+    handoverFacts({ rootFolder: '보고서', feedbackEmail: 'boss@x.kr', dataFolder: 'D', appRootFolder: 'R' }).find((x) => x.label === label)!.value;
+  const guide = (): string => fs.readFileSync(path.join(COMPONENTS, 'AdminGuide.tsx'), 'utf8');
+
+  it('예전 쉐어포인트 웹 파트(2.3.6): 두 막대의 화면 글과 같은 말로 안내한다', () => {
+    const down = runnerDowngradeText(cleanTaskConfig({ runbookVersion: 11 }), { runbookVersion: GRAPH_RUNBOOK_VERSION })!;
+    expect(down).toContain('예전 SharePoint 페이지(앱 2.3.6)에서 실행기를 다시 준비하거나 저장한 것으로 보입니다');
+    expect(LEGACY_PAGE_NOTE).toContain('‘예전 SharePoint 페이지(앱 2.3.6)에서 실행기를 다시 준비하거나 저장한 것으로 보입니다’');
+    const leg = legacyEditText([{ name: 'a.xlsx', at: '2026-12-16T01:00:00Z' }])!;
+    expect(leg).toContain('예전 학생 파일이 통합 자료로 바꾼 뒤(');
+    expect(LEGACY_PAGE_NOTE).toContain('‘예전 학생 파일이 통합 자료로 바꾼 뒤(…)에 고쳐졌습니다’');
+    expect(src('src/webparts/reportSorter/components/LegacyFileBar.tsx')).toContain('text="확인했습니다"');
+    expect(LEGACY_PAGE_NOTE).toContain('‘확인했습니다’');
+    expect(all('deploy')).toContain(LEGACY_PAGE_NOTE);
+    expect(fact('예전 쉐어포인트 웹 파트(2.3.6)')).toContain(LEGACY_PAGE_NOTE);
+    expect(guide()).toContain('{LEGACY_PAGE_NOTE}');
+    expect(src('README.md')).toContain('쉐어포인트 페이지에 남은 예전 웹 파트는 앱 2.3.6 그대로');
+    // 예전 웹 파트가 열리는 'SharePoint'로 내려받기를 권하지 않음
+    expect(all('smoke')).not.toContain('웹 Teams나 SharePoint)');
+  });
+
+  it('실행기 준비 기록 파일과 빨간 막대', () => {
+    expect(RUNNER_MARK_FILE).toBe('관리자 기록/실행기 준비 기록.json');
+    expect(RUNNER_MARK_NOTE).toContain(`‘00. 앱 설정/${RUNNER_MARK_FILE}’`);
+    expect(all('runnerTasks')).toContain(RUNNER_MARK_NOTE);
+    expect(fact('예전 쉐어포인트 웹 파트(2.3.6)')).toContain(RUNNER_MARK_NOTE);
+    expect(guide()).toContain('{RUNNER_MARK_FILE}');
+  });
+
+  it('학생 정보 파일 맞춤 기록(classYears·classPending)과 2.4.0 학교 주의', () => {
+    ['classYears', 'classPending', '‘모두 맞춤’ 표시', '앱 2.4.0이 이미 처음 맞춤을 한 학교'].forEach((w) => {
+      expect(all('handover')).toContain(w);
+      expect(fact('폴더 권한')).toContain(w);
+    });
+    expect(all('studentDetails')).toContain('처음 잠글 때 건너뛴 반');
+    expect(guide()).toContain('&apos;모두 맞춤&apos; 표시');
+  });
+
+  it('기본 관리자 후보: 화면의 막대 글·단추와 같은 말', () => {
+    expect(handoverGuessText('x')).toContain('앞 기본 관리자로 보이는 분: x');
+    expect(src('src/webparts/reportSorter/components/AdminRoles.tsx')).toContain('text="앞 기본 관리자로 적기"');
+    [all('handover'), fact('기본 관리자(잠김 대비)'), guide()].forEach((t) => {
+      expect(t).toMatch(/앞 기본 관리자로 보이는 분/);
+      expect(t).toMatch(/앞 기본 관리자로 적기/);
+    });
+    expect(fact('기본 관리자(잠김 대비)')).not.toContain('지금 담당자가 한 번 더');
+    expect(fact('기본 관리자(잠김 대비)')).not.toContain('버전의 고친 분으로 앞 기본 관리자를 찾아 봄');
+  });
+
+  it('예전 커넥터 키, 내 설정 버전 글', () => {
+    [all('apiServer'), fact('API 서버(피클·Claude 연결)')].forEach((t) => expect(t).toContain('예전 커넥터 키'));
+    expect(src('api/src/pages.ts')).toContain('예전 커넥터 키');
+    expect(fact('소스와 배포')).toContain('‘⚙️ 내 설정’ 창 맨 아래');
+    expect(src('README.md')).toContain('`⚙️ 내 설정` 창 맨 아래');
+    expect(src('src/webparts/reportSorter/services/version.ts')).toContain('`편의 기능 ${version}`');
   });
 });
