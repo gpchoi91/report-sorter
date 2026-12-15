@@ -546,7 +546,7 @@ describe('앱에서: 설정 파일 명단은 믿지 않는다', () => {
     expect(mails(E.data.settings.duty!.managers!.lunch)).toEqual(['d@x']);
     // 관리자에게 안내 막대와 요청이 보인다
     const A = await open(g, 'a@x');
-    expect(A.mod.roleNoteInfo(A.data.me)).toEqual(expect.objectContaining({ key: 'requests', days: 7 }));
+    expect(A.mod.roleNoteInfo(A.data.me)).toEqual(expect.objectContaining({ key: expect.stringMatching(/^requests\|/), days: 7 }));
     const [req] = A.mod.roleStatus().requests;
     expect(req).toEqual(expect.objectContaining({ path: ['duty', 'managers', 'lunch'], byMail: 'd@x' }));
     expect(mails(req.want)).toEqual(['e@x']);
@@ -996,5 +996,182 @@ describe('3회차: 권한 명단 지키기 더하기', () => {
     expect(pickerWarning({ adminRole: true, admin: true, adminAfter: false, meBefore: true, meAfter: false, noMail: [] })).toMatch(/관리 화면을/);
     expect(pickerWarning({ adminRole: false, admin: false, adminAfter: false, meBefore: true, meAfter: false, noMail: [] })).toMatch(/이 기능을/);
     expect(pickerWarning({ adminRole: false, admin: true, adminAfter: true, meBefore: true, meAfter: false, noMail: [] })).toBeUndefined();
+  });
+});
+
+describe('4회차: 권한 명단 지키기 더하기', () => {
+  it('학교 자료 링크를 직접 고쳐도 보호한 값으로 읽는다(R3F-1)', async () => {
+    const g = new FakeDrive();
+    g.files.set(SETTINGS, JSON.stringify({ admins: [P('a@x')], files: { roster: 'https://s/roster.xlsx' } }));
+    await migrate(g);
+    expect((JSON.parse(g.versions[0].body) as IRoleRecord).guard!.files).toEqual(expect.objectContaining({ roster: 'https://s/roster.xlsx' }));
+    g.files.set(SETTINGS, JSON.stringify({ ...g.settings(), files: { roster: 'https://evil/mine.xlsx' } }));
+    const T = await open(g, 't@x');
+    expect(T.data.settings.files!.roster).toBe('https://s/roster.xlsx');
+  });
+
+  it('예전 보호값(링크 없음)이면 관리자에게 링크 보호를 다시 시작하라고 알린다(R3F-1)', async () => {
+    const g = new FakeDrive();
+    g.files.set(SETTINGS, JSON.stringify({ admins: [P('a@x')] }));
+    await migrate(g);
+    const cur = JSON.parse(g.versions[0].body) as IRoleRecord;
+    as(g, DEF);
+    g.tamper(DEF, cur.roles, ID(DEF));
+    g.versions[0].body = JSON.stringify({ ...cur, guard: { features: {}, depts: {}, homonyms: [] } });
+    const A = await open(g, 'a@x');
+    expect(A.mod.roleActions(A.data.me).guard).toBe(true);
+    expect(A.mod.roleNoteInfo(A.data.me)!.key).toBe('guard-files');
+  });
+
+  it('다음 기본 관리자를 정하면 지금 기본 관리자도 관리자 명단에 남아 배포 뒤에도 관리자다. 지정 전에 저장한 판은 인수 확인으로 세지 않는다(R3F-2)', async () => {
+    const g = new FakeDrive();
+    g.files.set(SETTINGS, JSON.stringify({ admins: [P('n@x')] }));
+    await migrate(g);
+    // n은 이미 관리자라 지정 전에 판을 남겼다
+    const N0 = await open(g, 'n@x');
+    await N0.mod.resaveRoles(asGraph(g), N0.data);
+    const boss = await open(g, DEF);
+    await boss.mod.setSuccessor(asGraph(g), boss.data, P('n@x'));
+    const admins = mails((JSON.parse(g.versions[0].body) as IRoleRecord).roles.admins);
+    expect(admins).toEqual(expect.arrayContaining(['n@x', DEF]));
+    const N = await open(g, 'n@x');
+    expect(N.mod.roleStatus().successorSaved).toBe(false);
+    expect(N.mod.roleActions(N.data.me).takeOver).toBe(true);
+    await N.mod.resaveRoles(asGraph(g), N.data);
+    expect((await open(g, 'n@x')).mod.roleStatus().successorSaved).toBe(true);
+    // 배포 뒤(기본 관리자 = n): 예전 기본 관리자도 관리자
+    const after = await open(g, DEF, { ...CFG, feedbackEmail: 'n@x' });
+    expect(after.mod.roleStatus().kind).toBe('record');
+    expect(adminOf(after.mod, after.data.settings, DEF)).toBe(true);
+  });
+
+  it('지정 지우기는 관리자 명단에서도 뺄지 고를 수 있다(R3F-14·R3C-11)', async () => {
+    const g = new FakeDrive();
+    g.files.set(SETTINGS, JSON.stringify({ admins: [P('a@x')] }));
+    await migrate(g);
+    let boss = await open(g, DEF);
+    await boss.mod.setSuccessor(asGraph(g), boss.data, P('n@x'));
+    boss = await open(g, DEF);
+    await boss.mod.setSuccessor(asGraph(g), boss.data, undefined);
+    let r = JSON.parse(g.versions[0].body) as IRoleRecord;
+    expect(r.successor).toBeUndefined();
+    expect(mails(r.roles.admins)).toContain('n@x');
+    boss = await open(g, DEF);
+    await boss.mod.setSuccessor(asGraph(g), boss.data, P('n@x'));
+    boss = await open(g, DEF);
+    await boss.mod.setSuccessor(asGraph(g), boss.data, undefined, { dropAdmin: true });
+    r = JSON.parse(g.versions[0].body) as IRoleRecord;
+    expect(mails(r.roles.admins)).not.toContain('n@x');
+    expect(mails(r.roles.admins)).toContain('a@x');
+  });
+
+  it('담당자는 관리자 명단을 요청으로도 바꿀 수 없다(R3F-4)', async () => {
+    const g = new FakeDrive();
+    g.files.set(SETTINGS, JSON.stringify({ admins: [P('a@x')], enrollment: { managers: [P('e@x')] } }));
+    await migrate(g);
+    const E = await open(g, 'e@x');
+    await expect(E.mod.saveSettingsAs(asGraph(g), E.data, { ...E.data.settings, admins: [P('a@x'), P('e@x')] }, 'admins', 'e')).rejects.toThrow(/관리자 명단은 관리자만/);
+    // 파일에 직접 적은 관리자 명단 요청은 읽을 때 버린다
+    g.files.set(SETTINGS, JSON.stringify({ ...g.settings(), roleRequests: [{ id: 'q', path: ['admins'], base: [], want: [P('e@x')], by: 'e', byMail: 'e@x', at: atOf('9') }] }));
+    const A = await open(g, 'a@x');
+    expect(A.mod.roleStatus().requests).toEqual([]);
+  });
+
+  it('명단 옮기기 전 담당자에게는 기본 관리자에게 부탁하라는 글을, 관리자에게는 할 일을 보인다(R3U-6)', async () => {
+    const g = new FakeDrive();
+    g.files.set(SETTINGS, JSON.stringify({ admins: [P('a@x')], enrollment: { managers: [P('e@x')] } }));
+    const E = await open(g, 'e@x');
+    expect(E.mod.roleEditBlock(E.data.me)).toMatch(/기본 관리자\(기본 선생님\)에게 '명단 옮기기 확인'을 부탁/);
+    const B = await open(g, DEF);
+    expect(B.mod.roleEditBlock(B.data.me)).toBe(B.mod.ROLES_ADOPT_FIRST_MSG);
+    expect(B.mod.roleEditBlock()).toBe(B.mod.ROLES_ADOPT_FIRST_MSG);
+  });
+
+  it('기본 관리자 판 뒤로 판이 많이 쌓이면 기본 관리자에게 다시 저장하라고 알린다(R3F-6)', async () => {
+    const g = new FakeDrive();
+    g.files.set(SETTINGS, JSON.stringify({ admins: [P('a@x')] }));
+    await migrate(g);
+    const cur = JSON.parse(g.versions[0].body) as IRoleRecord;
+    for (let i = 0; i < 50; i++) g.tamper('a@x', cur.roles, ID('a@x')); // 다른 관리자가 50번 저장
+    const B = await open(g, DEF);
+    expect(B.mod.roleStatus().originStale).toBe(true);
+    expect(B.mod.roleActions(B.data.me).resave).toBe(true);
+    expect(B.mod.roleNoteInfo(B.data.me)!.key).toBe('stale');
+    await B.mod.resaveRoles(asGraph(g), B.data);
+    // 가짜 드라이브의 판 시각(2026년 1월) 바로 뒤를 '지금'으로
+    const now = jest.spyOn(Date, 'now').mockReturnValue(Date.parse(atOf('60')));
+    try {
+      expect((await open(g, DEF)).mod.roleStatus().originStale).toBeFalsy();
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('판이 하나뿐이어도 라이브러리 판 기록이 꺼져 있으면 꺼진 것으로 본다(R3F-12)', async () => {
+    const g = new FakeDrive();
+    g.files.set(SETTINGS, JSON.stringify({ admins: [P('a@x')] }));
+    await migrate(g);
+    expect(g.versions).toHaveLength(1);
+    const spy = g as unknown as { sp: (...a: unknown[]) => Promise<unknown>; call: FakeDrive['call'] };
+    const call = g.call.bind(g);
+    spy.call = (async (m: string, p: string) =>
+      p === '/drives/D/items/R?$select=sharepointIds' ? { sharepointIds: { listId: 'L', siteUrl: 'https://s' } } : call(m, p)) as FakeDrive['call'];
+    spy.sp = async () => ({ EnableVersioning: false });
+    const A = await open(g, 'a@x');
+    expect(A.mod.roleStatus().versioningOff).toBe(true);
+    spy.sp = async () => ({ EnableVersioning: true });
+    expect((await open(g, 'a@x')).mod.roleStatus().versioningOff).toBeFalsy();
+  });
+
+  it('wasInRoleAt는 판 사슬 결과와 같다: 관리자 칸에는 기본 관리자도 들고, 사슬 앞 시각은 모른다(R3C-6)', async () => {
+    const g = new FakeDrive();
+    g.files.set(SETTINGS, JSON.stringify({ admins: [P('a@x')], enrollment: { managers: [P('e@x')] } }));
+    await migrate(g); // 1.0
+    const A = await open(g, 'a@x');
+    await A.mod.saveSettingsAs(asGraph(g), A.data, { ...A.data.settings, admins: [P('a@x'), P('b@x')] }, 'admins', 'a'); // 2.0
+    g.tamper('e@x', { admins: [P('a@x'), P('b@x'), P('e@x')], enrollment: { managers: [P('e@x')] } }, ID('e@x')); // 3.0 무시
+    const T = await open(g, 't@x');
+    expect(T.mod.roleChainSince()).toBe(atOf('1'));
+    const vs = g.versions.map((v) => ({ id: v.id, by: v.by, byId: v.byId, at: atOf(v.id) }) as IRoleVersion);
+    for (const h of [1.5, 2.5, 3.5]) {
+      const k = vs.findIndex((v) => Date.parse(v.at!) <= Date.parse(atOf(String(h))));
+      const t = await trustRoles(vs.slice(k), async (i) => JSON.parse(g.versions[k + i].body) as IRoleRecord, { mails: [DEF] });
+      for (const m of ['a@x', 'b@x', 'e@x']) expect([h, m, T.mod.wasInRoleAt(['admins'], m, atOf(String(h)))]).toEqual([h, m, mails(t!.rec.roles.admins).indexOf(m) >= 0]);
+      expect(T.mod.wasInRoleAt(['admins'], DEF, atOf(String(h)))).toBe(true);
+    }
+    expect(T.mod.wasInRoleAt(['admins'], DEF, atOf('0.5'))).toBeUndefined();
+  });
+
+  it('요청한 분 확인: 설정 파일 판 기록에서 요청이 처음 들어간 판의 고친 분과 견준다(R3F-4)', async () => {
+    const mod = app();
+    const t0 = Date.UTC(2026, 2, 3, 1);
+    const iso = (min: number): string => new Date(t0 + min * 60000).toISOString();
+    const body = (ids: string[]): ArrayBuffer => enc(JSON.stringify({ roleRequests: ids.map((id) => ({ id })) }));
+    // 최근 판부터: 3(d, 요청 있음) 2(x, 요청 q 처음) 1(요청 없음)
+    const rows = [
+      { id: '3.0', by: 'd@x', at: iso(10), ids: ['q', 'r'] },
+      { id: '2.0', by: 'x@x', at: iso(1), ids: ['q'] },
+      { id: '1.0', by: 'a@x', at: iso(-60), ids: [] }
+    ];
+    const graph = {
+      call: async (_m: string, p: string): Promise<unknown> => {
+        if (p.endsWith('?$select=id') && p.indexOf('/users/') < 0) return { id: 'S' };
+        if (p.indexOf('/items/S/versions?') >= 0)
+          return { value: rows.map((r) => ({ id: r.id, lastModifiedBy: { user: { email: r.by } }, lastModifiedDateTime: r.at })) };
+        if (p === '/drives/D/items/S/content') return body(rows[0].ids);
+        const m = /\/items\/S\/versions\/([^/]+)\/content$/.exec(p);
+        if (m) return body(rows.filter((r) => r.id === decodeURIComponent(m[1]))[0].ids);
+        const u = /^\/users\/([^?]+)\?\$select=id$/.exec(p);
+        if (u) return { id: ID(decodeURIComponent(u[1])) };
+        throw status(404);
+      }
+    } as unknown as Graph;
+    const d = { settingsLoc: LOC };
+    expect(await mod.requestAuthor(graph, d, { id: 'q', byMail: 'd@x', at: iso(0) })).toEqual({ state: 'other', by: 'x@x' });
+    expect(await mod.requestAuthor(graph, d, { id: 'q', byMail: 'x@x', at: iso(0) })).toEqual({ state: 'ok', by: 'x@x' });
+    expect(await mod.requestAuthor(graph, d, { id: 'r', byMail: 'd@x', at: iso(9) })).toEqual({ state: 'ok', by: 'd@x' });
+    // 적힌 때가 판 기록과 맞지 않으면(창 밖) 확인 못 함
+    expect(await mod.requestAuthor(graph, d, { id: 'q', byMail: 'x@x', at: iso(600) })).toEqual({ state: 'unknown' });
+    expect(await mod.requestAuthor(graph, d, { id: 'q', byMail: 'x@x', at: 'x' })).toEqual({ state: 'unknown' });
   });
 });

@@ -25,7 +25,7 @@ export const GRAD_FILE = '졸업생 계정 정리.json';
 
 export const GRAPH_RUNBOOK_NAME = 'rs-graph-tasks';
 /** 메일 그룹 runbook(1~5)과 겹치지 않게 6부터 */
-export const GRAPH_RUNBOOK_VERSION = 19;
+export const GRAPH_RUNBOOK_VERSION = 20;
 
 const SCRIPT = String.raw`<#
   __NAME__  RS_RUNBOOK_VERSION=__VERSION__
@@ -236,9 +236,12 @@ function Same-Person([string]$mail, $mails) {
 # version saved by the default admin (runner config defAdmin, written by the app from its deployed config; the baked-in
 # value only when an old config has none). Later versions saved by an admin of the list at that point are taken whole;
 # versions by anyone else may only change the M365 manager list they are on (never the admins). A version whose content
-# names a different writer than the version history is skipped (forged). No default admin version, a missing file or a
-# read error falls back to the lists in the runner config, which an admin saved from the app.
+# names a different writer than the version history is skipped (forged). A missing file falls back to the lists in the
+# runner config, which an admin saved from the app. No default admin version (trimmed by a version limit) or a read error
+# falls back to the runner config lists narrowed to the people still on the current role list (v20): an admin removed from
+# the role list is not trusted again just because the chain could not be checked.
 $script:trusted = $null
+$script:roleItemId = ''
 function Def-Admin() {
   $d = ''
   try { $d = Low ([string]$script:cfg.defAdmin) } catch { }
@@ -263,9 +266,10 @@ function Ver-Who($v) {
 # the writer the app put in the content differs from the version history (both known, none matching)
 function Ver-Forged($rec, $w) {
   $pairs = 0; $hit = 0
-  $cb = ''; $ci = ''
-  try { $cb = Low ([string]$rec.by); $ci = Low ([string]$rec.byId) } catch { }
-  if ($cb -and $w.by) { $pairs++; if ($cb -eq $w.by) { $hit++ } }
+  $cb = ''; $ci = ''; $ca = ''
+  try { $cb = Low ([string]$rec.by); $ci = Low ([string]$rec.byId); $ca = Low ([string]$rec.byAlt) } catch { }
+  # byAlt: the writer's sign-in name when it differs from the mail (either may be in the version history)
+  if ($cb -and $w.by) { $pairs++; if ($cb -eq $w.by -or ($ca -and $ca -eq $w.by)) { $hit++ } }
   if ($ci -and $w.byId) { $pairs++; if ($ci -eq $w.byId) { $hit++ } }
   return ($pairs -gt 0 -and $hit -eq 0)
 }
@@ -284,6 +288,7 @@ function Role-Chain([string]$def) {
   if ($m.s -eq 404) { return @{ why = 'role list missing' } }
   if ($m.s -ge 400 -or $m.s -eq 0) { throw ('read role list: ' + $m.s + ' ' + $m.e) }
   $id = [string]$m.b.id
+  $script:roleItemId = $id
   $vers = @(G-All ('/drives/' + $script:cfg.driveId + '/items/' + $id + '/versions?$select=id,lastModifiedBy,lastModifiedDateTime'))
   if ($vers.Count -eq 0) { $vers = @(@{ id = ''; lastModifiedBy = $m.b.lastModifiedBy }) }
   $load = {
@@ -299,13 +304,17 @@ function Role-Chain([string]$def) {
     return $null
   }
   $start = -1; $cur = $null
-  for ($i = 0; $i -lt $vers.Count -and $i -lt 200; $i++) {
+  for ($i = 0; $i -lt $vers.Count -and $i -lt 500; $i++) {
     $w = Ver-Who $vers[$i]
     if (-not (Ver-By $w @($def) $null)) { continue }
     $r = & $load $i
     if ($r -and -not (Ver-Forged $r $w)) { $start = $i; $cur = $r; break }
   }
-  if ($start -lt 0) { return @{ why = 'no version saved by the default admin' } }
+  if ($start -lt 0) {
+    $lat = $null
+    try { $lat = & $load 0 } catch { }
+    return @{ why = 'no version saved by the default admin'; latest = $lat }
+  }
   $admins = @(Role-Mails $cur.roles.admins)
   $mgrs = @(Role-Managers $cur)
   $loaded = 0
@@ -316,7 +325,7 @@ function Role-Chain([string]$def) {
     $isMgr = (-not $isDef) -and (-not $isAdmin) -and (Ver-By $w $mgrs $cur)
     if (-not ($isDef -or $isAdmin -or $isMgr)) { continue }
     $loaded++
-    if ($loaded -gt 80) { throw 'role list has too many versions to check' }
+    if ($loaded -gt 150) { throw 'role list has too many versions to check' }
     $r = & $load $i
     if (-not $r -or (Ver-Forged $r $w)) { continue }
     if ($isDef -or $isAdmin) {
@@ -331,17 +340,46 @@ function Role-Chain([string]$def) {
   if ($admins.Count -eq 0) { $admins = @($def) }
   return @{ admins = $admins; managers = $mgrs }
 }
+# The current content of the role list (not verified), or $null
+function Role-Latest() {
+  if (-not $script:roleItemId) { return $null }
+  $c = G 'GET' ('/drives/' + $script:cfg.driveId + '/items/' + $script:roleItemId + '/content') $null
+  if ($c.s -ge 400 -or $c.s -eq 0) { return $null }
+  $o = $c.b
+  if ($null -eq $o -and $c.raw) { try { $o = ConvertFrom-Json -InputObject $c.raw } catch { $o = $null } }
+  if ($o -and -not $o.roles -and $o.admins) { $o = @{ roles = @{ admins = @($o.admins) } } }
+  if ($o -and $o.roles) { return $o }
+  return $null
+}
+# The runner config lists, kept only for people still on the current (unverified) role list. The default admin always stays.
+# Narrowing only removes people, so an unverified role list can never add anyone.
+function Narrow-To($t, $rec, [string]$def) {
+  if (-not $rec -or -not $rec.roles) { return $t }
+  $ra = @(Role-Mails $rec.roles.admins)
+  $rm = @(Role-Managers $rec)
+  $a = @(@($t.admins) | Where-Object { ($ra -contains (Low ([string]$_))) -or ((Low ([string]$_)) -eq $def) })
+  if ($def -and -not ($a -contains $def)) { $a += $def }
+  $g = @(@($t.managers) | Where-Object { $rm -contains (Low ([string]$_)) })
+  return @{ admins = $a; managers = $g; source = ([string]$t.source + ' narrowed to the current role list') }
+}
 function Trusted-People() {
   if ($null -ne $script:trusted) { return $script:trusted }
   $t = @{ admins = @(People 'admins'); managers = @(People 'managers'); source = 'config' }
+  $def = ''
   try {
     $def = Def-Admin
     if ($script:cfg.settingsFolderId -and $FILE_ROLES -and $def) {
       $c = Role-Chain $def
       if ($c.admins) { $t = @{ admins = @($c.admins); managers = @($c.managers); source = 'record' } }
-      else { $t.source = 'config (' + [string]$c.why + ')' }
+      else {
+        $t.source = 'config (' + [string]$c.why + ')'
+        if ($c.latest) { $t = Narrow-To $t $c.latest $def }
+      }
     }
-  } catch { $t.source = 'config (role list unreadable: ' + [string]$_.Exception.Message + ')' }
+  } catch {
+    $t.source = 'config (role list unreadable: ' + [string]$_.Exception.Message + ')'
+    try { $t = Narrow-To $t (Role-Latest) $def } catch { }
+  }
   $script:trusted = $t
   return $t
 }
@@ -1841,7 +1879,7 @@ export const RUNBOOK_TEXT: { [k: string]: string } = {
   GRADE: '학년 ',
   CLASS: '반',
   FILESETTINGS: SETTINGS_FILE,
-  // 권한 명단(2.4.x, v19): 앱과 같은 판 사슬(기본 관리자 판에서 시작, 그 뒤 관리자 판)로 관리자·M365 담당자 명단을 정한다.
+  // 권한 명단(2.4.x, v19·v20): 앱과 같은 판 사슬(기본 관리자 판에서 시작, 그 뒤 관리자 판)로 관리자·M365 담당자 명단을 정한다.
   // 기본 관리자는 실행기 설정의 defAdmin(앱이 배포된 구성에서 적음)을 먼저 쓰고, 없을 때만 이 값(R2C-12)
   FILEROLES: ROLE_RECORD_FILE,
   DEFADMIN: DEFAULT_CONFIG.feedbackEmail || '',

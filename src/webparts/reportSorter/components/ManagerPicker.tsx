@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { DefaultButton, Dialog, DialogFooter, DialogType, MessageBar, MessageBarType, PrimaryButton } from '@fluentui/react';
-import { IAppConfig, IAppData, IAppSettings, IPerson, canWriteRoles, isAdmin, managerWho, noEmailPeople, roleEditBlock, saveSettingsAs } from '../services/config';
-import { pickerWarning } from '../services/roles';
+import { IAppConfig, IAppData, IAppSettings, IPerson, canWriteRoles, isAdmin, managerWho, noEmailPeople, roleEditBlock, roleStatus, saveSettingsAs } from '../services/config';
+import { pendingRequestNote, pickerWarning } from '../services/roles';
 import { IMyName, isMeStrict } from '../services/names';
 import { useSchoolAccounts } from './useSchoolAccounts';
 import { Graph } from '../services/graph';
@@ -45,8 +45,10 @@ export function ManagerPicker(props: {
   const who = props.who || own;
   const isMe = (p: IPerson): boolean => (p.email && p.email.trim() ? p.email.trim().toLowerCase() === myMail : who ? isMeStrict(p.name, who) : p.name === myName);
   const adminRole = props.settingsKey === 'admins';
-  const block = roleEditBlock();
+  const block = roleEditBlock(data.me);
   const direct = canWriteRoles(data.me);
+  // 이미 남긴 내 인수인계 요청(R3U-5: 다시 열었을 때 '요청 중'임을 알림)
+  const pending = direct ? undefined : pendingRequestNote(roleStatus().requests, data.settings, (s, l) => props.apply(s, l), myMail);
   const [requested, setRequested] = React.useState(false);
   if (block)
     return (
@@ -85,6 +87,8 @@ export function ManagerPicker(props: {
       }
       initial={props.current.slice()}
       minCount={adminRole ? 1 : 0}
+      saveText={direct ? undefined : '인수인계 요청 남기기'}
+      notice={pending}
       notifyLabel={direct ? '새로 들어온 선생님께 채팅으로 알리기' : undefined}
       flagNoEmail={adminRole}
       warn={(list) =>

@@ -22,14 +22,14 @@ import { IJsonTag, IStoreLocation, writeJsonIf } from './store';
  *
  * 고친 분(lastModifiedBy)을 믿을 수 있는 범위(R2C-7):
  *  - SharePoint는 편집 권한이 있는 분이 ValidateUpdateListItem(bNewDocumentUpdate) 등으로 지금 판의 '고친 분(Editor)'과
- *    '고친 때'를 다른 분으로 바꿔 적는 것을 막지 않는다. 그래서 편집 권한 = 고친 분을 꾸밀 수 있는 힘으로 본다.
+ *    '고친 때'를 다른 분으로 바꿔 적는 것을 막지 않는다. 그래서 편집 권한 = 고친 분을 속일 수 있는 힘으로 본다.
  *  - 그래서 3회차부터 이 파일의 편집 권한은 관리자·기본 관리자(와 지정된 다음 기본 관리자)에게만 준다(담당자 = 읽기, R2F-7).
  *    담당자의 스스로 인수인계는 설정 파일에 '인수인계 요청'으로 남기고 관리자가 확인해 반영한다(config.ts).
  *  - 값싼 확인 하나 더: 앱이 쓴 판의 내용에는 쓴 분의 메일·사용자 id(by·byId)가 들어 있다. 판의 고친 분과 내용의 쓴 분이
  *    맞지 않으면(앱으로 자기 이름으로 쓴 뒤 고친 분만 기본 관리자로 바꾼 판) 그 판은 받아들이지 않는다.
  *    내용까지 손으로 꾸민 판은 막지 못한다.
- *  - 남는 한계: 잠그기(사이트 소유자인 관리자가 앱을 한 번 열기) 전에는 설정 폴더에 편집 권한이 있는 누구나 판을 꾸밀 수 있다.
- *    잠그지 못하면 기본 관리자에게 안내가 뜬다. 관리자는 원래 모든 명단을 바꿀 수 있으므로 관리자가 꾸미는 것은 위험이 아니다.
+ *  - 남는 한계: 잠그기(사이트 소유자인 관리자가 앱을 한 번 열기) 전에는 설정 폴더에 편집 권한이 있는 누구나 판의 고친 분을 속일 수 있다.
+ *    잠그지 못하면 기본 관리자에게 안내가 뜬다. 관리자는 원래 모든 명단을 바꿀 수 있으므로 관리자가 속이는 것은 위험이 아니다.
  */
 export const ROLE_RECORD_FILE = '권한 명단.json';
 
@@ -49,12 +49,18 @@ export type IRoles = Pick<IAppSettings, 'admins' | 'classChangeManagers'> & {
  *  - features: 기능별 공개 범위(all > managers > admin)
  *  - depts: 부서 묶음(id, 없으면 'name:이름') → 부서 인원(메일 소문자, 메일 없으면 'name:이름')
  *  - homonyms: 같은 이름 연결표 줄('이름\u0001메일 소문자')
+ *  - files: 학교 자료 파일 링크(반 편성·담임 명단이 든 학생 통합 자료, 선생님 통합 자료, 학적변동 엑셀). 담임 판정의 원본이라
+ *    누가 자기 엑셀로 바꾸면 스스로 담임이 될 수 있다(R3F-1). 빈 글 = 링크 없음(기본 경로). 없으면(예전 보호값) 설정 파일 값 그대로
  */
 export interface IRoleGuard {
   features?: { [key: string]: GuardMode };
   depts?: { [dept: string]: string[] };
   homonyms?: string[];
+  files?: { [kind in GuardFileKind]?: string };
 }
+/** 보호하는 학교 자료 링크 종류(R3F-1) */
+export type GuardFileKind = 'roster' | 'schedule' | 'enroll';
+export const GUARD_FILE_KINDS: GuardFileKind[] = ['roster', 'schedule', 'enroll'];
 export type GuardMode = 'all' | 'managers' | 'admin';
 
 export interface IRoleRecord {
@@ -65,6 +71,8 @@ export interface IRoleRecord {
   at?: string;
   /** 쓴 분 메일(앱이 적음) */
   by?: string;
+  /** 쓴 분의 다른 메일(로그인 이름이 메일과 다를 때, R3C-13). 판의 고친 분이 by나 이것과 같으면 같은 분 */
+  byAlt?: string;
   /** 쓴 분 사용자 id(앱이 적음, R2C-7 확인용) */
   byId?: string;
   /** 권한을 넓히는 설정 칸의 믿을 수 있는 값(R2F-6). 없으면(예전 명단) 설정 파일 값을 그대로 쓴다 */
@@ -277,6 +285,7 @@ export function parseRoleRecord(raw: unknown): IRoleRecord | undefined {
     ids,
     ...(typeof raw.at === 'string' ? { at: raw.at } : {}),
     ...(typeof raw.by === 'string' ? { by: raw.by } : {}),
+    ...(typeof raw.byAlt === 'string' && raw.byAlt.trim() ? { byAlt: lower(raw.byAlt) } : {}),
     ...(typeof raw.byId === 'string' && /^[0-9a-f-]{8,64}$/i.test(raw.byId.trim()) ? { byId: lower(raw.byId) } : {}),
     ...(guard ? { guard } : {}),
     ...(succ && succ.length && lower(succ[0].email) ? { successor: { name: succ[0].name, email: lower(succ[0].email) } } : {})
@@ -307,6 +316,14 @@ function parseGuard(g: unknown): IRoleGuard | undefined {
     out.depts = d;
   }
   if (Array.isArray(g.homonyms)) out.homonyms = g.homonyms.filter((x): x is string => typeof x === 'string' && !!x.trim()).slice(0, 500);
+  if (isObj(g.files)) {
+    const f: { [kind in GuardFileKind]?: string } = {};
+    GUARD_FILE_KINDS.forEach((k) => {
+      const v = (g.files as Record<string, unknown>)[k];
+      f[k] = typeof v === 'string' ? v.trim().slice(0, 2000) : '';
+    });
+    out.files = f;
+  }
   return out;
 }
 
@@ -316,10 +333,11 @@ const same = (a: unknown, b: unknown): boolean => JSON.stringify(a === undefined
  * 내용의 쓴 분(by·byId)과 판의 고친 분이 어긋나는가(R2C-7). 견줄 수 있는 짝(둘 다 적힌 메일, 둘 다 적힌 id)이 하나라도 있고
  * 그 짝이 모두 다르면 어긋남. 견줄 짝이 없으면(옛 판·사람이 직접 만든 파일) 어긋나지 않은 것으로 본다.
  */
-export function authorMismatch(r: Pick<IRoleRecord, 'by' | 'byId'>, v: IRoleVersion): boolean {
+export function authorMismatch(r: Pick<IRoleRecord, 'by' | 'byId' | 'byAlt'>, v: IRoleVersion): boolean {
   const pairs: boolean[] = [];
   const by = lower(r.by);
-  if (by && v.by) pairs.push(by === v.by);
+  // 메일과 로그인 이름(UPN)이 다른 계정: 앱은 둘 다 적는다. 판의 고친 분이 어느 쪽이든 같은 분(R3C-13)
+  if (by && v.by) pairs.push(by === v.by || (!!r.byAlt && lower(r.byAlt) === v.by));
   if (r.byId && v.byId) pairs.push(lower(r.byId) === v.byId);
   return pairs.length > 0 && pairs.every((x) => !x);
 }
@@ -385,7 +403,19 @@ export interface IRoleTrust {
   readLatest: boolean;
   /** 이번에 거쳐 간 판마다 믿은 명단(오래된 것부터, 명단이 바뀐 판만). 연수 확인처럼 '그때 담당자였나'를 볼 때 */
   history: IRoleSnapshot[];
+  /** history가 시작된 판(사슬의 출발점인 기본 관리자 판). 이보다 앞 시각은 '모름'(R3C-6) */
+  since?: IVerMark;
+  /** 지금 믿는 다음 기본 관리자가 사슬에 처음 보인 판(지정한 판, 늦게 잡히면 그 뒤 판). 인수 확인은 이 판 뒤의 판만 센다(R3F-2) */
+  succFrom?: IVerMark;
 }
+
+/** 판 표시(id와 고친 때: 같은 id가 다시 쓰이는 일을 가리려고 때도 견준다) */
+export interface IVerMark {
+  id: string;
+  at?: string;
+}
+const markOf = (v: IRoleVersion): IVerMark => ({ id: v.id, ...(v.at ? { at: v.at } : {}) });
+const sameMark = (m: IVerMark | undefined, v: IRoleVersion): boolean => !!m && m.id === v.id && (m.at || '') === (v.at || '');
 
 /** 어느 판 때 믿은 명단 */
 export interface IRoleSnapshot {
@@ -403,7 +433,7 @@ export async function trustRoles(
   versions: IRoleVersion[],
   load: (i: number) => Promise<IRoleRecord | undefined>,
   origin: IRoleOrigin,
-  from?: { index: number; rec: IRoleRecord; latestOk: boolean }
+  from?: { index: number; rec: IRoleRecord; latestOk: boolean; since?: IVerMark; succFrom?: IVerMark }
 ): Promise<IRoleTrust | undefined> {
   const memo: { [i: number]: Promise<IRoleRecord | undefined> } = {};
   let readLatest = false;
@@ -414,10 +444,14 @@ export async function trustRoles(
   let cur: IRoleRecord | undefined;
   let latestOk = false;
   const history: IRoleSnapshot[] = [];
+  let since: IVerMark | undefined;
+  let succFrom: IVerMark | undefined;
   let start = versions.length - 1;
   if (from && from.index >= 0 && from.index < versions.length) {
     cur = from.rec;
     latestOk = from.latestOk;
+    since = from.since;
+    succFrom = from.succFrom;
     start = from.index - 1;
   } else {
     // 가장 최근의 기본 관리자 판보다 오래된 판은 볼 필요가 없다(그 판이 새 출발점)
@@ -451,12 +485,69 @@ export async function trustRoles(
     }
     if (i === 0) latestOk = ok;
     if (cur && (!before || !same(before.roles, cur.roles))) history.push({ at: v.at || '', roles: cur.roles });
+    if (cur && !before && !since) since = markOf(v);
+    // 다음 기본 관리자는 기본 관리자 판에서만 바뀐다: 바뀐(처음 보인) 판을 적어 둔다
+    if (cur && (before ? !same(before.successor, cur.successor) : !!cur.successor)) succFrom = cur.successor ? markOf(v) : undefined;
   }
-  return cur ? { rec: cur, latestOk, readLatest, history } : undefined;
+  return cur
+    ? { rec: cur, latestOk, readLatest, history, ...(since ? { since } : {}), ...(cur.successor && succFrom ? { succFrom } : {}) }
+    : undefined;
+}
+
+/**
+ * 판 사슬이 믿은 명단 기록(history, 오래된 것부터)으로 '그때(at) 이 메일이 이 칸에 있었나'(config.wasInRoleAt의 판정, R3C-6).
+ * since(사슬 시작 판의 때) 앞·기록 앞·이상한 시각은 모름(undefined). 관리자 칸에는 기본 관리자(originMails)도 늘 든다.
+ */
+export function roleAtTime(hist: IRoleSnapshot[], since: string | undefined, originMails: string[], path: string[], mail: string, at: string): boolean | undefined {
+  const m = String(mail || '').trim().toLowerCase();
+  const t = Date.parse(at);
+  if (!m || isNaN(t)) return undefined;
+  const s0 = since ? Date.parse(since) : NaN;
+  if (isFinite(s0) && t < s0) return undefined;
+  let hit: IRoleSnapshot | undefined;
+  for (const h of hist) {
+    const ht = Date.parse(h.at);
+    if (!isNaN(ht) && ht <= t) hit = h;
+  }
+  if (!hit) return undefined;
+  if (path.length === 1 && path[0] === 'admins' && originMails.indexOf(m) >= 0) return true;
+  return (cleanPeople(getAt(hit.roles, path)) || []).some((p) => String(p.email || '').trim().toLowerCase() === m);
 }
 
 function related(rec: IRoleRecord, v: IRoleVersion): boolean {
   return rolePaths(rec.roles).some((p) => inList(getAt(rec.roles, p), rec.ids, v));
+}
+
+/** 깨진 설정 파일 글에서 "admins": [ … ] 안의 이름·이메일만 건진다(못 찾으면 빈 목록) */
+export function salvageAdmins(raw: string): IPerson[] {
+  const at = raw.indexOf('"admins"');
+  if (at < 0) return [];
+  const open = raw.indexOf('[', at);
+  if (open < 0) return [];
+  const close = raw.indexOf(']', open);
+  const body = raw.slice(open, close < 0 ? undefined : close);
+  const out: IPerson[] = [];
+  (body.match(/\{[^{}]*\}?/g) || []).forEach((o) => {
+    const email = (o.match(/"email"\s*:\s*"([^"]+)"/) || [])[1];
+    const name = (o.match(/"name"\s*:\s*"([^"]+)"/) || [])[1];
+    if (email && email.indexOf('@') > 0) out.push({ name: name || email, email });
+  });
+  return out;
+}
+
+/** 명단 칸 이름(안내 문구용) */
+export function roleLabel(path: string[]): string {
+  const [a, b] = path;
+  if (a === 'admins') return '관리자';
+  if (a === 'classChangeManagers') return '수업 변경 담당자';
+  if (a === 'enrollment') return '학적변동 담당자';
+  if (a === 'm365') return 'M365 담당자';
+  if (a === 'duty') return '지도 당번 담당자';
+  if (a === 'training') return '연수 담당자';
+  if (a === 'deptSpaces') return '부서 공간 부서 관리자';
+  if (a === 'weeklyPlan' && b === 'posters') return '주간 계획 올리는 분';
+  if (a === 'weeklyPlan') return '주간 계획 부서 담당자';
+  return path.join('.');
 }
 
 // ---------------------------------------------------------------- 마지막으로 확인한 명단(기기·서버 기억)
@@ -537,16 +628,25 @@ interface IChainMemo {
   rec: IRoleRecord;
   latestOk: boolean;
   history: IRoleSnapshot[];
+  since?: IVerMark;
+  succFrom?: IVerMark;
 }
+const markIn = (m: unknown): IVerMark | undefined =>
+  isObj(m) && typeof m.id === 'string' && m.id ? { id: m.id, ...(typeof m.at === 'string' && m.at ? { at: m.at } : {}) } : undefined;
+/** 판 사슬 기억 열쇠(3회차 기억에는 출발점·후임 지정 판이 없어 4회차에서 바꿈: 한 번 처음부터 다시 따라감) */
+const CHAIN_KEY = 'rs-roles-chain2';
 /** 기억해 둘 지난 명단 수(연수 확인의 '그때 담당자'용) */
 const HISTORY_MAX = 40;
 function chainMemo(loc: IStoreLocation, itemId: string, origin: string): IChainMemo | undefined {
   try {
-    const raw = store.get(`rs-roles-chain|${locKey(loc)}|${itemId}|${origin}`);
+    const raw = store.get(`${CHAIN_KEY}|${locKey(loc)}|${itemId}|${origin}`);
     const m = raw ? (JSON.parse(raw) as IChainMemo) : undefined;
     const rec = m && parseRoleRecord(m.rec);
     const history = m && Array.isArray(m.history) ? m.history.filter((h) => isObj(h) && typeof h.at === 'string').map((h) => ({ at: h.at, roles: pickRoles(h.roles) })) : [];
-    return m && rec && m.upTo && typeof m.upTo.id === 'string' && m.upTo.id ? { upTo: m.upTo, rec, latestOk: !!m.latestOk, history } : undefined;
+    if (!m || !rec || !m.upTo || typeof m.upTo.id !== 'string' || !m.upTo.id) return undefined;
+    const since = markIn(m.since);
+    const succFrom = markIn(m.succFrom);
+    return { upTo: m.upTo, rec, latestOk: !!m.latestOk, history, ...(since ? { since } : {}), ...(succFrom ? { succFrom } : {}) };
   } catch {
     return undefined;
   }
@@ -578,8 +678,18 @@ export type RoleRead =
       versioningOff?: boolean;
       /** 거쳐 간 판마다 믿은 명단(오래된 것부터) */
       history?: IRoleSnapshot[];
-      /** 다음 기본 관리자가 이 파일을 한 번이라도 저장했는지(인수 확인, R2F-12) */
+      /** 다음 기본 관리자가 지정된 판 뒤에 이 파일을 저장했는지(인수 확인, R2F-12·R3F-2) */
       successorSaved?: boolean;
+      /** 거쳐 간 판 기록이 시작된 때(사슬 출발점 판의 고친 때). 이보다 앞은 '그때 담당자'를 모름 */
+      since?: string;
+      /**
+       * 기본 관리자가 저장한 판이 오래되었거나 많이 밀렸거나 판 기록에서 이미 사라짐(R3F-6).
+       * 라이브러리 판 수 제한·자동 정리로 그 판이 지워지면 이 기기의 기억이 없는 곳(새 기기·API 서버·실행기)에서 모든 권한이 멈춘다:
+       * 기본 관리자에게 '명단 다시 저장'을 알린다
+       */
+      originStale?: boolean;
+      /** 지금 판의 고친 분과 내용의 쓴 분이 달라 지금 판을 받아들이지 않음(R3C-13: 메일·로그인 이름이 다른 계정일 수 있음) */
+      latestMismatch?: boolean;
     }
   /** 파일이 없음(아직 옮기기 전이거나 지워짐·이름 바뀜) */
   | { kind: 'absent' }
@@ -678,9 +788,10 @@ export async function readRoleRecord(graph: Graph, loc: IStoreLocation, origin: 
     // 판 목록을 못 읽었는데 지금 판 하나만 보면 다른 관리자가 모두 빠진 명단이 굳을 수 있다(R1F-2): 읽기 실패로 본다
     return { kind: 'error', why: `권한 명단의 판 기록을 읽지 못했습니다. ${friendlyError(e)}` };
   }
-  // 판 기록이 정말 없으면(라이브러리 판 관리 꺼짐) 지금 판 하나만 본다
-  const versioningOff = !rows.length;
-  if (versioningOff) rows = [{ id: '', lastModifiedBy: meta.lastModifiedBy, lastModifiedDateTime: meta.lastModifiedDateTime }];
+  // 판 기록이 정말 없으면(라이브러리 판 관리 꺼짐) 지금 판 하나만 본다.
+  // Graph는 판 기록이 꺼져도 지금 판 하나를 돌려줄 수 있다: 판이 하나뿐이면 라이브러리 설정도 본다(R3F-12)
+  const versioningOff = !rows.length || (rows.length === 1 && (await versioningDisabled(graph, loc, itemId)));
+  if (!rows.length) rows = [{ id: '', lastModifiedBy: meta.lastModifiedBy, lastModifiedDateTime: meta.lastModifiedDateTime }];
   const versions = rows.map(rowOf);
   const latestBy = versions[0].by || versions[0].byId || '';
   // 판을 고친 분의 메일이 다르거나 빈 판이 있으면 기본 관리자 id도 구해 견준다
@@ -713,7 +824,12 @@ export async function readRoleRecord(graph: Graph, loc: IStoreLocation, origin: 
   const at = memo ? versions.findIndex((v) => v.id === memo.upTo.id && (v.at || '') === (memo.upTo.at || '')) : -1;
   let t: IRoleTrust | undefined;
   try {
-    t = await trustRoles(versions, load, o, memo && at >= 0 ? { index: at, rec: memo.rec, latestOk: memo.latestOk } : undefined);
+    t = await trustRoles(
+      versions,
+      load,
+      o,
+      memo && at >= 0 ? { index: at, rec: memo.rec, latestOk: memo.latestOk, since: memo.since, succFrom: memo.succFrom } : undefined
+    );
     if (t && memo && at >= 0) t = { ...t, history: memo.history.concat(t.history) };
     // 판 목록과 지금 내용을 따로 읽어, 그 사이 누가 저장했으면 지금 내용이 다른 분의 판으로 보일 수 있다: 한 번 더 읽는다
     if (t && t.readLatest) {
@@ -731,13 +847,72 @@ export async function readRoleRecord(graph: Graph, loc: IStoreLocation, origin: 
     const latest = await load(0).catch(() => undefined);
     return { kind: 'untrusted', tag, latestBy, ...(latest ? { latest } : {}), ...(versioningOff ? { versioningOff } : {}) };
   }
+  // 기억이 너무 커지지 않게 최근 것만 둔다. 잘라 내면 그 앞은 '모름'이 되게 출발점도 남은 첫 판으로 옮긴다
+  const cut = t.history.length > HISTORY_MAX;
   const history = t.history.slice(-HISTORY_MAX);
+  const since: IVerMark | undefined = cut ? { id: '', at: history[0].at } : t.since;
   keepGood(loc, t.rec, itemId);
   if (versions[0].id)
-    store.set(`rs-roles-chain|${locKey(loc)}|${itemId}|${originKey}`, JSON.stringify({ upTo: { id: versions[0].id, at: versions[0].at }, rec: t.rec, latestOk: t.latestOk, history }));
-  const succ = t.rec.successor;
-  const successorSaved = !!succ && versions.some((v) => inList([succ], t && t.rec.ids, v));
-  return { kind: 'record', rec: t.rec, latestOk: t.latestOk, tag, latestBy, history, ...(versioningOff ? { versioningOff } : {}), ...(succ ? { successorSaved } : {}) };
+    store.set(
+      `${CHAIN_KEY}|${locKey(loc)}|${itemId}|${originKey}`,
+      JSON.stringify({ upTo: { id: versions[0].id, at: versions[0].at }, rec: t.rec, latestOk: t.latestOk, history, since, succFrom: t.succFrom })
+    );
+  const rec = t.rec;
+  const succ = rec.successor;
+  const successorSaved = !!succ && savedAfter(versions, t.succFrom, (v) => inList([succ], rec.ids, v));
+  const latestMismatch = !t.latestOk && !!(await load(0).then((r) => !!r && authorMismatch(r, versions[0])).catch(() => false));
+  return {
+    kind: 'record',
+    rec,
+    latestOk: t.latestOk,
+    tag,
+    latestBy,
+    history,
+    ...(since && since.at ? { since: since.at } : {}),
+    ...(versioningOff ? { versioningOff } : {}),
+    ...(succ ? { successorSaved } : {}),
+    ...(!versioningOff && originStale(versions, o) ? { originStale: true } : {}),
+    ...(latestMismatch ? { latestMismatch } : {})
+  };
+}
+
+/** 표시한 판(mark)보다 뒤에(최근에) 이 조건의 판이 있는가. 그 판이 목록에서 사라졌으면 고친 때로 견준다. 표시가 없으면 false */
+export function savedAfter(versions: IRoleVersion[], mark: IVerMark | undefined, ok: (v: IRoleVersion) => boolean): boolean {
+  if (!mark) return false;
+  const cut = versions.findIndex((v) => sameMark(mark, v));
+  const t = mark.at ? Date.parse(mark.at) : NaN;
+  return versions.some((v, i) => (cut >= 0 ? i < cut : isFinite(t) && Date.parse(v.at || '') > t) && ok(v));
+}
+
+/** 기본 관리자 판을 다시 저장하라고 알릴 기준(R3F-6): 그 판 뒤로 쌓인 판 수, 그 판이 저장된 지 지난 날 */
+export const ORIGIN_STALE_VERSIONS = 50;
+export const ORIGIN_STALE_DAYS = 120;
+
+/**
+ * 기본 관리자가 저장한 가장 최근 판이 판 기록에서 사라졌거나(판 수 제한·자동 정리), 그 뒤로 판이 많이 쌓였거나, 오래되었는가.
+ * 사라지면 판 사슬의 출발점이 없어 처음 여는 기기·API·실행기에서 모든 권한이 멈춘다.
+ */
+export function originStale(versions: IRoleVersion[], o: IRoleOrigin, now: number = Date.now()): boolean {
+  const i = versions.findIndex((v) => isOrigin(o, v));
+  if (i < 0) return true;
+  if (i >= ORIGIN_STALE_VERSIONS) return true;
+  const t = Date.parse(versions[i].at || '');
+  return isFinite(t) && now - t > ORIGIN_STALE_DAYS * 24 * 3600 * 1000;
+}
+
+/** 판이 하나뿐일 때: 라이브러리 판 기록이 꺼져 있는지 SharePoint 설정으로 확인(R3F-12). 읽지 못하면 false(켜진 것으로 봄) */
+async function versioningDisabled(graph: Graph, loc: IStoreLocation, itemId: string): Promise<boolean> {
+  try {
+    const sp = (graph as Partial<Pick<Graph, 'sp'>>).sp;
+    if (typeof sp !== 'function') return false;
+    const it = await graph.call<{ sharepointIds?: { listId?: string; siteUrl?: string } }>('GET', `/drives/${loc.driveId}/items/${itemId}?$select=sharepointIds`);
+    const ids = it && it.sharepointIds;
+    if (!ids || !ids.listId || !ids.siteUrl) return false;
+    const lib = await sp.call(graph, ids.siteUrl, 'GET', `web/lists(guid'${ids.listId}')?$select=EnableVersioning`, undefined, undefined, true);
+    return !!lib && (lib as { EnableVersioning?: boolean }).EnableVersioning === false;
+  } catch {
+    return false;
+  }
 }
 
 /**

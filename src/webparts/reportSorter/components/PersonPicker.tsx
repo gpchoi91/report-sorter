@@ -26,12 +26,17 @@ interface IProps {
   showEmail?: boolean;
   /** 후보 줄 꼬리표(예: 계정 연결 창의 '이미 연결: 김영수(국어)') */
   tagOf?: (email: string) => string | undefined;
+  /** 저장 단추 글(기본 '저장'). 인수인계 요청처럼 바로 바뀌지 않을 때 하는 일을 말한다(R3U-5) */
+  saveText?: string;
+  /** 맨 위 안내 한 줄(예: 이미 남긴 인수인계 요청) */
+  notice?: string;
   onSave: (list: IPerson[], notify: boolean) => Promise<void>;
   onDismiss: () => void;
 }
 
 /** 선생님을 이름으로 찾아 넣고 빼는 대화상자(담당자 바꾸기 등) */
 export function PersonPicker(props: IProps): React.ReactElement {
+  const saveText = props.saveText || '저장';
   const { graph, data, config } = props;
   const [list, setList] = React.useState<IPerson[]>(props.initial);
   const [teachers, setTeachers] = React.useState<ITeacher[] | undefined>();
@@ -82,6 +87,11 @@ export function PersonPicker(props: IProps): React.ReactElement {
       modalProps={{ isBlocking: true, className: styles.reqDialog }}
       minWidth={360}
     >
+      {props.notice && (
+        <MessageBar messageBarType={MessageBarType.info} isMultiline styles={{ root: { marginBottom: 8 } }}>
+          {props.notice}
+        </MessageBar>
+      )}
       <div className={styles.selChips} style={{ marginBottom: 10 }}>
         {list.length === 0 && <span className={styles.muted}>{props.single ? '아직 고르지 않았습니다. 아래에서 찾아 골라 주세요.' : '아무도 없습니다. 아래에서 찾아 넣어 주세요.'}</span>}
         {list.map((p, i) => {
@@ -150,7 +160,7 @@ export function PersonPicker(props: IProps): React.ReactElement {
       )}
       {warning && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline>
-          {warning} 그래도 저장하려면 [그래도 저장]을 눌러 주세요.
+          {warning} {props.saveText ? `그래도 하려면 [그래도 ${saveText}] 단추를 눌러 주세요.` : '그래도 저장하려면 [그래도 저장]을 눌러 주세요.'}
         </MessageBar>
       )}
       {loadErr && (
@@ -164,7 +174,11 @@ export function PersonPicker(props: IProps): React.ReactElement {
         </MessageBar>
       )}
       <DialogFooter>
-        <PrimaryButton text={saving ? '저장 중...' : warning ? '그래도 저장' : '저장'} disabled={saving || list.length < min} onClick={save} />
+        <PrimaryButton
+          text={saving ? `${saveText} 중...` : props.saveText ? (warning ? `그래도 ${saveText}` : saveText) : warning ? '그래도 저장' : '저장'}
+          disabled={saving || list.length < min}
+          onClick={save}
+        />
         <DefaultButton text="취소" disabled={saving} onClick={props.onDismiss} />
       </DialogFooter>
     </Dialog>

@@ -3,7 +3,7 @@ import { DUTY_KINDS, dutyManagers } from './duty';
 import { deptList, deptManagers, withManagers } from './training';
 import { deptSpaces } from './deptSpace';
 import { wpDepts, wpSettings, withWp, withWpDept } from './weeklyPlan';
-import { IRoles, cleanPeople, getAt, roleDiff, rolePaths } from './adminRecord';
+import { IRoles, cleanPeople, getAt, pickRoles, roleDiff, rolePaths } from './adminRecord';
 
 export interface IRoleRow {
   /** 설정 키(settings.changes의 열쇠와 같음) */
@@ -175,4 +175,44 @@ export function pickerWarning(o: { adminRole: boolean; admin: boolean; adminAfte
   // 이메일 없이 이름만 있는 관리자 항목은 적용되지 않는다(동명이인 권한 상승 막기)
   const noMail = o.adminRole && o.noMail.length ? `${o.noMail.join(', ')} 선생님은 이메일이 없어 관리자로 적용되지 않습니다. 목록에서 다시 골라 주세요.` : '';
   return [self, noMail].filter(Boolean).join(' ') || undefined;
+}
+
+// ---------------------------------------------------------------- 담당자·권한 화면 글(4회차: 시험할 수 있게 여기 둠)
+
+/** 다음 기본 관리자 정하기 확인 글(R3U-10: 이름 받침과 상관없게, '이분') */
+export function successorAskText(p: IPerson): string {
+  return `다음 기본 관리자: ${p.name}(${p.email || '이메일 없음'})\n이분으로 정할까요? 관리자 명단에도 함께 들어갑니다.`;
+}
+
+/** 인수인계 요청을 남긴 분 표시(R3C-7·R3F-4): 설정 파일에 적힌 이름은 누구나 쓸 수 있어 판 기록으로 확인한 결과를 함께 */
+export function requestWhoText(r: { by: string; byMail: string }, author?: { state: 'ok' | 'other' | 'unknown'; by?: string }): { text: string; warn: boolean } {
+  const named = r.by || r.byMail || '알 수 없음';
+  if (!author) return { text: `${named}(확인 중…)`, warn: false };
+  if (author.state === 'ok') return { text: `${named}(설정 파일 판 기록으로 확인함)`, warn: false };
+  if (author.state === 'other')
+    return { text: `${named}(파일에 적힌 이름) ⚠ 설정 파일 판 기록에는 ${author.by || '다른 분'}이(가) 남긴 것으로 나옵니다. 반영하지 마세요.`, warn: true };
+  return { text: `${named}(파일에 적힌 이름, 판 기록으로 확인하지 못함) ⚠ 요청한 분께 직접 확인한 뒤 반영해 주세요.`, warn: true };
+}
+
+/**
+ * 담당자 바꾸기 창을 다시 열었을 때 내가 이미 남긴 인수인계 요청 안내(R3U-5). 없으면 undefined.
+ * apply = 그 창이 명단을 설정에 끼우는 함수(어느 칸인지 알아내는 데 씀)
+ */
+export function pendingRequestNote(
+  requests: { path: string[]; want: IPerson[]; byMail: string; at: string }[],
+  settings: IAppSettings,
+  apply: (s: IAppSettings, l: IPerson[]) => IAppSettings,
+  myMail: string
+): string | undefined {
+  const me = String(myMail || '').trim().toLowerCase();
+  if (!me) return undefined;
+  const probe = roleDiff(pickRoles(settings), pickRoles(apply(settings, [{ name: '\u0001', email: 'probe@invalid' }]))).map((d) => d.path.join('\u0001'));
+  const mine = requests.filter((r) => r.byMail === me && probe.indexOf(r.path.join('\u0001')) >= 0);
+  const r = mine[mine.length - 1];
+  if (!r) return undefined;
+  const d = new Date(r.at);
+  const when = isNaN(d.getTime()) ? '앞서' : `${d.getMonth() + 1}월 ${d.getDate()}일에`;
+  const now = (cleanPeople(getAt(pickRoles(settings), r.path)) || []).map((p) => p.name).join(', ') || '없음';
+  const want = r.want.map((p) => p.name).join(', ') || '없음';
+  return `${when} 남긴 요청(${now} → ${want})이 관리자 반영을 기다리고 있습니다. 새로 남기면 그 요청을 바꿉니다.`;
 }
