@@ -42,7 +42,6 @@ import {
   dayLabel,
   mergeClassStudents,
   IRosterChange,
-  RosterMark,
   applyEnrollment,
   foundKey,
   guessStudentUpn,
@@ -50,9 +49,13 @@ import {
   unmatchedMoves,
   isActive,
   IEnrollMove,
-  normPhone,
   sameStudent,
   cleanCellText,
+  STUDENT_EDIT_KEYS,
+  STUDENT_EDIT_LABEL,
+  StudentEditValues,
+  planStudentEdit,
+  studentEditOf,
   studentLines,
   telHref,
   textHtml,
@@ -1082,8 +1085,10 @@ function withStudent(ctx: IMyClassCtx, s: IClassStudent, patch: Partial<IStudent
   return base.sort((a, b) => a.num - b.num);
 }
 
-function EditStudent(props: { ctx: IMyClassCtx; s: IClassStudent; renamedFrom?: string; gone?: boolean; onClose: () => void; onSaved: (msg: string) => void }): React.ReactElement {
+export function EditStudent(props: { ctx: IMyClassCtx; s: IClassStudent; renamedFrom?: string; gone?: boolean; onClose: () => void; onSaved: (msg: string) => void }): React.ReactElement {
   const { ctx, s } = props;
+  // 창을 연 때(또는 마지막으로 맞춘 때)의 값: 저장할 때 바뀐 칸만 고르고, 그사이 다른 곳에서 고친 칸을 덮어쓰지 않게(12회차 R12U-4)
+  const openRef = React.useRef<StudentEditValues>(studentEditOf(s));
   const [phone, setPhone] = React.useState(s.phone || '');
   const [parent, setParent] = React.useState(s.parentPhone || '');
   const [note, setNote] = React.useState(s.note || '');
@@ -1092,17 +1097,55 @@ function EditStudent(props: { ctx: IMyClassCtx; s: IClassStudent; renamedFrom?: 
   const [err, setErr] = React.useState<string | undefined>();
   /** '파일 다시 읽기' 뒤 안내(R10X-5) */
   const [okNote, setOkNote] = React.useState<string | undefined>();
+  /** 양쪽에서 고친 칸(다른 곳의 값). 있으면 저장을 멈추고 알린다(R12U-4) */
+  const [clash, setClash] = React.useState<{ key: keyof StudentEditValues; theirs: string }[]>([]);
+  const mineNow = (): StudentEditValues => studentEditOf({ phone, parentPhone: parent, note, mark });
+  const setField = (k: keyof StudentEditValues, v: string): void => {
+    if (k === 'phone') setPhone(v);
+    else if (k === 'parentPhone') setParent(v);
+    else if (k === 'note') setNote(v);
+    else setMark(v);
+  };
+  /** 다른 곳의 새 값으로 맞춤: 내가 고치지 않은 칸은 새 값으로 다시 채우고, 고친 칸은 내 값을 둔 채 기준만 새 값으로 */
+  const rebase = (fresh: StudentEditValues): void => {
+    const mine = mineNow();
+    STUDENT_EDIT_KEYS.forEach((k) => {
+      if (mine[k] === openRef.current[k] && fresh[k] !== mine[k]) setField(k, fresh[k]);
+    });
+    openRef.current = fresh;
+  };
+  // '파일 다시 읽기'로 이 학생 값이 바뀌었으면(이름이 바뀐 경우 포함) 고치지 않은 칸을 새 값으로 다시 채운다(R12U-4)
+  const freshKey = STUDENT_EDIT_KEYS.map((k) => studentEditOf(s)[k]).join('\u0001');
+  React.useEffect(() => {
+    const fresh = studentEditOf(s);
+    if (STUDENT_EDIT_KEYS.some((k) => fresh[k] !== openRef.current[k])) rebase(fresh);
+  }, [freshKey]);
   const save = async (): Promise<void> => {
     setBusy(true);
     setErr(undefined);
     setOkNote(undefined);
+    setClash([]);
     try {
       // 저장 직전 최신 파일을 다시 읽어 그사이 다른 기기에서 고친 것을 덮지 않게
       // 권한이 없거나 앱이 읽지 못하는 줄이 있으면 저장하지 않음(C-2)
       const latest = await readDetailForSave(ctx.graph, ctx.data.settingsLoc, ctx.year, ctx.hr.grade, ctx.hr.cls, 'students', ctx.detail);
+      const row = latest.state === 'ok' ? latest.students.find((x) => sameStudent(x, s)) : undefined;
+      const theirs = row ? studentEditOf(row) : undefined;
+      // 내가 바꾼 칸만 저장한다. 같은 칸을 다른 곳에서도 다른 값으로 바꿨으면 아무것도 저장하지 않고 멈춘다(R12U-4)
+      const plan = planStudentEdit(openRef.current, mineNow(), theirs);
+      if (plan.conflicts.length) {
+        setClash(plan.conflicts);
+        // 다시 누르면 내 값으로 저장되게 기준을 파일 값으로 옮기고, 내가 고치지 않은 칸은 파일 값으로 채운다
+        if (theirs) rebase(theirs);
+        return;
+      }
+      if (!plan.changed.length) {
+        props.onSaved(`${s.name} 학생 정보에서 바뀐 칸이 없어 저장하지 않았습니다.`);
+        return;
+      }
       // 파일이 아직 없으면 새로 만든다(1.70.0부터 반별 권한을 걸지 않음)
       const fresh: IMyClassCtx = { ...ctx, detail: latest };
-      const list = withStudent(fresh, s, { phone: normPhone(phone), parentPhone: normPhone(parent), note: note.trim(), mark: (mark || undefined) as RosterMark | undefined });
+      const list = withStudent(fresh, s, plan.patch);
       await ctx.saveStudents(list, latest.state === 'ok' ? latest.counsels : [], latest);
       audit('myclass', '학생 정보 고치기', 1, `${ctx.hr.grade}-${ctx.hr.cls}`);
       props.onSaved(`${s.name} 학생 정보를 저장했습니다.`);
@@ -1112,6 +1155,14 @@ function EditStudent(props: { ctx: IMyClassCtx; s: IClassStudent; renamedFrom?: 
       setBusy(false);
     }
   };
+  /** 다른 곳에서 고친 값으로 칸 채우기(양쪽에서 고쳤을 때) */
+  const takeTheirs = (): void => {
+    clash.forEach((c) => setField(c.key, c.theirs));
+    setClash([]);
+  };
+  const shown = (k: keyof StudentEditValues, v: string): string => (v ? (k === 'mark' ? (v === '빠짐' ? '반에서 빼기' : '반에 남기기') : v) : '(빈칸)');
+  // 학생을 찾지 못했으면 칸을 고칠 수 없게 하고, '다시 해 주세요' 안내는 감춘다(빨간 안내 하나만, R12U-5)
+  const locked = !!props.gone;
   return (
     <Sheet
       title={`✏️ ${s.num}번 ${s.name}`}
@@ -1123,7 +1174,7 @@ function EditStudent(props: { ctx: IMyClassCtx; s: IClassStudent; renamedFrom?: 
           <button type="button" className={styles.folderBtn} onClick={props.onClose} disabled={busy}>
             닫기
           </button>
-          <PrimaryButton text={busy ? '저장하는 중...' : '저장'} onClick={() => save()} disabled={busy || !!props.gone} />
+          <PrimaryButton text={busy ? '저장하는 중...' : '저장'} onClick={() => save()} disabled={busy || locked} />
         </>
       }
     >
@@ -1132,7 +1183,7 @@ function EditStudent(props: { ctx: IMyClassCtx; s: IClassStudent; renamedFrom?: 
           {err}
         </MessageBar>
       )}
-      {okNote && (
+      {okNote && !locked && (
         <MessageBar messageBarType={MessageBarType.info} isMultiline onDismiss={() => setOkNote(undefined)}>
           {okNote}
         </MessageBar>
@@ -1142,12 +1193,18 @@ function EditStudent(props: { ctx: IMyClassCtx; s: IClassStudent; renamedFrom?: 
           setOkNote(ok ? t : undefined);
         }} />
       <ReopenNote renamedFrom={props.renamedFrom} gone={props.gone} name={s.name} />
+      {clash.length > 0 && !locked && (
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline>
+          이 창을 연 뒤 다른 곳에서 이 학생의 {clash.map((c) => `${STUDENT_EDIT_LABEL[c.key]}을(를) '${shown(c.key, c.theirs)}'(으)로`).join(', ')} 바꿨습니다. 덮어쓰지 않도록 아무것도 저장하지 않았습니다. 내 값으로 바꾸려면
+          &apos;저장&apos;을 한 번 더 누르고, 다른 곳의 값으로 두려면 <Link onClick={takeTheirs}>다른 곳의 값으로 칸 채우기</Link>를 누릅니다(고친 다른 칸이 있으면 그 뒤 저장). 내가 고치지 않은 칸은 다른 곳의 값으로 채웠습니다.
+        </MessageBar>
+      )}
       <TextField label="MS 계정" value={s.email || BLANK_CELL} readOnly borderless />
       {!!s.senAccount && <TextField label="센스쿨 계정" value={s.senAccount} readOnly borderless />}
-      <TextField label="학생 전화" value={phone} onChange={(_, v) => setPhone(v || '')} placeholder="010-0000-0000" />
-      <TextField label="보호자 전화" value={parent} onChange={(_, v) => setParent(v || '')} placeholder="010-0000-0000" />
-      <TextField label="비고" value={note} onChange={(_, v) => setNote((v || '').slice(0, 200))} multiline autoAdjustHeight />
-      <div style={{ marginTop: 10 }}>
+      <TextField label="학생 전화" value={phone} readOnly={locked} onChange={(_, v) => setPhone(v || '')} placeholder="010-0000-0000" />
+      <TextField label="보호자 전화" value={parent} readOnly={locked} onChange={(_, v) => setParent(v || '')} placeholder="010-0000-0000" />
+      <TextField label="비고" value={note} readOnly={locked} onChange={(_, v) => setNote((v || '').slice(0, 200))} multiline autoAdjustHeight />
+      <fieldset disabled={locked} style={{ marginTop: 10, border: 0, padding: 0, minWidth: 0 }}>
         <div className={styles.sectionTitle}>우리 반 명단</div>
         <Segment
           items={[
@@ -1161,7 +1218,7 @@ function EditStudent(props: { ctx: IMyClassCtx; s: IClassStudent; renamedFrom?: 
         <p className={styles.muted} style={{ margin: '4px 0 0' }}>
           보통은 학적변동 엑셀의 전입·전출을 따릅니다. 엑셀에 아직 없거나 잘못 적혀 있을 때만 직접 정해 주세요. 빠진 학생은 출결 알림·채팅 받는 사람에서 빠집니다.
         </p>
-      </div>
+      </fieldset>
       <p className={styles.muted}>MS 계정·센스쿨 계정·생년월일은 관리자가 올린 명단을 따릅니다.</p>
     </Sheet>
   );
@@ -1240,7 +1297,7 @@ function CounselSheet(props: { ctx: IMyClassCtx; s: IClassStudent; renamedFrom?:
           {err}
         </MessageBar>
       )}
-      {okNote && (
+      {okNote && !props.gone && (
         <MessageBar messageBarType={MessageBarType.info} isMultiline onDismiss={() => setOkNote(undefined)}>
           {okNote}
         </MessageBar>
@@ -1254,7 +1311,7 @@ function CounselSheet(props: { ctx: IMyClassCtx; s: IClassStudent; renamedFrom?:
         <TextField label="날짜" type="date" value={date} onChange={(_, v) => setDate(v || isoDate())} styles={{ root: { width: 160 } }} />
         <AppComboBox label="구분" selectedKey={kind} options={COUNSEL_KINDS.map((k) => ({ key: k, text: k }))} onChange={(_, o) => o && setKind(String(o.key))} styles={{ root: { width: 140 } }} />
       </div>
-      <TextField label="내용" multiline rows={4} value={text} onChange={(_, v) => setText((v || '').slice(0, 2000))} />
+      <TextField label="내용" multiline rows={4} value={text} readOnly={!!props.gone} onChange={(_, v) => setText((v || '').slice(0, 2000))} />
       <div style={{ marginTop: 8 }}>
         <PrimaryButton text={busy ? '저장하는 중...' : '기록 더하기'} disabled={busy || loading || !text.trim() || counselStuck || !!props.gone} onClick={() => add()} />
         {counselStuck && <p className={styles.badText}>{STUCK_SHORT} 위 안내의 줄을 고친 뒤 다시 불러와 주세요.</p>}

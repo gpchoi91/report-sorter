@@ -2975,7 +2975,7 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
         <details className={styles.muted} style={{ marginBottom: 6 }}>
           <summary>주말 당번·다시 예약할 때</summary>
           <ul style={{ margin: '4px 0', paddingLeft: 18 }}>
-            <li>토요 등교 같은 주말 당번의 당일 알림은 그날(토·일) 아침에 &lsquo;오늘 당번입니다&rsquo;로 갑니다(예약 알림 흐름이 주말에도 돕니다).</li>
+            <li>토요 등교 같은 주말 당번의 당일 알림은 그날(토·일) 아침에 &lsquo;오늘 당번입니다&rsquo;로 갑니다(예약 알림은 주말에도 갑니다).</li>
             <li>다시 예약하면 이 기간에 예전에 다른 &lsquo;며칠 전&rsquo;으로 건 알림과 쉬는 날이 된 날의 알림(보내기 전)은 지우고 이번에 고른 것만 남깁니다.</li>
             <li>이번에 뺀 선생님께 예전에 건 알림이 있으면 함께 지울지 따로 묻습니다.</li>
             <li>안내 문구를 바꾼 뒤 같은 기간으로 &lsquo;예약하기&rsquo;를 한 번 더 누르면 내일 이후 알림이 새 문구로 바뀝니다(취소할 필요 없음). 당번표를 고쳐 저장한 날도 내일 이후 알림이 저절로 새 문구로 바뀝니다. 오늘 갈 알림은 어느 쪽이든 그대로 갑니다.</li>
@@ -3025,9 +3025,12 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
           <DefaultButton text="이 기간 예약 모두 취소" disabled={busy || !Array.isArray(items) || !items.some((x) => !x.sent)} onClick={cancelAll} />
         </div>
         <h4 style={{ margin: '12px 0 6px' }}>이 기간 예약 현황</h4>
-        <p className={styles.muted} style={{ margin: '0 0 6px' }}>
-          실제 보낸 시각·못 보낸 줄·다시 보내기는 아래 &lsquo;예약 확인·보낸 기록&rsquo;에서 알림 날로 봅니다.
-        </p>
+        {/* 요약 한 줄 + 날마다 표는 펼쳐 보기(R11U-13·R12U-13). 실제 보낸 시각·다시 보내기는 아래 기록에서 */}
+        {Array.isArray(items) && items.length > 0 && (
+          <p className={styles.muted} style={{ margin: '0 0 6px' }} data-duty-remind-summary="">
+            {dutyRemindSummary(items, ctx.today)} 실제 보낸 시각·다시 보내기는 아래 &lsquo;📋 예약 확인·보낸 기록&rsquo;에서 알림 날로 봅니다.
+          </p>
+        )}
         {items === undefined && <Spinner size={SpinnerSize.small} label="예약 알림을 읽는 중..." />}
         {typeof items === 'string' && <MessageBar messageBarType={MessageBarType.warning}>예약 알림을 읽지 못했습니다: {items}</MessageBar>}
         {Array.isArray(items) && !items.length && <p className={styles.muted}>예약된 알림이 없습니다.</p>}
@@ -3038,6 +3041,8 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
           </MessageBar>
         )}
         {Array.isArray(items) && items.length > 0 && (
+          <details open={items.some((x) => !!x.failed || !!x.tries) || undefined}>
+          <summary className={styles.muted}>날마다 받는 분 보기·골라 취소하기</summary>
           <div className={styles.tableWrap}>
             <table className={styles.table}>
               <thead>
@@ -3101,7 +3106,13 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
                                   key={x.id}
                                   className={`${styles.roleTag} ${x.failed && !sentOk(x) ? styles.roleFailed : x.sent ? styles.roleHomeroom : ''}`}
                                   style={{ marginRight: 4 }}
-                                  title={x.failed ? '흐름이 보내지 못했습니다. Power Automate 실행 기록에서 까닭을 볼 수 있습니다.' : undefined}
+                                  title={
+                                    !x.failed
+                                      ? undefined
+                                      : logStatus(x).unsure
+                                        ? '앱이 이 예약을 바꾸다 멈춰 갔는지 알 수 없습니다. 받는 분께 확인해 주세요.'
+                                        : '자동 보내기가 이 알림을 보내지 못했습니다. 계속되면 관리자에게 알려 주세요.'
+                                  }
                                 >
                                   {x.rest} {nameOf(x)}
                                   {chipMark(x)}
@@ -3116,6 +3127,7 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
               </tbody>
             </table>
           </div>
+          </details>
         )}
       </div>
       {/* 10회차: 이 지도 당번 알림의 예약 확인·보낸 기록(알림 날로 보기, 못 보낸 분께 다시 보내기) */}
@@ -3124,7 +3136,7 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
         config={ctx.config}
         what={`${kind.name} 당번 알림`}
         feature="duty"
-        subtitle="알림 날로 봅니다(당번 날이 아니라 알림이 가는 날)."
+        subtitle="알림 날로 봅니다(당번 날이 아니라 채팅이 가는 날)."
         cancelNote={RECANCEL_NOTE}
         match={dutyRowMatch(kind.key)}
         matchKey={kind.key}
@@ -3138,6 +3150,33 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
   );
 }
 
+/**
+ * '이 기간 예약 현황' 요약 한 줄(R11U-13·R12U-13): 모두·예약 중·보냄·다시 시도 중·못 보냄·확인 필요·안 감(예약 확인·보낸 기록과 같은 말).
+ * today를 주면 지난 날인데 보내기 전인 줄을 '안 감'으로 센다(오늘 줄은 시각을 몰라 아래 기록에 맡김, R12F-5)
+ */
+export function dutyRemindSummary(items: IRemindItem[], today?: string): string {
+  let sent = 0;
+  let failed = 0;
+  let unsure = 0;
+  let retry = 0;
+  let missed = 0;
+  items.forEach((x) => {
+    const st = logStatus(x);
+    if (st.state === 'sent' || st.state === 'quiet') sent++;
+    else if (st.state === 'failed' && st.unsure) unsure++;
+    else if (st.state === 'failed') failed++;
+    else if (today && !x.sent && x.notifyDate && x.notifyDate.slice(0, 10) < today) missed++;
+    else if (x.failed || x.tries) retry++;
+  });
+  const waiting = items.length - sent - failed - unsure - retry - missed;
+  const parts = [`예약 중 ${waiting}건`, `보냄 ${sent}건`];
+  if (retry) parts.push(`⚠ 다시 시도 중 ${retry}건`);
+  if (failed) parts.push(`⚠ 못 보냄 ${failed}건`);
+  if (unsure) parts.push(`⚠ 확인 필요 ${unsure}건`);
+  if (missed) parts.push(`⚠ 안 감 ${missed}건`);
+  return `알림 ${items.length}건: ${parts.join(' · ')}.`;
+}
+
 /** 한두 번 실패한 뒤 간 알림(보냄) */
 function sentOk(x: IRemindItem): boolean {
   return logStatus(x).state === 'sent';
@@ -3147,6 +3186,7 @@ function sentOk(x: IRemindItem): boolean {
 function chipMark(x: IRemindItem): string {
   const st = logStatus(x);
   if (st.state === 'sent') return ' ✓';
+  if (st.state === 'failed' && st.unsure) return ' ⚠ 확인 필요';
   if (st.state === 'failed') return ' ⚠ 못 보냄';
   return x.failed || x.tries ? ` ⚠ 다시 시도 중(${st.failures || 1}/3)` : '';
 }

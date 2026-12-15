@@ -35,9 +35,9 @@ export interface IRemindLogProps {
   what: string;
   /** 이 화면이 볼 줄(자기 종류만) */
   match: (r: IRemindLogRow) => boolean;
-  /** 머리(기본 '📋 예약 확인·보낸 기록'. ⏰는 예약을 거는 곳에만, R12U-13) */
+  /** 머리(기본 REMIND_LOG_TITLE '📋 예약 확인·보낸 기록'). 화면마다 같은 이름을 쓰고 덧붙임은 subtitle로. ⏰는 예약을 거는 곳에만(R12U-13) */
   title?: string;
-  /** 머리 아래 작은 글 한 줄(지도 당번 '알림 날로 보기', 관리 '모든 종류' 등) */
+  /** 머리 아래 작은 글 한 줄(지도 당번 '알림 날로 봅니다', 관리 '모든 종류' 등) */
   subtitle?: string;
   /** 머리글 단계(기본 3). 관리 화면처럼 작은 머리글(h4) 아래에 둘 때 5(R11U-13) */
   level?: 3 | 4 | 5;
@@ -74,6 +74,9 @@ export interface IRemindLogProps {
   store?: { rowsOn: RemindLogStore['rowsOn']; remove: (id: string, etag?: string) => Promise<boolean | void>; resend: RemindLogStore['resend']; noSentAt?: boolean };
   now?: () => Date;
 }
+
+/** 기록 머리(모든 화면이 같은 이름, R12U-13). ⏰는 예약을 거는 곳에만 쓴다 */
+export const REMIND_LOG_TITLE = '📋 예약 확인·보낸 기록';
 
 /**
  * 예약 확인·보낸 기록(10회차, 예약 알림 목록에 줄을 넣는 모든 화면이 함께 씀).
@@ -271,9 +274,9 @@ export function RemindLog(p: IRemindLogProps): React.ReactElement {
   return (
     <div className={styles.section}>
       {askEl}
-      <Head className={styles.h3}>{p.title || '📋 예약 확인·보낸 기록'}</Head>
-      {p.subtitle && (
-        <p className={styles.muted} style={{ margin: '0 0 4px' }}>
+      <Head className={styles.h3}>{p.title || REMIND_LOG_TITLE}</Head>
+      {!!p.subtitle && (
+        <p className={styles.muted} style={{ margin: '0 0 6px' }}>
           {p.subtitle}
         </p>
       )}

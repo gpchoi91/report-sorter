@@ -199,7 +199,9 @@ describe('B. 보낸 시각(SentAt) 열·흐름 안내', () => {
     expect(SENT_AT_EXPR).toBe("formatDateTime(convertFromUtc(utcNow(),'Korea Standard Time'),'yyyy-MM-dd HH:mm')");
     // 11회차 R11F-1: 보낸 시각은 '보냄 = 예' 업데이트 뒤 따로 적는 업데이트에서(그 업데이트가 실패해도 보냄 = 예는 적히게)
     expect(g).toContain("{ k: '보낸 시각(SentAt)', where: '항목 업데이트(보낸 시각)', v: SENT_AT_EXPR }");
-    expect(g).toContain('항목 업데이트: 보낸 시각 = 지금(SentAt만)   ← 실행 후: 앞 업데이트 성공');
+    // 12회차 R12F-4: 둘째 업데이트에 제목(필수 칸)·보냄도 함께
+    expect(g).toContain('항목 업데이트: 보낸 시각 = 지금(제목·보냄도 함께)   ← 실행 후: 앞 업데이트 성공');
+    expect(g).toContain("{ k: '제목(Title)', where: '항목 업데이트(보낸 시각)', v: \"item()?['Title']\" }");
     expect(g).not.toContain('보냄 = 예, 보낸 시각 = 지금');
     expect(g).toContain('매일(월~일 모두)');
     expect(g).not.toContain('월~금, 서울');

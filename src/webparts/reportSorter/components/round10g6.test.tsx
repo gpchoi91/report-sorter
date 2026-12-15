@@ -275,11 +275,7 @@ describe('R10X-3·R10X-13 예약 확인·보낸 기록 화면', () => {
     expect((store.resend.mock.calls as unknown as [IRemindLogRow][])[0][0].id).toBe('31');
   });
 
-  it('관리 › 알림·자동화 기록도 받는 분을 이름으로 보이게 선생님 명단을 넘긴다', () => {
-    const ui = read('components/AdminView.tsx');
-    expect(ui).toContain('match={anyRow} showKind canEdit teachers={teachers}');
-    expect(ui).toContain('loadTeacherList');
-  });
+  // '관리 › 알림·자동화 기록도 받는 분을 이름으로 보이게 선생님 명단을 넘긴다'는 소스 글자 비교 대신 그려 보는 시험으로 옮김(round12g5, R12C-13)
 });
 
 describe('R10X-6 앞 평일로 당겨 건 주말 당번 알림(두 통 방지)', () => {
@@ -422,7 +418,9 @@ describe('R10X-5·R10X-12·R10X-13 막대·멈춤 글', () => {
     expect(ui).toContain('앞의 저장이 끝나지 않았습니다. 잠시 뒤 다시 해 주세요.');
   });
   it("화면 말 맞춤: 흐름이 멈춘 줄은 '못 보냄'(예전 '안 감'을 쓰지 않음)", () => {
-    for (const f of ['components/DutyView.tsx', 'components/RemindQueueView.tsx', 'components/AdminView.tsx']) expect(read(f)).not.toContain('⚠ 안 감');
+    // 12회차: '안 감'은 지난 날인데 보내기 전인 줄(g4 기록과 같은 뜻)에만 쓴다. 멈춘 줄은 여전히 '못 보냄'
+    const missedOnly = (t: string): string => t.split(['⚠ 안 감 $', '{missed}건'].join('')).join('');
+    for (const f of ['components/DutyView.tsx', 'components/RemindQueueView.tsx', 'components/AdminView.tsx']) expect(missedOnly(read(f))).not.toContain('⚠ 안 감');
     expect(read('components/RemindQueueView.tsx')).toContain('⚠ 못 보냄');
   });
 });
