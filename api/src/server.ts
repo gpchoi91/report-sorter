@@ -16,7 +16,7 @@ import { appConfig, buildCtx, forgetAppData, serial } from './context';
 import { ApiError, OPS, allowedOps, findOp, opAllowed } from './ops';
 import { IOpInfo, handleRpc } from './mcp';
 import { openApi } from './openapi';
-import { connectHtml, guideText, setupDoneHtml, setupHtml } from './pages';
+import { connectHtml, guideText, keysHtml, setupDoneHtml, setupHtml } from './pages';
 import { createHash } from 'crypto';
 import { DEFAULT_CONFIG } from '../../src/webparts/reportSorter/services/config';
 import { isTestEnv } from '../../src/webparts/reportSorter/services/env';
@@ -87,6 +87,8 @@ interface IFlow {
   label?: string;
   /** Claude 커넥터 연결이면 그 요청 */
   oauth?: IOAuthReq;
+  /** 키 목록 화면(/keys) 로그인이면 true: 키를 만들지 않고 관리 화면만 연다 */
+  manage?: boolean;
   /** 장치 코드(예비 방식) */
   device?: string;
   /** 브라우저 로그인: PKCE verifier(봉인)와 리디렉션 주소 */
@@ -108,6 +110,17 @@ interface IPending {
   until: number;
 }
 const PENDING_TTL_MS = 10 * 60 * 1000;
+
+/** 키 목록 화면 로그인(리프레시 토큰은 봉인). 부를 때마다 지금도 앱 관리자인지 다시 본다 */
+interface IManage {
+  rt: string;
+  email: string;
+  name: string;
+  until: number;
+}
+const MANAGE_TTL_MS = 30 * 60 * 1000;
+/** 키를 마지막으로 쓴 때는 한 시간에 한 번만 적는다 */
+const TOUCH_EVERY_MS = 60 * 60 * 1000;
 
 const SETUP_CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'";
 
@@ -232,7 +245,7 @@ function realHooks(book: KeyBook, auth: IAuthConfig): IHooks {
           if (!allowed.ok) throw new ApiError(allowed.status, allowed.why);
         }
         try {
-          if (name === 'admin-keys') return (await book.list()).map(({ hash: _h, ...k }) => k);
+          if (name === 'admin-keys') return await book.listWithUse();
           if (name === 'admin-key-revoke') {
             const id = String(args.id || '').trim();
             if (!id) throw new ApiError(400, "'id' 값이 필요합니다.");
@@ -257,11 +270,53 @@ export function createServer(deps: IServerDeps): http.Server {
   const setupLimit = new Limiter(20, 10 * 60 * 1000);
   const keyLimit = new Limiter(120, 60 * 1000);
   const badKeyLimit = new Limiter(30, 10 * 60 * 1000);
+  const manageLimit = new Limiter(60, 10 * 60 * 1000);
+  const touched: { [hash: string]: number } = {};
 
   const flowName = (id: string): string => `flows/${id.replace(/[^A-Za-z0-9_-]/g, '')}.json`;
   const publicBase = (req: http.IncomingMessage): string => (deps.publicUrl || baseUrl(req)).replace(/\/+$/, '');
 
   const pendingName = (id: string): string => `pending/${id.replace(/[^A-Za-z0-9_-]/g, '')}.json`;
+  const manageName = (id: string): string => `manage/${id.replace(/[^A-Za-z0-9_-]/g, '')}.json`;
+
+  /** 키 목록 화면: 로그인한 계정이 앱 관리자일 때만 관리 표(session)를 준다 */
+  async function startManage(tok: ITokenResult): Promise<{ session: string; name: string; email: string }> {
+    if (!tok.refresh_token) throw new ApiError(502, 'Microsoft가 오래 쓰는 로그인(리프레시 토큰)을 주지 않았습니다.');
+    const who = await adminOnly(tok.refresh_token);
+    const id = newId();
+    const m: IManage = { rt: seal(tok.refresh_token, deps.tokenKey), email: who.email, name: who.name, until: Date.now() + MANAGE_TTL_MS };
+    await deps.store.put(manageName(id), JSON.stringify(m));
+    return { session: id, name: who.name, email: who.email };
+  }
+
+  /** 지금도 앱 관리자인지(아니면 403) */
+  async function adminOnly(rt: string): Promise<{ email: string; name: string }> {
+    let who;
+    try {
+      who = await hooks.checkCreator(rt, deps.auth);
+    } catch (e) {
+      // 선생님 명단에도 없는 계정이면 403이 온다: 관리자가 아니라는 뜻으로만 알린다
+      if ((e as { status?: number }).status !== 403) throw e;
+      who = undefined;
+    }
+    if (!who || !who.admin) throw new ApiError(403, '앱 관리자 계정만 키 목록을 보고 지울 수 있습니다.');
+    return who;
+  }
+
+  /** 키 목록 화면에서 부를 때: 로그인 표 확인 + 관리자 다시 확인 */
+  async function manageOf(req: http.IncomingMessage, body: Record<string, unknown>): Promise<{ id: string; m: IManage }> {
+    if (!manageLimit.ok(`manage:${clientIp(req)}`)) throw new ApiError(429, '잠시 뒤에 다시 해 주세요.');
+    const id = String(body.session || '');
+    const raw = /^[A-Za-z0-9_-]{20,}$/.test(id) ? await deps.store.get(manageName(id)) : undefined;
+    if (!raw) throw new ApiError(401, '로그인이 끝났습니다. 다시 로그인해 주세요.');
+    const m = JSON.parse(raw) as IManage;
+    if (m.until < Date.now()) {
+      await deps.store.remove(manageName(id));
+      throw new ApiError(401, '30분이 지나 로그인이 끝났습니다. 다시 로그인해 주세요.');
+    }
+    await adminOnly(unseal(m.rt, deps.tokenKey));
+    return { id, m };
+  }
 
   /**
    * 로그인 결과 처리. 키 종류는 서버가 정한다:
@@ -341,6 +396,10 @@ export function createServer(deps: IServerDeps): http.Server {
       return no(401, '없는 키입니다(지웠거나 잘못 적음).');
     }
     if (!keyLimit.ok(found.hash)) return no(429, '요청이 너무 많습니다. 1분 뒤에 다시 해 주세요.');
+    if (Date.now() - (touched[found.hash] || 0) > TOUCH_EVERY_MS) {
+      touched[found.hash] = Date.now();
+      await book.touch(found.hash).catch(() => undefined);
+    }
     return found;
   }
 
@@ -357,6 +416,7 @@ export function createServer(deps: IServerDeps): http.Server {
         openapi: `${baseUrl(req)}/openapi.json`,
         guide: `${baseUrl(req)}/guide`,
         setup: `${baseUrl(req)}/setup`,
+        keys: `${baseUrl(req)}/keys`,
         mcp: `${baseUrl(req)}/mcp`
       });
     }
@@ -368,6 +428,37 @@ export function createServer(deps: IServerDeps): http.Server {
       return send(res, 200, setupHtml(isTestEnv()), 'text/html; charset=utf-8');
     }
 
+    // ── 키 목록 화면(앱 관리자만) ──
+    if (method === 'GET' && path === '/keys') {
+      res.setHeader('Content-Security-Policy', SETUP_CSP);
+      return send(res, 200, keysHtml(isTestEnv()), 'text/html; charset=utf-8');
+    }
+    if (method === 'POST' && path === '/keys/start') {
+      if (!setupLimit.ok(`keys-start:${clientIp(req)}`)) return fail(res, 429, '잠시 뒤에 다시 해 주세요.');
+      await readBody(req, 1024);
+      const id = newId();
+      const pk = newPkce();
+      const redirectUri = `${publicBase(req)}/setup/callback`;
+      const flow: IFlow = { manage: true, verifier: seal(pk.verifier, deps.tokenKey), redirectUri, until: Date.now() + FLOW_TTL_MS };
+      await deps.store.put(flowName(id), JSON.stringify(flow));
+      return send(res, 200, { ok: true, authorizeUrl: authorizeUrl(deps.auth, redirectUri, id, pk.challenge) });
+    }
+    if (method === 'POST' && (path === '/keys/list' || path === '/keys/revoke' || path === '/keys/logout')) {
+      const body = await readBody(req, 4 * 1024);
+      if (path === '/keys/logout') {
+        const id = String(body.session || '');
+        if (/^[A-Za-z0-9_-]{20,}$/.test(id)) await deps.store.remove(manageName(id));
+        return send(res, 200, { ok: true });
+      }
+      await manageOf(req, body);
+      if (path === '/keys/list') return send(res, 200, { ok: true, result: await book.listWithUse() });
+      const id = String(body.id || '').trim();
+      if (!/^[0-9a-f]{12}$/.test(id)) return fail(res, 400, "'id' 값이 맞지 않습니다.");
+      const gone = await book.revoke(id);
+      if (!gone) return fail(res, 404, '그 키가 없습니다(이미 지웠을 수 있음). 새로 보기를 눌러 주세요.');
+      return send(res, 200, { ok: true, result: { revoked: gone } });
+    }
+
     // ── 브라우저 로그인에서 돌아오는 곳 ──
     if (method === 'GET' && path === '/setup/callback') {
       res.setHeader('Content-Security-Policy', SETUP_CSP);
@@ -376,8 +467,18 @@ export function createServer(deps: IServerDeps): http.Server {
       const raw = id && !limited ? await deps.store.get(flowName(id)) : undefined;
       if (raw) await deps.store.remove(flowName(id));
       const isConnect = !!raw && !!(JSON.parse(raw) as IFlow).oauth;
+      const isManage = !!raw && !!(JSON.parse(raw) as IFlow).manage;
       const page = (status: number, r: { key?: string; choose?: string; error?: string }): void =>
-        send(res, status, isConnect ? connectHtml(isTestEnv(), { error: r.error || '연결하지 못했습니다.' }) : setupDoneHtml(isTestEnv(), r), 'text/html; charset=utf-8');
+        send(
+          res,
+          status,
+          isConnect
+            ? connectHtml(isTestEnv(), { error: r.error || '연결하지 못했습니다.' })
+            : isManage
+              ? keysHtml(isTestEnv(), { error: r.error || '로그인하지 못했습니다.' })
+              : setupDoneHtml(isTestEnv(), r),
+          'text/html; charset=utf-8'
+        );
       if (limited) return page(429, { error: '잠시 뒤에 다시 해 주세요.' });
       if (url.searchParams.get('error')) {
         const d = (url.searchParams.get('error_description') || url.searchParams.get('error') || '').split(/\r?\n/)[0].slice(0, 300);
@@ -390,6 +491,7 @@ export function createServer(deps: IServerDeps): http.Server {
       try {
         const tok = await hooks.redeemCode(deps.auth, code, flow.redirectUri, unseal(flow.verifier, deps.tokenKey));
         if (flow.oauth) return await connectPage(res, flow, flow.oauth, tok);
+        if (flow.manage) return send(res, 200, keysHtml(isTestEnv(), await startManage(tok)), 'text/html; charset=utf-8');
         return page(200, await afterLogin(flow, tok));
       } catch (e) {
         const status = e instanceof ApiError ? e.status : 400;

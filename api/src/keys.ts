@@ -29,6 +29,8 @@ export interface IKeyInfo {
 
 const INDEX = 'keys/index.json';
 const rec = (hash: string): string => `keys/${hash}.json`;
+/** 마지막으로 쓴 때(키 기록과 따로 둬서 리프레시 토큰 저장과 겹치지 않게) */
+const used = (hash: string): string => `keys-used/${hash}.json`;
 /** 목록에 보이는 짧은 id(해시 앞 12자) */
 export const shortId = (hash: string): string => hash.slice(0, 12);
 
@@ -95,12 +97,35 @@ export class KeyBook {
     await this.store.put(rec(hash), JSON.stringify(next));
   }
 
+  /** 이 키를 지금 썼다고 적기(서버가 한 시간에 한 번 정도만 부른다) */
+  public async touch(hash: string): Promise<void> {
+    await this.store.put(used(hash), JSON.stringify({ at: new Date().toISOString() }));
+  }
+
+  /** 마지막으로 쓴 때(기록이 없으면 undefined) */
+  public async usedAt(hash: string): Promise<string | undefined> {
+    const t = await this.store.get(used(hash));
+    if (!t) return undefined;
+    try {
+      return String((JSON.parse(t) as { at?: string }).at || '') || undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** 목록 + 마지막으로 쓴 때(해시는 빼고) */
+  public async listWithUse(): Promise<(IKeyInfo & { usedAt?: string })[]> {
+    const list = await this.list();
+    return Promise.all(list.map(async ({ hash, ...k }) => ({ ...k, usedAt: await this.usedAt(hash) })));
+  }
+
   /** 짧은 id로 키 지우기. 지운 키 정보(없으면 undefined) */
   public async revoke(id: string): Promise<IKeyInfo | undefined> {
     const list = await this.list();
     const hit = list.find((k) => k.id === id);
     if (!hit) return undefined;
     await this.store.remove(rec(hit.hash));
+    await this.store.remove(used(hit.hash)).catch(() => undefined);
     await this.saveIndex(list.filter((k) => k.id !== id));
     const { hash: _h, ...info } = hit;
     return info;
