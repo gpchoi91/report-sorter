@@ -117,7 +117,8 @@ describe('R1C-7·R1F-23 반별 학생 정보 파일은 그 반 담임·관리자
     expect(classViewers(hrs, ts, 1, 2)).toEqual(['na@x']);
     expect(classViewers(hrs, ts, 1, 3)).toBeUndefined();
     expect(classViewers(hrs, undefined, 1, 2)).toBeUndefined();
-    expect(classViewers(hrs, ts, 2, 1)).toEqual([]);
+    // 담임 줄이 없는 반은 건드리지 않는다(R2C-3: 명단이 비거나 반이 빠져도 담임 권한을 지우지 않게)
+    expect(classViewers(hrs, ts, 2, 1)).toBeUndefined();
   });
   it('잠기지 않은 파일: 상속을 끊고(복사 안 함) 소유자 그룹·관리자·그 반 담임만 편집', async () => {
     const { d, log } = fakeSp({ files: [{ id: '1', name: '학생 상세 1-1.xlsx' }] });
@@ -128,7 +129,7 @@ describe('R1C-7·R1F-23 반별 학생 정보 파일은 그 반 담임·관리자
     expect(log).toContain("POST web/lists(guid'L')/items(1)/roleassignments/addroleassignment(principalid=1,roledefid=50)");
     expect(log.filter((x) => /addroleassignment\(principalid=\d+,roledefid=30\)/.test(x))).toHaveLength(2);
   });
-  it('이미 잠긴 파일: 새 담임을 먼저 넣고, 그다음 예전 담임·다른 그룹을 뺀다(담임이 바뀐 경우)', async () => {
+  it('이미 잠긴 파일: 새 담임을 먼저 넣고, 그다음 예전 담임을 뺀다(앱이 넣지 않은 그룹은 둔다, R2C-4)', async () => {
     const { d, log } = fakeSp({
       files: [
         {
@@ -146,8 +147,8 @@ describe('R1C-7·R1F-23 반별 학생 정보 파일은 그 반 담임·관리자
     expect(add).toBeGreaterThanOrEqual(0);
     expect(del).toBeGreaterThan(add);
     expect(log).toContain("DELETE web/lists(guid'L')/items(2)/roleassignments/getbyprincipalid(8)");
-    expect(log).toContain("DELETE web/lists(guid'L')/items(2)/roleassignments/getbyprincipalid(9)");
-    expect(log.some((x) => /getbyprincipalid\((1|7)\)/.test(x))).toBe(false);
+    expect(log.some((x) => /getbyprincipalid\((1|7|9)\)/.test(x))).toBe(false);
+    expect(r.foreign).toBe(1);
   });
   it('넣기가 실패하면 빼기는 하지 않는다(아무도 못 여는 일이 없게)', async () => {
     const { d, log } = fakeSp({ files: [{ id: '3', name: '학생 상세 1-3.xlsx', unique: true, roles: [{ PrincipalId: 1 }, person(8, 'old@x')] }], failEnsure: 'new@x' });
@@ -184,7 +185,7 @@ describe('R1C-7·R1F-23 반별 학생 정보 파일은 그 반 담임·관리자
     const c = await siteCtx(d, SITE);
     const f = fakeSp({ files: [{ id: '6', name: 'x', unique: true, roles: [{ PrincipalId: 1 }, person(7, 'adm@x')] }] });
     const r = await syncItemRights(f.d, c, { listId: 'L', listItemId: '6' }, ['ADM@x']);
-    expect(r).toEqual({ broke: false, fixed: false, added: [], removed: [] });
+    expect(r).toEqual({ broke: false, fixed: false, added: [], removed: [], kept: [], grants: [7] });
     expect(f.log).toEqual([]);
   });
 });
@@ -316,19 +317,19 @@ const tstate = (by: string | undefined, email: string = 't@x'): ITrainState => (
 });
 
 describe('R1U-10·R1F-15 담당자가 바뀌어도 그때 확인은 인정, U-29 본인 확인은 막기', () => {
-  it('지금 담당자가 아닌 분의 확인: 파일에 그때 담당자로 적혀 있으면 인정(예전 담당자 꼬리표)', () => {
+  it('지금 담당자가 아닌 분의 확인: 판 기록으로 그때 담당자였다는 판정이 있을 때만 인정(예전 담당자 꼬리표)', () => {
     const s = tstate('old@x');
     expect(reviewsToCheck(s, ['new@x']).map((x) => x.m.by)).toEqual(['old@x']);
-    const ok = trustReviews(s, ['new@x'], { [reviewKey('ok', 't@x')]: { byEmail: 'old@x', role: 'manager' } });
+    const ok = trustReviews(s, ['new@x'], { [reviewKey('ok', 't@x')]: 'past' });
     expect(statusOf(ok, 't@x')).toBe('ok');
     expect(ok.reviewFlags).toEqual({ 't@x': 'past' });
     expect(ok.untrustedReviews).toBeUndefined();
   });
-  it('파일 속 메일이 고친 분과 다르거나 역할이 없으면 다시 확인 필요', () => {
-    const a = trustReviews(tstate('old@x'), ['new@x'], { [reviewKey('ok', 't@x')]: { byEmail: 'other@x', role: 'manager' } });
+  it('판정이 없으면(파일 본문에 담당자라고 적혀 있어도) 다시 확인 필요(R2C-2)', () => {
+    const a = trustReviews(tstate('old@x'), ['new@x']);
     expect(statusOf(a, 't@x')).toBe('submitted');
     expect(a.reviewFlags).toEqual({ 't@x': 'recheck' });
-    const b = trustReviews(tstate('old@x'), ['new@x'], { [reviewKey('ok', 't@x')]: { byEmail: 'old@x' } });
+    const b = trustReviews(tstate('old@x'), ['new@x'], { [reviewKey('redo', 't@x')]: 'past' });
     expect(b.reviewFlags).toEqual({ 't@x': 'recheck' });
   });
   it('본인 연수증에 본인이 쓴 확인은 담당자여도 인정하지 않는다', () => {

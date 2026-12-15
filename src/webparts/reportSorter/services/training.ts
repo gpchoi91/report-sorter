@@ -1,10 +1,11 @@
 import { Graph, IDriveItem, isStatus } from './graph';
 import { IStoreLocation, writeJson } from './store';
-import { IAppSettings, IPerson, trustedSettingsNow } from './config';
+import { IAppSettings, IPerson, roleStatus, trustedSettingsNow } from './config';
+import { IRoleOrigin, IRoleRecord, IRoleVersion, IRoles, parseRoleRecord, roleRecordPath, trustRoles, userIdOf } from './adminRecord';
 import { isoDate } from './dates';
 import { envName } from './env';
 import { dueLabel, excerpt, pool, safeName } from './circular';
-import { ICertSyncResult, syncCertFiles } from './classFileLock';
+import { ICertSyncResult, appGrantStore, syncCertFiles } from './classFileLock';
 
 /**
  * 연수증 제출.
@@ -14,7 +15,8 @@ import { ICertSyncResult, syncCertFiles } from './classFileLock';
  *  - 담당자 확인: '확인 {이메일}.json'(확인 완료) / '다시 {이메일}.json'(다시 제출 요청). 담당자만 씀.
  *    제출 파일보다 나중에 고친 확인 파일만 지금 제출에 대한 것으로 본다(다시 내면 '제출'로 돌아감)
  *    확인 파일은 모든 선생님이 쓸 수 있는 폴더에 있어, 마지막으로 고친 분(lastModifiedBy)이
- *    관리자·그 부서 연수 담당자인 것만 인정한다(U-3: 선생님이 직접 '확인 완료'를 만들어도 소용없게)
+ *    관리자·그 부서 연수 담당자인 것만 인정한다(U-3: 선생님이 직접 '확인 완료'를 만들어도 소용없게).
+ *    지금 담당자가 아닌 분의 확인은 권한 명단 판 기록에서 '그 시각에 담당자·관리자였는지'로만 인정한다(R2C-2: 파일 안에 적힌 역할은 믿지 않음)
  *  - 부서 연수 담당자: 관리자가 지정(부서·담당자 탭 또는 관리 › 역할별 담당자)
  *  - 연수증 파일: 문서 '18. 연수증/{학년도}/{부서}/{번호}. {제목}/{이름}_{제목}.pdf'
  */
@@ -205,19 +207,29 @@ export interface ITrainState {
   /** 관리자·담당자가 아닌 분이 쓴 확인·다시 요청 파일 수(인정하지 않고 뺐음) */
   untrustedReviews?: number;
   /**
-   * 선생님별 확인 표시 꼬리표(R1U-10): past = 그때 담당자·관리자였던 분이 확인(지금은 아님, 인정함),
-   * recheck = 누가 남겼는지 확인할 수 없어 인정하지 않음('제출'로 보임, 다시 확인 필요)
+   * 선생님별 확인 표시 꼬리표(R1U-10):
+   *  past = 그때 담당자·관리자였던 분이 확인(지금은 아님, 권한 명단 판 기록으로 확인함, 인정함)
+   *  before = 권한 명단 보호를 시작하기 전에 남긴 확인(그때는 누가 담당자였는지 확인할 기록이 없음, 그대로 인정, R2F-3)
+   *  hold = 권한 명단을 지금 믿을 수 없어 판정을 미룸(표시는 그대로, R2F-3)
+   *  recheck = 누가 남겼는지 확인할 수 없어 인정하지 않음('제출'로 보임, 다시 확인 필요)
    */
-  reviewFlags?: { [email: string]: 'past' | 'recheck' };
+  reviewFlags?: { [email: string]: ReviewFlag };
 }
 
-/** 확인·다시 요청 파일 내용(확인한 분이 그때 맡은 역할도 적는다: 담당자가 바뀌어도 그때 확인은 그대로 인정하려고, R1F-15) */
+export type ReviewFlag = 'past' | 'before' | 'hold' | 'recheck';
+/** 지금 담당자가 아닌 분이 쓴 확인·다시 요청 판정(인정하면 꼬리표, undefined면 인정하지 않음) */
+export type PastVerdict = 'past' | 'before' | 'hold';
+
+/**
+ * 확인·다시 요청 파일 내용. byEmail·role은 화면에 보이려고 적을 뿐 인정 여부에는 쓰지 않는다
+ * (누구나 쓸 수 있는 폴더라 쓴 쪽이 마음대로 적을 수 있음, R2C-2)
+ */
 export interface IReviewBody {
   /** 확인한 분 이름 */
   by?: string;
   /** 확인한 분 메일(소문자) */
   byEmail?: string;
-  /** 확인할 때 맡은 역할 */
+  /** 확인할 때 맡은 역할(참고용) */
   role?: 'admin' | 'manager';
   at?: string;
   reason?: string;
@@ -233,28 +245,33 @@ export function reviewersOf(t: Pick<ITraining, 'deptId'>, now: { admins: string[
   return now.admins.concat(deptManagers(now.settings, t.deptId).map((p) => lower(p.email))).filter((m) => !!m);
 }
 
-/** 확인·다시 요청 파일 내용을 찾을 열쇠 */
+/** 이 부서 연수 담당자 중 메일 없이 이름만 적힌 분(확인 표시를 인정할 수 없음: 관리 화면에서 메일을 넣으라고 알림, R2F-3) */
+export function nameOnlyManagers(s: IAppSettings, deptId: string): IPerson[] {
+  return deptManagers(s, deptId).filter((p) => !/@/.test(p.email || ''));
+}
+
+/** 확인·다시 요청 판정을 찾을 열쇠 */
 export const reviewKey = (kind: 'ok' | 'redo', email: string): string => `${kind}|${lower(email)}`;
 
 /**
  * 관리자·담당자가 쓴 확인·다시 요청만 남긴다.
  *  - 마지막으로 고친 분(SharePoint가 적음)이 지금 관리자·그 부서 담당자면 인정
- *  - 아니면 파일 안에 적힌 확인한 분 메일이 고친 분과 같고, 확인할 때 관리자·담당자였다고 적혀 있으면 인정(R1F-15: 담당자가 바뀌어도 그때 확인은 그대로)
+ *  - 아니면 verdicts(권한 명단 판 기록으로 본 판정: pastVerdict)가 있을 때만 인정한다. 파일 안에 적힌 역할은 보지 않는다(R2C-2)
  *  - 본인 연수증에 본인이 남긴 표시는 인정하지 않는다(U-29)
- * 인정하지 않은 표시는 그 선생님에게 'recheck' 꼬리표를 단다(다시 확인 필요). bodies: 지금 담당자가 아닌 분이 쓴 파일의 내용
+ * 인정하지 않은 표시는 그 선생님에게 'recheck' 꼬리표를 단다(다시 확인 필요)
  */
-export function trustReviews(s: ITrainState, reviewers: string[] | undefined, bodies: { [key: string]: IReviewBody | undefined } = {}): ITrainState {
+export function trustReviews(s: ITrainState, reviewers: string[] | undefined, verdicts: { [key: string]: PastVerdict | undefined } = {}): ITrainState {
   if (!reviewers) return s;
-  const flags: { [email: string]: 'past' | 'recheck' } = {};
+  const flags: { [email: string]: ReviewFlag } = {};
   const keep = (kind: 'ok' | 'redo'): ((m: ISubMark) => boolean) => (m: ISubMark): boolean => {
     if (!m.by || m.by === lower(m.email)) {
       flags[m.email] = 'recheck';
       return false;
     }
     if (reviewers.indexOf(m.by) >= 0) return true;
-    const b = bodies[reviewKey(kind, m.email)];
-    if (b && lower(b.byEmail) === m.by && (b.role === 'admin' || b.role === 'manager')) {
-      flags[m.email] = 'past';
+    const v = verdicts[reviewKey(kind, m.email)];
+    if (v) {
+      flags[m.email] = v;
       return true;
     }
     flags[m.email] = 'recheck';
@@ -266,7 +283,7 @@ export function trustReviews(s: ITrainState, reviewers: string[] | undefined, bo
   return { ...s, oks, redos, untrustedReviews: bad || undefined, reviewFlags: Object.keys(flags).length ? flags : undefined };
 }
 
-/** 지금 담당자가 아닌 분이 쓴 확인·다시 요청(파일 내용을 읽어 그때 역할을 볼 것) */
+/** 지금 담당자가 아닌 분이 쓴 확인·다시 요청(권한 명단 판 기록으로 그때 역할을 볼 것) */
 export function reviewsToCheck(s: ITrainState, reviewers: string[] | undefined): { kind: 'ok' | 'redo'; m: ISubMark }[] {
   if (!reviewers) return [];
   const out: { kind: 'ok' | 'redo'; m: ISubMark }[] = [];
@@ -274,6 +291,155 @@ export function reviewsToCheck(s: ITrainState, reviewers: string[] | undefined):
   s.oks.filter(need).forEach((m) => out.push({ kind: 'ok', m }));
   s.redos.filter(need).forEach((m) => out.push({ kind: 'redo', m }));
   return out;
+}
+
+// ---------------------------------------------------------------- 권한 명단 판 기록(그때 담당자였는가, R2C-2)
+
+/**
+ * 권한 명단 파일의 판 기록으로 본 '그 시각에 믿은 명단'. 판 기록은 SharePoint가 적어 선생님이 고칠 수 없다.
+ * (adminRecord.ts의 readRoleRecord와 같은 판 사슬(trustRoles)을 시각마다 다시 돌린다. 이 파일 안 도우미: 다른 파일을 바꾸지 않으려고)
+ */
+export interface IRoleHistory {
+  /** 권한 명단을 처음 만든 때(ms). 이보다 앞서 쓴 확인 파일은 보호 시작 전 것 */
+  start: number;
+  /** 기본 관리자 메일(늘 관리자) */
+  origin: string[];
+  /** 그 시각에 믿은 명단(그 시각까지 믿을 판이 없으면 undefined). 읽기 오류는 던진다 */
+  rolesAt: (at: number) => Promise<IRoles | undefined>;
+}
+
+interface IHistRow {
+  id: string;
+  lastModifiedBy?: { user?: { email?: string; id?: string } };
+  lastModifiedDateTime?: string;
+}
+
+const msOf = (at?: string): number => {
+  const n = at ? Date.parse(at) : NaN;
+  return isFinite(n) ? n : NaN;
+};
+
+/** 권한 명단 판 기록 읽기. 파일이 없으면 undefined, 그 밖의 읽기 오류는 던진다 */
+export async function readRoleHistory(graph: Pick<Graph, 'call'>, loc: IStoreLocation, origin: IRoleOrigin): Promise<IRoleHistory | undefined> {
+  let meta: (IHistRow & { createdDateTime?: string }) | undefined;
+  try {
+    meta = await graph.call('GET', `${roleRecordPath(loc)}?$select=id,createdDateTime,lastModifiedBy,lastModifiedDateTime`);
+  } catch (e) {
+    if (isStatus(e, 404)) return undefined;
+    throw e;
+  }
+  if (!meta || !meta.id) return undefined;
+  const itemId = meta.id;
+  let rows: IHistRow[] = [];
+  let next: string | undefined = `/drives/${loc.driveId}/items/${itemId}/versions?$select=id,lastModifiedBy,lastModifiedDateTime`;
+  for (let n = 0; next && n < 50; n++) {
+    const page: { value?: IHistRow[]; '@odata.nextLink'?: string } = await graph.call('GET', next);
+    rows = rows.concat((page && page.value) || []);
+    next = page && page['@odata.nextLink'];
+  }
+  if (!rows.length) rows = [{ id: '', lastModifiedBy: meta.lastModifiedBy, lastModifiedDateTime: meta.lastModifiedDateTime }];
+  const versions: IRoleVersion[] = rows.map((r) => ({
+    id: r.id,
+    by: lower(r.lastModifiedBy && r.lastModifiedBy.user && r.lastModifiedBy.user.email),
+    byId: lower(r.lastModifiedBy && r.lastModifiedBy.user && r.lastModifiedBy.user.id),
+    at: r.lastModifiedDateTime
+  }));
+  const oMails = origin.mails.map(lower).filter((x) => !!x);
+  let oIds = (origin.ids || []).map(lower).filter((x) => !!x);
+  if (!oIds.length && versions.some((v) => !!v.byId && oMails.indexOf(v.by) < 0)) oIds = (await Promise.all(oMails.map((m) => userIdOf(graph, m)))).filter((x) => !!x);
+  const o: IRoleOrigin = { mails: oMails, ids: oIds };
+  const loads: { [i: number]: Promise<IRoleRecord | undefined> } = {};
+  const load = (i: number): Promise<IRoleRecord | undefined> =>
+    (loads[i] =
+      loads[i] ||
+      graph
+        .call<unknown>(
+          'GET',
+          i === 0 ? `/drives/${loc.driveId}/items/${itemId}/content` : `/drives/${loc.driveId}/items/${itemId}/versions/${encodeURIComponent(versions[i].id)}/content`,
+          undefined,
+          undefined,
+          undefined,
+          true
+        )
+        .then(
+          (buf) => {
+            if (!(buf instanceof ArrayBuffer)) return parseRoleRecord(buf);
+            const text = new TextDecoder('utf-8').decode(buf).trim();
+            try {
+              return parseRoleRecord(text ? JSON.parse(text) : undefined);
+            } catch {
+              return undefined;
+            }
+          },
+          (e) => {
+            // 정리된 지난 판은 깨진 판처럼 건너뛴다
+            if (isStatus(e, 404)) return undefined;
+            delete loads[i];
+            throw e;
+          }
+        ));
+  const times = versions.map((v) => msOf(v.at));
+  const firsts = times.concat(msOf(meta.createdDateTime)).filter((x) => isFinite(x));
+  const start = firsts.length ? Math.min(...firsts) : NaN;
+  const memo: { [k: number]: Promise<IRoles | undefined> } = {};
+  return {
+    start,
+    origin: oMails,
+    rolesAt: (at: number): Promise<IRoles | undefined> => {
+      // 그 시각이나 그 앞의 가장 최근 판까지의 사슬(판은 최근 것부터)
+      const k = times.findIndex((x) => isFinite(x) && x <= at);
+      if (k < 0) return Promise.resolve(undefined);
+      if (!memo[k])
+        memo[k] = trustRoles(versions.slice(k), (i) => load(i + k), o).then(
+          (t) => (t ? t.rec.roles : undefined),
+          (e) => {
+            delete memo[k];
+            throw e;
+          }
+        );
+      return memo[k];
+    }
+  };
+}
+
+const histCache: { [k: string]: { at: number; p: Promise<IRoleHistory | undefined> } } = {};
+
+/** 같은 앱 안에서 몇 분 동안은 다시 읽지 않는다 */
+function cachedRoleHistory(graph: Pick<Graph, 'call'>, loc: IStoreLocation, origin: IRoleOrigin): Promise<IRoleHistory | undefined> {
+  const k = `${loc.driveId}|${loc.folderId || loc.path}|${origin.mails.join(',')}`;
+  const c = histCache[k];
+  if (c && Date.now() - c.at < 5 * 60 * 1000) return c.p;
+  const p = readRoleHistory(graph, loc, origin);
+  histCache[k] = { at: Date.now(), p };
+  p.catch(() => {
+    if (histCache[k] && histCache[k].p === p) delete histCache[k];
+  });
+  return p;
+}
+
+/** 판 기록 기억 비우기(시험용·명단을 바꾼 뒤) */
+export function clearRoleHistory(): void {
+  Object.keys(histCache).forEach((k) => delete histCache[k]);
+}
+
+/**
+ * 지금 담당자가 아닌 분(m.by)이 m.at에 쓴 확인·다시 요청을 인정할지(R2C-2·R2F-3).
+ *  h = 'hold': 권한 명단을 지금 믿을 수 없음(옮기기 전·믿지 못함·읽기 오류) → 판정 보류(그대로 둠)
+ *  쓴 때가 권한 명단을 처음 만든 때보다 앞 → before(그때 역할을 확인할 기록이 없음, 그대로 인정)
+ *  그 시각에 믿은 명단에서 관리자이거나 그 부서 연수 담당자 → past. 아니면 undefined(다시 확인 필요)
+ */
+export async function pastVerdict(h: IRoleHistory | 'hold' | undefined, deptId: string, m: Pick<ISubMark, 'by' | 'at'>): Promise<PastVerdict | undefined> {
+  if (!h || !m.by) return undefined;
+  if (h === 'hold') return 'hold';
+  const at = msOf(m.at);
+  if (!isFinite(at)) return undefined;
+  if (isFinite(h.start) && at < h.start) return 'before';
+  const roles = await h.rolesAt(at);
+  if (!roles) return undefined;
+  const mails = (l?: IPerson[]): string[] => (Array.isArray(l) ? l : []).map((p) => lower(p && p.email)).filter((x) => !!x);
+  const tm = roles.training && roles.training.managers;
+  const ok = h.origin.concat(mails(roles.admins), mails(tm && Array.isArray(tm[deptId]) ? tm[deptId] : undefined));
+  return ok.indexOf(lower(m.by)) >= 0 ? 'past' : undefined;
 }
 
 /** 본인 연수증은 본인이 확인하지 못함(U-29) */
@@ -699,6 +865,18 @@ export class TrainingStore {
   /** 확인·다시 요청을 쓸 수 있는 분(정하지 않으면 지금 읽은 학교 설정의 관리자·부서 담당자: reviewersOf) */
   public reviewers?: (t: ITraining) => string[] | undefined;
 
+  /** 권한 명단 판 기록(정하지 않으면 roleStatus를 보고 읽음). 'hold' = 지금 명단을 믿을 수 없어 판정 보류 */
+  public history?: () => Promise<IRoleHistory | 'hold' | undefined>;
+
+  private async roleHistory(): Promise<IRoleHistory | 'hold' | undefined> {
+    if (this.history) return this.history();
+    const st = roleStatus();
+    if (st.kind === 'unread') return undefined;
+    if (st.kind !== 'record') return 'hold';
+    const origin = st.origin.map((p) => lower(p.email)).filter((x) => !!x);
+    return (await cachedRoleHistory(this.graph, this.loc, { mails: origin })) || 'hold';
+  }
+
   private async item(rel: string): Promise<IDriveItem | undefined> {
     if (this.loc.folderId) return this.graph.childAt(this.loc.driveId, this.loc.folderId, rel);
     return this.graph.getItemByPath(this.loc.driveId, `${this.loc.path}/${rel}`);
@@ -748,14 +926,14 @@ export class TrainingStore {
     const clean = cleanTraining(t);
     const state = { t: year !== undefined && isFinite(year) ? { ...clean, year } : clean, subs, oks, redos, folderItemId: folder.id };
     const reviewers = this.reviewers ? this.reviewers(state.t) : reviewersOf(state.t);
-    // 지금 담당자가 아닌 분이 쓴 표시만 내용을 읽어 그때 역할을 본다(보통은 없음)
-    const bodies: { [key: string]: IReviewBody | undefined } = {};
-    await pool(reviewsToCheck(state, reviewers), 4, async (x) => {
-      const it = kids.find((k) => k.name === (x.kind === 'ok' ? okFile(x.m.email) : redoFile(x.m.email)));
-      if (!it) return;
-      bodies[reviewKey(x.kind, x.m.email)] = await this.readJsonItem<IReviewBody>(it).catch(() => undefined);
-    });
-    return trustReviews(state, reviewers, bodies);
+    // 지금 담당자가 아닌 분이 쓴 표시만 권한 명단 판 기록에서 그때 역할을 본다(보통은 없음, R2C-2)
+    const todo = reviewsToCheck(state, reviewers);
+    const verdicts: { [key: string]: PastVerdict | undefined } = {};
+    if (todo.length) {
+      const h = await this.roleHistory().catch((): 'hold' => 'hold');
+      for (const x of todo) verdicts[reviewKey(x.kind, x.m.email)] = await pastVerdict(h, state.t.deptId, x.m).catch((): PastVerdict => 'hold');
+    }
+    return trustReviews(state, reviewers, verdicts);
   }
 
   private cacheKey(year: number): string {
@@ -841,7 +1019,14 @@ export class TrainingStore {
    */
   public async secureCerts(t: ITraining, reviewers: string[] | undefined = reviewersOf(t)): Promise<ICertSyncResult | undefined> {
     if (!t.folderId || !this.graph.canAskScopes) return undefined;
-    return syncCertFiles({ call: (m, p, b) => this.graph.call(m, p, b), sp: (u, m, p, b) => this.graph.sp(u, m, p, b) }, this.certDriveId, t.folderId, reviewers || []);
+    // 권한 명단을 믿을 수 없으면 syncCertFiles가 아무것도 바꾸지 않고 안내만 돌려준다(R2F-1)
+    return syncCertFiles(
+      { call: (m, p, b) => this.graph.call(m, p, b), sp: (u, m, p, b) => this.graph.sp(u, m, p, b) },
+      this.certDriveId,
+      t.folderId,
+      reviewers || [],
+      appGrantStore(this.graph, this.loc)
+    );
   }
 
   /** 연수증 폴더 만들기(있으면 그대로). 폴더 id·주소를 돌려준다 */

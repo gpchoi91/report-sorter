@@ -2,7 +2,7 @@ import * as React from 'react';
 import { MessageBar, MessageBarType, PrimaryButton } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { DEFAULT_CONFIG, IAppConfig, IAppData, IAppSettings, trustedSettingsNow } from '../services/config';
-import { classLockNote, classViewers, lockClassFiles } from '../services/classFileLock';
+import { appGrantStore, classLockNote, classViewers, lockAllClassFiles, rolesNotReady } from '../services/classFileLock';
 import { loadTeacherList, teacherSource } from '../services/teachers';
 import { Graph, friendlyError } from '../services/graph';
 import { currentSchoolYear } from '../services/classify';
@@ -18,19 +18,39 @@ import { AdminMidYear } from './AdminMidYear';
  * 1.77.0 사용자: 전입생 등 몇 명만 올려도 다른 학생이 빠지지 않게 → 학생 정보·수강·동아리를 한 파일로 올려 그 학생만 합친다(AdminMidYear).
  * 수업·시간표·명단을 통째로 바꾸는 것(2학기 등)은 새 학년도 바꾸기 화면으로 보낸다.
  */
-/** 이번에 연 앱에서 학생 정보 파일 권한을 맞춘 학년도 */
-const classLockDone: { [year: number]: boolean } = {};
+/** 이번에 연 앱에서 학생 정보 파일 권한을 맞춘 때(명단 학년도별). 몇 분 안에 다시 열면 다시 돌지 않는다 */
+const classLockAt: { [year: number]: number } = {};
+const CLASS_LOCK_GAP = 10 * 60 * 1000;
 
 /**
- * 관리자가 이 화면을 열면 명단 학년도의 반별 학생 정보 파일을 그 반 담임·관리자만 보게 맞춘다(R1C-7, 사이트 소유자만 됨).
- * 앱을 연 뒤 학년도마다 한 번. 결과 안내(실패·건너뛴 반)를 돌려준다
+ * 담임 명단으로 반 파일 권한을 맞춰도 되는지(R2C-3). 명단을 못 읽었거나 비었거나 아직 지난 학년도 명단이면 undefined(명단 학년도 파일은 건드리지 않음)
  */
-function useClassFileLock(p: { data: IAppData; graph: Graph; config: IAppConfig }, year: number): { ok: boolean; text: string } | undefined {
+export function classLockViewers(
+  data: Pick<IAppData, 'homerooms' | 'rosterError'>,
+  rosterStale: boolean,
+  teachers: { name: string; email: string }[] | undefined
+): ((grade: number, cls: number) => string[] | undefined) | undefined {
+  if (data.rosterError || !data.homerooms.length || rosterStale) return undefined;
+  return (g, c) => classViewers(data.homerooms, teachers, g, c);
+}
+
+/**
+ * 관리자가 이 화면을 열면 반별 학생 정보 파일을 맞춘다(R1C-7, 사이트 소유자만 됨):
+ * 명단 학년도는 그 반 담임·관리자, 다른 학년도(지난·미리 올린 새 학년도)는 관리자만(R2F-5).
+ * 권한 명단을 믿을 수 없으면 돌지 않고 안내만(R2F-1). 학생 정보를 올린 뒤(again 바뀜)에도 다시 맞춘다(새로 생긴 반 파일)
+ */
+function useClassFileLock(p: { data: IAppData; graph: Graph; config: IAppConfig }, year: number, rosterStale: boolean, again: number): { ok: boolean; text: string } | undefined {
   const [note, setNote] = React.useState<{ ok: boolean; text: string } | undefined>();
   React.useEffect(() => {
     const now = trustedSettingsNow();
-    if (!p.graph.canAskScopes || !now || classLockDone[year]) return undefined;
-    classLockDone[year] = true;
+    if (!p.graph.canAskScopes || !now) return undefined;
+    const wait = rolesNotReady();
+    if (wait) {
+      setNote({ ok: false, text: wait });
+      return undefined;
+    }
+    if (!again && classLockAt[year] && Date.now() - classLockAt[year] < CLASS_LOCK_GAP) return undefined;
+    classLockAt[year] = Date.now();
     let alive = true;
     const run = async (): Promise<void> => {
       // 담임 명단에 메일이 없는 반은 선생님 목록에서 이름이 한 분만 맞을 때 그 메일로
@@ -38,23 +58,25 @@ function useClassFileLock(p: { data: IAppData; graph: Graph; config: IAppConfig 
       const teachers = needNames
         ? await loadTeacherList(p.graph, teacherSource(p.config, p.data.settings, DEFAULT_CONFIG.teacherGroupMail), p.data.me.userPrincipalName || p.data.me.mail || '').catch(() => undefined)
         : [];
-      const r = await lockClassFiles(
+      const r = await lockAllClassFiles(
         { call: (m, path, b) => p.graph.call(m, path, b), sp: (u, m, path, b) => p.graph.sp(u, m, path, b) },
         p.data.settingsLoc,
         year,
         now.admins,
-        (g, c) => classViewers(p.data.homerooms, teachers, g, c)
+        classLockViewers(p.data, rosterStale, teachers),
+        appGrantStore(p.graph, p.data.settingsLoc),
+        currentSchoolYear()
       );
-      if (!r.ok) delete classLockDone[year];
+      if (!r.ok) delete classLockAt[year];
       if (alive) setNote(classLockNote(r));
     };
     run().catch(() => {
-      delete classLockDone[year];
+      delete classLockAt[year];
     });
     return () => {
       alive = false;
     };
-  }, [year]);
+  }, [year, again]);
   return note;
 }
 
@@ -70,10 +92,18 @@ export function AdminMyClass(props: { data: IAppData; graph: Graph; config: IApp
   const [midBusy, setMidBusy] = React.useState(false);
   const ry = rosterYearFor(data);
   const rosterYear = ry.year;
-  const lockNote = useClassFileLock(props, rosterYear);
-  const [lockHidden, setLockHidden] = React.useState(false);
   // 학년도는 바뀌었는데 '학생' 시트가 아직 지난 학년도 명단이면(3월에 명단을 바꾸기 전) 센스쿨 계정 올리기를 막거나 확인받는다(검토 8회차 I1)
   const rosterStale = rosterSheetYearOf(ry) !== ry.year ? rosterSheetYearOf(ry) : undefined;
+  // 학생 몇 명만 올리기를 마치면(새 반 파일이 생겼을 수 있음) 파일 권한을 다시 맞춘다(R2F-5)
+  const [uploads, setUploads] = React.useState(0);
+  const wasBusy = React.useRef(false);
+  const onMidBusy = React.useCallback((b: boolean) => {
+    setMidBusy(b);
+    if (wasBusy.current && !b) setUploads((n) => n + 1);
+    wasBusy.current = b;
+  }, []);
+  const lockNote = useClassFileLock(props, rosterYear, rosterStale !== undefined, uploads);
+  const [lockHidden, setLockHidden] = React.useState(false);
 
   // ---- 우리 반이 쓰는 자료 한눈에(1.73.0 사용자: 학생 정보 말고 선택 과목 수강 등 필요한 자료도 학기 중에 다시 올릴 수 있게)
   const [sched, setSched] = React.useState<{ teachers: number; classes: number } | string | undefined>();
@@ -151,7 +181,7 @@ export function AdminMyClass(props: { data: IAppData; graph: Graph; config: IApp
       {past ? (
         <p className={styles.muted}>지난 학년도 자료는 바꾸지 않습니다.</p>
       ) : (
-        <AdminMidYear data={data} graph={graph} config={props.config} year={year} rosterYear={rosterYear} rosterStale={rosterStale} rosterGuess={!!ry.guess} rosterSwitched={rosterSwitchedFor(data, rosterYear)} onSettings={props.onSettings} onBusy={setMidBusy} />
+        <AdminMidYear data={data} graph={graph} config={props.config} year={year} rosterYear={rosterYear} rosterStale={rosterStale} rosterGuess={!!ry.guess} rosterSwitched={rosterSwitchedFor(data, rosterYear)} onSettings={props.onSettings} onBusy={onMidBusy} />
       )}
 
       <h3 className={styles.sectionTitle} style={{ marginTop: 24 }}>📚 수업·시간표·명단 통째로 바꾸기</h3>
