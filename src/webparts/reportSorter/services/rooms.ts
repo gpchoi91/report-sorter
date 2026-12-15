@@ -97,6 +97,9 @@ export const sameEmail = (a?: string, b?: string): boolean => !!a && !!b && a.tr
 export const isBooker = (b: Pick<IBooking, 'byEmail' | 'byId'> | undefined, who: { email?: string; id?: string }): boolean =>
   !!b && (sameEmail(b.byEmail, who.email) || (!!b.byId && !!who.id && b.byId === who.id));
 
+/** 같은 예약(같은 분이 같은 때 잡은 것)인가: 다시 시도할 때 내 예약이 이미 들어갔는지 볼 때(R2C-8) */
+const isSame = (cur: IBooking | undefined, b: IBooking): boolean => !!cur && cur.at === b.at && isBooker(cur, { email: b.byEmail, id: b.byId });
+
 /** '무엇' 글자 수 한도 */
 export const MAX_WHAT = 100;
 /** 오늘부터 이 날 수 안의 날만 예약할 수 있다(M-27: 잊힌 먼 예약을 막는다, 반복 예약 포함) */
@@ -225,17 +228,29 @@ export class RoomStore {
 
   /**
    * 주 파일을 읽어 change로 고친 뒤 저장. 그사이 다른 분이 고쳤으면 다시 읽어 되풀이한다.
-   * change가 false를 돌려주면 저장하지 않는다. changed: 저장했는가
+   * change가 false를 돌려주면 저장하지 않는다. changed: 저장했는가(또는 앞선 시도의 저장이 이미 들어가 원하는 상태가 됐는가)
+   *
+   * reached: 다시 시도할 때 '내가 원한 상태가 이미 됐는가'(R2C-8). 앞선 시도에서 저장 요청을 보냈는데
+   * 확인 읽기가 어긋나거나(다른 분이 그 뒤에 씀) 응답만 잃어 다시 돌았으면, 두 번째 change는 할 일이 없어 false를 준다.
+   * 이때 reached가 참이면 실패(changed=false)가 아니라 저장된 것으로 돌려준다(취소했는데 '이미 취소됨'으로 보이지 않게).
    */
-  private async modify(roomId: string, week: string, change: (w: IRoomWeek) => boolean): Promise<{ w: IRoomWeek; changed: boolean }> {
+  private async modify(
+    roomId: string,
+    week: string,
+    change: (w: IRoomWeek) => boolean,
+    reached?: (w: IRoomWeek) => boolean
+  ): Promise<{ w: IRoomWeek; changed: boolean }> {
     const rel = this.rel(roomId, week);
+    /** 앞선 시도에서 저장 요청을 보냈는가(성공 여부는 모름) */
+    let sent = false;
     for (let attempt = 0; attempt < 5; attempt++) {
       // 같은 주소로 연달아 읽으면 캐시된 판이 올 수 있어 매번 새로 묻는다
       const it = await this.item(rel);
       const read = it ? await this.readRaw(it, roomId, week) : { text: '', w: { room: roomId, week, slots: {} } as IRoomWeek };
       const w = read.w;
-      if (!change(w)) return { w, changed: false };
+      if (!change(w)) return { w, changed: sent && !!reached && reached(w) };
       try {
+        sent = true;
         if (!it) {
           if (this.loc.folderId) await this.graph.uploadIn(this.loc.driveId, this.loc.folderId, rel, enc(w), 'fail');
           else await this.graph.upload(this.loc.driveId, `${this.loc.path}/${rel}`, enc(w), 'fail');
@@ -334,7 +349,7 @@ export class RoomStore {
       }
       x.slots[key] = b;
       return true;
-    });
+    }, (x) => isSame(x.slots[key], b));
     if (clash) throw new RoomConflict(clash);
     return w;
   }
@@ -391,18 +406,18 @@ export class RoomStore {
     };
     for (const week of Object.keys(byWeek).sort()) {
       let bad: { key: string; booking: IBooking }[] = [];
-      let prev: { [key: string]: IBooking | undefined } = {};
+      const prev: { [key: string]: IBooking | undefined } = {};
       try {
         await this.modify(roomId, week, (x) => {
           bad = [];
-          prev = {};
           for (const key of byWeek[week]) {
             const cur = x.slots[key];
             if (cur && !isBooker(cur, { email: b.byEmail, id: b.byId })) bad.push({ key, booking: cur });
           }
           if (bad.length) return false;
           for (const key of byWeek[week]) {
-            prev[key] = x.slots[key];
+            // 다시 시도할 때 앞선 저장이 이미 들어가 있으면(내 이번 예약) 처음 본 값을 그대로 둔다(되돌릴 때 이번 예약으로 '되돌리지' 않게)
+            if (!(key in prev) || !isSame(x.slots[key], b)) prev[key] = x.slots[key];
             x.slots[key] = b;
           }
           return true;
@@ -455,7 +470,7 @@ export class RoomStore {
       if (expect && expect.at !== undefined && cur.at !== expect.at) return false;
       delete x.slots[key];
       return true;
-    });
+    }, (x) => !x.slots[key]);
     return { ...r.w, removed: r.changed };
   }
 }

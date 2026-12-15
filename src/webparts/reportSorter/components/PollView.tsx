@@ -12,6 +12,7 @@ import { audit } from '../services/audit';
 import { dueLabel } from '../services/circular';
 import {
   IPollState,
+  ANON_NOTE,
   POLL_GONE_MSG,
   PollStore,
   canSeeResults,
@@ -27,6 +28,7 @@ import {
 } from '../services/poll';
 import { useConfirm } from './Confirm';
 import { useLeaveWarning } from './useLeaveWarning';
+import { IBarMsg, barType } from './barMsg';
 import { BUSY_STOP_MSG, sendInTurn } from '../services/sendLoop';
 
 interface IProps {
@@ -141,7 +143,7 @@ export function PollView(props: IProps): React.ReactElement {
       </div>
       {failed > 0 && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginBottom: 10 } }}>
-          투표 {failed}개를 읽지 못해 목록에서 뺐습니다. 잠시 뒤 새로 고쳐 주세요.
+          투표 {failed}개를 읽지 못해 목록에서 뺐습니다. <Link onClick={load}>다시 시도</Link>
         </MessageBar>
       )}
       {missing && (
@@ -204,7 +206,7 @@ function PollDetail(
   const [loading, setLoading] = React.useState(!props.s.full);
   const [pick, setPick] = React.useState<number[]>([]);
   const [busy, setBusy] = React.useState('');
-  const [msg, setMsg] = React.useState<{ ok: boolean; text: string }>();
+  const [msg, setMsg] = React.useState<IBarMsg>();
   const [change, setChange] = React.useState(false);
   /** 그사이 지워진 투표 */
   const [gone, setGone] = React.useState(false);
@@ -226,7 +228,7 @@ function PollDetail(
       const fresh = await store.reload(props.s.p.id);
       if (!fresh) {
         setGone(true);
-        setMsg({ ok: false, text: POLL_GONE_MSG });
+        setMsg({ ok: false, warn: true, text: POLL_GONE_MSG });
       } else {
         setS(fresh);
         props.onUpdate(fresh);
@@ -269,7 +271,7 @@ function PollDetail(
       setChange(false);
       if (isPollGone(e)) {
         setGone(true);
-        setMsg({ ok: false, text: POLL_GONE_MSG });
+        setMsg({ ok: false, warn: true, text: POLL_GONE_MSG });
       } else {
         setMsg({ ok: false, text: `저장하지 못했습니다: ${friendlyError(e)}` });
         await reload().catch(() => undefined);
@@ -323,7 +325,7 @@ function PollDetail(
     const skipped = r.skipped.length ? ` ${BUSY_STOP_MSG} (보내지 않은 분: ${r.skipped.map((x) => x.name).join(', ')})` : '';
     setMsg(
       fail.length || skipped
-        ? { ok: false, text: `${sent}명께 알렸습니다.${fail.length ? ` 못 보낸 분: ${fail.join(', ')}` : ''}${skipped}` }
+        ? { ok: false, warn: true, text: `${sent}명께 알렸습니다.${fail.length ? ` 못 보낸 분: ${fail.join(', ')}` : ''}${skipped}` }
         : { ok: true, text: `${sent}명께 다시 알렸습니다.` }
     );
   };
@@ -365,10 +367,13 @@ function PollDetail(
       </div>
       {loading && <Spinner size={SpinnerSize.small} label="응답을 읽는 중..." labelPosition="right" styles={{ root: { justifyContent: 'flex-start', marginTop: 8 } }} />}
       {msg && (
-        <MessageBar messageBarType={msg.ok ? MessageBarType.success : MessageBarType.error} isMultiline styles={{ root: { marginTop: 10 } }} onDismiss={() => setMsg(undefined)}>
+        <MessageBar messageBarType={barType(msg)} isMultiline styles={{ root: { marginTop: 10 } }} onDismiss={() => setMsg(undefined)}>
           {msg.text}
         </MessageBar>
       )}
+
+      {/* 익명이라도 관리자는 저장 파일에서 볼 수 있음을 투표하는 분께도 알린다(R2U-9) */}
+      {p.anonymous && voter && <p className={styles.muted}>{ANON_NOTE}</p>}
 
       {/* ---------------- 투표 ---------------- */}
       {canVote && !loading && (
@@ -411,7 +416,9 @@ function PollDetail(
       )}
       {voter && !mine && !opened && <p className={styles.muted}>마감된 투표라 더는 투표할 수 없습니다.</p>}
       {s.full && s.votes.some((v) => v.unread) && (
-        <p className={styles.muted}>⚠ 응답 {s.votes.filter((v) => v.unread).length}개를 읽지 못해 결과에서 뺐습니다. 잠시 뒤 새로 고쳐 주세요.</p>
+        <p className={styles.muted}>
+          ⚠ 응답 {s.votes.filter((v) => v.unread).length}개를 읽지 못해 결과에서 뺐습니다. <Link onClick={() => reload()}>다시 시도</Link>
+        </p>
       )}
       {!voter && !manage && <p className={styles.muted}>이 투표를 받은 분만 투표할 수 있습니다.</p>}
 

@@ -50,6 +50,8 @@ import { useSubjects } from './useSubjects';
 import { FeatureIntro, FeaturePivot, Guide, useFirstTab, FeatureTitle } from './Guide';
 import { useConfirm } from './Confirm';
 import { useLeaveWarning } from './useLeaveWarning';
+import { BlockedLink } from './BlockedLink';
+import { IBarMsg, barType } from './barMsg';
 import { BUSY_STOP_MSG, sendInTurn } from '../services/sendLoop';
 import { MAX_ATTACH } from '../services/limits';
 
@@ -266,10 +268,8 @@ function CircularBody({ c }: { c: ICircular }): React.ReactElement {
                 📎 {f.name} <span className={styles.muted}>{fmtSize(f.size)}</span>
               </a>
             ) : (
-              // 막힌 주소는 단추처럼 보이지 않게 흐린 글로만(R1U-14)
-              <span key={`${i}${f.url}`} className={styles.muted} style={{ fontSize: 13 }}>
-                📎 {f.name} {fmtSize(f.size)} · 열 수 없는 주소라 막았습니다
-              </span>
+              // 막힌 주소는 단추처럼 보이지 않게 흐린 글로만(R1U-14·R2U-19)
+              <BlockedLink key={`${i}${f.url}`} icon="📎" name={f.name} extra={fmtSize(f.size)} fontSize={13} />
             )
           )}
           <span className={styles.muted}>첨부가 열리지 않으면 보낸 선생님께 알려 주세요.</span>
@@ -289,7 +289,7 @@ function metaLine(c: ICircular, today: string): string {
 
 function InboxTab({ ctx }: { ctx: ICtx }): React.ReactElement {
   const [busy, setBusy] = React.useState(false);
-  const [msg, setMsg] = React.useState<{ ok: boolean; text: string } | undefined>();
+  const [msg, setMsg] = React.useState<IBarMsg | undefined>();
   const detailRef = React.useRef<HTMLDivElement>(null);
   const mine = ctx.list
     .filter((s) => isRecipient(s.c, ctx.myEmail))
@@ -335,7 +335,7 @@ function InboxTab({ ctx }: { ctx: ICtx }): React.ReactElement {
       if (isGone(e)) {
         ctx.remove(s.c.id);
         ctx.setOpenId(undefined);
-        setMsg({ ok: false, text: `'${s.c.title}' 회람은 보낸 선생님이 지워서 확인을 남기지 못했습니다.` });
+        setMsg({ ok: false, warn: true, text: `'${s.c.title}' 회람은 보낸 선생님이 지워서 확인을 남기지 못했습니다.` });
       } else setMsg({ ok: false, text: `확인을 저장하지 못했습니다: ${friendlyError(e)}` });
     } finally {
       setBusy(false);
@@ -378,7 +378,7 @@ function InboxTab({ ctx }: { ctx: ICtx }): React.ReactElement {
           <div className={styles.muted}>{metaLine(s.c, ctx.today)}</div>
           <CircularBody c={s.c} />
           {msg && (
-            <MessageBar messageBarType={msg.ok ? MessageBarType.success : MessageBarType.error} isMultiline styles={{ root: { marginBottom: 10 } }}>
+            <MessageBar messageBarType={barType(msg)} isMultiline styles={{ root: { marginBottom: 10 } }}>
               {msg.text}
             </MessageBar>
           )}
@@ -402,7 +402,7 @@ function SentTab({ ctx }: { ctx: ICtx }): React.ReactElement {
   const [all, setAll] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
   const [step, setStep] = React.useState('');
-  const [msg, setMsg] = React.useState<{ ok: boolean; text: string } | undefined>();
+  const [msg, setMsg] = React.useState<IBarMsg | undefined>();
   const [showBody, setShowBody] = React.useState(false);
   const [manage, setManage] = React.useState(false);
   const [ask, askEl] = useConfirm();
@@ -435,7 +435,7 @@ function SentTab({ ctx }: { ctx: ICtx }): React.ReactElement {
     if (isGone(e)) {
       ctx.remove(s.c.id);
       ctx.setOpenId(undefined);
-      setMsg({ ok: false, text: `'${s.c.title}' 회람은 그사이 지워졌습니다.` });
+      setMsg({ ok: false, warn: true, text: `'${s.c.title}' 회람은 그사이 지워졌습니다.` });
     } else setMsg({ ok: false, text: friendlyError(e) });
   };
 
@@ -463,7 +463,7 @@ function SentTab({ ctx }: { ctx: ICtx }): React.ReactElement {
       setBusy(false);
       ctx.remove(s.c.id);
       ctx.setOpenId(undefined);
-      setMsg({ ok: false, text: `'${s.c.title}' 회람은 그사이 지워졌습니다.` });
+      setMsg({ ok: false, warn: true, text: `'${s.c.title}' 회람은 그사이 지워졌습니다.` });
       return;
     }
     ctx.update(cur);
@@ -471,7 +471,7 @@ function SentTab({ ctx }: { ctx: ICtx }): React.ReactElement {
     const targets = remindTargets(cur, ctx.data.me.id);
     if (c.closed || !targets.length) {
       setBusy(false);
-      setMsg({ ok: false, text: c.closed ? '그사이 마감된 회람이라 다시 알리지 않았습니다.' : '그사이 모두 확인했거나 대상에서 빠져 다시 알릴 분이 없습니다.' });
+      setMsg({ ok: false, warn: true, text: c.closed ? '그사이 마감된 회람이라 다시 알리지 않았습니다.' : '그사이 모두 확인했거나 대상에서 빠져 다시 알릴 분이 없습니다.' });
       return;
     }
     const changed = targets.length !== shownTargets.length || targets.some((x) => !shownTargets.some((y) => y.email === x.email));
@@ -498,7 +498,7 @@ function SentTab({ ctx }: { ctx: ICtx }): React.ReactElement {
     audit('circular', '회람 다시 알림', r.ok.length, s.c.title.slice(0, 40));
     setStep('');
     setBusy(false);
-    setMsg({ ok: !failed.length && !note, text: `${r.ok.length}명께 다시 알렸습니다.${changed ? ' (그사이 바뀐 받는 사람을 반영했습니다.)' : ''}${failed.length ? ` 못 보낸 분: ${failed.join(', ')}` : ''}${note}` });
+    setMsg({ ok: !failed.length && !note, warn: true, text: `${r.ok.length}명께 다시 알렸습니다.${changed ? ' (그사이 바뀐 받는 사람을 반영했습니다.)' : ''}${failed.length ? ` 못 보낸 분: ${failed.join(', ')}` : ''}${note}` });
   };
 
   const refresh = async (): Promise<void> => {
@@ -509,7 +509,7 @@ function SentTab({ ctx }: { ctx: ICtx }): React.ReactElement {
       else {
         ctx.remove(s.c.id);
         ctx.setOpenId(undefined);
-        setMsg({ ok: false, text: `'${s.c.title}' 회람은 그사이 지워졌습니다.` });
+        setMsg({ ok: false, warn: true, text: `'${s.c.title}' 회람은 그사이 지워졌습니다.` });
       }
     } catch (e) {
       setMsg({ ok: false, text: friendlyError(e) });
@@ -701,7 +701,7 @@ function SentTab({ ctx }: { ctx: ICtx }): React.ReactElement {
             </div>
           </div>
           {msg && (
-            <MessageBar messageBarType={msg.ok ? MessageBarType.success : MessageBarType.warning} isMultiline styles={{ root: { marginBottom: 10 } }}>
+            <MessageBar messageBarType={barType(msg)} isMultiline styles={{ root: { marginBottom: 10 } }}>
               {msg.text}
             </MessageBar>
           )}

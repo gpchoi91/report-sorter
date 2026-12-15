@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { DefaultButton, Dialog, DialogFooter, DialogType, MessageBar, MessageBarType, PrimaryButton, SearchBox, Spinner } from '@fluentui/react';
+import { DefaultButton, Dialog, DialogFooter, DialogType, Link, MessageBar, MessageBarType, PrimaryButton, SearchBox, Spinner } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { DEFAULT_CONFIG, IAppConfig, IAppData, IPerson } from '../services/config';
 import { Graph, friendlyError } from '../services/graph';
@@ -40,13 +40,17 @@ export function PersonPicker(props: IProps): React.ReactElement {
   const [err, setErr] = React.useState<string | undefined>();
   const [warning, setWarning] = React.useState<string | undefined>();
   const [notify, setNotify] = React.useState(true);
+  /** 선생님 목록을 읽지 못함(저장 오류와 나눠 '다시 시도'를 붙인다) */
+  const [loadErr, setLoadErr] = React.useState<string | undefined>();
+  const [tries, setTries] = React.useState(0);
 
   React.useEffect(() => {
     const upn = data.me.userPrincipalName || data.me.mail || '';
+    setLoadErr(undefined);
     loadTeacherList(graph, teacherSource(config, data.settings, DEFAULT_CONFIG.teacherGroupMail), upn)
-    .then(setTeachers)
-      .catch((e) => setErr(`선생님 목록을 읽지 못했습니다. ${friendlyError(e)}`));
-  }, [graph, data.me, config.teacherGroupMail, data.settings.teacherSource]);
+      .then(setTeachers)
+      .catch((e) => setLoadErr(`선생님 목록을 읽지 못했습니다. ${friendlyError(e)}`));
+  }, [graph, data.me, config.teacherGroupMail, data.settings.teacherSource, tries]);
 
   const min = props.minCount || 0;
   // 이메일 없는 항목은 이름이 같은 선생님이 한 분뿐일 때만 같은 분으로 본다(동명이인, M-23)
@@ -109,7 +113,7 @@ export function PersonPicker(props: IProps): React.ReactElement {
         })}
       </div>
       <SearchBox placeholder="선생님 이름으로 찾기" value={query} onChange={(_, v) => setQuery(v || '')} disabled={!teachers || saving} />
-      {!teachers && !err && <Spinner label="선생님 목록을 불러오는 중..." styles={{ root: { marginTop: 8 } }} />}
+      {!teachers && !loadErr && <Spinner label="선생님 목록을 불러오는 중..." styles={{ root: { marginTop: 8 } }} />}
       <div className={styles.tList}>
         {found.map((t) => {
           const has = list.some((p) => same(p, t));
@@ -147,6 +151,11 @@ export function PersonPicker(props: IProps): React.ReactElement {
       {warning && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline>
           {warning} 그래도 저장하려면 [그래도 저장]을 눌러 주세요.
+        </MessageBar>
+      )}
+      {loadErr && (
+        <MessageBar messageBarType={MessageBarType.error} isMultiline>
+          {loadErr} <Link onClick={() => setTries((n) => n + 1)}>다시 시도</Link>
         </MessageBar>
       )}
       {err && (

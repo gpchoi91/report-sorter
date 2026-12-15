@@ -137,6 +137,9 @@ export function myVote(s: IPollState, email: string): IVote | undefined {
   return s.votes.find((v) => v.email === m && !v.unread);
 }
 
+/** 익명 투표를 하는 분께 보이는 안내(R2U-9: 완전한 비밀 투표로 믿지 않게, 짧고 차분하게) */
+export const ANON_NOTE = '🔒 익명 투표: 앱 화면에는 누가 골랐는지 나오지 않습니다. 다만 응답은 앱 설정 폴더에 저장되어 관리자는 볼 수 있습니다.';
+
 /** 지워진 투표에 쓰려 할 때(지워진 투표를 다시 만들지 않는다) */
 export const POLL_GONE_MSG = '그 투표는 지워졌습니다. 목록을 새로 고쳐 주세요.';
 export function isPollGone(e: unknown): boolean {
@@ -246,7 +249,7 @@ function esc(s: string): string {
 }
 
 function metaLine(p: IPoll): string {
-  return [`${p.by} 선생님`, p.multi ? '여러 개 고르기' : '하나 고르기', p.anonymous ? '익명' : '', p.due ? `${dueLabel(p.due)}까지` : '']
+  return [`${p.by} 선생님`, p.multi ? '여러 개 고르기' : '하나 고르기', p.anonymous ? '익명(관리자는 볼 수 있음)' : '', p.due ? `${dueLabel(p.due)}까지` : '']
     .filter((x) => !!x)
     .join(' · ');
 }
