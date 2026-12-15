@@ -258,7 +258,9 @@ describe('배포·되돌리기 안내(R9F-1·R9F-9·R9F-10·R9F-11·R9F-13·R9U-
     expect(DOWNLOAD_HINT).toContain('https://gpchoi91.github.io/report-sorter/');
     expect(DOWNLOAD_HINT).not.toContain('SharePoint');
     expect(read('services/guides.ts')).not.toContain('웹 Teams나 SharePoint)');
-    const av = read('components/AdminView.tsx');
+    // 13회차 g2: 점검 화면 '🔑 앱 권한' 표는 AdminScopeTable로 옮김
+    const av = read('components/AdminScopeTable.tsx');
+    expect(read('components/AdminView.tsx')).toContain('<AdminScopeTable graph={graph} />');
     expect(av).toContain('❌ 없음이 있으면 {entraAppWhere()}에서 위임 권한을 추가하고');
     expect(av).toContain('(예전 SharePoint 웹 파트를 쓰는 경우에만');
   });

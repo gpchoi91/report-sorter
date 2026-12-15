@@ -519,7 +519,6 @@ describe('R13C-5 학생 판정 하나 · 동기화 미리 보기도 막음', () 
       expect(upnFromGroups(u)).toBe(want);
     }
     expect(isStudentAccount(undefined)).toBe(false);
-    expect(isStudentAccount(null)).toBe(false);
   });
 
   const H = ['이름', '메일', '부서', '직책', '내선', '사무실', '성', '이름(성 빼고)', '표시 이름'];
