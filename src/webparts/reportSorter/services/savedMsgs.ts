@@ -262,6 +262,9 @@ export async function cleanLegacyVersions(graph: Graph): Promise<CleanResult | u
 }
 
 /** 사용자 설정 파일 지난 판 확인 문구(R3F-16) */
+/** 파일·연결 › 앱 설정 폴더 줄의 단추 이름(체크리스트·도움말이 같은 이름을 쓴다, R3F-16) */
+export const USER_VERSIONS_BUTTON = '선생님 설정 파일 지난 판 지우기';
+
 export const USER_VERSIONS_ASK =
   '앱 설정 폴더 › 사용자 설정 폴더의 모든 선생님 설정 파일에서 지난 판(버전 기록)을 지웁니다. 지금 내용은 그대로 남습니다.\n' +
   '• 예전에 저장한 1:1 대화가 지난 판에 남아 다른 선생님도 볼 수 있어 지우는 것입니다.\n' +

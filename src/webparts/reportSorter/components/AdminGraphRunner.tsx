@@ -875,6 +875,9 @@ export function staleRun(f: { days: number[] }, savedAt: string | undefined, las
   return now - last > limit;
 }
 
+/** 실행기가 저장한 명단을 지금 권한 명단에 있는 분으로 좁혀 썼을 때 붙는 말(체크리스트도 같은 말을 쓴다) */
+export const PEOPLE_NARROWED = '지금 권한 명단 파일에도 있는 분만';
+
 /**
  * 실행기가 믿은 명단의 출처(people)를 쉬운 말로(R3U-21). 실행기는 'record' 또는 'config (까닭)'을 돌려준다.
  * 까닭 키만 한국어로 바꾸고, 실행기 원문은 detail로(화면이 접은 '자세히'에 둔다)
@@ -882,13 +885,17 @@ export function staleRun(f: { days: number[] }, savedAt: string | undefined, las
 export function peopleSourceText(people: string): { text: string; detail?: string } {
   if (!people) return { text: '' };
   if (people === 'record') return { text: '관리자·담당자 명단: 권한 명단 사용' };
-  const why = people.replace(/^config ?/, '').replace(/^\(|\)$/g, '').trim();
+  // 실행기 v20: 믿을 판이 없거나 읽기 오류면 저장한 명단을 지금 권한 명단에 있는 분으로 좁히고 ' narrowed to the current role list'를 붙인다(R3C-8)
+  const narrowRe = / ?narrowed to the current role list\s*$/i;
+  const narrowed = narrowRe.test(people);
+  const why = people.replace(narrowRe, '').replace(/^config ?/, '').replace(/^\(|\)$/g, '').trim();
   const head = '관리자·담당자 명단: 이 화면에 저장한 명단 사용';
-  if (!why) return { text: `${head}(권한 명단 없음)` };
-  if (/^role list missing/i.test(why)) return { text: `${head}(권한 명단 파일이 없음)` };
-  if (/^no version saved by the default admin/i.test(why)) return { text: `${head}(기본 관리자가 저장한 권한 명단 판이 없음)` };
-  if (/^role list unreadable/i.test(why)) return { text: `${head}(권한 명단 파일을 읽지 못함)`, detail: why.slice(0, 300) };
-  return { text: `${head}(권한 명단을 쓰지 못함)`, detail: why.slice(0, 300) };
+  const tail = narrowed ? `, ${PEOPLE_NARROWED}` : '';
+  if (!why) return { text: `${head}(권한 명단 없음${tail})` };
+  if (/^role list missing/i.test(why)) return { text: `${head}(권한 명단 파일이 없음${tail})` };
+  if (/^no version saved by the default admin/i.test(why)) return { text: `${head}(기본 관리자가 저장한 권한 명단 판이 없음${tail})` };
+  if (/^role list unreadable/i.test(why)) return { text: `${head}(권한 명단 파일을 읽지 못함${tail})`, detail: why.slice(0, 300) };
+  return { text: `${head}(권한 명단을 쓰지 못함${tail})`, detail: why.slice(0, 300) };
 }
 
 function checkText(out: ITaskOut): string {

@@ -10,7 +10,7 @@ import { Graph } from '../services/graph';
 import { BACKUP_FOLDER } from '../services/processor';
 import { HOMONYM_GUIDE } from '../services/names';
 import { GRAPH_RUNBOOK_VERSION } from '../services/graphRunbook';
-import { ROLE_RECORD_FILE } from '../services/adminRecord';
+import { ORIGIN_STALE_DAYS, ROLE_RECORD_FILE } from '../services/adminRecord';
 import { GRANT_FILE } from '../services/classFileLock';
 import { PHOTO_FOLDER } from '../services/studentPhotos';
 
@@ -132,13 +132,15 @@ export function AdminFilesHelp({ data, graph, config }: IProps): React.ReactElem
           <li>
             관리자·담당자 명단은 같은 폴더의 &apos;{ROLE_RECORD_FILE}&apos;에 따로 저장됩니다. &apos;편의 기능 설정.json&apos;에 남은 명단은 사본일 뿐 권한을 주지 않습니다. 앱은 기본 관리자(config.ts의 feedbackEmail, 지금{' '}
             {config.feedbackEmail || '없음'})가 저장한 판부터 시작해 이미 믿은 관리자가 저장한 판만 믿습니다. 담당자는 이 파일을 고칠 수 없어, 자기 명단을 넘기면 &apos;인수인계 요청&apos;으로 남고 관리자가
-            담당자·권한 맨 위에서 &apos;반영&apos;합니다. 기능 공개 범위·부서 인원·같은 이름 연결도 이 파일로 보호됩니다(&apos;지금 값으로 보호 시작&apos;). 그래서 이 파일을 지우거나 이름·자리를 바꾸지 말고, 앱
+            담당자·권한 맨 위에서 &apos;반영&apos;합니다(관리자 명단 바꾸기는 요청으로 받지 않음). 기능 공개 범위·부서 인원·같은 이름 연결·학교 자료 링크도 이 파일로 보호됩니다(&apos;지금 값으로 보호 시작&apos;, 보호할 칸이 새로 생긴 판을 올린 뒤에는 한 번 더 누름). 그래서 이 파일을 지우거나 이름·자리를 바꾸지 말고, 앱
             설정 문서 라이브러리의 버전 관리를 끄지 않습니다. 파일이 없거나 믿을 수 없으면 기본 관리자만 관리자가 되고, 기본 관리자가 담당자·권한에서 명단을 다시 저장합니다. 기본 관리자를 넘길 때는 ① 지금 기본 관리자가
-            &apos;다음 기본 관리자 정하기&apos; ② 새 분이 &apos;기본 관리자 인수 확인&apos; ③ 소스를 고쳐 다시 배포하고 실행기 자동 작업을 다시 저장하는 순서를 지킵니다.
+            &apos;다음 기본 관리자 정하기&apos; ② 새 분이 &apos;기본 관리자 인수 확인&apos; ③ 소스를 고쳐 다시 배포하고 실행기 자동 작업을 다시 저장하는 순서를 지킵니다. 기본 관리자는 적어도 {ORIGIN_STALE_DAYS}일(약 4개월)마다, 늦어도 새 학년도 준비 때
+            담당자·권한에서 명단을 한 번 다시 저장합니다(오래되면 &apos;명단 다시 저장&apos; 단추가 보임).
           </li>
           <li>
-            관리자 기록 폴더의 &apos;{GRANT_FILE}&apos;은 앱이 파일 권한에 넣은 사람을 적어 두는 파일입니다. 지우지 마세요(지우면 손으로 넣은 권한도 앱이 넣은 것으로 보아 뺄 수 있습니다). 권한 명단을 믿을 수 없는
-            동안에는 파일 권한을 맞추지 않고 기다립니다.
+            관리자 기록 폴더의 &apos;{GRANT_FILE}&apos;은 앱이 파일 권한에 넣은 사람을 적어 두는 파일입니다. 지우지 마세요(지우면 손으로 넣은 권한도 앱이 넣은 것으로 보아 뺄 수 있습니다. 지웠으면 사이트 휴지통에서 되살립니다). 관리자·간편 관리센터
+            담당자가 아닌 분이 적은 기록이면 그 파일들은 &apos;보류&apos;로 두고 아무도 빼지 않습니다. 권한 명단을 믿을 수 없는 동안에는 파일 권한을 맞추지 않고 기다립니다. 반별 학생 정보·연수증
+            파일에 남은 사이트 구성원·방문자 그룹·&apos;모든 사람&apos;은 앱이 늘 빼고, 그 밖의 공유 링크·그룹이 남으면 결과가 정상으로 보이지 않으니 SharePoint &apos;액세스 관리&apos;에서 지웁니다.
           </li>
           <li>
             웹 버전의 로그인 앱(Entra) ID는 <code>web/public/app-config.json</code>에 있습니다. 소스: GitHub 저장소 <code>gpchoi91/report-sorter</code>.

@@ -20,10 +20,13 @@ import {
   yearRecords
 } from './yearChecklist';
 import { FEATURE_TABS, featureTabs } from './guides';
-import { REQUIRED_SCOPES } from './version';
+import { NEW_VERSION_TEXT, REQUIRED_SCOPES } from './version';
 import { buildHandoverXml, handoverFacts, handoverFileName, handoverParts, IHandoverInput, IHandoverRole, orderedSteps, roleStatus, xmlText } from './handoverDoc';
-import { ROLE_RECORD_FILE } from './adminRecord';
-import { SAVED_DIR, SAVED_NAME } from './savedMsgs';
+import { ORIGIN_STALE_DAYS, ORIGIN_STALE_VERSIONS, ROLE_RECORD_FILE } from './adminRecord';
+import { LEGACY_VERSIONS_ADMIN_STEPS, SAVED_DIR, SAVED_NAME, USER_VERSIONS_BUTTON } from './savedMsgs';
+import { REQUESTS_MANY, REQUESTS_MAX } from './roleGuard';
+import { REMIND_NOTICE_SAVED } from './dutyRemind';
+import { PEOPLE_NARROWED, peopleSourceText } from '../components/AdminGraphRunner';
 import { MAX_AHEAD_DAYS } from './rooms';
 import { GRAPH_RUNBOOK_VERSION } from './graphRunbook';
 
@@ -874,3 +877,113 @@ describe('2.4.x 3회차 인수인계: 3회차에 바뀐 내용이 체크리스�
 function GUIDES_ALL(): unknown {
   return (jest.requireActual('./guides') as typeof import('./guides')).GUIDES;
 }
+
+describe('2.4.x 4회차 인수인계: 4회차에 바뀐 내용이 체크리스트·인수인계 문서·관리 안내에 있다', () => {
+  const ROOT = path.join(__dirname, '../../../..');
+  const src = (rel: string): string => fs.readFileSync(path.join(ROOT, rel), 'utf8');
+  const comp = (name: string): string => fs.readFileSync(path.join(COMPONENTS, name), 'utf8');
+  const all = (id: string): string => {
+    const s = YEAR_STEPS.find((x) => x.id === id);
+    expect(s).toBeTruthy();
+    return [s!.title, s!.what, s!.where, s!.when || '', s!.perms || '', ...(s!.cautions || [])].join(' ');
+  };
+  const facts = (): string =>
+    handoverFacts({ rootFolder: '보고서', feedbackEmail: 'boss@x.kr', dataFolder: 'D', appRootFolder: 'R' })
+      .map((x) => `${x.label}: ${x.value}`)
+      .join('\n');
+
+  it('권한 명단: 학교 자료 링크 보호·요청 한도·관리자 명단 요청 거절·오래된 기본 관리자 판', () => {
+    const h = all('handover');
+    expect(h).toContain('학교 자료 링크(학생·선생님 통합 자료, 학적변동 엑셀)');
+    expect(h).not.toContain('학생 명단·시간표·수강 신청 파일');
+    expect(h).toContain(`${REQUESTS_MAX}개`);
+    expect(h).toContain(`${REQUESTS_MANY}개`);
+    expect(h).toContain(`${ORIGIN_STALE_DAYS}일(약 4개월)`);
+    expect(h).toContain(`${ORIGIN_STALE_VERSIONS}개`);
+    expect(h).toContain('명단 다시 저장');
+    // 화면 문구와 같다
+    expect(h).toContain('기본 관리자 넘기기가 끝났습니다');
+    expect(comp('AdminRoles.tsx')).toContain('기본 관리자 넘기기가 끝났습니다');
+    expect(all('managers')).toContain('관리자 명단 바꾸기는 요청으로도 받지 않음');
+    const f = facts();
+    expect(f).toContain('학교 자료 링크(학생·선생님 통합 자료, 학적변동 엑셀)');
+    expect(f).toContain(`${ORIGIN_STALE_DAYS}일(약 4개월)`);
+    expect(f).toContain('관리자 명단 바꾸기 요청은 받지 않음');
+    expect(f).toContain('지금 기본 관리자도 관리자로 남음');
+    const g = comp('AdminGuide.tsx');
+    expect(g).toContain('{ORIGIN_STALE_DAYS}일(약 4개월)');
+    expect(g).toContain('학교 자료 링크도 이 파일로 보호됩니다');
+  });
+
+  it('파일 잠금: 넓은 그룹은 늘 빼고, 공유 링크가 남으면 정상이 아니며, 믿지 못할 기록은 보류', () => {
+    const sd = all('studentDetails');
+    ['사이트 구성원·방문자 그룹', '정상(초록)으로 보이지 않습니다', '액세스 관리', '지난 학년도 학생 정보 파일'].forEach((w) => expect(sd).toContain(w));
+    expect(all('trainingDepts')).toContain('사이트 구성원·방문자 그룹');
+    const h = all('handover');
+    expect(h).toContain('보류');
+    const f = facts();
+    expect(f).toContain('‘보류’로 두고 아무도 빼지 않음');
+    expect(f).toContain('사이트 구성원·방문자 그룹');
+    expect(comp('AdminGuide.tsx')).toContain('&apos;보류&apos;로 두고 아무도 빼지 않습니다');
+  });
+
+  it('실행기 v20: 믿을 판이 없으면 지금 권한 명단에 있는 분만 쓴다(화면 문구와 같음)', () => {
+    expect(all('runnerTasks')).toContain(`‘${PEOPLE_NARROWED}’`);
+    expect(comp('AdminGraphRunner.tsx')).toContain('PEOPLE_NARROWED');
+    const t = peopleSourceText('config (no version saved by the default admin) narrowed to the current role list').text;
+    expect(t).toContain('(기본 관리자가 저장한 권한 명단 판이 없음');
+    expect(t).toContain(PEOPLE_NARROWED);
+    expect(t).not.toContain('narrowed');
+    const r = peopleSourceText('config (role list unreadable: (404) Not Found.) narrowed to the current role list').text;
+    expect(r).toContain(PEOPLE_NARROWED);
+    expect(r).not.toContain('narrowed');
+    expect(peopleSourceText('config (role list missing)').text).not.toContain(PEOPLE_NARROWED);
+  });
+
+  it('API 서버: Graph 한도 숫자가 서버 소스와 같다', () => {
+    const ctx = src('api/src/context.ts');
+    expect(ctx).toMatch(/requestMs: 45 \* 1000/);
+    expect(ctx).toMatch(/maxWaitSec: 20,/);
+    expect(ctx).toMatch(/throttleBudgetSec: 60/);
+    const a = all('apiServer');
+    ['호출 하나 45초', '한 번 20초·모두 60초', '200초', '30분 안에', '예전 키(메일 주소로 찾음)', '관리자·담당자 명단(권한 명단 파일)은 1분마다'].forEach((w) =>
+      expect(a).toContain(w)
+    );
+    expect(src('api/README.md')).toContain('예전 키(메일 주소로 찾음)');
+    expect(facts()).toContain('호출은 하나 45초');
+  });
+
+  it('지도 당번: 안내 문구 저장 문구가 새 동작(내일 이후만 바꿔 끼움)과 맞고 체크리스트도 같다', () => {
+    const d = comp('DutyView.tsx');
+    expect(d).toContain('setRMsg(REMIND_NOTICE_SAVED)');
+    expect(d).not.toContain('이미 걸어 둔 예약은 그대로이니');
+    expect(REMIND_NOTICE_SAVED).toContain('내일 이후 알림만 새 문구로 바뀌고, 오늘 알림은 예전 문구로 갑니다');
+    expect(REMIND_NOTICE_SAVED).toContain("'예약하기'");
+    const p = all('dutyPlan');
+    ['함께 지우기', '그대로 두기', '내일 이후', '예전 판이 걸어 둔 주말 당번 알림 N건', '예약 현황'].forEach((w) => expect(p).toContain(w));
+    expect(d).toContain("'함께 지우기'");
+    expect(d).toContain('예전 판이 걸어 둔 주말 당번 알림 {outdated.length}건');
+    expect(d).toContain('이 기간 예약 현황');
+  });
+
+  it('배포: 처음 올린 뒤 할 일·sppkg 버전 확인·새 버전 안내 문구가 실제와 같다', () => {
+    const dp = all('deploy');
+    expect(dp).toContain(NEW_VERSION_TEXT.split('.')[0]);
+    expect(dp).toContain('sppkg 버전');
+    expect(dp).toContain('처음 운영에 올린 뒤 한 번');
+    expect(dp).toContain('예약하기');
+    expect(src('.github/workflows/release.yml')).toMatch(/sppkg/);
+    expect(facts()).toContain('sppkg 버전과 앱 카탈로그의 버전 칸');
+  });
+
+  it('선생님 설정 파일 지난 판: 관리자 한꺼번에 지우기 단추를 손으로 지우는 순서보다 먼저 안내한다', () => {
+    const u = all('userFiles');
+    const at = u.indexOf(`‘${USER_VERSIONS_BUTTON}’`);
+    expect(at).toBeGreaterThan(-1);
+    expect(at).toBeLessThan(u.indexOf(LEGACY_VERSIONS_ADMIN_STEPS[0]));
+    expect(comp('UserVersionsClean.tsx')).toContain('USER_VERSIONS_BUTTON');
+    const gd = fs.readFileSync(path.join(SERVICES, 'guides.ts'), 'utf8');
+    expect(gd).toContain(USER_VERSIONS_BUTTON);
+    expect(facts()).toContain(`‘${USER_VERSIONS_BUTTON}’`);
+  });
+});

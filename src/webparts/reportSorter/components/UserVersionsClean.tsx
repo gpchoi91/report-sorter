@@ -4,7 +4,7 @@ import styles from './ReportSorter.module.scss';
 import { Graph, friendlyError } from '../services/graph';
 import { IAppData } from '../services/config';
 import { USER_SETTINGS_DIR, deleteOldVersionsIn } from '../services/store';
-import { USER_VERSIONS_ASK, userVersionsResultText } from '../services/savedMsgs';
+import { USER_VERSIONS_ASK, USER_VERSIONS_BUTTON, userVersionsResultText } from '../services/savedMsgs';
 import { audit } from '../services/audit';
 import { useConfirm } from './Confirm';
 
@@ -25,7 +25,7 @@ export function UserVersionsClean(props: { graph: Graph; data: IAppData }): Reac
   };
   return (
     <div style={{ marginTop: 6 }}>
-      <DefaultButton text={st.busy ? '지우는 중…' : '선생님 설정 파일 지난 판 지우기'} disabled={!!st.busy} onClick={() => run().catch(() => undefined)} />
+      <DefaultButton text={st.busy ? '지우는 중…' : USER_VERSIONS_BUTTON} disabled={!!st.busy} onClick={() => run().catch(() => undefined)} />
       {(st.busy || st.text) && (
         <div className={st.busy ? styles.muted : st.ok ? styles.okText : styles.badText} role="status">
           {st.busy || st.text}

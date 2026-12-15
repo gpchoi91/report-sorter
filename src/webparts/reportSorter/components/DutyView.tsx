@@ -106,7 +106,7 @@ import { friendlyError } from '../services/graph';
 import { buildMonthSheet } from '../services/dutyBook';
 import { DutyFilesMaker, DutyOpenLink } from './DutyFiles';
 import { myDutiesView } from '../services/today';
-import { BEFORE_CHOICES, DutyReminders, IRemindEntry, IRemindFields, IRemindItem, alreadySent, beforeLabel, firstNotifyDay, notifyWindow, outdatedWeekendReminders, planReminders, reconcileReminders, replaceText, shownNotifyDays, staleReminders, uncheckedReminders, withSentNote } from '../services/dutyRemind';
+import { BEFORE_CHOICES, DutyReminders, IRemindEntry, IRemindFields, IRemindItem, alreadySent, beforeLabel, firstNotifyDay, notifyWindow, outdatedWeekendReminders, planReminders, reconcileReminders, REMIND_NOTICE_SAVED, replaceText, shownNotifyDays, staleReminders, uncheckedReminders, withSentNote } from '../services/dutyRemind';
 import { ManagerPicker } from './ManagerPicker';
 import { Segment } from './LookupView';
 import { FeatureIntro, FeaturePivot, Guide, useFirstTab, useFirstTabAfterCheck, FeatureTitle } from './Guide';
@@ -2418,7 +2418,7 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
     try {
       ctx.onSettings(await saveSettingsAs(graph, data, { ...data.settings, duty }, 'duty.remindNotices', ctx.myName));
       setRText(undefined);
-      setRMsg('예약 알림 안내 문구를 저장했습니다. 이미 걸어 둔 예약은 그대로이니, 바꾼 문구로 보내려면 예약을 취소하고 다시 걸어 주세요.');
+      setRMsg(REMIND_NOTICE_SAVED);
     } catch (e) {
       setRMsg(`저장하지 못했습니다: ${friendlyError(e)}`);
     }
@@ -2898,6 +2898,7 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
             <li>토요 등교 같은 주말 당번의 당일 알림은 앞 평일 아침에 &lsquo;내일(토) 당번입니다&rsquo;로 갑니다(1일 전도 고르면 한 통만).</li>
             <li>다시 예약하면 이 기간에 예전에 다른 &lsquo;며칠 전&rsquo;으로 건 알림과 쉬는 날이 된 날의 알림(보내기 전)은 지우고 이번에 고른 것만 남깁니다.</li>
             <li>이번에 뺀 선생님께 예전에 건 알림이 있으면 함께 지울지 따로 묻습니다.</li>
+            <li>안내 문구를 바꾼 뒤 다시 예약하면 보내기 전 알림이 새 문구로 바뀝니다(취소할 필요 없음). 당번표를 고쳐 저장한 날은 내일 이후 알림이 저절로 새 문구로 바뀌고 오늘 알림은 그대로 갑니다.</li>
           </ul>
         </details>
         <TextField
