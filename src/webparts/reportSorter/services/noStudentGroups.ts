@@ -28,6 +28,14 @@ const idKey = (v: unknown): string =>
     .toLowerCase();
 
 /** 팀 id 모양(GUID)인지 */
+/**
+ * 학생 계정 모양(13회차 g2, R13C-5 — 앱 전체에서 이 함수 하나로 판정): 학번(3~5자리) 또는 '학년도2자리_학번'으로 시작하는 주소.
+ * 숫자로 시작해도 이 모양이 아니면(교직원 별칭 등) 학생이 아니다. 실행기(graphRunbook)의 학생 판정과 같은 모양
+ */
+export function isStudentUpn(upn: string | undefined | null): boolean {
+  return /^(?:\d{2}_)?\d{3,5}@/.test(String(upn || '').trim().toLowerCase());
+}
+
 export function isTeamId(v: string): boolean {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test((v || '').trim());
 }

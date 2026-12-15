@@ -750,6 +750,17 @@ export function isMeStrict(entryName: string, me: IMyName, homonyms: string[] = 
 }
 
 /**
+ * 권한용: 이름이 여럿 적힐 수 있는 칸(수업 교사 칸 '김영수, 박민지' 등)이 나인가 — 이름마다 permissionCheck(13회차 g2, R13C-4).
+ * 한 이름이라도 엄격하게 나면 ok. 아니면 읽는 중(loading)을 먼저, 그다음 같은 이름 까닭(homonym·linkOnly·paren·failed), 그 밖은 남(why 없음)
+ */
+export function cellPermission(cell: string, me: IMyName, homonyms: string[] = me.homonyms): IPermCheck {
+  const checks = splitNameCell(cell).map((n) => permissionCheck(n, me, homonyms));
+  const ok = checks.find((c) => c.ok);
+  if (ok) return ok;
+  return checks.find((c) => c.why === 'loading') || checks.find((c) => !!c.why && c.why !== 'other') || { ok: false };
+}
+
+/**
  * 권한용: 이 이름만 적힌 항목이 같은 이름 때문에 판정할 수 없는가 → 안내(denyMessage).
  * 계정 목록을 읽는 중(loading)과 남의 이름(other)은 안내하지 않는다(읽는 중은 waitsForAccounts로 '확인 중')
  */

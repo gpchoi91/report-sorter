@@ -2,6 +2,7 @@ import { IChatImage, hostedContents, imageTags } from './chatImage';
 import { isTestEnv } from './env';
 import { TestGuard } from './testGuard';
 import { accountNameFits } from './myClass';
+import { isStudentUpn } from './noStudentGroups';
 /** SPFx의 AadTokenProvider, 웹 버전의 MSAL 래퍼 모두 이 모양을 따른다 */
 export interface ITokenProvider {
   getToken(resource: string, forceRefresh?: boolean): Promise<string>;
@@ -1160,9 +1161,9 @@ export function friendlyError(e: unknown): string {
   return raw;
 }
 
-/** 학생 계정 모양(학번으로 시작: 26_10415@…, 10415@…) */
-export function isStudentAccount(upn?: string): boolean {
-  return /^\d/.test((upn || '').trim());
+/** 학생 계정 모양(학번으로 시작: 26_10415@…, 10415@…). 13회차 g2(R13C-5): 학생 판정은 isStudentUpn 하나로(숫자로 시작하는 교직원 별칭은 학생 아님) */
+export function isStudentAccount(upn?: string | null): boolean {
+  return isStudentUpn(upn);
 }
 
 /** 엑셀 세션 안에서 fn(가짜 Graph처럼 세션을 모르면 그냥 fn) */

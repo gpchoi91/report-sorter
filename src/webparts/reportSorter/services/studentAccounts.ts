@@ -1,7 +1,7 @@
 import { IStudent } from './classify';
 import { INyStudent } from './newYear';
 import { formalNameFromNote, sameStudentName, sameStudentNames, studentNameKey } from './studentName';
-import { studentGroupBlock } from './noStudentGroups';
+import { isStudentUpn, studentGroupBlock } from './noStudentGroups';
 
 /**
  * 관리 › 새 학년도·학생 자료 › 학생 계정(M365): 새 학년도 학생 명단으로
@@ -630,8 +630,8 @@ export interface ISaPlanInput {
   noStudentTeams?: readonly string[];
 }
 
-/** 학생 계정 모양: 학번(3~5자리) 또는 '학년도2자리_학번'으로 시작하는 주소(숫자로 시작하는 교직원 계정은 아님) */
-export const isStudentUpn = (upn: string): boolean => /^(?:\d{2}_)?\d{3,5}@/.test(lower(upn));
+/** 학생 계정 모양: 학번(3~5자리) 또는 '학년도2자리_학번'으로 시작하는 주소(숫자로 시작하는 교직원 계정은 아님). 판정은 noStudentGroups.ts 하나(R13C-5) */
+export { isStudentUpn };
 
 export function buildPlan(input: ISaPlanInput): ISaPlan {
   const { year, domain, list, current } = input;

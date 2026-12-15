@@ -31,6 +31,7 @@ export const GRAPH_RUNBOOK_NAME = 'rs-graph-tasks';
  * 메일 그룹 runbook(1~5)과 겹치지 않게 6부터.
  * 25(12회차 g1): 그룹·팀 구성원 넣기(POST /groups/{id}/members/$ref)에 No-Student-Rule. 학생을 넣을 수 없는 팀
  *     (늘 막는 '대진고등학교' 팀 + 설정 noStudentTeams + 권한 명단 보호값)에 학생 모양 계정을 넣지 않음. 배포 뒤 '자동 작업 다시 준비하기' 한 번
+ *     13회차 g2(R13F-6): 설정 파일 noStudentTeams를 실제로 읽어 합침(전에는 보호값만 봄). 막는 쪽만 늘어 버전은 그대로(다시 준비하면 적용)
  */
 export const GRAPH_RUNBOOK_VERSION = 25;
 
@@ -1721,11 +1722,36 @@ function Member-Rule([string]$gid, [string]$uid) {
   return 'security group member must be a student'
 }
 
-# Students never join the school-wide team or a team on the trusted no-student list (the role list's protected copy). Adding only; removing stays allowed.
+# Students never join the school-wide team, a team on the trusted no-student list (the role list's protected copy)
+# or a team on the settings file's no-student list (admin > files). Adding only; removing stays allowed.
 $NO_STUDENT_TEAMS = @(__NO_STUDENT_TEAMS__)
+# The settings file's list only adds blocking, so it needs no trusted check. Read once per run; entries are ids or {id, name}.
+$script:settingsNoStudentRead = $false
+$script:settingsNoStudent = @()
+function Settings-NoStudent() {
+  if ($script:settingsNoStudentRead) { return @($script:settingsNoStudent) }
+  $out = @()
+  try {
+    if ($script:cfg.settingsFolderId) {
+      $st = Read-JsonFile $script:cfg.settingsFolderId $FILE_SETTINGS
+      if (-not $st.missing -and $null -ne $st.body -and -not ($st.body -is [string]) -and (Has-Key $st.body 'noStudentTeams')) {
+        foreach ($x in @($st.body.noStudentTeams)) {
+          $v = ''
+          if ($x -is [string]) { $v = $x } elseif ($null -ne $x -and (Has-Key $x 'id')) { $v = [string]$x.id }
+          $v = Low $v
+          if ($v -match '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$') { $out += $v }
+        }
+      }
+    }
+  } catch { }
+  $script:settingsNoStudent = $out
+  $script:settingsNoStudentRead = $true
+  return @($out)
+}
 function No-Student-Rule([string]$gid, [string]$uid) {
   $ids = @($NO_STUDENT_TEAMS); $gd = $null; try { $gd = Trusted-Guard } catch { }
   if ($gd -and (Has-Key $gd 'noStudentTeams')) { foreach ($x in @($gd.noStudentTeams)) { $ids += (Low ([string]$x)) } }
+  $ids += @(Settings-NoStudent)
   if (-not ($ids -contains (Low $gid))) { return '' }
   $u = G 'GET' ('/users/' + $uid + '?$select=userPrincipalName') $null
   if ($u.s -ge 300 -or $u.s -eq 0) { return 'member unreadable' }
