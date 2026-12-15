@@ -200,13 +200,13 @@ export function ClassChangeView(props: IProps): React.ReactElement {
     loadTeacherList(graph, teacherSource(config, data.settings, DEFAULT_CONFIG.teacherGroupMail), upn)
     .then(setTeachers)
       .catch((e) =>
-        setLoadErr(isStatus(e, 403) ? '선생님 목록을 읽을 권한이 없습니다. 관리자 권한 승인을 확인해 주세요.' : (e as Error).message)
+        setLoadErr(isStatus(e, 403) ? '선생님 목록을 읽을 권한이 없습니다. 관리자 권한 승인을 확인해 주세요.' : friendlyError(e))
       );
     (async () => {
       const s = await loadSchedule(graph, config, data);
       if (!s.teacher) throw new Error('교사시간표를 찾지 못했습니다.');
       setBase(s.teacher);
-    })().catch((e) => setBaseErr((e as Error).message));
+    })().catch((e) => setBaseErr(friendlyError(e)));
   }, [graph, data.me, data.rosterDriveId, config]);
   React.useEffect(load, [load]);
 
@@ -231,7 +231,7 @@ export function ClassChangeView(props: IProps): React.ReactElement {
       if (!r.changes.length) throw new Error(r.warnings.join(' ') || '바뀐 수업을 찾지 못했습니다.');
       setSet(r);
     } catch (e) {
-      setParseErr((e as Error).message);
+      setParseErr(friendlyError(e));
     } finally {
       setParsing(false);
     }

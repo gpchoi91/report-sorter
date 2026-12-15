@@ -2,7 +2,7 @@ import * as React from 'react';
 import { Checkbox, DefaultButton, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { IAppData } from '../services/config';
-import { Graph } from '../services/graph';
+import { Graph, friendlyError } from '../services/graph';
 import { IJsonTag, StoreConflictError, readJsonTagged, readText, userGet, userSet, writeJson, writeJsonIf } from '../services/store';
 import { shortName } from '../services/classify';
 import { isoDate, shortStamp } from '../services/dates';
@@ -137,7 +137,7 @@ export function DeptSpaceView(props: IProps): React.ReactElement {
         if (r.broken !== undefined) setBroken(r.broken);
         else setDoc(r.doc);
       })
-      .catch((e) => alive.current && no === loadNo.current && setErr(`부서 자료를 읽지 못했습니다: ${(e as Error).message}`));
+      .catch((e) => alive.current && no === loadNo.current && setErr(`부서 자료를 읽지 못했습니다: ${friendlyError(e)}`));
   }, [graph, data.settingsLoc, dept.id]);
   React.useEffect(load, [load]);
 
@@ -200,7 +200,7 @@ export function DeptSpaceView(props: IProps): React.ReactElement {
       if (alive.current && done) setMsg({ ok: true, text: done });
       return true;
     } catch (e) {
-      if (alive.current) setMsg({ ok: false, text: `저장하지 못했습니다: ${(e as Error).message}` });
+      if (alive.current) setMsg({ ok: false, text: `저장하지 못했습니다: ${friendlyError(e)}` });
       return false;
     } finally {
       if (alive.current) setBusy(false);
@@ -218,7 +218,7 @@ export function DeptSpaceView(props: IProps): React.ReactElement {
       audit('dept', `${dept.name}: 깨진 자료 파일 새로 시작`);
       load();
     } catch (e) {
-      setErr(`새로 시작하지 못했습니다: ${(e as Error).message}`);
+      setErr(`새로 시작하지 못했습니다: ${friendlyError(e)}`);
     } finally {
       setBusy(false);
     }
@@ -254,7 +254,7 @@ export function DeptSpaceView(props: IProps): React.ReactElement {
         <MessageBar messageBarType={MessageBarType.error} isMultiline>
           {err}{' '}
           <button type="button" className={styles.linkBtn} onClick={() => reload()}>
-            다시 읽기
+            다시 시도
           </button>
         </MessageBar>
       )}

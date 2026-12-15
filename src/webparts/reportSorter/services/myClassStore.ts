@@ -779,7 +779,7 @@ export async function importDetails(o: {
     try {
       prev = await readDetail(graph, loc, year, c.grade, c.cls);
     } catch (e) {
-      out.push({ grade: c.grade, cls: c.cls, count: c.list.length, ok: false, error: `예전 파일을 읽지 못해 상담 기록을 지우지 않도록 건너뛰었습니다. 다시 해 주세요. (${(e as Error).message})` });
+      out.push({ grade: c.grade, cls: c.cls, count: c.list.length, ok: false, error: `예전 파일을 읽지 못해 상담 기록을 지우지 않도록 건너뛰었습니다. 다시 해 주세요. (${friendlyError(e)})` });
       continue;
     }
     if (prev.state === 'denied') {
@@ -796,7 +796,7 @@ export async function importDetails(o: {
       // 읽은 판일 때만 덮어씀: 그사이 담임이 상담 기록을 저장했으면 지우지 않게 실패로 알림. 다른 시트는 그대로 둔다
       await saveDetail(graph, loc, year, c.grade, c.cls, m.students, m.counsels, prev.state === 'ok' ? prev.item : undefined, prev.state === 'ok' ? { others: prev.others } : undefined);
     } catch (e) {
-      out.push({ grade: c.grade, cls: c.cls, count: c.list.length, ok: false, error: (e as Error).message });
+      out.push({ grade: c.grade, cls: c.cls, count: c.list.length, ok: false, error: friendlyError(e) });
       continue;
     }
     out.push({ grade: c.grade, cls: c.cls, count: m.students.length, ok: true, dropped: m.dropped || undefined, renamed: m.renamed || undefined });

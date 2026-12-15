@@ -698,7 +698,7 @@ function StudentsTab({ ctx, reload }: { ctx: IMyClassCtx; reload: () => void }):
       {detail.state === 'none' && (
         <MessageBar messageBarType={MessageBarType.info} isMultiline>
           학생 정보 파일이 아직 없어 번호·이름·MS 계정만 보입니다. 생년월일·전화는 관리자가 학생 정보를 올리면 나타납니다. 학생 빼기·넣기는 지금도 할 수 있습니다.{' '}
-          <Link onClick={reload}>다시 불러오기</Link>
+          <Link onClick={reload}>다시 시도</Link>
         </MessageBar>
       )}
       {detail.state === 'denied' && (
@@ -714,7 +714,7 @@ function StudentsTab({ ctx, reload }: { ctx: IMyClassCtx; reload: () => void }):
               학생 정보 파일 열기
             </a>
           )}{' '}
-          <Link onClick={reload}>고친 뒤 다시 불러오기</Link>
+          <Link onClick={reload}>고친 뒤 다시 시도</Link>
         </MessageBar>
       )}
       {detail.state === 'ok' && detail.warnings.length > 0 && (

@@ -54,6 +54,7 @@ import { EnrollmentStore } from '../services/enrollment';
 import { teacherSource } from '../services/teachers';
 import { IAuditEntry, audit, monthKey, readAuditMonth } from '../services/audit';
 import { userFileName } from '../services/store';
+import { UserVersionsClean } from './UserVersionsClean';
 import { REQUIRED_SCOPES, APP_VERSION } from '../services/version';
 import { CHANNEL_SCOPES } from '../services/enrollment';
 import { findRemindList } from '../services/remindList';
@@ -1315,6 +1316,7 @@ function FilesTab(props: IProps): React.ReactElement {
                   <span className={styles.badText}>공유 링크 폴더를 열지 못해 예전 위치({data.settingsLoc.path})를 쓰고 있습니다.</span>
                 )}{' '}
                 <span className={styles.muted}>편의 기능 설정.json, 사용자 설정, 사용 기록이 저장됩니다. 선생님들이 이 폴더를 편집할 수 있어야 합니다.</span>
+                <UserVersionsClean graph={graph} data={data} />
               </td>
             </tr>
           </tbody>
@@ -1529,7 +1531,7 @@ function SchoolCalBox(props: IProps): React.ReactElement {
       );
     } catch (e) {
       const fallback = !!(cur || (data.settings.schoolCal && data.settings.schoolCal.file));
-      setDirect({ ok: false, text: `바로 읽지 못했습니다. ${(e as Error).message} ${fallback ? '그동안은 아래 예비 자료로 보여 줍니다.' : '예비 자료도 없어 학사력 일정이 비어 보입니다.'}` });
+      setDirect({ ok: false, text: `바로 읽지 못했습니다. ${friendlyError(e)} ${fallback ? '그동안은 아래 예비 자료로 보여 줍니다.' : '예비 자료도 없어 학사력 일정이 비어 보입니다.'}` });
     }
   };
   return (

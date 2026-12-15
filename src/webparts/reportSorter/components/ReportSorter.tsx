@@ -3,7 +3,7 @@ import { directKey, readSchoolCalendar } from '../services/academicSync';
 import { setDirectCalendar } from '../services/schoolCal';
 import { myDepts } from '../services/training';
 import { DigestButton } from './DigestButton';
-import { readJson, repairUserFile, userCanSave, userFileBroken, userGet, userSaveFailed, userSaveProblem, userSet } from '../services/store';
+import { REPAIR_ASK, readJson, repairResultText, repairUserFile, userCanSave, userFileBroken, userGet, userSaveFailed, userSaveProblem, userSet } from '../services/store';
 import { migrateLegacySaved } from '../services/savedMsgs';
 import { featureLink } from '../services/enrollment';
 import { dailyDigestRefresh } from '../services/todayDigest';
@@ -454,6 +454,23 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   const arrangeStartShown = React.useRef('');
   /** 키보드로 옮긴 뒤 화면 읽기 프로그램에 알릴 말 */
   const [arrangeSay, setArrangeSay] = React.useState('');
+  /** 손상된 내 설정 파일 고치기(R3U-2): 고치는 중·결과(눈에 보이는 한 줄) */
+  const [fixBusy, setFixBusy] = React.useState(false);
+  const [fixMsg, setFixMsg] = React.useState<{ ok: boolean; text: string } | undefined>();
+  const [askFix, fixConfirmEl] = useConfirm();
+  const fixUserFile = async (): Promise<void> => {
+    if (fixBusy) return;
+    const go = await askFix(REPAIR_ASK, '고치기');
+    if (!go) return;
+    setFixBusy(true);
+    setFixMsg(undefined);
+    try {
+      const r = await repairUserFile();
+      setFixMsg(repairResultText(r));
+    } finally {
+      setFixBusy(false);
+    }
+  };
   const setArranging = (on: boolean): void => {
     if (on) {
       arrangeStart.current = myOrder;
@@ -918,7 +935,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
             {data.rosterError && (
               <MessageBar messageBarType={MessageBarType.warning} isMultiline>
                 {data.rosterError} 보고서 올리기·확인하기·설문 모으기와 수업·분반 조회는 명단이 있어야 해서 잠시 쓸 수 없습니다. 채팅·당번·회람 등은 그대로 쓸 수 있습니다.{' '}
-                <Link onClick={load}>다시 불러오기</Link>
+                <Link onClick={load}>다시 시도</Link>
               </MessageBar>
             )}
             {nameOnlyAdminMatch(props.config, data) && (
@@ -941,14 +958,14 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
             {admin && settingsUnavailable() && (
               <MessageBar messageBarType={MessageBarType.warning} isMultiline>
                 (관리자에게만 보임) 학교 설정 파일이 손상됐거나 설정 폴더 링크를 열지 못해 기본 설정으로 열었습니다. 설정 저장은 막아 두었습니다. ⚙️ 관리 › 파일·연결에서 설정 폴더를 확인해 주세요.{' '}
-                <Link onClick={load}>다시 불러오기</Link>
+                <Link onClick={load}>다시 시도</Link>
               </MessageBar>
             )}
             <RoleNoteBar me={data.me} />
             {!admin && settingsUnavailable() && (
               <MessageBar messageBarType={MessageBarType.warning} isMultiline>
                 학교 설정을 읽지 못해 기본 설정으로 열었습니다. 일부 기능이 평소와 다르게 보일 수 있습니다. 관리자에게 알려 주세요.{' '}
-                <Link onClick={load}>다시 불러오기</Link>
+                <Link onClick={load}>다시 시도</Link>
               </MessageBar>
             )}
             {notice && (
@@ -1065,19 +1082,16 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                 </div>
               ) : (
                 <div className={styles.tileBar}>
+                  {fixMsg && (
+                    <span className={fixMsg.ok ? styles.fixOk : styles.fixBad} role="status">
+                      {fixMsg.text}
+                    </span>
+                  )}
                   {userFileBroken() ? (
                     <span className={styles.arrangeWarn}>
                       {userSaveProblem()}{' '}
-                      <button
-                        type="button"
-                        className={styles.linkBtn}
-                        onClick={() =>
-                          repairUserFile()
-                            .catch(() => false)
-                            .then((ok) => setArrangeSay(ok ? '설정 파일을 새로 만들었습니다. 손상된 파일은 따로 보관했습니다.' : '설정 파일을 고치지 못했습니다. 잠시 뒤 다시 해 주세요.'))
-                        }
-                      >
-                        설정 파일 고치기
+                      <button type="button" className={styles.linkBtn} disabled={fixBusy} aria-busy={fixBusy} onClick={() => fixUserFile().catch(() => undefined)}>
+                        {fixBusy ? '고치는 중…' : '설정 파일 고치기'}
                       </button>
                     </span>
                   ) : (
@@ -1214,7 +1228,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
             <p className={styles.muted}>학생 통합 자료가 다른 곳으로 옮겨졌거나 이름이 바뀌었으면 관리자가 ⚙️ 관리 › 파일·연결에서 다시 이어 주세요.</p>
             <div className={styles.emptyBtns}>
               <button type="button" className={styles.folderBtn} onClick={load}>
-                🔄 다시 불러오기
+                🔄 다시 시도
               </button>
               <button type="button" className={styles.folderBtn} onClick={() => choose(undefined)}>
                 ← 처음 화면
@@ -1258,7 +1272,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
             <p className={styles.muted}>다른 기능은 Teams의 ‘{APP_NAME}’ 앱에서 쓰세요. 계속 안 되면 관리자에게 알려 주세요.</p>
             <div className={styles.emptyBtns}>
               <button type="button" className={styles.folderBtn} onClick={load}>
-                🔄 다시 불러오기
+                🔄 다시 시도
               </button>
             </div>
           </div>
@@ -1372,6 +1386,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
         )}
       </div>
       {leaveConfirmEl}
+      {fixConfirmEl}
       {saveLeaveConfirmEl}
       </GuideContext.Provider>
     </ThemeProvider>

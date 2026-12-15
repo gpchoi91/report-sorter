@@ -634,7 +634,7 @@ function AllowGroups(p: { d: ReturnType<typeof runnerDeps>; cfg: IRunnerConfig; 
             </>
           )}
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 6 }}>
-            {!groups && busy !== 'load' && <DefaultButton text="다시 읽기" onClick={() => load().catch(() => undefined)} />}
+            {!groups && busy !== 'load' && <DefaultButton text="다시 시도" onClick={() => load().catch(() => undefined)} />}
             <PrimaryButton text="저장" disabled={!!busy || !groups || !changed || tooMany} onClick={() => save().catch(() => undefined)} />
             <DefaultButton text="닫기" disabled={!!busy && busy !== 'load'} onClick={close} />
           </div>
@@ -1047,7 +1047,8 @@ function RunLog(p: { graph: Graph; data: IAppData; cfg: IRunnerConfig; allowed: 
       audit('admin', '메일 그룹 자동 실행 되돌리기', r.ops.length, r.source);
       await load();
     } catch (e) {
-      setErr(String((e as Error).message || e));
+      // Azure 오류(상태 번호 있음)는 Azure 안내로, 앱이 만든 한국어 문구는 그대로
+      setErr((e as { status?: number }).status !== undefined ? armError(e) : friendlyError(e));
     } finally {
       // eslint-disable-next-line require-atomic-updates
       lock.current = false;

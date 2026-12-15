@@ -309,7 +309,7 @@ function validMine(a: IMyAsk | undefined, id: string): a is IMyAsk {
   return !!a && a.id === id && !!a.student && typeof a.student.name === 'string' && Array.isArray(a.subjects);
 }
 
-export const goneAskError = (): Error => new Error('이 세특 부탁은 담임 선생님이 지웠습니다. 화면을 새로 고쳐 주세요.');
+export const goneAskError = (): Error => new Error('이 세특 부탁은 담임 선생님이 지웠습니다. 앱을 닫았다 다시 열어 주세요.');
 
 export class SetukAskStore {
   constructor(private graph: Graph, private loc: IStoreLocation) {}

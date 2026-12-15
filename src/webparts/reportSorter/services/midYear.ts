@@ -2,6 +2,7 @@ import { loadWorkbook, sheetToRows } from './excelSplit';
 import { CLUB_LIST_SHEET, CLUB_MEMBER_SHEET, CLUB_SHEET, DETAIL_SHEET, IClubInfo, IClubRow, IStudentDetail, clubKey, parseClubList, parseClubs, parseStudentDetails } from './myClass';
 import { SEN_CLEAR, SEN_PASSWORD_HEAD, colOf, detectKind, hasSenColumn, senColumnHeader, senSheetHeader, senValueOk, targetHeader } from './newYear';
 import { splitClubCell } from './roster';
+import { friendlyError } from './graph';
 
 /**
  * ⚙️ 관리 › 새 학년도·학생 자료 › 학기 중 다시 올리기(1.77.0).
@@ -277,7 +278,7 @@ export function midUploadFromSheets(sheets: { file: string; sheet: string; rows:
         enrollParts.push({ rows: s.rows, from: where });
       }
     } catch (e) {
-      out.warnings.push(`${where}: ${(e as Error).message}`);
+      out.warnings.push(`${where}: ${friendlyError(e)}`);
     }
   }
   if (other.length) out.warnings.push(`${other.join(', ')}: 반·담임·담당 수업은 이 화면에서 바꾸지 않습니다. 아래 '수업·시간표·명단 바꾸러 가기'에서 바꿔 주세요.`);

@@ -779,7 +779,7 @@ export function AdminAcademic(props: IProps): React.ReactElement {
         <h4 style={{ marginTop: 0 }}>🧾 넣은 기록</h4>
         {logErr && (
           <div className={styles.badText}>
-            기록을 읽지 못했습니다. {logErr} <Link onClick={reloadLog}>다시 읽기</Link>
+            기록을 읽지 못했습니다. {logErr} <Link onClick={reloadLog}>다시 시도</Link>
             {logBroken && (
               <>
                 {' · '}

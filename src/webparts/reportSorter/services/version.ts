@@ -29,4 +29,4 @@ export function isChunkLoadError(e: unknown): boolean {
 }
 
 /** 새 버전 안내 문구(W-47) */
-export const NEW_VERSION_TEXT = '앱이 새 버전으로 바뀌었습니다. 화면을 새로 고친 뒤 다시 해 주세요(쓰던 내용은 먼저 복사해 두세요).';
+export const NEW_VERSION_TEXT = '앱이 새 버전으로 바뀌었습니다. 앱을 닫았다 다시 연 뒤 다시 해 주세요(쓰던 내용은 먼저 복사해 두세요).';

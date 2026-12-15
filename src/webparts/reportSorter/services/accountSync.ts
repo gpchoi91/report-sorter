@@ -808,7 +808,7 @@ export function patchError(e: unknown, othersOk?: boolean): string {
     return '바꿀 권한이 없습니다. 로그인한 계정에 Microsoft 365 사용자 관리자(또는 전역 관리자) 역할이 있는지 확인해 주세요. 관리자 역할이 있는 계정은 전역 관리자만 바꿀 수 있습니다.';
   }
   if (err && (err.status === 401 || /interaction_required|login_required|no_account|token_renewal|monitor_window_timeout/i.test(msg))) {
-    return '로그인이 만료되어 바꾸지 못했습니다. 앱을 새로 고친 뒤 같은 엑셀을 다시 올려 바꾸면 남은 분만 바뀝니다.';
+    return '로그인이 만료되어 바꾸지 못했습니다. 앱을 닫았다 다시 연 뒤 같은 엑셀을 다시 올려 바꾸면 남은 분만 바뀝니다.';
   }
   if (err && err.status === 404) return '계정을 찾지 못했습니다(그사이 지워졌을 수 있음).';
   if (err && err.status === 400) {
@@ -1149,7 +1149,7 @@ export async function rollbackAcctRun(deps: IAcctDeps, at: string): Promise<IAcc
   const other = othersRunning(list, deps.me.mail, (deps.now ? deps.now() : new Date()).getTime());
   if (other) throw new Error(busyText(other));
   const found = list.find((r) => r.at === at);
-  if (!found) throw new Error('되돌릴 기록을 찾지 못했습니다. 화면을 새로 고쳐 주세요.');
+  if (!found) throw new Error('되돌릴 기록을 찾지 못했습니다. 앱을 닫았다 다시 열어 주세요.');
   if (found.rolledBackAt) throw new Error(`이미 ${found.rolledBackBy || ''} 선생님이 되돌린 기록입니다.`);
   const startedAt = nowIso(deps);
   let run: IAcctRun = { ...found, items: found.items.map((i) => ({ ...i })), rollingBack: true, rollStartedAt: startedAt, rollBy: deps.me.mail };
@@ -1160,7 +1160,7 @@ export async function rollbackAcctRun(deps: IAcctDeps, at: string): Promise<IAcc
       const o = othersRunning(latest, deps.me.mail, (deps.now ? deps.now() : new Date()).getTime());
       if (o) throw stopError(busyText(o));
       const cur = latest.find((r) => r.at === at);
-      if (!cur) throw stopError('되돌릴 기록을 찾지 못했습니다(그사이 기록이 정리되었을 수 있음). 화면을 새로 고쳐 주세요.');
+      if (!cur) throw stopError('되돌릴 기록을 찾지 못했습니다(그사이 기록이 정리되었을 수 있음). 앱을 닫았다 다시 열어 주세요.');
       if (cur.rolledBackAt) throw stopError(`이미 ${cur.rolledBackBy || ''} 선생님이 되돌린 기록입니다.`);
       run = { ...cur, items: cur.items.map((i) => ({ ...i })), rollingBack: true, rollStartedAt: startedAt, rollBy: deps.me.mail };
       return latest.map((r) => (r.at === at ? JSON.parse(JSON.stringify(run)) : r));

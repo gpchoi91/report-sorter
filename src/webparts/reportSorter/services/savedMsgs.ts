@@ -1,6 +1,6 @@
 import { Graph, IDriveItem, encodePath, isStatus } from './graph';
 import type { ISavedMsg } from './directChat';
-import { IStoreLocation, deleteOldVersions, flushUserData, readJsonTagged, updateJson, userFileRef, userGet, userSaveFailed, userSet } from './store';
+import { IFolderVersionsResult, IStoreLocation, deleteOldVersions, flushUserData, hasOldVersions, readJsonTagged, updateJson, userFileRef, userGet, userSaveFailed, userSet } from './store';
 
 /**
  * 1:1 대화에서 '저장한 메시지'를 두는 곳: 로그인한 선생님 본인 OneDrive의 정해진 폴더(SAVED_DIR).
@@ -239,6 +239,15 @@ export async function cleanLegacyVersions(graph: Graph): Promise<CleanResult | u
   // 못 지운 뒤 7일 안에는 다시 해 보지 않는다(학교 설정상 선생님이 지울 수 없으면 매번 헛수고, R2C-13). 관리자 안내는 그대로
   const tried = Date.parse(userGet('savedVersionsTriedAt') || '');
   if (isFinite(tried) && Date.now() - tried < RETRY_CLEAN_MS) {
+    // 그사이 관리자가 정리했으면(관리 › 파일·연결의 일괄 정리, R3F-16) 안내를 거둔다. 판 목록 읽기는 동의가 필요 없다
+    const left = await hasOldVersions(graph, ref.loc, ref.rel).catch(() => true);
+    if (!left) {
+      lastClean = 'none';
+      userSet('savedVersionsLeft', undefined);
+      userSet('savedVersionsTriedAt', undefined);
+      await flushUserData();
+      return 'none';
+    }
     lastClean = 'manual';
     return 'manual';
   }
@@ -250,6 +259,27 @@ export async function cleanLegacyVersions(graph: Graph): Promise<CleanResult | u
   } else userSet('savedVersionsTriedAt', new Date().toISOString());
   await flushUserData();
   return r;
+}
+
+/** 사용자 설정 파일 지난 판 확인 문구(R3F-16) */
+export const USER_VERSIONS_ASK =
+  '앱 설정 폴더 › 사용자 설정 폴더의 모든 선생님 설정 파일에서 지난 판(버전 기록)을 지웁니다. 지금 내용은 그대로 남습니다.\n' +
+  '• 예전에 저장한 1:1 대화가 지난 판에 남아 다른 선생님도 볼 수 있어 지우는 것입니다.\n' +
+  "• Microsoft 권한 확인 창이 뜨면 '동의'를 눌러 주세요.\n" +
+  '지울까요?';
+
+/** 사용자 설정 파일 지난 판 정리 결과 문구(R3F-16) */
+export function userVersionsResultText(r: IFolderVersionsResult): { ok: boolean; text: string } {
+  const total = r.done + r.none + r.manual.length;
+  if (!total) return { ok: true, text: '사용자 설정 폴더에 파일이 없습니다. 지울 것이 없습니다.' };
+  const head = `${total}개 파일 중 ${r.done}개의 지난 판을 지웠습니다${r.none ? `(지울 판이 없던 파일 ${r.none}개)` : ''}.`;
+  const bin = r.done ? ' 지운 판은 사이트 휴지통으로 갑니다. 사이트 설정 › 휴지통(1단계·2단계)에서 이름 뒤에 버전 번호가 붙은 항목도 지워 주세요.' : '';
+  if (!r.manual.length) return { ok: true, text: head + bin };
+  const names = r.manual.slice(0, 5).join(', ') + (r.manual.length > 5 ? ` 외 ${r.manual.length - 5}개` : '');
+  return {
+    ok: false,
+    text: `${head}${bin} ${r.manual.length}개 파일(${names})은 지우지 못했습니다(권한 또는 Microsoft 권한 동의가 없음). SharePoint에서 그 파일의 ⋯ › 버전 기록 › 모든 버전 삭제로 지워 주세요.`
+  };
 }
 
 /**

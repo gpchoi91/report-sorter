@@ -579,7 +579,7 @@ export function SendChatView(props: IProps): React.ReactElement {
             onImages={(list) =>
               Promise.all(list.map((f, i) => prepareImage(f, images.length + i + 1)))
                 .then((x) => setImages((cur) => cur.concat(x)))
-                .catch((e) => setSendErr(`그림을 붙이지 못했습니다: ${(e as Error).message}`))
+                .catch((e) => setSendErr(`그림을 붙이지 못했습니다: ${friendlyError(e)}`))
             }
             onRemoveImage={(k) => setImages((x) => x.filter((im) => im.key !== k))}
             tools={

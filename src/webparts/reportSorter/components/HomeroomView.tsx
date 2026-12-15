@@ -215,7 +215,7 @@ export function HomeroomView({ data, graph, config, embedded }: IProps): React.R
         }
       }
       if (!files.length) {
-        setMsg({ type: MessageBarType.error, text: '파일을 하나도 받지 못했습니다. 그사이 지워졌거나 옮겨졌을 수 있으니 새로 고친 뒤 다시 해 주세요.' });
+        setMsg({ type: MessageBarType.error, text: '파일을 하나도 받지 못했습니다. 그사이 지워졌거나 옮겨졌을 수 있으니 앱을 닫았다 다시 연 뒤 다시 해 주세요.' });
         return;
       }
       setBusy('zip으로 묶는 중...');

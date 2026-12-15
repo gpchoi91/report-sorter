@@ -296,7 +296,7 @@ export function planAccess(
     errors.length ? { errors, warnings: [], skipped, freed: {}, used: {} } : { access: accessEmpty(out) ? undefined : out, errors, warnings, skipped, freed, used };
   if (cells.groups) {
     if (!data || !idx || data.groupError) skipped.push('groups');
-    else if (!data.memberOf[u.id]) errors.push('이 분이 속한 그룹을 읽지 못했습니다. 화면을 새로 고쳐 다시 올려 주세요.');
+    else if (!data.memberOf[u.id]) errors.push('이 분이 속한 그룹을 읽지 못했습니다. 앱을 닫았다 다시 연 뒤 다시 올려 주세요.');
     else {
       const now = data.memberOf[u.id].map((x) => x.toLowerCase());
       const lost: string[] = [];
@@ -362,7 +362,7 @@ export function planAccess(
   }
   if (cells.licenses) {
     if (!data || data.skuError) skipped.push('licenses');
-    else if (u.licenseAssignmentStates === undefined && (u.assignedLicenses || []).length) errors.push('이 분의 라이선스 상태(직접·그룹)를 읽지 못했습니다. 화면을 새로 고쳐 다시 올려 주세요.');
+    else if (u.licenseAssignmentStates === undefined && (u.assignedLicenses || []).length) errors.push('이 분의 라이선스 상태(직접·그룹)를 읽지 못했습니다. 앱을 닫았다 다시 연 뒤 다시 올려 주세요.');
     else {
       const direct = directLicenses(u);
       const byGroup = groupLicenses(u);
@@ -568,7 +568,7 @@ export function accessError(e: unknown, what: string): string {
   if (st === 400 && /enough|available|exceed|CountViolation|quota/i.test(m)) return `${what}: 남은 라이선스가 없습니다.`;
   if (st === 400 && /dependent|depend/i.test(m)) return `${what}: 다른 라이선스가 이 라이선스에 기대고 있어 뺄 수 없습니다.`;
   if (st === 404) return `${what}: 그룹이나 계정을 찾지 못했습니다(그사이 지워졌을 수 있음).`;
-  if (st === 401 || /interaction_required|login_required/i.test(m)) return `${what}: 로그인이 만료되었습니다. 앱을 새로 고친 뒤 다시 해 주세요.`;
+  if (st === 401 || /interaction_required|login_required/i.test(m)) return `${what}: 로그인이 만료되었습니다. 앱을 닫았다 다시 연 뒤 다시 해 주세요.`;
   return `${what}: ${m || '알 수 없는 오류'}`;
 }
 

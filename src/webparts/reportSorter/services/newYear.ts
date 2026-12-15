@@ -4,6 +4,7 @@ import { buildTimetable } from './timetable';
 import { parseSchedule } from './schedule';
 import { joinClubCell, splitClubCell } from './roster';
 import { hasPrevValues, isPrevHeader, prevBlankOf, prevIdOf, prevMailOf } from './studentAccounts';
+import { friendlyError } from './graph';
 
 /**
  * 새 학년도 바꾸기(관리 › 새 학년도 바꾸기)의 순수 함수: 올린 엑셀 시트 알아보기, 읽기, 검사, 미리 보기, 바꿀 줄 만들기.
@@ -665,7 +666,7 @@ export function checkCourses(
     for (const w of tt.warnings || []) issues.push({ level: 'warn', kind: 'course', text: w });
     return { issues, courses: tt.courses.length, studentsInTt: tt.students.length, unknownStudents: unknown };
   } catch (e) {
-    return { issues: [{ level: 'error', kind: 'course', text: `수업 자료를 앱이 읽지 못했습니다: ${(e as Error).message}` }] };
+    return { issues: [{ level: 'error', kind: 'course', text: `수업 자료를 앱이 읽지 못했습니다: ${friendlyError(e)}` }] };
   }
 }
 
@@ -701,7 +702,7 @@ export function checkSchedule(sheets: { name: string; rows: string[][] }[] | und
     if (s.cls && !c) issues.push({ level: 'warn', kind: 'schedule', text: "'학급' 시트에 반 줄이 없습니다." });
     return { issues, teachers: s.teacher ? s.teacher.rows.length : undefined, classes: s.cls ? s.cls.rows.length : undefined, kinds };
   } catch (e) {
-    return { issues: [{ level: 'error', kind: 'schedule', text: `시간표 파일을 읽지 못했습니다: ${(e as Error).message}` }] };
+    return { issues: [{ level: 'error', kind: 'schedule', text: `시간표 파일을 읽지 못했습니다: ${friendlyError(e)}` }] };
   }
 }
 

@@ -1,5 +1,5 @@
 import { IHomonymLink, homonymEmail, knownMailOf } from './names';
-import { Graph, IDriveItem, getAllPages, inWorkbookSession, isStatus } from './graph';
+import { Graph, IDriveItem, friendlyError, getAllPages, inWorkbookSession, isStatus } from './graph';
 import { classFolderPath } from './classFolder';
 import {
   IHomeroom,
@@ -542,8 +542,8 @@ export async function notifyTeachers(
       list.forEach((x) => (x.r.notified = true));
       o.onLog(`${label}: ${hr.teacherName} 선생님께 채팅 알림 보냄`, 'ok');
     } catch (e) {
-      list.forEach((x) => x.r.errors.push(`알림 실패: ${(e as Error).message}`));
-      o.onLog(`${label}: 채팅 알림 실패 (${(e as Error).message})`, 'warn');
+      list.forEach((x) => x.r.errors.push(`알림 실패: ${friendlyError(e)}`));
+      o.onLog(`${label}: 채팅 알림 실패 (${friendlyError(e)})`, 'warn');
     }
   }
 }
@@ -679,7 +679,7 @@ async function appendToLog(
       );
       if (ok) lateFixed++;
     } catch (e) {
-      o.onLog(`참여기록의 예전 미제출 줄을 고치지 못했습니다 (${(e as Error).message})`, 'warn');
+      o.onLog(`참여기록의 예전 미제출 줄을 고치지 못했습니다 (${friendlyError(e)})`, 'warn');
     }
   }
   return { added: rows, alreadySubmitted, canceled, alreadyMarked, lateFixed };
@@ -819,8 +819,8 @@ export async function backupOriginals(
     const folder = await o.graph.ensureFolder(o.driveId, base);
     out.folderUrl = folder.webUrl;
   } catch (e) {
-    out.errors.push(`백업 폴더를 만들지 못함: ${(e as Error).message}`);
-    o.onLog(`원본 백업 폴더를 만들지 못했습니다 (${(e as Error).message})`, 'warn');
+    out.errors.push(`백업 폴더를 만들지 못함: ${friendlyError(e)}`);
+    o.onLog(`원본 백업 폴더를 만들지 못했습니다 (${friendlyError(e)})`, 'warn');
     return out;
   }
   for (const f of files) {
@@ -833,8 +833,8 @@ export async function backupOriginals(
       await uploadOnce(o.graph, o.driveId, full, await f.data());
       out.saved++;
     } catch (e) {
-      out.errors.push(`${f.path}: ${(e as Error).message}`);
-      o.onLog(`원본 백업 실패: ${f.path} (${(e as Error).message})`, 'warn');
+      out.errors.push(`${f.path}: ${friendlyError(e)}`);
+      o.onLog(`원본 백업 실패: ${f.path} (${friendlyError(e)})`, 'warn');
     }
     if (onEach) onEach();
   }
@@ -906,8 +906,8 @@ export async function runPlan(items: IPlanItem[], o: IRunOptions): Promise<IClas
         await o.graph.ensureFolder(o.driveId, classPath);
       }
     } catch (e) {
-      res.errors.push(`폴더 만들기 실패: ${(e as Error).message}`);
-      o.onLog(`${label}: 폴더를 만들지 못했습니다 (${(e as Error).message})`, 'error');
+      res.errors.push(`폴더 만들기 실패: ${friendlyError(e)}`);
+      o.onLog(`${label}: 폴더를 만들지 못했습니다 (${friendlyError(e)})`, 'error');
       tick(group.length);
       continue;
     }
@@ -966,8 +966,8 @@ export async function runPlan(items: IPlanItem[], o: IRunOptions): Promise<IClas
           ]);
         });
       } catch (e) {
-        res.errors.push(`${item.fileName}: ${(e as Error).message}`);
-        o.onLog(`${label}: ${item.fileName} 저장 실패 (${(e as Error).message})`, 'error');
+        res.errors.push(`${item.fileName}: ${friendlyError(e)}`);
+        o.onLog(`${label}: ${item.fileName} 저장 실패 (${friendlyError(e)})`, 'error');
       }
       tick();
     }
@@ -1005,9 +1005,9 @@ export async function runPlan(items: IPlanItem[], o: IRunOptions): Promise<IClas
         o.onLog(added ? `${label}: 참여기록 ${added}줄 추가` : `${label}: 참여기록은 이미 모두 있음`, 'ok');
       } catch (e) {
         res.errors.push(
-          `참여기록 실패: ${(e as Error).message}${missList.length ? ` (미제출 ${missList.length}명도 적지 못함, 다시 저장해 주세요)` : ''}`
+          `참여기록 실패: ${friendlyError(e)}${missList.length ? ` (미제출 ${missList.length}명도 적지 못함, 다시 저장해 주세요)` : ''}`
         );
-        o.onLog(`${label}: 참여기록에 쓰지 못했습니다 (${(e as Error).message})`, 'warn');
+        o.onLog(`${label}: 참여기록에 쓰지 못했습니다 (${friendlyError(e)})`, 'warn');
       }
     }
   }

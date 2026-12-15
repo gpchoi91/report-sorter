@@ -518,7 +518,7 @@ function UploadFlow({
       r.missingCanceled = [...(r.missingCanceled || []), ...labels];
       r.missing = (r.missing || []).filter((m) => labels.indexOf(m) < 0);
     } catch (e) {
-      r.errors.push(`미제출 취소 실패: ${(e as Error).message}`);
+      r.errors.push(`미제출 취소 실패: ${friendlyError(e)}`);
     }
     setResults((prev) => (prev ? prev.slice() : prev));
   };
@@ -543,7 +543,7 @@ function UploadFlow({
       if (added.length && r.notified === true) r.missingNote = '담임 선생님께는 이미 알림이 갔으니, 다시 적은 학생은 따로 알려 주세요.';
       if (r.missingSkip) r.missingSkip = { ...r.missingSkip, canceled: [] };
     } catch (e) {
-      r.errors.push(`미제출 다시 적기 실패: ${(e as Error).message}`);
+      r.errors.push(`미제출 다시 적기 실패: ${friendlyError(e)}`);
     }
     setResults((prev) => (prev ? prev.slice() : prev));
   };

@@ -806,7 +806,7 @@ export function copilotErrorText(e: unknown): string {
   if (/consent|AADSTS65001|AADSTS90094|AADSTS90008|interaction_required/i.test(all))
     return 'Copilot을 쓰려면 권한 동의가 필요합니다. 동의 창이 뜨면 동의해 주세요. 관리자 동의가 필요한 학교 설정이면 관리자에게 알려 주세요.';
   if (/license|라이선스/i.test(m)) return 'Copilot을 쓸 수 없습니다. Microsoft 365 Copilot 라이선스가 있는 계정만 쓸 수 있습니다.';
-  if (err.status === 401) return '로그인이 만료되었습니다. 앱을 새로 고치거나 다시 로그인한 뒤 해 주세요.';
+  if (err.status === 401) return '로그인이 만료되었습니다. 앱을 닫았다 다시 열거나 다시 로그인한 뒤 해 주세요.';
   if (err.status === 403 || /Forbidden/i.test(m))
     return 'Copilot을 쓸 권한이 없습니다. Copilot 라이선스가 없거나, 이 화면(SharePoint 페이지)에서는 Copilot 권한을 받을 수 없을 수 있습니다. Teams 앱이나 웹 버전에서 다시 해 보세요.';
   if (err.status === 429 || err.status === 503) return 'Copilot 요청이 많아 잠시 쉬어 가라고 합니다. 1~2분 뒤 다시 해 주세요.';

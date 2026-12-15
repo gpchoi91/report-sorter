@@ -356,7 +356,7 @@ describe('내 설정 파일이 깨졌을 때(N-5)', () => {
     expect(S.userCanSave()).toBe(false);
     expect(S.userSaveProblem()).toMatch(/손상/);
     S.userSet('tileSize', 'small');
-    await expect(S.repairUserFile()).resolves.toBe(true);
+    await expect(S.repairUserFile()).resolves.toMatchObject({ ok: true });
     const bak = Array.from(g.files.keys()).find((k) => /\.손상-\d{8}-\d{6}\.json\.bak$/.test(k));
     expect(bak).toBeDefined();
     expect(g.files.get(bak!)!.text).toBe('{"tileSize": "small", ');
@@ -406,7 +406,8 @@ describe('사용 기록(E-31)', () => {
       ]
     );
     expect(signs).toHaveLength(3);
-    expect(signs[0]).toMatch(/판 3\.0에서 파일이 줄었습니다/);
+    expect(signs[0]).toMatch(/^3\.0 버전\(파일 버전 기록\)에서 파일이 줄었습니다.*버전 기록에서 확인/);
+    expect(signs[0]).not.toMatch(/판 3/);
     expect(signs[1]).toMatch(/other@school\.kr/);
     expect(signs[2]).toMatch(/1개/);
   });

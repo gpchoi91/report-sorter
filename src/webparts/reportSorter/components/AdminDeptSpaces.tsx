@@ -2,7 +2,7 @@ import * as React from 'react';
 import { Checkbox, DefaultButton, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField, Toggle } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { DEFAULT_CONFIG, IAppConfig, IAppData, IAppSettings, IDeptSetting, IPerson, saveSettingsAs } from '../services/config';
-import { Graph } from '../services/graph';
+import { Graph, friendlyError } from '../services/graph';
 import { shortName } from '../services/classify';
 import { ITeacher, NO_DEPT, byDepartment, loadTeacherList, teacherSource } from '../services/teachers';
 import { DEPT_ICON, DEPT_ICONS, IDeptSpaceSetting, deptSpaces, idsByName, lower, withDeptIds } from '../services/deptSpace';
@@ -61,7 +61,7 @@ export function DeptSpacesTab(props: IProps): React.ReactElement {
         setGroups((g) => g || withDeptIds(fromAccounts(list), oldIds));
       })
       .catch((e) => {
-        setMsg({ ok: false, text: `선생님 명단을 읽지 못했습니다: ${(e as Error).message}` });
+        setMsg({ ok: false, text: `선생님 명단을 읽지 못했습니다: ${friendlyError(e)}` });
         setGroups((g) => g || []);
       });
   }, [graph]);
@@ -139,7 +139,7 @@ export function DeptSpacesTab(props: IProps): React.ReactElement {
       }
       setMsg({ ok: true, text: `저장했습니다. 켜진 부서: ${on.length ? on.join(', ') : '없음'}. 선생님들이 앱을 새로 열면 적용됩니다.${told}` });
     } catch (e) {
-      setMsg({ ok: false, text: `저장하지 못했습니다: ${(e as Error).message}` });
+      setMsg({ ok: false, text: `저장하지 못했습니다: ${friendlyError(e)}` });
     } finally {
       setBusy(false);
     }
