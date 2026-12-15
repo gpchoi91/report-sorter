@@ -19,6 +19,9 @@ export function silentScopes(scopes: string[]): SilentScopes {
 
 const GRAPH = 'https://graph.microsoft.com/v1.0';
 const SIMPLE_UPLOAD_LIMIT = 4 * 1024 * 1024;
+/** 방금 올린 파일 내용을 기억해 두는 수와 한 파일 크기 상한(Graph.downloadItem: 쓴 직전 판을 옛 내용으로 받지 않게) */
+const OWN_WRITE_MAX = 12;
+const OWN_WRITE_BYTES = 2 * 1024 * 1024;
 const CHUNK = 5 * 320 * 1024; // 320KiB 배수
 /** 잠깐 기다렸다 다시 보내면 되는 응답(요청 과다·일시 장애·파일 잠김) */
 const RETRY_STATUS = [423, 429, 502, 503, 504];
@@ -122,6 +125,8 @@ export interface IDriveItem {
   file?: { mimeType: string };
   '@microsoft.graph.downloadUrl'?: string;
   eTag?: string;
+  /** 내용 판(내용이 바뀔 때만 바뀜). 항목 정보를 받을 때 기본으로 온다(listChildren의 $select에는 없음) */
+  cTag?: string;
 }
 
 export interface IDirUser {
@@ -401,7 +406,10 @@ export class Graph {
       }
       if (res.status === 204) return undefined as unknown as T;
       const ct = res.headers.get('Content-Type') || '';
-      return (!raw && ct.indexOf('json') >= 0 ? await res.json() : await res.arrayBuffer()) as T;
+      const out = (!raw && ct.indexOf('json') >= 0 ? await res.json() : await res.arrayBuffer()) as T;
+      // 파일 내용을 올렸으면(항목 id·경로 어느 쪽이든) 그 판과 내용을 기억한다(downloadItem이 옛 내용을 받지 않게)
+      if (method.toUpperCase() === 'PUT' && /\/content(\?|$)/.test(url) && !raw) this.rememberWrite(out, body);
+      return out;
     }
   }
 
@@ -447,13 +455,23 @@ export class Graph {
     return this.call<ArrayBuffer>('GET', `/drives/${driveId}/root:${encodePath('/' + path)}:/content`, undefined, undefined, undefined, true);
   }
 
+  /**
+   * 항목 내용 받기. 방금 이 Graph로 올린 판이면 내려받지 않고 올린 내용을 쓴다(ownWrite: 올린 직후 옛 내용이 오는 일 막기).
+   * 브라우저 캐시에서 옛 내용을 받지 않게 cache: 'no-store'로 받고, downloadUrl로 받은 크기가 항목 정보의 크기와 다르면
+   * (다른 기기가 방금 고쳐 항목 정보는 새 판인데 내용은 옛 판) Graph content API로 한 번 더 받는다
+   */
   public async downloadItem(item: IDriveItem, driveId: string): Promise<ArrayBuffer> {
+    const mine = this.ownWrite(item);
+    if (mine) return mine;
     const url = item['@microsoft.graph.downloadUrl'];
     if (url) {
       // 사내망·CORS 등으로 downloadUrl이 막히면(fetch 예외) Graph content API로 다시 받는다
       try {
-        const res = await timedFetch(url, {}, this.limits.requestMs);
-        if (res.ok) return await res.arrayBuffer();
+        const res = await timedFetch(url, { cache: 'no-store' }, this.limits.requestMs);
+        if (res.ok) {
+          const buf = await res.arrayBuffer();
+          if (typeof item.size !== 'number' || buf.byteLength === item.size) return buf;
+        }
       } catch {
         /* 아래 대체 경로 */
       }
@@ -573,6 +591,34 @@ export class Graph {
   private wbSessions: { [itemId: string]: { id?: string; n: number; ready: Promise<string | undefined> } } = {};
   /** 닫는 중인 엑셀 세션(파일 id → 닫기). 파일 전체를 다시 쓰기 전에는 기다린다(세션이 늦게 저장해 덮지 않게) */
   private wbClosing: { [itemId: string]: Promise<void> } = {};
+
+  /**
+   * 이 Graph로 방금 올린(PUT …/content) 파일 내용: 항목 id → 그 판(eTag·cTag)과 올린 내용.
+   * 올린 직후 다시 읽으면 SharePoint가 항목 정보(eTag)는 새 판을, 내용(downloadUrl)은 옛 판을 줄 때가 있다.
+   * 그러면 '읽고 → 고쳐 → If-Match 저장'이 새 eTag로 통과해 옛 내용으로 덮어써, 방금 쓴 것이 사라진다(2.4.0 상담 기록 신고).
+   * 받을 항목의 판이 내가 올린 판과 같으면 내려받지 않고 올린 내용을 그대로 쓴다(판이 같으면 그 뒤 아무도 고치지 않은 것)
+   */
+  private ownWrites: { id: string; eTag?: string; cTag?: string; data: ArrayBuffer }[] = [];
+
+  /** 올린 응답(항목)과 올린 내용을 기억한다 */
+  private rememberWrite(item: unknown, body: unknown): void {
+    const it = item as IDriveItem | undefined;
+    if (!it || typeof it !== 'object' || !it.id || (!it.eTag && !it.cTag)) return;
+    if (!(body instanceof ArrayBuffer || ArrayBuffer.isView(body) || Object.prototype.toString.call(body) === '[object ArrayBuffer]')) return;
+    const data = toArrayBuffer(body as ArrayBuffer | ArrayBufferView).slice(0);
+    this.ownWrites = this.ownWrites.filter((w) => w.id !== it.id);
+    if (data.byteLength > OWN_WRITE_BYTES) return;
+    this.ownWrites.push({ id: it.id, eTag: it.eTag, cTag: it.cTag, data });
+    if (this.ownWrites.length > OWN_WRITE_MAX) this.ownWrites.shift();
+  }
+
+  /** 이 항목의 지금 판이 이 Graph로 방금 올린 판이면 그 내용(복사본) */
+  public ownWrite(item: IDriveItem): ArrayBuffer | undefined {
+    const w = this.ownWrites.find((x) => x.id === item.id);
+    if (!w) return undefined;
+    const same = (!!item.cTag && !!w.cTag && item.cTag === w.cTag) || (!!item.eTag && !!w.eTag && item.eTag === w.eTag);
+    return same ? w.data.slice(0) : undefined;
+  }
 
   /**
    * 엑셀 파일 하나에 '바뀐 내용이 저장되는' 세션을 열고 fn을 실행한 뒤 닫는다(1.90.2).

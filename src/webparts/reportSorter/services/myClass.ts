@@ -608,6 +608,22 @@ export function parseCounsels(rows: Cell[][], opts: { keepExtra?: boolean; trace
   return out.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
 }
 
+/** 상담 기록 하나를 가리키는 글자(날짜·학번·이름·구분·내용·적은 사람, 빈칸은 무시: 저장했다 다시 읽어도 같게) */
+export function counselKey(c: ICounsel): string {
+  return [c.date, c.id, c.name, c.kind, c.text, c.by].map((v) => squash(String(v || ''))).join('|');
+}
+
+/**
+ * 상담 기록 하나 지우기: 같은 기록이 여럿이어도 첫 하나만 뺀다(예전에는 같은 기록을 모두 지웠다).
+ * 지울 기록이 없으면 undefined(그사이 다른 곳에서 지웠거나 바뀜)
+ */
+export function removeOneCounsel(list: ICounsel[], c: ICounsel): ICounsel[] | undefined {
+  const k = counselKey(c);
+  const i = list.findIndex((x) => counselKey(x) === k);
+  if (i < 0) return undefined;
+  return list.slice(0, i).concat(list.slice(i + 1));
+}
+
 export function counselRows(list: ICounsel[]): string[][] {
   // 담임이 덧붙인 열은 앱 열 뒤에 처음 나온 순서대로 다시 쓴다
   const extraHead: string[] = [];

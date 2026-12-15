@@ -29,6 +29,7 @@ import {
   joinClubs,
   parseClubList,
   splitClubRows,
+  counselKey,
   counselRows,
   detailPath,
   yearDir,
@@ -207,6 +208,15 @@ export async function readDetail(graph: Graph, loc: IStoreLocation, year: number
 export const DETAIL_UNREAD_STOP = (n: number, where?: string[]): string =>
   `학생 정보 파일에 앱이 읽지 못하는 줄이 ${n}줄 있어, 그 줄이 지워지지 않도록 저장하지 않았습니다${where && where.length ? `: ${where.join(', ')}` : '(이름·학번이 비었거나, 같은 학번·이름이 두 번이거나, 학년이 1~3이 아닌 줄 등)'}. 학생 정보 파일을 열어 그 줄을 고쳐 주세요.`;
 
+/** 저장 직전 읽기가 화면보다 모자랄 때 다시 읽기 전에 기다리는 시간(ms) */
+export const SAVE_READ_WAITS = [1500, 3000];
+
+/** 저장 직전에 다시 읽은 파일이 화면보다 모자라 저장을 멈출 때 안내 */
+export const DETAIL_BEHIND_STOP = (m: { counsels: number; students: number }): string =>
+  `학생 정보 파일을 다시 읽었더니 화면에 있는 ${[m.counsels ? `상담 기록 ${m.counsels}건` : '', m.students ? `학생 ${m.students}명` : '']
+    .filter((x) => x)
+    .join('·')}이 파일에 보이지 않아, 그 기록이 지워지지 않도록 저장하지 않았습니다. 방금 저장한 내용이 아직 파일에 반영되지 않았거나 다른 곳에서 지웠을 수 있습니다. 잠시 뒤 창을 닫고 다시 열어 확인해 주세요.`;
+
 /** 저장 종류: students = 학생 넣기·정보 고치기(학생 시트를 새로 씀), counsel = 상담 기록만(학생 시트는 읽은 그대로 다시 씀) */
 export type DetailSaveKind = 'students' | 'counsel';
 
@@ -229,10 +239,40 @@ export async function readDetailForSave(
   year: number,
   grade: number,
   cls: number,
-  kind: DetailSaveKind = 'students'
+  kind: DetailSaveKind = 'students',
+  /** 화면에 있는(방금 저장한 것까지 든) 학생 정보: 다시 읽은 파일에 이 가운데 빠진 것이 있으면 저장하지 않는다 */
+  screen?: DetailRead,
+  waits: number[] = SAVE_READ_WAITS
 ): Promise<Exclude<DetailRead, { state: 'denied' }>> {
-  const latest = await readDetail(graph, loc, year, grade, cls);
-  return detailSaveCheck(latest, kind);
+  for (let i = 0; ; i++) {
+    const latest = detailSaveCheck(await readDetail(graph, loc, year, grade, cls), kind);
+    const miss = detailMissing(screen, latest);
+    if (!miss) return latest;
+    // 방금 저장한 판이 아직 안 읽혔을 수 있어 조금 기다렸다 다시 읽는다. 끝내 모자라면 덮어쓰지 않고 멈춘다
+    if (i >= waits.length) throw new Error(DETAIL_BEHIND_STOP(miss));
+    await new Promise((resolve) => setTimeout(resolve, waits[i]));
+  }
+}
+
+/**
+ * 화면(screen)에 있는데 다시 읽은 파일(latest)에 없는 상담 기록 수·학생 수(같은 기록이 여럿이면 그 수만큼 센다).
+ * 없으면 undefined. 화면이 아직 읽기 전이거나 파일이 없던 화면이면 견주지 않는다
+ */
+export function detailMissing(screen: DetailRead | undefined, latest: DetailRead): { counsels: number; students: number } | undefined {
+  if (!screen || screen.state !== 'ok') return undefined;
+  const have: { [k: string]: number } = {};
+  const lc = latest.state === 'ok' ? latest.counsels : [];
+  lc.forEach((c) => (have[counselKey(c)] = (have[counselKey(c)] || 0) + 1));
+  let counsels = 0;
+  screen.counsels.forEach((c) => {
+    const k = counselKey(c);
+    if (have[k]) have[k]--;
+    else counsels++;
+  });
+  const stuKey = (x: IStudentDetail): string => `${x.id}|${x.name.replace(/\s/g, '')}`;
+  const ls = latest.state === 'ok' ? latest.students.map(stuKey) : [];
+  const students = screen.students.filter((x) => ls.indexOf(stuKey(x)) < 0).length;
+  return counsels || students ? { counsels, students } : undefined;
 }
 
 /** readDetailForSave의 판정만(시험용) */

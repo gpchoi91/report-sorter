@@ -28,6 +28,7 @@ import { COMMON_BLOCK, ITimetable } from '../services/timetable';
 import { ITeacher, loadTeacherList, teacherSource } from '../services/teachers';
 import {
   COUNSEL_KINDS,
+  removeOneCounsel,
   IClassStudent,
   IClubRow,
   ICounsel,
@@ -876,7 +877,8 @@ function AddStudent(props: { ctx: IMyClassCtx; onClose: () => void; onSaved: (ms
     setErr(undefined);
     try {
       // 권한이 없거나 앱이 읽지 못하는 줄이 있으면 저장하지 않음(그 줄이 지워지지 않게, C-2)
-      const latest = await readDetailForSave(ctx.graph, ctx.data.settingsLoc, ctx.year, ctx.hr.grade, ctx.hr.cls);
+      // 화면에 있는 학생·상담 기록이 다시 읽은 파일에 빠져 있으면(방금 저장한 판이 아직 안 읽힘 등) 저장하지 않음
+      const latest = await readDetailForSave(ctx.graph, ctx.data.settingsLoc, ctx.year, ctx.hr.grade, ctx.hr.cls, 'students', ctx.detail);
       const s: IClassStudent = { id, grade: ctx.hr.grade, cls: ctx.hr.cls, num: n, name: name.trim(), email: email.trim() || undefined };
       if (latest.state === 'ok' && latest.students.some((x) => x.id === id && x.name.replace(/\s+/g, '') === name.trim().replace(/\s+/g, ''))) throw new Error(`학생 정보 파일에 이미 ${id} ${name.trim()} 학생이 있습니다. 표에서 그 학생의 ✏️ 고치기를 써 주세요.`);
       const list = withStudent({ ...ctx, detail: latest }, s, {});
@@ -958,7 +960,7 @@ function EditStudent(props: { ctx: IMyClassCtx; s: IClassStudent; onClose: () =>
     try {
       // 저장 직전 최신 파일을 다시 읽어 그사이 다른 기기에서 고친 것을 덮지 않게
       // 권한이 없거나 앱이 읽지 못하는 줄이 있으면 저장하지 않음(C-2)
-      const latest = await readDetailForSave(ctx.graph, ctx.data.settingsLoc, ctx.year, ctx.hr.grade, ctx.hr.cls);
+      const latest = await readDetailForSave(ctx.graph, ctx.data.settingsLoc, ctx.year, ctx.hr.grade, ctx.hr.cls, 'students', ctx.detail);
       // 파일이 아직 없으면 새로 만든다(1.70.0부터 반별 권한을 걸지 않음)
       const fresh: IMyClassCtx = { ...ctx, detail: latest };
       const list = withStudent(fresh, s, { phone: normPhone(phone), parentPhone: normPhone(parent), note: note.trim(), mark: (mark || undefined) as RosterMark | undefined });
@@ -1018,6 +1020,7 @@ function EditStudent(props: { ctx: IMyClassCtx; s: IClassStudent; onClose: () =>
 
 function CounselSheet(props: { ctx: IMyClassCtx; s: IClassStudent; onClose: () => void }): React.ReactElement {
   const { ctx, s } = props;
+  const loading = !ctx.detail;
   const all = ctx.detail && ctx.detail.state === 'ok' ? ctx.detail.counsels : [];
   const mine = all.filter((c) => counselOf(c, s));
   const stuckNow = detailStuck(ctx.detail);
@@ -1026,14 +1029,19 @@ function CounselSheet(props: { ctx: IMyClassCtx; s: IClassStudent; onClose: () =
   const [kind, setKind] = React.useState(COUNSEL_KINDS[0]);
   const [text, setText] = React.useState('');
   const [busy, setBusy] = React.useState(false);
+  // 단추를 빨리 두 번 눌러도(화면이 busy로 다시 그려지기 전) 저장이 겹치지 않게
+  const busyRef = React.useRef(false);
   const [err, setErr] = React.useState<string | undefined>();
   const [ask, askEl] = useConfirm();
   const write = async (fn: (latest: ICounsel[]) => ICounsel[], what: string): Promise<void> => {
+    if (busyRef.current) throw new Error('앞의 저장이 끝나지 않았습니다.');
+    busyRef.current = true;
     setBusy(true);
     setErr(undefined);
     try {
       // 상담 시트에 앱이 읽지 못하는 줄이 있으면 저장하지 않음(C-2). 학생 시트는 읽은 그대로 다시 쓰므로 학생 줄 문제로는 막지 않는다(R1F-17)
-      const latest = await readDetailForSave(ctx.graph, ctx.data.settingsLoc, ctx.year, ctx.hr.grade, ctx.hr.cls, 'counsel');
+      // 화면에 있는 기록(방금 쓴 것 포함)이 다시 읽은 파일에 빠져 있으면 저장하지 않음(옛 판을 받아 덮어써 기록이 사라지지 않게, 2.4.0 신고)
+      const latest = await readDetailForSave(ctx.graph, ctx.data.settingsLoc, ctx.year, ctx.hr.grade, ctx.hr.cls, 'counsel', ctx.detail);
       if (latest.state !== 'ok') throw new Error('학생 정보 파일을 열지 못해 상담 기록을 저장하지 못했습니다.');
       await ctx.saveStudents(latest.students, fn(latest.counsels), latest, true);
       audit('myclass', what, 1, `${ctx.hr.grade}-${ctx.hr.cls}`);
@@ -1041,6 +1049,9 @@ function CounselSheet(props: { ctx: IMyClassCtx; s: IClassStudent; onClose: () =
       setErr(friendlyError(e));
       throw e;
     } finally {
+      // 이 저장이 잠근 것을 푼다(잠근 동안 다른 저장은 시작하지 않음)
+      // eslint-disable-next-line require-atomic-updates
+      busyRef.current = false;
       setBusy(false);
     }
   };
@@ -1050,8 +1061,14 @@ function CounselSheet(props: { ctx: IMyClassCtx; s: IClassStudent; onClose: () =
     await write((l) => [c].concat(l), '상담 기록 쓰기').then(() => setText('')).catch(() => undefined);
   };
   const remove = async (c: ICounsel): Promise<void> => {
+    if (busyRef.current) return;
     if (!(await ask('이 상담 기록을 지웁니다.\n• 지운 기록은 되살릴 수 없습니다.', '지우기'))) return;
-    await write((l) => l.filter((x) => !(x.id === c.id && x.date === c.date && x.text === c.text && x.kind === c.kind)), '상담 기록 지우기').catch(() => undefined);
+    // 같은 기록이 둘 있어도 하나만 지운다. 파일에 그 기록이 없으면 아무것도 지우지 않고 알린다
+    await write((l) => {
+      const next = removeOneCounsel(l, c);
+      if (!next) throw new Error('지우려는 기록이 파일에 없습니다(다른 곳에서 이미 지웠거나 고쳤을 수 있음). 창을 닫고 다시 열어 확인해 주세요.');
+      return next;
+    }, '상담 기록 지우기').catch(() => undefined);
   };
   return (
     <Sheet title={`📝 ${s.num}번 ${s.name} 상담 기록`} onClose={props.onClose} busy={busy} width={620}>
@@ -1070,11 +1087,12 @@ function CounselSheet(props: { ctx: IMyClassCtx; s: IClassStudent; onClose: () =
       </div>
       <TextField label="내용" multiline rows={4} value={text} onChange={(_, v) => setText((v || '').slice(0, 2000))} />
       <div style={{ marginTop: 8 }}>
-        <PrimaryButton text={busy ? '저장하는 중...' : '기록 더하기'} disabled={busy || !text.trim() || counselStuck} onClick={() => add()} />
+        <PrimaryButton text={busy ? '저장하는 중...' : '기록 더하기'} disabled={busy || loading || !text.trim() || counselStuck} onClick={() => add()} />
         {counselStuck && <p className={styles.badText}>{STUCK_SHORT} 위 안내의 줄을 고친 뒤 다시 불러와 주세요.</p>}
       </div>
-      <h4 className={styles.mySetHead}>지난 기록 {mine.length}건</h4>
-      {mine.length === 0 && <p className={styles.muted}>아직 기록이 없습니다.</p>}
+      {loading && <Spinner size={SpinnerSize.small} label="학생 정보 파일을 불러오는 중..." labelPosition="right" styles={{ root: { justifyContent: 'flex-start', margin: '8px 0' } }} />}
+      {!loading && <h4 className={styles.mySetHead}>지난 기록 {mine.length}건</h4>}
+      {!loading && mine.length === 0 && <p className={styles.muted}>아직 기록이 없습니다.</p>}
       {mine.map((c, i) => (
         <div key={i} className={styles.section} style={{ padding: '8px 12px', marginBottom: 6 }}>
           <div className={styles.row} style={{ alignItems: 'center' }}>
