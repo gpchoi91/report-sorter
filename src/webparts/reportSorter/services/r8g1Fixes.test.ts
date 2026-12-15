@@ -1,0 +1,251 @@
+/**
+ * 8회차 g1 고침 시험(가짜 이름·가짜 SharePoint·가짜 Graph만 씀. 실제 학교 시스템에는 보내지 않는다)
+ *  - R8C-1·R8F-1 학생 정보 파일: '모두 맞춤' 표시(classes)는 처음 맞춤이 건너뛴 것 없이 끝났을 때만.
+ *    그 전에는 마친 학년도(classYears)·남은 파일(classPending)만 적어, 건너뛴 파일은 다음에도 '처음'(손 공유로 두고 알림)
+ */
+import * as store from './store';
+import { ICenterFolderDeps } from './centerFolder';
+import { IGrantStore, grantStore, lockAllClassFiles, lockClassFiles } from './classFileLock';
+import { Graph } from './graph';
+
+const status = (s: number): Error => Object.assign(new Error(`e${s}`), { status: s });
+const LOC = { driveId: 'D', path: 'S', folderId: 'F' };
+
+interface IRow {
+  PrincipalId: number;
+  Member?: { Email?: string; PrincipalType?: number; LoginName?: string };
+}
+const person = (id: number, email: string): IRow => ({ PrincipalId: id, Member: { Email: email, PrincipalType: 1 } });
+
+/** 학년도마다 반 파일이 든 가짜 SharePoint(모든 파일은 이미 잠겨 있음). fail = 권한 목록 읽기가 실패할 항목 번호 */
+function fakeSp(years: { [y: number]: [string, string, IRow[]][] }, ensure: { [m: string]: number }, fail?: string[]): { d: ICenterFolderDeps; log: string[] } {
+  const log: string[] = [];
+  const roles: { [item: string]: IRow[] } = {};
+  Object.keys(years).forEach((y) => years[Number(y)].forEach((f) => (roles[f[1]] = f[2])));
+  const d: ICenterFolderDeps = {
+    call: async <T>(_m: string, p: string): Promise<T> => {
+      const dec = decodeURIComponent(p);
+      const yd = /우리 반\/(\d{4})학년도\/학생 정보\?\$select=id$/.exec(dec);
+      if (yd) {
+        if (!years[Number(yd[1])]) throw status(404);
+        return { id: `DIR${yd[1]}` } as unknown as T;
+      }
+      if (/:\/우리 반\?\$select=id$/.test(dec)) return { id: 'ROOT' } as unknown as T;
+      if (dec.indexOf('/items/ROOT/children') >= 0) return { value: Object.keys(years).map((y) => ({ name: `${y}학년도`, folder: {} })) } as unknown as T;
+      const ch = /\/items\/DIR(\d{4})\/children/.exec(dec);
+      if (ch)
+        return {
+          value: years[Number(ch[1])].map((f) => ({ id: f[1], name: f[0], file: {}, sharepointIds: { siteUrl: 'https://s', listId: 'L', listItemId: f[1] } }))
+        } as unknown as T;
+      throw status(404);
+    },
+    sp: async <T>(_u: string, m: string, p: string, body?: unknown): Promise<T> => {
+      if (m !== 'GET') {
+        if (p === 'web/ensureuser') {
+          const mail = String((body as { logonName: string }).logonName).split('|').pop()!;
+          return { Id: ensure[mail] || 99 } as unknown as T;
+        }
+        log.push(`${m} ${p}`);
+        return undefined as unknown as T;
+      }
+      if (p.indexOf('associatedownergroup') >= 0) return { Id: 1 } as unknown as T;
+      if (p.indexOf('associatedmembergroup') >= 0) return { Id: 21 } as unknown as T;
+      if (p.indexOf('associatedvisitorgroup') >= 0) return { Id: 22 } as unknown as T;
+      if (p.indexOf('site?$select=GroupId') === 0) return { GroupId: '' } as unknown as T;
+      if (p.indexOf('getbytype') >= 0) return { Id: 30 } as unknown as T;
+      if (p.indexOf('HasUniqueRoleAssignments') >= 0) return { HasUniqueRoleAssignments: true } as unknown as T;
+      const it = /items\((\d+)\)\/roleassignments\?/.exec(p);
+      if (it) {
+        if (fail && fail.indexOf(it[1]) >= 0) throw status(500);
+        return { value: roles[it[1]] || [] } as unknown as T;
+      }
+      return {} as unknown as T;
+    }
+  };
+  return { d, log };
+}
+const deletes = (log: string[]): number[] =>
+  log
+    .filter((x) => x.indexOf('DELETE') === 0)
+    .map((x) => Number(/getbyprincipalid\((\d+)\)/.exec(x)![1]))
+    .sort((a, b) => a - b);
+
+/**
+ * 진짜 grantStore + 가짜 기록 파일 하나(관리자 boss@x가 마지막으로 고침). 회차마다 새 저장소를 만들어 읽은 상태가 섞이지 않게.
+ * file() = 지금 기록 파일 내용(없으면 undefined)
+ */
+function fileStore(): { marks: () => IGrantStore; file: () => Record<string, unknown> | undefined } {
+  let body: Record<string, unknown> | undefined;
+  jest.spyOn(store, 'updateJson').mockImplementation(async (_g, _l, _r, mutate) => {
+    const next = (mutate as (c: unknown) => unknown)(body ? JSON.parse(JSON.stringify(body)) : undefined);
+    if (next !== undefined) body = next as Record<string, unknown>;
+    return next as never;
+  });
+  const graph: Pick<Graph, 'call'> = {
+    call: (async (_m: string, p: string) => {
+      if (!body) throw status(404);
+      if (p.indexOf('$select=id,lastModifiedBy') >= 0) return { id: 'G', lastModifiedBy: { user: { email: 'boss@x' } } };
+      if (p.indexOf('/content') >= 0) return JSON.parse(JSON.stringify(body));
+      throw status(404);
+    }) as unknown as Graph['call']
+  };
+  return { marks: () => grantStore(graph, LOC, ['boss@x']), file: () => body };
+}
+
+// 반 파일 1-1: 관리자 7, 담임 8, 손으로 넣은 부담임 10
+const file11 = (): IRow[] => [{ PrincipalId: 1 }, person(7, 'boss@x'), person(8, 'ga@x'), person(10, 'co-teacher@x')];
+const file12 = (): IRow[] => [{ PrincipalId: 1 }, person(7, 'boss@x'), person(11, 'na@x'), person(12, 'counsel@x')];
+const ENS = { 'boss@x': 7, 'ga@x': 8, 'na@x': 11 };
+const homeroom = (_g: number, c: number): string[] | undefined => [c === 1 ? 'ga@x' : 'na@x'];
+
+describe('R8C-1·R8F-1 학생 정보 파일: 처음 맞춤이 다 끝나야 모두 맞춤 표시', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  it('① 담임 명단을 못 읽어 올해를 건너뛴 첫 실행: 표시를 남기지 않고, 다음 실행에서 올해 파일의 부담임을 빼지 않고 알림', async () => {
+    const fs = fileStore();
+    const years = (): { [y: number]: [string, string, IRow[]][] } => ({
+      2025: [['학생 상세 2-1.xlsx', '5', [{ PrincipalId: 1 }, person(7, 'boss@x')]]],
+      2026: [['학생 상세 1-1.xlsx', '1', file11()]]
+    });
+    const f1 = fakeSp(years(), ENS);
+    const r1 = await lockAllClassFiles(f1.d, LOC, 2026, ['boss@x'], undefined, fs.marks());
+    expect(r1.waitYears).toEqual([2026]);
+    expect(fs.file()).toEqual({ v: 1, items: { 'l|5': [7] }, classYears: [2025] });
+
+    const f2 = fakeSp(years(), ENS);
+    const r2 = await lockAllClassFiles(f2.d, LOC, 2026, ['boss@x'], homeroom, fs.marks());
+    expect(deletes(f2.log)).toEqual([]);
+    expect(r2.firstKept).toBe(true);
+    expect(r2.keptBy).toEqual({ '1-1': ['co-teacher@x'] });
+    // 이제 모든 학년도를 마쳐 '모두 맞춤' 표시, 마친 학년도 목록은 지움
+    expect(fs.file()).toEqual({ v: 1, items: { 'l|5': [7], 'l|1': [7, 8] }, classes: true });
+
+    // 그다음: 줄이 있는 파일의 부담임은 손 공유로 계속 남음
+    const f3 = fakeSp(years(), ENS);
+    const r3 = await lockAllClassFiles(f3.d, LOC, 2026, ['boss@x'], homeroom, fs.marks());
+    expect(deletes(f3.log)).toEqual([]);
+    expect(r3.firstKept).toBeUndefined();
+  });
+
+  it('② 담임 메일을 정하지 못해 건너뛴 반: 그 파일만 남은 파일로 적고, 다음에 맞출 때 처음 맞춤으로 봄', async () => {
+    const fs = fileStore();
+    const years = (): { [y: number]: [string, string, IRow[]][] } => ({
+      2026: [
+        ['학생 상세 1-1.xlsx', '1', file11()],
+        ['학생 상세 1-2.xlsx', '2', file12()]
+      ]
+    });
+    const f1 = fakeSp(years(), ENS);
+    const r1 = await lockAllClassFiles(f1.d, LOC, 2026, ['boss@x'], (g, c) => (c === 1 ? undefined : homeroom(g, c)), fs.marks());
+    expect(r1.skipped).toEqual(['1-1']);
+    expect(fs.file()).toEqual({ v: 1, items: { 'l|2': [7, 11] }, classYears: [2026], classPending: ['l|1'] });
+
+    const f2 = fakeSp(years(), ENS);
+    const r2 = await lockAllClassFiles(f2.d, LOC, 2026, ['boss@x'], homeroom, fs.marks());
+    expect(deletes(f2.log)).toEqual([]);
+    expect(r2.firstKept).toBe(true);
+    expect(r2.keptBy).toEqual({ '1-1': ['co-teacher@x'], '1-2': ['counsel@x'] });
+    expect(fs.file()).toEqual({ v: 1, items: { 'l|2': [7, 11], 'l|1': [7, 8] }, classes: true });
+  });
+
+  it('③ 2월 첫 실행에서 건너뛴 진행 중 학년도: 3월에 지난 학년도로 맞출 때 처음 맞춤으로 봄', async () => {
+    const fs = fileStore();
+    const years = (): { [y: number]: [string, string, IRow[]][] } => ({
+      2026: [['학생 상세 1-1.xlsx', '1', file11()]],
+      2027: [['학생 상세 1-2.xlsx', '2', file12()]]
+    });
+    // 2월: 명단은 2027학년도로 미리 바꿈, 2026학년도는 아직 진행 중
+    const f1 = fakeSp(years(), ENS);
+    await lockAllClassFiles(f1.d, LOC, 2027, ['boss@x'], homeroom, fs.marks(), 2026);
+    expect(fs.file()).toEqual({ v: 1, items: { 'l|2': [7, 11] }, classYears: [2027] });
+    // 3월: 2026학년도는 지난 학년도(관리자만)
+    const f2 = fakeSp(years(), ENS);
+    const r2 = await lockAllClassFiles(f2.d, LOC, 2027, ['boss@x'], homeroom, fs.marks(), 2027);
+    expect(deletes(f2.log)).toEqual([]);
+    expect(r2.firstKept).toBe(true);
+    expect(r2.keptBy).toEqual({ '2026학년도 1-1': ['ga@x', 'co-teacher@x'], '1-2': ['counsel@x'] });
+    expect(fs.file()).toMatchObject({ classes: true });
+  });
+
+  it('④ 오류로 멈춘 학년도: 마친 학년도에 넣지 않아, 다음에 맞추지 못한 파일을 처음 맞춤으로 봄', async () => {
+    const fs = fileStore();
+    const years = (): { [y: number]: [string, string, IRow[]][] } => ({
+      2025: [['학생 상세 2-1.xlsx', '5', [{ PrincipalId: 1 }, person(7, 'boss@x')]]],
+      2026: [
+        ['학생 상세 1-2.xlsx', '2', file12()],
+        ['학생 상세 1-1.xlsx', '1', file11()]
+      ]
+    });
+    const f1 = fakeSp(years(), ENS, ['2']);
+    const r1 = await lockAllClassFiles(f1.d, LOC, 2026, ['boss@x'], homeroom, fs.marks());
+    expect(r1.ok).toBe(false);
+    expect(fs.file()).toEqual({ v: 1, items: { 'l|5': [7] }, classYears: [2025] });
+
+    const f2 = fakeSp(years(), ENS);
+    const r2 = await lockAllClassFiles(f2.d, LOC, 2026, ['boss@x'], homeroom, fs.marks());
+    expect(r2.ok).toBe(true);
+    expect(deletes(f2.log)).toEqual([]);
+    expect(r2.firstKept).toBe(true);
+    expect(fs.file()).toMatchObject({ classes: true });
+  });
+
+  it('한 학년도만 맞추는 lockClassFiles: 오류면 그 학년도를 마친 것으로 적지 않음', async () => {
+    const fs = fileStore();
+    const years = (): { [y: number]: [string, string, IRow[]][] } => ({
+      2026: [
+        ['학생 상세 1-2.xlsx', '2', file12()],
+        ['학생 상세 1-1.xlsx', '1', file11()]
+      ]
+    });
+    const r1 = await lockClassFiles(fakeSp(years(), ENS, ['1']).d, LOC, 2026, ['boss@x'], homeroom, fs.marks());
+    expect(r1.ok).toBe(false);
+    expect(fs.file()).toEqual({ v: 1, items: { 'l|2': [7, 11] } });
+    const f2 = fakeSp(years(), ENS);
+    const r2 = await lockClassFiles(f2.d, LOC, 2026, ['boss@x'], homeroom, fs.marks());
+    expect(deletes(f2.log)).toEqual([]);
+    expect(r2.firstKept).toBe(true);
+    expect(fs.file()).toEqual({ v: 1, items: { 'l|2': [7, 11], 'l|1': [7, 8] }, classYears: [2026] });
+  });
+
+  it('마친 학년도에 나중에 생긴 줄 없는 파일은 처음이 아님(앞 버전과 같이 앱이 넣은 분으로 봄)', async () => {
+    const fs = fileStore();
+    const f1 = fakeSp({ 2026: [['학생 상세 1-2.xlsx', '2', file12()]] }, ENS);
+    // 한 학년도만 보는 lockClassFiles는 '모두 맞춤' 없이 마친 학년도만 적음
+    await lockClassFiles(f1.d, LOC, 2026, ['boss@x'], homeroom, fs.marks());
+    expect(fs.file()).toMatchObject({ classYears: [2026] });
+    const f2 = fakeSp(
+      {
+        2026: [
+          ['학생 상세 1-2.xlsx', '2', file12()],
+          ['학생 상세 1-1.xlsx', '1', file11()]
+        ]
+      },
+      ENS
+    );
+    const r2 = await lockClassFiles(f2.d, LOC, 2026, ['boss@x'], homeroom, fs.marks());
+    expect(deletes(f2.log)).toEqual([10]);
+    expect(r2.firstKept).toBeUndefined();
+  });
+
+  it('기록을 읽고 쓸 때 마친 학년도·남은 파일을 정리(숫자·키가 아닌 값은 버리고, 모두 맞춤이면 지움)', async () => {
+    let body: Record<string, unknown> | undefined = { v: 1, items: {}, classYears: [2025, 'x', 1.5], classPending: ['l|1', 3, 'bad'] };
+    jest.spyOn(store, 'updateJson').mockImplementation(async (_g, _l, _r, mutate) => {
+      body = (mutate as (c: unknown) => unknown)(JSON.parse(JSON.stringify(body))) as Record<string, unknown>;
+      return body as never;
+    });
+    const graph: Pick<Graph, 'call'> = {
+      call: (async (_m: string, p: string) => {
+        if (p.indexOf('$select=id,lastModifiedBy') >= 0) return { id: 'G', lastModifiedBy: { user: { email: 'boss@x' } } };
+        return JSON.parse(JSON.stringify(body));
+      }) as unknown as Graph['call']
+    };
+    const st = grantStore(graph, LOC, ['boss@x']);
+    expect(await st.read!()).toEqual({ items: {}, classYears: [2025], classPending: ['l|1'] });
+    await st.save({}, { classYears: [2026], classPending: ['l|2'], classCleared: ['l|1'] });
+    expect(body).toEqual({ v: 1, items: {}, classYears: [2025, 2026], classPending: ['l|2'] });
+    await st.save({}, { classes: true });
+    expect(body).toEqual({ v: 1, items: {}, classes: true });
+    // 모두 맞춤 표시가 있으면 마친 학년도는 읽지 않음
+    expect(await st.read!()).toEqual({ items: {}, classes: true });
+  });
+});

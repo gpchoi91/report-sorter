@@ -13,7 +13,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as store from './store';
 import { ICenterFolderDeps } from './centerFolder';
-import { IClassLockResult, IGrantMap, IGrantRead, IGrantStore, classLockNote, grantStore, lockAllClassFiles, lockClassFiles } from './classFileLock';
+import { IClassLockResult, IGrantMap, IGrantRead, IGrantSaveOpts, IGrantStore, classLockNote, grantStore, lockAllClassFiles, lockClassFiles } from './classFileLock';
 import { DutyReminders, IRemindFields, dedupedNote, remindTitle } from './dutyRemind';
 import { examChannelStopText } from './examSend';
 import { armErrorText } from './graphRunner';
@@ -85,8 +85,8 @@ const deletes = (log: string[]): number[] =>
     .sort((a, b) => a - b);
 
 /** 가짜 기록 저장소: read가 돌려줄 값, 저장한 것(opts 포함), 저장 실패 */
-const fakeMarks = (r: IGrantRead, fail?: boolean): { marks: IGrantStore; saved: { c: IGrantMap; o?: { classes?: boolean } }[]; reads: () => number } => {
-  const saved: { c: IGrantMap; o?: { classes?: boolean } }[] = [];
+const fakeMarks = (r: IGrantRead, fail?: boolean): { marks: IGrantStore; saved: { c: IGrantMap; o?: IGrantSaveOpts }[]; reads: () => number } => {
+  const saved: { c: IGrantMap; o?: IGrantSaveOpts }[] = [];
   let n = 0;
   return {
     saved,
@@ -148,7 +148,8 @@ describe('R6C-1 학생 정보 파일: 기록 줄이 없을 때', () => {
     expect(r).toMatchObject({ ok: true, firstKept: true, keptPeople: ['old-homeroom@x', 'co-teacher@x', 'counsel@x'] });
     expect(r.keptBy).toEqual({ '1-1': ['old-homeroom@x', 'co-teacher@x'], '1-2': ['counsel@x'] });
     // 학생 정보 파일을 이 기록으로 맞췄다는 표시(다음부터는 줄 없는 반 파일을 손 공유로 보지 않음)
-    expect(m.saved).toEqual([{ c: { 'l|1': [7, 8], 'l|2': [7, 11] }, o: { classes: true } }]);
+    // 학생 정보 파일을 이 학년도는 처음 맞춤으로 다 맞췄다는 표시(한 학년도만 보는 lockClassFiles는 '모두 맞춤'을 남기지 않음, R8C-1)
+    expect(m.saved).toEqual([{ c: { 'l|1': [7, 8], 'l|2': [7, 11] }, o: { classYears: [2026] } }]);
     const note = classLockNote(r)!;
     expect(note.ok).toBe(false);
     expect(note.text).toContain('파일 권한 기록이 아직 없어');
@@ -162,7 +163,7 @@ describe('R6C-1 학생 정보 파일: 기록 줄이 없을 때', () => {
     const r = await lockClassFiles(f.d, LOC, 2026, ['boss@x'], () => ['ga@x'], m.marks);
     expect(deletes(f.log)).toEqual([]);
     expect(r.firstKept).toBe(true);
-    expect(m.saved[0].o).toEqual({ classes: true });
+    expect(m.saved[0].o).toEqual({ classYears: [2026] });
   });
 
   it('믿는 기록(표시 있음)에 줄이 없는 반 파일: 앞 버전처럼 사람은 앱이 넣은 분으로 보아 지금 담임·관리자가 아니면 뺌', async () => {

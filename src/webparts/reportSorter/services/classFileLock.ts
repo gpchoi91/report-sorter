@@ -81,8 +81,20 @@ export interface IGrantStore {
   load: () => Promise<IGrantMap | undefined>;
   /** 보류 파일까지(있으면 load 대신 씀, R3C-3) */
   read?: () => Promise<IGrantRead | undefined>;
-  /** opts.classes: 학생 정보 파일을 이 기록으로 한 번 맞췄다는 표시를 남김(R6C-1) */
-  save: (changes: IGrantMap, opts?: { classes?: boolean }) => Promise<void>;
+  /**
+   * opts.classes: 학생 정보 파일을 이 기록으로 모두 한 번 맞췄다는 표시를 남김(R6C-1. R8C-1: 처음 맞춤이 다 끝났을 때만).
+   * 다 끝나지 않았으면 opts.classYears(처음 맞춤을 마친 학년도)·classPending(그 학년도에서 아직 맞추지 못한 파일)·
+   * classCleared(이번에 맞춘 파일: 남은 목록에서 뺌)로 어디까지 맞췄는지만 남긴다
+   */
+  save: (changes: IGrantMap, opts?: IGrantSaveOpts) => Promise<void>;
+}
+
+/** 학생 정보 파일 처음 맞춤이 어디까지 됐는지(R8C-1) */
+export interface IGrantSaveOpts {
+  classes?: boolean;
+  classYears?: number[];
+  classPending?: string[];
+  classCleared?: string[];
 }
 
 export const GRANT_FILE = '파일 권한 기록.json';
@@ -96,8 +108,15 @@ interface IGrantFile {
   hold?: string[];
   /** 보류 파일의 믿지 못한 옛 기록(다시 맞출 때 그 파일에 남은 분만 새 기록에 이어 감, R4C-2) */
   suspect?: IGrantMap;
-  /** 학생 정보 파일을 이 기록으로 한 번이라도 맞췄음(그 뒤로는 줄이 없는 반 파일을 손 공유로 보지 않음, R6C-1) */
+  /** 학생 정보 파일을 이 기록으로 모두 한 번 맞췄음(그 뒤로는 줄이 없는 반 파일을 손 공유로 보지 않음, R6C-1) */
   classes?: boolean;
+  /**
+   * 처음 맞춤이 아직 다 끝나지 않았을 때(R8C-1): 반 파일을 처음 맞춤으로 다 맞춘 학년도.
+   * 여기 없는 학년도(명단을 못 읽어 건너뜀·2월의 진행 중 학년도·오류로 멈춤)의 줄 없는 파일은 다음에도 '처음'으로 본다
+   */
+  classYears?: number[];
+  /** classYears 학년도 중 아직 맞추지 못한 반 파일(담임 메일을 정하지 못한 반 등, R8C-1). 이 파일은 다음에도 '처음'으로 본다 */
+  classPending?: string[];
 }
 
 /** 읽은 권한 기록. hold = 사람을 빼지 않을 파일(기록을 믿지 못해 다시 시작한 파일) */
@@ -110,8 +129,11 @@ export interface IGrantRead {
   absent?: boolean;
   /** 마지막으로 고친 분을 믿지 못함(R6C-1: 줄이 없는 반 파일도 보류) */
   untrusted?: boolean;
-  /** 학생 정보 파일을 이 기록으로 이미 맞춘 적이 있음(믿는 기록일 때만) */
+  /** 학생 정보 파일을 이 기록으로 이미 모두 맞춘 적이 있음(믿는 기록일 때만) */
   classes?: boolean;
+  /** 처음 맞춤을 마친 학년도·그중 아직 맞추지 못한 파일(믿는 기록이고 classes가 없을 때만, R8C-1) */
+  classYears?: number[];
+  classPending?: string[];
 }
 
 const cleanGrants = (m: unknown): IGrantMap => {
@@ -125,6 +147,8 @@ const cleanGrants = (m: unknown): IGrantMap => {
 };
 
 const cleanHold = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && x.indexOf('|') > 0) : []);
+const cleanYears = (v: unknown): number[] => (Array.isArray(v) ? v.filter((x): x is number => typeof x === 'number' && x >= 2000 && x <= 2200 && Math.floor(x) === x) : []);
+const uniq = <T>(a: T[]): T[] => Array.from(new Set(a));
 
 /**
  * 기록을 쓴 분을 믿는가: 지금 관리자·간편 관리센터 담당자·기본 관리자, 또는 기록을 고친 그때 권한 명단의 관리자(R3C-3·R3F-13).
@@ -193,14 +217,26 @@ export function grantStore(graph: Pick<Graph, 'call'>, loc: IStoreLocation, writ
         hold.forEach((k) => {
           if (sus[k] && sus[k].length) suspect[k] = sus[k];
         });
-        return { items, ...(hold.length ? { hold } : {}), ...(Object.keys(suspect).length ? { suspect } : {}), ...(v && v.classes === true ? { classes: true } : {}) };
+        const done = !!v && v.classes === true;
+        const years = done ? [] : cleanYears(v && v.classYears);
+        const pending = done ? [] : cleanHold(v && v.classPending);
+        return {
+          items,
+          ...(hold.length ? { hold } : {}),
+          ...(Object.keys(suspect).length ? { suspect } : {}),
+          ...(done ? { classes: true } : {}),
+          ...(years.length ? { classYears: years } : {}),
+          ...(pending.length ? { classPending: pending } : {})
+        };
       } catch (e) {
         if (isStatus(e, 404)) return { items: {}, absent: true };
         return undefined;
       }
     },
-    save: async (changes: IGrantMap, opts?: { classes?: boolean }): Promise<void> => {
-      if (!Object.keys(changes).length && !(opts && opts.classes)) return;
+    save: async (changes: IGrantMap, opts?: IGrantSaveOpts): Promise<void> => {
+      const o = opts || {};
+      const progress = !!(o.classYears && o.classYears.length) || !!(o.classPending && o.classPending.length) || !!(o.classCleared && o.classCleared.length);
+      if (!Object.keys(changes).length && !o.classes && !progress) return;
       const done = Object.keys(changes);
       await updateJson<IGrantFile>(graph as Graph, loc, grantRel(), (cur) => {
         const hold = (reset ? reset : cleanHold(cur && cur.hold)).filter((k) => done.indexOf(k) < 0);
@@ -211,13 +247,19 @@ export function grantStore(graph: Pick<Graph, 'call'>, loc: IStoreLocation, writ
         });
         // 학생 정보 파일 표시(R6C-1): 이번에 맞췄거나, 이미 있었거나, 믿지 못한 기록을 다시 시작한 경우(누가 줄을 지웠을 수 있어
         // 그 뒤로 줄이 없는 반 파일을 '처음'으로 보아 손 공유로 굳히지 않게)
-        const classes = (opts && opts.classes) || !!reset || (!!cur && cur.classes === true);
+        const classes = !!o.classes || !!reset || (!!cur && cur.classes === true);
+        // 처음 맞춤이 어디까지 됐는지(R8C-1): 다 끝났으면 표시만, 아니면 마친 학년도·남은 파일을 이어 씀(여러 기기가 같이 써도 합침)
+        const cleared = o.classCleared || [];
+        const years = classes ? [] : uniq(cleanYears(cur && cur.classYears).concat(o.classYears || [])).sort((a, b) => a - b);
+        const pending = classes ? [] : uniq(cleanHold(cur && cur.classPending).concat(o.classPending || [])).filter((k) => cleared.indexOf(k) < 0);
         return {
           v: 1,
           items: { ...(reset ? {} : cleanGrants(cur && cur.items)), ...changes },
           ...(hold.length ? { hold } : {}),
           ...(Object.keys(suspect).length ? { suspect } : {}),
-          ...(classes ? { classes: true } : {})
+          ...(classes ? { classes: true } : {}),
+          ...(years.length ? { classYears: years } : {}),
+          ...(pending.length ? { classPending: pending } : {})
         };
       });
     }
@@ -492,10 +534,14 @@ export function shortList(list: string[], max: number = 5): string {
 /**
  * 기록을 한 번 읽어 파일마다 넘기고, 바뀐 것만 모았다가 끝에 한 번 쓴다.
  * unrecordedManual(학생 정보 파일, R5F-4·R6C-1): 기록에 이 파일 줄이 없을 때
- *  - 학생 정보 파일을 이 기록으로 처음 맞춤(기록 파일이 없음, 또는 믿는 기록에 '학생 정보 파일 맞춤' 표시가 아직 없음)
+ *  - 이 파일을 아직 처음 맞춤으로 맞추지 않음(기록 파일이 없음, 또는 믿는 기록에 '모두 맞춤' 표시가 없고
+ *    이 파일의 학년도가 '처음 맞춤을 마친 학년도'에 없거나 이 파일이 '아직 맞추지 못한 파일'에 있음, R8C-1)
  *    → 그 파일의 사람은 손으로 공유한 분으로 보고 빼지 않는다. 다만 결과를 '정상'으로 보이지 않고 반별 이름을 알린다(firstKept)
  *  - 믿지 못한 기록 → 보류(아무도 빼지 않고, 지금 볼 분이 아닌 사람은 모두 '앱이 넣었을 수 있는 분'으로 알림)
  *  - 그 밖(믿는 기록, 이미 맞춘 적 있음) → 앞 버전처럼 사람은 앱이 넣은 것으로 봄(옛 담임이 빠짐)
+ * '모두 맞춤' 표시(classes)는 모든 학년도의 반 파일을 건너뛴 것 없이 다 맞췄을 때만 남긴다(R8C-1: 건너뛴 반·명단을 못 읽은
+ * 학년도·2월의 진행 중 학년도·오류로 멈춘 학년도의 파일이 다음에 말없이 '처음 아님'이 되지 않게). 그 전에는 마친 학년도와
+ * 남은 파일만 적는다.
  * 연수증 파일은 앞 버전이 잠갔으므로 쓰지 않음(줄이 없으면 앱이 넣은 것으로 봄)
  */
 class GrantBook {
@@ -504,12 +550,21 @@ class GrantBook {
   private hold: string[] = [];
   private loaded = false;
   private suspect: IGrantMap = {};
-  /** 학생 정보 파일을 이 기록으로 처음 맞춤(R6C-1) */
-  private first = false;
+  /** 기록 파일이 없음(또는 load만 있는 옛 저장소): 모든 파일이 처음(R6C-1) */
+  private firstAll = false;
+  /** 믿는 기록에 '모두 맞춤' 표시가 있음 */
+  private classesDone = false;
+  /** 앞서 처음 맞춤을 마친 학년도·그중 남은 파일(R8C-1) */
+  private prevYears: number[] = [];
+  private prevPending: string[] = [];
   /** 믿지 못한 기록(R6C-1) */
   private untrusted = false;
-  /** 맞춘 파일이 있음(학생 정보 파일 표시를 남기려고) */
-  private used = false;
+  /** 이번에 처음 맞춤을 마친 학년도·건너뛴 파일·맞춘 파일(R8C-1) */
+  private doneYears: number[] = [];
+  private pendAdd: string[] = [];
+  private cleared: string[] = [];
+  /** 이번에 본 모든 학년도(lockAllClassFiles만: 다 끝났는지 보려고) */
+  private allYears: number[] | undefined;
   public changes: IGrantMap = {};
   constructor(
     private marks?: IGrantStore,
@@ -525,42 +580,83 @@ class GrantBook {
       this.hold = (r && r.hold) || [];
       this.suspect = (r && r.suspect) || {};
       this.untrusted = !!(r && r.untrusted);
-      this.first = !!r && (!!r.absent || (!r.untrusted && !r.classes));
+      this.firstAll = !!r && !!r.absent;
+      this.classesDone = !!r && !r.absent && !r.untrusted && !!r.classes;
+      this.prevYears = (r && !r.untrusted && r.classYears) || [];
+      this.prevPending = (r && !r.untrusted && r.classPending) || [];
     } else {
       this.map = await m.load().catch(() => undefined);
-      this.first = true;
+      this.firstAll = true;
     }
   }
-  public async of(ids: { listId: string; listItemId: string }): Promise<number[] | 'unreadable' | IHeldGrant | undefined> {
+  /** 이 파일(학년도 year)을 아직 처음 맞춤으로 맞추지 않았는가(R8C-1) */
+  private firstOf(k: string, year?: number): boolean {
+    if (this.untrusted) return false;
+    if (this.firstAll) return true;
+    if (this.classesDone) return false;
+    return year === undefined || this.prevYears.indexOf(year) < 0 || this.prevPending.indexOf(k) >= 0;
+  }
+  public async of(ids: { listId: string; listItemId: string }, year?: number): Promise<number[] | 'unreadable' | IHeldGrant | undefined> {
     if (!this.marks) return undefined;
     await this.load();
     // 기록을 읽지 못함 → 아무도 빼지 않음. 믿지 못해 보류한 파일 → 아무도 빼지 않되 옛 기록의 분을 알림(R4C-2)
     if (!this.map) return 'unreadable';
-    this.used = true;
     const k = grantKey(ids);
     if (this.hold.indexOf(k) >= 0) return { hold: (this.suspect[k] || []).slice() };
     const v = this.map[k];
     if (v !== undefined || !this.unrecordedManual) return v;
     if (this.untrusted) return { hold: [], all: true };
-    return this.first ? [] : undefined;
+    return this.firstOf(k, year) ? [] : undefined;
   }
   /** 이 파일을 '처음 맞춤'이라 손 공유로 보고 두었는가(of 다음에) */
-  public firstFor(ids: { listId: string; listItemId: string }): boolean {
-    return !!this.map && this.unrecordedManual && this.first && !this.untrusted && this.hold.indexOf(grantKey(ids)) < 0 && this.map[grantKey(ids)] === undefined;
+  public firstFor(ids: { listId: string; listItemId: string }, year?: number): boolean {
+    const k = grantKey(ids);
+    return !!this.map && this.unrecordedManual && this.hold.indexOf(k) < 0 && this.map[k] === undefined && this.firstOf(k, year);
   }
   public note(ids: { listId: string; listItemId: string }, r: IItemRights): void {
     if (!this.marks || !r.grants) return;
     const k = grantKey(ids);
+    this.cleared.push(k);
     const prev = this.map ? this.map[k] : undefined;
     const next = r.grants.slice().sort((a, b) => a - b);
     if (!prev || prev.length !== next.length || prev.some((x, i) => x !== next[i])) this.changes[k] = next;
   }
+  /** 이 반 파일은 이번에 맞추지 않음(담임 메일을 정하지 못한 반 등): 처음 맞춤을 마친 학년도여도 다음에 '처음'으로 봄(R8C-1) */
+  public skip(ids: { listId: string; listItemId: string }): void {
+    this.pendAdd.push(grantKey(ids));
+  }
+  /** 이 학년도의 반 파일을 끝까지 돌았음(건너뛴 파일은 skip으로 따로 남음, R8C-1) */
+  public yearDone(year: number): void {
+    this.doneYears.push(year);
+  }
+  /** 이번에 본 모든 학년도(이 학년도들이 모두 끝나고 남은 파일이 없으면 '모두 맞춤' 표시를 남김, R8C-1) */
+  public allOf(years: number[]): void {
+    this.allYears = years.slice();
+  }
   /** 기록을 쓴다. 쓰지 못하면 false(R6C-1: 조용히 삼키지 않고 안내에 남김) */
   public async flush(): Promise<boolean> {
     if (!this.marks || !this.map) return true;
-    const classes = this.unrecordedManual && this.used && this.first;
-    if (!Object.keys(this.changes).length && !classes) return true;
-    return this.marks.save(this.changes, classes ? { classes: true } : undefined).then(
+    let opts: IGrantSaveOpts | undefined;
+    // 처음 맞춤이 어디까지 됐는지는 믿는 기록(또는 기록 없음)이고 아직 '모두 맞춤'이 아닐 때만 적는다
+    if (this.unrecordedManual && !this.untrusted && !this.classesDone) {
+      const years = uniq(this.prevYears.concat(this.doneYears));
+      const pending = uniq(this.prevPending.concat(this.pendAdd)).filter((k) => this.cleared.indexOf(k) < 0 || this.pendAdd.indexOf(k) >= 0);
+      const all = this.allYears;
+      if (all && all.every((y) => years.indexOf(y) >= 0) && !pending.length) opts = { classes: true };
+      else {
+        const newYears = this.doneYears.filter((y) => this.prevYears.indexOf(y) < 0);
+        const newPend = this.pendAdd.filter((k) => this.prevPending.indexOf(k) < 0);
+        const gone = this.prevPending.filter((k) => pending.indexOf(k) < 0);
+        if (newYears.length || newPend.length || gone.length)
+          opts = {
+            ...(newYears.length ? { classYears: uniq(newYears) } : {}),
+            ...(newPend.length ? { classPending: uniq(newPend) } : {}),
+            ...(gone.length ? { classCleared: uniq(gone) } : {})
+          };
+      }
+    }
+    if (!Object.keys(this.changes).length && !opts) return true;
+    return this.marks.save(this.changes, opts).then(
       () => true,
       () => false
     );
@@ -583,8 +679,10 @@ export async function lockClassFiles(
   marks?: IGrantStore
 ): Promise<IClassLockResult> {
   const book = new GrantBook(marks, true);
-  const r = await lockYearFiles(d, loc, year, admins, viewers, book, '');
+  const r = await lockYearFiles(d, loc, year, admins, viewers, book, '', year);
   if (r.waiting) return r;
+  // 한 학년도만 보므로 '모두 맞춤' 표시는 남기지 않고 이 학년도를 마쳤는지만 적는다(R8C-1)
+  if (r.ok) book.yearDone(year);
   if (!(await book.flush())) return { ...r, ok: false, saveFailed: true };
   return r;
 }
@@ -597,7 +695,8 @@ async function lockYearFiles(
   admins: string[],
   viewers: (grade: number, cls: number) => string[] | undefined,
   book: GrantBook,
-  tag: string
+  tag: string,
+  fileYear: number
 ): Promise<IClassLockResult> {
   const out: IClassLockResult = { ok: false, locked: 0, fixed: 0, same: 0, skipped: [], unknown: [] };
   const wait = rolesNotReady();
@@ -629,19 +728,20 @@ async function lockYearFiles(
         who = viewers(gc.grade, gc.cls);
         if (!who) {
           out.skipped.push(`${gc.grade}-${gc.cls}`);
+          book.skip(f.sharepointIds!);
           continue;
         }
       }
       const label = `${tag}${gc ? `${gc.grade}-${gc.cls}` : f.name}`;
       const ids = f.sharepointIds!;
-      const r = await syncItemRights(d, c, ids, adm.concat(who), await book.of(ids));
+      const r = await syncItemRights(d, c, ids, adm.concat(who), await book.of(ids, fileYear));
       book.note(ids, r);
       if (r.kept && r.kept.length) out.foreign = (out.foreign || 0) + 1;
       if (r.keptGroups) out.foreignGroups = (out.foreignGroups || 0) + 1;
       if (r.keptPeople && r.keptPeople.length) {
         out.keptPeople = addUniq(out.keptPeople, r.keptPeople);
         out.keptBy = { ...out.keptBy, [label]: r.keptPeople.slice() };
-        if (book.firstFor(ids)) out.firstKept = true;
+        if (book.firstFor(ids, fileYear)) out.firstKept = true;
       }
       if (r.held && r.held.length) {
         out.heldFiles = (out.heldFiles || 0) + 1;
@@ -707,13 +807,14 @@ export async function lockAllClassFiles(
   } catch (e) {
     return { ...out, ok: false, error: CLASS_LOCK_FAIL(lockWhy(e)) };
   }
+  book.allOf(years);
   for (const y of years) {
     if (y !== rosterYear && y === ongoing) continue;
     if (y === rosterYear && !viewers) {
       out.waitYears!.push(y);
       continue;
     }
-    const r = await lockYearFiles(d, loc, y, admins, y === rosterYear ? viewers! : () => [], book, y === rosterYear ? '' : `${y}학년도 `);
+    const r = await lockYearFiles(d, loc, y, admins, y === rosterYear ? viewers! : () => [], book, y === rosterYear ? '' : `${y}학년도 `, y);
     out.locked += r.locked;
     out.fixed += r.fixed;
     out.same += r.same;
@@ -735,6 +836,7 @@ export async function lockAllClassFiles(
       // 사이트 소유자가 아니면 다른 학년도도 안 된다
       break;
     }
+    book.yearDone(y);
     out.years!.push(y);
   }
   if (!(await book.flush())) {
