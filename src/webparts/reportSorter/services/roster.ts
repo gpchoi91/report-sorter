@@ -1,4 +1,5 @@
 import { IHomeroom, IStudent } from './classify';
+import { formalNameFromNote } from './studentName';
 
 /** 셀 2차원 배열(시트)에서 학생·담임 명단을 읽는 순수 함수 */
 
@@ -108,6 +109,7 @@ export function studentSheetWarnings(rows: Cell[][]): string[] {
  * MS 계정 머리글은 예전 이름 '계정'도 읽는다.
  * 학년·반·번호가 비었으면 학번 5자리(10101)로 채운다. 빈 줄·학년·반·번호를 알 수 없는 줄은 건너뛴다.
  * 계정·동아리가 빈 학생은 email·club 없이 넣는다(계정이 아직 없는 전입생, 동아리를 정하기 전).
+ * 비고에 '정식 이름: MAPLE TESTNAME'이 있으면 formalName에 담는다(비고의 다른 글은 담지 않음).
  */
 export function parseStudents(rows: Cell[][]): IStudent[] {
   const h = studentHeaderRow(rows);
@@ -121,6 +123,7 @@ export function parseStudents(rows: Cell[][]): IStudent[] {
   const ei = colIndex(header, ...STUDENT_MAIL_HEAD);
   const ki = colIndex(header, ...STUDENT_CLUB_HEAD);
   const si = colIndex(header, ...STUDENT_SEN_HEAD);
+  const bi = colIndex(header, '비고');
   const at = (row: Cell[], i: number): Cell => (i >= 0 ? row[i] : undefined);
   const out: IStudent[] = [];
   for (let r = h + 1; r < rows.length; r++) {
@@ -141,6 +144,9 @@ export function parseStudents(rows: Cell[][]): IStudent[] {
     if (club) s.club = club;
     const sen = str(at(row, si));
     if (sen) s.senAccount = sen;
+    // 비고의 '정식 이름: …'(외국 이름 등): 수강 시트 이름이 이 이름이어도 같은 학생으로 본다(8회차 A)
+    const formal = formalNameFromNote(str(at(row, bi)));
+    if (formal) s.formalName = formal;
     out.push(s);
   }
   return out;

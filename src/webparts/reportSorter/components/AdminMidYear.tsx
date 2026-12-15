@@ -4,6 +4,7 @@ import styles from './ReportSorter.module.scss';
 import { FILE_LABEL, IAppConfig, IAppData, IAppSettings, configSheet, enrollSheetOf, missingSheetText, peekSettings, saveSettingsAs, settingsUnavailable, sheetOf } from '../services/config';
 import { Graph, friendlyError } from '../services/graph';
 import { shortName } from '../services/classify';
+import { sameStudentName } from '../services/studentName';
 import { audit } from '../services/audit';
 import { useConfirm } from './Confirm';
 import { loadWorkbook, sheetToRows } from '../services/excelSplit';
@@ -120,7 +121,7 @@ export function AdminMidYear(props: {
   }, [data.students]);
   const sameNameElsewhere = (id: string, name: string): string[] =>
     data.students
-      .filter((x) => x.name.replace(/\s/g, '') === name.replace(/\s/g, ''))
+      .filter((x) => sameStudentName(x, name))
       .map((x) => `${x.grade}${x.cls < 10 ? '0' : ''}${x.cls}${x.num < 10 ? '0' : ''}${x.num}`)
       .filter((x) => x !== id);
 

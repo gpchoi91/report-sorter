@@ -31,6 +31,7 @@ import { audit } from '../services/audit';
 import { ManagerPicker } from './ManagerPicker';
 import { Graph, friendlyError, isStatus, silentScopes } from '../services/graph';
 import { shortName } from '../services/classify';
+import { sameStudentName } from '../services/studentName';
 import { enrollNotifyHtml, notifyTargets } from '../services/enrollAccounts';
 import { clearEnrollTodoCache } from './EnrollTodoBox';
 import {
@@ -900,7 +901,7 @@ function InputTab(
     if (idBad) warns.push('학번이 5자리(학년1+반2+번호2) 모양이 아닙니다.');
     if (miss.length) warns.push(`빠진 항목: ${miss.map((f) => FIELD_LABEL[f]).join(', ')}`);
     const st = parseId(e.id) ? findStudent(data.students, e.id) : undefined;
-    if (st && st.name.replace(/\s/g, '') !== e.name.replace(/\s/g, '')) warns.push(`명단에서 ${e.id}은(는) '${st.name}' 학생입니다. 학번이나 성명을 확인해 주세요.`);
+    if (st && !sameStudentName(st, e.name)) warns.push(`명단에서 ${e.id}은(는) '${st.name}' 학생입니다. 학번이나 성명을 확인해 주세요.`);
     const same = dup.filter((d) => d.kind === e.kind && rowDate(d) === rowDate(e));
     if (same.length) warns.push(`같은 학번·구분·날짜의 줄이 이미 있습니다(${same.map((d) => `${d.row}행 ${d.kind} ${d.name}`).join(', ')}).`);
     else if (dup.length) warns.push(`같은 학번의 다른 기록이 있습니다(${dup.map((d) => `${d.kind} ${d.name}`).join(', ')}). 전출 뒤 재입학처럼 맞으면 저장해 주세요.`);

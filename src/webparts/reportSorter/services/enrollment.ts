@@ -1,5 +1,6 @@
 import { Graph, friendlyError, isStatus } from './graph';
 import { IHomeroom, IStudent } from './classify';
+import { sameStudentName } from './studentName';
 
 /**
  * 학적변동(전입·전출·자퇴 등) 엑셀.
@@ -198,10 +199,9 @@ export function findStudent(students: IStudent[], id: string): IStudent | undefi
   return p ? students.find((s) => s.grade === p.grade && s.cls === p.cls && s.num === p.num) : undefined;
 }
 
-/** 성명이 같은 학생(앞뒤 빈칸·가운데 빈칸 무시) */
+/** 성명이 같은 학생(앞뒤 빈칸·가운데 빈칸·영문 대소문자 무시, 학생 시트 비고의 정식 이름도 봄) */
 export function studentsByName(students: IStudent[], name: string): IStudent[] {
-  const n = name.replace(/\s/g, '').toLowerCase();
-  return n ? students.filter((s) => s.name.replace(/\s/g, '').toLowerCase() === n) : [];
+  return students.filter((s) => sameStudentName(s, name));
 }
 
 /** 학생 → 5자리 학번 */

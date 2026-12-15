@@ -14,6 +14,7 @@ import { ORIGIN_STALE_DAYS, ROLE_RECORD_FILE } from '../services/adminRecord';
 import { GUARD_FIELDS_TEXT } from '../services/roleGuard';
 import { GRANT_FILE } from '../services/classFileLock';
 import { PHOTO_FOLDER } from '../services/studentPhotos';
+import { FORMAL_NAME_EXAMPLE } from '../services/studentName';
 
 interface IProps {
   data: IAppData;
@@ -57,6 +58,7 @@ export function AdminFilesHelp({ data, graph, config }: IProps): React.ReactElem
           <li>
             <b>{FILE_LABEL.roster} &apos;{configSheet(config, 'student')}&apos; 시트</b>: 열 이름 <code>학번 · 학년 · 반 · 번호 · 이름 · MS 계정 · 센스쿨 계정 · 동아리 · 비고</code>. 전체 학생
             명단입니다. 학번은 글자로 적고, MS 계정·센스쿨 계정·동아리는 비워 두어도 됩니다(계정이 아직 없는 전입생, 동아리를 정하기 전). 한 학생이 두 동아리면 쉼표로 잇습니다.
+            수강 시트에 외국 정식 이름으로 적히는 학생은 비고에 <code>{FORMAL_NAME_EXAMPLE}</code>처럼 적으면 두 이름 가운데 하나만 같아도 같은 학생으로 봅니다(화면에는 학생 시트 이름).
             {(data.rosterWarnings || []).length > 0 && <div className={styles.badText}>이 파일에 알릴 것이 있습니다(이 화면 맨 위 노란 막대).</div>}
           </li>
           <li>

@@ -33,7 +33,18 @@ SharePoint `문서/17. 학생보고서/{학년도}/{학년반(담임)}/{활동�
   - SharePoint 목록 → 이름에 `(테스트)`가 있는 목록만
   - 보고서 폴더 `17. 학생보고서(테스트)`, 설정 폴더 `00. 앱 설정(테스트)`(처음 열 때 운영 설정을 한 번 복사), 예약 알림 목록 `예약 알림(테스트)`
 - **운영 배포**: GitHub › Actions › `운영 배포 / 되돌리기` › Run workflow(버전 칸 비움) → 지금 main을 운영에 올림(기록: `deploy/production-history`).
-- **되돌리기**: 같은 워크플로에 예전 버전(예: `v1.57.1`)을 넣어 실행.
+- **되돌리기**: 같은 워크플로에 예전 버전(예: `v1.57.1`)을 넣어 실행. SharePoint 앱도 그 버전의 sppkg를 앱 카탈로그에 다시 올리고 배포합니다.
+
+### 운영 배포 순서
+1. **버전 숫자 맞추기**: 아래 세 곳을 같은 버전으로 고쳐 `main`에 올리고 테스트 주소에서 확인합니다.
+   - `package.json`의 `version` (예: `2.4.1`)
+   - `config/package-solution.json`의 `solution.version`과 `features` 안 `version` (네 자리, 예: `2.4.1.0`)
+   - `src/webparts/reportSorter/services/version.ts`의 `APP_VERSION` (예: `2.4.1`)
+2. **웹·API 올리기**: GitHub › Actions › `운영 배포 / 되돌리기` › Run workflow(버전 칸 비움). API 서버도 같은 커밋으로 함께 올라갑니다.
+3. **SharePoint 앱 올리기**: 같은 날, 같은 커밋에서 `npm run build`로 만든 **같은 버전 sppkg**(`sharepoint/solution/report-sorter.sppkg`)를
+   사이트 앱 카탈로그의 **‘SharePoint용 앱’**에 올리고(같은 이름 `report-sorter.sppkg`를 바꿔 올림) **배포**를 누릅니다.
+4. **확인**: 운영 배포 실행 요약(Actions › 그 실행 › Summary)에 나온 sppkg 버전과 앱 카탈로그의 report-sorter 앱 버전 칸이 같은지 봅니다.
+   3을 빠뜨리면 Teams 탭·SharePoint 페이지(sppkg로 올린 웹 파트)는 옛 버전으로 남습니다.
 - 테스트용 Teams 앱 매니페스트: `teams/test-app/manifest.json`
 
 ## 「선생님께 채팅」 전용 Teams 앱 (1.85.0~)

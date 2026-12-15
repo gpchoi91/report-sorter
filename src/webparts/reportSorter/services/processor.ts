@@ -36,6 +36,7 @@ import {
   splitWorkbook
 } from './excelSplit';
 import { STATUS_LATE, STATUS_NOT_SUBMITTED, STATUS_SUBMITTED, logKind } from './participants';
+import { sameStudentNames } from './studentName';
 
 export interface IPlanItem {
   id: string;
@@ -88,8 +89,9 @@ export function moveItemToClass(item: IPlanItem, to: { grade: number; cls: numbe
       if (!has(s)) students.push(s);
       continue;
     }
-    const name = ((s as IStudent).name || '').replace(/\s/g, '');
-    const same = name ? classRoster.filter((r) => r.name.replace(/\s/g, '') === name) : [];
+    // 이름 비교는 공통 규칙(학생 시트 이름·비고의 정식 이름, studentName.ts)
+    const name = (s as IStudent).name || '';
+    const same = name ? classRoster.filter((r) => sameStudentNames(r, s as IStudent)) : [];
     if (same.length === 1) {
       if (!has(same[0])) students.push(same[0]);
     } else dropped++;
