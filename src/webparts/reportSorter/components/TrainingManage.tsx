@@ -16,6 +16,7 @@ import { useConfirm } from './Confirm';
 import { ManagerPicker } from './ManagerPicker';
 import { ICtx, IRow, lower, when, fmtSize, period, STATUS_ICON, StatusChip, registerable, Tag, userIdOf, rowsFor, counts, ReasonSheet, showName, deptNameOf, writable, manageable, armReminders, todoRows } from './TrainingParts';
 import { TrainingEditor } from './TrainingEditor';
+import { certHeldNote } from '../services/classFileLock';
 
 // ================================================================ 연수 관리(담당자)
 
@@ -351,6 +352,7 @@ function TrainingDetail({ ctx, s, onEdit, onRemoved }: { ctx: ICtx; s: ITrainSta
       .secureCerts(t)
       .then((r) => {
         if (live && r && !r.ok && ctx.admin) setLockNote(certLockFailText(r.error, r.waiting));
+        else if (live && ctx.admin && certHeldNote(r)) setLockNote(certHeldNote(r));
       })
       .catch(() => undefined);
     return () => {
