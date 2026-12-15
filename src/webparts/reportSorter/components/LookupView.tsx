@@ -25,6 +25,7 @@ import { XLSX_TYPE, safeFileName, saveBlob } from '../services/download';
 import { GridTab, OverviewTab, StatusTab } from './LookupOverview';
 import { PhotoCell, PhotoContext, StudentAvatar, usePhotoColumn, usePhotoCtx } from './StudentPhoto';
 import { GroupChatButtons, GroupChatNote, TeamAddButton } from './CourseTeamTools';
+import { noStudentTeamIds } from '../services/teamMembers';
 
 /** 명렬표 엑셀 내려받기 단추 */
 function RollbookButton(props: { title: string; rows: IRollRow[] }): React.ReactElement {
@@ -285,6 +286,7 @@ export function LookupView(props: IProps): React.ReactElement {
             copy={copy}
             graph={props.graph}
             me={data.me}
+            blocked={noStudentTeamIds(data.settings)}
           />
         )}
         {tab === 'grid' && <GridTab tt={tt} grade={oGrade} setGrade={setOGrade} openCourse={openCourse} openClass={openClass} />}
@@ -669,6 +671,8 @@ function CourseTab(props: {
   /** 팀에 구성원 넣기(11회차 g3). 없으면 단추 없음 */
   graph?: Graph;
   me?: IAppData['me'];
+  /** 학생을 넣을 수 없는 팀 id(11회차 g4, noStudentTeamIds) */
+  blocked: readonly string[];
 }): React.ReactElement {
   const { tt } = props;
   const sel = props.courseKey ? tt.courses.find((c) => c.key === props.courseKey) : undefined;
@@ -750,7 +754,7 @@ function CourseTab(props: {
               <p>왼쪽에서 수업을 고르면 수강 학생 명단이 나옵니다.</p>
             </div>
           ) : (
-            <CourseDetail c={sel} openStudent={props.openStudent} openClass={props.openClass} copy={props.copy} graph={props.graph} me={props.me} />
+            <CourseDetail c={sel} openStudent={props.openStudent} openClass={props.openClass} copy={props.copy} graph={props.graph} me={props.me} blocked={props.blocked} />
           )}
         </div>
       </div>
@@ -765,6 +769,7 @@ function CourseDetail(props: {
   copy: (title: string, text: string, done: string) => Promise<void>;
   graph?: Graph;
   me?: IAppData['me'];
+  blocked: readonly string[];
 }): React.ReactElement {
   const { c } = props;
   const emails = c.students.filter((s) => s.email).map((s) => s.email!);
@@ -822,7 +827,7 @@ function CourseDetail(props: {
           />
           {senCp && <DefaultButton iconProps={{ iconName: 'Copy' }} text="센스쿨 계정 복사" onClick={() => props.copy(`${name} 센스쿨 계정`, senCp.text, senCp.done)} />}
           <GroupChatButtons emails={allMails} me={myMail} topic={name} />
-          {props.graph && props.me && props.me.id && emails.length > 0 && <TeamAddButton graph={props.graph} emails={allMails} myId={props.me.id} title={name} />}
+          {props.graph && props.me && props.me.id && emails.length > 0 && <TeamAddButton graph={props.graph} emails={allMails} myId={props.me.id} title={name} blocked={props.blocked} />}
         </div>
       </div>
       <GroupChatNote emails={allMails} me={myMail} topic={name} />

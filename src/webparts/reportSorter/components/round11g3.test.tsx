@@ -241,7 +241,7 @@ describe('C1 팀즈 단체 채팅 열기', () => {
   it('분반 명단(CourseDetail)에 두 단추', () => {
     const src = read('components/LookupView.tsx');
     expect(src).toContain('<GroupChatButtons emails={allMails} me={myMail} topic={name} />');
-    expect(src).toContain('<TeamAddButton graph={props.graph} emails={allMails} myId={props.me.id} title={name} />');
+    expect(src).toContain('<TeamAddButton graph={props.graph} emails={allMails} myId={props.me.id} title={name} blocked={props.blocked} />');
   });
 });
 
@@ -281,6 +281,9 @@ function fakeGraph(o: { ownedFails?: boolean; addFail?: (body: unknown, path: st
       if (o.ownedFails) throw new GraphError(403, 'Forbidden');
       return { value: [{ id: 'T1' }, { id: 't3' }, { id: 'other-group' }] };
     }
+    // 11회차 g4: 팀 종류(수업 팀) 확인
+    const sp = /^\/teams\/(t\d)\?\$select=id,displayName,specialization$/.exec(p);
+    if (sp) return { id: sp[1], specialization: 'educationClass' };
     const f = /^\/teams\/(t\d)\/members\?\$filter=/.exec(p);
     if (f) return { value: [{ roles: f[1] === 't2' ? [] : ['owner'] }] };
     if (method === 'GET' && /^\/teams\/t\d\/members$/.test(p)) return { value: [{ email: mail(1).toUpperCase() }, { email: 'teacher@school.example' }, { email: null }] };
@@ -325,7 +328,7 @@ describe('C2 팀에 구성원 넣기: 서비스', () => {
     const { g, calls } = fakeGraph();
     const list = Array.from({ length: 45 }, (_, i) => mail(i + 1));
     const prog: number[] = [];
-    const r = await addTeamMembers(g as never, 't1', list, (d) => prog.push(d));
+    const r = await addTeamMembers(g as never, 't1', list, [], (d) => prog.push(d));
     expect(ADD_CHUNK).toBe(20);
     const adds = calls.filter((c) => c.method === 'POST');
     expect(adds.map((c) => (c.body as { values: unknown[] }).values.length)).toEqual([20, 20, 5]);
@@ -346,7 +349,7 @@ describe('C2 팀에 구성원 넣기: 서비스', () => {
         value: (body as { values: unknown[] }).values.map((_, i) => ({ error: i === 1 ? { code: 'NotFound', message: 'x' } : null }))
       })
     });
-    const r = await addTeamMembers(g as never, 't1', [mail(1), mail(2), mail(3)]);
+    const r = await addTeamMembers(g as never, 't1', [mail(1), mail(2), mail(3)], []);
     expect(r.ok).toBe(2);
     expect(r.failed).toEqual([{ email: mail(2), why: '학교 계정을 찾지 못함' }]);
     expect(resultLine(r)).toBe('성공 2명 · 실패 1명 (학교 계정을 찾지 못함 1명)');
@@ -361,7 +364,7 @@ describe('C2 팀에 구성원 넣기: 서비스', () => {
         return {};
       }
     });
-    const r = await addTeamMembers(g as never, 't1', [mail(1), mail(2), mail(3)]);
+    const r = await addTeamMembers(g as never, 't1', [mail(1), mail(2), mail(3)], []);
     expect(calls.filter((c) => c.path === '/teams/t1/members')).toHaveLength(3);
     expect(r.ok).toBe(2);
     expect(r.failed).toEqual([{ email: mail(2), why: '학교 계정을 찾지 못함' }]);
@@ -373,7 +376,7 @@ describe('C2 팀에 구성원 넣기: 서비스', () => {
       }
     });
     const list = Array.from({ length: 30 }, (_, i) => mail(i + 1));
-    const r = await addTeamMembers(g as never, 't1', list);
+    const r = await addTeamMembers(g as never, 't1', list, []);
     expect(r.stopped).toBe(true);
     expect(r.ok).toBe(0);
     expect(r.failed).toHaveLength(30);
@@ -422,7 +425,7 @@ describe('C2 팀에 구성원 넣기: 창', () => {
     const { g, order } = fakeGraph();
     const logs = [jest.spyOn(console, 'log'), jest.spyOn(console, 'info'), jest.spyOn(console, 'warn'), jest.spyOn(console, 'error')];
     const emails = [mail(1), mail(2), undefined, mail(3)];
-    await mount(<TeamAddButton graph={g as never} emails={emails} myId="me-id" title="물리학 (2-3)" />);
+    await mount(<TeamAddButton graph={g as never} emails={emails} myId="me-id" title="물리학 (2-3)" blocked={[]} />);
     const btn = Array.from(host.querySelectorAll('button')).find((b) => b.textContent === '팀에 구성원 넣기')!;
     await act(async () => {
       btn.click();
@@ -431,7 +434,7 @@ describe('C2 팀에 구성원 넣기: 창', () => {
     expect(order[0]).toBe('askScopes');
     const body = (): string => document.body.textContent || '';
     expect(body()).toContain('팀에 구성원 넣기');
-    expect(body()).toContain('내가 소유자인 팀');
+    expect(body()).toContain('내가 소유자인 수업 팀');
     await pickTeam('가 수업 팀');
     expect(body()).toContain('3명 중 2명 새로 넣음 · 1명은 이미 있음 · MS 계정이 없는 학생 1명 제외');
     const addBtn = Array.from(document.body.querySelectorAll('button')).find((b) => b.textContent === '2명 넣기') as HTMLButtonElement;
@@ -448,7 +451,7 @@ describe('C2 팀에 구성원 넣기: 창', () => {
 
   it('권한이 없으면 창에 관리자 동의 안내', async () => {
     const { g } = fakeGraph({ deny: true });
-    await mount(<TeamAddButton graph={g as never} emails={[mail(1)]} myId="me-id" title="물리학 (2-3)" />);
+    await mount(<TeamAddButton graph={g as never} emails={[mail(1)]} myId="me-id" title="물리학 (2-3)" blocked={[]} />);
     await act(async () => {
       Array.from(host.querySelectorAll('button'))
         .find((b) => b.textContent === '팀에 구성원 넣기')!

@@ -1,7 +1,9 @@
 import * as React from 'react';
 import { MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField, Link } from '@fluentui/react';
 import { AppComboBox } from './Combo';
-import { BLANK_CELL, PHOTO_HEAD } from '../services/accountCells';
+import { ACCOUNT_SEP, BLANK_CELL, PHOTO_HEAD, msCopyDone, senCopy } from '../services/accountCells';
+import { GroupChatButtons, GroupChatNote, TeamAddButton } from './CourseTeamTools';
+import { noStudentTeamIds } from '../services/teamMembers';
 import { PhotoCell, PhotoContext, usePhotoCtx } from './StudentPhoto';
 import { classPhotoColumn, photoRowOk } from '../services/studentPhotos';
 import styles from './ReportSorter.module.scss';
@@ -19,7 +21,7 @@ import { IHomeroom, classKey, shortName, toStudentId } from '../services/classif
 import { HomeroomView } from './HomeroomView';
 import { ChatPreview } from './MyClassPreview';
 import { FeatureIntro, FeaturePivot, FeatureTitle, Guide, useFirstTab, useFirstTabAfterCheck, useTabName } from './Guide';
-import { useConfirm } from './Confirm';
+import { copyText, useConfirm, useCopyFallback } from './Confirm';
 import { Sheet } from './Sheet';
 import { WeekTable } from './ScheduleView';
 import { ISchedule, IScheduleRow, blockList, parseClassSlot } from '../services/schedule';
@@ -753,6 +755,14 @@ function StudentsTab({ ctx, reload }: { ctx: IMyClassCtx; reload: () => void }):
           📥 엑셀로 받기
         </button>
       </div>
+      <MyClassAccountTools
+        all={ctx.allStudents}
+        title={`${hr.grade}학년 ${hr.cls}반`}
+        graph={ctx.graph}
+        me={ctx.data.me}
+        settings={ctx.data.settings}
+        onDone={(text) => setMsg({ type: MessageBarType.success, text })}
+      />
       <PhotoContext.Provider value={photo}>
       <div className={styles.tableWrap}>
         <table className={`${styles.table} ${styles.myClassTable}`}>
@@ -847,6 +857,58 @@ function StudentsTab({ ctx, reload }: { ctx: IMyClassCtx; reload: () => void }):
           }}
         />
       )}
+    </>
+  );
+}
+
+/**
+ * 우리 반 › 학생: 분반 명단과 같은 계정 복사·팀즈 단추(11회차 g4) — MS 계정 복사·센스쿨 계정 복사('; ' 구분, 같은 완료 안내),
+ * 팀즈 단체 채팅 열기, 팀에 구성원 넣기(수업 팀만). 빠진 학생(전출 등)·들어올 학생·상세 파일에만 있는 줄은 뺀다(isActive, 알림·채팅과 같음).
+ * '학생 넣기·엑셀로 받기' 줄 바로 아래 오른쪽에 두고, 좁은 화면에서는 줄을 바꿔 쌓인다
+ */
+export function MyClassAccountTools(props: {
+  all: IClassStudent[];
+  title: string;
+  graph: Graph;
+  me: Pick<IAppData['me'], 'id' | 'mail' | 'userPrincipalName'>;
+  settings: IAppData['settings'];
+  onDone: (text: string) => void;
+}): React.ReactElement {
+  const { title } = props;
+  const [showCopy, copyEl] = useCopyFallback();
+  const students = React.useMemo(() => props.all.filter(isActive), [props.all]);
+  const mails = React.useMemo(() => students.map((s) => s.email), [students]);
+  if (!students.length) return <></>;
+  const myMail = props.me.mail || props.me.userPrincipalName;
+  const ms = mails.filter((x): x is string => !!(x || '').trim()).map((x) => x.trim());
+  const sen = senCopy(students);
+  const copy = (head: string, text: string, done: string): void => {
+    copyText(text)
+      .then((ok) => (ok ? props.onDone(done) : showCopy(head, text)))
+      .catch(() => showCopy(head, text));
+  };
+  return (
+    <>
+      <div className={styles.filterRow} data-class-tools="1" style={{ justifyContent: 'flex-end', marginTop: -2 }}>
+        <button
+          type="button"
+          className={styles.folderBtn}
+          disabled={!ms.length}
+          title="빠진 학생을 뺀 우리 반 학생의 MS 계정을 세미콜론(;)으로 이어 복사합니다"
+          onClick={() => copy(`${title} MS 계정`, ms.join(ACCOUNT_SEP), msCopyDone(ms.length, students.length - ms.length))}
+        >
+          📋 MS 계정 복사
+        </button>
+        {sen && (
+          <button type="button" className={styles.folderBtn} onClick={() => copy(`${title} 센스쿨 계정`, sen.text, sen.done)}>
+            📋 센스쿨 계정 복사
+          </button>
+        )}
+        <GroupChatButtons emails={mails} me={myMail} topic={title} folder />
+        {!!props.me.id && ms.length > 0 && <TeamAddButton graph={props.graph} emails={mails} myId={props.me.id} title={title} blocked={noStudentTeamIds(props.settings)} folder />}
+      </div>
+      <GroupChatNote emails={mails} me={myMail} topic={title} />
+      {copyEl}
     </>
   );
 }

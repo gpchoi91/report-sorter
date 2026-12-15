@@ -253,8 +253,7 @@ export interface IAppSettings {
   homonyms?: { name: string; email: string; account?: string }[];
   /** 선생님 명단 출처(채팅 보내기·담당자 고르기). 없으면 config.teacherGroupMail */
   teacherSource?: ITeacherSource;
-  /** 파일 위치(공유 링크). 비우면 config 기본 경로 */
-  /** duty = 지도별 당번표 엑셀 공유 링크(비우면 앱 설정 폴더의 '○○ 당번표.xlsx') */
+  /** 파일 위치(공유 링크). 비우면 config 기본 경로. duty = 지도별 당번표 엑셀 공유 링크(비우면 앱 설정 폴더의 '○○ 당번표.xlsx') */
   files?: { roster?: string; schedule?: string; enroll?: string; duty?: { [kind: string]: string } };
   /** 처음 화면 공지 */
   notice?: { text: string; tone?: 'info' | 'warning'; until?: string };
@@ -270,6 +269,8 @@ export interface IAppSettings {
     /** 생년월일·세부사유를 누구에게 보일지(1.62.0). 없으면 모든 선생님(예전 동작) */
     privacy?: IEnrollPrivacy;
   };
+  /** 학생을 넣을 수 없는 팀 id(11회차 g4, 관리 › 파일·연결, 이름은 메모). 학교 전체 팀은 빼도 teamMembers.ALWAYS_BLOCKED_TEAMS가 늘 막음 */
+  noStudentTeams?: { id: string; name?: string }[];
   /** 🧰 M365 간편 관리센터(1.86.0): 관리자 말고도 쓸 담당자(이메일로 판정) */
   m365?: { managers?: IPerson[] };
   /** 시험 감독 알림(수업 변경 안내 안 탭, 담당자 같음): 감독배정표를 올릴 채널 */
@@ -1884,10 +1885,7 @@ export function enrollManagers(settings: IAppSettings): IPerson[] {
 
 type EnrollManagerData = Pick<IAppData, 'me' | 'settings'> & {
   homerooms?: { teacherName: string; teacherEmail?: string }[];
-  /**
-   * 앱이 아는 교사 명단(선생님 계정). 담임이 아닌 담당자도 이름 → 이메일을 찾을 수 있게.
-   * undefined = 아직 읽는 중이거나 읽기 실패: 이름만 적힌 담당자는 확인할 수 없어 통과시키지 않는다
-   */
+  /** 앱이 아는 교사 명단(선생님 계정, 담임이 아닌 담당자도 이름 → 이메일). undefined = 읽는 중·실패: 이름만 적힌 담당자는 통과시키지 않는다 */
   teachers?: { name: string; email: string }[];
 };
 
