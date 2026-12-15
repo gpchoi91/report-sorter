@@ -127,7 +127,7 @@ const click = async (b: HTMLElement): Promise<void> => {
   await flush();
 };
 
-const setup = (opts: { gone?: boolean } = {}): { saved: IStudentDetail[][]; onSaved: jest.Mock; el: React.ReactElement } => {
+const setup = (opts: { gone?: boolean; mark?: string } = {}): { saved: IStudentDetail[][]; onSaved: jest.Mock; el: React.ReactElement } => {
   const saved: IStudentDetail[][] = [];
   const ctx = {
     graph: {},
@@ -140,7 +140,7 @@ const setup = (opts: { gone?: boolean } = {}): { saved: IStudentDetail[][]; onSa
     },
     refreshDetail: async () => undefined
   } as unknown as IMyClassCtx;
-  const s: IClassStudent = { ...base };
+  const s: IClassStudent = { ...base, ...(opts.mark ? { mark: opts.mark } : {}) } as IClassStudent;
   const onSaved = jest.fn();
   return { saved, onSaved, el: <EditStudent ctx={ctx} s={s} gone={opts.gone} onClose={() => undefined} onSaved={onSaved} /> };
 };
@@ -191,11 +191,15 @@ describe('R12U-4 학생 정보 고치기 창(실제 저장 흐름)', () => {
     await type('보호자 전화', '010-4444-4444');
     await click(button('저장'));
     expect(t.saved.length).toBe(0);
-    expect(host.textContent).toContain("보호자 전화을(를) '010-3333-3333'(으)로 바꿨습니다");
-    expect(host.textContent).toContain('아무것도 저장하지 않았습니다');
+    // 13회차 R13U-1: 조사를 바로 쓰고, 양쪽 값을 줄로, 주 단추는 '내 값으로 저장'
+    expect(host.textContent).toContain('다른 곳에서 보호자 전화를 고쳐, 덮어쓰지 않도록 아무것도 저장하지 않았습니다');
+    expect(host.textContent).toContain('보호자 전화: 다른 곳 ‘010-3333-3333’ · 내 값 ‘010-4444-4444’');
+    expect(host.textContent).not.toContain('(를)');
+    expect(host.textContent).not.toContain('(으)로');
+    expect(host.textContent).toContain('내가 고치지 않은 비고는 다른 곳의 값으로 채웠습니다');
     // 내가 고치지 않은 비고는 다른 곳의 값으로 채워짐
     expect((field('비고') as HTMLTextAreaElement).value).toBe('다른 곳 비고');
-    await click(button('저장'));
+    await click(button('내 값으로 저장'));
     expect(t.saved.length).toBe(1);
     const me = t.saved[0].find((x) => x.id === '20301')!;
     expect(me.parentPhone).toBe('010-4444-4444');
@@ -208,11 +212,35 @@ describe('R12U-4 학생 정보 고치기 창(실제 저장 흐름)', () => {
     await type('학생 전화', '010-8888-8888');
     await click(button('저장'));
     expect(t.saved.length).toBe(0);
+    // 채운 칸이 없으면 '채웠습니다' 줄은 나오지 않음
+    expect(host.textContent).not.toContain('내가 고치지 않은');
     await click(button('다른 곳의 값으로 칸 채우기'));
     expect((field('학생 전화') as HTMLInputElement).value).toBe('010-7777-7777');
+    expect(host.textContent).toContain('그 값은 이미 저장돼 있어 더 저장하지 않아도 됩니다');
     await click(button('저장'));
     expect(t.saved.length).toBe(0);
-    expect(t.onSaved).toHaveBeenCalledWith('가상학생 학생 정보에서 바뀐 칸이 없어 저장하지 않았습니다.');
+    // 저장하지 않은 알림은 정보(파란) 막대로(두 번째 인자 true), 실제 뜻대로
+    expect(t.onSaved).toHaveBeenCalledWith('가상학생 학생 정보는 다른 곳에서 고친 값이 이미 저장돼 있어 따로 저장하지 않았습니다.', true);
+  });
+  it('그냥 열었다가 저장하면 바뀐 칸이 없다는 정보 알림', async () => {
+    readMock.mockImplementation(async () => fileWith({}));
+    const t = setup();
+    await mount(t.el);
+    await click(button('저장'));
+    expect(t.saved.length).toBe(0);
+    expect(t.onSaved).toHaveBeenCalledWith('가상학생 학생 정보에서 바뀐 칸이 없어 저장하지 않았습니다.', true);
+  });
+  it("명단 칸의 빈 값은 '(빈칸)'이 아니라 '학적변동 따르기'로 보임", async () => {
+    // 창을 열 때는 '반에서 빼기', 파일은 다른 곳에서 '학적변동 따르기'(값 없음)로 되돌림, 나는 '반에 남기기'를 고름
+    readMock.mockImplementation(async () => fileWith({}));
+    const t = setup({ mark: '빠짐' });
+    await mount(t.el);
+    await click(button('반에 남기기'));
+    await click(button('저장'));
+    expect(t.saved.length).toBe(0);
+    expect(host.textContent).toContain('다른 곳에서 우리 반 명단을 고쳐');
+    expect(host.textContent).toContain('우리 반 명단: 다른 곳 ‘학적변동 따르기’ · 내 값 ‘반에 남기기’');
+    expect(host.textContent).not.toContain('빈칸');
   });
 });
 
@@ -221,10 +249,12 @@ describe('R12U-5 학생을 찾지 못했을 때', () => {
     readMock.mockImplementation(async () => fileWith({}));
     const t = setup({ gone: true });
     await mount(t.el);
-    expect(field('학생 전화').readOnly).toBe(true);
-    expect(field('보호자 전화').readOnly).toBe(true);
-    expect(field('비고').readOnly).toBe(true);
+    // 13회차 R13U-6: 잠긴 칸은 흐리게(disabled), 명단 묶음은 legend로 이름이 있음
+    expect(field('학생 전화').disabled).toBe(true);
+    expect(field('보호자 전화').disabled).toBe(true);
+    expect(field('비고').disabled).toBe(true);
     expect((host.querySelector('fieldset') as HTMLFieldSetElement).disabled).toBe(true);
+    expect((host.querySelector('fieldset legend') as HTMLElement).textContent).toContain('우리 반 명단');
     expect((button('저장') as HTMLButtonElement).disabled).toBe(true);
     expect(host.textContent).toContain('이 창을 닫고 표에서 학생을 다시 골라 주세요');
     expect(host.textContent).not.toContain('다시 해 주세요');
@@ -302,7 +332,8 @@ describe('문서(12회차 g5)', () => {
     expect(yml.split('TeamMember.ReadWrite.All').length - 1).toBe(2); // 맨 위 주석과 실행 요약
     expect(readSrc('components/AdminGuide.tsx')).toContain('<b>TeamMember.ReadWrite.All</b>(관리자 동의 필요)');
     const rec = handoverFacts({ rootFolder: '보고서', dataFolder: 'D', appRootFolder: 'R' }).find((f) => f.label === '운영 배포 기록(확인 줄)')!;
-    expect(rec.value).toContain('TeamMember.ReadWrite.All 더하고 관리자 동의 허용(운영 배포 순서 ⓪-2, 팀에 구성원 넣기): (동의한 날을 손으로 적기)');
+    // 13회차 R13F-1: 두 권한·점검 표 확인까지 적음
+    expect(rec.value).toContain('TeamMember.ReadWrite.All과 Team.ReadBasic.All 더하고 관리자 동의 허용(운영 배포 순서 ⓪-2, 팀에 구성원 넣기. 점검·정보 ‘🔑 앱 권한’ 표에서 ‘✅ 있음’ 확인): (동의한 날을 손으로 적기)');
   });
   it('R12F-2 다음 버전에서 바뀐 것: 버전 숫자 없이, 체크리스트·인수인계·README에', () => {
     for (const w of ['‘; ’', '단체 채팅', '팀에 구성원 넣기', '‘수업’ 형식', '대진고등학교', '새 창으로', '바깥 링크', '🚫 학생을 넣을 수 없는 팀', '바꾼 칸만 저장', 'confirm'])

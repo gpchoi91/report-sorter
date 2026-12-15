@@ -2598,12 +2598,13 @@ test('보고서 올리기: 이름이 약하게 맞은 파일은 미리보기에 
   const op = findOp('report-upload')!;
   const pv = (await op.run(ctx, { activity: '시험 활동', preview: true, files: [file('하늘 보고서.txt'), file('10102 가나다 보고서.txt')] })) as {
     classes: { class: string; files: number }[];
-    check?: { file: string; class: string; students: string[]; why: string }[];
+    check?: { file: string; confirmAs: string; class: string; students: string[]; why: string }[];
   };
   // 미리보기: 두 파일 다 반은 정해지지만, 약하게 맞은 하나는 check
   assert.equal(pv.classes[0].files, 2);
   assert.equal(pv.check!.length, 1);
   assert.equal(pv.check![0].file, '하늘 보고서.txt');
+  assert.equal(pv.check![0].confirmAs, '하늘 보고서.txt');
   assert.equal(pv.check![0].class, '1-1');
   assert.deepEqual(pv.check![0].students, ['10101 하늘']);
   assert.match(pv.check![0].why, /이름이 약하게 맞음/);
@@ -2625,4 +2626,15 @@ test('보고서 올리기: 이름이 약하게 맞은 파일은 미리보기에 
   const some = uploadChecks(items, ['1반/하늘 보고서.txt', '10101 둘.txt']);
   assert.deepEqual(some.ok.map((i) => i.fileName), ['하늘 보고서.txt', '10102 가나다.txt', '10101 둘.txt']);
   assert.deepEqual(some.held.map((h) => h.item.fileName), ['10199 누구.txt']);
+  // 13회차 R13C-8: 확인은 항목 하나 단위. zip 이름만으로는 아무것도 확인되지 않고, 같은 이름이 여럿이면 원래 경로로만
+  const zipped = [
+    { fileName: '보고서.hwp', source: '2반.zip › 가/보고서.hwp', reason: 'name-weak' as const },
+    { fileName: '보고서.hwp', source: '2반.zip › 나/보고서.hwp', reason: 'name-weak' as const },
+    { fileName: '하늘.hwp', source: '2반.zip › 하늘.hwp', reason: 'name-weak' as const }
+  ];
+  assert.equal(uploadChecks(zipped, ['2반.zip']).ok.length, 0);
+  assert.equal(uploadChecks(zipped, ['보고서.hwp']).ok.length, 0);
+  const one = uploadChecks(zipped, ['2반.zip › 나/보고서.hwp', '하늘.hwp']);
+  assert.deepEqual(one.ok.map((i) => i.source), ['2반.zip › 나/보고서.hwp', '2반.zip › 하늘.hwp']);
+  assert.deepEqual(one.held.map((h) => [h.item.source, h.sameName]), [['2반.zip › 가/보고서.hwp', true]]);
 });

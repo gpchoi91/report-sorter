@@ -356,12 +356,14 @@ export function RemindLog(p: IRemindLogProps): React.ReactElement {
           지난 줄은 다시 보내지 않습니다.
         </MessageBar>
       )}
-      {noSentAt && (
+      {/* 관리자 할 일(흐름 고치기)은 관리 화면(showKind)에서만 말하고, 선생님 화면은 한 줄로(13회차 R13U-7) */}
+      {noSentAt && p.showKind && (
         <MessageBar messageBarType={MessageBarType.info} isMultiline>
           예약 알림 목록에 아직 보낸 시각(SentAt) 열이 없어 &apos;실제 보낸 시각&apos;이 모두 —로 보입니다. 관리자가 ⚙️ 관리 › 알림·자동화를 한 번 열어 열을 만든 뒤, 흐름
-          &apos;예약 알림 보내기&apos;의 &apos;보냄 = 예&apos; 항목 업데이트 뒤에 보낸 시각(SentAt)만 적는 항목 업데이트를 따로 넣어야 보입니다.
+          &apos;예약 알림 보내기&apos;의 &apos;보냄 = 예&apos; 항목 업데이트 뒤에 보낸 시각(SentAt)을 적는 항목 업데이트를 따로 넣어야 보입니다.
         </MessageBar>
       )}
+      {noSentAt && !p.showKind && <p className={styles.muted}>실제 보낸 시각은 관리자가 설정을 마치면 보입니다(그 전에는 —).</p>}
       {rows === undefined && <Spinner size={SpinnerSize.small} label="예약을 읽는 중..." />}
       {typeof rows === 'string' && <MessageBar messageBarType={MessageBarType.warning}>예약을 읽지 못했습니다: {rows}</MessageBar>}
       {Array.isArray(rows) && !shown.length && (

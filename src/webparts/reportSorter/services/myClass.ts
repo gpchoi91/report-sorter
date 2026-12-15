@@ -523,6 +523,22 @@ export type StudentEditValues = Record<StudentEditKey, string>;
 export const STUDENT_EDIT_KEYS: StudentEditKey[] = ['phone', 'parentPhone', 'note', 'mark'];
 export const STUDENT_EDIT_LABEL: Record<StudentEditKey, string> = { phone: '학생 전화', parentPhone: '보호자 전화', note: '비고', mark: '우리 반 명단' };
 
+/** 우리 반 명단 칸의 선택지(값 '' = 학적변동 따르기). 고치기 창의 단추와 '양쪽에서 고침' 안내가 같은 이름을 쓴다(13회차 R13U-1) */
+export const STUDENT_MARK_CHOICES: { key: string; text: string }[] = [
+  { key: '', text: '학적변동 따르기' },
+  { key: '빠짐', text: '반에서 빼기' },
+  { key: '유지', text: '반에 남기기' }
+];
+
+/** 칸 값을 화면에 보일 글로(명단 칸은 선택지 이름, 빈 칸은 '빈칸'. 따옴표는 붙이지 않음) */
+export function studentEditShown(k: StudentEditKey, v: string): string {
+  if (k === 'mark') {
+    const c = STUDENT_MARK_CHOICES.find((x) => x.key === (v || ''));
+    return c ? c.text : v;
+  }
+  return v || '빈칸';
+}
+
 /** 견주기 좋게 다듬은 칸 값(전화는 같은 모양, 비고는 앞뒤 빈칸 없이, 명단 표시는 '' = 학적변동 따르기) */
 export function studentEditOf(x: { phone?: string; parentPhone?: string; note?: string; mark?: string } | undefined): StudentEditValues {
   const v = x || {};

@@ -7,9 +7,10 @@ import { dialogFooterStyles } from './dialogStyles';
 /** 못 연 주소를 보여 주고 복사하게 하는 창. [보여 주기, 창] */
 function useOpenFailedDialog(): [(url: string) => void, React.ReactElement] {
   const [failed, setFailed] = React.useState<string | undefined>();
-  const [copied, setCopied] = React.useState(false);
+  /** 복사 결과(R13U-6: 실패도 알리고, 화면 읽기가 읽게 role=status) */
+  const [copied, setCopied] = React.useState<boolean | undefined>();
   const show = React.useCallback((url: string) => {
-    setCopied(false);
+    setCopied(undefined);
     setFailed(url);
   }, []);
   // 못 열었을 때만 창을 그린다(링크가 많은 표에서 링크마다 숨은 창·크기 감시를 두지 않게, 12회차 g3)
@@ -18,12 +19,14 @@ function useOpenFailedDialog(): [(url: string) => void, React.ReactElement] {
   ) : (
     <Dialog hidden={false} onDismiss={() => setFailed(undefined)} dialogContentProps={{ title: OPEN_FAILED_TITLE, subText: OPEN_FAILED_TEXT }}>
       <TextField readOnly multiline autoAdjustHeight value={failed || ''} onFocus={(e) => (e.target as HTMLTextAreaElement).select()} aria-label="열 주소" />
-      {copied && <p>주소를 복사했습니다.</p>}
+      <p role="status" style={{ margin: copied === undefined ? 0 : undefined }}>
+        {copied === true ? '주소를 복사했습니다.' : copied === false ? '복사하지 못했습니다. 위 주소를 직접 골라 복사해 주세요.' : ''}
+      </p>
       <DialogFooter styles={dialogFooterStyles}>
         <PrimaryButton key="copy" text="주소 복사" onClick={() => {
             copyText(failed || '')
-              .then((ok) => setCopied(ok))
-              .catch(() => undefined);
+              .then((ok) => setCopied(!!ok))
+              .catch(() => setCopied(false));
           }} />
         <DefaultButton key="close" text="닫기" onClick={() => setFailed(undefined)} />
       </DialogFooter>

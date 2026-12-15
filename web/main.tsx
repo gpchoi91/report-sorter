@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { createRoot } from 'react-dom/client';
-import { initializeIcons, MessageBar, MessageBarType, PrimaryButton, Spinner } from '@fluentui/react';
+import { DefaultButton, initializeIcons, MessageBar, MessageBarType, PrimaryButton, Spinner } from '@fluentui/react';
 import ReportSorter, { ROLE_KEY } from '../src/webparts/reportSorter/components/ReportSorter';
 import { flushUserData } from '../src/webparts/reportSorter/services/store';
 
@@ -15,6 +15,7 @@ import { MsalTokenProvider, initTeams, loadWebConfig, loginErrorText } from './a
 import { SINGLE_APP_IDS, SINGLE_APPS, singleAppOf } from '../src/webparts/reportSorter/services/singleApp';
 import { setHostLinkOpener } from '../src/webparts/reportSorter/services/externalLink';
 import { ExternalButton, ExternalLinkCatcher } from '../src/webparts/reportSorter/components/ExternalLink';
+import { copyText } from '../src/webparts/reportSorter/components/Confirm';
 
 // 테스트 주소(…/staging/)는 VITE_APP_ENV=test 로 빌드한다(.github/workflows/pages.yml)
 setAppEnv(import.meta.env.VITE_APP_ENV === 'test' ? 'test' : 'production');
@@ -104,6 +105,8 @@ function App(): React.ReactElement {
   const graph = React.useMemo(() => (provider ? new Graph(provider) : undefined), [provider]);
   /** 쓰는 중에 조용한 로그인이 끊겨 [다시 로그인]이 필요함(W-45) */
   const [relogin, setRelogin] = React.useState<string | undefined>();
+  /** 오류 화면의 앱 주소 복사 결과(R13U-9) */
+  const [copied, setCopied] = React.useState<boolean | undefined>();
   React.useEffect(() => (provider ? provider.onNeedLogin(() => setRelogin('로그인이 끊겼습니다. [다시 로그인]을 눌러 주세요. 쓰던 내용은 그대로 있습니다.')) : undefined), [provider]);
   /** 채널 권한 동의 창 안내(채널에 처음 올릴 때만, R3U-3) */
   const [consentNote, setConsentNote] = React.useState<string | undefined>();
@@ -116,10 +119,8 @@ function App(): React.ReactElement {
 
   React.useEffect(() => {
     (async () => {
-      const cfg = await loadWebConfig();
-      if (!cfg.clientId) throw new Error('app-config.json에 Entra 앱(클라이언트) ID가 아직 없습니다.');
-      // 학사력·일정 권한 오류 글이 관리자에게 같은 앱 자리(클라이언트 ID)를 알리게(R8U-6)
-      setWebClientId(cfg.clientId);
+      // Teams 연결을 설정 읽기보다 먼저 한다: 설정(app-config.json)을 못 읽어 오류 화면이 떠도
+      // '브라우저에서 열기'가 Teams에게 열게 되어 있어야 데스크톱 탭에서 빠져나갈 길이 막히지 않는다(13회차 R13U-9)
       const teams = await initTeams();
       if (teams) {
         let naa = '확인 불가';
@@ -146,6 +147,10 @@ function App(): React.ReactElement {
           /* 무시 */
         }
       }
+      const cfg = await loadWebConfig();
+      if (!cfg.clientId) throw new Error('app-config.json에 Entra 앱(클라이언트) ID가 아직 없습니다.');
+      // 학사력·일정 권한 오류 글이 관리자에게 같은 앱 자리(클라이언트 ID)를 알리게(R8U-6)
+      setWebClientId(cfg.clientId);
       const p = await MsalTokenProvider.create(cfg, teams);
       setProvider(p);
       let signedOut = false;
@@ -184,7 +189,20 @@ function App(): React.ReactElement {
         <div style={{ display: 'flex', gap: 8, marginTop: 12, flexWrap: 'wrap' }}>
           {provider && <PrimaryButton text="다시 로그인" onClick={login} />}
           <ExternalButton text="브라우저에서 열기" href={WEB_URL} />
+          <DefaultButton
+            text={copied === undefined ? '주소 복사' : copied ? '복사했습니다' : '복사하지 못함'}
+            onClick={() => {
+              copyText(WEB_URL)
+                .then((ok) => setCopied(!!ok))
+                .catch(() => setCopied(false));
+            }}
+          />
         </div>
+        {/* 단추로 열리지 않을 때 주소를 직접 골라 복사할 수 있게 글로도 보인다(R13U-9) */}
+        <p style={{ fontSize: 12, marginTop: 8, wordBreak: 'break-all', userSelect: 'all' }} role="status">
+          앱 주소: {WEB_URL}
+          {copied === false ? ' (복사하지 못했습니다. 주소를 직접 골라 복사해 주세요.)' : ''}
+        </p>
       </div>
     );
   if (!provider) return <Spinner style={{ marginTop: 48 }} label="준비 중..." />;

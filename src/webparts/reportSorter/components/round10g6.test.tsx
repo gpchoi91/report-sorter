@@ -196,7 +196,7 @@ describe('R10X-3·R10X-13 예약 확인·보낸 기록 화면', () => {
     { name: '다라', email: 'b@x' },
     { name: '마바', email: 'c@x' }
   ];
-  const mount = async (o: { bulk?: boolean; rows: IRemindLogRow[]; noSentAt?: boolean; match: (r: IRemindLogRow) => boolean }): Promise<{ resend: jest.Mock }> => {
+  const mount = async (o: { bulk?: boolean; showKind?: boolean; rows: IRemindLogRow[]; noSentAt?: boolean; match: (r: IRemindLogRow) => boolean }): Promise<{ resend: jest.Mock }> => {
     const store = { rowsOn: jest.fn(async () => o.rows), remove: jest.fn(), resend: jest.fn(async () => ({ date: '2026-12-15', time: '14:10', moved: true })), noSentAt: o.noSentAt };
     root = createRoot(host);
     await act(async () => {
@@ -212,6 +212,7 @@ describe('R10X-3·R10X-13 예약 확인·보낸 기록 화면', () => {
           teachers={teachers}
           canEdit
           bulk={o.bulk}
+          showKind={o.showKind}
           store={store}
           now={() => new Date(2026, 11, 15, 14, 3)}
         />
@@ -245,11 +246,19 @@ describe('R10X-3·R10X-13 예약 확인·보낸 기록 화면', () => {
     expect(document.body.textContent).not.toContain('보내지 않음 0');
   });
 
-  it('SentAt 열이 없는 목록이면 안내 막대(관리 › 알림·자동화를 열고 흐름에 SentAt)', async () => {
-    await mount({ rows: changeRows(), match: isClassChangeRow, noSentAt: true });
+  it('SentAt 열이 없는 목록이면 관리 화면은 안내 막대(관리 › 알림·자동화를 열고 흐름에 SentAt), 선생님 화면은 한 줄(13회차 R13U-7)', async () => {
+    await mount({ rows: changeRows(), match: isClassChangeRow, noSentAt: true, showKind: true });
     const t = document.body.textContent || '';
     expect(t).toContain('보낸 시각(SentAt) 열이 없어');
     expect(t).toContain('관리 › 알림·자동화를 한 번 열어');
+    act(() => root!.unmount());
+    document.body.innerHTML = '';
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    await mount({ rows: changeRows(), match: isClassChangeRow, noSentAt: true });
+    const u = document.body.textContent || '';
+    expect(u).toContain('실제 보낸 시각은 관리자가 설정을 마치면 보입니다');
+    expect(u).not.toContain('보낸 시각(SentAt) 열이 없어');
   });
 
   it('다시 보내기 확인 창: 뺀 줄 수와 같은 줄을 다시 예약한다는 말, 뺀 줄은 다시 예약하지 않음', async () => {
