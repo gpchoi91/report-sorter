@@ -5,12 +5,14 @@
  */
 import { loadJSZip } from './zip';
 import {
+  CHANGES_241_NOTE,
   DEPLOY_ORDER,
   FORMAL_NAME_RULES,
   IStepRecord,
   IYearStep,
   LEGACY_PAGE_NOTE,
   OLD_CONNECTOR_KEY_NOTE,
+  REMIND_LOG_NOTE,
   RUNNER_MARK_NOTE,
   RUNNER_REPREPARE_NOTE,
   YEAR_GROUPS,
@@ -105,6 +107,10 @@ export function handoverFacts(o: IHandoverFactsInput): { label: string; value: s
       value: `GitHub 저장소 gpchoi91/report-sorter. main에 올리면 테스트 주소에 반영, 운영은 GitHub › Actions › ‘운영 배포 / 되돌리기’로 올리고 되돌림(API도 기본으로 같은 커밋으로 함께 올라감. ‘API 서버(피클·Claude 연결)는 그대로 두기’는 켜지 않음). ${DEPLOY_ORDER} ${RUNNER_REPREPARE_NOTE} 웹 배포는 바로 앞 배포의 화면 조각(assets)을 한 번 더 남겨 열어 둔 창이 깨지지 않게 함. API(피클·Claude 연결) 운영 배포는 main에서만, rs-api 환경 승인자가 승인해야 올라감. API 시험은 테스트 함수 앱(저장소 변수 AZURE_FUNCTIONAPP_NAME_TEST·AZURE_API_URL_TEST, 시험 키 비밀값 RS_SMOKE_KEY_TEST)에 test로 올려서 하고, 없으면 내 컴퓨터에서 RS_APP_ENV=test로 함. 배포 앱 daejin-rs-api-deploy(비밀번호 없는 페더레이션 로그인, 비밀값 AZURE_CLIENT_ID·AZURE_TENANT_ID·AZURE_SUBSCRIPTION_ID). 실행 프로그램 버전이 바뀐 배포 뒤 순서: 기본 관리자가 담당자·권한에서 ‘명단 옮기기 확인’(이미 옮겼으면 ‘지금 값으로 보호 시작’)을 먼저 누르고, 그다음 Azure 구독 소유자이면서 전역 관리자인 분이 실행기 자동 작업의 ‘자동 작업 다시 준비하기’를 누름(실행 프로그램 v${GRAPH_RUNBOOK_VERSION}은 권한 명단을 확인하기 전에는 폴더 권한 맞추기에서 사람을 더하기만 하고 빼지 않음)`
     },
     {
+      label: '2.4.1에서 바뀐 것',
+      value: CHANGES_241_NOTE
+    },
+    {
       label: '학생 정식 이름(외국 이름)',
       value: `${FORMAL_NAME_HOWTO} ${FORMAL_NAME_RULES}`
     },
@@ -122,7 +128,7 @@ export function handoverFacts(o: IHandoverFactsInput): { label: string; value: s
     },
     {
       label: '예약 알림 흐름(Power Automate)',
-      value: '‘예약 알림 보내기’ 흐름 권장 설정: ‘SharePoint 항목 가져오기’ 고급 옵션 상위 개수 5000과 설정 › 페이지 매김 켜기·임계값 5000(안 하면 100개까지만 읽음), ‘각각에 적용’ 동시성 제어 켜기·병렬 3, 맨 위 반복(트리거) 동시성은 1 그대로(중복 발송 방지). 예약 알림 목록의 NotifyDate 열에 색인. 흐름은 매일(반복 요일 월~일 모두) 0시~23시 50분(반복 시간 0~23시)에 돌아서 오늘 알림은 23시 40분까지 건 것만 가고, 주말 예약도 그날 갑니다. 흐름의 ‘항목 업데이트(보냄)’ 단계에서 보낸 시각(SentAt)을 채워야 앱의 ‘예약 확인·보낸 기록’에 실제 보낸 시각이 보입니다. 흐름을 다시 만들거나 넘겨줄 때 같은 값으로 맞춥니다. 지도 당번 알림은 두 기기가 같은 때 같은 알림을 걸어도 각 기기가 자기가 이번에 건 알림만 지워 한 통만 남고(0통·2통이 되지 않음), 오늘 알림 날에 예전부터 걸려 있던 알림은 건드리지 않습니다'
+      value: '‘예약 알림 보내기’ 흐름 권장 설정: ‘SharePoint 항목 가져오기’ 고급 옵션 상위 개수 5000과 설정 › 페이지 매김 켜기·임계값 5000(안 하면 100개까지만 읽음), ‘각각에 적용’ 동시성 제어 켜기·병렬 3, 맨 위 반복(트리거) 동시성은 1 그대로(중복 발송 방지). 예약 알림 목록의 NotifyDate 열에 색인. 흐름은 매일(반복 요일 월~일 모두) 0시~23시 50분(반복 시간 0~23시)에 돌아서 오늘 알림은 23시 40분까지 건 것만 가고, 주말 예약도 그날 갑니다. 흐름의 ‘항목 업데이트(보냄)’ 단계에서 보낸 시각(SentAt)을 채워야 앱의 ‘예약 확인·보낸 기록’에 실제 보낸 시각이 보입니다. 흐름을 다시 만들거나 넘겨줄 때 같은 값으로 맞춥니다. 지도 당번 알림은 두 기기가 같은 때 같은 알림을 걸어도 각 기기가 자기가 이번에 건 알림만 지워 한 통만 남고(0통·2통이 되지 않음), 오늘 알림 날에 예전부터 걸려 있던 알림은 건드리지 않습니다. ‘당일 아침’(오늘 당번입니다) 알림은 저녁 9시가 지나면 오늘 것을 새로 걸지 않습니다. ' + REMIND_LOG_NOTE
     },
     { label: 'NEIS 인증키', value: '발급받은 계정: (인계할 때 손으로 적기, 키 자체는 적지 않음). 떠나는 분 계정의 키이면 새 관리자가 새로 받아 ⚙️ 관리 › 파일·연결에서 바꿈' },
     {

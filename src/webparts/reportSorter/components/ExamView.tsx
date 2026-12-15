@@ -31,7 +31,7 @@ import { ChannelPicker } from './EnrollmentView';
 import { Guide } from './Guide';
 import { useConfirm } from './Confirm';
 import { TimePick } from './TimePick';
-import { canReserve, earliestReserve } from '../services/timePick';
+import { NO_TIME_LEFT_TEXT, canReserve, earliestReserve } from '../services/timePick';
 import { safeChatHtml } from './safeHtml';
 import { RemindLog } from './RemindLog';
 import { isExamRow } from '../services/remindLog';
@@ -93,7 +93,9 @@ export function ExamView(props: IProps): React.ReactElement {
   const [result, setResult] = React.useState<{ ok: boolean; text: string } | undefined>();
   const today = isoDate();
   // 시험 날이 오늘이면 지금 + 10분 뒤 시각부터 고를 수 있다(지난 시각은 고르지 못하게, 10회차)
-  const reserveMin = date === today ? earliestReserve() || '23:50' : undefined;
+  const reserveMin = date === today ? earliestReserve() : undefined;
+  /** 오늘 더 예약할 시각이 없음(23:40 뒤 오늘 시험, R10X-9): 시각 칸을 막고 '지금 보내기'나 다른 날을 안내 */
+  const noTimeLeft = date === today && !reserveMin;
   const [listDate, setListDate] = React.useState(today);
   const [listVer, setListVer] = React.useState(0);
 
@@ -647,7 +649,8 @@ export function ExamView(props: IProps): React.ReactElement {
               />
               {personal === 'morning' && (
                 <div style={{ marginTop: 6 }}>
-                  <TimePick label="개인 채팅 예약 시간" value={personalTime} onChange={setPersonalTime} min={reserveMin} fallback={DEFAULT_TIME} />
+                  <TimePick label="개인 채팅 예약 시간" value={personalTime} onChange={setPersonalTime} min={reserveMin} disabled={noTimeLeft} fallback={DEFAULT_TIME} />
+                  {noTimeLeft && <p className={styles.badText}>{NO_TIME_LEFT_TEXT}</p>}
                 </div>
               )}
             </div>
@@ -664,7 +667,8 @@ export function ExamView(props: IProps): React.ReactElement {
               />
               {chWhen === 'morning' && (
                 <div style={{ marginTop: 6 }}>
-                  <TimePick label="채널 게시 예약 시간" value={chTime} onChange={setChTime} min={reserveMin} fallback={DEFAULT_TIME} />
+                  <TimePick label="채널 게시 예약 시간" value={chTime} onChange={setChTime} min={reserveMin} disabled={noTimeLeft} fallback={DEFAULT_TIME} />
+                  {noTimeLeft && <p className={styles.badText}>{NO_TIME_LEFT_TEXT}</p>}
                 </div>
               )}
             </div>

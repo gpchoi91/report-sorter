@@ -52,7 +52,7 @@ import { parseHomerooms, parseStudents } from '../services/roster';
 import { parseSchedule } from '../services/schedule';
 import { buildTimetable } from '../services/timetable';
 import { EnrollmentStore } from '../services/enrollment';
-import { teacherSource } from '../services/teachers';
+import { loadTeacherList, teacherSource } from '../services/teachers';
 import { IAuditEntry, audit, monthKey, readAuditMonth } from '../services/audit';
 import { userFileName } from '../services/store';
 import { UserVersionsClean } from './UserVersionsClean';
@@ -1624,8 +1624,15 @@ function AutoTab(props: IProps): React.ReactElement {
   const channel = data.settings.enrollment && data.settings.enrollment.channel;
   const examChannel = data.settings.exam && data.settings.exam.channel;
 
+  /** 기록의 받는 분을 이름으로 보이려고 읽는 선생님 명단(R10X-13). 못 읽으면 메일로 보인다 */
+  const [teachers, setTeachers] = React.useState<{ name: string; email: string }[] | undefined>();
   React.useEffect(() => {
-    // 한두 번 실패한 뒤 간 줄은 보냄, 3번 실패해 멈춘 줄만 안 감(예약 확인·보낸 기록과 같은 규칙)
+    loadTeacherList(graph, teacherSource(config, data.settings, DEFAULT_CONFIG.teacherGroupMail), data.me.userPrincipalName)
+      .then(setTeachers)
+      .catch(() => setTeachers(undefined));
+  }, [graph, config, data.settings.teacherSource]);
+  React.useEffect(() => {
+    // 한두 번 실패한 뒤 간 줄은 보냄, 3번 실패해 멈춘 줄만 못 보냄(예약 확인·보낸 기록과 같은 규칙)
     new RemindLogStore(graph, config)
       .countsOn(isoDate())
       .then((c) => setToday(c ? { total: c.all, sent: c.sent, failed: c.failed } : '목록이 아직 없습니다'))
@@ -1651,11 +1658,11 @@ function AutoTab(props: IProps): React.ReactElement {
           : typeof today === 'string'
             ? today
             : today.total
-              ? `오늘 보낼 알림 ${today.total}건 중 ${today.sent}건 보냄${today.failed ? `, ⚠ ${today.failed}건 안 감(3번 실패, 흐름 실행 기록 확인)` : ''}${today.sent + today.failed < today.total ? ' (예약 시간 전이면 아직 안 보낸 것이 정상입니다)' : ''}`
+              ? `오늘 보낼 알림 ${today.total}건 중 ${today.sent}건 보냄${today.failed ? `, ⚠ ${today.failed}건 못 보냄(3번 실패, 흐름 실행 기록 확인)` : ''}${today.sent + today.failed < today.total ? ' (예약 시간 전이면 아직 안 보낸 것이 정상입니다)' : ''}`
               : '오늘 보낼 알림이 없습니다.'}
       </p>
       {/* 10회차: 모든 종류의 예약 확인·보낸 기록(화면이 따로 없는 오늘 한눈에 아침 채팅도 여기서 봄) */}
-      <RemindLog graph={graph} config={config} what="예약 알림" feature="admin" title="⏰ 예약 확인·보낸 기록(모든 종류)" match={anyRow} showKind canEdit />
+      <RemindLog graph={graph} config={config} what="예약 알림" feature="admin" title="⏰ 예약 확인·보낸 기록(모든 종류)" match={anyRow} showKind canEdit teachers={teachers} />
       <AdminAutomation data={data} graph={graph} config={config} />
       {chEdit && (
         <ChannelPicker

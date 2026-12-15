@@ -54,7 +54,7 @@ import {
   textHtml,
   upcomingBirthdays
 } from '../services/myClass';
-import { DetailRead, readClubs, readDetail, readDetailForSave, saveDetail, textWorkbook } from '../services/myClassStore';
+import { COUNSEL_GONE_STOP, DetailRead, needsDetailReload, readClubs, readDetail, readDetailForSave, saveDetail, textWorkbook } from '../services/myClassStore';
 import { safeUrl } from '../services/safeUrl';
 import { rosterYearFor, studentClubRoster } from '../services/clubRoster';
 import { RESOLVE_NOTE, resolveTeacher } from '../services/myClassSend';
@@ -116,6 +116,11 @@ export interface IMyClassCtx extends IMyClassProps {
    * keepStudents면 학생 시트를 읽은 그대로 다시 쓴다(상담 기록만 저장할 때: 학생 시트에 읽지 못한 줄이 있어도 지우지 않게)
    */
   saveStudents: (list: IStudentDetail[], counsels: ICounsel[], latest: Exclude<DetailRead, { state: 'denied' }>, keepStudents?: boolean) => Promise<void>;
+  /**
+   * 학생 정보 파일을 다시 읽어 화면 자료(detail)를 바꾼다(R10X-5). 읽는 동안에도 화면을 비우지 않아 열어 둔 창(상담 기록 등)이
+   * 닫히지 않는다. 저장이 '파일이 화면보다 모자람'으로 멈췄을 때 창의 '파일 다시 읽기'가 부른다
+   */
+  refreshDetail: () => Promise<void>;
   myName: string;
   /** 학급 시간표의 우리 반 줄 */
   row?: IScheduleRow;
@@ -222,6 +227,12 @@ export function MyClassView(props: IMyClassProps): React.ReactElement {
       .catch((e) => my === detailSeq.current && setDetailErr(friendlyError(e)));
   }, [graph, data.settingsLoc, year, hr && hr.grade, hr && hr.cls]);
   React.useEffect(loadDetail, [loadDetail]);
+  const refreshDetail = React.useCallback(async (): Promise<void> => {
+    if (!hr) return;
+    const my = ++detailSeq.current;
+    const d = await readDetail(graph, data.settingsLoc, year, hr.grade, hr.cls);
+    if (my === detailSeq.current) setDetail(d);
+  }, [graph, data.settingsLoc, year, hr && hr.grade, hr && hr.cls]);
 
   // 시간표(시간표·출결 탭에서)
   const [sched, setSched] = React.useState<ISchedule | undefined>();
@@ -361,7 +372,7 @@ export function MyClassView(props: IMyClassProps): React.ReactElement {
   const denyNotes = hrNotes.notes.filter((t) => t !== ACCOUNTS_LOADING_MSG);
 
   const ctx: IMyClassCtx | undefined = hr
-    ? { ...props, hr, year, clubs, clubErr, tt: data.timetable, sched, schedErr, students, allStudents, notifyStudents, classListAll, enrollState, moves, detailErr, retryEnroll: () => setEnrollN((n) => n + 1), detail, teachers, teacherErr, needTeachers, saveStudents, myName, row, teacherNames, classList, retry: () => setRetryN((n) => n + 1), acctNote }
+    ? { ...props, hr, year, clubs, clubErr, tt: data.timetable, sched, schedErr, students, allStudents, notifyStudents, classListAll, enrollState, moves, detailErr, retryEnroll: () => setEnrollN((n) => n + 1), detail, teachers, teacherErr, needTeachers, saveStudents, refreshDetail, myName, row, teacherNames, classList, retry: () => setRetryN((n) => n + 1), acctNote }
     : undefined;
 
   return (
@@ -857,6 +868,30 @@ function RosterTag({ s }: { s: IClassStudent }): React.ReactElement | null {
   return null;
 }
 
+/**
+ * 저장을 멈춘 오류(파일이 화면보다 모자람·지울 기록 없음) 아래 '파일 다시 읽기'(R10X-5).
+ * 누르면 학생 정보 파일을 다시 읽어 화면 자료를 바꾸고, 결과를 onDone으로 알린다(창은 열어 둔 채)
+ */
+function ReloadNote({ ctx, err, onDone }: { ctx: IMyClassCtx; err?: string; onDone: (msg: string, ok: boolean) => void }): React.ReactElement {
+  const [busy, setBusy] = React.useState(false);
+  if (!needsDetailReload(err)) return <></>;
+  const run = (): void => {
+    setBusy(true);
+    ctx
+      .refreshDetail()
+      .then(() => onDone('학생 정보 파일을 다시 읽었습니다. 목록을 확인하고 다시 저장해 주세요.', true))
+      .catch((e) => onDone(`파일을 다시 읽지 못했습니다(${friendlyError(e)}). 잠시 뒤 다시 눌러 주세요.`, false))
+      .finally(() => setBusy(false));
+  };
+  return (
+    <p style={{ margin: '4px 0 8px' }}>
+      <Link onClick={run} disabled={busy}>
+        {busy ? '파일을 다시 읽는 중...' : '🔄 파일 다시 읽기'}
+      </Link>
+    </p>
+  );
+}
+
 /** 담임이 학생 한 명을 직접 넣기(학적변동 엑셀에 아직 없는 전입생 등): 학생 정보 파일에 줄을 더한다 */
 function AddStudent(props: { ctx: IMyClassCtx; onClose: () => void; onSaved: (msg: string) => void }): React.ReactElement {
   const { ctx } = props;
@@ -865,6 +900,8 @@ function AddStudent(props: { ctx: IMyClassCtx; onClose: () => void; onSaved: (ms
   const [email, setEmail] = React.useState('');
   const [busy, setBusy] = React.useState(false);
   const [err, setErr] = React.useState<string | undefined>();
+  /** '파일 다시 읽기' 뒤 안내(R10X-5) */
+  const [okNote, setOkNote] = React.useState<string | undefined>();
   const n = Number(num);
   const okNum = /^\d{1,2}$/.test(num.trim()) && n >= 1;
   const id = okNum ? toStudentId({ grade: ctx.hr.grade, cls: ctx.hr.cls, num: n }) : '';
@@ -875,6 +912,7 @@ function AddStudent(props: { ctx: IMyClassCtx; onClose: () => void; onSaved: (ms
   const save = async (): Promise<void> => {
     setBusy(true);
     setErr(undefined);
+    setOkNote(undefined);
     try {
       // 권한이 없거나 앱이 읽지 못하는 줄이 있으면 저장하지 않음(그 줄이 지워지지 않게, C-2)
       // 화면에 있는 학생·상담 기록이 다시 읽은 파일에 빠져 있으면(방금 저장한 판이 아직 안 읽힘 등) 저장하지 않음
@@ -912,6 +950,15 @@ function AddStudent(props: { ctx: IMyClassCtx; onClose: () => void; onSaved: (ms
           {err}
         </MessageBar>
       )}
+      {okNote && (
+        <MessageBar messageBarType={MessageBarType.info} isMultiline onDismiss={() => setOkNote(undefined)}>
+          {okNote}
+        </MessageBar>
+      )}
+      <ReloadNote ctx={ctx} err={err} onDone={(t, ok) => {
+          setErr(ok ? undefined : t);
+          setOkNote(ok ? t : undefined);
+        }} />
       <p className={styles.muted} style={{ marginTop: 0 }}>
         학적변동 엑셀에 아직 적히지 않은 전입생을 먼저 넣을 때 씁니다. 학적변동에 적히면 그 기록을 따릅니다.
       </p>
@@ -954,9 +1001,12 @@ function EditStudent(props: { ctx: IMyClassCtx; s: IClassStudent; onClose: () =>
   const [mark, setMark] = React.useState<string>(s.mark || '');
   const [busy, setBusy] = React.useState(false);
   const [err, setErr] = React.useState<string | undefined>();
+  /** '파일 다시 읽기' 뒤 안내(R10X-5) */
+  const [okNote, setOkNote] = React.useState<string | undefined>();
   const save = async (): Promise<void> => {
     setBusy(true);
     setErr(undefined);
+    setOkNote(undefined);
     try {
       // 저장 직전 최신 파일을 다시 읽어 그사이 다른 기기에서 고친 것을 덮지 않게
       // 권한이 없거나 앱이 읽지 못하는 줄이 있으면 저장하지 않음(C-2)
@@ -993,6 +1043,15 @@ function EditStudent(props: { ctx: IMyClassCtx; s: IClassStudent; onClose: () =>
           {err}
         </MessageBar>
       )}
+      {okNote && (
+        <MessageBar messageBarType={MessageBarType.info} isMultiline onDismiss={() => setOkNote(undefined)}>
+          {okNote}
+        </MessageBar>
+      )}
+      <ReloadNote ctx={ctx} err={err} onDone={(t, ok) => {
+          setErr(ok ? undefined : t);
+          setOkNote(ok ? t : undefined);
+        }} />
       <TextField label="MS 계정" value={s.email || BLANK_CELL} readOnly borderless />
       {!!s.senAccount && <TextField label="센스쿨 계정" value={s.senAccount} readOnly borderless />}
       <TextField label="학생 전화" value={phone} onChange={(_, v) => setPhone(v || '')} placeholder="010-0000-0000" />
@@ -1032,12 +1091,20 @@ function CounselSheet(props: { ctx: IMyClassCtx; s: IClassStudent; onClose: () =
   // 단추를 빨리 두 번 눌러도(화면이 busy로 다시 그려지기 전) 저장이 겹치지 않게
   const busyRef = React.useRef(false);
   const [err, setErr] = React.useState<string | undefined>();
+  /** '파일 다시 읽기' 뒤 안내(R10X-5) */
+  const [okNote, setOkNote] = React.useState<string | undefined>();
   const [ask, askEl] = useConfirm();
   const write = async (fn: (latest: ICounsel[]) => ICounsel[], what: string): Promise<void> => {
-    if (busyRef.current) throw new Error('앞의 저장이 끝나지 않았습니다.');
+    if (busyRef.current) {
+      // 확인 창 뒤에 앞 저장이 아직 끝나지 않은 드문 경우도 화면에 알린다(R10X-13)
+      const busyMsg = '앞의 저장이 끝나지 않았습니다. 잠시 뒤 다시 해 주세요.';
+      setErr(busyMsg);
+      throw new Error(busyMsg);
+    }
     busyRef.current = true;
     setBusy(true);
     setErr(undefined);
+    setOkNote(undefined);
     try {
       // 상담 시트에 앱이 읽지 못하는 줄이 있으면 저장하지 않음(C-2). 학생 시트는 읽은 그대로 다시 쓰므로 학생 줄 문제로는 막지 않는다(R1F-17)
       // 화면에 있는 기록(방금 쓴 것 포함)이 다시 읽은 파일에 빠져 있으면 저장하지 않음(옛 판을 받아 덮어써 기록이 사라지지 않게, 2.4.0 신고)
@@ -1066,7 +1133,7 @@ function CounselSheet(props: { ctx: IMyClassCtx; s: IClassStudent; onClose: () =
     // 같은 기록이 둘 있어도 하나만 지운다. 파일에 그 기록이 없으면 아무것도 지우지 않고 알린다
     await write((l) => {
       const next = removeOneCounsel(l, c);
-      if (!next) throw new Error('지우려는 기록이 파일에 없습니다(다른 곳에서 이미 지웠거나 고쳤을 수 있음). 창을 닫고 다시 열어 확인해 주세요.');
+      if (!next) throw new Error(COUNSEL_GONE_STOP);
       return next;
     }, '상담 기록 지우기').catch(() => undefined);
   };
@@ -1081,6 +1148,15 @@ function CounselSheet(props: { ctx: IMyClassCtx; s: IClassStudent; onClose: () =
           {err}
         </MessageBar>
       )}
+      {okNote && (
+        <MessageBar messageBarType={MessageBarType.info} isMultiline onDismiss={() => setOkNote(undefined)}>
+          {okNote}
+        </MessageBar>
+      )}
+      <ReloadNote ctx={ctx} err={err} onDone={(t, ok) => {
+          setErr(ok ? undefined : t);
+          setOkNote(ok ? t : undefined);
+        }} />
       <div className={styles.filterRow} style={{ alignItems: 'flex-end' }}>
         <TextField label="날짜" type="date" value={date} onChange={(_, v) => setDate(v || isoDate())} styles={{ root: { width: 160 } }} />
         <AppComboBox label="구분" selectedKey={kind} options={COUNSEL_KINDS.map((k) => ({ key: k, text: k }))} onChange={(_, o) => o && setKind(String(o.key))} styles={{ root: { width: 140 } }} />

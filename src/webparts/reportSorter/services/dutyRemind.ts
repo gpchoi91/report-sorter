@@ -101,6 +101,18 @@ const isWeekend = (date: string): boolean => {
 export const LAST_NOTIFY_MIN = 23 * 60 + 40;
 
 /**
+ * '당일 아침'(오늘 당번입니다) 알림을 오늘로 걸 수 있는 마지막 시각(10회차 g6, R10X-8): 저녁 9시.
+ * 그 뒤에 당번표를 저장하거나 예약하면 오늘의 당일 알림은 새로 걸지 않는다(밤늦게 '오늘 당번입니다'가 가지 않게).
+ * 야간 자율학습 감독처럼 저녁 당번도 있어 예전 마감(18:40)보다 늦게 둔다. '며칠 전' 알림은 LAST_NOTIFY_MIN 그대로
+ */
+export const SAME_DAY_LAST_MIN = 21 * 60;
+
+/** 지금이 오늘의 '당일 아침' 알림을 걸 수 있는 마지막 시각(SAME_DAY_LAST_MIN)을 지났는지 */
+export function sameDayClosed(now: Date = new Date()): boolean {
+  return now.getHours() * 60 + now.getMinutes() >= SAME_DAY_LAST_MIN;
+}
+
+/**
  * 안내 보내기 › '예약 알림 안내 문구'를 저장한 뒤 보이는 글(4회차 인수인계, R4U-7).
  * 이미 걸린 알림은 예전 문구로 남는다. 같은 기간으로 '예약하기'를 다시 누르면 내일 이후 알림 가운데 글이 바뀐 것만
  * 새 알림으로 바꿔 끼우고(scheduleAdds·staleReminders, 취소할 필요 없음) 오늘 갈 알림은 그대로 둔다.
@@ -142,6 +154,11 @@ export function planReminders(o: {
   ccHtml: (date: string, before: number, entries: IRemindEntry[], notify: string) => string;
   /** 쉬는 날인지(알림 날을 셀 때 건너뜀). 없으면 공휴일 표만 */
   off?: (date: string) => boolean;
+  /**
+   * 오늘(today, 실제 오늘)과 지금 시각(R10X-8). 주면 저녁 9시(SAME_DAY_LAST_MIN)가 지난 뒤에는 오늘의 '당일 아침' 알림을 걸지 않는다(past로 셈).
+   * o.today는 '알림을 걸 수 있는 첫날'이라 밤 11시 40분 뒤면 내일이므로 실제 오늘을 따로 받는다
+   */
+  sameDay?: { today: string; now: Date };
 }): { items: IRemindFields[]; missing: string[]; past: number; shared: number; offDays: string[] } {
   const items: IRemindFields[] = [];
   const missing: string[] = [];
@@ -161,7 +178,9 @@ export function planReminders(o: {
       // '며칠 전'은 학교 오는 날(평일·쉬는 날 아님)로 센다. 0(당일 아침)은 그날 그대로:
       // 10회차부터 흐름이 매일(토·일 포함) 돌아서 토요 등교 같은 주말 당번의 당일 알림도 그날 아침에 간다(예전에는 앞 평일로 당김, R2F-4)
       const notify = schoolDaysBefore(d.date, before, o.off);
-      if (notify < o.today) {
+      // 저녁 9시가 지나면 오늘의 '당일 아침' 알림은 걸지 않는다(당번이 이미 끝났는데 밤에 '오늘 당번입니다'가 가지 않게, R10X-8)
+      const lateToday = !!o.sameDay && before === 0 && notify === o.sameDay.today && sameDayClosed(o.sameDay.now);
+      if (notify < o.today || lateToday) {
         past++;
         continue;
       }
@@ -238,9 +257,18 @@ export function reconcileReminders(
   // 오늘 알림은 흐름이 지금 보내는 중일 수 있어 글이 달라도 그대로 둔다(두 번 가지 않게). refreshFrom은 firstDay보다 앞일 수 없다
   const from = refreshFrom && refreshFrom > firstDay ? refreshFrom : refreshFrom ? firstDay : undefined;
   let kept = 0;
+  /** 오늘 갈(또는 이미 간) 앞 평일로 당겨 건 주말 당번 알림: 그대로 둔다(R10X-6). 오늘 = firstDay 이전(밤 11시 40분 뒤면 내일까지) */
+  const keepPulled: string[] = [];
+  const pulledBefore = refreshFrom && refreshFrom > firstDay ? refreshFrom : addDays(firstDay, 1);
   for (const f of plan) {
     // 이미 보낸 같은 알림(바뀌지 않은 분의 오늘 아침 알림 등)은 다시 걸지 않는다(두 번 가지 않게)
     if (alreadySent(f, old)) {
+      kept++;
+      continue;
+    }
+    const pulled = keptPulled(f, old, pulledBefore);
+    if (pulled) {
+      if (keepPulled.indexOf(pulled.id) < 0) keepPulled.push(pulled.id);
       kept++;
       continue;
     }
@@ -259,7 +287,9 @@ export function reconcileReminders(
     if (day(f.NotifyDate) < firstDay && !old.some((x) => !x.sent && x.title === f.Title && day(x.notifyDate) === day(f.NotifyDate))) continue;
     add.push(f);
   }
-  const remove = pool.filter((x) => day(x.notifyDate) >= firstDay || add.some((f) => f.Title === x.title)).map((x) => x.id);
+  const remove = pool
+    .filter((x) => keepPulled.indexOf(x.id) < 0 && (day(x.notifyDate) >= firstDay || add.some((f) => f.Title === x.title)))
+    .map((x) => x.id);
   // refreshed는 글만 바뀌어 바꿔 끼운 수(있을 때만)
   return refresh.length ? { add, remove: remove.concat(refresh), kept, refreshed: refresh.length } : { add, remove, kept };
 }
@@ -287,14 +317,31 @@ export function messageKey(html: string | undefined): string {
 }
 
 /**
+ * 앞 평일로 당겨 건 주말 당번 '당일 아침' 알림(앱의 예전 버전, 10회차 전 규칙)인지: 주말 당번 날·당일 아침(0)·알림 날이 당번 날과 다름
+ */
+const pulledWeekend = (x: IRemindItem): boolean => isWeekend(x.date) && x.before === 0 && dayPart(x.notifyDate) !== x.date;
+
+/**
+ * 새 계획 줄(f: 주말 당번 당일 알림, 당번 날 아침)과 같은 제목·받는 분의, 앞 평일로 당겨 건 옛 알림 가운데
+ * 이미 갔거나(보냄) 알림 날이 오늘 이전(before 앞)이라 흐름이 오늘 보낼 차례인 것(10회차 g6, R10X-6).
+ * 이런 옛 알림이 있으면 바꿔 끼우지 않는다: 오늘 갈 알림은 그대로 두고(안내 '오늘 갈 알림은 그대로'와 맞음), 이미 간 알림이 있으면
+ * 당번 날 아침 알림을 또 걸지 않는다(금 '내일 당번' + 토 '오늘 당번' 두 통이 가지 않게)
+ */
+export function keptPulled(f: IRemindFields, existing: IRemindItem[], before: string): IRemindItem | undefined {
+  const to = (f.ToEmail || '').toLowerCase();
+  return existing.find(
+    (x) => x.title === f.Title && (x.to || '').toLowerCase() === to && pulledWeekend(x) && dayPart(x.notifyDate) !== dayPart(f.NotifyDate) && (x.sent || dayPart(x.notifyDate) < before)
+  );
+}
+
+/**
  * 앱의 예전 버전이 걸어 둔, 지금 규칙과 어긋난 주말 당번 알림(보내기 전):
  * 주말 당번의 '당일 아침' 알림이 앞 평일로 당겨져 걸려 있음(10회차 전 규칙. 그 앞 판은 글도 '오늘 당번', R3F-11).
  * 10회차부터 흐름이 매일 돌아 당일 알림은 당번 날(토·일) 아침에 가므로, 당겨 걸린 알림은 모두 바꿔 끼울 대상이다.
  * 화면은 이 수를 알려 '예약하기'를 한 번 다시 누르게 한다(다시 예약하면 당번 날 아침 알림으로 바꿔 끼운다)
  */
 export function outdatedWeekendReminders(items: IRemindItem[]): IRemindItem[] {
-  const day = (v: string): string => (v || '').slice(0, 10);
-  return items.filter((x) => !x.sent && isWeekend(x.date) && x.before === 0 && day(x.notifyDate) !== x.date);
+  return items.filter((x) => !x.sent && pulledWeekend(x));
 }
 
 /**
@@ -311,6 +358,11 @@ export function scheduleAdds(plan: IRemindFields[], existing: IRemindItem[], tom
   let same = 0;
   for (const f of plan) {
     if (alreadySent(f, existing)) continue;
+    // 오늘 갈(또는 이미 간) 앞 평일로 당겨 건 주말 당번 알림이 있으면 당번 날 아침 알림을 더하지 않는다(R10X-6, 두 통 가지 않게)
+    if (keptPulled(f, existing, tomorrow)) {
+      same++;
+      continue;
+    }
     const to = (f.ToEmail || '').toLowerCase();
     const hit = existing.filter((x) => !x.sent && x.title === f.Title && x.to.toLowerCase() === to && dayPart(x.notifyDate) === dayPart(f.NotifyDate));
     if (hit.length === 1) {

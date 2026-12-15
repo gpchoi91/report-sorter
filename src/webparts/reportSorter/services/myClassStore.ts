@@ -211,11 +211,23 @@ export const DETAIL_UNREAD_STOP = (n: number, where?: string[]): string =>
 /** 저장 직전 읽기가 화면보다 모자랄 때 다시 읽기 전에 기다리는 시간(ms) */
 export const SAVE_READ_WAITS = [1500, 3000];
 
+/**
+ * 저장을 멈춘 뒤 할 일(10회차 g6, R10X-5): 화면 자료는 창을 닫았다 열어도 새로 읽히지 않으므로, 오류 아래 '파일 다시 읽기'를 누르게 한다.
+ * 이 글이 들어 있는 오류면 담임 화면이 '파일 다시 읽기' 링크를 붙인다(needsDetailReload)
+ */
+export const DETAIL_RELOAD_TAIL = "잠시 뒤 아래 '파일 다시 읽기'를 눌러 최신 파일을 불러온 다음, 목록을 확인하고 다시 저장해 주세요.";
+
+/** 이 오류 글이 '파일 다시 읽기'로 풀리는 멈춤인지 */
+export const needsDetailReload = (msg: string | undefined): boolean => !!msg && msg.indexOf(DETAIL_RELOAD_TAIL) >= 0;
+
 /** 저장 직전에 다시 읽은 파일이 화면보다 모자라 저장을 멈출 때 안내 */
 export const DETAIL_BEHIND_STOP = (m: { counsels: number; students: number }): string =>
   `학생 정보 파일을 다시 읽었더니 화면에 있는 ${[m.counsels ? `상담 기록 ${m.counsels}건` : '', m.students ? `학생 ${m.students}명` : '']
     .filter((x) => x)
-    .join('·')}이 파일에 보이지 않아, 그 기록이 지워지지 않도록 저장하지 않았습니다. 방금 저장한 내용이 아직 파일에 반영되지 않았거나 다른 곳에서 지웠을 수 있습니다. 잠시 뒤 창을 닫고 다시 열어 확인해 주세요.`;
+    .join('·')}이 파일에 보이지 않아, 그 기록이 지워지지 않도록 저장하지 않았습니다. 방금 저장한 내용이 아직 파일에 반영되지 않았거나 다른 곳에서 지웠을 수 있습니다. ${DETAIL_RELOAD_TAIL}`;
+
+/** 지우려는 상담 기록이 다시 읽은 파일에 없을 때 */
+export const COUNSEL_GONE_STOP = `지우려는 기록이 파일에 없습니다(다른 곳에서 이미 지웠거나 고쳤을 수 있음). ${DETAIL_RELOAD_TAIL}`;
 
 /** 저장 종류: students = 학생 넣기·정보 고치기(학생 시트를 새로 씀), counsel = 상담 기록만(학생 시트는 읽은 그대로 다시 씀) */
 export type DetailSaveKind = 'students' | 'counsel';

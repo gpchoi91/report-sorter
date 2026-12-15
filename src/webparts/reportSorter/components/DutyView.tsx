@@ -344,6 +344,8 @@ export function DutyView(props: IProps): React.ReactElement {
       cc,
       today: notifyFrom,
       off: offDay,
+      // 저녁 9시가 지나 당번표를 저장하면 오늘의 '당일 아침' 알림은 새로 걸지 않는다(R10X-8)
+      sameDay: { today, now: new Date() },
       sender: by,
       html: (e, date, before, notifyDate) =>
         noticeHtml({ kind, name: e.name, duties: [{ date, slot: e.slot, desc: e.desc }], notice: notice(kind), by, appName: props.appName, appLink: link, before, notifyDate }),
@@ -2560,6 +2562,7 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
       cc: cc ? ccPeople : [],
       today: firstNotifyDay(ctx.today),
       off: ctx.offDay,
+      sameDay: { today: ctx.today, now: new Date() },
       sender: ctx.myName,
       html: (e, date, before, notifyDate) =>
         noticeHtml({ kind, name: e.name, duties: [{ date, slot: e.slot, desc: e.desc }], notice: remindNotice, by: ctx.myName, appName: ctx.appName, appLink: ctx.link, before, notifyDate }),
@@ -2947,7 +2950,7 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
         <ul className={styles.muted} style={{ marginTop: 0, paddingLeft: 18 }}>
           <li>당번 날 며칠 전 아침(7시 30분)에 그날 당번 선생님께 1:1 채팅으로 안내가 갑니다.</li>
           <li>&lsquo;며칠 전&rsquo;은 주말·쉬는 날을 세지 않습니다(월요일 당번의 1일 전 = 금요일). 당번 날이 쉬는 날이면 알림을 걸지 않습니다.</li>
-          <li>알림 날이 오늘이면 밤 11시 40분까지 건 알림은 곧(10분 안에) 가고, 그 뒤에 건 오늘 알림은 걸리지 않습니다.</li>
+          <li>알림 날이 오늘이면 밤 11시 40분까지 건 알림은 곧(10분 안에) 가고, 그 뒤에 건 오늘 알림은 걸리지 않습니다. 단 &lsquo;당일 아침&rsquo;(오늘 당번입니다) 알림은 저녁 9시가 지나면 오늘 것을 걸지 않습니다(밤늦게 가지 않게).</li>
         </ul>
         <details className={styles.muted} style={{ marginBottom: 6 }}>
           <summary>주말 당번·다시 예약할 때</summary>
@@ -3115,11 +3118,11 @@ function sentOk(x: IRemindItem): boolean {
   return logStatus(x).state === 'sent';
 }
 
-/** 예약 현황 칸의 상태 표시: 보냄 ✓ / 다시 시도 중 / 안 감(3번 실패해 멈춤) */
+/** 예약 현황 칸의 상태 표시: 보냄 ✓ / 다시 시도 중 / 못 보냄(3번 실패해 멈춤, 예약 확인·보낸 기록과 같은 말) */
 function chipMark(x: IRemindItem): string {
   const st = logStatus(x);
   if (st.state === 'sent') return ' ✓';
-  if (st.state === 'failed') return ' ⚠ 안 감';
+  if (st.state === 'failed') return ' ⚠ 못 보냄';
   return x.failed || x.tries ? ` ⚠ 다시 시도 중(${st.failures || 1}/3)` : '';
 }
 

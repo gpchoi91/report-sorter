@@ -10,6 +10,7 @@ name: 운영 배포 / 되돌리기
 #  웹만 올리고 API를 옛 버전으로 두면 관리자 판정(권한 명단)·파일 형식이 웹과 API에서 달라진다(예: 옛 API는 설정 파일 admins를 그대로 믿음).
 #  'API 서버는 그대로 두기' 칸을 일부러 켰을 때만 건너뛰고, 그때는 실행 요약에 경고를 크게 남긴다.
 # 운영 배포 = 웹 앱 + API. 운영 배포 순서(README):
+#  ⓪ (2.4.1을 처음 올릴 때, 올리기 전에) Power Automate 흐름 '예약 알림 보내기'의 반복 요일을 월~일, 시간을 0~23으로 맞추고 성공 쪽 항목 업데이트에 SentAt 넣기
 #  ① 버전 숫자 맞추기(package.json·package-lock.json·config/package-solution.json·services/version.ts) → main
 #  ② 이 워크플로로 웹·API 올리기(rs-api 환경 승인 뒤 'Deploy web version to GitHub Pages'와 'API 서버(피클 연결)' 두 실행이 모두 성공했는지 확인)
 #  ③ Teams를 닫았다 다시 열고 ⚙️ 관리 › 점검·정보의 버전이 새 버전인지 확인
@@ -142,4 +143,4 @@ jobs:
             echo "- API 서버: 같은 커밋으로 다시 올리는 중(rs-api 환경 승인이 걸려 있으면 Actions에서 승인해 주세요)" >> "$GITHUB_STEP_SUMMARY"
           fi
           echo "- Teams 탭은 운영 웹 주소를 여는 탭이라 웹을 올리면 같은 버전이 됩니다. SharePoint 앱 카탈로그의 report-sorter.sppkg는 예전 SharePoint 웹 파트용이라 올리지 않습니다." >> "$GITHUB_STEP_SUMMARY"
-          echo "- 운영 배포 순서: ① 버전 숫자 맞추기(package.json·package-lock.json·config/package-solution.json·services/version.ts) ② 이 워크플로(rs-api 승인 뒤 Deploy web version to GitHub Pages와 API 서버(피클 연결) 두 실행 모두 성공 확인. 이 실행이 초록이어도 두 실행은 따로 봄) ③ Teams를 닫았다 다시 열고 ⚙️ 관리 › 점검·정보의 버전이 새 버전인지 확인(몇 분 걸릴 수 있음. 몇 분 뒤에도 옛 버전이면 Deploy web version to GitHub Pages 실행 결과를 봄) ④ 실행 프로그램(실행기) 버전이 바뀐 배포면(관리 첫 화면에 '실행기가 예전 버전입니다'가 뜨면) 권한 명단 확인 뒤 Azure 구독 소유자이면서 전역 관리자인 분이 ⚙️ 관리 › 실행기 자동 작업 › '자동 작업 다시 준비하기'(학생 명단 맞추기는 끄지 않아도 됨)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- 운영 배포 순서: ⓪ (2.4.1을 처음 올릴 때, 올리기 전에) Power Automate 흐름 '예약 알림 보내기'의 반복 요일 월~일·시간 0~23과 성공 쪽 항목 업데이트의 SentAt을 확인 ① 버전 숫자 맞추기(package.json·package-lock.json·config/package-solution.json·services/version.ts) ② 이 워크플로(rs-api 승인 뒤 Deploy web version to GitHub Pages와 API 서버(피클 연결) 두 실행 모두 성공 확인. 이 실행이 초록이어도 두 실행은 따로 봄) ③ Teams를 닫았다 다시 열고 ⚙️ 관리 › 점검·정보의 버전이 새 버전인지 확인(몇 분 걸릴 수 있음. 몇 분 뒤에도 옛 버전이면 Deploy web version to GitHub Pages 실행 결과를 봄) ④ 실행 프로그램(실행기) 버전이 바뀐 배포면(관리 첫 화면에 '실행기가 예전 버전입니다'가 뜨면) 권한 명단 확인 뒤 Azure 구독 소유자이면서 전역 관리자인 분이 ⚙️ 관리 › 실행기 자동 작업 › '자동 작업 다시 준비하기'(학생 명단 맞추기는 끄지 않아도 됨)" >> "$GITHUB_STEP_SUMMARY"

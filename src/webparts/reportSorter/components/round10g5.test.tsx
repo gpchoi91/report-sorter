@@ -84,7 +84,7 @@ describe('B. 상태 나누기(예약 중 / 보냄 / 못 보냄)', () => {
       row({ Sent: true, SendError: '실패 07:30', Tries: 1 }),
       row({ Sent: true, SendError: '실패 07:50', Tries: 3 })
     ];
-    expect(logCounts(rows)).toEqual({ all: 5, waiting: 2, sent: 2, failed: 1 });
+    expect(logCounts(rows)).toEqual({ all: 5, waiting: 2, sent: 2, failed: 1, quiet: 0 });
     expect(filterLog(rows, 'failed').map((r) => r.id)).toEqual([rows[4].id]);
     expect(filterLog(rows, 'all').length).toBe(5);
   });
@@ -106,8 +106,11 @@ describe('B. 다시 보내기 대상·시각', () => {
     const sent = row({ Title: '감독|2026-12-15|c@x', Sent: true });
     const oldDigest = row({ Title: '한눈에|a@x|2026-12-14', NotifyDate: '2026-12-14', Sent: true, SendError: '실패', Tries: 3 });
     const todayDigest = row({ Title: '한눈에|a@x|2026-12-15', Sent: true, SendError: '실패', Tries: 3 });
-    expect(resendTargets([failed, waiting, sent, oldDigest, todayDigest], today).map((r) => r.id)).toEqual([failed.id, todayDigest.id]);
-    expect(canResend(oldDigest, today)).toBe(false);
+    const all = [failed, waiting, sent, oldDigest, todayDigest];
+    const now = new Date(2026, 11, 15, 9, 0);
+    expect(today).toBe('2026-12-15');
+    expect(resendTargets(all, now).map((r) => r.id)).toEqual([failed.id, todayDigest.id]);
+    expect(canResend(oldDigest, all, now)).toBe(false);
   });
   it('지난 시각이면 가까운 다음 10분, 실패 표시·횟수 지우고 보내기 전으로', () => {
     const r = row({ Title: '감독|2026-12-15|a@x', NotifyTime: '07:30', Sent: true, SendError: '실패 07:50', Tries: 3 });
@@ -119,9 +122,10 @@ describe('B. 다시 보내기 대상·시각', () => {
     // 자정 넘기면 다음 날 00:00
     expect(nextSlot(new Date(2026, 11, 15, 23, 55))).toEqual({ date: '2026-12-16', time: '00:00' });
   });
-  it('알림 날이 지난 줄은 오늘로, 아직 안 온 시각은 그대로', () => {
+  it('알림 날은 옮기지 않는다(지난 날 줄은 다시 보내기에서 빠짐, 10회차 g6 R10X-7), 아직 안 온 시각은 그대로', () => {
     const past = row({ NotifyDate: '2026-12-12', NotifyTime: '08:00', Sent: true, SendError: '실패', Tries: 3 });
-    expect(resendFields(past, new Date(2026, 11, 15, 9, 0)).fields).toMatchObject({ NotifyDate: '2026-12-15', NotifyTime: '09:10' });
+    expect(resendFields(past, new Date(2026, 11, 15, 9, 0)).fields).toMatchObject({ NotifyDate: '2026-12-12', NotifyTime: '08:00' });
+    expect(resendTargets([past], new Date(2026, 11, 15, 9, 0))).toEqual([]);
     const later = row({ NotifyDate: '2026-12-15', NotifyTime: '18:00', Sent: true, SendError: '실패', Tries: 3 });
     const y = resendFields(later, new Date(2026, 11, 15, 9, 0));
     expect(y.moved).toBe(false);

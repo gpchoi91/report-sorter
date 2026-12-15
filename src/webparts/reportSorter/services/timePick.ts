@@ -54,6 +54,9 @@ export function earliestReserve(now: Date = new Date()): string | undefined {
   return t > 23 * 60 + 50 ? undefined : fromMinutes(t);
 }
 
+/** 오늘 더 고를 예약 시각이 없을 때(23:40 뒤 오늘 날짜) 시각 칸 옆 안내(R10X-9) */
+export const NO_TIME_LEFT_TEXT = "오늘은 더 예약할 수 있는 시각이 없습니다(밤 11시 40분이 지남). '지금 바로 보내기'를 고르거나 다른 날을 골라 주세요.";
+
 /**
  * 시를 바꿨을 때 등, 고른 시각이 min보다 이르면 그 시의 고를 수 있는 첫 분(없으면 min 자체)으로 옮긴다.
  * min이 없으면 그대로.
