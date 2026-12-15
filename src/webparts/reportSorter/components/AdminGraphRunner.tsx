@@ -308,6 +308,8 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
       enrollFile: files.enroll,
       admins,
       managers,
+      // 실행기가 권한 명단 판 사슬을 시작할 기본 관리자: 배포된 구성 값(R2C-12)
+      defAdmin: (config.feedbackEmail || '').trim().toLowerCase(),
       protect,
       icsUrl: url,
       calMailbox: sync && sync.mailbox ? sync.mailbox.trim().toLowerCase() : undefined,
@@ -488,6 +490,8 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
     : [
         now.admins.join(',') !== (saved.admins || []).join(',') ? '앱 관리자 명단' : '',
         now.managers.join(',') !== (saved.managers || []).join(',') ? '담당자 명단' : '',
+        // 기본 관리자를 바꿔 배포했거나 기본 관리자를 적지 않은 예전 저장(R2F-9)
+        (config.feedbackEmail || '').trim().toLowerCase() !== (saved.defAdmin || '') ? '기본 관리자' : '',
         (icsNow || '') !== (saved.icsUrl || '') ? '학사력 공개 주소' : '',
         calNow !== (saved.calMailbox || '') || (now.calId || '') !== (saved.calId || '') ? '학사력 계정' : '',
         saved.features.duty && saved.features.duty.on && dutyLinkSig(curSettings.files && curSettings.files.duty) !== dutyLinkSig(saved.dutyFiles) ? '당번표 링크' : '',
@@ -853,8 +857,11 @@ function checkText(out: ITaskOut): string {
   const site = String(out.site || '');
   const pim = String(out.pim || '');
   const folder = String(out.folder || '');
+  const people = String(out.people || '');
   const parts = [
     `실행기 Microsoft 365 권한 ${roles.length}개`,
+    // 실행기가 믿은 관리자·담당자 명단의 출처(R2F-9): 권한 명단(판 사슬) 또는 이 화면에 저장한 명단
+    people === 'record' ? '관리자·담당자 명단: 권한 명단 사용' : people ? `관리자·담당자 명단: 이 화면에 저장한 명단 사용(${people.replace(/^config ?/, '').slice(0, 120) || '권한 명단 없음'})` : '',
     site === 'ok' ? '앱 설정 사이트 읽기·쓰기 정상' : `앱 설정 사이트: ${site.slice(0, 160)}`,
     folder === 'ok' ? '관리자 기록 폴더 정상' : folder ? `관리자 기록 폴더: ${folder.slice(0, 160)}` : '',
     pim === 'ok' ? '관리자 역할 읽기 정상' : pim ? `관리자 역할 읽기 실패(위험한 일은 멈춤): ${pim.slice(0, 160)}` : ''
