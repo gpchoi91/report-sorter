@@ -1336,7 +1336,13 @@ describe('8회차 인수인계: 8회차에 바뀐 동작이 체크리스트·인
   });
 
   it('예전 커넥터 키, 내 설정 버전 글', () => {
-    [all('apiServer'), fact('API 서버(피클·Claude 연결)')].forEach((t) => expect(t).toContain('앱 2.3.6 때 만든 (Claude) 커넥터 키'));
+    [all('apiServer'), fact('API 서버(피클·Claude 연결)')].forEach((t) => expect(t).toContain('앱 2.3.6 때 만든 Claude 커넥터 키로 보임'));
+    // 10회차 R10C-3: 다시 연결해도 저절로 지우지 않고, 지금 쓰고 있을 수 있다는 경고
+    [all('apiServer'), fact('API 서버(피클·Claude 연결)')].forEach((t) => {
+      expect(t).toContain('저절로 지워지지 않습니다');
+      expect(t).toContain('쓰지 않는 것이 확실할 때');
+      expect(t).not.toMatch(/서버가 함께 지웁니다|\(Claude\) 커넥터 키|앞 버전\(2\.3\.6\)/);
+    });
     expect(src('api/src/pages.ts')).toContain('앱 2.3.6 때 만든 Claude 커넥터 키');
     expect(fact('소스와 배포')).toContain('‘⚙️ 내 설정’ 창 맨 아래');
     expect(src('README.md')).toContain('`⚙️ 내 설정` 창 맨 아래');

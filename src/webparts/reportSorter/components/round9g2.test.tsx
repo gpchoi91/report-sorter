@@ -101,7 +101,8 @@ describe('R9U-1~4 확인 창 단추', () => {
     });
     expect(document.querySelectorAll('.ms-Dialog-action').length).toBe(3);
     const css = Stylesheet.getInstance().getRules(true);
-    expect(css).toContain('max-width:520px');
+    // 10회차 R10U-11: 화면 양 끝 여백을 남기는 min()
+    expect(css).toMatch(/max-width:min\(520px, ?calc\(100% - 32px\)\)/);
     expect(css).toMatch(/:has\(> \.ms-Button--primary:not\(\.rsKeepOrder\)\)\{order:-1;?\}/);
   });
 
@@ -131,13 +132,15 @@ describe('R9U-5·R9F-12 실행기 막대', () => {
     expect(v.text.startsWith(RUNNER_DOWNGRADE_HEAD)).toBe(true);
     expect(v.text).toContain(`v${OLD_PAGE_RUNBOOK_VERSION}로,`);
     expect(v.text).toContain("'자동 작업 다시 준비하기'");
-    expect(v.text).toContain('예전 버전 화면의 실행기 화면은 쓰지 마세요');
+    // 10회차 R10U-3: 끝 문장을 쉬운 말로
+    expect(v.text).toContain('예전 화면에서는 실행기 화면을 열지 마세요');
     const s = runnerDowngrade(cfg({ runbookVersion: NEW, savedAt: '2026-12-16T03:00:00Z' }), mark)!;
     expect(s.kind).toBe('save');
     expect(s.text).toContain("'켜기/끄기·요일·시각 저장'을 한 번 더 눌러 주세요");
     expect(s.text).toContain('예전 방식으로');
     const u = runnerDowngrade(cfg({ runbookVersion: undefined, savedAt: 'X' }), mark)!;
-    expect(u.text).toContain('버전을 알 수 없는 실행 프로그램으로,');
+    // 10회차 R10U-3: 같은 말이 두 번 나오지 않게
+    expect(u.text).toContain('실행기 설정에 실행 프로그램 버전이 적혀 있지 않습니다(이 앱이 마지막으로 준비한 것은 v');
     // v22 이상으로 내려가면 '관리자를 뺀다'는 위험 글 대신 새 기능이 없다는 말
     const mid = runnerDowngrade(cfg({ runbookVersion: ROLE_SAFE_RUNBOOK_VERSION, savedAt: 'X' }), { runbookVersion: ROLE_SAFE_RUNBOOK_VERSION + 1 })!;
     expect(mid.text).toContain('새 기능·보호 장치가 없습니다');
@@ -158,12 +161,15 @@ describe('R9U-5·R9F-12 실행기 막대', () => {
     const roster = { roster: { on: true } };
     expect(oldRunnerText(cfg({ runbookVersion: 20, features: roster }), NEW, false)).toContain('다시 준비한 뒤 학생 명단 맞추기 설정');
     expect(oldRunnerText(cfg({ runbookVersion: 20, features: roster }), NEW, false)).not.toContain('먼저 끄고 저장');
-    expect(oldRunnerText(cfg({ runbookVersion: ROLE_SAFE_RUNBOOK_VERSION, features: roster }), NEW, false)).toContain('먼저 끄고 저장');
+    // 10회차 R10F-1: v22 이상은 '먼저 끄고 저장'(v17 이전용)을 시키지 않고, 켠 그대로 다시 준비
+    expect(oldRunnerText(cfg({ runbookVersion: ROLE_SAFE_RUNBOOK_VERSION, features: roster }), NEW, false)).not.toContain('끄고 저장');
+    expect(oldRunnerText(cfg({ runbookVersion: ROLE_SAFE_RUNBOOK_VERSION, features: roster }), NEW, false)).toContain('학생 명단 맞추기는 끄지 않아도 됩니다');
   });
 
   it('실행기 탭: 빨간 막대가 뜨면 다른 막대는 숨기고, 저장만 다른 곳이면 저장 단추를 켬. 준비 기록을 못 적으면 알림', () => {
     const ui = read('components/AdminGraphRunner.tsx');
-    expect(ui).toContain('const showSaveBlockBar = !downText &&');
+    // 10회차 R10C-6: 막대 고르기는 runnerBars로 빼서 동작 시험(r10g2Fixes)
+    expect(ui).toContain('runnerBars({ downText, oldText, saveBlock, rolesOk: rolesTrusted() })');
     expect(ui).toContain("const resave = !!down && down.kind === 'save';");
     expect(ui).toContain('!(dirty || resave)');
     expect(ui).toContain('` ${RUNNER_MARK_FAIL_LINE}`');

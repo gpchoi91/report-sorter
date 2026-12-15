@@ -123,6 +123,15 @@ const MINE_BOX = `<div class="box hide" id="minebox">
 export function keyName(label: string | undefined, day: string | undefined): string {
   return (label ? "'" + label + "' 키" : '이름표 없는 키') + (day ? '(만든 날 ' + day + ')' : '');
 }
+/**
+ * 앱 2.3.6 때 만든 Claude 커넥터 키(isOldConnectorKey)를 부르는 이름 하나(10회차 R10U-8). 어느 Claude 연결의 키인지 알 수 없어
+ * 다시 연결해도 지우지 않고(R10C-3) 내 키·/keys에 표시만 한다. 이름표만 보고 판단하므로 '…로 보임'으로 쓴다
+ */
+export const OLD_CONNECTOR_NAME = '앱 2.3.6 때 만든 Claude 커넥터 키';
+/** 내 키 화면 줄 끝 */
+export const OLD_CONNECTOR_MINE = `${OLD_CONNECTOR_NAME}로 보임(다시 연결해도 저절로 지워지지 않습니다. 지금 이 키로 Claude를 쓰고 있을 수 있으니, 쓰지 않는 것이 확실할 때만 지우세요)`;
+/** /keys 종류 칸 */
+export const OLD_CONNECTOR_KEYS = `${OLD_CONNECTOR_NAME}로 보임(다시 연결해도 저절로 지워지지 않음. 그 선생님이 지금 이 키로 Claude를 쓰고 있을 수 있으니, 쓰지 않는 것이 확실할 때만 지우기)`;
 const KEY_NAME_JS = `function keyName(label,day){return (label?"'"+label+"' 키":'이름표 없는 키')+(day?'(만든 날 '+day+')':'')}`;
 const MINE_JS = `${KEY_NAME_JS}
 function showMine(sid){
@@ -134,7 +143,7 @@ function showMine(sid){
     r.keys.forEach(function(k){
       var p=document.createElement('p');
       var day=String(k.createdAt||'').slice(0,10);
-      p.textContent=(k.label||'(이름표 없음)')+' · '+(k.role==='admin'?'관리자용':'선생님용')+(k.connector?' · Claude 커넥터':'')+(day?' · 만든 날 '+day:'')+' · 마지막 사용 '+(k.lastUsedAt?String(k.lastUsedAt).slice(0,10):'기록 없음')+(k.legacy?' · 메일 주소로 찾은 옛 키':'')+(k.oldConnector?' · 앱 2.3.6 때 만든 Claude 커넥터 키(이름표가 같은 Claude 커넥터를 다시 연결하면 저절로 지워집니다. 지금 이 키로 Claude를 쓰고 있으면 지우지 마세요)':'')+' ';
+      p.textContent=(k.label||'(이름표 없음)')+' · '+(k.role==='admin'?'관리자용':'선생님용')+(k.connector?' · Claude 커넥터':'')+(day?' · 만든 날 '+day:'')+' · 마지막 사용 '+(k.lastUsedAt?String(k.lastUsedAt).slice(0,10):'기록 없음')+(k.legacy?' · 메일 주소로 찾은 옛 키':'')+(k.oldConnector?' · ${OLD_CONNECTOR_MINE}':'')+' ';
       var b=document.createElement('button');b.className='alt';b.textContent='지우기';
       var name=keyName(k.label,day);b.setAttribute('aria-label',name+' 지우기');
       b.onclick=function(){if(!confirm(name+'를 지울까요? 이 키로 연결한 피클·Claude는 다시 연결해야 합니다.'))return;b.disabled=true;$('done').textContent='';$('err').textContent='';
@@ -189,7 +198,7 @@ export function connectHtml(
       }</div>`
     : `<div class="box">
   <p><b>${esc(r.client || 'Claude')}</b>이(가) 편의 기능 앱을 <b>${esc(r.name || '')}</b>(${esc(r.email || '')}) 선생님으로 쓰게 됩니다.</p>
-  <p class="muted">채팅 보내기·예약·투표처럼 바꾸거나 보내는 일은 선생님 이름으로 남습니다. 연결하면 서버에 이 연결용 키가 하나 생깁니다. 완전히 끊으려면 Claude에서 커넥터를 지운 뒤 <a href="/setup" target="_blank" rel="noopener">키 만들기 화면</a>의 '내 키 보기·지우기'에서 'Claude 커넥터' 키도 지워 주세요. 같은 Claude에서 다시 연결하면 예전 연결 키는 저절로 지워집니다.</p>
+  <p class="muted">채팅 보내기·예약·투표처럼 바꾸거나 보내는 일은 선생님 이름으로 남습니다. 연결하면 서버에 이 연결용 키가 하나 생깁니다. 완전히 끊으려면 Claude에서 커넥터를 지운 뒤 <a href="/setup" target="_blank" rel="noopener">키 만들기 화면</a>의 '내 키 보기·지우기'에서 'Claude 커넥터' 키도 지워 주세요. 같은 Claude에서 다시 연결하면 예전 연결 키는 저절로 지워집니다(${OLD_CONNECTOR_NAME}는 지워지지 않음).</p>
   ${
     r.admin
       ? `<p><button id="pickT">선생님용으로 연결</button> 선생님이 앱에서 쓰는 기능(관리 기능 빼고)</p>
@@ -281,12 +290,12 @@ function draw(){
     var who=el('td');who.appendChild(el('div',k.name));who.appendChild(el('div',k.email,'muted'));
     if((k.email||'').toLowerCase()===ME)who.appendChild(el('span','내 키','mine'));
     tr.appendChild(who);
-    var kind=el('td');kind.appendChild(el('span',k.role==='admin'?'관리자용':'선생님용',k.role==='admin'?'tag adm':'tag'));if(k.via==='connector')kind.appendChild(el('div','Claude 커넥터','muted'));if(k.oldConnector)kind.appendChild(el('div','앱 2.3.6 때 만든 커넥터 키(본인이 이름표가 같은 커넥터를 다시 연결하면 저절로 지워짐)','muted'));tr.appendChild(kind);
+    var kind=el('td');kind.appendChild(el('span',k.role==='admin'?'관리자용':'선생님용',k.role==='admin'?'tag adm':'tag'));if(k.via==='connector')kind.appendChild(el('div','Claude 커넥터','muted'));if(k.oldConnector)kind.appendChild(el('div','${OLD_CONNECTOR_KEYS}','muted'));tr.appendChild(kind);
     tr.appendChild(el('td',k.label||''));tr.appendChild(el('td',when(k.createdAt)));tr.appendChild(el('td',k.lastUsedAt?when(k.lastUsedAt):'기록 없음'));
     var act=el('td'),b=el('button','지우기','del');
     b.setAttribute('aria-label',k.name+' 선생님의 '+keyName(k.label,String(k.createdAt||'').slice(0,10))+' 지우기');
     b.onclick=function(){
-      var msg=k.name+' 선생님의 '+(k.role==='admin'?'관리자용':'선생님용')+' '+keyName(k.label,String(k.createdAt||'').slice(0,10))+'를 지울까요?\\n\\n지우면 되돌릴 수 없고, 이 키를 쓰던 피클·Claude 커넥터는 바로 멈춥니다. 다시 쓰려면 그 선생님이 키를 새로 만들어야 합니다.';
+      var msg=k.name+' 선생님의 '+(k.role==='admin'?'관리자용':'선생님용')+' '+keyName(k.label,String(k.createdAt||'').slice(0,10))+'를 지울까요?\\n\\n지우면 되돌릴 수 없고, 이 키를 쓰던 피클·Claude 커넥터는 바로 멈춥니다. '+(k.via==='connector'||k.oldConnector?'다시 쓰려면 그 선생님이 Claude에서 커넥터를 다시 연결해야 합니다.':'다시 쓰려면 그 선생님이 키를 새로 만들어야 합니다.')+(k.oldConnector?'\\n\\n${OLD_CONNECTOR_NAME}로 보입니다. 그 선생님이 지금 이 키로 Claude를 쓰고 있을 수 있으니, 쓰지 않는 것이 확실할 때만 지우세요.':'');
       if(!confirm(msg))return;
       b.disabled=true;$('err').textContent='';
       post('/keys/revoke',{id:k.id}).then(function(r){

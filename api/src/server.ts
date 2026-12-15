@@ -1060,14 +1060,10 @@ export function createServer(deps: IServerDeps): http.Server {
         const t = Date.parse(String(k.createdAt || ''));
         return isFinite(t) && isFinite(madeAt) && t < madeAt;
       };
-      // 2.3.6이 만든 예전 커넥터 키(via 없음)도 같은 분(같은 oid, 메일로만 찾은 옛 키는 빼고)·같은 이름표·기준일 전 키면 함께 지운다(R8F-4).
-      // 기록에 clientId가 있는 키는 같은 clientId일 때만(다른 Claude 연결의 키를 지우지 않게, R9C-6)
+      // 앱 2.3.6 때 만든 Claude 커넥터 키(via·clientId 없음)는 지우지 않는다(10회차 R10C-3): 어느 Claude 연결(클라이언트)의 키인지 알 수 없어,
+      // 같은 학교 계정을 두 Claude에서 쓰거나 이름표를 '… 커넥터'로 적은 보통 키면 지금 쓰는 키를 끊을 수 있다. 내 키·/keys에 표시만 한다(oldConnector)
       const old = (await book.ownedBy({ email: c.email, oid: c.oid })).filter(
-        (k) =>
-          k.hash !== newHash &&
-          madeBefore(k) &&
-          ((k.via === 'connector' && k.clientId === c.clientId) ||
-            (!!c.oid && !k.legacy && !!c.label && k.label === c.label && isOldConnectorKey(k) && (!k.clientId || k.clientId === c.clientId)))
+        (k) => k.hash !== newHash && madeBefore(k) && k.via === 'connector' && !!k.clientId && k.clientId === c.clientId
       );
       for (const k of old) {
         await serial(() => book.revokeHash(k.hash)).catch((e) => console.error('[rs-api] 예전 커넥터 키를 지우지 못함:', (e as Error).message));

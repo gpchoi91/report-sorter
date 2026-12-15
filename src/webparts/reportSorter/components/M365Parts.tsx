@@ -463,8 +463,9 @@ export function ConfirmRun(p: {
           <input id="mc-type" className={styles.mcTypeBox} inputMode="numeric" value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" />
         </div>
       )}
-      {/* M365 실행 확인은 일부러 '취소'를 앞(좁은 화면에서는 위)에 둔다: 계정 지우기·막기처럼 되돌리기 어려운 일이라
-          손가락이 늘 닿는 자리에 실행 단추가 오지 않게(KEEP_ORDER_CLASS로 '주 단추 위로' 규칙에서 뺌, R9U-3) */}
+      {/* M365 간편 관리센터 실행 확인(이 창)만 일부러 '취소'를 앞(좁은 화면에서는 위)에 둔다: 여러 계정을 한꺼번에 지우기·막기처럼
+          되돌리기 어렵고 빨간 단추·계정 수 입력 확인까지 있는 창이라 손가락이 늘 닿는 자리에 실행 단추가 오지 않게(KEEP_ORDER_CLASS로
+          '주 단추 위로' 규칙에서 뺌, R9U-3). 앱의 다른 확인 창·시트(메시지 지우기 등)는 앱 전체 규칙대로 주 단추가 위다(10회차 R10U-7: 이 창만 예외로 받아들임) */}
       <DialogFooter>
         <DefaultButton text="취소" onClick={p.onDismiss} />
         <PrimaryButton className={KEEP_ORDER_CLASS} text={p.okText} disabled={!ok || !!p.okDisabled} onClick={p.onOk} styles={p.danger ? { root: { background: '#b3261e', borderColor: '#b3261e' }, rootHovered: { background: '#8c1d18', borderColor: '#8c1d18' } } : undefined} />

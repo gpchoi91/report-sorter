@@ -18,6 +18,7 @@ import {
   IRosterFileRef,
   ISchedState,
   ROSTER_RUNBOOK_VERSION,
+  ROSTER_OFF_NOTE,
   ROSTER_OLD_TEXT,
   rosterRunBlock,
   runnerSaveBlock,
@@ -38,6 +39,7 @@ import {
   dutyErrorText,
   graphRunbookVersion,
   oldRunnerText,
+  personWho,
   dutyLinkSig,
   ensureGraphRunbook,
   ensureSiteGrant,
@@ -448,7 +450,7 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
     setBusy('저장하는 중…');
     try {
       const tc = await build(draft, saved ? saved.runbookVersion : undefined);
-      const probs = taskConfigProblems(tc);
+      const probs = taskConfigProblems(tc, saved);
       if (probs.length) throw new Error(probs.join(' '));
       await writeTaskVariable(d, rc, tc);
       await syncSchedules(d, rc, tc);
@@ -568,7 +570,8 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
   // 이 막대가 뜨면 이것 하나만 보인다(R9U-5): 할 일 순서(명단 확인 먼저·학생 명단 맞추기 확인)를 막대 글이 상황에 맞게 말함
   const down = runnerDowngrade(saved, mark, published, (config.feedbackEmail || '').trim().toLowerCase(), GRAPH_RUNBOOK_VERSION, {
     roles: roleStatus().kind,
-    rosterOn: !!saved && !!saved.features.roster && saved.features.roster.on
+    rosterOn: !!saved && !!saved.features.roster && saved.features.roster.on,
+    whoOf: (m) => personWho(effectiveAdmins(config, curSettings).concat(m365Managers(curSettings)), m)
   });
   const downText = down ? down.text : undefined;
   const rosterMovedText = rosterOld
@@ -583,9 +586,7 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
   // '켜기/끄기·요일·시각 저장'을 막는 까닭(R6F-2: 명단 확인 전·예전 실행기)
   const saveBlock = runnerSaveBlock(saved, roleStatus().kind);
   // 명단을 믿지 못하면 '실행기가 예전 버전' 막대 대신 명단 막대 하나로 순서를 말한다(R8U-2: 빨간 막대 두 개가 서로 다른 순서를 말하지 않게)
-  const rolesOk = rolesTrusted();
-  const showOldBar = !downText && !!oldText && (rolesOk || !saveBlock);
-  const showSaveBlockBar = !downText && !!saveBlock && !(oldText && rolesOk);
+  const { showOldBar, showSaveBlockBar } = runnerBars({ downText, oldText, saveBlock, rolesOk: rolesTrusted() });
   // 다른 곳에서 설정만 저장한 경우는 바꾼 것이 없어도 '켜기/끄기·요일·시각 저장'을 다시 누를 수 있게(R9F-12)
   const resave = !!down && down.kind === 'save';
   const dirty = !!draft && !!saved && (metaDirty || JSON.stringify(sigOf(draft)) !== JSON.stringify(sigOf(saved)));
@@ -831,7 +832,13 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
                   <div className={styles.muted} style={{ marginTop: 6, wordBreak: 'keep-all' }}>
                     학적변동 엑셀은 관리 › 파일·연결의 &apos;학적변동 엑셀&apos;, 학생 명단은 &apos;{FILE_LABEL.roster}&apos;의 &apos;{config.studentSheet}&apos; 시트입니다. 넣을 때는 같은 반 번호 순서 자리에 학번·학년·반·번호·이름·MS 계정만 적고(센스쿨 계정·동아리·비고는 비움), 지울 때는 그 줄을 지웁니다. 날짜가
                     아직 오지 않은 기록과 휴학은 그대로 둡니다. 한 번에 많이 바뀌게 되면(넣기 20명·빼기 10명 넘게) 실수를 막으려고 멈춥니다.
-                    {saved && (saved.runbookVersion || 0) < ROSTER_RUNBOOK_VERSION ? " '자동 작업 다시 준비하기'를 누른 뒤부터 켤 수 있습니다." : ''}
+                    {saved && (saved.runbookVersion || 0) < ROSTER_RUNBOOK_VERSION && !on ? " '자동 작업 다시 준비하기'를 누른 뒤부터 켤 수 있습니다." : ''}
+                  </div>
+                )}
+                {m.key === 'roster' && saved && !on && !!fileLink(config, curSettings, 'enroll') && (
+                  // 배포 날 막대를 보고 잠시 껐다가 다시 켜지 않은 채 남지 않게(10회차 R10F-1)
+                  <div className={styles.muted} style={{ marginTop: 6, wordBreak: 'keep-all' }}>
+                    {ROSTER_OFF_NOTE}
                   </div>
                 )}
                 {m.key === 'roster' && on && res && res.held ? (
@@ -931,6 +938,18 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
  * 지금 학생 파일·학적변동 엑셀의 견줄 값. 파일을 열지 못했으면(failed, 잠깐의 실패일 수 있음) 견주지 않게 undefined:
  * '바뀜' 알림을 잘못 띄우지 않는다(검토 2회차 Y7)
  */
+/**
+ * 실행기 탭 위 막대 가운데 무엇을 보일지(R8U-2·R9U-5, 10회차 R10C-6에서 동작 시험이 되게 뺌).
+ * 빨간 막대(downText)가 있으면 그것 하나만. 없으면 명단을 믿을 때는 '실행기가 예전 버전' 막대, 명단을 믿지 못하고 저장이 막혔으면
+ * 저장 막기 막대 하나로 순서를 말한다(두 막대가 서로 다른 순서를 말하지 않게)
+ */
+export function runnerBars(o: { downText?: string; oldText?: string; saveBlock?: string; rolesOk: boolean }): { showOldBar: boolean; showSaveBlockBar: boolean } {
+  return {
+    showOldBar: !o.downText && !!o.oldText && (o.rolesOk || !o.saveBlock),
+    showSaveBlockBar: !o.downText && !!o.saveBlock && !(o.oldText && o.rolesOk)
+  };
+}
+
 export function liveRosterSig(f: { roster?: IRosterFileRef; enroll?: IRosterFileRef; failed?: boolean }): { roster: string; enroll: string } | undefined {
   if (!f || f.failed) return undefined;
   return { roster: rosterSig(f.roster), enroll: rosterSig(undefined, f.enroll) };

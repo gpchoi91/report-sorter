@@ -54,7 +54,7 @@ describe('R4U-4 내려받기 안내는 한 창에서 처음 한 번만', () => {
     // 화면 아래 단추를 가리지 않게 위쪽
     expect(box.style.top).toBe('12px');
     expect(box.style.bottom).toBe('');
-    box.querySelector('button')!.click();
+    box.querySelector<HTMLButtonElement>('button[aria-label="내려받기 안내 닫기"]')!.click(); // 앞에 '주소 복사' 단추가 있음(R10U-2)
     expect(document.getElementById(DOWNLOAD_NOTE_ID)).toBeNull();
     saveBlob(new Blob(['b']), 'b.xlsx');
     expect(document.getElementById(DOWNLOAD_NOTE_ID)).toBeNull();

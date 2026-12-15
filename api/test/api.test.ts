@@ -13,7 +13,7 @@ import { KeyBook, OLD_CONNECTOR_BEFORE, TOUCH_EVERY_MS, isOldConnectorKey } from
 import { API_VERSION, Limiter, clientIp, createServer } from '../src/server';
 import { createHash } from 'crypto';
 import { OPS, TEACHER_KEY_OPS, choiceArgs, opAllowed, findOp, decodeFiles, formalNameHas, parseClass, pickHomeroom, pickStudents, reportMatrix, gridRows, UPLOAD_BODY_MAX, rosterFromLog, writableYears, checkWritableYear, ITEM_ID_RE, LIST_LIMIT_MAX } from '../src/ops';
-import { guideText, keyName, keysHtml, setupDoneHtml, setupHtml } from '../src/pages';
+import { OLD_CONNECTOR_KEYS, OLD_CONNECTOR_MINE, OLD_CONNECTOR_NAME, guideText, keyName, keysHtml, setupDoneHtml, setupHtml } from '../src/pages';
 import { LOOKUP_LANES, classRoster } from '../src/classRoster';
 import type { ILogRow } from '../../src/webparts/reportSorter/services/activities';
 import { toolsOf } from '../src/mcp';
@@ -2380,7 +2380,7 @@ test('예전 커넥터 키 알아보기: via 없음 + 이름표 끝 커넥터 + 
   assert.ok(Date.parse(OLD_CONNECTOR_BEFORE) > Date.parse('2026-12-15T23:00:00+09:00'));
 });
 
-test('예전 커넥터 키: 내 키·/keys 목록에 표시, 같은 분이 다시 연결하면 그 키만 지움(다른 분·다른 이름표·메일로만 찾은 키는 둠, R8F-4)', async () => {
+test('예전 커넥터 키: 내 키·/keys 목록에 표시만, 같은 분이 다시 연결해도 지우지 않음(R8F-4, 10회차 R10C-3)', async () => {
   const hooks = {
     ...realPathHooks({ admin: true, roster: true }),
     checkCreator: async () => ({ email: 'me@x', name: '가상선생', oid: 'oid-1', admin: true }),
@@ -2418,7 +2418,7 @@ test('예전 커넥터 키: 내 키·/keys 목록에 표시, 같은 분이 다�
     const c = await connectFlow(base, 'admin');
     assert.ok(c.token);
     const alive = async (k: string): Promise<number> => (await fetch(`${base}/v1/key`, { headers: { Authorization: `Bearer ${k}` } })).status;
-    assert.equal(await alive(mineOld.key), 401, '같은 분·같은 이름표의 예전 커넥터 키는 지움');
+    assert.equal(await alive(mineOld.key), 200, '같은 분·같은 이름표라도 2.3.6 키는 어느 Claude 연결 것인지 몰라 지우지 않음(표시만, R10C-3)');
     assert.equal(await alive(otherName.key), 200, '이름표가 다르면 둠(표시만)');
     assert.equal(await alive(otherPerson.key), 200, '다른 분 키는 둠');
     assert.equal(await alive(noOid.key), 200, '메일로만 찾은 옛 키는 둠');
@@ -2428,7 +2428,7 @@ test('예전 커넥터 키: 내 키·/keys 목록에 표시, 같은 분이 다�
 });
 
 // ── 9회차(R9C-6): 다시 연결할 때 지우는 키는 새 키보다 먼저 만든 키만, 기록에 clientId가 있으면 같은 clientId만 ──
-test('다시 연결: 새 키보다 나중에 만든 키·다른 clientId가 적힌 키는 두고, 먼저 만든 같은 클라이언트 키·2.3.6 키만 지움(R9C-6)', async () => {
+test('다시 연결: 먼저 만든 같은 클라이언트 키만 지우고, 새 키보다 나중에 만든 키·다른 클라이언트 키·2.3.6 키는 둠(R9C-6, R10C-3)', async () => {
   const hooks = {
     ...realPathHooks({ admin: true, roster: true }),
     checkCreator: async () => ({ email: 'me@x', name: '가상선생', oid: 'oid-1', admin: true }),
@@ -2453,11 +2453,11 @@ test('다시 연결: 새 키보다 나중에 만든 키·다른 clientId가 적�
     // 같은 클라이언트지만 이번 키보다 나중에 만든 키(거의 동시에 한 다른 연결): 둠
     const later = await mk({ via: 'connector', clientId });
     await patch(later.key, { createdAt: '2099-01-01T00:00:00.000Z' });
-    // 2.3.6 키(clientId 없음): 지움
+    // 다른 Claude 연결(다른 클라이언트)이 먼저 만든 커넥터 키: 둠
+    const otherClient = await mk({ via: 'connector', clientId: 'other-client' });
+    await patch(otherClient.key, { createdAt: '2026-01-02T01:00:00.000Z' });
+    // 2.3.6 키(via·clientId 없음, 같은 분·같은 이름표): 어느 연결 것인지 몰라 둠(R10C-3)
     const oldMine = await oldStyleKey(st, book, { email: 'me@x', oid: 'oid-1', label: 'Claude 커넥터' });
-    // 2.3.6 키지만 기록에 다른 clientId가 적힘: 둠
-    const oldOther = await oldStyleKey(st, book, { email: 'me@x', oid: 'oid-1', label: 'Claude 커넥터' });
-    await patch(oldOther.key, { clientId: 'other-client' });
 
     const verifier = 'v'.repeat(50);
     const challenge = createHash('sha256').update(verifier).digest('base64url');
@@ -2471,19 +2471,26 @@ test('다시 연결: 새 키보다 나중에 만든 키·다른 clientId가 적�
     const alive = async (k: string): Promise<number> => (await fetch(`${base}/v1/key`, { headers: { Authorization: `Bearer ${k}` } })).status;
     assert.equal(await alive(earlier.key), 401, '먼저 만든 같은 클라이언트 키는 지움');
     assert.equal(await alive(later.key), 200, '이번 키보다 나중에 만든 키는 둠(동시에 두 번 연결해도 둘 다 끊기지 않게)');
-    assert.equal(await alive(oldMine.key), 401, '같은 분·같은 이름표의 2.3.6 키는 지움');
-    assert.equal(await alive(oldOther.key), 200, '기록에 다른 clientId가 적힌 키는 둠');
+    assert.equal(await alive(otherClient.key), 200, '다른 클라이언트의 커넥터 키는 둠');
+    assert.equal(await alive(oldMine.key), 200, '2.3.6 키는 지우지 않음(표시만)');
     assert.equal(await alive(c.token!), 200);
   });
 });
 
-test('내 키·/keys 글: 2.3.6 커넥터 키는 저절로 지워지는 조건과 지금 쓰는 키면 지우지 말라는 말, 메일로 찾은 옛 키는 다른 말(R9U-8)', () => {
+test('내 키·/keys 글: 2.3.6 커넥터 키는 한 이름으로, 저절로 지워지지 않음과 지금 쓰고 있을 수 있다는 경고를 둘 다에, 메일로 찾은 옛 키는 다른 말(R9U-8, R10U-8)', () => {
   const page = keysHtml(false, { session: 's'.repeat(24), name: '김○○', email: 't000@example.com' });
-  assert.doesNotMatch(page, /다시 연결했으면 지워도 됨/);
-  assert.match(page, /앱 2\.3\.6 때 만든 커넥터 키\(본인이 이름표가 같은 커넥터를 다시 연결하면 저절로 지워짐\)/);
+  assert.doesNotMatch(page, /다시 연결했으면 지워도 됨|저절로 지워짐\)/);
+  assert.ok(page.indexOf(OLD_CONNECTOR_KEYS) >= 0);
+  assert.match(OLD_CONNECTOR_KEYS, /^앱 2\.3\.6 때 만든 Claude 커넥터 키로 보임\(다시 연결해도 저절로 지워지지 않음\. 그 선생님이 지금 이 키로 Claude를 쓰고 있을 수 있으니, 쓰지 않는 것이 확실할 때만 지우기\)$/);
+  // 커넥터 키를 지울 때는 '키를 새로 만들기'가 아니라 커넥터 다시 연결
+  assert.match(page, /Claude에서 커넥터를 다시 연결해야 합니다/);
   const done = setupDoneHtml(false, { manage: 'm1' });
   assert.match(done, /메일 주소로 찾은 옛 키/);
-  assert.match(done, /지금 이 키로 Claude를 쓰고 있으면 지우지 마세요/);
+  assert.ok(done.indexOf(OLD_CONNECTOR_MINE) >= 0);
+  assert.match(OLD_CONNECTOR_MINE, /지금 이 키로 Claude를 쓰고 있을 수 있으니, 쓰지 않는 것이 확실할 때만 지우세요/);
+  // 부르는 이름은 하나
+  for (const t of [OLD_CONNECTOR_KEYS, OLD_CONNECTOR_MINE]) assert.ok(t.startsWith(OLD_CONNECTOR_NAME));
+  assert.doesNotMatch(page + done, /앱 2\.3\.6 때 만든 커넥터 키|저절로 지워집니다\. 지금/);
   assert.doesNotMatch(done, /예전 키\(메일 주소로 찾음\)|다시 연결했으면 지워도 됨/);
 });
 
