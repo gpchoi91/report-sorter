@@ -332,7 +332,8 @@ describe('문서(12회차 g5)', () => {
     expect(yml.split('TeamMember.ReadWrite.All').length - 1).toBe(2); // 맨 위 주석과 실행 요약
     expect(readSrc('components/AdminGuide.tsx')).toContain('<b>TeamMember.ReadWrite.All</b>(관리자 동의 필요)');
     const rec = handoverFacts({ rootFolder: '보고서', dataFolder: 'D', appRootFolder: 'R' }).find((f) => f.label === '운영 배포 기록(확인 줄)')!;
-    expect(rec.value).toContain('TeamMember.ReadWrite.All 더하고 관리자 동의 허용(운영 배포 순서 ⓪-2, 팀에 구성원 넣기): (동의한 날을 손으로 적기)');
+    // 13회차 R13F-1: 두 권한·점검 표 확인까지 적음
+    expect(rec.value).toContain('TeamMember.ReadWrite.All과 Team.ReadBasic.All 더하고 관리자 동의 허용(운영 배포 순서 ⓪-2, 팀에 구성원 넣기. 점검·정보 ‘🔑 앱 권한’ 표에서 ‘✅ 있음’ 확인): (동의한 날을 손으로 적기)');
   });
   it('R12F-2 다음 버전에서 바뀐 것: 버전 숫자 없이, 체크리스트·인수인계·README에', () => {
     for (const w of ['‘; ’', '단체 채팅', '팀에 구성원 넣기', '‘수업’ 형식', '대진고등학교', '새 창으로', '바깥 링크', '🚫 학생을 넣을 수 없는 팀', '바꾼 칸만 저장', 'confirm'])
