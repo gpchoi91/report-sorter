@@ -23,6 +23,7 @@ import { logKind } from '../services/participants';
 import { FeatureIntro, FeaturePivot, FeatureTitle, Guide, useFirstTab } from './Guide';
 import { copyText, useConfirm, useCopyFallback } from './Confirm';
 import { buildZip } from '../services/zip';
+import { saveBlob } from '../services/download';
 
 interface IProps {
   data: IAppData;
@@ -50,17 +51,6 @@ async function collectFiles(
     else out.push({ path: `${prefix}${c.name}`, item: c });
   }
   return out;
-}
-
-function saveBlob(blob: Blob, name: string): void {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = name;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
 
 /** 이보다 크면 받기 전에 확인을 받는다 */

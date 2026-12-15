@@ -50,7 +50,7 @@ export function StudentExportButton(props: { data: IAppData; graph: Graph; confi
     setMsg(undefined);
     try {
       const r = await buildStudentExport(props.graph, props.config, props.data, undefined, scope);
-      const hint = saveBlob(new Blob([r.buf], { type: XLSX_TYPE }), r.name);
+      const hint = saveBlob(new Blob([r.buf], { type: XLSX_TYPE }), r.name, { note: false });
       audit('lookup', all ? '전체 재학생 정보 엑셀 받기' : '우리 반 학생 정보 엑셀 받기', r.count);
       setMsg(exportDoneMsg(r.name, r.count, hint, r.notes));
     } catch (e) {

@@ -727,10 +727,12 @@ describe('2.4.x 3회차 인수인계: 3회차에 바뀐 내용이 체크리스�
     expect(g).toContain('{GRANT_FILE}');
   });
 
-  it('연수증 확인 판정: 화면 꼬리표 글과 같고, 명단 보호 전 확인은 인정한다고 쓴다', () => {
+  it('연수증 확인 판정: 화면 꼬리표 글과 같고, 확인 보류는 확인 완료로 세지 않는다고 쓴다(R3C-1)', () => {
     const t = all('trainingDepts');
     const ui = comp('TrainingManage.tsx');
-    ['예전 담당자가 확인함', '명단 보호 전에 남긴 확인', '담당자 명단 확인 전이라 판정을 미룸', '다시 확인 필요'].forEach((w) => {
+    expect(t).toContain('확인 완료로 세지 않습니다');
+    expect(t).not.toContain('확인할 기록이 없어 그대로 인정합니다');
+    ['예전 담당자가 확인함', '명단 보호 전에 남긴 확인', '확인 보류', '담당자 명단 확인 전이라 판정을 미룸', '다시 확인 필요'].forEach((w) => {
       expect(t).toContain(w);
       expect(ui).toContain(w);
     });

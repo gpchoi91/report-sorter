@@ -80,6 +80,13 @@ function useClassFileLock(p: { data: IAppData; graph: Graph; config: IAppConfig 
   return note;
 }
 
+/**
+ * 지난 학년도 반 파일은 관리자만 본다(R2F-5). 3월에 지난해 담임이 이어 봐야 할 때 할 일(R3F-15).
+ * 손으로 넣은 분은 앱 권한 기록에 없어 앱이 빼지 않는다(R2C-4, '앱이 넣지 않은 사람'으로 알림)
+ */
+export const PAST_CLASS_FILES_NOTE =
+  "지난 학년도 학생 정보 파일(생년월일·전화·상담 기록)은 명단 학년도가 바뀌면 관리자만 열 수 있습니다. 지난해 담임이 이어 봐야 하면 관리자가 필요한 파일을 내려받아 전해 주거나, '우리 반' 폴더의 그 파일에 SharePoint '액세스 관리'에서 그 선생님께 직접 권한을 주세요(앱이 넣지 않은 분이라 앱은 빼지 않고 '앱이 넣지 않은 사람'으로 알리기만 합니다).";
+
 export function AdminMyClass(props: { data: IAppData; graph: Graph; config: IAppConfig; onGoSwap?: (year: number) => void; onSettings?: (s: IAppSettings) => void }): React.ReactElement {
   const { data, graph } = props;
   // 2월(학년도 바뀌기 전)에 새 학년도 자료를 미리 올릴 수 있게 학년도를 고른다
@@ -179,7 +186,10 @@ export function AdminMyClass(props: { data: IAppData; graph: Graph; config: IApp
       </fieldset>
       <h3 className={styles.sectionTitle}>👤 학생 몇 명만 올리기(학생 정보·수강·동아리)</h3>
       {past ? (
-        <p className={styles.muted}>지난 학년도 자료는 바꾸지 않습니다.</p>
+        <>
+          <p className={styles.muted}>지난 학년도 자료는 바꾸지 않습니다.</p>
+          <p className={styles.muted}>🔒 {PAST_CLASS_FILES_NOTE}</p>
+        </>
       ) : (
         <AdminMidYear data={data} graph={graph} config={props.config} year={year} rosterYear={rosterYear} rosterStale={rosterStale} rosterGuess={!!ry.guess} rosterSwitched={rosterSwitchedFor(data, rosterYear)} onSettings={props.onSettings} onBusy={onMidBusy} />
       )}

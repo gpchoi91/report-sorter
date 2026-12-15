@@ -15,7 +15,7 @@ import { createRoot, Root } from 'react-dom/client';
 import { act as legacyAct } from 'react-dom/test-utils';
 import { MessageBarType } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
-import { RECHECK_ICON, ReviewFlagNote, SELF_REVIEW_NOTE, zipDoneText } from './TrainingManage';
+import { HOLD_ICON, RECHECK_ICON, ReviewFlagNote, SELF_REVIEW_NOTE, holdNoteText, nameOnlyText, zipDoneText } from './TrainingManage';
 import { exportDoneMsg } from './StudentExport';
 import { dropSkippedNotice, dupFilesNotice } from './UploadView';
 import { classLockViewers } from './AdminMyClass';
@@ -54,10 +54,27 @@ describe('R2U-7 확인 표시 꼬리표', () => {
     expect(render(<ReviewFlagNote flag="before" st="ok" />).textContent).toContain('명단 보호 전');
     act(() => root!.unmount());
     root = undefined;
-    expect(render(<ReviewFlagNote flag="hold" st="redo" />).textContent).toContain('판정을 미룸');
+    // 확인 보류는 확인 완료로 세지 않아 '제출' 칸에 보인다(R3C-1)
+    expect(render(<ReviewFlagNote flag="hold" st="submitted" />).textContent).toBe(`${HOLD_ICON} 확인 보류: 담당자 명단 확인 전이라 판정을 미룸`);
+    act(() => root!.unmount());
+    root = undefined;
+    expect(render(<ReviewFlagNote flag="early" st="submitted" />).textContent).toContain(`${RECHECK_ICON} 다시 확인 필요 (명단 보호 전 표시`);
     act(() => root!.unmount());
     root = undefined;
     expect(render(<ReviewFlagNote flag="recheck" st="ok" />).textContent).toBe('');
+  });
+  it('R3U-11 확인 보류 안내는 누가 무엇을 하면 풀리는지 상태마다 다르게 말한다', () => {
+    expect(holdNoteText(2, 'absent')).toContain("기본 관리자가 ⚙️ 관리 › 담당자·권한에서 '명단 옮기기 확인'");
+    expect(holdNoteText(2, 'untrusted')).toContain('명단 옮기기 확인');
+    expect(holdNoteText(2, 'error')).toContain('잠깐 읽지 못했');
+    expect(holdNoteText(2, 'error')).not.toContain('명단 옮기기 확인');
+    expect(holdNoteText(2, 'record')).toContain('잠시 뒤 이 화면을 다시 열어');
+    expect(holdNoteText(2, 'absent')).toContain('확인 완료로 세지 않았습니다');
+  });
+  it('R3U-4 이름만 적힌 담당자는 이 화면의 담당자 변경으로 안내', () => {
+    const t = nameOnlyText(['가']);
+    expect(t).toContain("'👥 담당자 변경'");
+    expect(t).not.toContain('관리 › 담당자·권한');
   });
 });
 
