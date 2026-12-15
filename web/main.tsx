@@ -9,6 +9,7 @@ import { Graph } from '../src/webparts/reportSorter/services/graph';
 import { IAppConfig, envConfig } from '../src/webparts/reportSorter/services/config';
 import { isTestEnv, setAppEnv, setWebClientId } from '../src/webparts/reportSorter/services/env';
 import { APP_VERSION, NEW_VERSION_TEXT } from '../src/webparts/reportSorter/services/version';
+import { setAppHost } from '../src/webparts/reportSorter/services/versionCheck';
 import { IGuardLog, guardLogs, onGuardLog } from '../src/webparts/reportSorter/services/testGuard';
 import { app, nestedAppAuth } from '@microsoft/teams-js';
 import { MsalTokenProvider, initTeams, loadWebConfig, loginErrorText } from './auth';
@@ -16,6 +17,8 @@ import { SINGLE_APP_IDS, SINGLE_APPS, singleAppOf } from '../src/webparts/report
 
 // 테스트 주소(…/staging/)는 VITE_APP_ENV=test 로 빌드한다(.github/workflows/pages.yml)
 setAppEnv(import.meta.env.VITE_APP_ENV === 'test' ? 'test' : 'production');
+// 깃허브 페이지 웹 앱: 자기 자신이 운영(또는 테스트) 웹 앱이라 sppkg와 버전 비교는 하지 않는다(versionCheck.ts)
+setAppHost('web');
 if (isTestEnv()) document.title = `[테스트] ${document.title}`;
 
 /** 기능 하나만 여는 전용 Teams 앱(?app=chat = 「선생님께 채팅」 앱, teams/chat-app/manifest.json) */
