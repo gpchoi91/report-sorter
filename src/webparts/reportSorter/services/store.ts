@@ -60,6 +60,8 @@ export interface IJsonTag {
   eTag: string;
   /** eTag를 못 받았을 때 읽은(또는 쓴) 내용의 지문 */
   sum?: string;
+  /** 서버가 적은 그 판의 고친 시각(lastModifiedDateTime, 있을 때만). 기기 시계 대신 견줄 때(W-23) */
+  at?: string;
 }
 
 /** 내용 지문(같은 내용이면 같은 값). eTag가 없을 때 그사이 바뀌었는지 견주는 데만 쓴다 */
@@ -105,7 +107,8 @@ async function itemOf(graph: Graph, loc: IStoreLocation, rel: string): Promise<I
   return loc.folderId ? graph.childAt(loc.driveId, loc.folderId, rel) : graph.getItemByPath(loc.driveId, `${loc.path}/${rel}`);
 }
 
-const tagOf = (it: IDriveItem | undefined): IJsonTag | undefined => (it && it.id && it.eTag ? { itemId: it.id, eTag: it.eTag } : undefined);
+const tagOf = (it: IDriveItem | undefined): IJsonTag | undefined =>
+  it && it.id && it.eTag ? { itemId: it.id, eTag: it.eTag, ...(it.lastModifiedDateTime ? { at: it.lastModifiedDateTime } : {}) } : undefined;
 
 /**
  * 판(eTag)과 함께 읽는다. 판을 먼저 읽고 내용을 읽으므로, 그 사이에 바뀌면 판이 옛것이 되어 다음 쓰기가 충돌로 멈춘다(덮어쓰지 않음).
@@ -197,34 +200,48 @@ export async function updateJson<T>(
   throw new StoreConflictError(rel);
 }
 
+/** 판 목록에서 지금 판을 뺀 지난 판(판 번호가 가장 큰 것이 지금 판, 목록 순서에 기대지 않는다) */
+function oldVersionIds(list: { id: string }[]): string[] {
+  const num = (id: string): number => {
+    const n = parseFloat(id);
+    return isFinite(n) ? n : -1;
+  };
+  return list
+    .filter((v) => v && typeof v.id === 'string' && v.id !== 'current')
+    .sort((a, b) => num(b.id) - num(a.id))
+    .slice(1)
+    .map((v) => v.id);
+}
+
 /**
  * 파일의 지난 판(버전 기록)을 지운다(지금 판만 남김). 지운 내용이 판 기록에 남아 다른 분이 볼 수 있을 때 쓴다(R1F-6).
- * done = 지움, none = 지울 판이 없음, manual = 지우지 못함(권한·서버가 막음: 관리자가 SharePoint '버전 기록'에서 지워야 함)
+ * Microsoft Graph(v1.0)의 판 기능은 목록·받기·되돌리기뿐이라 지우기가 없다(R2C-13·R2F-11). 그래서 SharePoint REST의
+ * 파일 판 모음 지우기(`web/GetFileById(…)/versions/DeleteAll()`)를 쓴다. 동의 창은 띄우지 않는다(앱을 열 때 저절로 하는 일이라).
+ * 지운 뒤 판 목록을 다시 읽어 정말 줄었는지 본다.
+ * done = 지움, none = 지울 판이 없음, manual = 지우지 못함(권한·동의 없음·서버가 막음: 관리자가 SharePoint '버전 기록'에서 지워야 함)
  */
 export async function deleteOldVersions(graph: Graph, loc: IStoreLocation, rel: string): Promise<'done' | 'none' | 'manual'> {
   const it = await itemOf(graph, loc, rel);
   if (!it) return 'none';
   const base = `/drives/${loc.driveId}/items/${it.id}/versions`;
   const list = await getAllPages<{ id: string }>(graph, base);
-  // 판 번호가 가장 큰 것이 지금 판(목록 순서에 기대지 않는다)
-  const num = (id: string): number => {
-    const n = parseFloat(id);
-    return isFinite(n) ? n : -1;
-  };
-  const old = list.value
-    .filter((v) => v && typeof v.id === 'string' && v.id !== 'current')
-    .sort((a, b) => num(b.id) - num(a.id))
-    .slice(1);
-  if (!old.length) return 'none';
-  for (const v of old) {
-    try {
-      await graph.call('DELETE', `${base}/${encodeURIComponent(v.id)}`);
-    } catch {
-      // 하나라도 못 지우면(권한·지원 안 함) 나머지도 못 지울 것이라 멈춘다
-      return 'manual';
-    }
+  if (!oldVersionIds(list.value).length) return 'none';
+  try {
+    const meta = await graph.call<{ sharepointIds?: { siteUrl?: string; listItemUniqueId?: string } }>(
+      'GET',
+      `/drives/${loc.driveId}/items/${it.id}?$select=id,sharepointIds`
+    );
+    const ids = meta && meta.sharepointIds;
+    const uid = ids && ids.listItemUniqueId ? ids.listItemUniqueId.replace(/[{}]/g, '') : '';
+    // 개인 OneDrive가 아니라 학교 SharePoint 라이브러리의 파일만(사이트 주소·파일 고유 번호가 있어야 함)
+    if (!ids || !ids.siteUrl || !/^[0-9a-f-]{36}$/i.test(uid)) return 'manual';
+    await graph.sp(ids.siteUrl, 'POST', `web/GetFileById('${uid}')/versions/DeleteAll()`, undefined, undefined, true);
+  } catch {
+    return 'manual';
   }
-  return 'done';
+  // 정말 지워졌는지 다시 본다(서버가 조용히 남겼으면 관리자 안내)
+  const after = await getAllPages<{ id: string }>(graph, base).catch(() => undefined);
+  return after && !oldVersionIds(after.value).length ? 'done' : 'manual';
 }
 
 // ---------------------------------------------------------------- 선생님 한 분의 설정
@@ -253,6 +270,8 @@ export interface IUserData {
   savedMsgs?: ISavedMsg[];
   /** 옛 저장한 메시지를 이 파일에서 뺐지만 이 파일의 지난 판(옛 내용)을 아직 지우지 못함(services/savedMsgs.ts) */
   savedVersionsLeft?: boolean;
+  /** 지난 판 지우기를 마지막으로 해 보고 못 지운 때(ISO). 7일 안에는 다시 해 보지 않는다(R2C-13) */
+  savedVersionsTriedAt?: string;
   /** 부서 공간: 부서 id → 부서 공지를 마지막으로 본 때(처음 화면 '새 공지' 표시) */
   deptSeen?: { [id: string]: string };
 }
@@ -267,10 +286,49 @@ let saving: Promise<void> = Promise.resolve();
 let saveFailed = false;
 /** 내 설정 파일의 자리(읽기에 성공했을 때만) */
 let fileRef: { loc: IStoreLocation; rel: string } | undefined;
+/** 마지막으로 읽거나 쓴 내 설정 파일의 판(창을 닫을 때의 빠른 저장이 이 판일 때만 쓰게, N-4) */
+let fileTag: IJsonTag | undefined;
+/** 내 설정 파일이 깨져(JSON이 아님) 저장을 멈췄다: 자리와 계정(복구 단추용, N-5) */
+let brokenRef: { graph: Graph; loc: IStoreLocation; rel: string; account: string } | undefined;
+
+const isPlain = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+
+/** 창을 닫을 때 다른 기기가 먼저 저장해서 쓰지 못한 바뀐 칸(다음에 앱을 열 때 최신 내용에 얹는다, N-4) */
+interface IPendingUserData {
+  mine: IUserData;
+  start: IUserData;
+}
+const pendingKey = (rel: string): string => `rs-user-pending:${rel}`;
+function pendingStore(): Storage | undefined {
+  try {
+    return typeof window !== 'undefined' && window.localStorage ? window.localStorage : undefined;
+  } catch {
+    return undefined;
+  }
+}
+function keepPending(rel: string, p: IPendingUserData): void {
+  try {
+    const ls = pendingStore();
+    if (ls) ls.setItem(pendingKey(rel), JSON.stringify(p));
+  } catch {
+    /* 저장 공간이 없으면 이번 변경은 이 창에서만 */
+  }
+}
+function takePending(rel: string): IPendingUserData | undefined {
+  try {
+    const ls = pendingStore();
+    const t = ls ? ls.getItem(pendingKey(rel)) : null;
+    if (!ls || !t) return undefined;
+    ls.removeItem(pendingKey(rel));
+    const p = JSON.parse(t) as IPendingUserData;
+    return p && isPlain(p.mine) && isPlain(p.start) ? p : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 export const userFileName = (account: string): string => `사용자 설정/${account.toLowerCase().replace(/[\\/:*?"<>|#%]/g, '_')}.json`;
 
-const isPlain = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 
 /**
  * 바뀐 칸만 최신 내용에 얹는다. 다른 기기(휴대폰·PC)나 다른 관리자가 바꾼 다른 칸은 그대로 둔다.
@@ -312,31 +370,132 @@ export async function readText(graph: Graph, loc: IStoreLocation, rel: string): 
   }
 }
 
-/** 앱을 열 때 한 번: 폴더의 내 설정 파일을 읽어 둔다(없으면 빈 설정). 읽기가 실패하면 저장하지 않는다(덮어쓰기 방지) */
+/** 백업 파일 이름: '사용자 설정/a@b.kr.json' → '사용자 설정/a@b.kr.손상-20261214-093000.json.bak' */
+export function brokenBackupName(rel: string, at: Date = new Date()): string {
+  const p = (n: number): string => (n < 10 ? '0' : '') + n;
+  const stamp = `${at.getFullYear()}${p(at.getMonth() + 1)}${p(at.getDate())}-${p(at.getHours())}${p(at.getMinutes())}${p(at.getSeconds())}`;
+  return `${rel.replace(/\.json$/i, '')}.손상-${stamp}.json.bak`;
+}
+
+/** 깨진 JSON 파일인지(읽기에서 난 오류로 판정) */
+export function isBrokenJson(e: unknown): boolean {
+  return e instanceof SyntaxError || (!!e && typeof e === 'object' && (e as { name?: string }).name === 'SyntaxError');
+}
+
+/**
+ * 깨진 파일의 내용을 같은 폴더에 '.bak'으로 따로 보관한다(같은 이름이 있으면 새 이름). 보관한 상대 경로를 돌려준다(파일이 없으면 undefined).
+ * 보관하지 못하면 오류를 그대로 던진다(그때는 새로 만들지 않아야 깨진 내용이라도 잃지 않는다)
+ */
+export async function backupBrokenFile(graph: Graph, loc: IStoreLocation, rel: string, at: Date = new Date()): Promise<string | undefined> {
+  const text = await readText(graph, loc, rel);
+  if (text === undefined) return undefined;
+  const b = new TextEncoder().encode(text);
+  const buf = b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer;
+  const bak = brokenBackupName(rel, at);
+  if (loc.folderId) await graph.uploadIn(loc.driveId, loc.folderId, bak, buf, 'rename');
+  else await graph.upload(loc.driveId, `${loc.path}/${bak}`, buf, 'rename');
+  return bak;
+}
+
+/**
+ * 앱을 열 때 한 번: 폴더의 내 설정 파일을 판(eTag)과 함께 읽어 둔다(없으면 빈 설정).
+ * 읽기가 실패하면 저장하지 않는다(덮어쓰기 방지). 파일이 깨졌으면(JSON이 아님) 저장을 멈추고 userFileBroken()으로 알린다(N-5).
+ * 저장은 판을 보고 쓴다(N-4): 그사이 다른 기기가 저장했으면 다시 읽어 바뀐 칸만 얹는다.
+ */
 export async function initUserData(graph: Graph, loc: IStoreLocation, account: string): Promise<void> {
   const rel = userFileName(account);
   // 다시 불러오기 직전에 바꾼 것(0.8초 저장 대기 중)이 새로 읽은 내용에 덮여 사라지지 않게 먼저 보낸다
   if (timer) flush();
   await saving;
+  brokenRef = undefined;
   try {
-    cache = (await readJson<IUserData>(graph, loc, rel)) || {};
-    base = cache;
+    const r = await readJsonTagged<IUserData>(graph, loc, rel);
+    const read = isPlain(r.value) ? (r.value as IUserData) : {};
+    cache = read;
+    base = read;
+    fileTag = r.tag;
     fileRef = { loc, rel };
     saver = async (d, quick) => {
-      // 창을 닫는 중(quick)에는 읽을 틈이 없어 마지막으로 맞춘 내용에 바로 얹어 한 번만 쓴다
-      const latest = quick ? base : (await readJson<IUserData>(graph, loc, rel)) || {};
-      const next = mergeChanged(d, base, latest);
-      await writeJson(graph, loc, rel, next);
-      // eslint-disable-next-line require-atomic-updates
-      base = next;
-      cache = mergeChanged(cache, d, next);
+      if (quick) {
+        // 창을 닫는 중(quick)에는 읽을 틈이 없다: 마지막으로 맞춘 판일 때만 쓴다.
+        // 그사이 다른 기기가 저장했으면(충돌) 덮지 않고 바뀐 칸을 이 기기에 남겨 다음에 얹는다
+        const next = mergeChanged(d, base, base);
+        try {
+          // eslint-disable-next-line require-atomic-updates
+          fileTag = await writeJsonIf(graph, loc, rel, next, fileTag);
+        } catch (e) {
+          if (isStoreConflict(e)) {
+            keepPending(rel, { mine: d, start: base });
+            return;
+          }
+          throw e;
+        }
+        // eslint-disable-next-line require-atomic-updates
+        base = next;
+        cache = mergeChanged(cache, d, next);
+        return;
+      }
+      for (let n = 0; ; n++) {
+        const latest = await readJsonTagged<IUserData>(graph, loc, rel);
+        const next = mergeChanged(d, base, isPlain(latest.value) ? (latest.value as IUserData) : {});
+        try {
+          fileTag = await writeJsonIf(graph, loc, rel, next, latest.tag);
+        } catch (e) {
+          // 읽고 쓰는 사이 다른 기기가 저장: 다시 읽어 얹는다(세 번까지)
+          if (isStoreConflict(e) && n < 2) continue;
+          throw e;
+        }
+        // eslint-disable-next-line require-atomic-updates
+        base = next;
+        cache = mergeChanged(cache, d, next);
+        return;
+      }
     };
-  } catch {
+    // 지난번 창을 닫을 때 쓰지 못한 바뀐 칸이 있으면 지금 내용에 얹어 저장한다
+    const p = takePending(rel);
+    if (p) {
+      const merged = mergeChanged(p.mine, p.start, cache);
+      if (JSON.stringify(merged) !== JSON.stringify(cache)) {
+        cache = merged;
+        save();
+      }
+    }
+  } catch (e) {
     cache = {};
     base = {};
     saver = undefined;
     fileRef = undefined;
+    fileTag = undefined;
+    // 깨진 JSON(SyntaxError): 저장은 멈추고 화면에 알려 복구할 수 있게
+    if (isBrokenJson(e)) brokenRef = { graph, loc, rel, account };
   }
+}
+
+/** 내 설정 파일이 깨져 저장을 멈췄는지(화면에 "설정 파일이 손상되어 저장하지 못합니다"와 복구 단추, N-5) */
+export function userFileBroken(): boolean {
+  return !!brokenRef;
+}
+
+/** 저장할 수 없는 까닭(화면 안내). 저장할 수 있으면 undefined */
+export function userSaveProblem(): string | undefined {
+  if (brokenRef) return '내 설정 파일이 손상되어 바꾼 설정을 저장하지 못합니다(이 창에서만 유지). ‘설정 파일 고치기’를 누르면 손상된 파일을 따로 보관하고 새로 만듭니다.';
+  if (!saver) return '지금은 설정을 저장할 수 없어 이 창에서만 유지됩니다.';
+  if (saveFailed) return '설정을 저장하지 못했습니다(인터넷·권한 확인). 이 창에서만 유지됩니다.';
+  return undefined;
+}
+
+/**
+ * 깨진 내 설정 파일 고치기(N-5): 깨진 내용을 같은 폴더에 '.bak'으로 따로 보관한 뒤, 이 창에서 바꾼 설정으로 새 파일을 만들고 다시 읽는다.
+ * 보관하지 못하면 새로 만들지 않는다(깨진 내용이라도 잃지 않게). 고쳤으면 true
+ */
+export async function repairUserFile(): Promise<boolean> {
+  const b = brokenRef;
+  if (!b) return false;
+  await backupBrokenFile(b.graph, b.loc, b.rel);
+  const keep = cache;
+  await writeJson(b.graph, b.loc, b.rel, keep);
+  await initUserData(b.graph, b.loc, b.account);
+  return !brokenRef && !!saver;
 }
 
 /** 내 설정 파일의 자리(못 읽었거나 저장을 멈췄으면 undefined) */

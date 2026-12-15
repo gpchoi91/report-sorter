@@ -1,10 +1,10 @@
 import * as React from 'react';
-import { MessageBar, MessageBarType, TextField } from '@fluentui/react';
+import { MessageBar, MessageBarType, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
-import { Graph, isStatus } from '../services/graph';
+import { Graph, friendlyError, isStatus } from '../services/graph';
 import { IAppData, IAppSettings, saveSettingsAs } from '../services/config';
 import { safeUrl } from '../services/safeUrl';
-import { makeWeekPdf, uploadWeekAttachment, weekRangeText, withWp, wordFolder, wpPostFailText, wpPostHtml, wpPostTitle, wpSettings } from '../services/weeklyPlan';
+import { makeWeekPdf, uploadWeekAttachment, weekRangeText, withWp, wordFolder, wpPostFail, wpPostHtml, wpPostTitle, wpSettings } from '../services/weeklyPlan';
 import { sanitizeWp } from './wpHtml';
 import { Sheet } from './Sheet';
 import { useConfirm } from './Confirm';
@@ -52,7 +52,9 @@ export function PostSheet(
   const [image, setImage] = React.useState<(IBannerImage & { dataUrl: string; name: string }) | undefined>();
   const [over, setOver] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
-  const [msg, setMsg] = React.useState<{ ok: boolean; text: string } | undefined>();
+  /** 결과 막대: ok = 올렸음(초록), warn = 고칠 것 안내(노랑), err = 못 올림(빨강, admin = 관리자용 자세히). 진행 중은 progress(돌림표, R2U-16) */
+  const [msg, setMsg] = React.useState<{ level: 'ok' | 'warn' | 'err'; text: string; admin?: string } | undefined>();
+  const [progress, setProgress] = React.useState<string | undefined>();
   const [done, setDone] = React.useState(false);
   const [chEdit, setChEdit] = React.useState(false);
   /** 이미 올린 첨부(다시 누를 때 같은 파일을 또 올려 '이름 1'로 쌓이지 않게, W-16) */
@@ -73,7 +75,7 @@ export function PostSheet(
     if (!f) return;
     if (f.type && f.type.indexOf('image/') !== 0) {
       setMsg({
-        ok: false,
+        level: 'warn',
         text: '그림 파일(jpg, png 등)만 배너 이미지로 쓸 수 있습니다.'
       });
       return;
@@ -83,7 +85,7 @@ export function PostSheet(
       setImage({ ...im, name: f.name });
       setMsg(undefined);
     } catch (e) {
-      setMsg({ ok: false, text: (e as Error).message });
+      setMsg({ level: 'warn', text: friendlyError(e) });
     }
   };
   const onPaste = (e: React.ClipboardEvent): void => {
@@ -115,7 +117,7 @@ export function PostSheet(
       // 올리는 때의 Word로 PDF를 새로 만든다(선생님들이 고칠 수 없게 Word 대신 PDF 링크)
       let pdfUrl: string | undefined;
       if (withPdf && f) {
-        setMsg({ ok: true, text: 'PDF 파일을 만드는 중...' });
+        setProgress('PDF 파일을 만드는 중...');
         const pdf = await makeWeekPdf(graph, f, p.monday);
         if (!pdf) throw new Error('이 주 Word 파일이 없어 PDF를 만들 수 없습니다.');
         pdfUrl = safeUrl(pdf.webUrl);
@@ -132,7 +134,7 @@ export function PostSheet(
           continue;
         }
         failFile = x.name;
-        setMsg({ ok: true, text: `첨부파일 올리는 중... (${x.name})` });
+        setProgress(`첨부파일 올리는 중... (${x.name})`);
         const it = await uploadWeekAttachment(graph, f, p.monday, x.name, await x.arrayBuffer());
         const id = attachmentId(it.eTag);
         if (!id) throw new Error(`첨부 정보를 만들지 못했습니다: ${x.name}`);
@@ -142,7 +144,7 @@ export function PostSheet(
       }
       failFile = undefined;
       step = 'post';
-      setMsg(undefined);
+      setProgress('채널에 올리는 중...');
       const body = wpPostHtml({ text, viewUrl: withView ? viewUrl : undefined, pdfUrl });
       const r = await postToChannel(graph, channel, body, {
         title: title.trim() || undefined,
@@ -151,7 +153,7 @@ export function PostSheet(
       });
       const how = r === 'bannerImage' ? '배너 이미지와 함께' : r === 'bannerInlineImage' ? '색 배너에 이미지를 본문으로 넣어' : r === 'banner' ? '색 배너로' : '일반 게시로';
       setMsg({
-        ok: true,
+        level: 'ok',
         text: test ? `테스트라 나와의 채팅으로 보냈습니다(${how}).` : `'${channel.channelName}' 채널에 ${how} 올렸습니다.`
       });
       setDone(true);
@@ -159,9 +161,11 @@ export function PostSheet(
       // 권한 오류면 토큰에 채널 글쓰기 권한이 있는지 함께 알려 준다(학적변동 화면과 같은 진단)
       const forbidden = step === 'post' && (isStatus(e, 403) || /403|Forbidden|denied|consent|Privilege/i.test((e as Error).message || ''));
       const scopes = forbidden ? await graph.grantedScopes(CHANNEL_SCOPES).catch(() => undefined) : undefined;
-      setMsg({ ok: false, text: wpPostFailText(step, e, scopes, failFile) });
+      const fail = wpPostFail(step, e, scopes, failFile);
+      setMsg({ level: 'err', text: fail.text, admin: fail.admin });
     } finally {
       setBusy(false);
+      setProgress(undefined);
     }
   };
 
@@ -291,9 +295,16 @@ export function PostSheet(
           <Html html={html} />
           {files.length > 0 && <div className={styles.muted}>📎 {files.map((x) => x.name).join(', ')}</div>}
         </div>
+        {progress && <Spinner size={SpinnerSize.small} label={progress} labelPosition="right" />}
         {msg && (
-          <MessageBar messageBarType={msg.ok ? MessageBarType.success : MessageBarType.warning} isMultiline>
+          <MessageBar messageBarType={msg.level === 'ok' ? MessageBarType.success : msg.level === 'err' ? MessageBarType.error : MessageBarType.warning} isMultiline>
             {msg.text}
+            {msg.admin && (
+              <details>
+                <summary>관리자용 자세히</summary>
+                {msg.admin}
+              </details>
+            )}
           </MessageBar>
         )}
       </div>

@@ -10,6 +10,7 @@ import { shortName } from '../services/classify';
 import { isoDate } from '../services/dates';
 import { IStoredCal, hasCalendar, loadCalendarEvents, splitEventNames, storedCalLoader } from '../services/schoolCal';
 import {
+  IWpConflictText,
   IWpDept,
   IWpEntry,
   WP_DAYS,
@@ -34,6 +35,7 @@ import {
   folderItem,
   isFileLocked,
   isWeekReadError,
+  wpConflictText,
   makeWeekPdf,
   weekPdfRelPath,
   listWeeks,
@@ -77,6 +79,10 @@ import { IChannelRef } from '../services/enrollment';
 import { PostSheet } from './WpPostSheet';
 
 type Tab = 'table' | 'dept' | 'day' | 'archive' | 'write' | 'settings';
+
+/** 결과 막대 단계: ok = 됨(초록), warn = 일부만 됨·알림(노랑), err = 안 됨(빨강, R2U-13) */
+type WpMsgLevel = 'ok' | 'warn' | 'err';
+const wpBarType = (l: WpMsgLevel): MessageBarType => (l === 'ok' ? MessageBarType.success : l === 'err' ? MessageBarType.error : MessageBarType.warning);
 
 /** 학사 일정(날짜 → 일정 이름들) */
 type WeekEvents = { [date: string]: string[] };
@@ -323,7 +329,7 @@ export function WeeklyPlanView(props: IProps): React.ReactElement {
                   if (w) w.location.href = u;
                 } catch (e) {
                   if (w) w.close();
-                  setErr(`PDF를 만들지 못했습니다. ${(e as Error).message || ''}`);
+                  setErr(`PDF를 만들지 못했습니다. ${friendlyError(e)}`);
                 } finally {
                   setPdfBusy(false);
                 }
@@ -701,7 +707,7 @@ function Archive(p: { graph: Graph; data: IAppData; onOpen: (monday: string) => 
         (e) =>
           alive &&
           setFolder({
-            label: `저장 위치를 열지 못했습니다. ${(e as Error).message || ''}`,
+            label: `저장 위치를 열지 못했습니다. ${friendlyError(e)}`,
             years: {}
           })
       );
@@ -871,13 +877,14 @@ function Write(p: {
   const setSaving = (b: boolean): void => {
     saving.current = b;
   };
-  /** 저장하려는데 그사이 다른 분이 먼저 저장했음(누가·언제, 그분 내용, 그때 내 글) */
-  const [conflict, setConflict] = React.useState<{ who?: string; when?: string; theirs?: IWpEntry; mine: string } | undefined>();
+  /** 저장하려는데 그사이 먼저 저장됨(누가: 다른 분·다른 창의 나·지워짐에 맞춘 말, 앞 저장 내용, 그때 내 글, R1U-6·R2U-14) */
+  const [conflict, setConflict] = React.useState<{ info: IWpConflictText; theirs?: IWpEntry; mine: string } | undefined>();
   const [showTheirs, setShowTheirs] = React.useState(false);
   /** 다른 분 내용을 불러오며 버린 내 글(붙여 넣을 수 있게 남겨 둠, R1U-5) */
   const [myDraft, setMyDraft] = React.useState<string | undefined>();
   const [busy, setBusyState] = React.useState<string | undefined>();
-  const [msg, setMsg] = React.useState<{ ok: boolean; text: string; url?: string } | undefined>();
+  /** 결과 막대: ok = 됨(초록), warn = 내용은 저장했지만 Word만 못 바꿈 등(노랑), err = 저장 자체가 안 됨(빨강, R2U-13) */
+  const [msg, setMsg] = React.useState<{ level: WpMsgLevel; text: string; url?: string } | undefined>();
   /** 내용은 저장했는데 Word를 못 만들었음: 'Word만 다시 만들기' 단추 */
   const [wordRetry, setWordRetry] = React.useState(false);
   /** 한 주 전체 Copilot 결과와, 보낼 때의 칸 내용(그사이 고쳤는지 견줌) */
@@ -1046,12 +1053,12 @@ function Write(p: {
     setMsg(undefined);
     try {
       const e = await readEntry(graph, data, addDaysIso(monday, -7), dept.id);
-      if (!e || entryEmpty(e)) setMsg({ ok: false, text: '지난주에 쓴 내용이 없습니다.' });
+      if (!e || entryEmpty(e)) setMsg({ level: 'warn', text: '지난주에 쓴 내용이 없습니다.' });
       else if (!entryEmpty(current()) && !(await confirm('지금 칸의 내용을 지난주 내용으로 바꿀까요?', '바꾸기'))) return;
       else fill(e.days.map((c) => c.html).concat(e.note.html));
     } catch (e) {
       setMsg({
-        ok: false,
+        level: 'err',
         text: `지난주 내용을 읽지 못했습니다. ${friendlyError(e)}`
       });
     } finally {
@@ -1062,7 +1069,7 @@ function Write(p: {
     const cur = current();
     if (entryEmpty(cur)) {
       setMsg({
-        ok: false,
+        level: 'warn',
         text: '다듬을 내용이 없습니다. 먼저 칸을 채워 주세요.'
       });
       return;
@@ -1079,7 +1086,7 @@ function Write(p: {
       if (!parts) throw new Error('Copilot 답을 요일별로 나누지 못했습니다. 한 번 더 해 보세요.');
       setAi({ text: parts, srcCells });
     } catch (e) {
-      if (seq === aiSeq.current) setMsg({ ok: false, text: copilotErrorText(e) });
+      if (seq === aiSeq.current) setMsg({ level: 'err', text: copilotErrorText(e) });
     } finally {
       setBusy(undefined);
     }
@@ -1130,7 +1137,7 @@ function Write(p: {
     fill(a.text.map((t) => (t.trim() ? textToCellHtml(t) : '')));
     setAi(undefined);
     setMsg({
-      ok: true,
+      level: 'ok',
       text: 'Copilot이 다듬은 내용을 칸에 넣었습니다. 원문에 없던 사실·숫자가 들어가지 않았는지 확인한 뒤 저장해 주세요(글자 서식·그림은 빠졌을 수 있습니다).'
     });
   };
@@ -1142,7 +1149,7 @@ function Write(p: {
     const done = mine ? '저장했습니다. ' : '';
     const kept = mine ? '내용은 저장했지만 ' : '';
     try {
-      setBusy('Word 파일을 만드는 중... (Word 파일이 열려 있으면 1~2분 걸릴 수 있습니다)');
+      setBusy('Word 파일을 만드는 중...');
       const ev = await p.getEvents(monday);
       const f = await wordFolder(graph, data);
       const r = await rebuildWord({
@@ -1191,7 +1198,7 @@ function Write(p: {
     if (saving.current) return false;
     // 읽지 못했거나 읽는 중이면 저장하지 않는다(빈 칸·다른 부서 내용으로 덮어쓰기 방지)
     if (loadErr || entry === null) {
-      if (loadErr) setMsg({ ok: false, text: '이 부서 계획을 읽지 못해 저장할 수 없습니다. 위의 ‘다시 읽기’를 눌러 주세요.' });
+      if (loadErr) setMsg({ level: 'err', text: '이 부서 계획을 읽지 못해 저장할 수 없습니다. 위의 ‘다시 읽기’를 눌러 주세요.' });
       return false;
     }
     // 이 부서·주를 읽을 때의 판(다른 부서·주의 판은 쓰지 않는다)
@@ -1205,7 +1212,7 @@ function Write(p: {
     };
     const big = entryTooBig(e);
     if (big) {
-      setMsg({ ok: false, text: big });
+      setMsg({ level: 'err', text: big });
       return false;
     }
     setSaving(true);
@@ -1221,9 +1228,10 @@ function Write(p: {
       setDirty(false);
       setEntry(e);
       p.onSaved(e);
-      const w = await makeWord(e);
+      // Word에 넣을 내 부서: 서버가 매긴 판·시각을 붙여 다시 읽은 목록과 견준다(기기 시계 대신, W-23)
+      const w = await makeWord({ ...e, rev: next.eTag || undefined, revAt: next.at });
       setWordRetry(w.retry);
-      setMsg({ ok: w.ok, text: w.text, url: w.url });
+      setMsg({ level: w.ok ? 'ok' : 'warn', text: w.text, url: w.url });
       // 내용은 저장했으니(Word만 못 바꿨어도) 넘어가도 내용은 남는다
       return true;
     } catch (x) {
@@ -1232,11 +1240,11 @@ function Write(p: {
         const mine = entryAsText(e);
         const latest = await readEntryTagged(graph, data, e.monday, e.deptId).catch(() => undefined);
         const le = latest && latest.entry;
-        setConflict({ who: le && le.by, when: le ? stamp(le) : undefined, theirs: le, mine });
+        setConflict({ info: wpConflictText(le, p.myMail, le ? stamp(le) : undefined), theirs: le, mine });
         setShowTheirs(false);
         return false;
       }
-      setMsg({ ok: false, text: `저장하지 못했습니다. ${friendlyError(x)}` });
+      setMsg({ level: 'err', text: `저장하지 못했습니다. ${friendlyError(x)}` });
       return false;
     } finally {
       setSaving(false);
@@ -1251,7 +1259,7 @@ function Write(p: {
     try {
       const w = await makeWord();
       setWordRetry(w.retry);
-      setMsg({ ok: w.ok, text: w.text, url: w.url });
+      setMsg({ level: w.ok ? 'ok' : 'warn', text: w.text, url: w.url });
     } finally {
       setSaving(false);
       setBusy(undefined);
@@ -1259,17 +1267,13 @@ function Write(p: {
   };
   /** 내 글을 요일별 글자로 복사(충돌 때 다른 분 내용을 불러오기 전에) */
   const copyMine = async (text: string): Promise<void> => {
-    if (await copyText(text).catch(() => false)) setMsg({ ok: true, text: '내 글을 복사했습니다. 다른 분 내용을 불러온 뒤 필요한 곳에 붙여 넣으세요.' });
+    if (await copyText(text).catch(() => false)) setMsg({ level: 'ok', text: '내 글을 복사했습니다. 저장된 내용을 불러온 뒤 필요한 곳에 붙여 넣으세요.' });
     else showCopy('내가 쓴 내용', text);
   };
   /** 충돌 뒤: 내가 쓴 것을 버리고 다른 분이 저장한 내용을 다시 읽는다(버린 내 글은 아래 상자에 남김) */
   const reloadLatest = async (): Promise<void> => {
-    const who = conflict && conflict.who ? `${conflict.who} 선생님이` : '다른 분이';
-    if (
-      dirty.current &&
-      !(await confirm(`지금 쓴 내용은 사라지고 ${who} 저장한 내용을 불러옵니다. 내 글이 필요하면 먼저 ‘내 글 복사’를 눌러 두세요(불러온 뒤에도 아래에 잠시 남겨 둡니다). 불러올까요?`, '불러오기'))
-    )
-      return;
+    const ask = conflict ? conflict.info.reloadAsk : wpConflictText(undefined, p.myMail).reloadAsk;
+    if (dirty.current && !(await confirm(ask, '불러오기'))) return;
     const mine = conflict ? conflict.mine : entryAsText(current());
     setDirty(false);
     setReload((n) => n + 1);
@@ -1278,7 +1282,8 @@ function Write(p: {
   /** 충돌 뒤: 다른 분이 저장한 내용을 지우고 내 내용으로 저장한다(묻고 나서만) */
   const overwriteMine = async (): Promise<void> => {
     if (saving.current) return;
-    if (!(await confirm('다른 분이 저장한 내용은 지워지고 지금 내 내용으로 바뀝니다. 내 내용으로 저장할까요?', '내 내용으로 저장'))) return;
+    const ask = conflict ? conflict.info.overwriteAsk : wpConflictText(undefined, p.myMail).overwriteAsk;
+    if (!(await confirm(ask, '내 내용으로 저장'))) return;
     setBusy('최신 판을 확인하는 중...');
     const m0 = monday;
     const d0 = dept.id;
@@ -1286,7 +1291,7 @@ function Write(p: {
       tags.current.set(m0, d0, (await readEntryTagged(graph, data, m0, d0)).tag);
     } catch (x) {
       setBusy(undefined);
-      setMsg({ ok: false, text: `저장하지 못했습니다. ${friendlyError(x)}` });
+      setMsg({ level: 'err', text: `저장하지 못했습니다. ${friendlyError(x)}` });
       return;
     }
     setBusy(undefined);
@@ -1485,12 +1490,11 @@ function Write(p: {
       {busy && <Spinner size={SpinnerSize.small} label={busy} labelPosition="right" />}
       {conflict && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline>
-          그사이 {conflict.who ? `${conflict.who} 선생님이` : '다른 분이'} 이 부서 계획을 먼저 저장했습니다{conflict.when ? `(${conflict.when})` : ''}. 내가 쓴 내용은 아직 저장하지
-          않았습니다. 다른 분 내용을 보고, 내 글을 복사해 둔 뒤 불러와 다시 쓰거나, 꼭 필요하면 내 내용으로 저장하세요.{' '}
-          {conflict.theirs && (
+          {conflict.info.head}{' '}
+          {conflict.theirs && conflict.info.show && (
             <>
               <button type="button" className={styles.linkBtn} disabled={!!busy} onClick={() => setShowTheirs(!showTheirs)}>
-                {showTheirs ? '다른 분 내용 접기' : '다른 분 내용 보기'}
+                {showTheirs ? conflict.info.hide : conflict.info.show}
               </button>{' '}
             </>
           )}
@@ -1521,7 +1525,7 @@ function Write(p: {
         </details>
       )}
       {msg && (
-        <MessageBar messageBarType={msg.ok ? MessageBarType.success : MessageBarType.warning} isMultiline>
+        <MessageBar messageBarType={wpBarType(msg.level)} isMultiline>
           {msg.text}{' '}
           {msg.url && (
             <a href={msg.url} target="_blank" rel="noreferrer noopener">
@@ -1603,7 +1607,7 @@ function Settings(
     time: (wp.deadline && wp.deadline.time) || '16:00'
   });
   const [busy, setBusy] = React.useState(false);
-  const [msg, setMsg] = React.useState<{ ok: boolean; text: string } | undefined>();
+  const [msg, setMsg] = React.useState<{ level: WpMsgLevel; text: string } | undefined>();
   const [pick, setPick] = React.useState<IWpDept | undefined>();
   const [posterPick, setPosterPick] = React.useState(false);
   const [chEdit, setChEdit] = React.useState(false);
@@ -1616,7 +1620,7 @@ function Settings(
     let alive = true;
     wordFolder(graph, data)
       .then((f) => alive && setWhere(f.label))
-      .catch((e) => alive && setWhere(`열지 못함: ${(e as Error).message || ''}`));
+      .catch((e) => alive && setWhere(`열지 못함: ${friendlyError(e)}`));
     return () => {
       alive = false;
     };
@@ -1644,11 +1648,11 @@ function Settings(
       });
       const next = await saveSettingsAs(graph, data, s, 'weeklyPlan', p.myName);
       p.onSettings(next);
-      setMsg({ ok: true, text: '설정을 저장했습니다.' });
+      setMsg({ level: 'ok', text: '설정을 저장했습니다.' });
     } catch (e) {
       setMsg({
-        ok: false,
-        text: `저장하지 못했습니다. ${(e as Error).message || ''}`
+        level: 'err',
+        text: `저장하지 못했습니다. ${friendlyError(e)}`
       });
     } finally {
       setBusy(false);
@@ -1788,14 +1792,14 @@ function Settings(
           onSettings={p.onSettings}
           onNotified={(r) =>
             setMsg({
-              ok: !r.failed.length,
+              level: r.failed.length ? 'warn' : 'ok',
               text: `새로 들어온 ${r.sent}명께 채팅으로 알렸습니다.${r.failed.length ? ` (못 보냄: ${r.failed.join(', ')})` : ''}`
             })
           }
           onDismiss={() => setPosterPick(false)}
         />
       )}
-      {msg && <MessageBar messageBarType={msg.ok ? MessageBarType.success : MessageBarType.warning}>{msg.text}</MessageBar>}
+      {msg && <MessageBar messageBarType={wpBarType(msg.level)}>{msg.text}</MessageBar>}
       {pick && (
         <ManagerPicker
           graph={graph}
@@ -1810,7 +1814,7 @@ function Settings(
           onSettings={p.onSettings}
           onNotified={(r) =>
             setMsg({
-              ok: !r.failed.length,
+              level: r.failed.length ? 'warn' : 'ok',
               text: `새로 들어온 ${r.sent}명께 채팅으로 알렸습니다.${r.failed.length ? ` (못 보냄: ${r.failed.join(', ')})` : ''}`
             })
           }

@@ -9,7 +9,8 @@ import {
 import { app } from '@microsoft/teams-js';
 import { ITokenProvider } from '../src/webparts/reportSorter/services/graph';
 
-export const GRAPH_SCOPES = [
+/** 예전부터 로그인 때 받던 권한(채널 권한에 아직 동의하지 않은 학교도 이것만으로 조용히 로그인된다) */
+export const BASE_GRAPH_SCOPES = [
   'https://graph.microsoft.com/User.Read',
   'https://graph.microsoft.com/User.ReadBasic.All',
   'https://graph.microsoft.com/Sites.ReadWrite.All',
@@ -19,6 +20,25 @@ export const GRAPH_SCOPES = [
   'https://graph.microsoft.com/Files.ReadWrite',
   'https://graph.microsoft.com/GroupMember.Read.All'
 ];
+
+/**
+ * 채널 글쓰기·팀/채널 고르기 권한(W-48: 주간 계획 채널 올리기, 학적변동 채널 알림).
+ * 로그인할 때 함께 받아 두어, 기능을 쓰는 중간에 동의 창(팝업 차단에 걸리기 쉬움)이 뜨지 않게 한다. REQUIRED_SCOPES(관리 화면 권한 목록)와 같다
+ */
+export const CHANNEL_GRAPH_SCOPES = [
+  'https://graph.microsoft.com/ChannelMessage.Send',
+  'https://graph.microsoft.com/Team.ReadBasic.All',
+  'https://graph.microsoft.com/Channel.ReadBasic.All'
+];
+
+/** 로그인 때 받는 권한 전부 */
+export const GRAPH_SCOPES = [...BASE_GRAPH_SCOPES, ...CHANNEL_GRAPH_SCOPES];
+
+/** 관리자 동의가 필요하거나 아직 동의하지 않은 권한 때문에 실패했는지 */
+export function isConsentError(e: unknown): boolean {
+  const err = (e || {}) as { errorCode?: string; message?: string; subError?: string };
+  return /consent_required|AADSTS65001|AADSTS90094|AADSTS90008/i.test(`${err.errorCode || ''} ${err.subError || ''} ${err.message || ''}`);
+}
 
 export interface IWebConfig {
   clientId: string;
@@ -134,11 +154,20 @@ export class MsalTokenProvider implements ITokenProvider {
   public async login(): Promise<void> {
     this.signingOut = false;
     // Teams(NAA)에서는 계정 고르기(prompt)를 쓰지 않는다: 모바일 Teams가 이를 '취소'로 돌려보내는 경우가 있다
-    const r = await this.interact('login', () =>
-      this.inTeams
-        ? this.pca.acquireTokenPopup({ scopes: GRAPH_SCOPES, loginHint: this.loginHint })
-        : this.pca.loginPopup({ scopes: GRAPH_SCOPES, loginHint: this.loginHint, prompt: 'select_account' })
-    );
+    const open = (scopes: string[]): Promise<AuthenticationResult> =>
+      this.interact(`login:${scopes.length}`, () =>
+        this.inTeams
+          ? this.pca.acquireTokenPopup({ scopes, loginHint: this.loginHint })
+          : this.pca.loginPopup({ scopes, loginHint: this.loginHint, prompt: 'select_account' })
+      );
+    let r: AuthenticationResult;
+    try {
+      r = await open(GRAPH_SCOPES);
+    } catch (e) {
+      // 채널 권한에 관리자 동의가 아직 없는 학교: 예전 권한만으로 로그인(채널 기능을 쓸 때 다시 동의를 묻는다)
+      if (!isConsentError(e)) throw e;
+      r = await open(BASE_GRAPH_SCOPES);
+    }
     this.account = r.account || undefined;
     if (this.account) this.pca.setActiveAccount(this.account);
   }
@@ -179,17 +208,27 @@ export class MsalTokenProvider implements ITokenProvider {
 
   public async getToken(_resource?: string, forceRefresh?: boolean): Promise<string> {
     const req = { scopes: GRAPH_SCOPES, loginHint: this.loginHint };
+    // 채널 권한(W-48)에 아직 동의하지 않은 학교도 예전 권한만으로 조용히 이어 쓴다
+    const tries = [GRAPH_SCOPES, BASE_GRAPH_SCOPES];
     if (this.account) {
-      try {
-        return (await this.pca.acquireTokenSilent({ ...req, account: this.account, forceRefresh: !!forceRefresh })).accessToken;
-      } catch (e) {
-        if (this.signingOut) throw e;
-        /* 아래에서 다시 시도 */
+      for (const scopes of tries) {
+        try {
+          return (await this.pca.acquireTokenSilent({ ...req, scopes, account: this.account, forceRefresh: !!forceRefresh })).accessToken;
+        } catch (e) {
+          if (this.signingOut) throw e;
+          /* 다음 권한 묶음, 그다음 아래에서 다시 시도 */
+        }
       }
     }
     if (this.signingOut) throw authError(new InteractionRequiredAuthError('signed_out'), 401);
     try {
-      const r = await this.pca.ssoSilent(req);
+      let r: AuthenticationResult;
+      try {
+        r = await this.pca.ssoSilent(req);
+      } catch (e) {
+        if (!isConsentError(e)) throw e;
+        r = await this.pca.ssoSilent({ ...req, scopes: BASE_GRAPH_SCOPES });
+      }
       this.remember(r.account);
       return r.accessToken;
     } catch (e) {
