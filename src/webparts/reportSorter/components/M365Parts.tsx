@@ -2,6 +2,7 @@ import * as React from 'react';
 import { Checkbox, DefaultButton, Dialog, DialogFooter, DialogType, Dropdown, IComboBoxOption, MessageBar, MessageBarType, PrimaryButton, SearchBox, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { AppComboBox } from './Combo';
+import { DetailText } from './ViewBoundary';
 import { saveBlob, XLSX_TYPE } from '../services/download';
 import { writeTemplate } from '../services/newYearTemplate';
 import { isoDate } from '../services/dates';
@@ -99,7 +100,7 @@ export function SkuChecks(p: { skus: ISaSku[]; value: string[]; onChange: (v: st
             }}
           />
         )}
-        {err && <div className={styles.mcErr}>{err}</div>}
+        {err && <div className={styles.mcErr}><DetailText text={err} /></div>}
       </div>
     );
   return (
@@ -418,7 +419,7 @@ export function PasswordDialog(p: { list: { name: string; upn: string; password:
       </div>
       {err && (
         <MessageBar messageBarType={MessageBarType.error} styles={{ root: { marginTop: 8 } }}>
-          {err}
+          <DetailText text={err} />
         </MessageBar>
       )}
       <div className={styles.mcPwBtns}>

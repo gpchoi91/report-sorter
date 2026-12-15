@@ -354,19 +354,38 @@ export function rosterRunBlock(saved: { runbookVersion?: number } | undefined): 
 /** 권한 명단을 확인하기 전에는 관리자 기록 폴더에서 사람을 빼지 않는 첫 실행 프로그램 버전(R5F-1) */
 export const ROLE_SAFE_RUNBOOK_VERSION = 22;
 
+/** 실행기도 예전 버전일 때 명단 막기 글 끝에 붙이는 말(R8U-2: 빨간 막대 하나로 순서를 한 번만 말함) */
+const SAVE_BLOCK_OLD_TOO =
+  " (실행기도 예전 버전이라, 명단을 확인한 뒤 '자동 작업 다시 준비하기'를 누르면 함께 새 버전으로 바뀝니다.)";
+
 /**
  * '켜기/끄기·요일·시각 저장'을 막는 까닭(R6F-2). 이 저장은 실행기 설정의 관리자·담당자 명단을 지금 화면 명단으로 덮는다.
  * 권한 명단을 믿기 전에는 화면 명단이 기본 관리자 한 명뿐이고, 예전 실행 프로그램(v22 앞)은 그 명단대로 관리자 기록 폴더에서
  * 다른 관리자·담당자를 뺀다. 그래서 명단을 확인하고 '자동 작업 다시 준비하기'(새 실행 프로그램을 올리며 저장)로 안내한다. 막지 않으면 undefined
+ *  - roles: 믿는가(true/false) 또는 권한 명단 읽기 상태(roleStatus().kind). 'error'(잠깐 읽지 못함)는 담당자·권한 화면처럼
+ *    '앱을 다시 열어 주세요'로 안내한다(R8U-2). 명단을 믿지 못하는데 실행기도 예전 버전이면 이 글 하나로 순서를 말한다.
  */
-export function runnerSaveBlock(saved: { runbookVersion?: number } | undefined, rolesTrusted: boolean): string | undefined {
+export function runnerSaveBlock(saved: { runbookVersion?: number } | undefined, roles: boolean | string): string | undefined {
   if (!saved) return undefined;
-  if (!rolesTrusted)
-    return "관리자·담당자 권한 명단을 아직 확인하지 않아(명단 옮기기 전이거나 권한 명단을 믿을 수 없음) 지금 저장하면 실행기에 관리자가 기본 관리자 한 분만 적혀, 다른 관리자·담당자가 관리자 기록 폴더에서 빠질 수 있습니다. 그래서 '켜기/끄기·요일·시각 저장'을 막았습니다. 먼저 기본 관리자가 ⚙️ 관리 › 담당자·권한에서 '명단 옮기기 확인'(또는 명단 확인 뒤 다시 만들기)을 누르고, 그다음 위 '자동 작업 다시 준비하기'를 눌러 주세요(누르면 저장까지 됩니다).";
-  if ((saved.runbookVersion || 0) < ROLE_SAFE_RUNBOOK_VERSION)
+  const v = saved.runbookVersion || 0;
+  if (roles !== true && roles !== 'record') {
+    if (roles === 'error')
+      return (
+        "권한 명단을 지금 읽지 못해 '켜기/끄기·요일·시각 저장'을 잠시 막았습니다(지금 저장하면 실행기에 관리자가 기본 관리자 한 분만 적힐 수 있음). 잠시 뒤 앱을 닫았다 다시 열어 주세요." +
+        (v < GRAPH_RUNBOOK_VERSION ? " (실행기도 예전 버전입니다. 앱을 다시 열어 이 안내가 사라진 뒤 '자동 작업 다시 준비하기'를 눌러 주세요.)" : '')
+      );
+    return (
+      "관리자·담당자 권한 명단을 아직 확인하지 않아(명단 옮기기 전이거나 권한 명단을 믿을 수 없음) 지금 저장하면 실행기에 관리자가 기본 관리자 한 분만 적혀, 다른 관리자·담당자가 관리자 기록 폴더에서 빠질 수 있습니다. 그래서 '켜기/끄기·요일·시각 저장'을 막았습니다. 먼저 기본 관리자가 ⚙️ 관리 › 담당자·권한에서 '명단 옮기기 확인'(믿을 수 없다고 나오면 명단을 확인한 뒤 '이 내용으로 다시 만들기' 또는 '이 명단으로 다시 만들기')을 누르고, 그다음 위 '자동 작업 다시 준비하기'를 눌러 주세요(누르면 저장까지 됩니다)." +
+      (v < GRAPH_RUNBOOK_VERSION ? SAVE_BLOCK_OLD_TOO : '')
+    );
+  }
+  if (v < ROLE_SAFE_RUNBOOK_VERSION)
     return `실행기가 예전 버전(${saved.runbookVersion ? `v${saved.runbookVersion}` : '버전 모름'})이라, 여기서 저장하면 실행기가 관리자 기록 폴더에서 관리자·담당자를 잘못 뺄 수 있어 '켜기/끄기·요일·시각 저장'을 막았습니다. Azure 구독 소유자이면서 전역 관리자인 계정으로 위 '자동 작업 다시 준비하기'를 눌러 주세요(누르면 저장까지 됩니다).`;
   return undefined;
 }
+
+/** 저장 단추 옆 줄: 막혔을 때(R8U-2: 명단 확인 단계를 건너뛰지 않게 위 막대의 순서를 따르라고만) */
+export const RUNNER_SAVE_BLOCKED_LINE = '지금은 이 단추로 저장할 수 없습니다. 위 빨간 안내의 순서대로 해 주세요.';
 
 export function cleanTaskConfig(x: unknown): ITaskConfig {
   const o = (x && typeof x === 'object' ? x : {}) as Partial<ITaskConfig>;

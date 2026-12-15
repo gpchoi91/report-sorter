@@ -9,6 +9,7 @@ import { IN_KINDS, loadEnrollTodoRows, parseId } from '../services/enrollment';
 import { IPrimaryPassword, convertLegacyPrimaryPassword, legacyPwFailText, loadPrimaryPasswordInfo, savePrimaryPassword } from '../services/primaryPassword';
 import { IEnrollMark, IEnrollMarks, ignoredAliases, loadEnrollMarks, setBlockedManual, setEnrollMark, updateBlockedSeen } from '../services/enrollMarks';
 import { useConfirm } from './Confirm';
+import { DetailText } from './ViewBoundary';
 import { readJson } from '../services/store';
 import { ITaskConfig, TASK_FILE } from '../services/graphRunner';
 import { auStudentRe } from '../services/auWant';
@@ -1096,7 +1097,7 @@ export function EnrollTab(p: IProps): React.ReactElement {
                 {it.note && <div className={styles.mcWarn}>⚠ {it.note}</div>}
                 {shownAll.map((m, i) => (
                   <MessageBar key={i} messageBarType={MessageBarType.error} isMultiline styles={{ root: { marginTop: 6 } }}>
-                    {m}
+                    <DetailText text={m} />
                   </MessageBar>
                 ))}
                 <div className={styles.muted} style={{ marginTop: 6 }}>
@@ -1165,7 +1166,7 @@ export function EnrollTab(p: IProps): React.ReactElement {
       )}
       {note && (
         <MessageBar messageBarType={MessageBarType.error} isMultiline onDismiss={() => setNote(undefined)} styles={{ root: { marginTop: 8 } }}>
-          {note}
+          <DetailText text={note} />
         </MessageBar>
       )}
       {clubDone && (
@@ -1193,7 +1194,7 @@ export function EnrollTab(p: IProps): React.ReactElement {
       <DefaultButton text={rosterBusy ? '맞춰 보는 중…' : roster ? '다시 맞춰 보기' : '학생 명단과 맞춰 보기'} disabled={anyBusy} onClick={() => checkRoster().catch(() => undefined)} />
       {rosterErr && (
         <MessageBar messageBarType={MessageBarType.error} isMultiline styles={{ root: { marginTop: 6 } }}>
-          {rosterErr}
+          <DetailText text={rosterErr} />
         </MessageBar>
       )}
       {roster && (

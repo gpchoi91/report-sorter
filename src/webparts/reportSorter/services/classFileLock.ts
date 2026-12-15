@@ -471,6 +471,8 @@ export interface IClassLockResult {
    * 옛 담임 등 앱이 넣었던 분일 수도 있어 결과를 '정상'으로 보이지 않는다
    */
   firstKept?: boolean;
+  /** firstKept인데 파일 권한 기록 파일 자체가 없었음(처음이거나 지워짐). 아니면 기록은 있는데 학생 정보 파일 표시만 없었음(R8U-4) */
+  firstAbsent?: boolean;
   /** 파일 권한 기록을 저장하지 못함(R6C-1: 다음에 담임이 바뀌어도 옛 담임이 빠지지 않을 수 있음) */
   saveFailed?: boolean;
   /** 권한을 맞춘 학년도(R2F-5) */
@@ -552,6 +554,8 @@ class GrantBook {
   private suspect: IGrantMap = {};
   /** 기록 파일이 없음(또는 load만 있는 옛 저장소): 모든 파일이 처음(R6C-1) */
   private firstAll = false;
+  /** 기록 파일 자체가 없었음(R8U-4: '기록이 지워짐'은 이때만 말함) */
+  public absent = false;
   /** 믿는 기록에 '모두 맞춤' 표시가 있음 */
   private classesDone = false;
   /** 앞서 처음 맞춤을 마친 학년도·그중 남은 파일(R8C-1) */
@@ -581,6 +585,7 @@ class GrantBook {
       this.suspect = (r && r.suspect) || {};
       this.untrusted = !!(r && r.untrusted);
       this.firstAll = !!r && !!r.absent;
+      this.absent = !!r && !!r.absent;
       this.classesDone = !!r && !r.absent && !r.untrusted && !!r.classes;
       this.prevYears = (r && !r.untrusted && r.classYears) || [];
       this.prevPending = (r && !r.untrusted && r.classPending) || [];
@@ -741,7 +746,10 @@ async function lockYearFiles(
       if (r.keptPeople && r.keptPeople.length) {
         out.keptPeople = addUniq(out.keptPeople, r.keptPeople);
         out.keptBy = { ...out.keptBy, [label]: r.keptPeople.slice() };
-        if (book.firstFor(ids, fileYear)) out.firstKept = true;
+        if (book.firstFor(ids, fileYear)) {
+          out.firstKept = true;
+          if (book.absent) out.firstAbsent = true;
+        }
       }
       if (r.held && r.held.length) {
         out.heldFiles = (out.heldFiles || 0) + 1;
@@ -825,6 +833,7 @@ export async function lockAllClassFiles(
     if (r.keptPeople && r.keptPeople.length) out.keptPeople = addUniq(out.keptPeople, r.keptPeople);
     if (r.keptBy) out.keptBy = { ...out.keptBy, ...r.keptBy };
     if (r.firstKept) out.firstKept = true;
+    if (r.firstAbsent) out.firstAbsent = true;
     if (r.held && r.held.length) {
       out.held = addUniq(out.held, r.held);
       out.heldFiles = (out.heldFiles || 0) + (r.heldFiles || 0);
@@ -846,13 +855,13 @@ export async function lockAllClassFiles(
   return out;
 }
 
-/** 반 파일마다 남은 분(접은 '자세히'에 보일 줄, R6F-3). 없으면 undefined */
-function byFileDetail(r: IClassLockResult): string | undefined {
+/** 반 파일마다 남은 분(접은 '자세히'에 보일 줄, R6F-3). who: 메일 → 이름(R8U-5, 모르면 메일). 없으면 undefined */
+function byFileDetail(r: IClassLockResult, who: (mail: string) => string): string | undefined {
   const lines: string[] = [];
   const add = (m: { [file: string]: string[] } | undefined, mark: string): void => {
     Object.keys(m || {})
       .sort((x, y) => x.localeCompare(y, 'ko', { numeric: true }))
-      .forEach((k) => lines.push(`${k}${mark}: ${m![k].join(', ')}`));
+      .forEach((k) => lines.push(`${k}${mark}: ${m![k].map(who).join(', ')}`));
   };
   add(r.keptBy, '');
   add(r.heldBy, ' (보류)');
@@ -861,9 +870,9 @@ function byFileDetail(r: IClassLockResult): string | undefined {
 
 /**
  * 결과 한 줄(관리자 화면). 바꾼 것도 문제도 없으면 undefined.
- * detail: 반 파일마다 남은 분(화면은 접은 '반별로 남은 분' 안에 보임, R6F-3)
+ * detail: 반 파일마다 남은 분(화면은 접은 '반별로 남은 분' 안에 보임, R6F-3). who: 메일 → 이름(R8U-5: 선생님 목록으로 찾아 '담임과 함께 확인'하기 쉽게)
  */
-export function classLockNote(r: IClassLockResult): { ok: boolean; text: string; detail?: string } | undefined {
+export function classLockNote(r: IClassLockResult, who: (mail: string) => string = (m) => m): { ok: boolean; text: string; detail?: string } | undefined {
   if (r.error) return { ok: false, text: r.error };
   const parts: string[] = [];
   if (r.locked || r.fixed) parts.push(`학생 정보 파일 ${r.locked + r.fixed}개를 그 반 담임·관리자만 보게 맞췄습니다${r.years && r.years.length > 1 ? '(지난·다음 학년도 파일은 관리자만)' : ''}.`);
@@ -882,8 +891,12 @@ export function classLockNote(r: IClassLockResult): { ok: boolean; text: string;
     const what = r.foreignGroups ? `앱이 넣지 않은 공유 링크·그룹이 있${people ? `고, 앱이 넣지 않은 ${people}도 있` : ''}어` : `앱이 넣지 않은 ${people || '사람'}이 있어`;
     parts.push(`학생 정보 파일 ${r.foreign}개에 ${what} 그대로 두었습니다(그분들은 계속 열 수 있음).`);
     if (r.firstKept)
+      // 기록 파일이 정말 없을 때만 '지워짐'을 말한다. 기록은 있고 학생 정보 파일 표시만 없으면(2.4.0을 처음 올린 학교) 이 버전의 첫 맞춤(R8U-4)
       parts.push(
-        "파일 권한 기록이 아직 없어(처음 맞춤이거나 기록 파일이 지워짐) 이미 공유되어 있던 분을 손으로 공유한 분으로 보고 빼지 않았습니다. 앱이 전에 넣은 예전 담임일 수도 있으니 '반별로 남은 분'을 담임과 함께 확인하고, 맞지 않는 분은 SharePoint의 '액세스 관리'에서 빼 주세요. 다음부터는 이 기록대로 맞춥니다."
+        (r.firstAbsent
+          ? '파일 권한 기록이 없어(처음 맞춤이거나 기록 파일이 지워짐) '
+          : '학생 정보 파일을 이 앱 버전에서 처음 맞춰 ') +
+          "이미 공유되어 있던 분을 손으로 공유한 분으로 보고 빼지 않았습니다. 앱이 전에 넣은 예전 담임일 수도 있으니 '반별로 남은 분'을 담임과 함께 확인하고, 맞지 않는 분은 SharePoint의 '액세스 관리'에서 빼 주세요. 다음부터는 이 기록대로 맞춥니다."
       );
     else parts.push("손으로 공유한 부담임·상담 선생님 등은 앱이 빼지 않습니다. 필요 없거나, 담임이 바뀐 반에서 예전 담임이 보이면 SharePoint의 '액세스 관리'에서 빼 주세요.");
   }
@@ -894,7 +907,7 @@ export function classLockNote(r: IClassLockResult): { ok: boolean; text: string;
   if (!parts.length) return undefined;
   // 공유 링크·그룹이 남아 여러 분이 열 수 있으면 '정상'으로 보이지 않게(R3C-2). 사이트 소유자가 손으로 넣은 사람만 남았으면 안내만
   // 앱이 넣었을 수 있는 분이 보류로 남았으면(R4C-2), 처음 맞춤으로 손 공유를 두었거나 기록을 저장하지 못했으면(R6C-1)도 '정상'이 아님
-  const detail = byFileDetail(r);
+  const detail = byFileDetail(r, who);
   return {
     ok: !r.skipped.length && !(r.waitYears && r.waitYears.length) && !r.foreignGroups && !(r.held && r.held.length) && !r.firstKept && !r.saveFailed,
     text: parts.join(' '),

@@ -1150,8 +1150,9 @@ describe('2.4.x 6회차 인수인계: 6회차에 바뀐 내용이 체크리스�
     expect(sc).toContain('앱을 닫았다 다시 열기 전까지');
     expect(auth).toContain('앱을 닫았다 다시 열기 전까지');
     expect(sc).toContain('실제로 왔을 때만');
-    // 관리자에게 알리는 자리는 코드(entraAppWhere)와 같은 길, 클라이언트 ID는 웹 앱 설정과 같음
-    expect(auth).toContain('앱 등록 › 모든 애플리케이션');
+    // 관리자에게 알리는 자리는 코드(entraAppWhere, 학사력·일정 오류와 같은 글이 되게 env에 둠, R8U-6)와 같은 길, 클라이언트 ID는 웹 앱 설정과 같음
+    expect(auth).toContain('entraAppWhere');
+    expect(src('src/webparts/reportSorter/services/env.ts')).toContain('앱 등록 › 모든 애플리케이션');
     const id = (JSON.parse(src('web/public/app-config.json')) as { clientId: string }).clientId;
     expect(id).toBeTruthy();
     [sc, fact('채널 권한(웹 버전)')].forEach((t) => {
@@ -1245,12 +1246,12 @@ describe('2.4.x 6회차 인수인계: 6회차에 바뀐 내용이 체크리스�
     // 기록 파일이 없어졌을 때 설명이 학생 정보 파일과 연수증 파일을 나눠 말한다(R6C-1: 학생 정보 파일은 처음 맞출 때처럼 알림)
     expect(all('handover')).toContain('학생 정보 파일에서는 처음 맞출 때처럼 이미 있던 분(옛 담임일 수도 있음)을 빼지 않고 ‘반별로 남은 분’으로 알립니다');
     // 손 공유로 보는 것은 처음 맞출 때만, 그 뒤 줄 없는 파일은 앱이 넣은 분으로, 믿지 못한 기록은 보류, 저장 실패는 알림(R6C-1)
-    expect(all('handover')).toContain('처음 맞출 때(기록 파일이 아직 없을 때)만');
+    expect(all('handover')).toContain('처음 맞출 때(이 앱 버전에서 처음이거나 기록 파일이 없을 때)만');
     expect(all('handover')).toContain('믿지 못하는 기록에 줄이 없으면 그 파일은 ‘보류’');
     expect(sd).toContain('반별로 남은 분');
     expect(sd).toContain('파일 권한 기록을 저장하지 못했습니다');
     expect(fact('폴더 권한')).toContain('믿지 못하는 기록에 줄이 없으면 보류');
-    expect(comp('AdminGuide.tsx')).toContain('처음 맞출 때(기록 파일이 아직 없을 때)만');
+    expect(comp('AdminGuide.tsx')).toContain('처음 맞출 때(이 앱 버전에서 처음이거나 기록 파일이 없을 때)만');
   });
 
   it('기능 화면 오류 카드: 한국어 안내와 접은 관리자용 자세히(화면 글과 같음)', () => {

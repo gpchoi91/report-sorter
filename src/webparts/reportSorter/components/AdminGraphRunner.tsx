@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { Checkbox, DefaultButton, Dropdown, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, Toggle } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
-import { FILE_LABEL, IAppConfig, STUDENT_FILE_NAME, IAppData, IAppSettings, configSheet, effectiveAdmins, fileLink, m365Managers, missingSheetText, peekSettings, resolveConfiguredFile, rolesTrusted, saveSettingsAs, sheetOf } from '../services/config';
+import { FILE_LABEL, IAppConfig, STUDENT_FILE_NAME, IAppData, IAppSettings, configSheet, effectiveAdmins, fileLink, m365Managers, missingSheetText, peekSettings, resolveConfiguredFile, roleStatus, rolesTrusted, saveSettingsAs, sheetOf } from '../services/config';
 import { Graph, friendlyError } from '../services/graph';
 import { audit } from '../services/audit';
 import { isTestEnv } from '../services/env';
@@ -21,6 +21,7 @@ import {
   ROSTER_OLD_TEXT,
   rosterRunBlock,
   runnerSaveBlock,
+  RUNNER_SAVE_BLOCKED_LINE,
   ROSTER_WAIT_TEXT,
   rosterPastLines,
   IRunnerMark,
@@ -429,7 +430,7 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
   const save = async (): Promise<void> => {
     if (lock.current || !rc || !draft) return;
     // 명단 확인 전·예전 실행기: 다른 관리자·담당자가 폴더에서 빠질 수 있어 저장하지 않는다(R6F-2)
-    const blocked = runnerSaveBlock(saved, rolesTrusted());
+    const blocked = runnerSaveBlock(saved, roleStatus().kind);
     if (blocked) {
       setMsg({ ok: false, text: blocked });
       return;
@@ -567,7 +568,10 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
   // 예전 실행기로는 학생 명단 맞추기를 손으로도 돌리지 않는다(예전 파일을 고칠 수 있음, 검토 9회차 J3)
   const rosterRunWhy = rosterRunBlock(saved);
   // '켜기/끄기·요일·시각 저장'을 막는 까닭(R6F-2: 명단 확인 전·예전 실행기)
-  const saveBlock = runnerSaveBlock(saved, rolesTrusted());
+  const saveBlock = runnerSaveBlock(saved, roleStatus().kind);
+  // 명단을 믿지 못하면 '실행기가 예전 버전' 막대 대신 명단 막대 하나로 순서를 말한다(R8U-2: 빨간 막대 두 개가 서로 다른 순서를 말하지 않게)
+  const rolesOk = rolesTrusted();
+  const showOldBar = !!oldText && (rolesOk || !saveBlock);
   const dirty = !!draft && !!saved && (metaDirty || JSON.stringify(sigOf(draft)) !== JSON.stringify(sigOf(saved)));
   useLeaveGuard(!!busy || dirty);
   const featDirty = (k: TaskKey): boolean => !!draft && !!saved && JSON.stringify(sigOf({ ...saved, features: { ...saved.features, [k]: draft.features[k] } })) !== JSON.stringify(sigOf(saved));
@@ -673,15 +677,16 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
               {downText}
             </MessageBar>
           )}
-          {oldText && (
+          {showOldBar && (
             <MessageBar messageBarType={MessageBarType.severeWarning} isMultiline styles={{ root: { marginBottom: 8 }, text: { wordBreak: 'keep-all' } }}>
               {oldText}
               {rosterMovedText && <div style={{ marginTop: 4 }}>{rosterMovedText}</div>}
             </MessageBar>
           )}
-          {saveBlock && !(oldText && rolesTrusted()) && (
+          {saveBlock && !(oldText && rolesOk) && (
             <MessageBar messageBarType={MessageBarType.severeWarning} isMultiline styles={{ root: { marginBottom: 8 }, text: { wordBreak: 'keep-all' } }}>
               {saveBlock}
+              {oldText && !showOldBar && rosterMovedText && <div style={{ marginTop: 4 }}>{rosterMovedText}</div>}
             </MessageBar>
           )}
           {metaDirty && saved && saved.runbookVersion === GRAPH_RUNBOOK_VERSION && !saveBlock && (
@@ -881,7 +886,7 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
               {saved && dirty && (
                 <span className={styles.badText} style={{ wordBreak: 'keep-all' }} role="status">
                   {saveBlock
-                    ? "지금은 이 단추로 저장할 수 없습니다(위 안내). 위 '자동 작업 다시 준비하기'를 눌러 주세요."
+                    ? RUNNER_SAVE_BLOCKED_LINE
                     : metaDirty && !(draft && JSON.stringify(sigOf(draft)) !== JSON.stringify(sigOf(saved)))
                     ? `${diffs.join('·')}이(가) 바뀌어 저장이 필요합니다(실행기는 저장한 값만 믿습니다).`
                     : '저장하지 않은 바뀐 내용이 있습니다.'}
@@ -994,7 +999,8 @@ const dutyChangeText = (c: IDutyChange): string => {
  * 실행기가 권한 명단을 아직 믿지 못한 까닭·그동안 믿은 분·풀리는 길(R5F-1·R6F-5·R6U-3). people = 실행기 v23이 알린 명단 출처(Trusted-People.source).
  *  - 파일 없음: 기본 관리자만 믿음 → '명단 옮기기 확인'
  *  - 기본 관리자가 저장한 버전 없음: 이 화면에 저장한 명단 가운데 지금 권한 명단에도 있는 분 → '명단 다시 저장'(또는 다시 만들기)
- *  - 읽기 실패: 같은 좁힌 명단 → 다음 실행 때 다시(계속되면 '연결 확인')
+ *  - 버전이 너무 많음: 같은 좁힌 명단 → 기본 관리자가 '명단 다시 저장'(R8U-3)
+ *  - 읽기 실패: 같은 좁힌 명단 → 실행마다 다시 읽음(계속되면 '연결 확인')
  *  - 모름(예전 실행기): 까닭을 단정하지 않는다
  */
 export function rolesPendingText(people?: unknown): { why: string; trusted?: string; fix: string } {
@@ -1012,11 +1018,19 @@ export function rolesPendingText(people?: unknown): { why: string; trusted?: str
       trusted: narrowed,
       fix: "기본 관리자가 ⚙️ 관리 › 담당자·권한 맨 위에서 명단을 확인하고 '명단 다시 저장'(믿을 수 없다고 나오면 '이 내용으로 다시 만들기')을 누르면 다음 실행부터 그대로 됩니다."
     };
-  if (/unreadable|read role list|too many versions/i.test(p))
+  // 버전이 너무 많으면 다음 실행에도 똑같이 멈추므로 풀리는 길을 따로 말한다(R8U-3)
+  if (/too many versions/i.test(p))
     return {
-      why: '권한 명단 파일을 잠깐 읽지 못해',
+      why: '권한 명단 파일의 버전이 너무 많아(150개 넘음) 확인하지 못해',
       trusted: narrowed,
-      fix: "다음 실행 때 다시 읽습니다. 계속되면 위 '연결 확인'으로 까닭을 봐 주세요."
+      fix: "기본 관리자가 ⚙️ 관리 › 담당자·권한 맨 위에서 명단을 확인하고 '명단 다시 저장'을 누르면 다음 실행부터 그대로 됩니다."
+    };
+  // 잠깐인지 계속되는 오류(권한 없음 등)인지 모르므로 '잠깐'이라 단정하지 않는다(R8U-3)
+  if (/unreadable|read role list/i.test(p))
+    return {
+      why: '권한 명단 파일을 읽지 못해',
+      trusted: narrowed,
+      fix: "실행할 때마다 다시 읽습니다. 같은 안내가 계속되면 위 '연결 확인'으로 까닭을 봐 주세요."
     };
   return {
     why: '권한 명단을 아직 확인하지 못해',

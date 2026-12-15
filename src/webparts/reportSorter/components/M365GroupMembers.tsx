@@ -2,6 +2,7 @@ import * as React from 'react';
 import { Checkbox, DefaultButton, IComboBoxOption, MessageBar, MessageBarType, PrimaryButton, SearchBox, Spinner, SpinnerSize } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { AppComboBox } from './Combo';
+import { DetailText } from './ViewBoundary';
 import { ICenterData } from './M365Parts';
 import { friendlyError } from '../services/graph';
 import { CENTER_MAX_TARGETS, ICGroup, ICUser, isMailOnlyGroup, isStudent, loadGroupUserIds } from '../services/m365Center';
@@ -114,7 +115,7 @@ export function GroupMembersTab(p: { data: ICenterData; disabled?: boolean; onPi
       {busy && <Spinner size={SpinnerSize.small} label="그룹 회원을 읽는 중…" labelPosition="right" style={{ justifyContent: 'flex-start', marginTop: 8 }} />}
       {err && (
         <MessageBar messageBarType={MessageBarType.error} isMultiline styles={{ root: { marginTop: 8 } }} actions={gid ? <DefaultButton text="다시 시도" onClick={() => load(gid).catch(() => undefined)} /> : undefined}>
-          {err}
+          <DetailText text={err} />
         </MessageBar>
       )}
       {g && !block && members && (

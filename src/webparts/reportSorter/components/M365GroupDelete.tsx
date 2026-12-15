@@ -2,6 +2,7 @@ import * as React from 'react';
 import { Checkbox, ChoiceGroup, DefaultButton, IComboBoxOption, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { AppComboBox } from './Combo';
+import { DetailText } from './ViewBoundary';
 import { ConfirmRun, when } from './M365Parts';
 import { ITabProps, ResultBox } from './M365CenterView';
 import { NewGroupTab } from './M365Create';
@@ -330,7 +331,7 @@ export function DeleteGroupTab(p: ITabProps): React.ReactElement {
       {busy && <Spinner size={SpinnerSize.small} label={busy} labelPosition="right" style={{ justifyContent: 'flex-start', marginTop: 8 }} />}
       {note && (
         <MessageBar messageBarType={MessageBarType.error} isMultiline onDismiss={() => setNote(undefined)} styles={{ root: { marginTop: 8 } }}>
-          {note}
+          <DetailText text={note} />
         </MessageBar>
       )}
       {result && <ResultBox r={result} />}
