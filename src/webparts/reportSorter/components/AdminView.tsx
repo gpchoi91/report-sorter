@@ -59,7 +59,7 @@ import { UserVersionsClean } from './UserVersionsClean';
 import { REQUIRED_SCOPES, APP_VERSION } from '../services/version';
 import { CHANNEL_SCOPES } from '../services/enrollment';
 import { RemindLog } from './RemindLog';
-import { RemindLogStore } from '../services/remindLog';
+import { RemindLogStore, todayCountsText } from '../services/remindLog';
 import { ManagerPicker } from './ManagerPicker';
 import { DutyPoolPanel, SourceEditor } from './DutyPool';
 import { SubjectsTab } from './AdminSubjects';
@@ -1620,7 +1620,7 @@ const anyRow = (): boolean => true;
 function AutoTab(props: IProps): React.ReactElement {
   const { data, graph, config } = props;
   const [chEdit, setChEdit] = React.useState<'enrollment' | 'exam' | undefined>();
-  const [today, setToday] = React.useState<{ total: number; sent: number; failed: number } | string | undefined>();
+  const [today, setToday] = React.useState<string | undefined>();
   const channel = data.settings.enrollment && data.settings.enrollment.channel;
   const examChannel = data.settings.exam && data.settings.exam.channel;
 
@@ -1635,7 +1635,7 @@ function AutoTab(props: IProps): React.ReactElement {
     // 한두 번 실패한 뒤 간 줄은 보냄, 3번 실패해 멈춘 줄만 못 보냄(예약 확인·보낸 기록과 같은 규칙)
     new RemindLogStore(graph, config)
       .countsOn(isoDate())
-      .then((c) => setToday(c ? { total: c.all, sent: c.sent, failed: c.failed } : '목록이 아직 없습니다'))
+      .then((c) => setToday(c ? todayCountsText(c) : '목록이 아직 없습니다'))
       .catch((e) => setToday(`읽지 못함: ${friendlyError(e)}`));
   }, [graph, config.siteUrl]);
 
@@ -1653,16 +1653,11 @@ function AutoTab(props: IProps): React.ReactElement {
       </p>
       <h4>⏰ 오늘 예약 알림(수업 변경·당번·오늘 한눈에·연수 독촉·시험 감독)</h4>
       <p>
-        {today === undefined
-          ? '확인 중…'
-          : typeof today === 'string'
-            ? today
-            : today.total
-              ? `오늘 보낼 알림 ${today.total}건 중 ${today.sent}건 보냄${today.failed ? `, ⚠ ${today.failed}건 못 보냄(3번 실패, 흐름 실행 기록 확인)` : ''}${today.sent + today.failed < today.total ? ' (예약 시간 전이면 아직 안 보낸 것이 정상입니다)' : ''}`
-              : '오늘 보낼 알림이 없습니다.'}
+        {today === undefined ? '확인 중…' : today}
       </p>
       {/* 10회차: 모든 종류의 예약 확인·보낸 기록(화면이 따로 없는 오늘 한눈에 아침 채팅도 여기서 봄) */}
-      <RemindLog graph={graph} config={config} what="예약 알림" feature="admin" title="⏰ 예약 확인·보낸 기록(모든 종류)" match={anyRow} showKind canEdit teachers={teachers} />
+      <RemindLog graph={graph} config={config} what="예약 알림" feature="admin" title="예약 확인·보낸 기록(모든 종류)" level={5} match={anyRow} showKind canEdit teachers={teachers}
+        cancelNote="각 화면에서 표를 다시 저장하거나 다시 예약하면(지도 당번·수업 변경·연수 독촉) 다시 걸릴 수 있습니다." />
       <AdminAutomation data={data} graph={graph} config={config} />
       {chEdit && (
         <ChannelPicker

@@ -108,7 +108,7 @@ import { DutyFilesMaker, DutyOpenLink } from './DutyFiles';
 import { myDutiesView } from '../services/today';
 import { RemindLog } from './RemindLog';
 import { dutyRowMatch, logStatus } from '../services/remindLog';
-import { BEFORE_CHOICES, DutyReminders, IRemindEntry, IRemindFields, IRemindItem, alreadySent, beforeLabel, dedupedNote, firstNotifyDay, scheduleAdds, notifyWindow, outdatedWeekendReminders, planReminders, reconcileReminders, REMIND_NOTICE_SAVED, replaceText, shownNotifyDays, staleReminders, uncheckedReminders, withSentNote } from '../services/dutyRemind';
+import { BEFORE_CHOICES, DutyReminders, IRemindEntry, IRemindFields, IRemindItem, alreadySent, beforeLabel, dedupedNote, firstNotifyDay, scheduleAdds, notifyWindow, outdatedWeekendReminders, planReminders, reconcileReminders, REMIND_NOTICE_SAVED, replaceText, sameDayClosed, shownNotifyDays, staleReminders, uncheckedReminders, withSentNote } from '../services/dutyRemind';
 import { ManagerPicker } from './ManagerPicker';
 import { Segment } from './LookupView';
 import { FeatureIntro, FeaturePivot, Guide, useFirstTab, useFirstTabAfterCheck, FeatureTitle } from './Guide';
@@ -383,7 +383,8 @@ export function DutyView(props: IProps): React.ReactElement {
       const plan = planFor(kind, [date], befores, cc, by || myName, today);
       plan.missing.forEach((m) => missing.indexOf(m) < 0 && missing.push(m));
       // 내일 이후 알림은 글이 바뀌었으면(앱 예전 버전 문구 등) 새 글로 바꿔 끼운다(R3F-11). 오늘 알림은 그대로
-      const r = reconcileReminders(mine, plan.items, first, addDays(today, 1));
+      // 저녁 9시가 지났으면 오늘의 '당일 아침' 알림은 계획에서 빠지므로 그날 걸린 당일 알림은 지우지 않는다(R11C-3)
+      const r = reconcileReminders(mine, plan.items, first, addDays(today, 1), sameDayClosed() ? today : undefined);
       adds.push(...r.add);
       removes.push(...r.remove);
     }
@@ -2398,8 +2399,13 @@ function RotatePanel(p: {
   );
 }
 
-
 // ---------------------------------------------------------------- 안내 보내기·예약 알림
+
+/** 지도 당번 예약 취소 확인 창에 덧붙이는 말(R11F-7·R11C-10): 취소해도 당번표를 다시 저장하거나 예약하면 다시 걸린다 */
+const RECANCEL_NOTE = "당번표를 다시 저장하거나 '예약하기'를 누르면 다시 걸립니다. 계속 빼려면 '받는 선생님'에서 그 선생님 체크를 끄고 예약해 주세요.";
+
+/** 취소 사이에 흐름이 보내 건드리지 않은 알림 안내 */
+const sentMeanwhile = (n: number): string => (n > 0 ? ` 그사이 흐름이 보냈거나 이미 없어진 ${n}건은 건드리지 않았습니다.` : '');
 
 function NoticeTab(ctx: ICtx): React.ReactElement {
   const { book, myKinds, data, graph } = ctx;
@@ -2785,16 +2791,26 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
     }
   };
   const [pickedRows, setPickedRows] = React.useState<string[]>([]);
+  /**
+   * 확인 창을 보는 사이 흐름이 보냈거나 다른 화면이 지웠을 수 있어 다시 읽고, 아직 보내기 전인 줄만 지운다(R11C-1).
+   * 보낸 줄을 지우면 보낸 기록이 사라져 당번표 저장·예약하기가 같은 알림을 다시 건다
+   */
+  const stillOpen = async (list: IRemindItem[]): Promise<IRemindItem[]> => {
+    const days = list.map((x) => (x.notifyDate || '').slice(0, 10)).filter((d, i, a) => !!d && a.indexOf(d) === i);
+    const fresh = await ctx.reminders.itemsOn(days);
+    return list.filter((x) => fresh.some((f) => f.id === x.id && !f.sent));
+  };
   const cancelAll = async (): Promise<void> => {
     if (!Array.isArray(items)) return;
     const waiting = items.filter((x) => !x.sent);
     if (!waiting.length) return;
-    if (!(await ask(`이 기간 ${kind.name} 예약 알림 ${waiting.length}건(보내기 전)을 모두 취소할까요?`, '예약 알림 취소하기', { cancelText: '닫기' }))) return;
+    if (!(await ask(`이 기간 ${kind.name} 예약 알림 ${waiting.length}건(보내기 전)을 모두 취소할까요?\n• ${RECANCEL_NOTE}`, '예약 알림 취소하기', { cancelText: '닫기' }))) return;
     setBusy(true);
     try {
-      for (const x of waiting) await ctx.reminders.remove(x.id);
-      audit('duty', '예약 알림 취소', waiting.length);
-      setResult({ ok: true, text: `예약 알림 ${waiting.length}건을 취소했습니다.` });
+      const open = await stillOpen(waiting);
+      for (const x of open) await ctx.reminders.remove(x.id);
+      audit('duty', '예약 알림 취소', open.length);
+      setResult({ ok: true, text: `예약 알림 ${open.length}건을 취소했습니다.${sentMeanwhile(waiting.length - open.length)}` });
       loadItems();
     } catch (e) {
       setResult({ ok: false, text: `취소하다 멈췄습니다(${friendlyError(e)}). 목록을 다시 읽었으니 남은 것을 확인해 주세요.` });
@@ -2824,12 +2840,13 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
   const cancelPicked = async (): Promise<void> => {
     const list = pickedNow.reduce((acc: IRemindItem[], k) => acc.concat(rowItems(k)), []);
     if (!list.length) return;
-    if (!(await ask(`고른 ${pickedNow.length}줄의 ${kind.name} 예약 알림 ${list.length}건(보내기 전)을 취소할까요?`, '고른 알림 취소하기', { cancelText: '닫기' }))) return;
+    if (!(await ask(`고른 ${pickedNow.length}줄의 ${kind.name} 예약 알림 ${list.length}건(보내기 전)을 취소할까요?\n• ${RECANCEL_NOTE}`, '고른 알림 취소하기', { cancelText: '닫기' }))) return;
     setBusy(true);
     try {
-      for (const x of list) await ctx.reminders.remove(x.id);
-      audit('duty', '예약 알림 골라 취소', list.length);
-      setResult({ ok: true, text: `예약 알림 ${list.length}건을 취소했습니다.` });
+      const open = await stillOpen(list);
+      for (const x of open) await ctx.reminders.remove(x.id);
+      audit('duty', '예약 알림 골라 취소', open.length);
+      setResult({ ok: true, text: `예약 알림 ${open.length}건을 취소했습니다.${sentMeanwhile(list.length - open.length)}` });
       setPickedRows([]);
       loadItems();
     } catch (e) {
@@ -3005,6 +3022,9 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
           <DefaultButton text="이 기간 예약 모두 취소" disabled={busy || !Array.isArray(items) || !items.some((x) => !x.sent)} onClick={cancelAll} />
         </div>
         <h4 style={{ margin: '12px 0 6px' }}>이 기간 예약 현황</h4>
+        <p className={styles.muted} style={{ margin: '0 0 6px' }}>
+          실제 보낸 시각·못 보낸 줄·다시 보내기는 아래 &lsquo;예약 확인·보낸 기록&rsquo;에서 알림 날로 봅니다.
+        </p>
         {items === undefined && <Spinner size={SpinnerSize.small} label="예약 알림을 읽는 중..." />}
         {typeof items === 'string' && <MessageBar messageBarType={MessageBarType.warning}>예약 알림을 읽지 못했습니다: {items}</MessageBar>}
         {Array.isArray(items) && !items.length && <p className={styles.muted}>예약된 알림이 없습니다.</p>}
@@ -3101,6 +3121,8 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
         config={ctx.config}
         what={`${kind.name} 당번 알림`}
         feature="duty"
+        title="📋 예약 확인·보낸 기록(알림 날로 보기)"
+        cancelNote={RECANCEL_NOTE}
         match={dutyRowMatch(kind.key)}
         matchKey={kind.key}
         refreshKey={logVer}

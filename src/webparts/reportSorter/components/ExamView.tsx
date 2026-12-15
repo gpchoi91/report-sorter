@@ -23,7 +23,7 @@ import {
   examTitle,
   parseExamSheets
 } from '../services/examProctor';
-import { ExamSender, IExamItem, examChannelStopText, examTargets } from '../services/examSend';
+import { ExamSender, stuckSentNow, IExamItem, examChannelStopText, examTargets } from '../services/examSend';
 import { dataImageTag, fitDataUrl } from '../services/chatImage';
 import { IBannerImage, announcementBody, askChannelConsent, prepareBannerImage } from '../services/enrollment';
 import { attachmentId } from '../services/teachers';
@@ -31,7 +31,7 @@ import { ChannelPicker } from './EnrollmentView';
 import { Guide } from './Guide';
 import { useConfirm } from './Confirm';
 import { TimePick } from './TimePick';
-import { NO_TIME_LEFT_TEXT, canReserve, earliestReserve } from '../services/timePick';
+import { canReserve, earliestReserve, noTimeLeftText } from '../services/timePick';
 import { safeChatHtml } from './safeHtml';
 import { RemindLog } from './RemindLog';
 import { isExamRow } from '../services/remindLog';
@@ -92,10 +92,19 @@ export function ExamView(props: IProps): React.ReactElement {
   const [busy, setBusy] = React.useState(false);
   const [result, setResult] = React.useState<{ ok: boolean; text: string } | undefined>();
   const today = isoDate();
+  // 화면을 오래 열어 두어도 고를 수 있는 시각이 지금에 맞게(1분마다 다시 그림, R11F-9). 시험 날이 오늘일 때만
+  const [, setTick] = React.useState(0);
+  React.useEffect(() => {
+    if (date !== today) return undefined;
+    const id = window.setInterval(() => setTick((t) => t + 1), 60 * 1000);
+    return () => window.clearInterval(id);
+  }, [date === today]);
   // 시험 날이 오늘이면 지금 + 10분 뒤 시각부터 고를 수 있다(지난 시각은 고르지 못하게, 10회차)
   const reserveMin = date === today ? earliestReserve() : undefined;
   /** 오늘 더 예약할 시각이 없음(23:40 뒤 오늘 시험, R10X-9): 시각 칸을 막고 '지금 보내기'나 다른 날을 안내 */
   const noTimeLeft = date === today && !reserveMin;
+  /** 예약을 고른 칸이 있는데 오늘 더 예약할 시각이 없음: '예약하기'를 끈다(R11U-4) */
+  const reserveBlocked = noTimeLeft && (personal === 'morning' || chWhen === 'morning');
   const [listDate, setListDate] = React.useState(today);
   const [listVer, setListVer] = React.useState(0);
 
@@ -230,7 +239,10 @@ export function ExamView(props: IProps): React.ReactElement {
     if (teacherErr) return setResult({ ok: false, text: `선생님 명단을 읽지 못해 보낼 수 없습니다(${teacherErr}). 위 '다시 시도'를 눌러 주세요.` });
     if (!date) return setResult({ ok: false, text: '시험 날을 찾지 못했습니다. 위 \'시험 날\'에서 날짜를 골라 주세요.' });
     if ((personal === 'morning' && !canReserve(date, personalTime, today)) || (chWhen === 'morning' && !canReserve(date, chTime, today)))
-      return setResult({ ok: false, text: `${examDayLabel(date)} 예약은 걸 수 없습니다(이미 지났거나 예약 시각 10분 전이 지났습니다). 시간을 늦추거나 '지금 보내기'를 골라 주세요.` });
+      return setResult({
+        ok: false,
+        text: `${examDayLabel(date)} 예약은 걸 수 없습니다(이미 지났거나 예약 시각 10분 전이 지났습니다). 예약 시각을 늦추거나, 개인 채팅은 '지금 바로 보내기'·채널은 '지금 바로 올리기'나 다른 날을 골라 주세요.`
+      });
     const needFile = chWhen !== 'none' || (personal !== 'none' && attachPersonal);
     if (needFile && !channel) return setResult({ ok: false, text: '감독배정표를 올릴 채널을 먼저 정해 주세요(개인 채팅에 붙이는 파일도 채널 파일에 올립니다).' });
     // 기본 이름만 적힌 같은 이름 감독: 놓치지 않게 같은 이름 선생님 모두(학교 계정 목록의 같은 기본 이름 계정 + 아는 계정)에게 보낸다
@@ -248,8 +260,11 @@ export function ExamView(props: IProps): React.ReactElement {
     const off = offDayNote(date, data.settings.duty && data.settings.duty.offDays);
     // 이 날 걸어 둔 예약을 읽지 못하면 멈춘다(D-23: 빈 목록으로 보면 옛 예약을 못 지워 같은 알림이 두 번 간다)
     let old: IExamItem[];
+    /** 이 날 감독 줄 모두(보낸 것 포함). 지금 보내기 뒤 멈춘 옛 예약을 '보냄'으로 바꿀 때 씀(R11C-6) */
+    let dayItems: IExamItem[];
     try {
-      old = (await sender.itemsOn(date)).filter((x) => !x.sent);
+      dayItems = await sender.itemsOn(date);
+      old = dayItems.filter((x) => !x.sent);
     } catch (e) {
       return setResult({ ok: false, text: `이 날 걸어 둔 감독 예약을 읽지 못해 멈췄습니다(${friendlyError(e)}). 같은 알림이 두 번 가지 않게, 잠시 뒤 다시 해 주세요.` });
     }
@@ -313,6 +328,9 @@ export function ExamView(props: IProps): React.ReactElement {
       }
       let n = 0;
       let self = false;
+      /** 지금 바로 보내기로 방금 받은 분(이메일) */
+      const sentNow: string[] = [];
+      let channelNow = false;
       const failed: string[] = [];
       /** 새로 보내지 못한 사람(이메일). 이분들의 이전 예약은 지우지 않는다 */
       const failedEmails: string[] = [];
@@ -325,8 +343,10 @@ export function ExamView(props: IProps): React.ReactElement {
           try {
             if (personal === 'morning')
               await sender.add({ Title: examTitle(date, t.email), NotifyDate: date, ToEmail: t.email, Message: html, Sent: false, Sender: myName }, personalTime);
-            else if (t.id !== data.me.id) await graph.sendOneOnOne(data.me.id, t.id, html);
-            else {
+            else if (t.id !== data.me.id) {
+              await graph.sendOneOnOne(data.me.id, t.id, html);
+              sentNow.push(t.email.toLowerCase());
+            } else {
               // 나 자신에게는 보내지 않는다(보낸 수에 넣지 않고 따로 적음, D-38)
               self = true;
               continue;
@@ -381,6 +401,7 @@ export function ExamView(props: IProps): React.ReactElement {
           );
         } else {
           const r = await sender.postNow(channel, examChannelHtml(base), uploaded, { title: subject.trim() || undefined, image });
+          channelNow = true;
           if (image && r !== 'bannerImage') warn.push('Teams가 배경 이미지 배너를 받아 주지 않아 그림을 글 안에 넣었습니다.');
         }
         channelDone = true;
@@ -401,6 +422,18 @@ export function ExamView(props: IProps): React.ReactElement {
         if (keep.length) warn.push(`새로 걸지 못한 ${keep.length}건은 이전 예약을 그대로 두었습니다.`);
         if (notRemoved.length) warn.push(`이전 예약 ${notRemoved.length}건을 지우지 못했습니다. 아래 예약 목록에서 지워 주세요(두 번 갈 수 있음).`);
       }
+      // 지금 바로 보낸 분·채널의, 흐름이 3번 실패해 멈춘 옛 예약은 '보냄'으로 바꾼다: 그대로 두면 아래 기록의 '다시 보내기'로 한 번 더 간다(R11C-6)
+      let marked = 0;
+      let unmarked = 0;
+      for (const x of stuckSentNow(dayItems, sentNow, channelNow)) {
+        try {
+          await sender.markSentNow(x.id);
+          marked++;
+        } catch {
+          unmarked++;
+        }
+      }
+      if (unmarked) warn.push(`멈춰 있던 옛 예약 ${unmarked}건을 '보냄'으로 바꾸지 못했습니다. 아래 기록에서 그 줄은 다시 보내지 마세요(두 번 갑니다).`);
       audit('exam', personal === 'morning' ? '감독 안내 예약' : '감독 안내 보냄', n, `${date} ${examName}`);
       setResult({
         ok: !failed.length && !missing.length && !warn.length,
@@ -411,6 +444,7 @@ export function ExamView(props: IProps): React.ReactElement {
           (noAccount.length ? ` 계정을 못 찾은 분: ${noAccount.join(', ')}.` : '') +
           (twins.length ? ` 같은 이름이 여럿이라 못 보낸 분: ${twins.join(', ')}.` : '') +
           (failed.length ? ` 실패: ${failed.join(', ')}.` : '') +
+          (marked ? ` 흐름이 못 보내고 멈춰 있던 같은 분·채널의 옛 예약 ${marked}건은 '보냄'으로 바꿨습니다(두 번 가지 않게).` : '') +
           (warn.length ? ` ${warn.join(' ')}` : '')
       });
       setListDate(date);
@@ -649,8 +683,8 @@ export function ExamView(props: IProps): React.ReactElement {
               />
               {personal === 'morning' && (
                 <div style={{ marginTop: 6 }}>
-                  <TimePick label="개인 채팅 예약 시간" value={personalTime} onChange={setPersonalTime} min={reserveMin} disabled={noTimeLeft} fallback={DEFAULT_TIME} />
-                  {noTimeLeft && <p className={styles.badText}>{NO_TIME_LEFT_TEXT}</p>}
+                  <TimePick label="개인 채팅 예약 시각" value={personalTime} onChange={setPersonalTime} min={reserveMin} disabled={noTimeLeft} fallback={DEFAULT_TIME} />
+                  {noTimeLeft && <p className={styles.badText}>{noTimeLeftText(true, chWhen === 'morning')}</p>}
                 </div>
               )}
             </div>
@@ -667,8 +701,9 @@ export function ExamView(props: IProps): React.ReactElement {
               />
               {chWhen === 'morning' && (
                 <div style={{ marginTop: 6 }}>
-                  <TimePick label="채널 게시 예약 시간" value={chTime} onChange={setChTime} min={reserveMin} disabled={noTimeLeft} fallback={DEFAULT_TIME} />
-                  {noTimeLeft && <p className={styles.badText}>{NO_TIME_LEFT_TEXT}</p>}
+                  <TimePick label="채널 게시 예약 시각" value={chTime} onChange={setChTime} min={reserveMin} disabled={noTimeLeft} fallback={DEFAULT_TIME} />
+                  {/* 개인 채팅도 예약이면 안내는 그 아래 한 번만(R11U-4) */}
+                  {noTimeLeft && personal !== 'morning' && <p className={styles.badText}>{noTimeLeftText(false, true)}</p>}
                 </div>
               )}
             </div>
@@ -780,9 +815,10 @@ export function ExamView(props: IProps): React.ReactElement {
           />
           <PrimaryButton
             text={busy ? '진행 중...' : personal === 'morning' || chWhen === 'morning' ? '예약하기' : '보내기'}
-            disabled={busy || !date || !teachers || !!teacherErr || (personal === 'none' && chWhen === 'none')}
+            disabled={busy || !date || !teachers || !!teacherErr || (personal === 'none' && chWhen === 'none') || reserveBlocked}
             onClick={() => run().catch(() => undefined)}
           />
+          {reserveBlocked && <span className={styles.muted}> 오늘은 더 예약할 수 없어 꺼 두었습니다(위 안내).</span>}
           {teacherErr && <span className={styles.muted}> 선생님 명단을 다시 읽은 뒤 누를 수 있습니다(위 &apos;다시 시도&apos;).</span>}
         </div>
       )}

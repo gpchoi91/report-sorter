@@ -35,7 +35,7 @@ import { shortName } from '../services/classify';
 import { ACCOUNTS_LOADING_MSG, denyMessage, managerDenyMsg, HOMONYM_CELL_MSG, ambiguousName, appHomonyms, homonymEmail, homonymKnown, homonymMissingMsg, nameBase, nameKey, nameParen, sharedEmails } from '../services/names';
 import { loadWorkbook, sheetToRows } from '../services/excelSplit';
 import { useSchoolAccounts } from './useSchoolAccounts';
-import { homeroomLabeler } from '../services/classChange';
+import { homeroomLabeler, quietWithoutSentAt } from '../services/classChange';
 import { IScheduleGrid } from '../services/schedule';
 import { loadSchedule } from '../services/scheduleSource';
 import { localAccounts } from '../services/access';
@@ -451,15 +451,14 @@ export function ClassChangeView(props: IProps): React.ReactElement {
         failed.push(`${name} ${dateLabel(d)}(${friendlyError(e)})`);
         if (badEmails.indexOf(email.toLowerCase()) < 0) badEmails.push(email.toLowerCase());
       };
-      // 조용히 적는 줄은 보낸 시각(SentAt)에 '보내지 않음'을 남긴다(R10X-4). 열이 없던 목록이면 먼저 더해 보고, 그래도 안 되면 그 칸만 빼고 적는다
+      // 조용히 적는 줄은 보낸 시각(SentAt)에 '보내지 않음'을 남긴다(R10X-4). 열이 없던 목록이면 먼저 더해 보고, 그래도 안 되면
+      // (담당자가 열을 만들 권한이 없음 등) SentAt 대신 못 보냄(SendError) 칸에 '보내지 않음'을 적는다: 기록 화면이 '보냄'으로 보이지 않게(R11F-8)
       if (plan.add.some((a) => a.quiet)) await ensureRemindColumns(graph, siteId, l.id).catch(() => undefined);
       for (const a of plan.add) {
         try {
           await graph.addListItem(siteId, l.id, a.fields).catch((e) => {
             if (!a.quiet || !isStatus(e, 400)) throw e;
-            const rest = { ...a.fields };
-            delete rest.SentAt;
-            return graph.addListItem(siteId, l.id, rest);
+            return graph.addListItem(siteId, l.id, quietWithoutSentAt(a.fields));
           });
           if (a.quiet) todayFixed++;
           else ok++;
@@ -729,6 +728,7 @@ export function ClassChangeView(props: IProps): React.ReactElement {
             config={config}
             what="당일 알림"
             feature="classChange"
+            cancelNote="같은 수업 변경을 다시 올리면 다시 걸립니다. 계속 빼려면 올리는 엑셀에서 그 선생님 줄을 빼 주세요."
             match={isClassChangeRow}
             refreshKey={remindVer}
             teachers={teachers}

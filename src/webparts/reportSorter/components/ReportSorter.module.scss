@@ -2715,7 +2715,13 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
   font: inherit; font-size: 14px; padding: 4px 6px; border-radius: 4px; min-width: 54px;
   border: 1px solid var(--rs-border); background: var(--rs-card); color: var(--rs-text);
   &:focus { outline: none; border-color: var(--rs-accent); }
+  /* 키보드로 옮겨 왔을 때 어느 칸인지 잘 보이게(R11U-10) */
+  &:focus-visible { outline: 2px solid var(--rs-accent); outline-offset: 1px; }
   &:disabled { opacity: 0.6; }
+}
+/* Teams 모바일: 누르기 쉽게 높이를 키우고, 16px 글씨로 아이폰이 칸을 누를 때 화면을 키우지 않게(R11U-10) */
+@media (max-width: 600px) {
+  .timePickSel { min-height: 40px; font-size: 16px; }
 }
 
 /* 예약 확인·보낸 기록(10회차): 좁은 화면(팀즈 모바일)에서는 줄마다 카드로, 칸 이름을 앞에 붙여 읽게 */
@@ -2725,7 +2731,7 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
   .logTable thead { display: none; }
   .logTable, .logTable tbody, .logTable tr, .logTable td { display: block; width: 100%; box-sizing: border-box; }
   .logTable tr { border-bottom: 1px solid var(--rs-border); padding: 6px 0; position: relative; }
-  .logTable td { border: 0; padding: 2px 4px; text-align: left; }
+  .logTable td, .logTable td:first-child { border: 0; padding: 2px 4px; text-align: left; }
   .logTable.logEdit td { padding-left: 40px; }
   .logTable td[data-label]::before { content: attr(data-label) ' · '; color: var(--rs-muted, #666); font-size: 12px; }
   .logTable td.logWho { font-weight: 600; }

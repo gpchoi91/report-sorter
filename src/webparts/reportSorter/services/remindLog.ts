@@ -1,7 +1,7 @@
 import { Graph, getAllPages, isStatus } from './graph';
 import { IAppConfig } from './config';
 import { findRemindList } from './remindList';
-import { ensureRemindColumns } from './dutyRemind';
+import { ensureRemindColumns, sameDayClosed } from './dutyRemind';
 import { isoDate } from './dates';
 import { QUIET_SENT_AT } from './classChange';
 
@@ -74,10 +74,14 @@ export interface IRemindLogRow {
   sentAt?: string;
   message: string;
   sender?: string;
+  /** 읽을 때의 판(eTag). 다시 보내기·취소 때 If-Match로 걸어 그사이 흐름·다른 화면이 고친 줄은 건드리지 않는다(R11C-1) */
+  etag?: string;
 }
 
 export interface IRawRemind {
   id: string;
+  eTag?: string;
+  '@odata.etag'?: string;
   fields: {
     Title?: string;
     NotifyDate?: string;
@@ -118,6 +122,8 @@ export function toLogRow(x: IRawRemind): IRemindLogRow {
   const at = (f.SentAt || '').trim();
   if (at) row.sentAt = at;
   if (f.Sender) row.sender = f.Sender;
+  const etag = x.eTag || x['@odata.etag'];
+  if (etag) row.etag = etag;
   return row;
 }
 
@@ -143,8 +149,11 @@ export function logStartDate(dates: string[], today: string): string {
   return past.length ? past[past.length - 1] : ok[0] || today;
 }
 
-/** quiet = 앱이 채팅 없이 '오늘 한눈에'에만 보이게 적은 줄(QUIET_SENT_AT) */
-export type LogState = 'waiting' | 'sent' | 'failed' | 'quiet';
+/**
+ * quiet = 앱이 채팅 없이 '오늘 한눈에'에만 보이게 적은 줄(QUIET_SENT_AT)
+ * missed = 보냄 = 아니요인데 예약 시각이 한참 지남(지난 날 줄, 오늘 예약 시각 + 20분이 지난 줄). 흐름이 꺼졌거나 연결이 끊겼을 수 있음(R11F-2)
+ */
+export type LogState = 'waiting' | 'sent' | 'failed' | 'quiet' | 'missed';
 
 export interface ILogStatus {
   state: LogState;
@@ -154,24 +163,51 @@ export interface ILogStatus {
   failures?: number;
   /** 흐름이 적은 실패 표시(사유) */
   reason?: string;
+  /** 보냄인데 흐름이 보낸 시각을 적지 않은 줄(예전 줄·흐름에 SentAt을 넣기 전, R11U-3) */
+  noTime?: boolean;
+}
+
+/** 오늘 줄은 예약 시각 뒤 이만큼(흐름 두 번) 지나도 안 갔으면 '안 감(흐름 확인)'으로 본다 */
+export const MISSED_AFTER_MIN = 20;
+
+const hmMin = (v: string | undefined): number => {
+  const m = /^(\d{1,2}):(\d{2})/.exec((v || '').trim());
+  return m ? +m[1] * 60 + +m[2] : -1;
+};
+
+/** 보냄 = 아니요 줄이 예약 시각을 한참 넘겼는지(지난 날이거나 오늘 예약 시각 + 20분이 지남) */
+export function overdue(r: { notifyDate?: string; time?: string }, now: Date): boolean {
+  const d = (r.notifyDate || '').slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) return false;
+  const today = isoDate(now);
+  if (d < today) return true;
+  if (d > today) return false;
+  const t = hmMin(r.time || DEFAULT_NOTIFY_TIME);
+  return t >= 0 && now.getHours() * 60 + now.getMinutes() >= t + MISSED_AFTER_MIN;
 }
 
 /**
  * 한 줄의 상태.
- *  - 보냄 = 아니요 → 예약 중(실패했으면 다시 시도 중)
- *  - 보낸 시각이 '보내지 않음'이면 → 보내지 않음(앱이 '오늘 한눈에'에만 보이게 적은 줄, R10X-4)
+ *  - 보냄 = 아니요 → 예약 중(실패했으면 다시 시도 중). now를 주면 예약 시각이 한참 지난 줄은 안 감(흐름 확인)
+ *  - 보낸 시각이나 못 보냄 칸이 '보내지 않음'이면 → 보내지 않음(앱이 '오늘 한눈에'에만 보이게 적은 줄, R10X-4·R11F-8)
  *  - 보낸 시각이 있으면 → 보냄(성공 쪽만 적음)
  *  - 못 보냄 표시가 있고 실패 횟수가 1~2 → 보냄(실패 쪽은 3번째에만 보냄 = 예로 바꾸므로, 그 전 보냄 = 예는 성공 쪽)
  *  - 못 보냄 표시가 있고 실패 3번 이상이거나 횟수를 모름 → 못 보냄
- *  - 그 밖 → 보냄(1번째 시도, 또는 실패 횟수 + 1)
+ *  - 그 밖 → 보냄(1번째 시도, 또는 실패 횟수 + 1). 보낸 시각이 없으면 noTime
  */
-export function logStatus(r: Pick<IRemindLogRow, 'sent' | 'failed' | 'tries' | 'sentAt'>): ILogStatus {
+export function logStatus(
+  r: Pick<IRemindLogRow, 'sent' | 'failed' | 'tries' | 'sentAt'> & { notifyDate?: string; time?: string },
+  now?: Date
+): ILogStatus {
   const tries = r.tries || 0;
-  if (!r.sent) return r.failed || tries ? { state: 'waiting', failures: tries || 1, reason: r.failed } : { state: 'waiting' };
-  if ((r.sentAt || '').trim() === QUIET_SENT_AT) return { state: 'quiet' };
+  if (!r.sent) {
+    const base: ILogStatus = r.failed || tries ? { state: 'waiting', failures: tries || 1, reason: r.failed } : { state: 'waiting' };
+    return now && overdue(r, now) ? { ...base, state: 'missed' } : base;
+  }
+  if ((r.sentAt || '').trim() === QUIET_SENT_AT || (r.failed || '').trim() === QUIET_SENT_AT) return { state: 'quiet' };
   if (r.sentAt) return { state: 'sent', attempt: tries + 1 };
   if (r.failed && (tries <= 0 || tries >= MAX_TRIES)) return { state: 'failed', failures: tries || MAX_TRIES, reason: r.failed };
-  return { state: 'sent', attempt: tries + 1 };
+  return { state: 'sent', attempt: tries + 1, noTime: true };
 }
 
 /** 흐름이 3번 실패해 멈춘 줄(보냄 = 예로 바뀌었지만 실제로는 안 감) */
@@ -179,12 +215,22 @@ export function gaveUp(r: Pick<IRemindLogRow, 'sent' | 'failed' | 'tries' | 'sen
   return logStatus(r).state === 'failed';
 }
 
+/** 흐름이 적은 실패 표시('실패 07:50')를 '마지막 07:50'으로(R11U-6: '실패'가 두 번 나오지 않게) */
+export function failReason(reason: string | undefined): string {
+  const v = (reason || '').trim();
+  const m = /^실패\s*(\d{1,2}:\d{2})$/.exec(v);
+  return m ? `마지막 ${m[1]}` : v;
+}
+
 /** 상태 칸 글 */
 export function statusText(s: ILogStatus): string {
   if (s.state === 'waiting') return s.failures ? `예약 중 · 다시 시도 중(${s.failures}/${MAX_TRIES})` : '예약 중';
-  if (s.state === 'sent') return `보냄 · ${s.attempt || 1}번째 시도`;
+  if (s.state === 'missed') return `안 감(흐름 확인)${s.failures ? ` · 실패 ${s.failures}번` : ''}`;
+  // 시도 횟수는 2번째 이상일 때만(R11U-3). 보낸 시각이 없는 줄은 정말 갔는지 확실하지 않음을 보인다
+  if (s.state === 'sent') return `보냄${(s.attempt || 1) >= 2 ? ` · ${s.attempt}번째 시도` : ''}${s.noTime ? '(보낸 시각 기록 없음)' : ''}`;
   if (s.state === 'quiet') return '보내지 않음(오늘 한눈에만)';
-  return `못 보냄 · ${s.failures || MAX_TRIES}번 실패${s.reason ? `(${s.reason})` : ''}`;
+  const why = failReason(s.reason);
+  return `못 보냄 · ${s.failures || MAX_TRIES}번 실패${why ? `(${why})` : ''}`;
 }
 
 export type LogTab = 'all' | LogState;
@@ -194,18 +240,37 @@ export const LOG_TABS: { key: LogTab; text: string }[] = [
   { key: 'waiting', text: '예약 중' },
   { key: 'sent', text: '보냄' },
   { key: 'failed', text: '못 보냄' },
-  /** 화면은 이 칸에 줄이 있을 때만 보인다 */
+  /** 아래 둘은 화면에서 이 칸에 줄이 있을 때만 보인다 */
+  { key: 'missed', text: '안 감(흐름 확인)' },
   { key: 'quiet', text: '보내지 않음' }
 ];
 
-export function logCounts(rows: IRemindLogRow[]): { [k in LogTab]: number } {
-  const out = { all: rows.length, waiting: 0, sent: 0, failed: 0, quiet: 0 };
-  rows.forEach((r) => out[logStatus(r).state]++);
+/** now를 주면 예약 시각이 한참 지난 줄을 missed로 센다 */
+export function logCounts(rows: IRemindLogRow[], now?: Date): { [k in LogTab]: number } {
+  const out = { all: rows.length, waiting: 0, sent: 0, failed: 0, quiet: 0, missed: 0 };
+  rows.forEach((r) => out[logStatus(r, now).state]++);
   return out;
 }
 
-export function filterLog(rows: IRemindLogRow[], tab: LogTab): IRemindLogRow[] {
-  return tab === 'all' ? rows.slice() : rows.filter((r) => logStatus(r).state === tab);
+export function filterLog(rows: IRemindLogRow[], tab: LogTab, now?: Date): IRemindLogRow[] {
+  return tab === 'all' ? rows.slice() : rows.filter((r) => logStatus(r, now).state === tab);
+}
+
+/**
+ * 관리 › 알림·자동화 '오늘 예약 알림' 한 줄(R11C-5·R11U-5). '보내지 않음'(오늘 한눈에만) 줄은 보낼 알림 수에 넣지 않고 따로 적고,
+ * '아직 안 보낸 것이 정상' 안내는 예약 시각 전 줄이 있을 때만 붙인다
+ */
+export function todayCountsText(c: { [k in LogTab]: number }): string {
+  const total = c.all - c.quiet;
+  if (!total) return c.quiet ? `오늘 보낼 알림이 없습니다(오늘 한눈에만 적은 줄 ${c.quiet}건).` : '오늘 보낼 알림이 없습니다.';
+  return (
+    `오늘 보낼 알림 ${total}건 중 ${c.sent}건 보냄` +
+    (c.failed ? `, ⚠ ${c.failed}건 못 보냄(3번 실패, 흐름 실행 기록 확인)` : '') +
+    (c.missed ? `, ⚠ 예약 시각이 지났는데 보낸 기록이 없는 ${c.missed}건(흐름이 도는지 확인)` : '') +
+    (c.waiting ? `, 예약 중 ${c.waiting}건(예약 시각 전이면 정상)` : '') +
+    (c.quiet ? `. 그 밖에 오늘 한눈에만 적은 줄 ${c.quiet}건` : '') +
+    '.'
+  );
 }
 
 /** 화면 순서: 예약 시각 → 채널 먼저 → 받는 곳 */
@@ -241,43 +306,68 @@ export function recipientLabel(r: Pick<IRemindLogRow, 'to' | 'channel' | 'kind' 
 /** 같은 알림인지 견주는 열쇠: 종류·제목·받는 곳·알림 날(R10X-2) */
 const resendKey = (r: IRemindLogRow): string => `${r.kind}\n${r.title}\n${r.to.toLowerCase()}\n${r.notifyDate}`;
 
-/** 다시 보내지 않는 까닭: past = 알림 날이 지남, late = 오늘 마지막 흐름(23:50)이 지나 날을 옮겨야 함, dup = 같은 알림이 따로 걸려 있거나 이미 감 */
-export type ResendSkip = 'past' | 'late' | 'dup';
+/**
+ * 다시 보내지 않는 까닭: past = 알림 날이 지남, pastAhead = 알림 날은 지났지만 당번 날은 아직(지금 보내기로 알릴 것, R11F-6),
+ * late = 오늘 마지막 흐름(밤 11시 50분)이 지나 날을 옮겨야 함, night = 저녁 9시가 지난 '오늘 당번' 알림(R11C-3),
+ * dup = 같은 알림이 따로 걸려 있거나 이미 감
+ */
+export type ResendSkip = 'past' | 'pastAhead' | 'late' | 'night' | 'dup';
+
+export type ResendSkipCounts = { [k in ResendSkip]: number };
+
+const emptySkips = (): ResendSkipCounts => ({ past: 0, pastAhead: 0, late: 0, night: 0, dup: 0 });
+
+/** 당번 알림이면 당번 날(제목 '당번|지도|날짜|며칠 전|…'), 아니면 undefined */
+const dutyDayOf = (r: Pick<IRemindLogRow, 'kind' | 'title'>): { date: string; before: number } | undefined => {
+  if (r.kind !== 'duty' && r.kind !== 'dutyCc') return undefined;
+  const p = r.title.split('|');
+  return /^\d{4}-\d{2}-\d{2}$/.test(p[2] || '') ? { date: p[2], before: Number(p[3]) } : undefined;
+};
+
+/** 다시 보낼 수 있는 상태: 못 보냄(3번 실패해 멈춤), 안 감(예약 시각이 한참 지났는데 보낸 기록 없음, R11F-2) */
+const resendable = (r: IRemindLogRow, now: Date): boolean => {
+  const st = logStatus(r, now).state;
+  return st === 'failed' || st === 'missed';
+};
 
 /**
- * 못 보낸 줄을 다시 보낼지(10회차 g6). 두 번 가는 것보다 안 가고 화면에 보이는 쪽을 고른다.
- *  - 못 보냄(3번 실패해 멈춘 줄)만 대상
- *  - 알림 날이 오늘보다 앞이면 빼기(지난 당번·지난 시험·지난 날 오늘 한눈에·연수 독촉, R10X-7·R10X-11)
+ * 못 보낸 줄을 다시 보낼지(10회차 g6, 11회차). 두 번 가는 것보다 안 가고 화면에 보이는 쪽을 고른다.
+ *  - 못 보냄(3번 실패해 멈춘 줄)·안 감(예약 시각이 한참 지났는데 보낸 기록 없음)만 대상
+ *  - 알림 날이 오늘보다 앞이면 빼기(날을 옮기면 '오늘·내일' 글이 어긋남, R10X-7·R10X-11). 당번 날이 아직이면 pastAhead
  *  - 오늘 줄인데 지금 뒤 10분이 내일이면(23:50 뒤) 빼기: 알림 날을 옮기면 '오늘' 글이 내일 가고,
  *    연수 독촉은 연수증 제출·연수 지우기 때 그 줄을 찾지 못한다(R10X-11)
- *  - 같은 종류·제목·받는 곳·알림 날의 다른 줄이 보내기 전이거나 이미 보냈으면 빼기(수업 변경·시험 감독을 다시 보내 새 줄이 생긴 경우, R10X-2)
+ *  - 지도 당번 '당일 아침'(오늘 당번입니다) 줄은 저녁 9시가 지나면 빼기(밤늦게 가지 않게, R11C-3)
+ *  - 같은 종류·제목·받는 곳·알림 날의 다른 줄이 보내기 전·이미 감·보내지 않음(오늘 한눈에만)이면 빼기
+ *    (수업 변경·시험 감독을 다시 보내 새 줄이 생긴 경우. 더 새로운 내용이 따로 있으니 옛 내용을 보내지 않음, R10X-2·R11C-4)
  *    못 보냄 줄끼리 같은 것이 여럿이면 하나(뒤 번호)만 다시 보낸다
  */
 export function resendSkip(r: IRemindLogRow, rows: IRemindLogRow[], now: Date = new Date()): ResendSkip | undefined {
-  if (logStatus(r).state !== 'failed') return undefined;
+  if (!resendable(r, now)) return undefined;
   const today = isoDate(now);
-  if (r.notifyDate < today) return 'past';
+  const duty = dutyDayOf(r);
+  if (r.notifyDate < today) return duty && duty.date >= today ? 'pastAhead' : 'past';
   if (r.notifyDate === today && nextSlot(now).date !== today) return 'late';
+  if (duty && duty.before === 0 && r.notifyDate === today && sameDayClosed(now)) return 'night';
   const k = resendKey(r);
   const same = rows.filter((x) => x.id !== r.id && resendKey(x) === k);
-  if (same.some((x) => { const st = logStatus(x).state; return st === 'waiting' || st === 'sent'; })) return 'dup';
+  if (same.some((x) => { const st = logStatus(x, now).state; return st === 'waiting' || st === 'sent' || st === 'quiet' || st === 'missed'; })) return 'dup';
   // 못 보냄 줄끼리 겹치면 번호가 가장 뒤인 줄만(하나만 가게)
   const idNum = (x: IRemindLogRow): number => Number(x.id) || 0;
-  if (same.some((x) => logStatus(x).state === 'failed' && (idNum(x) > idNum(r) || (idNum(x) === idNum(r) && x.id > r.id)))) return 'dup';
+  if (same.some((x) => logStatus(x, now).state === 'failed' && (idNum(x) > idNum(r) || (idNum(x) === idNum(r) && x.id > r.id)))) return 'dup';
   return undefined;
 }
 
-/** 다시 보낼 수 있는 못 보냄 줄인지 */
+/** 다시 보낼 수 있는 줄인지 */
 export function canResend(r: IRemindLogRow, rows: IRemindLogRow[], now: Date = new Date()): boolean {
-  return logStatus(r).state === 'failed' && !resendSkip(r, rows, now);
+  return resendable(r, now) && !resendSkip(r, rows, now);
 }
 
 /** 다시 보낼 줄과 빼는 줄 수(확인 창에 알림) */
-export function resendPlan(rows: IRemindLogRow[], now: Date = new Date()): { targets: IRemindLogRow[]; skipped: { [k in ResendSkip]: number } } {
-  const skipped = { past: 0, late: 0, dup: 0 };
+export function resendPlan(rows: IRemindLogRow[], now: Date = new Date()): { targets: IRemindLogRow[]; skipped: ResendSkipCounts } {
+  const skipped = emptySkips();
   const targets: IRemindLogRow[] = [];
   rows.forEach((r) => {
-    if (logStatus(r).state !== 'failed') return;
+    if (!resendable(r, now)) return;
     const why = resendSkip(r, rows, now);
     if (why) skipped[why]++;
     else targets.push(r);
@@ -287,6 +377,35 @@ export function resendPlan(rows: IRemindLogRow[], now: Date = new Date()): { tar
 
 export function resendTargets(rows: IRemindLogRow[], now: Date = new Date()): IRemindLogRow[] {
   return resendPlan(rows, now).targets;
+}
+
+/**
+ * 확인 창에서 '예'를 누른 뒤 목록을 다시 읽어(fresh) 다시 보낼 줄을 다시 고른다(R11C-1·R11C-9).
+ * 확인 창에 보인 줄(planned) 가운데 지금도 다시 보낼 수 있는 줄만. 그사이 흐름·다른 화면이 보냈거나,
+ * 같은 알림이 새로 걸렸거나, 시각이 지나 빠진 줄은 changed로 센다(두 번 가지 않게)
+ */
+export function recheckResend(planned: string[], fresh: IRemindLogRow[], now: Date = new Date()): { targets: IRemindLogRow[]; changed: number } {
+  const targets = resendPlan(fresh, now).targets.filter((r) => planned.indexOf(r.id) >= 0);
+  return { targets, changed: planned.length - targets.length };
+}
+
+/**
+ * 확인 창에서 '예'를 누른 뒤 목록을 다시 읽어(fresh) 취소·지울 줄을 다시 고른다(R11C-1).
+ *  - 이미 없는 줄(흐름·다른 화면이 지움)은 gone
+ *  - 보내기 전으로 골랐는데 그사이 보냄 = 예가 된 줄은 지우지 않는다(changed): 보낸 기록이 사라지면 당번표 저장 등이 같은 알림을 다시 건다
+ *  - 보낸 기록은 bulk(시험 감독) 화면에서만
+ */
+export function recheckCancel(picked: IRemindLogRow[], fresh: IRemindLogRow[], bulk: boolean): { targets: IRemindLogRow[]; gone: number; changed: number } {
+  const targets: IRemindLogRow[] = [];
+  let gone = 0;
+  let changed = 0;
+  for (const p of picked) {
+    const f = fresh.find((x) => x.id === p.id);
+    if (!f) gone++;
+    else if ((!p.sent && f.sent) || (f.sent && !bulk)) changed++;
+    else targets.push(f);
+  }
+  return { targets, gone, changed };
 }
 
 const two = (n: number): string => (n < 10 ? `0${n}` : String(n));
@@ -377,28 +496,54 @@ export class RemindLogStore {
   }
 
   /** 이 날 칸마다 건수(관리 화면 '오늘 예약 알림'). 목록이 없으면 undefined */
-  public async countsOn(date: string): Promise<{ [k in LogTab]: number } | undefined> {
+  public async countsOn(date: string, now: Date = new Date()): Promise<{ [k in LogTab]: number } | undefined> {
     if (!(await this.list())) return undefined;
-    return logCounts(await this.rowsOn(date));
+    return logCounts(await this.rowsOn(date), now);
   }
 
-  /** 지우기. 이미 없으면(흐름·다른 화면이 먼저 지움) 지운 것으로 본다 */
-  public async remove(id: string): Promise<void> {
+  /**
+   * 지우기. 이미 없으면(흐름·다른 화면이 먼저 지움) 지운 것으로 본다.
+   * etag를 주면 If-Match로 걸어, 읽은 뒤 흐름·다른 화면이 고친 줄(412)은 지우지 않고 false를 돌려준다(R11C-1)
+   */
+  public async remove(id: string, etag?: string): Promise<boolean> {
     const l = await this.list();
-    if (!l) return;
+    if (!l) return true;
+    const url = `/sites/${l.siteId}/lists/${l.listId}/items/${id}`;
     try {
-      await this.graph.call('DELETE', `/sites/${l.siteId}/lists/${l.listId}/items/${id}`);
+      await guarded(etag, (h) => this.graph.call('DELETE', url, undefined, h));
+      return true;
     } catch (e) {
+      if (isStatus(e, 412)) return false;
       if (!isStatus(e, 404)) throw e;
+      return true;
     }
   }
 
-  /** 못 보낸 줄 다시 예약 */
-  public async resend(r: IRemindLogRow, now: Date = new Date()): Promise<{ date: string; time: string; moved: boolean }> {
+  /**
+   * 못 보낸 줄 다시 예약. r.etag가 있으면 If-Match로 걸어, 읽은 뒤 흐름이 보냈거나 다른 화면이 고친 줄(412)은
+   * 건드리지 않고 changed를 돌려준다(R11C-1: 오래된 화면에서 다시 보내 두 번 가지 않게)
+   */
+  public async resend(r: IRemindLogRow, now: Date = new Date()): Promise<{ date: string; time: string; moved: boolean; changed?: boolean }> {
     const l = await this.list();
     if (!l) throw new Error('예약 알림 목록을 찾지 못했습니다.');
     const x = resendFields(r, now);
-    await this.graph.call('PATCH', `/sites/${l.siteId}/lists/${l.listId}/items/${r.id}/fields`, x.fields);
+    try {
+      await guarded(r.etag, (h) => this.graph.call('PATCH', `/sites/${l.siteId}/lists/${l.listId}/items/${r.id}/fields`, x.fields, h));
+    } catch (e) {
+      if (isStatus(e, 412)) return { date: x.date, time: x.time, moved: x.moved, changed: true };
+      throw e;
+    }
     return { date: x.date, time: x.time, moved: x.moved };
+  }
+}
+
+/** If-Match를 걸어 부르고, If-Match를 받지 않는 환경(400)이면 걸지 않고 한 번 더(목록 줄은 대개 받는다) */
+async function guarded<T>(etag: string | undefined, fn: (headers?: Record<string, string>) => Promise<T>): Promise<T> {
+  if (!etag) return fn();
+  try {
+    return await fn({ 'If-Match': etag });
+  } catch (e) {
+    if (!isStatus(e, 400)) throw e;
+    return fn();
   }
 }

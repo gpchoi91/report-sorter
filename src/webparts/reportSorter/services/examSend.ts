@@ -1,6 +1,7 @@
-import { Graph, IDriveItem, getAllPages } from './graph';
+import { Graph, IDriveItem, getAllPages, isStatus } from './graph';
 import { IAppConfig } from './config';
-import { DutyReminders, IRemindFields, ensureRemindColumns } from './dutyRemind';
+import { DutyReminders, IRemindFields, ensureRemindColumns, stuckItem } from './dutyRemind';
+import { isoDate } from './dates';
 import { IBannerImage, IChannelRef, PostResult, postToChannel } from './enrollment';
 import { attachmentId } from './teachers';
 import { IExamPerson, isExamTitle } from './examProctor';
@@ -92,6 +93,23 @@ export class ExamSender {
   }
 
   /**
+   * '지금 바로 보내기'로 방금 보낸 분의, 흐름이 3번 실패해 멈춘 옛 예약을 '보냄'으로 바꾼다(R11C-6).
+   * 보낸 시각(SentAt)에 지금을 적고 실패 표시·횟수를 지운다. SentAt 열이 없는 목록(400)이면 실패 표시·횟수만 지운다(보낸 시각 기록 없음으로 보임)
+   */
+  public async markSentNow(id: string, now: Date = new Date()): Promise<void> {
+    const { siteId, listId } = await this.list.list();
+    const url = `/sites/${siteId}/lists/${listId}/items/${id}/fields`;
+    const p = (n: number): string => (n < 10 ? `0${n}` : String(n));
+    const at = `${isoDate(now)} ${p(now.getHours())}:${p(now.getMinutes())}`;
+    try {
+      await this.graph.call('PATCH', url, { SentAt: at, SendError: '', Tries: 0 });
+    } catch (e) {
+      if (!isStatus(e, 400)) throw e;
+      await this.graph.call('PATCH', url, { SendError: '', Tries: 0 });
+    }
+  }
+
+  /**
    * 채널 파일 폴더의 '감독배정표' 폴더에 올린다. 같은 이름 파일이 있으면 덮어쓰지 않고 이름 뒤에 번호를 붙여 새로 올린다
    * (D-21: 다른 시험의 같은 이름 파일을 덮으면 앞서 예약한 알림의 링크가 새 파일을 가리키고 권한도 섞인다)
    */
@@ -152,6 +170,15 @@ export class ExamSender {
     const id = attachmentId(file.eTag);
     return postToChannel(this.graph, ch, html, { ...opts, files: id ? [{ id, url: file.webUrl, name: file.name }] : [] });
   }
+}
+
+/**
+ * '지금 바로 보내기'로 방금 받은 분(sentEmails)·채널(channel)의, 흐름이 3번 실패해 멈춘 옛 예약(R11C-6).
+ * 지금 보내기는 예약 목록에 줄을 만들지 않아, 그대로 두면 기록 화면의 '다시 보내기'가 같은 안내를 한 번 더 보낸다
+ */
+export function stuckSentNow(items: IExamItem[], sentEmails: string[], channel: boolean): IExamItem[] {
+  const mails = sentEmails.map((m) => m.toLowerCase());
+  return items.filter((x) => stuckItem(x) && (x.channel ? channel : mails.indexOf((x.to || '').toLowerCase()) >= 0));
 }
 
 /** 시험 감독 개인 알림 한 분(같은 계정은 하나로 합침) */

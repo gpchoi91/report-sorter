@@ -58,6 +58,14 @@ export function earliestReserve(now: Date = new Date()): string | undefined {
 export const NO_TIME_LEFT_TEXT = "오늘은 더 예약할 수 있는 시각이 없습니다(밤 11시 40분이 지남). '지금 바로 보내기'를 고르거나 다른 날을 골라 주세요.";
 
 /**
+ * 시험 감독 화면의 같은 안내를 한 번만, 고른 칸의 선택지 이름대로(R11U-4): 개인 채팅은 '지금 바로 보내기', 채널은 '지금 바로 올리기'
+ */
+export function noTimeLeftText(personal: boolean, channel: boolean): string {
+  const now = personal && channel ? "개인 채팅은 '지금 바로 보내기', 채널은 '지금 바로 올리기'" : channel ? "'지금 바로 올리기'" : "'지금 바로 보내기'";
+  return `오늘은 더 예약할 수 있는 시각이 없습니다(밤 11시 40분이 지남). ${now}를 고르거나 다른 날을 골라 주세요.`;
+}
+
+/**
  * 시를 바꿨을 때 등, 고른 시각이 min보다 이르면 그 시의 고를 수 있는 첫 분(없으면 min 자체)으로 옮긴다.
  * min이 없으면 그대로.
  */

@@ -749,6 +749,7 @@ function TrainingDetail({ ctx, s, onEdit, onRemoved }: { ctx: ICtx; s: ITrainSta
           config={ctx.config}
           what="예약 독촉"
           feature="training"
+          cancelNote="그 선생님의 연수증을 취소하거나 다시 내 달라고 하거나 마감을 풀면 독촉이 다시 걸립니다."
           match={trainingRowMatch(t.id)}
           matchKey={t.id}
           initialDate={logStartDate(t.remindDates || [], ctx.today)}

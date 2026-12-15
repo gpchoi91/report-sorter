@@ -105,17 +105,18 @@ describe('R10X-2·7·11 다시 보내기에서 빼는 줄', () => {
     const b = failedRow({ Title: '감독|2026-12-15|a@x' }, '21');
     const plan = resendPlan([a, b], at9);
     expect(plan.targets.map((r) => r.id)).toEqual(['21']);
-    expect(plan.skipped).toEqual({ past: 0, late: 0, dup: 1 });
+    expect(plan.skipped).toEqual({ past: 0, pastAhead: 0, late: 0, night: 0, dup: 1 });
   });
   it('빼는 수를 확인 창 줄로 알린다', () => {
     const t = resendSkipText({ past: 1, late: 2, dup: 3 });
     expect(t).toContain('알림 날이 지난 1건은 지난 일이라 다시 보내지 않습니다');
-    expect(t).toContain('오늘 마지막 흐름(23시 50분)이 지나 2건은');
+    expect(t).toContain('오늘 마지막 흐름(밤 11시 50분)이 지나 2건은');
     expect(t).toContain('이미 간 3건은 두 번 가지 않게');
     expect(resendSkipText({ past: 0, late: 0, dup: 0 })).toBe('');
   });
   it('대상만: 예약 중·보냄은 대상이 아니다', () => {
-    const rows = [failedRow({ Title: '감독|2026-12-15|a@x' }), row({ Title: '감독|2026-12-15|b@x', Sent: false }), row({ Title: '감독|2026-12-15|c@x', Sent: true })];
+    // 보내기 전 줄은 예약 시각 전(18:00)이면 대상이 아니다(한참 지나면 11회차부터 '안 감'으로 대상)
+    const rows = [failedRow({ Title: '감독|2026-12-15|a@x' }), row({ Title: '감독|2026-12-15|b@x', NotifyTime: '18:00', Sent: false }), row({ Title: '감독|2026-12-15|c@x', Sent: true })];
     expect(resendTargets(rows, at9).map((r) => r.to)).toEqual(['a@x']);
   });
 });
@@ -126,7 +127,7 @@ describe("R10X-4 7:20 뒤 올린 오늘 수업 변경 = '보내지 않음'", () 
     expect(logStatus(r).state).toBe('quiet');
     expect(statusText(logStatus(r))).toBe('보내지 않음(오늘 한눈에만)');
     expect(sentAtLabel(r)).toBe('—');
-    expect(logCounts([r, row({ Sent: false })])).toEqual({ all: 2, waiting: 1, sent: 0, failed: 0, quiet: 1 });
+    expect(logCounts([r, row({ Sent: false })])).toEqual({ all: 2, waiting: 1, sent: 0, failed: 0, quiet: 1, missed: 0 });
     expect(LOG_TABS.map((t) => t.key)).toContain('quiet');
     // quiet 줄은 다시 보내기 대상이 아니다
     expect(resendTargets([r], new Date(2026, 11, 15, 9, 0))).toEqual([]);
@@ -257,7 +258,7 @@ describe('R10X-3·R10X-13 예약 확인·보낸 기록 화면', () => {
       row({ Title: '감독|2026-12-15|b@x', ToEmail: 'b@x', NotifyTime: '18:00', Sent: false }, '33')
     ];
     const store = await mount({ bulk: true, match: isExamRow, rows });
-    expect(document.body.textContent).toContain('못 보냄 가운데 1건은 다시 보내지 않습니다');
+    expect(document.body.textContent).toContain('못 보냄·안 감 가운데 1건은 다시 보내지 않습니다');
     await act(async () => {
       button('못 보낸 분께 다시 보내기(1)').click();
     });
@@ -354,12 +355,7 @@ describe("R10X-8 '오늘 당번' 당일 알림은 저녁 9시까지", () => {
   it("'며칠 전' 알림은 저녁 9시와 상관없다", () => {
     expect(run(new Date(2026, 11, 15, 22, 0), [1]).items.map((x) => x.NotifyDate)).toEqual(['2026-12-15']);
   });
-  it('지도 당번 화면이 지금 시각을 넘기고 안내에 적었다', () => {
-    const ui = read('components/DutyView.tsx');
-    expect(ui).toContain('sameDay: { today, now: new Date() }');
-    expect(ui).toContain('sameDay: { today: ctx.today, now: new Date() }');
-    expect(ui).toContain('저녁 9시');
-  });
+  // 지도 당번 화면이 지금 시각을 넘기는지는 11회차(R11C-10)부터 글자 대신 화면 동작으로 본다(round11g1.test.tsx '저녁 9시가 지나 예약하기')
 });
 
 describe('R10X-9 예약 시각 칸', () => {
@@ -398,9 +394,10 @@ describe('R10X-9 예약 시각 칸', () => {
   it('밤 11시 40분 뒤 오늘은 고를 시각이 없어 칸을 끄고 안내한다', () => {
     expect(earliestReserve(new Date(2026, 11, 15, 23, 45))).toBeUndefined();
     expect(NO_TIME_LEFT_TEXT).toContain('지금 바로 보내기');
+    // 시험 감독 화면의 안내는 11회차(R11U-4)부터 noTimeLeftText로 한 번만(round11g1 시험)
     const ui = read('components/ExamView.tsx');
     expect(ui).toContain('disabled={noTimeLeft}');
-    expect(ui).toContain('NO_TIME_LEFT_TEXT');
+    expect(ui).toContain('noTimeLeftText(');
   });
 });
 

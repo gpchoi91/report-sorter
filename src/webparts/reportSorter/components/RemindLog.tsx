@@ -12,8 +12,12 @@ import {
   REMIND_KIND_LABEL,
   RemindLogStore,
   filterLog,
+  ResendSkipCounts,
+  failReason,
   logCounts,
   logStatus,
+  recheckCancel,
+  recheckResend,
   recipientLabel,
   resendFields,
   resendPlan,
@@ -33,6 +37,13 @@ export interface IRemindLogProps {
   match: (r: IRemindLogRow) => boolean;
   /** 머리(기본 '⏰ 예약 확인·보낸 기록') */
   title?: string;
+  /** 머리글 단계(기본 3). 관리 화면처럼 작은 머리글(h4) 아래에 둘 때 5(R11U-13) */
+  level?: 3 | 4 | 5;
+  /**
+   * 보내기 전 예약을 취소할 때 확인 창에 덧붙일 말(R11F-7·R11C-10). 표를 다시 저장하거나 다시 예약하면 다시 걸리는 화면에서
+   * 그 사실을 알린다. 주지 않으면 시험 감독(bulk)이 아닌 화면은 일반 안내를 붙인다
+   */
+  cancelNote?: string;
   /** 날짜 칸 이름(기본 '알림 날') */
   dateLabel?: string;
   /** 고른 날짜를 밖에서 쥘 때(시험 감독: 시험 날을 고르면 따라감) */
@@ -58,7 +69,7 @@ export interface IRemindLogProps {
   /** 사용 기록의 기능 이름 */
   feature: string;
   /** 시험용: 목록 읽기·쓰기와 지금 시각을 바꿔 넣음 */
-  store?: Pick<RemindLogStore, 'rowsOn' | 'remove' | 'resend'> & { noSentAt?: boolean };
+  store?: { rowsOn: RemindLogStore['rowsOn']; remove: (id: string, etag?: string) => Promise<boolean | void>; resend: RemindLogStore['resend']; noSentAt?: boolean };
   now?: () => Date;
 }
 
@@ -106,11 +117,12 @@ export function RemindLog(p: IRemindLogProps): React.ReactElement {
   React.useEffect(load, [load]);
 
   const all = Array.isArray(rows) ? rows : [];
-  const counts = logCounts(all);
-  const shown = filterLog(all, tab);
-  const rp = resendPlan(all, now());
+  const at0 = now();
+  const counts = logCounts(all, at0);
+  const shown = filterLog(all, tab, at0);
+  const rp = resendPlan(all, at0);
   const failedIds = rp.targets.map((r) => r.id);
-  const skippedN = rp.skipped.past + rp.skipped.late + rp.skipped.dup;
+  const skippedN = skipTotal(rp.skipped);
   const openIds = all.filter((r) => !r.sent).map((r) => r.id);
   const sentIds = all.filter((r) => r.sent).map((r) => r.id);
   /** 고를 수 있는 줄: 보내기 전 줄, 그리고 시험 감독(bulk)에서만 보낸 기록도(R10X-3) */
@@ -121,14 +133,25 @@ export function RemindLog(p: IRemindLogProps): React.ReactElement {
   const pickedOpen = pickedNow.length - pickedSent;
   const name = (r: IRemindLogRow): string => recipientLabel(r, p.teachers);
 
-  /** 고른 것 취소(보내기 전)·지우기(보낸 기록) */
+  /** 지금 목록을 다시 읽는다(이 화면의 종류만) */
+  const fresh = async (): Promise<IRemindLogRow[]> => (await own.rowsOn(date)).filter((r) => matchRef.current(r));
+  /** 그사이 바뀐 줄 안내 */
+  const changedText = (n: number, what: string): string => (n ? ` 그사이 흐름이 보냈거나 다른 화면에서 바뀐 ${n}건은 ${what}(두 번 가거나 보낸 기록이 사라지지 않게).` : '');
+
+  /**
+   * 고른 것 취소(보내기 전)·지우기(보낸 기록). 확인 창에서 '예'를 누른 뒤 목록을 다시 읽어, 그사이 흐름이 보낸 줄은 지우지 않는다.
+   * 지울 때는 읽은 판(If-Match)을 걸어 그 짧은 사이에 바뀐 줄도 건드리지 않는다(R11C-1)
+   */
   const cancel = async (ids: string[]): Promise<void> => {
     if (!ids.length) return;
-    const s = ids.filter((id) => sentIds.indexOf(id) >= 0).length;
-    const o = ids.length - s;
+    const picked = all.filter((r) => ids.indexOf(r.id) >= 0);
+    const s = picked.filter((r) => r.sent).length;
+    const o = picked.length - s;
+    const again = p.cancelNote || (p.bulk ? '' : '표를 다시 저장하거나 다시 예약하면 다시 걸릴 수 있습니다.');
     const ok = o
       ? await ask(
           `보내기 전 ${p.what} ${o}건을 취소합니다. 취소한 예약은 가지 않습니다.` +
+            (again ? `\n• ${again}` : '') +
             (s ? `\n• 보낸 기록 ${s}건은 목록에서 지웁니다(이미 간 채팅·채널 글은 Teams에 그대로 남습니다).` : ''),
           '예약 취소하기',
           { cancelText: '닫기' }
@@ -138,22 +161,32 @@ export function RemindLog(p: IRemindLogProps): React.ReactElement {
     setBusy(true);
     setMsg(undefined);
     let done = 0;
+    let changed = 0;
+    let total = picked.length;
     try {
-      for (const id of ids) {
-        await own.remove(id);
-        done++;
+      const re = recheckCancel(picked, await fresh(), !!p.bulk);
+      changed = re.changed;
+      total = re.targets.length;
+      for (const r of re.targets) {
+        if ((await own.remove(r.id, r.etag)) === false) changed++;
+        else done++;
       }
-      audit(p.feature, s && !o ? `${p.what} 보낸 기록 지우기` : `${p.what} 취소`, ids.length, date);
+      audit(p.feature, s && !o ? `${p.what} 보낸 기록 지우기` : `${p.what} 취소`, done, date);
+      if (changed || re.gone) setMsg({ ok: !changed, text: `${done}건을 ${o ? '취소' : '지우기'}했습니다.${changedText(changed, '건드리지 않았습니다')}${re.gone ? ` ${re.gone}건은 이미 없었습니다.` : ''}` });
     } catch (e) {
       // 일부만 됐을 수 있다: 몇 건까지 됐는지 알리고 다시 읽는다(D-24)
-      setMsg({ ok: false, text: `${ids.length}건 중 ${done}건만 ${o ? '취소' : '지우기'}하고 멈췄습니다(${friendlyError(e)}). 목록을 다시 읽었으니 남은 것을 다시 골라 주세요.` });
+      setMsg({ ok: false, text: `${total}건 중 ${done}건만 ${o ? '취소' : '지우기'}하고 멈췄습니다(${friendlyError(e)}). 목록을 다시 읽었으니 남은 것을 다시 골라 주세요.` });
     } finally {
       setBusy(false);
       load();
     }
   };
 
-  /** 못 보낸 분께 다시 보내기: 다시 보낼 수 있는 못 보냄 줄만 같은 줄을 다시 예약(지난 시각이면 가까운 다음 10분, 날은 옮기지 않음) */
+  /**
+   * 못 보낸 분께 다시 보내기: 다시 보낼 수 있는 못 보냄·안 감 줄만 같은 줄을 다시 예약(지난 시각이면 가까운 다음 10분, 날은 옮기지 않음).
+   * 확인 창에서 '예'를 누른 뒤 목록을 다시 읽고 지금 시각으로 계획을 다시 세운다. 그사이 흐름이 보냈거나 같은 알림이 새로 걸린 줄은 빼고,
+   * 읽은 판(If-Match)을 걸어 그 짧은 사이에 바뀐 줄도 건드리지 않는다(R11C-1·R11C-9)
+   */
   const resend = async (): Promise<void> => {
     const at = now();
     const plan = resendPlan(all, at);
@@ -167,7 +200,7 @@ export function RemindLog(p: IRemindLogProps): React.ReactElement {
         (moved.length ? `\n• 예약 시각이 지난 ${moved.length}건은 가까운 다음 10분(${when})에 갑니다.` : '') +
         resendSkipText(plan.skipped) +
         '\n• 새 줄을 더하지 않고 같은 줄을 다시 예약하며, 그 줄의 실패 표시는 지워집니다.' +
-        '\n• 흐름이 왜 못 보냈는지(계정·채널 문제 등) 먼저 확인하지 않으면 다시 못 갈 수 있습니다.',
+        '\n• 흐름이 왜 못 보냈는지(계정·채널 문제, 흐름 꺼짐 등) 먼저 확인하지 않으면 다시 못 갈 수 있습니다.',
       '다시 보내기',
       { cancelText: '닫기' }
     );
@@ -175,15 +208,35 @@ export function RemindLog(p: IRemindLogProps): React.ReactElement {
     setBusy(true);
     setMsg(undefined);
     let done = 0;
+    let changed = 0;
+    let total = list.length;
+    let whenNow = '';
     try {
-      for (const x of plans) {
-        await own.resend(x.r, at);
+      // 확인 창을 보는 사이 시간이 흐르고 흐름·다른 화면이 고쳤을 수 있어 다시 읽고 지금 시각으로 다시 세운다
+      const at2 = now();
+      const re = recheckResend(
+        list.map((r) => r.id),
+        await fresh(),
+        at2
+      );
+      changed = re.changed;
+      total = re.targets.length;
+      for (const r of re.targets) {
+        const res = await own.resend(r, at2);
+        if (res && res.changed) {
+          changed++;
+          continue;
+        }
         done++;
+        if (!whenNow && res && res.moved) whenNow = `${res.date === isoDate(at2) ? '오늘' : res.date} ${res.time}`;
       }
       audit(p.feature, `${p.what} 다시 보내기`, done, date);
-      setMsg({ ok: true, text: `못 보낸 ${done}건을 다시 예약했습니다.${when ? ` ${when}에 갑니다.` : ''}` });
+      setMsg({
+        ok: !changed,
+        text: `못 보낸 ${done}건을 다시 예약했습니다.${done && whenNow ? ` 시각이 지난 줄은 ${whenNow}에 갑니다.` : ''}${changedText(changed, '다시 보내지 않았습니다')}`
+      });
     } catch (e) {
-      setMsg({ ok: false, text: `${list.length}건 중 ${done}건만 다시 예약하고 멈췄습니다(${friendlyError(e)}). 목록을 다시 읽었으니 남은 것을 확인해 주세요.` });
+      setMsg({ ok: false, text: `${total}건 중 ${done}건만 다시 예약하고 멈췄습니다(${friendlyError(e)}). 목록을 다시 읽었으니 남은 것을 확인해 주세요.` });
     } finally {
       setBusy(false);
       load();
@@ -191,22 +244,30 @@ export function RemindLog(p: IRemindLogProps): React.ReactElement {
   };
 
   const tag = (r: IRemindLogRow): React.ReactElement => {
-    const s = logStatus(r);
-    const cls = s.state === 'failed' ? styles.roleFailed : s.state === 'sent' ? styles.roleHomeroom : '';
-    const title =
-      s.state === 'failed' || s.failures ? `흐름이 보내지 못했습니다(${r.failed || '실패'}). Power Automate 실행 기록에서 까닭을 볼 수 있습니다.` : undefined;
+    const s = logStatus(r, at0);
+    const cls = s.state === 'failed' || s.state === 'missed' ? styles.roleFailed : s.state === 'sent' ? styles.roleHomeroom : '';
     return (
-      <span className={`${styles.roleTag} ${cls}`} title={title}>
-        {s.state === 'failed' ? '⚠ ' : ''}
+      <span className={`${styles.roleTag} ${cls}`}>
+        {s.state === 'failed' || s.state === 'missed' ? '⚠ ' : ''}
         {statusText(s)}
       </span>
     );
   };
+  /** 상태 칸 아래 작은 글: 마우스를 올리지 않아도(터치 화면) 보이게(R11U-12) */
+  const why = (r: IRemindLogRow): string => {
+    const s = logStatus(r, at0);
+    if (s.state === 'failed') return 'Power Automate 실행 기록에서 까닭을 볼 수 있습니다.';
+    if (s.state === 'missed') return '흐름이 보낸 기록이 없습니다.';
+    if (s.failures) return `흐름이 한 번 못 보냈습니다(${failReason(r.failed) || '실패'}). 곧 다시 보냅니다.`;
+    return '';
+  };
+  const Head = `h${p.level || 3}` as 'h3' | 'h4' | 'h5';
+  const showTab = (k: LogTab): boolean => (k !== 'quiet' && k !== 'missed') || counts[k] > 0 || tab === k;
 
   return (
     <div className={styles.section}>
       {askEl}
-      <h3 className={styles.h3}>{p.title || '⏰ 예약 확인·보낸 기록'}</h3>
+      <Head className={styles.h3}>{p.title || '⏰ 예약 확인·보낸 기록'}</Head>
       {msg && (
         <MessageBar messageBarType={msg.ok ? MessageBarType.success : MessageBarType.warning} isMultiline onDismiss={() => setMsg(undefined)}>
           {msg.text}
@@ -234,7 +295,6 @@ export function RemindLog(p: IRemindLogProps): React.ReactElement {
               text={`못 보낸 분께 다시 보내기${failedIds.length ? `(${failedIds.length})` : ''}`}
               disabled={busy || !failedIds.length}
               onClick={() => resend().catch(() => undefined)}
-              title="못 보냄 줄만 다시 예약합니다(지난 시각이면 가까운 다음 10분). 지난 날 줄·같은 알림이 따로 있는 줄은 빼고 다시 보냅니다."
             />
             {p.bulk && <DefaultButton text="이 날 예약 모두 취소" disabled={busy || !openIds.length} onClick={() => cancel(openIds)} />}
             {p.bulk && (
@@ -243,17 +303,34 @@ export function RemindLog(p: IRemindLogProps): React.ReactElement {
           </>
         )}
       </div>
+      {p.canEdit && (counts.failed > 0 || counts.missed > 0) && (
+        <p className={styles.muted} style={{ margin: '2px 0 0' }}>
+          &apos;못 보낸 분께 다시 보내기&apos;는 못 보냄·안 감 줄만 같은 줄을 다시 예약합니다(지난 시각이면 가까운 다음 10분). 알림 날이 지난 줄·같은 알림이 따로 있는 줄은 빼고 보냅니다.
+        </p>
+      )}
       <div className={styles.segment} role="group" aria-label="상태로 걸러 보기" style={{ margin: '4px 0 8px' }}>
-        {LOG_TABS.filter((t) => t.key !== 'quiet' || counts.quiet > 0 || tab === 'quiet').map((t) => (
+        {LOG_TABS.filter((t) => showTab(t.key)).map((t) => (
           <button key={t.key} type="button" className={t.key === tab ? styles.segOn : ''} aria-pressed={t.key === tab} onClick={() => setTab(t.key)}>
             {t.text} {counts[t.key]}
           </button>
         ))}
       </div>
+      {counts.missed > 0 && (
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline>
+          예약 시각이 지났는데 흐름이 보낸 기록이 없는 {p.what} {counts.missed}건이 있습니다(&apos;안 감(흐름 확인)&apos;). 흐름 &apos;예약 알림 보내기&apos;가 꺼졌거나 연결이 끊겼을 수 있으니 관리자에게
+          알려 주세요. 오늘 줄은 흐름이 다시 돈 뒤 &apos;못 보낸 분께 다시 보내기&apos;로 다시 걸 수 있고, 알림 날이 지난 줄은 다시 보내지 않습니다.
+        </MessageBar>
+      )}
+      {noSentAt && (
+        <MessageBar messageBarType={MessageBarType.info} isMultiline>
+          예약 알림 목록에 아직 보낸 시각(SentAt) 열이 없어 &apos;실제 보낸 시각&apos;이 모두 —로 보입니다. 관리자가 ⚙️ 관리 › 알림·자동화를 한 번 열어 열을 만든 뒤, 흐름
+          &apos;예약 알림 보내기&apos;의 &apos;보냄 = 예&apos; 항목 업데이트 뒤에 보낸 시각(SentAt)만 적는 항목 업데이트를 따로 넣어야 보입니다.
+        </MessageBar>
+      )}
       {rows === undefined && <Spinner size={SpinnerSize.small} label="예약을 읽는 중..." />}
       {typeof rows === 'string' && <MessageBar messageBarType={MessageBarType.warning}>예약을 읽지 못했습니다: {rows}</MessageBar>}
       {Array.isArray(rows) && !shown.length && (
-        <p className={styles.muted}>{all.length ? '이 칸에 해당하는 줄이 없습니다.' : `이 날 걸어 둔 ${p.what}이(가) 없습니다.`}</p>
+        <p className={styles.muted}>{!date ? '날짜를 골라 주세요.' : all.length ? '이 분류에 해당하는 줄이 없습니다.' : `이 날 걸어 둔 ${p.what}이(가) 없습니다.`}</p>
       )}
       {shown.length > 0 && (
         <div className={styles.tableWrap}>
@@ -271,7 +348,7 @@ export function RemindLog(p: IRemindLogProps): React.ReactElement {
                 )}
                 <th>받는 분</th>
                 {p.showKind && <th>종류</th>}
-                <th>예약 시간</th>
+                <th>예약 시각</th>
                 <th>실제 보낸 시각</th>
                 <th>상태</th>
                 <th>내용</th>
@@ -286,7 +363,6 @@ export function RemindLog(p: IRemindLogProps): React.ReactElement {
                         <Checkbox
                           ariaLabel={`${name(r)} 고르기`}
                           disabled={!pickable(r)}
-                          title={!pickable(r) ? '보낸 기록은 이 화면에서 지우지 않습니다(지우면 같은 알림이 다시 걸릴 수 있음)' : undefined}
                           checked={pickedNow.indexOf(r.id) >= 0}
                           onChange={(_, c) => setPicked((v) => (c ? v.filter((y) => y !== r.id).concat(r.id) : v.filter((y) => y !== r.id)))}
                         />
@@ -296,9 +372,17 @@ export function RemindLog(p: IRemindLogProps): React.ReactElement {
                       {name(r)}
                     </td>
                     {p.showKind && <td data-label="종류">{REMIND_KIND_LABEL[r.kind]}</td>}
-                    <td data-label="예약 시간">{r.time}</td>
+                    <td data-label="예약 시각">{r.time}</td>
                     <td data-label="실제 보낸 시각">{sentAtLabel(r)}</td>
-                    <td data-label="상태">{tag(r)}</td>
+                    <td data-label="상태">
+                      {tag(r)}
+                      {why(r) && <div className={styles.muted} style={{ fontSize: 12 }}>{why(r)}</div>}
+                      {p.canEdit && !pickable(r) && (
+                        <div className={styles.muted} style={{ fontSize: 12 }}>
+                          보낸 기록이라 여기서 지우지 않습니다
+                        </div>
+                      )}
+                    </td>
                     <td data-label="내용">
                       <button type="button" className={styles.dutyBtn} onClick={() => setOpen(open === r.id ? undefined : r.id)}>
                         {open === r.id ? '접기' : '메시지 보기'}
@@ -320,13 +404,7 @@ export function RemindLog(p: IRemindLogProps): React.ReactElement {
           </table>
         </div>
       )}
-      {p.canEdit && skippedN > 0 && <p className={styles.muted}>{`못 보냄 가운데 ${skippedN}건은 다시 보내지 않습니다:${resendSkipText(rp.skipped).replace(/\n• /g, ' ')}`}</p>}
-      {noSentAt && (
-        <MessageBar messageBarType={MessageBarType.info} isMultiline>
-          예약 알림 목록에 아직 보낸 시각(SentAt) 열이 없어 &apos;실제 보낸 시각&apos;이 모두 —로 보입니다. 관리자가 ⚙️ 관리 › 알림·자동화를 한 번 열어 열을 만든 뒤, 흐름
-          &apos;예약 알림 보내기&apos;의 성공 쪽 항목 업데이트에 보낸 시각(SentAt)을 넣어야 보입니다.
-        </MessageBar>
-      )}
+      {p.canEdit && skippedN > 0 && <p className={styles.muted}>{`못 보냄·안 감 가운데 ${skippedN}건은 다시 보내지 않습니다:${resendSkipText(rp.skipped).replace(/\n• /g, ' ')}`}</p>}
       <p className={styles.muted} style={{ marginTop: 6 }}>
         &apos;실제 보낸 시각&apos;은 흐름이 보낸 시각을 적어 둔 줄만 보입니다(비면 —). 못 보냄은 흐름이 3번 실패해 멈춘 줄입니다.
         {counts.quiet > 0 && " '보내지 않음'은 아침 알림 시각이 지난 뒤 올린 오늘 수업 변경이라 채팅은 보내지 않고 '오늘 한눈에'에만 보이게 적어 둔 줄입니다."}
@@ -336,11 +414,20 @@ export function RemindLog(p: IRemindLogProps): React.ReactElement {
   );
 }
 
-/** 다시 보내지 않는 줄 수를 확인 창 줄로(R10X-2·R10X-7·R10X-11) */
-export function resendSkipText(k: { past: number; late: number; dup: number }): string {
+/** 빼는 줄 모두 */
+function skipTotal(k: ResendSkipCounts): number {
+  return k.past + k.pastAhead + k.late + k.night + k.dup;
+}
+
+/** 다시 보내지 않는 줄 수를 확인 창 줄로(R10X-2·R10X-7·R10X-11·R11C-3·R11F-6) */
+export function resendSkipText(k: Partial<ResendSkipCounts>): string {
   return (
     (k.past ? `\n• 알림 날이 지난 ${k.past}건은 지난 일이라 다시 보내지 않습니다.` : '') +
-    (k.late ? `\n• 오늘 마지막 흐름(23시 50분)이 지나 ${k.late}건은 다시 보내지 않습니다(날을 옮기면 '오늘' 글이 내일 감).` : '') +
+    (k.pastAhead
+      ? `\n• 알림 날이 지난 ${k.pastAhead}건은 다시 보내지 않습니다(날을 옮기면 '내일·모레' 글이 어긋남). 당번 날은 아직이니 필요하면 안내 보내기의 '지금 보내기'로 알려 주세요.`
+      : '') +
+    (k.late ? `\n• 오늘 마지막 흐름(밤 11시 50분)이 지나 ${k.late}건은 다시 보내지 않습니다(날을 옮기면 '오늘' 글이 내일 감).` : '') +
+    (k.night ? `\n• 저녁 9시가 지나 '오늘 당번입니다' 알림 ${k.night}건은 다시 보내지 않습니다(밤늦게 가지 않게).` : '') +
     (k.dup ? `\n• 같은 분께 같은 알림이 따로 걸려 있거나 이미 간 ${k.dup}건은 두 번 가지 않게 다시 보내지 않습니다.` : '')
   );
 }

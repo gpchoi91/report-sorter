@@ -3,7 +3,7 @@ import { findRemindList } from './remindList';
 import { Graph } from './graph';
 import { htmlToText, noticeLines } from './today';
 import { isExamTitle } from './examProctor';
-import { gaveUp } from './remindLog';
+import { QUIET_SENT_AT, gaveUp } from './remindLog';
 
 /** '예약 알림' 목록에 걸려 있는(아직 안 간) 수업 변경 당일 알림. 당번 알림은 지도 당번 화면에서 다룬다 */
 
@@ -81,7 +81,8 @@ export function toQueued(items: IRaw[], today?: string, keepSentOn?: string): IQ
         lines: noticeLines(htmlToText(x.fields.Message || '')),
         message: x.fields.Message || ''
       };
-      if (failed) q.failed = failed;
+      // '보내지 않음'(앱이 SentAt 열 없이 조용히 적은 줄, R11F-8)은 흐름의 실패 표시가 아니다
+      if (failed && failed !== QUIET_SENT_AT) q.failed = failed;
       if (rawGaveUp(x)) q.gaveUp = true;
       else if (x.fields.Sent) q.sent = true;
       if (Number(x.fields.Tries)) q.tries = Number(x.fields.Tries);

@@ -698,6 +698,16 @@ export const REMIND_COLUMNS: Record<string, unknown>[] = [
  */
 export const QUIET_SENT_AT = '보내지 않음';
 
+/**
+ * 목록에 보낸 시각(SentAt) 열이 없어 조용히 적는 줄을 그 칸 없이 적을 때(R11F-8): 못 보냄(SendError) 칸에 '보내지 않음'을 남긴다.
+ * 흐름은 보냄 = 예인 줄을 건드리지 않고, 예약 확인·보낸 기록(remindLog.logStatus)과 관리 대기열(remindQueue)은 이 표시를 '보내지 않음'으로 읽는다
+ */
+export function quietWithoutSentAt(fields: Record<string, unknown>): Record<string, unknown> {
+  const rest: Record<string, unknown> = { ...fields, SendError: QUIET_SENT_AT };
+  delete rest.SentAt;
+  return rest;
+}
+
 /** 목록 한 줄 */
 export function remindFields(n: INotice, email: string, date: string, sender: string, link?: string): Record<string, unknown> {
   return {

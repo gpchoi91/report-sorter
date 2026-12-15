@@ -58,15 +58,17 @@ describe('B. 상태 나누기(예약 중 / 보냄 / 못 보냄)', () => {
   it('보낸 시각이 있으면 보냄 · 몇 번째 시도(실패 횟수 + 1)', () => {
     const r = row({ Title: '감독|2026-12-15|a@x', Sent: true, SentAt: '2026-12-15 07:31' });
     expect(logStatus(r)).toEqual({ state: 'sent', attempt: 1 });
-    expect(statusText(logStatus(r))).toBe('보냄 · 1번째 시도');
+    // 11회차 R11U-3: 1번째 시도는 횟수를 적지 않는다
+    expect(statusText(logStatus(r))).toBe('보냄');
     const r2 = row({ Title: '감독|2026-12-15|a@x', Sent: true, SendError: '실패 07:30', Tries: 2, SentAt: '2026-12-15 07:51' });
     expect(statusText(logStatus(r2))).toBe('보냄 · 3번째 시도');
   });
   it('보낸 시각이 없는 예전 줄: 실패 1~2번 뒤 보냄 = 예면 보냄(실패 쪽은 3번째에만 보냄 = 예), 3번이면 못 보냄', () => {
-    expect(logStatus(row({ Sent: true, SendError: '실패 07:30', Tries: 1 }))).toEqual({ state: 'sent', attempt: 2 });
+    expect(logStatus(row({ Sent: true, SendError: '실패 07:30', Tries: 1 }))).toEqual({ state: 'sent', attempt: 2, noTime: true });
     const gone = row({ Sent: true, SendError: '실패 07:50', Tries: 3 });
     expect(logStatus(gone)).toEqual({ state: 'failed', failures: 3, reason: '실패 07:50' });
-    expect(statusText(logStatus(gone))).toBe('못 보냄 · 3번 실패(실패 07:50)');
+    // 11회차 R11U-6: '실패'가 두 번 나오지 않게
+    expect(statusText(logStatus(gone))).toBe('못 보냄 · 3번 실패(마지막 07:50)');
     // 실패 횟수 열이 없던 예전 줄은 못 보냄으로(예전 화면과 같음)
     expect(logStatus(row({ Sent: true, SendError: '실패 07:50' })).state).toBe('failed');
     expect(logStatus(row({ Sent: true })).state).toBe('sent');
@@ -84,7 +86,7 @@ describe('B. 상태 나누기(예약 중 / 보냄 / 못 보냄)', () => {
       row({ Sent: true, SendError: '실패 07:30', Tries: 1 }),
       row({ Sent: true, SendError: '실패 07:50', Tries: 3 })
     ];
-    expect(logCounts(rows)).toEqual({ all: 5, waiting: 2, sent: 2, failed: 1, quiet: 0 });
+    expect(logCounts(rows)).toEqual({ all: 5, waiting: 2, sent: 2, failed: 1, quiet: 0, missed: 0 });
     expect(filterLog(rows, 'failed').map((r) => r.id)).toEqual([rows[4].id]);
     expect(filterLog(rows, 'all').length).toBe(5);
   });
@@ -102,7 +104,8 @@ describe('B. 다시 보내기 대상·시각', () => {
   const today = '2026-12-15';
   it('못 보냄 줄만(예약 중·보냄은 아님), 지난 날 오늘 한눈에는 그날 내용이라 빼기', () => {
     const failed = row({ Title: '감독|2026-12-15|a@x', Sent: true, SendError: '실패', Tries: 3 });
-    const waiting = row({ Title: '감독|2026-12-15|b@x', Sent: false, SendError: '실패', Tries: 1 });
+    // 예약 시각 전(18:00)인 다시 시도 중 줄은 대상이 아니다(시각이 한참 지난 줄은 11회차부터 '안 감'으로 대상)
+    const waiting = row({ Title: '감독|2026-12-15|b@x', NotifyTime: '18:00', Sent: false, SendError: '실패', Tries: 1 });
     const sent = row({ Title: '감독|2026-12-15|c@x', Sent: true });
     const oldDigest = row({ Title: '한눈에|a@x|2026-12-14', NotifyDate: '2026-12-14', Sent: true, SendError: '실패', Tries: 3 });
     const todayDigest = row({ Title: '한눈에|a@x|2026-12-15', Sent: true, SendError: '실패', Tries: 3 });
@@ -194,8 +197,10 @@ describe('B. 보낸 시각(SentAt) 열·흐름 안내', () => {
   it('관리 안내: 보냄 단계에서 SentAt = 지금 한국 시각, 흐름은 매일(월~일)', () => {
     const g = read('components/AdminGuide.tsx');
     expect(SENT_AT_EXPR).toBe("formatDateTime(convertFromUtc(utcNow(),'Korea Standard Time'),'yyyy-MM-dd HH:mm')");
-    expect(g).toContain("{ k: '보낸 시각(SentAt)', where: '항목 업데이트(보냄)', v: SENT_AT_EXPR }");
-    expect(g).toContain('보냄 = 예, 보낸 시각 = 지금');
+    // 11회차 R11F-1: 보낸 시각은 '보냄 = 예' 업데이트 뒤 따로 적는 업데이트에서(그 업데이트가 실패해도 보냄 = 예는 적히게)
+    expect(g).toContain("{ k: '보낸 시각(SentAt)', where: '항목 업데이트(보낸 시각)', v: SENT_AT_EXPR }");
+    expect(g).toContain('항목 업데이트: 보낸 시각 = 지금(SentAt만)   ← 실행 후: 앞 업데이트 성공');
+    expect(g).not.toContain('보냄 = 예, 보낸 시각 = 지금');
     expect(g).toContain('매일(월~일 모두)');
     expect(g).not.toContain('월~금, 서울');
     expect(g).toContain('월~금만 두면 주말 예약은 흐름이 돌지 않아');
@@ -342,8 +347,8 @@ describe('B. 예약 확인·보낸 기록 화면(가짜 목록)', () => {
     expect(text()).toContain('못 보냄 1');
     expect(text()).not.toContain('가나다');
     expect(text()).toContain('📢 채널 게시');
-    expect(text()).toContain('보냄 · 1번째 시도');
-    expect(text()).toContain('못 보냄 · 3번 실패(실패 07:50)');
+    expect(text()).toContain('보냄(보낸 시각 기록 없음)');
+    expect(text()).toContain('못 보냄 · 3번 실패(마지막 07:50)');
     const cells = Array.prototype.slice.call(document.body.querySelectorAll('td[data-label="실제 보낸 시각"]')).map((x: HTMLElement) => x.textContent);
     expect(cells).toContain('07:31');
     expect(cells).toContain('—');
@@ -353,7 +358,9 @@ describe('B. 예약 확인·보낸 기록 화면(가짜 목록)', () => {
   });
 
   it("'못 보낸 분께 다시 보내기'는 확인 창을 거쳐 못 보냄 줄만 다시 예약(지난 시각이면 다음 10분)", async () => {
-    const store = { rowsOn: jest.fn(async () => rows()), remove: jest.fn(), resend: jest.fn(async () => ({ date: '2026-12-15', time: '14:10', moved: true })) };
+    // 같은 목록은 다시 읽어도 같은 번호(11회차: 확인 뒤 다시 읽어 번호로 다시 고름)
+    const data = rows();
+    const store = { rowsOn: jest.fn(async () => data), remove: jest.fn(), resend: jest.fn(async () => ({ date: '2026-12-15', time: '14:10', moved: true })) };
     await mount(store);
     await click(button('못 보낸 분께 다시 보내기(1)'));
     expect(document.body.textContent).toContain('가까운 다음 10분(오늘 14:10)');

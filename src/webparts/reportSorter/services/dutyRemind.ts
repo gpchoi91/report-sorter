@@ -132,10 +132,23 @@ export function firstNotifyDay(today: string, now: Date = new Date()): string {
 
 const dayPart = (v: string): string => (v || '').slice(0, 10);
 
-/** 이미 보낸 같은 알림(같은 제목·받는 분·알림 날)이 있으면 true: 다시 걸면 두 번 간다 */
+/**
+ * 흐름이 3번 실패해 멈춘 알림(보냄 = 예로 바뀌었지만 실제로는 안 감. remindLog.gaveUp과 같은 규칙: 못 보냄 표시 + 실패 3번 이상이거나 횟수 모름).
+ * 이 파일은 remindLog를 부르지 않으므로(remindLog가 이 파일을 부름) 여기 따로 둔다
+ */
+export function stuckItem(x: Pick<IRemindItem, 'sent' | 'failed' | 'tries'>): boolean {
+  return !!x.sent && !!x.failed && (!x.tries || x.tries >= 3);
+}
+
+const sameKey = (x: IRemindItem, f: IRemindFields): boolean =>
+  x.title === f.Title && x.to.toLowerCase() === (f.ToEmail || '').toLowerCase() && dayPart(x.notifyDate) === dayPart(f.NotifyDate);
+
+/**
+ * 이미 보낸 같은 알림(같은 제목·받는 분·알림 날)이 있으면 true: 다시 걸면 두 번 간다.
+ * 흐름이 3번 실패해 멈춘 줄(stuckItem)은 실제로 가지 않았으므로 보낸 것으로 세지 않는다(R11F-6: '예약하기'로 다시 걸 수 있게)
+ */
 export function alreadySent(f: IRemindFields, existing: IRemindItem[]): boolean {
-  const to = (f.ToEmail || '').toLowerCase();
-  return existing.some((x) => x.sent && x.title === f.Title && x.to.toLowerCase() === to && dayPart(x.notifyDate) === dayPart(f.NotifyDate));
+  return existing.some((x) => x.sent && !stuckItem(x) && sameKey(x, f));
 }
 
 /**
@@ -245,7 +258,12 @@ export function reconcileReminders(
   old: IRemindItem[],
   plan: IRemindFields[],
   firstDay: string,
-  refreshFrom?: string
+  refreshFrom?: string,
+  /**
+   * 저녁 9시(SAME_DAY_LAST_MIN)가 지나 저장할 때 실제 오늘(R11C-3). 오늘의 '당일 아침' 알림은 계획에서 빠지므로(planReminders sameDay),
+   * 그날 걸린 당일 알림(보내기 전·멈춘 것)은 바뀐 것으로 보고 지우지 않고 그대로 둔다(방금 다시 보낸 줄·기록을 잃지 않게)
+   */
+  keepToday?: string
 ): { add: IRemindFields[]; remove: string[]; kept: number; refreshed?: number } {
   const day = (v: string): string => (v || '').slice(0, 10);
   const same = (x: IRemindItem, f: IRemindFields): boolean =>
@@ -273,6 +291,12 @@ export function reconcileReminders(
       continue;
     }
     const i = pool.findIndex((x) => same(x, f));
+    // 흐름이 3번 실패해 멈춘 같은 알림만 있으면 당번표 저장만으로는 다시 걸지 않는다(묻지 않고 다시 보내지 않게.
+    // 다시 보내기는 '예약 확인·보낸 기록'이나 '예약하기'로, R11F-6)
+    if (i < 0 && old.some((x) => !x.cc && stuckItem(x) && sameKey(x, f))) {
+      kept++;
+      continue;
+    }
     if (i >= 0) {
       const x = pool.splice(i, 1)[0];
       // 제목·받는 분·날이 같아도 글(예전 판의 '오늘 당번' 문구, 바뀐 자리 설명 등)이 다르면 새 글로 바꿔 끼운다(R3F-11)
@@ -287,9 +311,14 @@ export function reconcileReminders(
     if (day(f.NotifyDate) < firstDay && !old.some((x) => !x.sent && x.title === f.Title && day(x.notifyDate) === day(f.NotifyDate))) continue;
     add.push(f);
   }
+  /** 저녁 9시 뒤 오늘의 당일 알림(계획에서 빠졌을 뿐 바뀐 것이 아님): 지우지 않는다(R11C-3) */
+  const today0 = (x: IRemindItem): boolean => !!keepToday && x.before === 0 && day(x.notifyDate) === keepToday;
+  // 3번 실패해 멈춘 옛 알림 가운데 이번 계획에 없는 것(당번이 바뀜): 지워서 '다시 보내기'가 바뀌기 전 선생님께 보내지 않게(R11C-4)
+  const stuckGone = old.filter((x) => stuckItem(x) && !x.cc && day(x.notifyDate) >= firstDay && !today0(x) && !plan.some((f) => same(x, f)));
   const remove = pool
-    .filter((x) => keepPulled.indexOf(x.id) < 0 && (day(x.notifyDate) >= firstDay || add.some((f) => f.Title === x.title)))
-    .map((x) => x.id);
+    .filter((x) => keepPulled.indexOf(x.id) < 0 && !today0(x) && (day(x.notifyDate) >= firstDay || add.some((f) => f.Title === x.title)))
+    .map((x) => x.id)
+    .concat(stuckGone.map((x) => x.id));
   // refreshed는 글만 바뀌어 바꿔 끼운 수(있을 때만)
   return refresh.length ? { add, remove: remove.concat(refresh), kept, refreshed: refresh.length } : { add, remove, kept };
 }
