@@ -10,7 +10,7 @@ import { TextDecoder as NodeTextDecoder, TextEncoder as NodeTextEncoder } from '
 import * as config from './config';
 import * as store from './store';
 import { ICenterFolderDeps, centerFolderLocked } from './centerFolder';
-import { IClassLockResult, IGrantMap, appGrantStore, classLockNote, grantStore, isWideGroup, lockClassFiles, syncCertFiles } from './classFileLock';
+import { IClassLockResult, IGrantMap, appGrantStore, certHeldNote, classLockNote, grantStore, isWideGroup, lockClassFiles, syncCertFiles } from './classFileLock';
 import { Graph } from './graph';
 
 const g0 = global as unknown as { TextEncoder?: unknown; TextDecoder?: unknown };
@@ -25,6 +25,9 @@ const enc = (v: unknown): ArrayBuffer => {
 };
 const status = (s: number, message: string = `e${s}`): Error => Object.assign(new Error(message), { status: s });
 const LOC = { driveId: 'D', path: 'S', folderId: 'F' };
+/** 가짜 사이트에 붙은 팀 id와 다른 팀 id(R4C-10) */
+const TEAM = '11111111-2222-3333-4444-555555555555';
+const OTHER_TEAM = '99999999-8888-7777-6666-555555555555';
 
 afterEach(() => jest.restoreAllMocks());
 
@@ -57,6 +60,7 @@ function fakeSp(roles: IRow[], o: { ensure?: { [m: string]: number }; fail?: Err
       if (p.indexOf('associatedownergroup') >= 0) return { Id: 1 } as unknown as T;
       if (p.indexOf('associatedmembergroup') >= 0) return { Id: 21 } as unknown as T;
       if (p.indexOf('associatedvisitorgroup') >= 0) return { Id: 22 } as unknown as T;
+      if (p.indexOf('site?$select=GroupId') === 0) return { GroupId: TEAM.toUpperCase() } as unknown as T;
       if (p.indexOf('getbytype') >= 0) return { Id: 30 } as unknown as T;
       if (p.indexOf('HasUniqueRoleAssignments') >= 0) return { HasUniqueRoleAssignments: true } as unknown as T;
       if (p.indexOf('/roleassignments?') >= 0) {
@@ -80,8 +84,8 @@ describe('R3C-2 상속이 끊긴 반 파일에 남은 사이트 그룹', () => {
       group(21, '대진 구성원'),
       group(22, '대진 방문자'),
       group(23, ALL_USERS, 4),
-      group(24, 'c:0o.c|federateddirectoryclaimprovider|1111-2222'),
-      group(26, 'c:0o.c|federateddirectoryclaimprovider|1111-2222_o'),
+      group(24, `c:0o.c|federateddirectoryclaimprovider|${TEAM}`),
+      group(26, `c:0o.c|federateddirectoryclaimprovider|${TEAM}_o`),
       group(25, 'SharingLinks.abc.Flexible')
     ];
     const f = fakeSp(roles, { ensure: { 'boss@x': 7, 'ga@x': 8 } });
@@ -114,7 +118,21 @@ describe('R3C-2 상속이 끊긴 반 파일에 남은 사이트 그룹', () => {
     expect(r.ok).toBe(true);
     expect(deletes(f.log)).toEqual([21]);
   });
-  it('isWideGroup: 사람·다른 그룹은 아님', () => {
+  it('R4C-10 이 사이트의 팀이 아닌 다른 M365 그룹(담임이 일부러 공유한 학년 팀 등)은 빼지 않고 남은 그룹으로 알린다', async () => {
+    const f = fakeSp([{ PrincipalId: 1 }, person(7, 'boss@x'), person(8, 'ga@x'), group(24, `c:0o.c|federateddirectoryclaimprovider|${TEAM}`), group(27, `c:0o.c|federateddirectoryclaimprovider|${OTHER_TEAM}`)], {
+      ensure: { 'boss@x': 7, 'ga@x': 8 }
+    });
+    const r = await lockClassFiles(f.d, LOC, 2026, ['boss@x'], () => ['ga@x']);
+    expect(deletes(f.log)).toEqual([24]);
+    expect(r).toMatchObject({ foreign: 1, foreignGroups: 1 });
+    expect(classLockNote(r)!.ok).toBe(false);
+  });
+  it('isWideGroup: 사람·다른 그룹·다른 팀은 아님, 사이트 팀 id를 모르면 어떤 팀도 아님', () => {
+    const team = (id: string): ReturnType<typeof group> => group(5, `c:0o.c|federateddirectoryclaimprovider|${id}`);
+    expect(isWideGroup({ wideIds: [], teamGroup: TEAM }, team(TEAM))).toBe(true);
+    expect(isWideGroup({ wideIds: [], teamGroup: TEAM }, team(OTHER_TEAM))).toBe(false);
+    expect(isWideGroup({ wideIds: [], teamGroup: TEAM }, team(`${TEAM}_o`))).toBe(false);
+    expect(isWideGroup({ wideIds: [] }, team(TEAM))).toBe(false);
     const c = { wideIds: [21] };
     expect(isWideGroup(c, group(21, 'x'))).toBe(true);
     expect(isWideGroup(c, group(5, 'c:0(.s|true'))).toBe(true);
@@ -139,10 +157,12 @@ describe('R3U-12 반 파일 잠금 실패 글', () => {
 // ---------------------------------------------------------------- 권한 기록(R3C-3·R3F-13)
 
 /** 권한 기록 파일 하나(쓴 분·고친 때·내용) */
-function grantGraph(file: { by: string; at?: string; body: unknown }): { g: Graph } {
+function grantGraph(file: { by: string; byId?: string; at?: string; body: unknown; users?: { [mail: string]: string } }): { g: Graph } {
   const g = {
     call: async <T>(m: string, p: string): Promise<T> => {
-      if (m === 'GET' && p.indexOf('lastModifiedBy') >= 0) return { id: 'G', lastModifiedBy: { user: { email: file.by } }, lastModifiedDateTime: file.at } as unknown as T;
+      if (m === 'GET' && p.indexOf('lastModifiedBy') >= 0) return { id: 'G', lastModifiedBy: { user: { email: file.by, id: file.byId } }, lastModifiedDateTime: file.at } as unknown as T;
+      const u = /^\/users\/([^?]+)\?\$select=id$/.exec(p);
+      if (m === 'GET' && u && file.users && file.users[decodeURIComponent(u[1])]) return { id: file.users[decodeURIComponent(u[1])] } as unknown as T;
       if (m === 'GET' && p.indexOf('/items/G/content') >= 0) return enc(file.body) as unknown as T;
       throw status(404);
     }
@@ -154,10 +174,11 @@ describe('R3C-3 믿지 못한 권한 기록은 보류', () => {
   it('믿지 못하는 분이 고친 기록: 사람 목록은 버리고 적힌 파일은 모두 보류(그 파일에서는 아무도 빼지 않음)', async () => {
     const { g } = grantGraph({ by: 'teacher@x', body: { v: 1, items: { 'l|1': [7, 9] }, hold: ['l|3'] } });
     const st = grantStore(g, LOC, ['boss@x']);
-    expect(await st.read!()).toEqual({ items: {}, hold: ['l|1', 'l|3'] });
+    // 옛 사람 목록은 '앱이 넣었을 수 있는 분'으로만(R4C-2)
+    expect(await st.read!()).toEqual({ items: {}, hold: ['l|1', 'l|3'], suspect: { 'l|1': [7, 9] } });
     expect(await st.load()).toEqual({});
   });
-  it('보류된 반 파일에서는 앱이 넣었던 분도 빼지 않고 남겨 알린다', async () => {
+  it('보류된 반 파일에서는 아무도 빼지 않고, 손으로 넣은 분(옛 기록에 없음)은 남겨 알린다', async () => {
     const f = fakeSp([{ PrincipalId: 1 }, person(7, 'boss@x'), person(9, 'old@x')], { ensure: { 'boss@x': 7, 'ga@x': 8 } });
     let saved: IGrantMap | undefined;
     const marks = {
@@ -170,8 +191,46 @@ describe('R3C-3 믿지 못한 권한 기록은 보류', () => {
     const r = await lockClassFiles(f.d, LOC, 2026, ['boss@x'], () => ['ga@x'], marks);
     expect(deletes(f.log)).toEqual([]);
     expect(r.foreign).toBe(1);
-    // 다시 맞춘 파일은 새 기록(이번에 앱이 넣은 분)으로
+    expect(r.held).toBeUndefined();
+    // 옛 기록에 없던 분(9)은 새 기록에도 넣지 않음(손으로 넣은 분은 계속 그대로)
     expect(saved).toEqual({ 'l|1': [7, 8] });
+  });
+  it('R4C-2 보류된 반 파일에 옛 기록의 분(앱이 넣었을 수 있음)이 남으면 이번엔 빼지 않되 새 기록에 이어 가고, 결과는 정상이 아님', async () => {
+    // 9 = 지난해 담임(옛 기록에 있음), 10 = 손으로 넣은 분(옛 기록에 없음), 12 = 옛 기록에 있었지만 지금 파일에 없는 분
+    const f = fakeSp([{ PrincipalId: 1 }, person(7, 'boss@x'), person(9, 'old@x'), person(10, 'hand@x')], { ensure: { 'boss@x': 7, 'ga@x': 8 } });
+    let saved: IGrantMap | undefined;
+    const marks = {
+      load: async (): Promise<IGrantMap> => ({}),
+      read: async () => ({ items: {}, hold: ['l|1'], suspect: { 'l|1': [7, 9, 12] } }),
+      save: async (c: IGrantMap): Promise<void> => {
+        saved = c;
+      }
+    };
+    const r = await lockClassFiles(f.d, LOC, 2026, ['boss@x'], () => ['ga@x'], marks);
+    expect(deletes(f.log)).toEqual([]);
+    expect(r).toMatchObject({ held: ['old@x'], heldFiles: 1, foreign: 1 });
+    // 새 기록 = 이번 볼 분(7, 8) ∪ (옛 기록 ∩ 지금 파일에 있는 분: 9)
+    expect(saved).toEqual({ 'l|1': [7, 8, 9] });
+    const note = classLockNote(r)!;
+    expect(note.ok).toBe(false);
+    expect(note.text).toContain('old@x');
+    expect(note.text).toContain('한 번 더 열면');
+    // 다음 회차(믿는 기록 [7, 8, 9]): 옛 담임 9는 빠지고 손으로 넣은 10은 남음
+    const f2 = fakeSp([{ PrincipalId: 1 }, person(7, 'boss@x'), person(8, 'ga@x'), person(9, 'old@x'), person(10, 'hand@x')], { ensure: { 'boss@x': 7, 'ga@x': 8 } });
+    const marks2 = { load: async (): Promise<IGrantMap> => saved!, save: async (): Promise<void> => undefined };
+    const r2 = await lockClassFiles(f2.d, LOC, 2026, ['boss@x'], () => ['ga@x'], marks2);
+    expect(deletes(f2.log)).toEqual([9]);
+    expect(r2.held).toBeUndefined();
+    expect(classLockNote(r2)!.ok).toBe(true);
+  });
+  it('R4C-2 연수증 파일도 보류로 남은 분을 알린다', async () => {
+    const f = fakeSp([{ PrincipalId: 1 }, person(7, 'mgr@x'), person(8, 't@x'), person(9, 'oldmgr@x')], { ensure: { 'mgr@x': 7, 't@x': 8 } });
+    const marks = { load: async (): Promise<IGrantMap> => ({}), read: async () => ({ items: {}, hold: ['l|1'], suspect: { 'l|1': [9] } }), save: async (): Promise<void> => undefined };
+    const r = await syncCertFiles(f.d, 'D', 'CERT', ['mgr@x'], marks);
+    expect(r.ok).toBe(true);
+    expect(r.held).toEqual(['oldmgr@x']);
+    expect(certHeldNote(r)).toContain('oldmgr@x');
+    expect(certHeldNote({})).toBeUndefined();
   });
   it('보류 파일을 다시 맞추면 보류에서 빠지고, 남은 파일은 보류로 이어진다(믿는 분이 다시 쓴 뒤에도)', async () => {
     const { g } = grantGraph({ by: 'teacher@x', body: { v: 1, items: { 'l|1': [7], 'l|2': [8] } } });
@@ -183,17 +242,28 @@ describe('R3C-3 믿지 못한 권한 기록은 보류', () => {
     const st = grantStore(g, LOC, ['boss@x']);
     await st.read!();
     await st.save({ 'l|1': [7, 11] });
-    expect(written).toEqual({ v: 1, items: { 'l|1': [7, 11] }, hold: ['l|2'] });
+    // 아직 다시 맞추지 않은 보류 파일의 옛 사람 목록은 suspect로 이어 감(R4C-2)
+    expect(written).toEqual({ v: 1, items: { 'l|1': [7, 11] }, hold: ['l|2'], suspect: { 'l|2': [8] } });
     // 믿는 분이 쓴 기록(보류 있음)을 이어서 쓸 때
-    const t = grantGraph({ by: 'boss@x', body: { v: 1, items: { 'l|1': [7, 11] }, hold: ['l|2'] } });
+    const t = grantGraph({ by: 'boss@x', body: { v: 1, items: { 'l|1': [7, 11] }, hold: ['l|2'], suspect: { 'l|2': [8] } } });
     const st2 = grantStore(t.g, LOC, ['boss@x']);
-    expect(await st2.read!()).toEqual({ items: { 'l|1': [7, 11] }, hold: ['l|2'] });
+    expect(await st2.read!()).toEqual({ items: { 'l|1': [7, 11] }, hold: ['l|2'], suspect: { 'l|2': [8] } });
     jest.spyOn(store, 'updateJson').mockImplementation(async (_g, _l, _r, mutate) => {
-      written = (mutate as (c: unknown) => unknown)({ v: 1, items: { 'l|1': [7, 11] }, hold: ['l|2'] });
+      written = (mutate as (c: unknown) => unknown)({ v: 1, items: { 'l|1': [7, 11] }, hold: ['l|2'], suspect: { 'l|2': [8] } });
       return written as never;
     });
     await st2.save({ 'l|2': [8, 12] });
     expect(written).toEqual({ v: 1, items: { 'l|1': [7, 11], 'l|2': [8, 12] } });
+  });
+});
+
+describe('R4C-2 권한 기록을 쓴 분을 사용자 id로도 확인', () => {
+  it('SharePoint 메일이 명단 메일과 달라도 사용자 id가 같으면 믿는다(다르면 보류)', async () => {
+    const body = { v: 1, items: { 'l|1': [7] } };
+    const same = grantGraph({ by: 'boss.sp@x', byId: 'ID-BOSS', body, users: { 'idboss@x': 'id-boss' } });
+    expect(await grantStore(same.g, LOC, ['idboss@x']).read!()).toEqual({ items: { 'l|1': [7] } });
+    const other = grantGraph({ by: 'someone@x', byId: 'id-other', body, users: { 'idboss2@x': 'id-boss2' } });
+    expect(await grantStore(other.g, LOC, ['idboss2@x']).read!()).toEqual({ items: {}, hold: ['l|1'], suspect: { 'l|1': [7] } });
   });
 });
 

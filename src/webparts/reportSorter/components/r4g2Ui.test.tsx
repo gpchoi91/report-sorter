@@ -10,7 +10,7 @@
 import * as React from 'react';
 import { createRoot, Root } from 'react-dom/client';
 import { act as legacyAct } from 'react-dom/test-utils';
-import { DOWNLOAD_HINT, DOWNLOAD_NOTE_ID, hideDownloadNote, saveBlob } from '../services/download';
+import { DOWNLOAD_HINT, DOWNLOAD_NOTE_ID, hideDownloadNote, resetDownloadNote, saveBlob } from '../services/download';
 import { TrainingLinks } from './TrainingView';
 import { BAD_LINK_NOTE } from './BlockedLink';
 import { PAST_CLASS_FILES_NOTE } from './AdminMyClass';
@@ -40,6 +40,7 @@ describe('R3U-20 내려받기 안내는 공용 saveBlob에서', () => {
     jest.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue(s);
   };
   beforeEach(() => {
+    resetDownloadNote();
     const u = URL as unknown as { createObjectURL?: unknown; revokeObjectURL?: unknown };
     u.createObjectURL = jest.fn(() => 'blob:x');
     u.revokeObjectURL = jest.fn();

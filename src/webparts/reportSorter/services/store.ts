@@ -326,6 +326,8 @@ export interface IUserData {
   savedVersionsLeft?: boolean;
   /** 지난 판 지우기를 마지막으로 해 보고 못 지운 때(ISO). 7일 안에는 다시 해 보지 않는다(R2C-13) */
   savedVersionsTriedAt?: string;
+  /** 옛 목록을 뺀 뒤 처음 본 지금 판 번호. 이보다 앞 판에만 옛 내용이 있다(그 뒤 판은 깨끗함, R4F-7) */
+  savedVersionsCut?: number;
   /** 부서 공간: 부서 id → 부서 공지를 마지막으로 본 때(처음 화면 '새 공지' 표시) */
   deptSeen?: { [id: string]: string };
 }

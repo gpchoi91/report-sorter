@@ -370,9 +370,13 @@ describe('지난 판 정리 후속(R3F-16)', () => {
     expect(userVersionsResultText({ done: 0, none: 0, manual: [] }).text).toMatch(/파일이 없습니다/);
     const ok = userVersionsResultText({ done: 3, none: 2, manual: [] });
     expect(ok.ok).toBe(true);
-    expect(ok.text).toMatch(/5개 파일 중 3개의 지난 판을 지웠습니다\(지울 판이 없던 파일 2개\).*휴지통/);
+    expect(ok.text).toMatch(/5개 파일 중 3개의 지난 버전을 지웠습니다\(지울 버전이 없던 파일 2개\).*휴지통/);
+    expect(ok.level).toBe('ok');
     const bad = userVersionsResultText({ done: 0, none: 0, manual: ['1.json', '2.json', '3.json', '4.json', '5.json', '6.json', '7.json'] });
     expect(bad.ok).toBe(false);
+    // 하나도 못 지움 = 빨강, 일부만 못 지움 = 노랑(R4U-5)
+    expect(bad.level).toBe('err');
+    expect(userVersionsResultText({ done: 3, none: 0, manual: ['x.json'] }).level).toBe('warn');
     expect(bad.text).toMatch(/7개 파일\(1\.json, 2\.json, 3\.json, 4\.json, 5\.json 외 2개\)은 지우지 못했습니다/);
     expect(bad.text).not.toMatch(/휴지통/);
   });

@@ -687,6 +687,41 @@ describe('M-3 저장한 메시지를 본인 OneDrive의 정해진 폴더에', ()
     expect(await saved.migrateLegacySaved(asGraph(d))).toBe(false);
     expect(saved.legacyCleanResult()).toBe('done');
   });
+  it('R4F-7 관리자가 일괄로 지난 판을 지운 뒤 평소처럼 저장해 새 판이 생겨도 선생님 안내가 사라진다', async () => {
+    type StoreMod = typeof import('./store');
+    type SavedMod = typeof import('./savedMsgs');
+    let st: StoreMod | undefined;
+    let sv: SavedMod | undefined;
+    jest.isolateModules(() => {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      st = require('./store') as StoreMod;
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      sv = require('./savedMsgs') as SavedMod;
+    });
+    const store = st as StoreMod;
+    const saved = sv as SavedMod;
+    const d = new FakeDrive();
+    const userKey = `F/${store.userFileName('g@h.kr')}`;
+    d.put(userKey, JSON.stringify({ savedMsgs: [msg('m1', '2026-12-01', '옛 대화')] }));
+    await store.initUserData(asGraph(d), LOC, 'g@h.kr');
+    d.versionDeleteError = status(403, 'denied');
+    expect(await saved.migrateLegacySaved(asGraph(d))).toBe(true);
+    expect(saved.legacyCleanResult()).toBe('manual');
+    // 7일 안: 아직 옛 판이 있으면 안내 그대로
+    expect(await saved.migrateLegacySaved(asGraph(d))).toBe(false);
+    expect(saved.legacyCleanResult()).toBe('manual');
+    // 관리자가 일괄 정리(지금 판만 남김) → 선생님이 평소처럼 설정을 두 번 저장해 새 판이 생김
+    const f = d.files[userKey];
+    for (let n = 1; n < f.ver; n++) d.deletedVersions.push(`${f.id}/${n}.0`);
+    store.userSet('help', true);
+    await store.flushUserData();
+    store.userSet('help', false);
+    await store.flushUserData();
+    expect(await saved.migrateLegacySaved(asGraph(d))).toBe(false);
+    expect(saved.legacyCleanResult()).toBe('none');
+    expect(store.userGet('savedVersionsLeft')).toBeUndefined();
+    expect(store.userGet('savedVersionsCut')).toBeUndefined();
+  });
   it('M3-10 OneDrive가 없는 분은 NoOneDriveError(공용 폴더로 돌아가지 않음)', async () => {
     const d = new FakeDrive();
     d.myDriveError = status(404, 'ResourceNotFound');

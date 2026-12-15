@@ -1,4 +1,4 @@
-import { Graph, IDriveItem, encodePath, isStatus } from './graph';
+import { Graph, IDriveItem, encodePath, getAllPages, isStatus } from './graph';
 import type { ISavedMsg } from './directChat';
 import { IFolderVersionsResult, IStoreLocation, deleteOldVersions, flushUserData, hasOldVersions, readJsonTagged, updateJson, userFileRef, userGet, userSaveFailed, userSet } from './store';
 
@@ -226,6 +226,25 @@ export function legacyCleanResult(): CleanResult | undefined {
 /** 지난 판을 못 지운 뒤 다시 해 보기까지(7일) */
 const RETRY_CLEAN_MS = 7 * 86400000;
 
+/** 내 공용 사용자 설정 파일의 판 번호들(파일이 없으면 undefined) */
+async function versionNums(graph: Graph, ref: { loc: IStoreLocation; rel: string }): Promise<number[] | undefined> {
+  const { loc, rel } = ref;
+  const it = loc.folderId ? await graph.childAt(loc.driveId, loc.folderId, rel) : await graph.getItemByPath(loc.driveId, `${loc.path}/${rel}`);
+  if (!it) return undefined;
+  const list = await getAllPages<{ id: string }>(graph, `/drives/${loc.driveId}/items/${it.id}/versions`);
+  return list.value.map((v) => parseFloat(String(v && v.id))).filter((n) => isFinite(n) && n >= 0);
+}
+
+/**
+ * 옛 내용이 든 지난 판이 남았는가(R4F-7). cut(옛 목록을 뺀 뒤 처음 본 지금 판 번호)보다 앞 판만 센다:
+ * 관리자가 일괄로 지운 뒤 선생님이 평소처럼 저장해 생긴 새 판(옛 내용 없음)으로 안내가 다시 뜨지 않게
+ */
+async function oldContentLeft(graph: Graph, ref: { loc: IStoreLocation; rel: string }, cut: number | undefined): Promise<boolean> {
+  if (cut === undefined) return hasOldVersions(graph, ref.loc, ref.rel);
+  const nums = await versionNums(graph, ref);
+  return !!nums && nums.some((n) => n < cut);
+}
+
 /**
  * 옛 목록을 공용 사용자 설정 파일에서 뺀 뒤: 그 파일의 지난 판(옛 내용이 남아 있고, 폴더를 읽을 수 있는 분은 판 기록도 봄)을 지운다(R1F-6).
  * 뺀 내용이 파일에 먼저 저장된 뒤에만 한다. 본인이 지울 수 없으면 'manual'(관리자 안내)이고, 표시를 남겨 7일 뒤 다시 해 본다(그사이에는 묻지 않고 'manual').
@@ -236,64 +255,90 @@ export async function cleanLegacyVersions(graph: Graph): Promise<CleanResult | u
   const ref = userFileRef();
   // 뺀 내용을 아직 저장하지 못했거나 옛 목록이 남아 있으면(지금 판에 옛 내용이 있음) 지난 판을 지워도 소용없다: 다음에
   if (!ref || userSaveFailed() || legacySaved().length) return undefined;
+  const done = (): void => {
+    userSet('savedVersionsLeft', undefined);
+    userSet('savedVersionsTriedAt', undefined);
+    userSet('savedVersionsCut', undefined);
+  };
+  // 지금 판(옛 내용을 뺀 뒤 저장됨)의 번호를 처음 한 번 적어 둔다. 이보다 앞 판에만 옛 내용이 있다(R4F-7)
+  let cut = userGet('savedVersionsCut');
+  if (typeof cut !== 'number') {
+    const nums = await versionNums(graph, ref).catch(() => undefined);
+    cut = nums && nums.length ? Math.max(...nums) : undefined;
+    if (cut !== undefined) userSet('savedVersionsCut', cut);
+  }
+  // 그사이 관리자가 정리했으면(관리 › 파일·연결의 일괄 정리, R3F-16) 그 뒤 평소 저장으로 새 판이 생겼어도 안내를 거둔다(R4F-7).
+  // 판 목록 읽기는 동의가 필요 없다
+  const left = await oldContentLeft(graph, ref, cut).catch(() => true);
+  if (!left) {
+    lastClean = 'none';
+    done();
+    await flushUserData();
+    return 'none';
+  }
   // 못 지운 뒤 7일 안에는 다시 해 보지 않는다(학교 설정상 선생님이 지울 수 없으면 매번 헛수고, R2C-13). 관리자 안내는 그대로
   const tried = Date.parse(userGet('savedVersionsTriedAt') || '');
   if (isFinite(tried) && Date.now() - tried < RETRY_CLEAN_MS) {
-    // 그사이 관리자가 정리했으면(관리 › 파일·연결의 일괄 정리, R3F-16) 안내를 거둔다. 판 목록 읽기는 동의가 필요 없다
-    const left = await hasOldVersions(graph, ref.loc, ref.rel).catch(() => true);
-    if (!left) {
-      lastClean = 'none';
-      userSet('savedVersionsLeft', undefined);
-      userSet('savedVersionsTriedAt', undefined);
-      await flushUserData();
-      return 'none';
-    }
     lastClean = 'manual';
+    await flushUserData();
     return 'manual';
   }
   const r = await deleteOldVersions(graph, ref.loc, ref.rel).catch((): CleanResult => 'manual');
   lastClean = r;
-  if (r !== 'manual') {
-    userSet('savedVersionsLeft', undefined);
-    userSet('savedVersionsTriedAt', undefined);
-  } else userSet('savedVersionsTriedAt', new Date().toISOString());
+  if (r !== 'manual') done();
+  else userSet('savedVersionsTriedAt', new Date().toISOString());
   await flushUserData();
   return r;
 }
 
-/** 사용자 설정 파일 지난 판 확인 문구(R3F-16) */
-/** 파일·연결 › 앱 설정 폴더 줄의 단추 이름(체크리스트·도움말이 같은 이름을 쓴다, R3F-16) */
-export const USER_VERSIONS_BUTTON = '선생님 설정 파일 지난 판 지우기';
+/** 파일·연결 › 앱 설정 폴더 줄의 단추 이름(체크리스트·도움말이 같은 이름을 쓴다, R3F-16. '판' 대신 SharePoint 메뉴와 같은 '버전', R4U-8) */
+export const USER_VERSIONS_BUTTON = '선생님 설정 파일 지난 버전 지우기';
 
-export const USER_VERSIONS_ASK =
-  '앱 설정 폴더 › 사용자 설정 폴더의 모든 선생님 설정 파일에서 지난 판(버전 기록)을 지웁니다. 지금 내용은 그대로 남습니다.\n' +
-  '• 예전에 저장한 1:1 대화가 지난 판에 남아 다른 선생님도 볼 수 있어 지우는 것입니다.\n' +
-  "• Microsoft 권한 확인 창이 뜨면 '동의'를 눌러 주세요.\n" +
-  '지울까요?';
+/** 단추 옆 흐린 설명: 언제 누르는지(R4U-5) */
+export const USER_VERSIONS_WHEN = "선생님 1:1 대화에 '버전 기록 정리를 부탁해 주세요' 안내가 뜨면 한 번 눌러 주세요(파일이 많으면 몇 분 걸릴 수 있음).";
 
-/** 사용자 설정 파일 지난 판 정리 결과 문구(R3F-16) */
-export function userVersionsResultText(r: IFolderVersionsResult): { ok: boolean; text: string } {
+/**
+ * 사용자 설정 파일 지난 버전 확인 문구(R3F-16·R4U-5): 범위(모든 선생님 파일)·되돌릴 수 없음을 말한다.
+ * canAsk = 웹 버전(Microsoft 권한 확인 창이 뜰 수 있음)일 때만 권한 창 문장
+ */
+export function userVersionsAsk(canAsk: boolean = true): string {
+  return (
+    '앱 설정 폴더 › 사용자 설정 폴더에 있는 모든 선생님 설정 파일의 지난 버전(버전 기록)을 지웁니다. 지금 내용은 그대로 남습니다.\n' +
+    '• 예전에 저장한 1:1 대화가 지난 버전에 남아 다른 선생님도 볼 수 있어 지우는 것입니다.\n' +
+    '• 지운 버전은 사이트 휴지통으로 가며, 휴지통에서 비우면 되살릴 수 없습니다.\n' +
+    (canAsk ? "• Microsoft 권한 확인 창이 뜨면 '동의'를 눌러 주세요.\n" : '') +
+    '지울까요?'
+  );
+}
+
+/** 결과 수준: ok = 다 됨, warn = 일부 못 지움(할 일 있음), err = 하나도 못 지움(R4U-5) */
+export type VersionsLevel = 'ok' | 'warn' | 'err';
+
+/** 사용자 설정 파일 지난 버전 정리 결과 문구(R3F-16·R4U-5) */
+export function userVersionsResultText(r: IFolderVersionsResult): { ok: boolean; level: VersionsLevel; text: string } {
   const total = r.done + r.none + r.manual.length;
-  if (!total) return { ok: true, text: '사용자 설정 폴더에 파일이 없습니다. 지울 것이 없습니다.' };
-  const head = `${total}개 파일 중 ${r.done}개의 지난 판을 지웠습니다${r.none ? `(지울 판이 없던 파일 ${r.none}개)` : ''}.`;
-  const bin = r.done ? ' 지운 판은 사이트 휴지통으로 갑니다. 사이트 설정 › 휴지통(1단계·2단계)에서 이름 뒤에 버전 번호가 붙은 항목도 지워 주세요.' : '';
-  if (!r.manual.length) return { ok: true, text: head + bin };
+  if (!total) return { ok: true, level: 'ok', text: '사용자 설정 폴더에 파일이 없습니다. 지울 것이 없습니다.' };
+  const head = `${total}개 파일 중 ${r.done}개의 지난 버전을 지웠습니다${r.none ? `(지울 버전이 없던 파일 ${r.none}개)` : ''}.`;
+  const bin = r.done ? ' 지운 버전은 사이트 휴지통으로 갑니다. 사이트 설정 › 휴지통(1단계·2단계)에서 이름 뒤에 버전 번호가 붙은 항목도 지워 주세요.' : '';
+  if (!r.manual.length) return { ok: true, level: 'ok', text: head + bin };
   const names = r.manual.slice(0, 5).join(', ') + (r.manual.length > 5 ? ` 외 ${r.manual.length - 5}개` : '');
   return {
     ok: false,
+    // 일부라도 지웠으면 '할 일'(노랑), 하나도 못 지웠으면 실패(빨강)
+    level: r.done + r.none > 0 ? 'warn' : 'err',
     text: `${head}${bin} ${r.manual.length}개 파일(${names})은 지우지 못했습니다(권한 또는 Microsoft 권한 동의가 없음). SharePoint에서 그 파일의 ⋯ › 버전 기록 › 모든 버전 삭제로 지워 주세요.`
   };
 }
 
 /**
- * 관리자가 손으로 지난 판을 지우는 방법(선생님이 지울 수 없을 때, R2F-11). 안내 화면·도움말이 같이 쓴다.
- * 지운 판은 사이트 휴지통으로 가므로 휴지통(1단계·2단계)에서도 비워야 내용이 남지 않는다.
+ * 관리자가 손으로 지난 버전을 지우는 방법(선생님이 지울 수 없을 때, R2F-11). 안내 화면·도움말이 같이 쓴다.
+ * 지운 버전은 사이트 휴지통으로 가므로 휴지통(1단계·2단계)에서도 비워야 내용이 남지 않는다.
  */
 export const LEGACY_VERSIONS_ADMIN_STEPS: string[] = [
   'SharePoint 사이트의 문서 라이브러리에서 앱 설정 폴더(00. 앱 설정) › 사용자 설정 폴더를 엽니다.',
-  '파일을 하나 골라 ⋯ › 버전 기록을 열고 맨 위 모든 버전 삭제를 누릅니다(지금 판은 남습니다). 파일마다 되풀이합니다.',
-  '사이트 설정 › 휴지통에서 지운 판(이름 뒤에 버전 번호)을 고르고 삭제, 2단계 휴지통에서도 한 번 더 삭제합니다.',
-  '파일이 많으면 PnP PowerShell로: 폴더의 파일마다 Remove-PnPFileVersion -Url <파일 주소> -All -Force. 그 뒤 휴지통에서는 이 판들만 골라 지웁니다(휴지통 전체 비우기는 다른 분이 지운 파일까지 없애므로 하지 않습니다).'
+  '파일을 하나 골라 ⋯ › 버전 기록을 열고 맨 위 모든 버전 삭제를 누릅니다(지금 버전은 남습니다). 파일마다 되풀이합니다.',
+  '사이트 설정 › 휴지통에서 지운 버전(이름 뒤에 버전 번호)을 고르고 삭제, 2단계 휴지통에서도 한 번 더 삭제합니다.',
+  '파일이 많으면 PnP PowerShell로: 폴더의 파일마다 Remove-PnPFileVersion -Url <파일 주소> -All -Force. 그 뒤 휴지통에서는 이 버전들만 골라 지웁니다(휴지통 전체 비우기는 다른 분이 지운 파일까지 없애므로 하지 않습니다).'
 ];
 
 /**

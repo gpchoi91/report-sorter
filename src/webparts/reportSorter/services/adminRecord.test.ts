@@ -740,7 +740,7 @@ describe('secureAdminRecord: 권한 명단 파일 잠그기', () => {
     return { d, posts };
   };
   it('라이브러리 판 기록이 꺼져 있으면 알린다(R1F-4)', async () => {
-    expect((await secureAdminRecord(deps(false).d, '/p:', ['a@x'])).versioningOff).toMatch(/판\(버전\) 기록/);
+    expect((await secureAdminRecord(deps(false).d, '/p:', ['a@x'])).versioningOff).toMatch(/버전 기록이 꺼져/);
     expect((await secureAdminRecord(deps(true).d, '/p:', ['a@x'])).versioningOff).toBeUndefined();
   });
   it('넘겨준 분(관리자·기본 관리자) 모두에게 편집을 준다(R1F-10)', async () => {

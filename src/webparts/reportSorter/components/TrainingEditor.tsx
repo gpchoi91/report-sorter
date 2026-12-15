@@ -79,11 +79,11 @@ export function TrainingEditor(p: { ctx: ICtx; depts: ITrainDept[]; dept: string
   const save = async (): Promise<void> => {
     if (problem) return;
     if (!orig && !dept) {
-      setErr('부서를 찾지 못했습니다. 새로 고친 뒤 다시 해 주세요.');
+      setErr('부서를 찾지 못했습니다. 앱을 닫았다 다시 연 뒤 다시 해 주세요.');
       return;
     }
     if (noList && target === 'all') {
-      setErr('선생님 명단을 아직 읽지 못해 저장하지 않았습니다. 명단을 다시 읽은 뒤 해 주세요.');
+      setErr("선생님 명단을 아직 읽지 못해 저장하지 않았습니다. 명단을 다 읽은 뒤(못 읽었으면 위 '다시 시도'를 누른 뒤) 다시 저장해 주세요.");
       return;
     }
     setBusy(true);
@@ -269,7 +269,7 @@ export function TrainingEditor(p: { ctx: ICtx; depts: ITrainDept[]; dept: string
           {ctx.teachersErr ? `선생님 명단을 읽지 못했습니다(${ctx.teachersErr}). 명단이 있어야 대상·안내·독촉이 맞게 됩니다. ` : '선생님 명단을 읽는 중입니다. 잠시 기다려 주세요. '}
           {ctx.teachersErr && (
             <button type="button" className={styles.linkBtn} onClick={ctx.reloadTeachers}>
-              다시 읽기
+              다시 시도
             </button>
           )}
         </MessageBar>
