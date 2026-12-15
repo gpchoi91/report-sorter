@@ -9,7 +9,7 @@ import { IAppData, IAppSettings, saveSettingsAs } from '../services/config';
 import { Graph, friendlyError } from '../services/graph';
 import { shortName } from '../services/classify';
 import { audit } from '../services/audit';
-import { readJson, writeJson } from '../services/store';
+import { backupBrokenFile, isBrokenJson, readJson, updateJson, writeJson } from '../services/store';
 import { hasNeis, neisRows } from '../services/neis';
 import { loadExcelJS, loadWorkbook, sheetToRows } from '../services/excelSplit';
 import { saveBlob, XLSX_TYPE } from '../services/download';
@@ -85,6 +85,11 @@ function Note(p: { msg: Msg }): React.ReactElement | null {
   );
 }
 
+/** 10분 안에 시작했고 되돌리지 않은 넣기 묶음(다른 관리자·다른 창이 하는 중일 수 있음, N-9). test: 테스트 묶음끼리만 견준다 */
+export function recentRun(log: ISyncLog, test: boolean | undefined, now: number): ISyncBatch | undefined {
+  return log.batches.find((b) => !!b.test === !!test && !b.undoneAt && now - Date.parse(b.at) < 10 * 60000 && now - Date.parse(b.at) >= -60000);
+}
+
 export function AdminAcademic(props: IProps): React.ReactElement {
   const { data, graph } = props;
   const test = isTestEnv();
@@ -93,13 +98,45 @@ export function AdminAcademic(props: IProps): React.ReactElement {
   const [done, setDone] = React.useState<{ ok: boolean; text: string; fails?: string[] } | undefined>();
   const [log, setLog] = React.useState<ISyncLog | undefined>();
   const [logErr, setLogErr] = React.useState<string | undefined>();
+  /** 기록 파일이 깨졌음(JSON이 아님): '기록 복구' 단추를 보인다(N-8) */
+  const [logBroken, setLogBroken] = React.useState(false);
+  const [logFixBusy, setLogFixBusy] = React.useState(false);
   const [undoMsg, setUndoMsg] = React.useState<{ ok: boolean; text: string } | undefined>();
   const reloadLog = React.useCallback((): void => {
     setLogErr(undefined);
     readJson<ISyncLog>(graph, data.settingsLoc, SYNC_LOG_FILE)
-      .then((l) => setLog(cleanLog(l)))
-      .catch((e) => setLogErr(friendlyError(e)));
+      .then((l) => {
+        setLog(cleanLog(l));
+        setLogBroken(false);
+      })
+      .catch((e) => {
+        const broken = isBrokenJson(e);
+        setLogBroken(broken);
+        setLogErr(broken ? '기록 파일이 손상되어 읽을 수 없습니다. 고치기 전까지 일정 넣기를 시작하지 않습니다.' : friendlyError(e));
+      });
   }, [graph, data.settingsLoc]);
+  /** 깨진 기록 파일을 '.bak'으로 따로 보관하고 빈 기록으로 새로 시작한다(N-8) */
+  const fixLog = async (): Promise<void> => {
+    if (
+      !(await confirm(
+        '손상된 넣은 기록 파일을 따로 보관하고(이름 끝 .bak) 빈 기록으로 새로 시작합니다.\n• 학사력에 이미 넣은 일정은 그대로입니다.\n• 다만 예전에 넣은 묶음은 이 화면의 되돌리기 목록에서 빠집니다. 되돌려야 하면 학사력에서 직접 지우거나, 보관한 파일을 관리자가 살펴보세요.',
+        '기록 복구'
+      ))
+    )
+      return;
+    setLogFixBusy(true);
+    try {
+      const bak = await backupBrokenFile(graph, data.settingsLoc, SYNC_LOG_FILE);
+      await writeJson(graph, data.settingsLoc, SYNC_LOG_FILE, { batches: [] });
+      audit('admin', '학사력 넣은 기록 복구', undefined, bak);
+      setUndoMsg({ ok: true, text: `손상된 기록을 ${bak ? `‘${bak}’로 ` : ''}보관하고 새 기록으로 시작했습니다.` });
+      reloadLog();
+    } catch (e) {
+      setUndoMsg({ ok: false, text: `기록을 고치지 못했습니다(손상된 파일은 그대로 두었습니다). ${friendlyError(e)}` });
+    } finally {
+      setLogFixBusy(false);
+    }
+  };
   React.useEffect(() => reloadLog(), [reloadLog]);
 
   // ---- 학사력 계정 정하기
@@ -311,6 +348,18 @@ export function AdminAcademic(props: IProps): React.ReactElement {
       "• 잘못 넣었으면 아래 '넣은 기록'에서 되돌릴 수 있습니다."
     ].filter((x) => x);
     if (!(await confirm(lines.join('\n'), `${pickedRows.length}개 넣기`))) return;
+    // 방금(10분 안) 다른 관리자나 다른 창이 넣기를 시작한 기록이 있으면 한 번 더 묻는다(같은 일정이 두 번 들어가지 않게, N-9)
+    const latestLog = await readJson<ISyncLog>(graph, data.settingsLoc, SYNC_LOG_FILE).then(cleanLog, () => undefined);
+    const recent = latestLog && recentRun(latestLog, plan.target.test, Date.now());
+    const myMailNow = (data.me.mail || data.me.userPrincipalName || '').toLowerCase();
+    if (
+      recent &&
+      !(await confirm(
+        `${recent.byMail && recent.byMail.toLowerCase() === myMailNow ? '내가 다른 창(또는 기기)에서' : recent.by ? `${recent.by} 선생님이` : '다른 분이'} ${shortStampOf(recent.at)}에 학사력 넣기를 시작한 기록이 있습니다(아직 하는 중일 수 있음). 지금 넣으면 같은 일정이 두 번 들어갈 수 있습니다. 그래도 넣을까요?`,
+        '그래도 넣기'
+      ))
+    )
+      return;
     stopRef.current = false;
     setDone(undefined);
     setRun({ done: 0, total: pickedRows.length, label: '학사력의 지금 일정을 다시 확인하는 중…' });
@@ -326,9 +375,9 @@ export function AdminAcademic(props: IProps): React.ReactElement {
       events: []
     };
     let saveFail: string | undefined;
+    // 판(eTag)을 보고 쓴다: 다른 관리자(또는 다른 창)가 같이 넣어도 서로의 묶음 기록을 지우지 않는다(N-9)
     const saveLog = async (events: ISyncBatch['events']): Promise<void> => {
-      const log = cleanLog(await readJson<ISyncLog>(graph, data.settingsLoc, SYNC_LOG_FILE));
-      await writeJson(graph, data.settingsLoc, SYNC_LOG_FILE, upsertBatch(log, { ...batch, events }));
+      await updateJson<ISyncLog>(graph, data.settingsLoc, SYNC_LOG_FILE, (cur) => upsertBatch(cleanLog(cur), { ...batch, events }));
     };
     try {
       // 미리 본 뒤 다른 선생님이 넣었을 수 있으니 넣기 직전에 한 번 더 견준다
@@ -343,6 +392,10 @@ export function AdminAcademic(props: IProps): React.ReactElement {
       try {
         await saveLog([]);
       } catch (e) {
+        if (isBrokenJson(e)) {
+          reloadLog();
+          throw new Error('넣은 기록 파일이 손상되어 시작하지 않았습니다. 아래 ‘넣은 기록’의 ‘기록 복구’를 누른 뒤 다시 넣어 주세요.');
+        }
         throw new Error(`넣은 기록 파일을 저장하지 못해 시작하지 않았습니다. ${friendlyError(e)}`);
       }
       setRun({ done: 0, total: items.length, label: '넣는 중' });
@@ -355,8 +408,7 @@ export function AdminAcademic(props: IProps): React.ReactElement {
         try {
           if (!res.created.length) {
             // 한 개도 넣지 못했으면 미리 적어 둔 묶음을 지운다
-            const log = cleanLog(await readJson<ISyncLog>(graph, data.settingsLoc, SYNC_LOG_FILE));
-            await writeJson(graph, data.settingsLoc, SYNC_LOG_FILE, removeBatch(log, batch.id));
+            await updateJson<ISyncLog>(graph, data.settingsLoc, SYNC_LOG_FILE, (cur) => removeBatch(cleanLog(cur), batch.id));
           } else await saveLog(res.created);
           saveFail = undefined;
           break;
@@ -446,12 +498,9 @@ export function AdminAcademic(props: IProps): React.ReactElement {
     if (res.deleted) clearDirectCache();
     audit('admin', '학사력 일정 되돌리기', res.deleted, b.target);
     try {
-      const fresh = cleanLog(await readJson<ISyncLog>(graph, data.settingsLoc, SYNC_LOG_FILE));
-      await writeJson(
-        graph,
-        data.settingsLoc,
-        SYNC_LOG_FILE,
-        upsertBatch(fresh, { ...b, events: remain, undoneAt: keepOpen ? undefined : new Date().toISOString(), kept: (b.kept || 0) + res.kept.length })
+      const undoneAt = keepOpen ? undefined : new Date().toISOString();
+      await updateJson<ISyncLog>(graph, data.settingsLoc, SYNC_LOG_FILE, (cur) =>
+        upsertBatch(cleanLog(cur), { ...b, events: remain, undoneAt, kept: (b.kept || 0) + res.kept.length })
       );
       setUndoMsg({ ok: !keepOpen, text });
     } catch (e) {
@@ -731,6 +780,14 @@ export function AdminAcademic(props: IProps): React.ReactElement {
         {logErr && (
           <div className={styles.badText}>
             기록을 읽지 못했습니다. {logErr} <Link onClick={reloadLog}>다시 읽기</Link>
+            {logBroken && (
+              <>
+                {' · '}
+                <Link disabled={logFixBusy || !!run} onClick={() => fixLog().catch(() => undefined)}>
+                  기록 복구
+                </Link>
+              </>
+            )}
           </div>
         )}
         {!logErr && !log && <Spinner label="기록을 읽는 중…" styles={{ root: { justifyContent: 'flex-start' } }} />}

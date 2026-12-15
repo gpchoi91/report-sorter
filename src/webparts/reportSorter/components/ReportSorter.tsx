@@ -3,7 +3,7 @@ import { directKey, readSchoolCalendar } from '../services/academicSync';
 import { setDirectCalendar } from '../services/schoolCal';
 import { myDepts } from '../services/training';
 import { DigestButton } from './DigestButton';
-import { readJson, userCanSave, userGet, userSaveFailed, userSet } from '../services/store';
+import { readJson, repairUserFile, userCanSave, userFileBroken, userGet, userSaveFailed, userSaveProblem, userSet } from '../services/store';
 import { migrateLegacySaved } from '../services/savedMsgs';
 import { featureLink } from '../services/enrollment';
 import { dailyDigestRefresh } from '../services/todayDigest';
@@ -1060,7 +1060,24 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                 </div>
               ) : (
                 <div className={styles.tileBar}>
-                  {(!userCanSave() || userSaveFailed()) && <span className={styles.arrangeWarn}>설정을 저장할 수 없어 이 창에서만 유지됩니다</span>}
+                  {userFileBroken() ? (
+                    <span className={styles.arrangeWarn}>
+                      {userSaveProblem()}{' '}
+                      <button
+                        type="button"
+                        className={styles.linkBtn}
+                        onClick={() =>
+                          repairUserFile()
+                            .catch(() => false)
+                            .then((ok) => setArrangeSay(ok ? '설정 파일을 새로 만들었습니다. 손상된 파일은 따로 보관했습니다.' : '설정 파일을 고치지 못했습니다. 잠시 뒤 다시 해 주세요.'))
+                        }
+                      >
+                        설정 파일 고치기
+                      </button>
+                    </span>
+                  ) : (
+                    (!userCanSave() || userSaveFailed()) && <span className={styles.arrangeWarn}>설정을 저장할 수 없어 이 창에서만 유지됩니다</span>
+                  )}
                   <div className={styles.segment} role="group" aria-label="기능 타일 크기">
                     <button type="button" className={tileSize === 'large' ? styles.segOn : ''} aria-pressed={tileSize === 'large'} onClick={() => changeSize('large')}>
                       ▦ 설명까지

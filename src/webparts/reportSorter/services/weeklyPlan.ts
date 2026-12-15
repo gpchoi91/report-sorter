@@ -67,7 +67,20 @@ export interface IWpEntry {
   note: IWpCell;
   by?: string;
   byEmail?: string;
+  /** 저장한 기기의 시각(화면 표시용. 기기 시계가 틀릴 수 있어 판정에는 rev·revAt을 먼저 쓴다) */
   at?: string;
+  /** 서버가 매긴 파일 판(eTag). 읽을 때만 붙이고 파일에는 저장하지 않는다(W-23) */
+  rev?: string;
+  /** 서버가 적은 파일 고친 시각(lastModifiedDateTime). 읽을 때만 붙이고 저장하지 않는다(W-23) */
+  revAt?: string;
+}
+
+/** 파일에 쓸 모양(읽을 때 붙인 서버 판 rev·revAt은 뺀다) */
+export function entryToSave(e: IWpEntry): IWpEntry {
+  const out = { ...e };
+  delete out.rev;
+  delete out.revAt;
+  return out;
 }
 
 export interface IWpDept {
@@ -385,7 +398,8 @@ export async function readWeek(graph: Graph, data: Pick<IAppData, 'settingsLoc' 
         try {
           // readJson은 404만 '없음'(undefined)으로 바꾸고 나머지는 던진다
           const raw = await readJson<unknown>(graph, data.settingsLoc, entryRel(monday, id));
-          if (raw) out[id] = cleanEntry(raw, monday, id, d ? d.name : id);
+          // 서버가 매긴 판·시각을 붙인다(Word를 다시 만들지 판정할 때 기기 시계 대신, W-23)
+          if (raw) out[id] = { ...cleanEntry(raw, monday, id, d ? d.name : id), rev: f.eTag || undefined, revAt: f.lastModifiedDateTime || undefined };
         } catch {
           failed.push(d ? d.name : id);
         }
@@ -413,7 +427,7 @@ export async function listWeeks(graph: Graph, loc: IStoreLocation): Promise<stri
 
 /** 통째로 저장(읽은 뒤 누가 바꿨는지 보지 않음). 화면 저장은 saveEntryIf를 쓴다 */
 export async function saveEntry(graph: Graph, loc: IStoreLocation, e: IWpEntry): Promise<void> {
-  await writeJson(graph, loc, entryRel(e.monday, e.deptId), e);
+  await writeJson(graph, loc, entryRel(e.monday, e.deptId), entryToSave(e));
 }
 
 /**
@@ -421,25 +435,37 @@ export async function saveEntry(graph: Graph, loc: IStoreLocation, e: IWpEntry):
  * 그사이 같은 부서를 다른 분(또는 다른 기기)이 저장했으면 StoreConflictError: 앞 사람 내용을 덮지 않는다. 새 판을 돌려준다.
  */
 export async function saveEntryIf(graph: Graph, loc: IStoreLocation, e: IWpEntry, tag: IJsonTag | undefined): Promise<IJsonTag> {
-  return writeJsonIf(graph, loc, entryRel(e.monday, e.deptId), e, tag);
+  return writeJsonIf(graph, loc, entryRel(e.monday, e.deptId), entryToSave(e), tag);
 }
 
 /**
- * 그 주 내용의 지문(부서마다 저장 시각). Word를 만든 사이에 다른 부서가 저장했는지 견줄 때 쓴다.
+ * 그 주 내용의 지문(부서마다 서버 판). Word를 만든 사이에 다른 부서가 저장했는지 견줄 때 쓴다.
  * 부서마다 파일이 따로라 서로의 칸을 덮어쓰지는 않지만, 거의 같은 때 저장하면 먼저 만든 Word가 나중 것을 덮을 수 있어 다시 만든다.
+ * 서버 판(rev: eTag, 없으면 서버 시각 revAt)을 먼저 쓴다. 기기 시계(at)는 틀린 기기가 있으면 판정이 흔들려 마지막에만(W-23)
  */
 export function weekStamp(entries: { [deptId: string]: IWpEntry }): string {
   return Object.keys(entries)
     .sort()
-    .map((k) => `${k}@${entries[k].at || ''}`)
+    .map((k) => {
+      const e = entries[k];
+      return `${k}@${e.rev || e.revAt || e.at || ''}`;
+    })
     .join('|');
 }
 
-/** 다시 읽은 그 주 내용에 방금 저장한 내 부서 것을 맞춘다(목록이 아직 옛것이면 내 것을 씀) */
+/**
+ * 다시 읽은 그 주 내용에 방금 저장한 내 부서 것을 맞춘다(목록이 아직 옛것이면 내 것을 씀).
+ * 같은 판이면 그대로, 둘 다 서버 시각이 있으면 서버 시각으로 더 새것을 고른다(기기 시계에 기대지 않음, W-23).
+ * 서버 시각을 모르면 예전처럼 기기 시각으로.
+ */
 export function withMine(all: { [deptId: string]: IWpEntry }, mine: IWpEntry): { [deptId: string]: IWpEntry } {
   const cur = all[mine.deptId];
   const out = { ...all };
-  if (!cur || (cur.at || '') < (mine.at || '')) out[mine.deptId] = mine;
+  if (!cur) out[mine.deptId] = mine;
+  else if (cur.rev && mine.rev && cur.rev === mine.rev) out[mine.deptId] = cur;
+  else if (cur.revAt && mine.revAt) {
+    if (Date.parse(cur.revAt) < Date.parse(mine.revAt)) out[mine.deptId] = mine;
+  } else if ((cur.at || '') < (mine.at || '')) out[mine.deptId] = mine;
   return out;
 }
 
@@ -479,24 +505,89 @@ export async function rebuildWord(o: {
   return { item: item as IDriveItem, stale };
 }
 
-/** 채널 올리기 실패 문구(단계별, W-15). step: PDF 만들기·첨부 올리기·글 올리기. scopes: 403일 때 토큰에 있는 권한 */
-export function wpPostFailText(step: 'pdf' | 'attach' | 'post', e: unknown, scopes?: string[], fileName?: string): string {
+/**
+ * 채널 올리기 실패 안내(단계별, W-15). step: PDF 만들기·첨부 올리기·글 올리기. scopes: 403일 때 토큰에 있는 권한.
+ * text는 올리는 선생님께 보이는 말, admin은 관리자만 할 수 있는 일(영어 권한 이름·Entra 안내, 화면에서는 접어 둠, R2U-15)
+ */
+export function wpPostFail(step: 'pdf' | 'attach' | 'post', e: unknown, scopes?: string[], fileName?: string): { text: string; admin?: string } {
   const err = (e || {}) as { status?: number; message?: string };
   const m = err.message || '';
   const why = friendlyError(e);
-  if (step === 'pdf') return `PDF 파일을 만들지 못해 올리지 않았습니다. ‘PDF 파일 링크’를 끄고 올리거나, 잠시 뒤 다시 해 보세요. (${why})`;
-  if (step === 'attach') return `첨부파일${fileName ? ` ‘${fileName}’` : ''}을 올리지 못해 글을 올리지 않았습니다. 그 주 폴더에 쓸 권한이 있는지 확인하거나, 그 첨부를 빼고 다시 해 보세요. (${why})`;
-  if (err.status === 404) return '채널을 찾지 못했습니다. 채널이 지워졌거나 이름이 바뀌었을 수 있습니다. 관리자에게 채널을 다시 정해 달라고 해 주세요.';
+  if (step === 'pdf') return { text: `PDF 파일을 만들지 못해 올리지 않았습니다. ‘PDF 파일 링크’를 끄고 올리거나, 잠시 뒤 다시 해 보세요. (${why})` };
+  if (step === 'attach')
+    return { text: `첨부파일${fileName ? ` ‘${fileName}’` : ''}을 올리지 못해 글을 올리지 않았습니다. 그 주 폴더에 쓸 권한이 있는지 확인하거나, 그 첨부를 빼고 다시 해 보세요. (${why})` };
+  if (err.status === 404) return { text: '채널을 찾지 못했습니다. 채널이 지워졌거나 이름이 바뀌었을 수 있습니다. 관리자에게 채널을 다시 정해 달라고 해 주세요.' };
   if (err.status === 403 || /403|Forbidden|denied|consent|Privilege/i.test(m)) {
-    if (!scopes) return `채널에 올릴 권한이 없습니다. 그 팀의 구성원인지 확인해 주세요. (${why})`;
+    if (!scopes) return { text: `채널에 올릴 권한이 없습니다. 그 팀의 구성원인지 확인해 주세요. (${why})` };
     const has = scopes.some((x) => x.toLowerCase() === 'channelmessage.send');
     return has
-      ? '채널에 올리지 못했습니다. 앱 권한(ChannelMessage.Send)은 있습니다. 이 팀의 구성원인지, 채널이 관리(모더레이션) 중이거나 소유자만 글을 쓸 수 있게 되어 있지 않은지 확인해 주세요.'
-      : `채널에 올리지 못했습니다. 로그인 토큰에 채널 글쓰기 권한(ChannelMessage.Send)이 없습니다. Entra 앱에 이 위임 권한을 추가하고 관리자 동의를 누른 뒤, 앱을 완전히 닫았다 다시 열어 주세요.${
-          scopes.length ? ` (지금 권한: ${scopes.join(', ')})` : ''
-        }`;
+      ? {
+          text: '채널에 올리지 못했습니다. 이 팀의 구성원인지, 채널이 관리(모더레이션) 중이거나 소유자만 글을 쓸 수 있게 되어 있지 않은지 확인해 주세요.',
+          admin: '앱의 채널 글쓰기 권한(ChannelMessage.Send)은 로그인 토큰에 있습니다. 팀·채널 설정(구성원, 채널 관리, 게시 권한)을 확인해 주세요.'
+        }
+      : {
+          text: '채널에 올릴 권한이 앱에 아직 없습니다. 관리자에게 이 화면을 보여 주세요.',
+          admin: `로그인 토큰에 채널 글쓰기 권한(ChannelMessage.Send)이 없습니다. Entra 앱에 이 위임 권한을 추가하고 관리자 동의를 누른 뒤, 앱을 완전히 닫았다 다시 열어 주세요.${
+            scopes.length ? ` (지금 권한: ${scopes.join(', ')})` : ''
+          }`
+        };
   }
-  return `채널에 올리지 못했습니다. (${why})`;
+  return { text: `채널에 올리지 못했습니다. (${why})` };
+}
+
+/** 채널 올리기 실패 문구 한 줄(선생님 안내 뒤에 관리자용 자세히를 붙임). 화면은 wpPostFail로 둘을 나눠 보인다 */
+export function wpPostFailText(step: 'pdf' | 'attach' | 'post', e: unknown, scopes?: string[], fileName?: string): string {
+  const r = wpPostFail(step, e, scopes, fileName);
+  return r.admin ? `${r.text} (관리자용: ${r.admin})` : r.text;
+}
+
+/** 저장 충돌 안내(누가 먼저 저장했는지에 맞춘 말, R1U-6·R2U-14) */
+export interface IWpConflictText {
+  /** me = 같은 계정이 다른 창·기기에서, other = 다른 분이, gone = 파일이 바뀌었거나 지워져 누가 했는지 모름 */
+  kind: 'me' | 'other' | 'gone';
+  /** 막대 첫 문장 */
+  head: string;
+  /** 앞 저장 내용 보기 단추(보기·접기) */
+  show: string;
+  hide: string;
+  /** '다시 불러오기' 확인 */
+  reloadAsk: string;
+  /** '내 내용으로 저장' 확인(누구의 무엇이 지워지는지) */
+  overwriteAsk: string;
+}
+
+/** latest: 충돌 뒤 다시 읽은 그 부서 내용(못 읽었거나 파일이 없으면 undefined), myMail: 내 계정, when: 앞 저장 때 */
+export function wpConflictText(latest: IWpEntry | undefined, myMail: string, when?: string): IWpConflictText {
+  const at = when ? `(${when})` : '';
+  const keep = '내 글이 필요하면 먼저 ‘내 글 복사’를 눌러 두세요(불러온 뒤에도 아래에 잠시 남겨 둡니다). 불러올까요?';
+  if (!latest)
+    return {
+      kind: 'gone',
+      head: '그사이 이 부서 계획 파일이 바뀌었거나 지워졌습니다. 내가 쓴 내용은 아직 저장하지 않았습니다. 다시 불러와 지금 파일을 확인하거나, 꼭 필요하면 내 내용으로 저장하세요.',
+      show: '',
+      hide: '',
+      reloadAsk: `지금 쓴 내용은 사라지고 지금 파일 내용(지워졌으면 빈 칸)을 불러옵니다. ${keep}`,
+      overwriteAsk: '지금 파일에 무엇이 있든 내 내용으로 저장합니다(파일이 지워졌으면 새로 만듭니다). 내 내용으로 저장할까요?'
+    };
+  const mine = !!myMail && !!latest.byEmail && latest.byEmail.trim().toLowerCase() === myMail.trim().toLowerCase();
+  if (mine)
+    return {
+      kind: 'me',
+      head: `다른 창(또는 다른 기기)에서 내가 이 부서 계획을 먼저 저장했습니다${at}. 이 창의 내용은 아직 저장하지 않았습니다. 그때 저장한 내용을 보고, 이 창의 글을 복사해 둔 뒤 불러와 다시 쓰거나, 꼭 필요하면 이 창의 내용으로 저장하세요.`,
+      show: '그때 저장한 내 내용 보기',
+      hide: '그때 저장한 내 내용 접기',
+      reloadAsk: `이 창에 쓴 내용은 사라지고 다른 창에서 저장한 내 내용을 불러옵니다. ${keep}`,
+      overwriteAsk: '다른 창(또는 기기)에서 저장한 내 내용은 지워지고 지금 이 창의 내용으로 바뀝니다. 이 창의 내용으로 저장할까요?'
+    };
+  const who = latest.by ? `${latest.by} 선생님` : '다른 분';
+  return {
+    kind: 'other',
+    head: `그사이 ${who}이 이 부서 계획을 먼저 저장했습니다${at}. 내가 쓴 내용은 아직 저장하지 않았습니다. ${who} 내용을 보고, 내 글을 복사해 둔 뒤 불러와 다시 쓰거나, 꼭 필요하면 내 내용으로 저장하세요.`,
+    show: `${who} 내용 보기`,
+    hide: `${who} 내용 접기`,
+    reloadAsk: `지금 쓴 내용은 사라지고 ${who}이 저장한 내용을 불러옵니다. ${keep}`,
+    overwriteAsk: `${who}이 저장한 내용은 지워지고 지금 내 내용으로 바뀝니다. 내 내용으로 저장할까요?`
+  };
 }
 
 export async function readEntry(graph: Graph, data: Pick<IAppData, 'settingsLoc' | 'settings'>, monday: string, deptId: string): Promise<IWpEntry | undefined> {
@@ -613,10 +704,14 @@ export async function folderItem(graph: Graph, f: IWpFolder, rel: string): Promi
   return graph.getItemByPath(f.driveId, `${f.path}/${r}`);
 }
 
+/**
+ * 그 주 Word·PDF 올리기(같은 이름이면 바꿈). 파일이 Word에 열려 잠겨 있으면(423) 기다리며 다시 보내지 않고 바로 실패해
+ * 화면이 "닫고 ‘Word만 다시 만들기’"를 곧바로 안내한다(W-6)
+ */
 export async function uploadWord(graph: Graph, f: IWpFolder, rel: string, data: ArrayBuffer): Promise<IDriveItem> {
   const r = topRel(rel);
-  if (f.folderId) return graph.uploadIn(f.driveId, f.folderId, r, data, 'replace');
-  return graph.upload(f.driveId, `${f.path}/${r}`, data, 'replace');
+  if (f.folderId) return graph.uploadIn(f.driveId, f.folderId, r, data, 'replace', { noLockRetry: true });
+  return graph.upload(f.driveId, `${f.path}/${r}`, data, 'replace', { noLockRetry: true });
 }
 
 /** 같은 폴더의 PDF(채널에는 고칠 수 없는 PDF 링크를 준다) */

@@ -122,6 +122,13 @@ class FakeDrive {
       this.deletedVersions.push(`${v[1]}/${decodeURIComponent(v[2])}`);
       return undefined as unknown as T;
     }
+    // SharePoint 고유 번호(판 지우기는 SharePoint REST로, R2C-13)
+    const sp = /^\/drives\/[^/]+\/items\/([^/?]+)\?\$select=id,sharepointIds$/.exec(p);
+    if (method === 'GET' && sp) {
+      const f = this.byId(sp[1]);
+      if (!f) throw status(404);
+      return { id: f.id, sharepointIds: { siteUrl: 'https://t.sharepoint.com/sites/s', listItemUniqueId: this.guidOf(f) } } as unknown as T;
+    }
     const del = /^\/drives\/[^/]+\/items\/([^/]+)$/.exec(p);
     if (method === 'DELETE' && del) {
       const f = this.byId(del[1]);
@@ -132,6 +139,24 @@ class FakeDrive {
       return undefined as unknown as T;
     }
     throw new Error(`예상하지 못한 호출 ${method} ${p}`);
+  }
+  public guidOf(f: IFile): string {
+    return `00000000-0000-0000-0000-${f.id.replace(/\D/g, '').padStart(12, '0')}`;
+  }
+  /** SharePoint REST 호출 기록 */
+  public spCalls: string[] = [];
+  /** SharePoint REST: 파일 판 모두 지우기(DeleteAll)만 흉내 */
+  async sp<T>(siteUrl: string, method: string, path: string): Promise<T> {
+    this.spCalls.push(`${method} ${siteUrl} ${path}`);
+    const m = /^web\/GetFileById\('([0-9a-f-]{36})'\)\/versions\/DeleteAll\(\)$/.exec(path);
+    if (method !== 'POST' || !m) throw new Error(`예상하지 못한 SharePoint 호출 ${method} ${path}`);
+    if (this.versionDeleteError) throw this.versionDeleteError;
+    const f = Object.keys(this.files)
+      .map((k) => this.files[k])
+      .find((x) => this.guidOf(x) === m[1]);
+    if (!f) throw status(404);
+    for (let n = 1; n < f.ver; n++) if (this.deletedVersions.indexOf(`${f.id}/${n}.0`) < 0) this.deletedVersions.push(`${f.id}/${n}.0`);
+    return undefined as unknown as T;
   }
   async replaceContent(_d: string, itemId: string, data: ArrayBuffer, ifMatch?: string): Promise<IDriveItem> {
     this.hook();
@@ -463,6 +488,29 @@ describe('R1F-6 파일의 지난 판 지우기', () => {
     d.versionDeleteError = status(403, 'denied');
     expect(await deleteOldVersions(asGraph(d), LOC, 'u.json')).toBe('manual');
   });
+  it('R2C13-01 Graph에 없는 판 DELETE는 쓰지 않고 SharePoint REST DeleteAll을 동의 창 없이 부른다', async () => {
+    const d = new FakeDrive();
+    const f = d.put('F/u.json', '{"n":1}');
+    d.put('F/u.json', '{"n":2}');
+    const spy = jest.spyOn(d, 'sp');
+    const calls: string[] = [];
+    const call0 = d.call.bind(d);
+    d.call = (async (m: string, p: string) => {
+      calls.push(`${m} ${p}`);
+      return call0(m, p);
+    }) as typeof d.call;
+    expect(await deleteOldVersions(asGraph(d), LOC, 'u.json')).toBe('done');
+    expect(calls.filter((c) => c.indexOf('DELETE') === 0)).toEqual([]);
+    expect(spy).toHaveBeenCalledWith('https://t.sharepoint.com/sites/s', 'POST', `web/GetFileById('${d.guidOf(f)}')/versions/DeleteAll()`, undefined, undefined, true);
+  });
+  it('R2C13-02 SharePoint 고유 번호가 없으면(개인 OneDrive 등) 부르지 않고 manual', async () => {
+    const d = new FakeDrive();
+    d.put('F/u.json', '{"n":1}');
+    d.put('F/u.json', '{"n":2}');
+    d.guidOf = (): string => 'not-a-guid';
+    expect(await deleteOldVersions(asGraph(d), LOC, 'u.json')).toBe('manual');
+    expect(d.spCalls).toEqual([]);
+  });
 });
 
 // ---------------------------------------------------------------- 저장한 메시지
@@ -628,7 +676,14 @@ describe('M-3 저장한 메시지를 본인 OneDrive의 정해진 폴더에', ()
     d.versionDeleteError = status(403, 'denied');
     expect(await saved.migrateLegacySaved(asGraph(d))).toBe(true);
     expect(saved.legacyCleanResult()).toBe('manual');
+    // 못 지운 뒤 7일 안에는 앱을 열 때마다 다시 해 보지 않는다(관리자 안내는 그대로, R2C-13)
     d.versionDeleteError = undefined;
+    const calls = d.spCalls.length;
+    expect(await saved.migrateLegacySaved(asGraph(d))).toBe(false);
+    expect(saved.legacyCleanResult()).toBe('manual');
+    expect(d.spCalls.length).toBe(calls);
+    // 7일이 지나면 다시 해 본다
+    store.userSet('savedVersionsTriedAt', new Date(Date.now() - 8 * 86400000).toISOString());
     expect(await saved.migrateLegacySaved(asGraph(d))).toBe(false);
     expect(saved.legacyCleanResult()).toBe('done');
   });

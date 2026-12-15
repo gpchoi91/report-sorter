@@ -24,22 +24,54 @@ const enc = (s: string): ArrayBuffer => {
   return out;
 };
 
-/** 사용자 설정 파일 하나만 있는 가짜 Graph */
+/** 사용자 설정 파일 하나만 있는 가짜 Graph(판 eTag는 쓸 때마다 바뀜, If-Match를 지킴) */
 class FakeGraph {
   public file: string | undefined;
   public readError: Error | undefined;
   public writes: string[] = [];
+  public ver = 1;
+  /** 쓰기를 모두 막음(권한 없음 403) */
+  public failWrites = false;
+  private meta(): { id: string; name: string; webUrl: string; eTag: string } {
+    return { id: 'U1', name: 'u.json', webUrl: '', eTag: `"v${this.ver}"` };
+  }
+  private write(buf: ArrayBuffer): { id: string; name: string; webUrl: string; eTag: string } {
+    if (this.failWrites) throw status(403, 'denied');
+    const t = new TextDecoder().decode(buf);
+    this.writes.push(t);
+    this.file = t;
+    this.ver++;
+    return this.meta();
+  }
   async downloadAt(): Promise<ArrayBuffer> {
     await tick();
     if (this.readError) throw this.readError;
     if (this.file === undefined) throw status(404, 'itemNotFound');
     return enc(this.file);
   }
+  async childAt(): Promise<unknown> {
+    await tick();
+    if (this.readError) throw this.readError;
+    return this.file === undefined ? undefined : this.meta();
+  }
+  async call(method: string): Promise<unknown> {
+    await tick();
+    if (method !== 'GET' || this.file === undefined) throw status(404, 'itemNotFound');
+    return enc(this.file);
+  }
+  async replaceContent(_d: string, _id: string, buf: ArrayBuffer, ifMatch?: string): Promise<unknown> {
+    await tick();
+    if (ifMatch && ifMatch !== this.meta().eTag) throw status(412, 'precondition');
+    return this.write(buf);
+  }
+  async uploadIn(_d: string, _f: string, _rel: string, buf: ArrayBuffer, conflict: string): Promise<unknown> {
+    await tick();
+    if (this.file !== undefined && conflict === 'fail') throw status(409, 'nameAlreadyExists');
+    return this.write(buf);
+  }
   async uploadAt(_d: string, _f: string, _rel: string, buf: ArrayBuffer): Promise<void> {
     await tick();
-    const t = new TextDecoder().decode(buf);
-    this.writes.push(t);
-    this.file = t;
+    this.write(buf);
   }
 }
 const asGraph = (g: FakeGraph): Graph => g as unknown as Graph;
@@ -269,11 +301,6 @@ describe('소스 계약(깨지면 1.65 크기 전환이 어긋남) (S116~S121, �
 describe('1.65 오류 시험에서 찾아 고친 것(회귀)', () => {
   class FailWrite extends FakeGraph {
     public failWrites = true;
-    async uploadAt(d: string, f: string, rel: string, buf: ArrayBuffer): Promise<void> {
-      await tick();
-      if (this.failWrites) throw status(403, 'denied');
-      return super.uploadAt(d, f, rel, buf);
-    }
   }
   it('F01(순서 S41) 바꾼 직후(저장 대기 중) 다시 불러와도 바꾼 값이 먼저 저장되어 남는다', async () => {
     jest.useFakeTimers();

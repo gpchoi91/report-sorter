@@ -17,6 +17,7 @@ import {
   recvFile
 } from './setukAsk';
 import { attendHtml } from './myClass';
+import { featureTabs } from './guides';
 import * as util from 'util';
 
 // jest 환경에 없을 수 있어 Node 것을 씀
@@ -518,7 +519,8 @@ describe('세특 부탁 채팅 글·화면', () => {
   });
   it('우리 반에 세특 부탁 현황 탭', () => {
     expect(read('components/MyClassView.tsx')).toMatch(/tab === 'asks' && <MyClassAsks/);
-    expect(read('services/guides.ts')).toMatch(/key: 'asks', name: '세특 부탁 현황'/);
+    // 탭 이름은 기본 탭 목록에서(관리자가 이름을 안 바꿨을 때) 그대로 보인다(R2C-18: 소스 글자 대신 동작)
+    expect(featureTabs('myclass').find((t) => t.key === 'asks')).toEqual({ key: 'asks', name: '세특 부탁 현황' });
   });
 });
 

@@ -223,9 +223,12 @@ export function legacyCleanResult(): CleanResult | undefined {
   return lastClean;
 }
 
+/** 지난 판을 못 지운 뒤 다시 해 보기까지(7일) */
+const RETRY_CLEAN_MS = 7 * 86400000;
+
 /**
  * 옛 목록을 공용 사용자 설정 파일에서 뺀 뒤: 그 파일의 지난 판(옛 내용이 남아 있고, 폴더를 읽을 수 있는 분은 판 기록도 봄)을 지운다(R1F-6).
- * 뺀 내용이 파일에 먼저 저장된 뒤에만 한다. 본인이 지울 수 없으면 'manual'(관리자 안내)이고, 표시를 남겨 다음에 다시 해 본다.
+ * 뺀 내용이 파일에 먼저 저장된 뒤에만 한다. 본인이 지울 수 없으면 'manual'(관리자 안내)이고, 표시를 남겨 7일 뒤 다시 해 본다(그사이에는 묻지 않고 'manual').
  */
 export async function cleanLegacyVersions(graph: Graph): Promise<CleanResult | undefined> {
   if (!userGet('savedVersionsLeft')) return undefined;
@@ -233,14 +236,32 @@ export async function cleanLegacyVersions(graph: Graph): Promise<CleanResult | u
   const ref = userFileRef();
   // 뺀 내용을 아직 저장하지 못했거나 옛 목록이 남아 있으면(지금 판에 옛 내용이 있음) 지난 판을 지워도 소용없다: 다음에
   if (!ref || userSaveFailed() || legacySaved().length) return undefined;
+  // 못 지운 뒤 7일 안에는 다시 해 보지 않는다(학교 설정상 선생님이 지울 수 없으면 매번 헛수고, R2C-13). 관리자 안내는 그대로
+  const tried = Date.parse(userGet('savedVersionsTriedAt') || '');
+  if (isFinite(tried) && Date.now() - tried < RETRY_CLEAN_MS) {
+    lastClean = 'manual';
+    return 'manual';
+  }
   const r = await deleteOldVersions(graph, ref.loc, ref.rel).catch((): CleanResult => 'manual');
   lastClean = r;
   if (r !== 'manual') {
     userSet('savedVersionsLeft', undefined);
-    await flushUserData();
-  }
+    userSet('savedVersionsTriedAt', undefined);
+  } else userSet('savedVersionsTriedAt', new Date().toISOString());
+  await flushUserData();
   return r;
 }
+
+/**
+ * 관리자가 손으로 지난 판을 지우는 방법(선생님이 지울 수 없을 때, R2F-11). 안내 화면·도움말이 같이 쓴다.
+ * 지운 판은 사이트 휴지통으로 가므로 휴지통(1단계·2단계)에서도 비워야 내용이 남지 않는다.
+ */
+export const LEGACY_VERSIONS_ADMIN_STEPS: string[] = [
+  'SharePoint 사이트의 문서 라이브러리에서 앱 설정 폴더(00. 앱 설정) › 사용자 설정 폴더를 엽니다.',
+  '파일을 하나 골라 ⋯ › 버전 기록을 열고 맨 위 모든 버전 삭제를 누릅니다(지금 판은 남습니다). 파일마다 되풀이합니다.',
+  '사이트 설정 › 휴지통에서 지운 판(이름 뒤에 버전 번호)을 고르고 삭제, 2단계 휴지통에서도 한 번 더 삭제합니다.',
+  '파일이 많으면 PnP PowerShell로: 폴더의 파일마다 Remove-PnPFileVersion -Url <파일 주소> -All -Force. 그 뒤 휴지통에서는 이 판들만 골라 지웁니다(휴지통 전체 비우기는 다른 분이 지운 파일까지 없애므로 하지 않습니다).'
+];
 
 /**
  * 앱을 열 때 한 번(1:1 대화를 열지 않는 선생님도): 공용 사용자 설정에 옛 '저장한 메시지'가 남아 있으면 본인 폴더로 옮기고 공용 쪽에서 지운다.
