@@ -15,7 +15,7 @@ export interface IKeyRecord {
   createdAt: string;
   /** 리프레시 토큰을 마지막으로 저장한 때 */
   savedAt: string;
-  /** 마지막으로 쓴 때(하루에 한 번 정도만 적음) */
+  /** 마지막으로 쓴 때(한 시간에 한 번 정도만 적음) */
   lastUsedAt?: string;
   /** Claude 커넥터로 만든 키면 'connector'와 그 클라이언트 id */
   via?: 'connector';
@@ -36,14 +36,19 @@ export interface IKeyInfo {
   lastUsedAt?: string;
 }
 
-/** 마지막 사용 시각을 다시 적는 간격 */
-export const TOUCH_EVERY_MS = 24 * 60 * 60 * 1000;
+/** 마지막 사용 시각을 다시 적는 간격(키 목록 화면 /keys에 한 시간 단위로 보임) */
+export const TOUCH_EVERY_MS = 60 * 60 * 1000;
 
 const INDEX = 'keys/index.json';
 /** 목록 쓰기가 겹칠 때 다시 해 볼 횟수 */
 const INDEX_TRIES = 8;
 type IIndexRow = IKeyInfo & { hash: string };
 const rec = (hash: string): string => `keys/${hash}.json`;
+/**
+ * 예전(2026-12-15 PR 97) 서버가 마지막 사용 시각을 따로 적던 곳. 지금은 키 기록의 lastUsedAt에 적고(ETag로 겹침 막음, 지운 키는 되살리지 않음),
+ * 이곳은 그때 적힌 값을 읽기만 하고 키를 지울 때 함께 지운다.
+ */
+const oldUsed = (hash: string): string => `keys-used/${hash}.json`;
 /** 목록에 보이는 짧은 id(해시 앞 12자) */
 export const shortId = (hash: string): string => hash.slice(0, 12);
 
@@ -55,20 +60,24 @@ export class KeyBook {
     return t ? (JSON.parse(t) as (IKeyInfo & { hash: string })[]) : [];
   }
 
-  /** 목록 + 기록에 적힌 마지막 사용 시각(관리자 키 목록용) */
+  /** 목록 + 기록에 적힌 마지막 사용 시각(관리자 키 목록·키 목록 화면·내 키용). 예전 keys-used/ 기록이 더 늦으면 그 값 */
   public async listWithUse(): Promise<(IKeyInfo & { hash: string })[]> {
     const rows = await this.list();
     const out: (IKeyInfo & { hash: string })[] = [];
+    const at = async (name: string, pick: (v: Record<string, unknown>) => unknown): Promise<string | undefined> => {
+      const t = await this.store.get(name).catch(() => undefined);
+      try {
+        const v = t ? pick(JSON.parse(t) as Record<string, unknown>) : undefined;
+        return typeof v === 'string' && v ? v : undefined;
+      } catch {
+        return undefined;
+      }
+    };
     for (let i = 0; i < rows.length; i += 8) {
       const part = await Promise.all(
         rows.slice(i, i + 8).map(async (r) => {
-          const t = await this.store.get(rec(r.hash)).catch(() => undefined);
-          let used: string | undefined;
-          try {
-            used = t ? (JSON.parse(t) as IKeyRecord).lastUsedAt : undefined;
-          } catch {
-            used = undefined;
-          }
+          const [a, b] = await Promise.all([at(rec(r.hash), (v) => v.lastUsedAt), at(oldUsed(r.hash), (v) => v.at)]);
+          const used = a && b ? (Date.parse(b) > Date.parse(a) ? b : a) : a || b;
           return used ? { ...r, lastUsedAt: used } : r;
         })
       );
@@ -201,7 +210,7 @@ export class KeyBook {
     return this.updateRecord(hash, (r) => ({ ...r, refresh: seal(refreshToken, this.tokenKey), savedAt: new Date().toISOString() }));
   }
 
-  /** 마지막 사용 시각 적기(하루에 한 번만 실제로 씀). 지운 키는 되살리지 않음 */
+  /** 마지막 사용 시각 적기(TOUCH_EVERY_MS에 한 번만 실제로 씀). 지운 키는 되살리지 않음 */
   public touch(hash: string, now = Date.now()): Promise<boolean> {
     return this.updateRecord(hash, (r) => (r.lastUsedAt && now - Date.parse(r.lastUsedAt) < TOUCH_EVERY_MS ? undefined : { ...r, lastUsedAt: new Date(now).toISOString() }));
   }
@@ -267,5 +276,6 @@ export class KeyBook {
     await this.store.remove(rec(hash));
     if ((await this.store.get(rec(hash))) !== undefined) throw new Error('키를 지우지 못했습니다. 잠시 뒤에 다시 해 주세요.');
     await this.updateIndex((list) => list.filter((k) => k.hash !== hash));
+    await this.store.remove(oldUsed(hash)).catch(() => undefined);
   }
 }

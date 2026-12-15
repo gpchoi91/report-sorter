@@ -17,7 +17,7 @@ import { ICtx, appConfig, buildCtx, forgetAppData, publicError, serial, withOpDe
 import { ApiError, OPS, allowedOps, findOp, opAllowed } from './ops';
 import { IOpInfo, handleRpc } from './mcp';
 import { openApi } from './openapi';
-import { connectHtml, guideText, setupDoneHtml, setupHtml } from './pages';
+import { connectHtml, guideText, keysHtml, setupDoneHtml, setupHtml } from './pages';
 import { createHash } from 'crypto';
 import { DEFAULT_CONFIG } from '../../src/webparts/reportSorter/services/config';
 import { isTestEnv } from '../../src/webparts/reportSorter/services/env';
@@ -125,6 +125,8 @@ interface IFlow {
   label?: string;
   /** Claude 커넥터 연결이면 그 요청 */
   oauth?: IOAuthReq;
+  /** 키 목록 화면(/keys, 앱 관리자만) 로그인이면 true: 키를 만들지 않고 관리 화면만 연다('내 키'의 manage와 다름) */
+  keysAdmin?: boolean;
   /** 브라우저 로그인: PKCE verifier(봉인)와 리디렉션 주소 */
   verifier?: string;
   redirectUri?: string;
@@ -150,6 +152,17 @@ interface IPending {
   until: number;
 }
 const PENDING_TTL_MS = 10 * 60 * 1000;
+
+/** 키 목록 화면 로그인(리프레시 토큰은 봉인). 부를 때마다 지금도 앱 관리자인지 다시 본다 */
+interface IManage {
+  rt: string;
+  email: string;
+  name: string;
+  until: number;
+}
+const MANAGE_TTL_MS = 30 * 60 * 1000;
+/** 키 목록 화면 로그인 흐름 id 앞머리: 돌아왔을 때 흐름 기록이 없어도(새로 고침·뒤로) 키 목록 화면으로 안내 */
+const KEYS_FLOW_PREFIX = 'keys_';
 
 const SETUP_CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'";
 
@@ -421,6 +434,8 @@ export function createServer(deps: IServerDeps): http.Server {
   const setupLimit = new Limiter(200, 10 * 60 * 1000);
   const keyLimit = new Limiter(120, 60 * 1000);
   const badKeyLimit = new Limiter(100, 10 * 60 * 1000);
+  /** 키 목록 화면(/keys) 부르기: 앱 관리자만 쓰는 화면이라 주소마다 10분에 60번 */
+  const manageLimit = new Limiter(60, 10 * 60 * 1000);
 
   const flowName = (id: string): string => `flows/${id.replace(/[^A-Za-z0-9_-]/g, '')}.json`;
   const publicBase = (req: http.IncomingMessage): string => (deps.publicUrl || baseUrl(req)).replace(/\/+$/, '');
@@ -447,7 +462,7 @@ export function createServer(deps: IServerDeps): http.Server {
     sweptAt = Date.now();
     const cutoff = Date.now() - STALE_MS;
     let n = 0;
-    for (const prefix of ['flows/', 'pending/', 'oauth-codes/']) {
+    for (const prefix of ['flows/', 'pending/', 'oauth-codes/', 'manage/']) {
       for (const f of await deps.store.list(prefix)) {
         if (f.modified && f.modified < cutoff) {
           await deps.store.remove(f.name).catch(() => undefined);
@@ -559,6 +574,47 @@ export function createServer(deps: IServerDeps): http.Server {
     return /^[A-Za-z0-9_.:-]{1,100}$/.test(v) ? v : undefined;
   };
 
+  /** 키 목록 화면(/keys) 로그인 표. 봉인한 리프레시 토큰이 들어 있어 로그아웃·30분 지남·오래된 기록 정리(sweep)로 지운다 */
+  const manageName = (id: string): string => `manage/${id.replace(/[^A-Za-z0-9_-]/g, '')}.json`;
+
+  /** 키 목록 화면: 로그인한 계정이 앱 관리자일 때만 관리 표(session)를 준다 */
+  async function startManage(tok: ITokenResult): Promise<{ session: string; name: string; email: string }> {
+    if (!tok.refresh_token) throw new ApiError(502, 'Microsoft가 오래 쓰는 로그인(리프레시 토큰)을 주지 않았습니다.');
+    const who = await adminOnly(tok.refresh_token);
+    const id = newId();
+    const m: IManage = { rt: seal(tok.refresh_token, deps.tokenKey), email: who.email, name: who.name, until: Date.now() + MANAGE_TTL_MS };
+    await deps.store.put(manageName(id), JSON.stringify(m));
+    return { session: id, name: who.name, email: who.email };
+  }
+
+  /** 지금도 앱 관리자인지(아니면 403) */
+  async function adminOnly(rt: string): Promise<{ email: string; name: string }> {
+    let who;
+    try {
+      who = await hooks.checkCreator(rt, deps.auth);
+    } catch (e) {
+      // 선생님 명단에도 없는 계정이면 403이 온다: 관리자가 아니라는 뜻으로만 알린다
+      if ((e as { status?: number }).status !== 403) throw e;
+      who = undefined;
+    }
+    if (!who || !who.admin) throw new ApiError(403, '앱 관리자 계정만 키 목록을 보고 지울 수 있습니다.');
+    return who;
+  }
+
+  /** 키 목록 화면에서 부를 때: 로그인 표 확인 + 관리자 다시 확인 */
+  async function manageOf(req: http.IncomingMessage, body: Record<string, unknown>): Promise<{ id: string; m: IManage }> {
+    if (!manageLimit.ok(`manage:${clientIp(req)}`)) throw new ApiError(429, '잠시 뒤에 다시 해 주세요.');
+    const id = String(body.session || '');
+    const m = /^[A-Za-z0-9_-]{20,}$/.test(id) ? await readJson<IManage>(manageName(id)) : undefined;
+    if (!m || !m.rt) throw new ApiError(401, '로그인이 끝났습니다. 다시 로그인해 주세요.');
+    if (m.until < Date.now()) {
+      await deps.store.remove(manageName(id)).catch(() => undefined);
+      throw new ApiError(401, '30분이 지나 로그인이 끝났습니다. 다시 로그인해 주세요.');
+    }
+    await adminOnly(unseal(m.rt, deps.tokenKey));
+    return { id, m };
+  }
+
   /**
    * 로그인 결과 처리. 키 종류는 서버가 정한다:
    * 일반 선생님은 선생님용 키가 바로 나오고, 앱 관리자만 선생님용·관리자용 중 고른다(10분 안에).
@@ -648,7 +704,7 @@ export function createServer(deps: IServerDeps): http.Server {
       return no(401, '없는 키입니다(지웠거나 잘못 적음).', true);
     }
     if (!keyLimit.ok(found.hash)) return no(429, '요청이 너무 많습니다. 1분 뒤에 다시 해 주세요.');
-    // 마지막 사용 시각(하루 한 번만 실제로 씀, 기다리지 않음)
+    // 마지막 사용 시각(TOUCH_EVERY_MS(한 시간)에 한 번만 실제로 씀, 기다리지 않음)
     const last = found.record.lastUsedAt ? Date.parse(found.record.lastUsedAt) : 0;
     if (!last || Date.now() - last > TOUCH_EVERY_MS) book.touch(found.hash).catch(() => undefined);
     return found;
@@ -678,6 +734,7 @@ export function createServer(deps: IServerDeps): http.Server {
         openapi: `${baseUrl(req)}/openapi.json`,
         guide: `${baseUrl(req)}/guide`,
         setup: `${baseUrl(req)}/setup`,
+        keys: `${baseUrl(req)}/keys`,
         mcp: `${baseUrl(req)}/mcp`
       });
     }
@@ -687,6 +744,44 @@ export function createServer(deps: IServerDeps): http.Server {
     if (method === 'GET' && path === '/setup') {
       res.setHeader('Content-Security-Policy', SETUP_CSP);
       return send(res, 200, setupHtml(isTestEnv()), 'text/html; charset=utf-8');
+    }
+
+    // ── 키 목록 화면(앱 관리자만) ──
+    if (method === 'GET' && path === '/keys') {
+      res.setHeader('Content-Security-Policy', SETUP_CSP);
+      return send(res, 200, keysHtml(isTestEnv()), 'text/html; charset=utf-8');
+    }
+    if (method === 'POST' && path === '/keys/start') {
+      if (!setupLimit.ok(`keys-start:${clientIp(req)}`)) return fail(res, 429, '시도가 너무 많습니다. 10분 뒤에 다시 해 주세요.');
+      await readBody(req, 1024);
+      sweepSoon();
+      const id = `${KEYS_FLOW_PREFIX}${newId()}`;
+      const pk = newPkce();
+      const redirectUri = `${publicBase(req)}/setup/callback`;
+      const flow: IFlow = { keysAdmin: true, verifier: seal(pk.verifier, deps.tokenKey), redirectUri, until: Date.now() + FLOW_TTL_MS };
+      await deps.store.put(flowName(id), JSON.stringify(flow));
+      return send(res, 200, { ok: true, authorizeUrl: authorizeUrl(deps.auth, redirectUri, id, pk.challenge) });
+    }
+    if (method === 'POST' && (path === '/keys/list' || path === '/keys/revoke' || path === '/keys/logout')) {
+      const body = await readBody(req, 4 * 1024);
+      if (path === '/keys/logout') {
+        const id = String(body.session || '');
+        if (/^[A-Za-z0-9_-]{20,}$/.test(id)) await deps.store.remove(manageName(id)).catch(() => undefined);
+        return send(res, 200, { ok: true });
+      }
+      await manageOf(req, body);
+      // admin-keys와 같은 모양(해시는 빼고). 키 쓰기·지우기와 겹치지 않게 앱 작업 줄(serial)에서
+      if (path === '/keys/list') return send(res, 200, { ok: true, result: (await serial(() => book.listWithUse())).map(({ hash: _h, ...k }) => k) });
+      const id = String(body.id || '').trim();
+      if (!/^[0-9a-f]{12}$/.test(id)) return fail(res, 400, "'id' 값이 맞지 않습니다.");
+      // 작업(/v1/ops)이 아니라 같은 요청 되돌려 주기(X-RS-Replayed)·시간 한도 대상이 아니다. 두 번 누르면 두 번째는 404
+      const hit = (await book.list()).find((k) => k.id === id);
+      if (!hit) return fail(res, 404, '그 키가 없습니다(이미 지웠을 수 있음). 새로 보기를 눌러 주세요.');
+      await serial(() => book.revokeHash(hit.hash));
+      // 이 키로 들고 있던 로그인·명단 확인 결과도 바로 잊는다(admin-key-revoke·내 키 지우기와 같게)
+      real.forget(hit.hash);
+      const { hash: _h, ...gone } = hit;
+      return send(res, 200, { ok: true, result: { revoked: gone } });
     }
 
     // ── 브라우저 로그인에서 돌아오는 곳 ──
@@ -704,8 +799,11 @@ export function createServer(deps: IServerDeps): http.Server {
       }
       // 커넥터 흐름은 id 앞머리(mcp_)로도 안다: 새로 고침·뒤로 가기로 흐름 기록이 없어도 커넥터 화면으로
       const isConnect = flow ? !!flow.oauth : id.startsWith('mcp_');
+      // 키 목록 화면(/keys) 로그인도 같은 돌아오는 곳을 쓴다(Entra 설정을 바꾸지 않게). 앞머리 keys_로도 안다
+      const isKeysAdmin = flow ? !!flow.keysAdmin : id.startsWith(KEYS_FLOW_PREFIX);
       const o = flow && flow.oauth;
       const page = (status: number, r: { key?: string; choose?: string; manage?: string; error?: string }): void => {
+        if (isKeysAdmin && !isConnect) return send(res, status, keysHtml(isTestEnv(), { error: r.error || '로그인하지 못했습니다.' }), 'text/html; charset=utf-8');
         if (!isConnect) return send(res, status, setupDoneHtml(isTestEnv(), r), 'text/html; charset=utf-8');
         // 커넥터 연결이 막히면 Claude에도 알린다(돌아가기 버튼 → error=access_denied). 그래야 Claude가 기다리다 끝나지 않음
         const back = o ? backTo(o, { error: 'access_denied', error_description: 'sign-in failed' }) : undefined;
@@ -725,6 +823,8 @@ export function createServer(deps: IServerDeps): http.Server {
       try {
         const tok = await hooks.redeemCode(deps.auth, code, flow.redirectUri, unseal(flow.verifier, deps.tokenKey));
         if (flow.oauth) return await connectPage(res, flow, flow.oauth, tok);
+        // 키 목록 화면: 앱 관리자일 때만 30분 관리 표(아니면 403 → 위 page가 키 목록 화면에 안내)
+        if (flow.keysAdmin) return send(res, 200, keysHtml(isTestEnv(), await startManage(tok)), 'text/html; charset=utf-8');
         if (flow.manage) {
           // 내 키 보기·지우기: 명단에서 빠진 분도 자기 키는 지울 수 있게 명단은 보지 않는다
           const who = await hooks.identify(tok);
@@ -744,7 +844,9 @@ export function createServer(deps: IServerDeps): http.Server {
           ? (e as Error).message
           : isConnect
             ? '연결하지 못했습니다. 잠시 뒤에 Claude에서 처음부터 다시 연결해 주세요.'
-            : '키를 만들지 못했습니다. 잠시 뒤에 처음부터 다시 해 주세요.';
+            : isKeysAdmin
+              ? '로그인하지 못했습니다. 잠시 뒤에 처음부터 다시 해 주세요.'
+              : '키를 만들지 못했습니다. 잠시 뒤에 처음부터 다시 해 주세요.';
         return page(status, { error: msg });
       }
     }
