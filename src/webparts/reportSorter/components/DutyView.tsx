@@ -2972,7 +2972,7 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
         <details className={styles.muted} style={{ marginBottom: 6 }}>
           <summary>주말 당번·다시 예약할 때</summary>
           <ul style={{ margin: '4px 0', paddingLeft: 18 }}>
-            <li>토요 등교 같은 주말 당번의 당일 알림은 그날(토·일) 아침에 &lsquo;오늘 당번입니다&rsquo;로 갑니다(예약 알림 흐름이 주말에도 돕니다).</li>
+            <li>토요 등교 같은 주말 당번의 당일 알림은 그날(토·일) 아침에 &lsquo;오늘 당번입니다&rsquo;로 갑니다(예약 알림은 주말에도 갑니다).</li>
             <li>다시 예약하면 이 기간에 예전에 다른 &lsquo;며칠 전&rsquo;으로 건 알림과 쉬는 날이 된 날의 알림(보내기 전)은 지우고 이번에 고른 것만 남깁니다.</li>
             <li>이번에 뺀 선생님께 예전에 건 알림이 있으면 함께 지울지 따로 묻습니다.</li>
             <li>안내 문구를 바꾼 뒤 같은 기간으로 &lsquo;예약하기&rsquo;를 한 번 더 누르면 내일 이후 알림이 새 문구로 바뀝니다(취소할 필요 없음). 당번표를 고쳐 저장한 날도 내일 이후 알림이 저절로 새 문구로 바뀝니다. 오늘 갈 알림은 어느 쪽이든 그대로 갑니다.</li>
@@ -3103,7 +3103,7 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
                                   key={x.id}
                                   className={`${styles.roleTag} ${x.failed && !sentOk(x) ? styles.roleFailed : x.sent ? styles.roleHomeroom : ''}`}
                                   style={{ marginRight: 4 }}
-                                  title={x.failed ? '흐름이 보내지 못했습니다. Power Automate 실행 기록에서 까닭을 볼 수 있습니다.' : undefined}
+                                  title={x.failed ? '자동 보내기가 이 알림을 보내지 못했습니다. 계속되면 관리자에게 알려 주세요.' : undefined}
                                 >
                                   {x.rest} {nameOf(x)}
                                   {chipMark(x)}
