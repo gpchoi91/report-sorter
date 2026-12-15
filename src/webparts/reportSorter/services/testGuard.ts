@@ -131,6 +131,8 @@ export class TestGuard {
   private folderUnder: { [key: string]: Marked } = {};
   private listOk: { [key: string]: Marked } = {};
   private channelName: { [key: string]: string } = {};
+  /** 팀 id → 이름(구성원 넣기 판단용) */
+  private teamName: { [id: string]: string } = {};
   private calOk: { [key: string]: boolean } = {};
   private myDrive: Promise<string> | undefined;
   private myIds: Promise<string[]> | undefined;
@@ -331,6 +333,17 @@ export class TestGuard {
       if (m === 'POST' && (seg.length === 5 || seg[6] === 'replies')) return this.selfMessage(body, `채널 ${name || seg[3]}`);
       addLog('skipped', `실제 채널(${name || seg[3]}) 메시지 바꾸기는 하지 않음`);
       return { kind: 'fake', value: undefined };
+    }
+
+    // ---- 팀 구성원 넣기(11회차 g3 분반 명단 '팀에 구성원 넣기'): 이름에 (테스트)가 있는 팀만, 실제 팀은 막는다 ----
+    if (seg[0] === 'teams' && seg[2] === 'members' && seg.length <= 4) {
+      if (this.teamName[seg[1]] === undefined) {
+        this.teamName[seg[1]] = await this.get<{ displayName?: string }>(`/teams/${seg[1]}?$select=displayName`)
+          .then((t) => t.displayName || '')
+          .catch(() => '');
+      }
+      if (hasMark(this.teamName[seg[1]])) return pass;
+      return this.block(`실제 팀(${this.teamName[seg[1]] || seg[1]})에 구성원 넣기`);
     }
 
     // ---- 내 일정 만들기: 이름에 (테스트)가 있는 것만(학사력 일정 넣기의 '학사력(테스트)') ----

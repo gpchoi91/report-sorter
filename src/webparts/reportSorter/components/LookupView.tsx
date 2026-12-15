@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { DefaultButton, IconButton, MessageBar, MessageBarType, SearchBox } from '@fluentui/react';
-import { accountCell, courseListHead, msCopyDone, senCopy, showSenColumn } from '../services/accountCells';
+import { ACCOUNT_SEP, accountCell, courseListHead, msCopyDone, senCopy, showSenColumn } from '../services/accountCells';
 import styles from './ReportSorter.module.scss';
 import { IAppConfig, IAppData } from '../services/config';
 import { Graph } from '../services/graph';
@@ -24,6 +24,8 @@ import { IRollRow, buildRollbook } from '../services/rollbook';
 import { XLSX_TYPE, safeFileName, saveBlob } from '../services/download';
 import { GridTab, OverviewTab, StatusTab } from './LookupOverview';
 import { PhotoCell, PhotoContext, StudentAvatar, usePhotoColumn, usePhotoCtx } from './StudentPhoto';
+import { GroupChatButtons, GroupChatNote, TeamAddButton } from './CourseTeamTools';
+import { noStudentTeamIds } from '../services/teamMembers';
 
 /** 명렬표 엑셀 내려받기 단추 */
 function RollbookButton(props: { title: string; rows: IRollRow[] }): React.ReactElement {
@@ -282,6 +284,9 @@ export function LookupView(props: IProps): React.ReactElement {
             openStudent={openStudent}
             openClass={openClass}
             copy={copy}
+            graph={props.graph}
+            me={data.me}
+            blocked={noStudentTeamIds(data.settings)}
           />
         )}
         {tab === 'grid' && <GridTab tt={tt} grade={oGrade} setGrade={setOGrade} openCourse={openCourse} openClass={openClass} />}
@@ -663,6 +668,11 @@ function CourseTab(props: {
   openStudent: (s: ITTStudent) => void;
   openClass: (g: number, c: number) => void;
   copy: (title: string, text: string, done: string) => Promise<void>;
+  /** 팀에 구성원 넣기(11회차 g3). 없으면 단추 없음 */
+  graph?: Graph;
+  me?: IAppData['me'];
+  /** 학생을 넣을 수 없는 팀 id(11회차 g4, noStudentTeamIds) */
+  blocked: readonly string[];
 }): React.ReactElement {
   const { tt } = props;
   const sel = props.courseKey ? tt.courses.find((c) => c.key === props.courseKey) : undefined;
@@ -744,7 +754,7 @@ function CourseTab(props: {
               <p>왼쪽에서 수업을 고르면 수강 학생 명단이 나옵니다.</p>
             </div>
           ) : (
-            <CourseDetail c={sel} openStudent={props.openStudent} openClass={props.openClass} copy={props.copy} />
+            <CourseDetail c={sel} openStudent={props.openStudent} openClass={props.openClass} copy={props.copy} graph={props.graph} me={props.me} blocked={props.blocked} />
           )}
         </div>
       </div>
@@ -757,9 +767,15 @@ function CourseDetail(props: {
   openStudent: (s: ITTStudent) => void;
   openClass: (g: number, c: number) => void;
   copy: (title: string, text: string, done: string) => Promise<void>;
+  graph?: Graph;
+  me?: IAppData['me'];
+  blocked: readonly string[];
 }): React.ReactElement {
   const { c } = props;
   const emails = c.students.filter((s) => s.email).map((s) => s.email!);
+  // 팀즈 단체 채팅·팀에 구성원 넣기(11회차 g3): 빈 계정 줄도 넘겨 몇 명 뺐는지 알린다
+  const allMails = React.useMemo(() => c.students.map((s) => s.email), [c]);
+  const myMail = props.me ? props.me.mail || props.me.userPrincipalName : undefined;
   // 센스쿨 계정: 한 학생이라도 있을 때만 열과 복사 단추를 둔다
   const anySen = showSenColumn(c.students);
   const senCp = senCopy(c.students);
@@ -804,14 +820,17 @@ function CourseDetail(props: {
             onClick={() =>
               props.copy(
                 `${name} MS 계정`,
-                emails.join('; '),
+                emails.join(ACCOUNT_SEP),
                 msCopyDone(emails.length, c.students.length - emails.length)
               )
             }
           />
           {senCp && <DefaultButton iconProps={{ iconName: 'Copy' }} text="센스쿨 계정 복사" onClick={() => props.copy(`${name} 센스쿨 계정`, senCp.text, senCp.done)} />}
+          <GroupChatButtons emails={allMails} me={myMail} topic={name} />
+          {props.graph && props.me && props.me.id && emails.length > 0 && <TeamAddButton graph={props.graph} emails={allMails} myId={props.me.id} title={name} blocked={props.blocked} />}
         </div>
       </div>
+      <GroupChatNote emails={allMails} me={myMail} topic={name} />
       <div className={styles.classMix}>
         {Object.keys(byClass)
           .map(Number)

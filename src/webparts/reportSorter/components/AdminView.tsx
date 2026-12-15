@@ -125,6 +125,7 @@ export interface IFeatureInfo {
 
 import { PollView } from './PollView';
 import { roleRows } from '../services/roles';
+import { AdminNoStudentTeams } from './AdminNoStudentTeams';
 import { AdminYearChecklist } from './AdminYearChecklist';
 import { NewYearTab } from './AdminNewYear';
 import { AdminAccounts } from './AdminAccounts';
@@ -1321,9 +1322,7 @@ function FilesTab(props: IProps): React.ReactElement {
               </td>
               <td colSpan={2}>
                 {data.settingsLoc.webUrl ? (
-                  <Link href={data.settingsLoc.webUrl} target="_blank">
-                    폴더 열기
-                  </Link>
+                  <Link href={data.settingsLoc.webUrl} target="_blank">폴더 열기</Link>
                 ) : (
                   <span className={styles.badText}>공유 링크 폴더를 열지 못해 예전 위치({data.settingsLoc.path})를 쓰고 있습니다.</span>
                 )}{' '}
@@ -1337,6 +1336,7 @@ function FilesTab(props: IProps): React.ReactElement {
       <SaveMsg msg={st.msg} />
       <NeisBox {...props} />
       <SchoolCalBox {...props} />
+      <AdminNoStudentTeams graph={graph} data={data} onSettings={props.onSettings} />
       <AdminFilesHelp data={data} graph={graph} config={config} />
     </div>
   );

@@ -5,6 +5,7 @@ import { tileVars } from './tint';
 import { userGet, userSet } from '../services/store';
 import { tabAfterCheck } from '../services/access';
 import { HELPER_AGENT_LABEL, HELPER_AGENT_OUT, HELPER_AGENT_SHORT, HELPER_AGENT_TITLE, HELPER_AGENT_URL } from '../services/helperAgent';
+import { ExternalLink } from './ExternalLink';
 import { IGuideLine, ITexts, featureIntro, featureName, featureTabs, firstTab, resolveGuide, richParts, visibleLines } from '../services/guides';
 
 /** 안내 상자가 알아야 할 것: 관리자가 고친 설명, 관리자인지, 처음 화면에 보이는 기능 */
@@ -59,17 +60,18 @@ export function HelpToggle(): React.ReactElement {
 }
 
 /**
- * 상단 '🤖 도우미에게 묻기'(10회차 g7): Microsoft 365 Copilot에 공유한 학교 도우미를 새 탭으로 연다.
- * 이 앱의 다른 바깥 링크처럼 a target=_blank를 쓴다: 웹은 새 탭, Teams 데스크톱 탭 안에서는 Teams가 기본 브라우저로,
- * Teams 모바일은 앱 밖 브라우저로 넘긴다(공용 화면이라 SPFx 웹 파트에서도 Teams JS 없이 같게 동작)
+ * 상단 '🤖 도우미에게 묻기'(10회차 g7): Microsoft 365 Copilot에 공유한 학교 도우미를 새 창(탭)으로 연다.
+ * Teams 탭 안에서는 a target=_blank가 열리지 않는 일이 있어(11회차 사용자 제보) 웹 앱이 넣어 준 app.openLink로
+ * Teams가 바깥 브라우저에 열게 한다(ExternalLink: 실패하면 window.open, 그래도 안 되면 주소 복사 안내).
+ * Teams 밖 웹·SPFx 웹 파트는 지금처럼 보통 링크(새 탭)
  */
 export function AskHelperLink(): React.ReactElement {
   return (
-    <a className={styles.navBtn} href={HELPER_AGENT_URL} target="_blank" rel="noopener noreferrer" title={HELPER_AGENT_TITLE} aria-label={`${HELPER_AGENT_LABEL}(새 탭)`}>
+    <ExternalLink className={styles.navBtn} href={HELPER_AGENT_URL} title={HELPER_AGENT_TITLE} ariaLabel={`${HELPER_AGENT_LABEL}(새 창)`}>
       {/* 좁은 화면에서도 '도우미'와 바깥 링크 표시(↗)는 남긴다(11회차 R11U-11) */}
       🤖 <span className={styles.navText}>{HELPER_AGENT_SHORT}</span>
       <span className={`${styles.navText} ${styles.navWide}`}>{HELPER_AGENT_LABEL.slice(HELPER_AGENT_SHORT.length)}</span> <span aria-hidden="true">{HELPER_AGENT_OUT}</span>
-    </a>
+    </ExternalLink>
   );
 }
 

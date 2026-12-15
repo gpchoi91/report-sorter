@@ -13,6 +13,7 @@ import { IGuardLog, guardLogs, onGuardLog } from '../src/webparts/reportSorter/s
 import { app, nestedAppAuth } from '@microsoft/teams-js';
 import { MsalTokenProvider, initTeams, loadWebConfig, loginErrorText } from './auth';
 import { SINGLE_APP_IDS, SINGLE_APPS, singleAppOf } from '../src/webparts/reportSorter/services/singleApp';
+import { setHostLinkOpener } from '../src/webparts/reportSorter/services/externalLink';
 
 // 테스트 주소(…/staging/)는 VITE_APP_ENV=test 로 빌드한다(.github/workflows/pages.yml)
 setAppEnv(import.meta.env.VITE_APP_ENV === 'test' ? 'test' : 'production');
@@ -128,6 +129,9 @@ function App(): React.ReactElement {
         }
         setDiag(`Teams ${teams.app.host.clientType} · 중첩 로그인(NAA) ${naa}`);
         setInTeams(true);
+        // Teams 탭 안에서는 a target=_blank가 열리지 않는 일이 있어 바깥 링크(도우미·채팅 딥링크)는 Teams에게 열게 한다(11회차 g3).
+        // 데스크톱·웹은 기본 브라우저 새 창(탭), 모바일은 Teams가 정한 브라우저, Teams 딥링크는 Teams 화면으로
+        setHostLinkOpener((url) => app.openLink(url));
         setDark(teams.app.theme !== 'default');
         if (teams.page.subPageId) setInitialFeature(teams.page.subPageId);
         const appId = teams.app.appId ? teams.app.appId.toString() : '';
