@@ -1,0 +1,176 @@
+import { TEAM_CONSENT_NOTICE, teamConsentText } from './teamMembers';
+
+/**
+ * 웹 버전(MSAL) 추가 권한 동의 창을 다루는 규칙(12회차 g2, R12C-1·R12F-3).
+ * web/auth.ts의 MsalTokenProvider.getTokenFor가 이 함수들로 판단한다(시험이 같은 함수를 부르게 src에 둔다).
+ *
+ * 권한 묶음은 셋으로 나눈다.
+ *  - 'teamMember': TeamMember.ReadWrite.All이 들어 있는 묶음(팀에 구성원 넣기). Team.ReadBasic.All이 함께 있어도 채널로 보지 않는다.
+ *    이 권한은 관리자 동의가 있어야 해서 선생님 창에는 '동의' 단추 대신 '관리자 승인 필요'가 뜬다. 그래서 창이 닫히거나 승인 필요
+ *    오류가 오면 곧바로 'TeamMember.ReadWrite.All 관리자 동의가 필요'를 알리고, 앱을 다시 열기 전까지는 창을 다시 띄우지 않는다.
+ *  - 'channel': 채널 권한(ChannelMessage.Send·Team.ReadBasic.All·Channel.ReadBasic.All)이 하나라도 있는 묶음(예전 규칙 그대로).
+ *  - 'other': 그 밖(SharePoint 권한 등).
+ * 묶음마다 멈춤·거절 수를 따로 세므로, 팀 넣기에서 창을 닫아도 채널 보내기는 막히지 않고 그 반대도 같다.
+ */
+export type ConsentGroup = 'channel' | 'teamMember' | 'other';
+
+const scopeName = (s: string): string => String(s || '').toLowerCase().split('/').pop() || '';
+
+/** 이 권한 묶음이 어느 동의 묶음인지. channelScopes = 채널 권한 목록(web/auth CHANNEL_GRAPH_SCOPES) */
+export function consentGroupOf(scopes: readonly string[], channelScopes: readonly string[]): ConsentGroup {
+  const names = scopes.map(scopeName);
+  if (names.indexOf('teammember.readwrite.all') >= 0) return 'teamMember';
+  const ch = channelScopes.map(scopeName);
+  return names.some((n) => ch.indexOf(n) >= 0) ? 'channel' : 'other';
+}
+
+/** 팝업이 막혀(또는 빈 창으로) 창을 띄우지 못했는지 */
+export function isPopupBlocked(e: unknown): boolean {
+  const err = (e || {}) as { errorCode?: string; message?: string };
+  return /popup_window_error|empty_window_error|popup.*block/i.test(`${err.errorCode || ''} ${err.message || ''}`);
+}
+
+/** 권한 확인 창에서 '동의'를 누르지 않았는지(거절 AADSTS65004·access_denied, 창 닫기 user_cancelled) */
+export function isDeclined(e: unknown): boolean {
+  const err = (e || {}) as { errorCode?: string; message?: string; subError?: string };
+  return /AADSTS65004|access_denied|user_cancelled|consent_declined/i.test(`${err.errorCode || ''} ${err.subError || ''} ${err.message || ''}`);
+}
+
+/** 관리자 동의가 필요하거나 아직 동의하지 않은 권한 때문에 실패했는지 */
+export function isConsentError(e: unknown): boolean {
+  const err = (e || {}) as { errorCode?: string; message?: string; subError?: string };
+  return /consent_required|AADSTS65001|AADSTS90094|AADSTS90008/i.test(`${err.errorCode || ''} ${err.subError || ''} ${err.message || ''}`);
+}
+
+/** 한 묶음의 안내 글과 멈춤 규칙 */
+export interface IConsentRules {
+  /** 승인 필요 오류가 왔을 때(멈춤) */
+  admin: () => string;
+  /** 거절·창 닫기가 declineStops번 쌓여 멈출 때 */
+  stopped: () => string;
+  /** 멈추기 전 거절·창 닫기 */
+  declined: string;
+  /** 창을 띄우기 직전 화면 위 안내 막대(없으면 띄우지 않음) */
+  notice?: string;
+  /** 몇 번 거절·창 닫기면 멈출지(채널 2, 팀 넣기 1) */
+  declineStops: number;
+}
+
+/** 팀에 구성원 넣기 묶음 규칙: 선생님이 동의할 수 없는 권한이라 처음 한 번에 멈추고 관리자 동의 안내만 한다 */
+export function teamMemberConsentRules(clientId?: string): IConsentRules {
+  const text = (): string => teamConsentText(clientId);
+  return { admin: text, stopped: text, declined: text(), notice: TEAM_CONSENT_NOTICE, declineStops: 1 };
+}
+
+/** 묶음별 멈춤 상태(앱을 연 동안). 앱을 다시 열면 새로 만든다 */
+export class ConsentGate {
+  private stops: { [g: string]: 'admin' | 'declined' | undefined } = {};
+  private declines: { [g: string]: number } = {};
+
+  public constructor(private rules: { channel: IConsentRules; teamMember: IConsentRules }) {}
+
+  private rule(g: ConsentGroup): IConsentRules | undefined {
+    return g === 'channel' ? this.rules.channel : g === 'teamMember' ? this.rules.teamMember : undefined;
+  }
+
+  /** 이 묶음을 멈춘 까닭('admin'·'declined'). 시험·진단용 */
+  public stopOf(g: ConsentGroup): 'admin' | 'declined' | undefined {
+    return this.stops[g];
+  }
+
+  /** 이미 멈춘 묶음이면 그 글(창을 다시 띄우지 않는다), 아니면 undefined */
+  public stoppedText(g: ConsentGroup): string | undefined {
+    const r = this.rule(g);
+    const s = this.stops[g];
+    if (!r || !s) return undefined;
+    return s === 'admin' ? r.admin() : r.stopped();
+  }
+
+  /** 창을 띄우기 직전 안내 */
+  public notice(g: ConsentGroup): string | undefined {
+    const r = this.rule(g);
+    return r ? r.notice : undefined;
+  }
+
+  /**
+   * 창이 실패했을 때 화면에 보일 글(이 묶음 규칙에 해당하지 않으면 undefined: 부르는 쪽 기본 처리).
+   * 팝업 차단은 여기서 다루지 않는다(멈추지 않고 '같은 단추를 다시').
+   */
+  public failed(g: ConsentGroup, err: unknown): string | undefined {
+    const r = this.rule(g);
+    if (!r) return undefined;
+    if (isConsentError(err)) {
+      this.stops[g] = 'admin';
+      return r.admin();
+    }
+    if (isDeclined(err)) {
+      this.declines[g] = (this.declines[g] || 0) + 1;
+      if (this.declines[g] >= r.declineStops) {
+        this.stops[g] = r.declineStops <= 1 ? 'admin' : 'declined';
+        return r.declineStops <= 1 ? r.admin() : r.stopped();
+      }
+      return r.declined;
+    }
+    return undefined;
+  }
+}
+
+/** getTokenWithConsent가 쓰는 것들(MSAL을 직접 쓰지 않게 함수로 받는다) */
+export interface IConsentDeps {
+  gate: ConsentGate;
+  channelScopes: readonly string[];
+  /** 조용히 받기(실패하면 던짐) */
+  silent: () => Promise<string>;
+  /** 동의 창 */
+  popup: () => Promise<string>;
+  /** 화면 위 안내 막대(text 없으면 닫기) */
+  notify: (text: string | undefined) => void;
+  /** 팝업 차단 글 */
+  popupBlockedText: string;
+  /** 채널·팀이 아닌 권한 창을 닫았을 때 글 */
+  scopeDeclinedText: string;
+  /** 그 밖의 MSAL 오류를 한국어 오류로 */
+  authError: (e: unknown) => Error;
+}
+
+/** 화면에 그대로 보이는 오류(plain). consentGroup으로 어느 기능의 권한 문제인지 알린다 */
+export function consentError(text: string, x: unknown, group: ConsentGroup): Error {
+  // 상태 번호는 붙이지 않는다(403이면 화면이 '팀 구성원인지 확인'처럼 엉뚱하게 안내함)
+  return Object.assign(new Error(text), {
+    plain: true,
+    errorCode: x ? (x as { errorCode?: string }).errorCode : undefined,
+    ...(group !== 'other' ? { consentGroup: group } : {})
+  });
+}
+
+/**
+ * 추가 권한 토큰: 조용히 시도하고 안 되면 동의 창. 멈춘 묶음이면 창 없이 그 글로 멈춘다(되풀이 막기, R4F-8·R5U-1·R12F-3).
+ * scopes = 받을 권한, deps = MSAL 쪽 함수들
+ */
+export async function getTokenWithConsent(scopes: readonly string[], deps: IConsentDeps): Promise<string> {
+  try {
+    return await deps.silent();
+  } catch {
+    const group = consentGroupOf(scopes, deps.channelScopes);
+    const stopped = deps.gate.stoppedText(group);
+    if (stopped) throw consentError(stopped, undefined, group);
+    // 채널·팀 권한을 처음 받는 때: 무슨 창인지 화면 위에 미리 알린다(R3U-3)
+    const note = deps.gate.notice(group);
+    if (note) deps.notify(note);
+    try {
+      const t = await deps.popup();
+      if (note) deps.notify(undefined);
+      return t;
+    } catch (x) {
+      // 거절·창 닫기: 로그인은 그대로 두고 이 기능만 멈춘다(안내 막대는 닫음, 오류 글이 까닭을 알림)
+      if (note) deps.notify(undefined);
+      // 팝업 차단: 로그인이 끊긴 것이 아니라 [다시 로그인] 단추가 없으니 '같은 단추를 다시'로(R4U-2)
+      if (isPopupBlocked(x)) throw consentError(deps.popupBlockedText, x, 'other');
+      const text = deps.gate.failed(group, x);
+      if (text) throw consentError(text, x, group);
+      // 채널·팀이 아닌 추가 권한 창을 닫거나 '동의'를 누르지 않음(R5U-6)
+      if (isDeclined(x) && !isConsentError(x)) throw consentError(deps.scopeDeclinedText, x, 'other');
+      throw deps.authError(x);
+    }
+  }
+}

@@ -15,7 +15,9 @@ import type { IAppSettings } from './config';
  */
 export const TEAM_MEMBER_SCOPES = ['Team.ReadBasic.All', 'TeamMember.ReadWrite.All'].map((s) => `https://graph.microsoft.com/${s}`);
 
-/** 관리자에게 부탁할 때 보이는 권한 이름 */
+/** 관리자에게 부탁할 때 보이는 권한 이름(관리자 동의가 꼭 필요한 것은 TeamMember.ReadWrite.All) */
+export const TEAM_MEMBER_PERM = 'TeamMember.ReadWrite.All';
+/** 함께 쓰는 권한까지(관리 안내용) */
 export const TEAM_MEMBER_PERM_NAMES = 'Team.ReadBasic.All, TeamMember.ReadWrite.All';
 
 /** 한 번에 넣는 학생 수 */
@@ -124,11 +126,19 @@ export interface ITeamSpec {
   displayName?: string;
   /** 값이 없거나 null이면 수업 팀으로 보지 않는다 */
   specialization?: string;
+  /** 보관한 팀(구성원을 바꿀 수 없음, R12U-15) */
+  isArchived?: boolean;
 }
 
-/** 팀 한 개의 종류(specialization)를 읽는다 */
+/** 팀 한 개의 종류(specialization)·보관 여부를 읽는다 */
 export async function readTeamSpec(graph: G, teamId: string): Promise<ITeamSpec> {
-  return graph.call<ITeamSpec>('GET', `/teams/${encodeURIComponent(teamId)}?$select=id,displayName,specialization`, undefined, undefined, TEAM_MEMBER_SCOPES);
+  return graph.call<ITeamSpec>(
+    'GET',
+    `/teams/${encodeURIComponent(teamId)}?$select=id,displayName,specialization,isArchived`,
+    undefined,
+    undefined,
+    TEAM_MEMBER_SCOPES
+  );
 }
 
 /** 학생을 넣어도 되는 팀인지: 막힌 팀이 아니고, 읽은 팀 id가 같고, specialization이 educationClass일 때만 */
@@ -143,7 +153,7 @@ export function classTeamOk(teamId: string, spec: ITeamSpec | undefined, blocked
 export class NotClassTeamError extends Error {
   public readonly notClassTeam = true;
   constructor() {
-    super(`이 팀에는 학생을 넣지 않았습니다. ${CLASS_TEAM_NOTE} 학교 전체 팀이나 관리자가 막은 팀에는 넣을 수 없어요.`);
+    super(`이 팀에는 학생을 넣지 않았어요. ${CLASS_TEAM_NOTE} 학교 전체 팀이나 관리자가 막은 팀에는 넣을 수 없어요.`);
     this.name = 'NotClassTeamError';
   }
 }
@@ -151,13 +161,16 @@ export class NotClassTeamError extends Error {
 export interface IClassTeams {
   /** 고를 수 있는 수업 팀(이름 순) */
   teams: IOwnedTeam[];
-  /** 내가 소유자지만 수업 팀이 아니거나 막혀 뺀 팀 수 */
+  /** 내가 소유자지만 수업 팀이 아니거나 막혔거나 보관해서 뺀 팀 수(종류를 못 읽은 팀은 unknown) */
   skipped: number;
+  /** 종류를 읽지 못해(잠시 오류) 확인하지 못한 팀. 고를 수는 없고 '다시 확인'으로 다시 읽는다(R12C-9) */
+  unknown: IOwnedTeam[];
 }
 
 /**
- * '팀에 구성원 넣기' 창의 팀 목록: 내가 소유자인 팀 가운데 수업 팀(educationClass)이고 막힌 팀이 아닌 것만.
- * 종류를 읽지 못한 팀도 뺀다(안전 쪽). 다만 권한 문제(403·동의)는 그대로 알린다
+ * '팀에 구성원 넣기' 창의 팀 목록: 내가 소유자인 팀 가운데 수업 팀(educationClass)이고 막힌 팀·보관한 팀이 아닌 것만.
+ * 종류를 읽지 못한 팀은 고를 수 없게 빼되(안전 쪽) unknown으로 따로 돌려준다(화면이 '확인하지 못한 팀'과 다시 확인 단추를 보임).
+ * 권한 문제(403·동의)는 그대로 알린다
  */
 export async function listClassTeams(graph: G, myId: string, blocked: readonly string[]): Promise<IClassTeams> {
   const mine = await listOwnedTeams(graph, myId);
@@ -168,8 +181,18 @@ export async function listClassTeams(graph: G, myId: string, blocked: readonly s
       return undefined;
     })
   );
-  const teams = owned.filter((t, i) => classTeamOk(t.id, specs[i], blocked));
-  return { teams, skipped: mine.length - teams.length };
+  const teams = owned.filter((t, i) => classTeamOk(t.id, specs[i], blocked) && specs[i]!.isArchived !== true);
+  const unknown = owned.filter((_, i) => !specs[i]);
+  return { teams, skipped: mine.length - teams.length - unknown.length, unknown };
+}
+
+/** 보관한 팀이라 넣지 않았을 때(R12U-15) */
+export class ArchivedTeamError extends Error {
+  public readonly notClassTeam = true;
+  constructor() {
+    super("보관한 팀이라 구성원을 넣을 수 없어요. 팀즈에서 팀 보관을 풀거나 다른 수업 팀을 골라 주세요.");
+    this.name = 'ArchivedTeamError';
+  }
 }
 
 /**
@@ -186,7 +209,9 @@ export async function assertClassTeam(graph: G, teamId: string, blocked: readonl
     throw new NotClassTeamError();
   }
   if (!classTeamOk(teamId, spec, blocked)) throw new NotClassTeamError();
+  if (spec && spec.isArchived === true) throw new ArchivedTeamError();
 }
+
 
 /** 내가 소유자인 팀(이름 순). myId는 로그인한 선생님의 사용자 id */
 export async function listOwnedTeams(graph: G, myId: string): Promise<IOwnedTeam[]> {
@@ -236,10 +261,12 @@ export interface IAddPlan {
   already: number;
   /** MS 계정이 비어 뺀 학생 수 */
   blank: number;
+  /** 학생 명단에 없어(전출 등) 뺀 학생 수(분반 명단, R12F-10) */
+  gone?: number;
 }
 
-/** 분반 학생 계정과 팀 구성원 메일로 넣을 사람을 정한다 */
-export function planAdd(emails: (string | undefined)[], members: Set<string>): IAddPlan {
+/** 분반 학생 계정과 팀 구성원 메일로 넣을 사람을 정한다. gone = 학생 명단에 없어 미리 뺀 학생 수(emails에는 넣지 않음) */
+export function planAdd(emails: (string | undefined)[], members: Set<string>, gone?: number): IAddPlan {
   const seen: { [k: string]: boolean } = {};
   const toAdd: string[] = [];
   let total = 0;
@@ -258,25 +285,58 @@ export function planAdd(emails: (string | undefined)[], members: Set<string>): I
     if (members.has(k)) already++;
     else toAdd.push(e);
   }
-  return { total, toAdd, already, blank };
+  return { total, toAdd, already, blank, ...(gone ? { gone } : {}) };
 }
 
-/** 창의 한 줄: 'N명 중 M명 새로 넣음 · K명은 이미 있음' */
+/** 창의 한 줄: 'N명 중 M명 새로 넣음 · K명은 이미 있음' (+ 뺀 학생 수) */
 export function planLine(p: IAddPlan): string {
-  return `${p.total}명 중 ${p.toAdd.length}명 새로 넣음 · ${p.already}명은 이미 있음${p.blank > 0 ? ` · MS 계정이 없는 학생 ${p.blank}명 제외` : ''}`;
+  const out = `${p.total}명 중 ${p.toAdd.length}명 새로 넣음 · ${p.already}명은 이미 있음`;
+  return out + excludedText(p.blank, p.gone || 0, ' · ', ' 제외');
 }
 
-/** 팀 권한이 없을 때(관리자 동의 필요) 창에 보이는 쉬운 말 */
-export function teamAdminText(clientId?: string): string {
+/**
+ * 뺀 학생 글(단체 채팅·팀 넣기 같은 말, R12F-10): 'MS 계정이 없는 학생 n명', '학생 명단에 없는 학생(전출 등) m명'.
+ * 없으면 ''. lead = 앞에 붙일 글, tail = 끝말(' 제외', '은 빼고 엽니다.')
+ */
+export function excludedText(blank: number, gone: number, lead: string, tail: string): string {
+  const parts: string[] = [];
+  if (blank > 0) parts.push(`MS 계정이 없는 학생 ${blank}명`);
+  if (gone > 0) parts.push(`학생 명단에 없는 학생(전출 등) ${gone}명`);
+  return parts.length ? `${lead}${parts.join(', ')}${tail}` : '';
+}
+
+/** 권한 확인 창을 띄우기 직전 화면 위 안내(팀에 구성원 넣기, R12F-3). '동의'를 누르라고 하지 않는다(선생님 창에는 그 단추가 없음) */
+export const TEAM_CONSENT_NOTICE =
+  `팀에 구성원을 넣으려면 학교 관리자가 ${TEAM_MEMBER_PERM} 권한에 관리자 동의를 해 둬야 해요. Microsoft 권한 확인 창에 '관리자 승인 필요'(Need admin approval)가 보이면 창을 닫아 주세요. 관리자에게 부탁할 글은 '팀에 구성원 넣기' 창에 나와요.`;
+
+/**
+ * 권한 확인 창에서 승인 필요 오류가 오거나 창이 닫혔을 때(웹 버전, R12C-1·R12F-3). 앱을 다시 열기 전까지는 창을 다시 띄우지 않는다.
+ * TeamMember.ReadWrite.All은 관리자 동의가 있어야 하는 권한이라 선생님이 직접 동의할 수 없다
+ */
+export function teamConsentText(clientId?: string): string {
   return (
-    `팀 구성원을 넣는 데 필요한 권한을 학교 관리자가 승인해야 합니다. 관리자에게 ${entraAppWhere(clientId)}에서 위임 권한 ${TEAM_MEMBER_PERM_NAMES}에 ` +
-    "'관리자 동의 허용'을 눌러 달라고 부탁해 주세요. 다른 기능은 그대로 쓸 수 있습니다."
+    `팀에 구성원을 넣으려면 ${TEAM_MEMBER_PERM} 권한에 학교 관리자 동의가 필요해요(선생님이 직접 동의할 수 없는 권한이에요). ` +
+    `관리자에게 ${entraAppWhere(clientId)}에서 위임 권한 ${TEAM_MEMBER_PERM}에 '관리자 동의 허용'을 눌러 달라고 부탁해 주세요. ` +
+    '앱을 닫았다 다시 열기 전까지는 이 단추를 눌러도 권한 확인 창을 다시 띄우지 않아요(관리자가 동의한 뒤 앱을 다시 열면 돼요). 다른 기능은 그대로 쓸 수 있어요.'
   );
 }
 
-/** 권한(동의) 문제로 보이는 오류인지: 403, 동의 필요 오류 코드, 앱이 만든 '관리자 동의' 글 */
+/** 팀 권한이 없을 때(Graph 403 등) 창에 보이는 쉬운 말. 소유자가 아니어도 403이 오므로 둘 다 말한다 */
+export function teamAdminText(clientId?: string): string {
+  return (
+    `팀 구성원을 넣을 권한이 없어요. 학교 관리자가 ${TEAM_MEMBER_PERM} 권한에 관리자 동의를 아직 하지 않았거나, 선생님이 이 팀의 소유자가 아닐 수 있어요. ` +
+    `관리자 동의가 필요하면 관리자에게 ${entraAppWhere(clientId)}에서 위임 권한 ${TEAM_MEMBER_PERM}에 '관리자 동의 허용'을 눌러 달라고 부탁해 주세요. 다른 기능은 그대로 쓸 수 있어요.`
+  );
+}
+
+/** 웹 버전 동의 처리(services/scopeConsent)가 팀 넣기 권한 문제로 멈춘 오류인지 */
+function isTeamConsentStop(e: unknown): boolean {
+  return !!e && (e as { consentGroup?: string }).consentGroup === 'teamMember';
+}
+
+/** 권한(동의) 문제로 보이는 오류인지: 403, 동의 필요 오류 코드, 팀 넣기 동의 멈춤, 앱이 만든 '관리자 동의' 글 */
 export function isTeamPermError(e: unknown): boolean {
-  if (isStatus(e, 403)) return true;
+  if (isStatus(e, 403) || isTeamConsentStop(e)) return true;
   const err = (e || {}) as { errorCode?: string; message?: string; subError?: string };
   return /consent_required|AADSTS65001|AADSTS90094|AADSTS90008/i.test(`${err.errorCode || ''} ${err.subError || ''}`) || /관리자 동의가 필요/.test(err.message || '');
 }
@@ -284,22 +344,33 @@ export function isTeamPermError(e: unknown): boolean {
 /** 창에 보일 오류 글 */
 export function teamErrorText(e: unknown): string {
   if (e instanceof NotClassTeamError || (!!e && (e as { notClassTeam?: boolean }).notClassTeam === true)) return (e as Error).message;
+  // 동의 처리가 만든 글(어느 권한을 누구에게 부탁할지, 창을 다시 띄우지 않는다는 것)은 그대로
+  if (isTeamConsentStop(e)) return (e as Error).message;
   if (isTeamPermError(e)) return teamAdminText();
   return friendlyError(e);
 }
 
-/** 한 명이 실패한 까닭(쉬운 말) */
+/** 이미 팀에 있다는 오류인지(한 명씩 다시 넣을 때 '이미 있음'은 성공으로 셈, R12C-9) */
+export function isAlreadyMember(code: string | undefined, status?: number, message?: string): boolean {
+  if (status === 409) return true;
+  if (status === 404 || status === 403) return false;
+  return /conflict|already/i.test(`${code || ''} ${message || ''}`);
+}
+
+/** 한 명이 실패한 까닭(쉬운 말, 괄호 안 괄호 없이 R12U-7) */
 export function addFailReason(code: string | undefined, status?: number): string {
   const c = (code || '').toLowerCase();
-  if (status === 403 || /forbidden|accessdenied|authorization/.test(c)) return '권한 없음(관리자 동의가 필요하거나 팀 소유자가 아님)';
+  if (status === 403 || /forbidden|accessdenied|authorization/.test(c)) return '권한 없음 · 관리자 동의가 필요하거나 팀 소유자가 아님';
   if (status === 404 || /notfound|resourcenotfound|invaliduser|user.*not/.test(c)) return '학교 계정을 찾지 못함';
-  if (/conflict|alreadyexists|already/.test(c)) return '이미 팀에 있음';
-  if (status === 429 || /throttl|toomany/.test(c)) return '요청이 많아 Microsoft가 잠시 막음(잠시 뒤 다시)';
-  return `Microsoft 오류${code ? `(${code})` : status ? `(${status})` : ''}`;
+  if (status === 429 || /throttl|toomany/.test(c)) return '요청이 많아 Microsoft가 잠시 막음 · 잠시 뒤 다시';
+  if (status === 0 || c === 'timeout' || c === 'network') return '연결이 끊김 · 잠시 뒤 다시';
+  return `Microsoft 오류${code ? ` ${code}` : status ? ` ${status}` : ''}`;
 }
 
 export interface IAddResult {
   ok: number;
+  /** 넣으려 했지만 이미 팀에 있던 학생 수(실패로 세지 않음, R12U-7) */
+  already: number;
   failed: { email: string; why: string }[];
   /** 권한이 없어 중간에 멈췄는지 */
   stopped: boolean;
@@ -318,6 +389,11 @@ function bind(upn: string, single?: boolean): Record<string, unknown> {
  * 학생을 팀에 넣는다(20명씩). onProgress(넣어 본 수).
  * blocked = 관리자가 정한 '학생을 넣을 수 없는 팀'(noStudentTeamIds). 넣기 직전에 팀을 다시 읽어 수업 팀(educationClass)이고
  * 막힌 팀이 아닌지 확인하고, 아니면 아무것도 넣지 않고 NotClassTeamError(화면을 거치지 않고 불러도 막힘)
+ *
+ * 결과 맞추기(R12C-9): members/add 결과는 userId만 주고 순서도 보장되지 않아 학생 계정(UPN)과 짝지을 수 없다.
+ * 그래서 결과에 오류가 하나도 없으면 묶음 전체를 성공으로, 오류가 하나라도 있으면(또는 묶음이 통째로 실패하면) 그 묶음을
+ * 한 명씩 POST /teams/{id}/members로 다시 넣어 누가 왜 실패했는지 가린다. 이때 '이미 있음'은 실패로 세지 않는다:
+ * 앞 묶음 요청이 일부라도 들어갔을 수 있으면(결과가 옴, 시간 초과·502 등) 성공, 아무도 안 들어간 요청(400 등) 뒤라면 '이미 있음'
  */
 export async function addTeamMembers(
   graph: G,
@@ -328,15 +404,26 @@ export async function addTeamMembers(
 ): Promise<IAddResult> {
   await assertClassTeam(graph, teamId, blocked);
   const tid = encodeURIComponent(teamId);
-  const res: IAddResult = { ok: 0, failed: [], stopped: false };
+  const res: IAddResult = { ok: 0, already: 0, failed: [], stopped: false };
   let done = 0;
   const tell = (): void => {
     if (onProgress) onProgress(done);
   };
+  /** 권한 문제로 멈춤: 아직 안 해 본 학생(from부터)은 넣지 않은 채 실패로 */
+  const stop = (from: number): IAddResult => {
+    res.stopped = true;
+    upns.slice(from).forEach((email) => res.failed.push({ email, why: addFailReason(undefined, 403) }));
+    done = upns.length;
+    tell();
+    return res;
+  };
   for (let i = 0; i < upns.length; i += ADD_CHUNK) {
     const chunk = upns.slice(i, i + ADD_CHUNK);
+    let retry = false;
+    /** 앞 묶음 요청이 일부라도 들어갔을 수 있는지(결과가 왔거나, 시간 초과·연결 끊김·5xx). 아니면(400 등) 아무도 안 들어감 */
+    let mayHaveAdded = false;
     try {
-      const r = await graph.call<{ value?: { error?: { code?: string; message?: string } | null }[] }>(
+      const r = await graph.call<{ value?: { userId?: string; error?: { code?: string; message?: string } | null }[] }>(
         'POST',
         `/teams/${tid}/members/add`,
         { values: chunk.map((u) => bind(u)) },
@@ -344,35 +431,32 @@ export async function addTeamMembers(
         TEAM_MEMBER_SCOPES
       );
       const list = (r && r.value) || [];
-      chunk.forEach((email, k) => {
-        const it = list[k];
-        // 결과가 모자라면(서버가 다 알려 주지 않음) 실패로 단정하지 않는다: 오류가 온 사람만 실패
-        if (it && it.error) res.failed.push({ email, why: addFailReason(it.error.code) });
-        else res.ok++;
-      });
+      // 결과가 모자라면(서버가 다 알려 주지 않음) 실패로 단정하지 않는다: 오류가 온 사람만 실패. 누구인지는 순서로 맞추지 않는다
+      if (list.some((it) => !!(it && it.error))) {
+        retry = true;
+        mayHaveAdded = true;
+      } else res.ok += chunk.length;
     } catch (e) {
-      if (isTeamPermError(e)) {
-        res.stopped = true;
-        upns.slice(i).forEach((email) => res.failed.push({ email, why: addFailReason(undefined, 403) }));
-        done = upns.length;
-        tell();
-        return res;
-      }
-      // 묶음이 통째로 실패: 한 명씩 다시 해서 누가 왜 실패했는지 가린다
-      for (const email of chunk) {
+      if (isTeamPermError(e)) return stop(i);
+      retry = true;
+      const st = (e as { status?: number }).status;
+      mayHaveAdded = !st || st >= 500;
+    }
+    if (retry) {
+      for (let k = 0; k < chunk.length; k++) {
+        const email = chunk[k];
         try {
           await graph.call('POST', `/teams/${tid}/members`, bind(email, true), undefined, TEAM_MEMBER_SCOPES);
           res.ok++;
         } catch (x) {
-          if (isTeamPermError(x)) {
-            res.stopped = true;
-            upns.slice(upns.indexOf(email)).forEach((m) => res.failed.push({ email: m, why: addFailReason(undefined, 403) }));
-            done = upns.length;
-            tell();
-            return res;
-          }
+          if (isTeamPermError(x)) return stop(i + k);
           const st = (x as { status?: number }).status;
-          res.failed.push({ email, why: addFailReason((x as { code?: string }).code, st) });
+          const code = (x as { code?: string }).code;
+          // 앞 요청으로 들어갔으면 성공, 아무도 안 들어간 요청 뒤라면 원래 팀에 있던 학생(메일·계정이 다른 학생 등)
+          if (isAlreadyMember(code, st, (x as Error).message)) {
+            if (mayHaveAdded) res.ok++;
+            else res.already++;
+          } else res.failed.push({ email, why: addFailReason(code, st) });
         }
       }
     }
@@ -382,10 +466,15 @@ export async function addTeamMembers(
   return res;
 }
 
-/** 결과 한 줄: '성공 n명 · 실패 m명' + 까닭별 수 */
+/**
+ * 결과 한 줄: '성공 n명 · 이미 있음 k명 · 실패 m명 (까닭별 수)'. 권한 때문에 멈췄으면 짧게 '넣지 못했어요(권한 없음). 성공 n명'
+ * (까닭은 창 아래 teamAdminText 한 번만, R12U-7)
+ */
 export function resultLine(r: IAddResult): string {
+  if (r.stopped) return `넣지 못했어요(권한 없음). 성공 ${r.ok}명${r.already ? ` · 이미 있음 ${r.already}명` : ''}`;
   const byWhy: { [w: string]: number } = {};
   r.failed.forEach((f) => (byWhy[f.why] = (byWhy[f.why] || 0) + 1));
   const whys = Object.keys(byWhy).map((w) => `${w} ${byWhy[w]}명`);
-  return `성공 ${r.ok}명 · 실패 ${r.failed.length}명${whys.length ? ` (${whys.join(', ')})` : ''}`;
+  const head = `성공 ${r.ok}명${r.already ? ` · 이미 있음 ${r.already}명` : ''}`;
+  return r.failed.length ? `${head} · 실패 ${r.failed.length}명 (${whys.join(', ')})` : head;
 }

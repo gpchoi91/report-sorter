@@ -1,3 +1,5 @@
+import { excludedText } from './teamMembers';
+
 /**
  * 분반 명단 '팀즈 단체 채팅 열기'(11회차 g3): Teams 딥링크로 학생을 넣은 새 단체 채팅 창을 연다(보내기 전까지 아무것도 만들어지지 않음).
  * https://teams.microsoft.com/l/chat/0/0?users=계정1,계정2,...&topicName=이름 (공식 문서 'Deep link to start a new chat')
@@ -29,6 +31,8 @@ export interface IChatLinks {
   total: number;
   /** MS 계정이 비어 뺀 학생 수 */
   blank: number;
+  /** 나눠 연 까닭(여러 개일 때만): 'members' = 채팅 인원 한도, 'length' = 주소 길이(R12U-11) */
+  why?: 'members' | 'length';
 }
 
 function chatUrl(users: string[], topic?: string): string {
@@ -87,14 +91,22 @@ export function groupChatLinks(emails: (string | undefined)[], opts: { me?: stri
     }
     if (even.every((g) => fits(g, opts.topic, maxChars))) groups = even;
   }
-  return { parts: groups.map((g) => ({ url: chatUrl(g, opts.topic), count: g.length })), total: users.length, blank };
+  const out: IChatLinks = { parts: groups.map((g) => ({ url: chatUrl(g, opts.topic), count: g.length })), total: users.length, blank };
+  if (groups.length > 1) out.why = users.length > GROUP_CHAT_MAX_OTHERS ? 'members' : 'length';
+  return out;
 }
 
-/** 단추 아래 한 줄 안내(나눠 열기·뺀 학생). 알릴 것이 없으면 '' */
-export function groupChatNote(l: IChatLinks): string {
+/**
+ * 단추 아래 한 줄 안내(나눠 열기·뺀 학생). 알릴 것이 없으면 ''.
+ * 나눈 까닭은 실제 까닭 하나만(R12U-11). gone = 학생 명단에 없어(전출 등) 미리 뺀 학생 수(분반 명단, R12F-10)
+ */
+export function groupChatNote(l: IChatLinks, gone?: number): string {
   const out: string[] = [];
-  if (l.parts.length > 1)
-    out.push(`학생 ${l.total}명을 한 번에 열면 주소가 너무 길어(또는 채팅 인원 ${GROUP_CHAT_MAX_MEMBERS}명을 넘어) 단체 채팅을 ${l.parts.length}개로 나눠 엽니다.`);
-  if (l.blank > 0) out.push(`MS 계정이 없는 학생 ${l.blank}명은 빼고 엽니다.`);
+  if (l.parts.length > 1) {
+    const why = l.why === 'members' ? `한 채팅에 ${GROUP_CHAT_MAX_MEMBERS}명(나 포함)까지만 들어가서` : '학생이 많아 한 번에 열 수 없어';
+    out.push(`${why} 단체 채팅을 ${l.parts.length}개로 나눠 엽니다.`);
+  }
+  const ex = excludedText(l.blank, gone || 0, '', '은 빼고 엽니다.');
+  if (ex) out.push(ex);
   return out.join(' ');
 }

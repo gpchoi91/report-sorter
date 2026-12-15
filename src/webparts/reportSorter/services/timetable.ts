@@ -40,6 +40,8 @@ export interface ITTStudent {
   senAccount?: string;
   /** 학생 시트 비고의 정식 이름(외국 이름 등). 수강 시트에 이 이름으로 적혀도 같은 학생(name은 학생 시트 이름) */
   formalName?: string;
+  /** 수강 시트에는 있는데 학생 시트(학생 명단)에 그 학번이 없음(전출 등으로 명단에서 빠진 학생, R12F-10). 학생 시트가 비었으면 붙이지 않는다 */
+  noRoster?: boolean;
   courses: ICourse[];
 }
 
@@ -261,6 +263,7 @@ export function buildTimetable(courseRows: Cell[][], enrollRows: Cell[][], roste
       s = { id, grade, cls, num: n, name: r ? r.name : name, email: r ? r.email : undefined, courses: [] };
       if (r && r.senAccount) s.senAccount = r.senAccount;
       if (r && r.formalName) s.formalName = r.formalName;
+      if (roster.length && !rosterOf[id]) s.noRoster = true;
       byId[id] = s;
       students.push(s);
     } else if (!sameStudentName(s, name)) {

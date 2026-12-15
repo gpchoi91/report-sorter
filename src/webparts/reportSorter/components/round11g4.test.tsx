@@ -105,7 +105,7 @@ function fakeGraph(o: { only?: string[]; specFail?: boolean; wrongId?: boolean }
     calls.push({ method, path: p, body });
     if (p.indexOf('/me/joinedTeams') === 0) return { value: ids.map((id) => ({ id, displayName: TEAMS[id][0] })) };
     if (p.indexOf('/me/ownedObjects') === 0) return { value: ids.map((id) => ({ id })) };
-    const sp = /^\/teams\/([^/?]+)\?\$select=id,displayName,specialization$/.exec(p);
+    const sp = /^\/teams\/([^/?]+)\?\$select=id,displayName,specialization,isArchived$/.exec(p);
     if (sp) {
       if (o.specFail) throw new GraphError(500, 'Server error');
       const id = decodeURIComponent(sp[1]);
@@ -129,7 +129,7 @@ describe('2 수업 팀만: 목록', () => {
     expect(r.teams.map((t) => t.id)).toEqual([T.cls, T.cls2]);
     expect(r.skipped).toBe(Object.keys(TEAMS).length - 2);
     // joinedTeams에는 specialization이 오지 않을 수 있어 팀마다 GET /teams/{id}?$select=id,displayName,specialization
-    expect(calls.filter((c) => /\?\$select=id,displayName,specialization$/.test(c.path)).length).toBeGreaterThanOrEqual(2);
+    expect(calls.filter((c) => /\?\$select=id,displayName,specialization,isArchived$/.test(c.path)).length).toBeGreaterThanOrEqual(2);
     // 막힌 팀은 종류를 읽지도 않는다
     expect(calls.some((c) => c.path.indexOf(`/teams/${T.adminBlocked}?`) === 0 || c.path.indexOf(`/teams/${DEF}?`) === 0)).toBe(false);
   });
@@ -173,7 +173,7 @@ describe('2 넣기 직전 다시 확인(서비스 층)', () => {
     const { g, calls } = fakeGraph();
     const r = await addTeamMembers(g as never, T.cls, list, []);
     expect(r.ok).toBe(2);
-    const i = calls.findIndex((c) => c.path === `/teams/${T.cls}?$select=id,displayName,specialization`);
+    const i = calls.findIndex((c) => c.path === `/teams/${T.cls}?$select=id,displayName,specialization,isArchived`);
     expect(i).toBeGreaterThanOrEqual(0);
     expect(calls.findIndex((c) => c.method === 'POST')).toBeGreaterThan(i);
   });
@@ -201,13 +201,13 @@ describe('2 넣기 직전 다시 확인(서비스 층)', () => {
   it('막힌 까닭은 쉬운 말(안내 문장 포함)', () => {
     const t = teamErrorText(new NotClassTeamError());
     expect(t).toContain(CLASS_TEAM_NOTE);
-    expect(t).toContain('학생을 넣지 않았습니다');
+    expect(t).toContain('학생을 넣지 않았어요');
   });
 });
 
 describe('3 안내 문장 두 자리', () => {
   const open = async (g: unknown, blocked: string[] = []): Promise<void> => {
-    await mount(<TeamAddButton graph={g as never} emails={[mail(1), mail(2)]} myId="me-id" title="2학년 3반" blocked={blocked} />);
+    await mount(<TeamAddButton graph={g as never} emails={[mail(1), mail(2)]} myId="me-id" title="2학년 3반" blocked={blocked} feature="myclass" />);
     await act(async () => {
       Array.from(host.querySelectorAll('button'))
         .find((b) => (b.textContent || '').indexOf('팀에 구성원 넣기') >= 0)!
@@ -238,7 +238,8 @@ describe('3 안내 문장 두 자리', () => {
     expect(empty).not.toBeNull();
     expect(empty.textContent).toContain(CLASS_TEAM_NOTE);
     expect(document.body.querySelector('.ms-Dropdown')).toBeNull();
-    expect(Array.from(document.body.querySelectorAll('button')).find((b) => b.textContent === '0명 넣기')!.hasAttribute('disabled')).toBe(true);
+    // 12회차 g2(R12U-6): 팀을 고르기 전에는 '0명 넣기'가 아니라 꺼진 '넣기'
+    expect(Array.from(document.body.querySelectorAll('button')).find((b) => b.textContent === '넣기')!.hasAttribute('disabled')).toBe(true);
   });
 });
 

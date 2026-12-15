@@ -914,7 +914,7 @@ export function MyClassAccountTools(props: {
           </button>
         )}
         <GroupChatButtons emails={mails} me={myMail} topic={title} folder />
-        {!!props.me.id && ms.length > 0 && <TeamAddButton graph={props.graph} emails={mails} myId={props.me.id} title={title} blocked={noStudentTeamIds(props.settings)} folder />}
+        {!!props.me.id && ms.length > 0 && <TeamAddButton graph={props.graph} emails={mails} myId={props.me.id} title={title} blocked={noStudentTeamIds(props.settings)} feature="myclass" folder />}
       </div>
       <GroupChatNote emails={mails} me={myMail} topic={title} />
       {copyEl}
