@@ -1,10 +1,9 @@
-import { CENTER_FOLDER, ICenterFolderDeps, ROLES_WAIT_NOTE, rolesNotReady } from './centerFolder';
+import { CENTER_FOLDER, ICenterFolderDeps, ROLES_READ_FAIL_NOTE, ROLES_WAIT_NOTE, rolesNotReady } from './centerFolder';
 import { IStoreLocation, updateJson } from './store';
 import { IHomeroom } from './classify';
 import { DETAIL_DIR, MYCLASS_DIR, yearDir } from './myClass';
-import { Graph, isStatus } from './graph';
-import { roleStatus } from './config';
-import { roleMails } from './adminRecord';
+import { Graph, friendlyError, isStatus } from './graph';
+import { roleStatus, wasInRoleAt } from './config';
 
 /**
  * 파일 권한 맞추기(R1C-7·R1F-23 학생 정보 파일, R1F-16 연수증 파일).
@@ -16,9 +15,11 @@ import { roleMails } from './adminRecord';
  *  - 권한 명단을 믿을 수 있을 때만 돈다(R2F-1: 명단 옮기기 전·읽기 오류 때 기본 관리자만 남기고 다른 관리자·담당자를 빼지 않게)
  *  - 앱이 넣은 사람만 뺀다(R2C-4): 앱이 넣은 사람 id를 '관리자 기록/파일 권한 기록.json'에 남기고, 그 밖의 그룹·공유 링크·
  *    사이트 소유자가 손으로 넣은 분은 그대로 둔다. 사람 비교는 메일이 아니라 SharePoint 사용자 id로 한다(메일 ≠ UPN인 분)
+ *  - 다만 모든 선생님에게 여는 사이트 단위 그룹(사이트 구성원·방문자 그룹, 모든 사용자, 팀 구성원)은 늘 뺀다(R3C-2:
+ *    선생님이 공유해 상속이 끊긴 파일에 부모 권한이 복사돼 남은 것. 앱이 맞춘 파일에는 원래 없음)
  */
 
-export { ROLES_WAIT_NOTE, rolesNotReady };
+export { ROLES_READ_FAIL_NOTE, ROLES_WAIT_NOTE, rolesNotReady };
 
 const lower = (s?: string): string => String(s || '').trim().toLowerCase();
 const st = (e: unknown): number | undefined => (e as { status?: number })?.status;
@@ -45,6 +46,8 @@ export interface IItemRights {
   removed: string[];
   /** 앱이 넣지 않아 그대로 둔 그룹·공유 링크·사람(R2C-4) */
   kept?: string[];
+  /** kept 중 사람이 아닌 것(그룹·공유 링크) 수: 여러 분이 열 수 있음(R3C-2) */
+  keptGroups?: number;
   /** 앞으로 앱이 맡을 사람 id(파일 권한 기록에 남김) */
   grants?: number[];
 }
@@ -54,9 +57,11 @@ export interface IGrantMap {
   [item: string]: number[];
 }
 
-/** 앱이 넣은 권한 기록 읽기·쓰기. load가 undefined면 기록을 믿을 수 없음(아무도 빼지 않음) */
+/** 앱이 넣은 권한 기록 읽기·쓰기. load가 undefined면 기록을 읽지 못함(아무도 빼지 않음) */
 export interface IGrantStore {
   load: () => Promise<IGrantMap | undefined>;
+  /** 보류 파일까지(있으면 load 대신 씀, R3C-3) */
+  read?: () => Promise<IGrantRead | undefined>;
   save: (changes: IGrantMap) => Promise<void>;
 }
 
@@ -67,6 +72,14 @@ export const grantKey = (ids: { listId: string; listItemId: string }): string =>
 interface IGrantFile {
   v?: number;
   items?: IGrantMap;
+  /** 기록을 믿지 못해 다시 시작한 뒤 아직 다시 맞추지 않은 파일(이 파일들은 사람을 빼지 않음, R3C-3) */
+  hold?: string[];
+}
+
+/** 읽은 권한 기록. hold = 사람을 빼지 않을 파일(기록을 믿지 못해 다시 시작한 파일) */
+export interface IGrantRead {
+  items: IGrantMap;
+  hold?: string[];
 }
 
 const cleanGrants = (m: unknown): IGrantMap => {
@@ -79,50 +92,82 @@ const cleanGrants = (m: unknown): IGrantMap => {
   return out;
 };
 
+const cleanHold = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && x.indexOf('|') > 0) : []);
+
+/** 기록을 쓴 분을 믿는가: 지금 관리자·간편 관리센터 담당자·기본 관리자, 또는 기록을 고친 그때 권한 명단의 관리자(R3C-3·R3F-13) */
+export type GrantWriterCheck = (mail: string, at?: string) => boolean;
+
 /**
- * '00. 앱 설정/관리자 기록/파일 권한 기록.json'(관리자·담당자만 편집하게 잠기는 폴더).
- * 마지막으로 고친 분이 믿을 수 있는 관리자·담당자(writers)가 아니면 기록을 쓰지 않는다(빈 기록처럼: 사람은 앱이 넣은 것으로 봄).
+ * '00. 앱 설정/관리자 기록/파일 권한 기록.json'(관리자·간편 관리센터 담당자만 편집하게 잠기는 폴더).
+ * 마지막으로 고친 분을 믿을 수 없으면(writers) 기록의 사람 목록은 쓰지 않고, 그 기록에 있던 파일은 모두 '보류'로 둔다:
+ * 이번에는 그 파일에서 아무도 빼지 않고(앱이 넣은 분인지 모름), 다시 맞춘 파일부터 새 기록을 쓴다(R3C-3).
  * 읽기 오류면 undefined(이번에는 아무도 빼지 않음).
  */
-export function grantStore(graph: Pick<Graph, 'call'>, loc: IStoreLocation, writers: string[]): IGrantStore {
-  const ok = writers.map(lower).filter((x) => /@/.test(x));
+export function grantStore(graph: Pick<Graph, 'call'>, loc: IStoreLocation, writers: string[] | GrantWriterCheck): IGrantStore {
+  const list = Array.isArray(writers) ? writers.map(lower).filter((x) => /@/.test(x)) : [];
+  const trusted: GrantWriterCheck = Array.isArray(writers) ? (m) => list.indexOf(lower(m)) >= 0 : writers;
   const path = (): string => {
     const f = `${encodeURIComponent(CENTER_FOLDER)}/${encodeURIComponent(GRANT_FILE)}`;
     return loc.folderId ? `/drives/${loc.driveId}/items/${loc.folderId}:/${f}:` : `/drives/${loc.driveId}/root:/${encodeURI(loc.path || '')}/${f}:`;
   };
-  // 마지막으로 읽은 기록을 믿지 못했으면 쓸 때 옛 내용을 버린다(믿지 못할 내용이 관리자 판으로 굳지 않게)
-  let reset = false;
-  return {
+  // 마지막으로 읽은 기록을 믿지 못했으면 쓸 때 옛 사람 목록을 버리고 그 파일들을 보류로 남긴다
+  let reset: string[] | undefined;
+  const read = async (id: string): Promise<IGrantFile | undefined> => {
+    const buf = await graph.call<unknown>('GET', `/drives/${loc.driveId}/items/${id}/content`, undefined, undefined, undefined, true);
+    const text = buf instanceof ArrayBuffer ? new TextDecoder('utf-8').decode(buf).trim() : '';
+    return buf instanceof ArrayBuffer ? (text ? JSON.parse(text) : undefined) : (buf as IGrantFile);
+  };
+  const store: IGrantStore = {
     load: async (): Promise<IGrantMap | undefined> => {
-      reset = false;
+      const r = await store.read!();
+      return r && r.items;
+    },
+    read: async (): Promise<IGrantRead | undefined> => {
+      reset = undefined;
       try {
-        const meta = await graph.call<{ id: string; lastModifiedBy?: { user?: { email?: string } } }>('GET', `${path()}?$select=id,lastModifiedBy`);
-        const by = lower(meta && meta.lastModifiedBy && meta.lastModifiedBy.user && meta.lastModifiedBy.user.email);
-        if (!meta || !meta.id) return {};
-        if (ok.indexOf(by) < 0) {
-          reset = true;
-          return {};
+        const meta = await graph.call<{ id: string; lastModifiedDateTime?: string; lastModifiedBy?: { user?: { email?: string } } }>(
+          'GET',
+          `${path()}?$select=id,lastModifiedBy,lastModifiedDateTime`
+        );
+        if (!meta || !meta.id) return { items: {} };
+        const by = lower(meta.lastModifiedBy && meta.lastModifiedBy.user && meta.lastModifiedBy.user.email);
+        const v = await read(meta.id);
+        const hold = cleanHold(v && v.hold);
+        if (!by || !trusted(by, meta.lastModifiedDateTime)) {
+          // 믿지 못하는 기록: 사람 목록은 버리고, 적힌 파일은 모두 보류(빼기만 막으므로 누가 고쳤든 안전한 쪽)
+          reset = Array.from(new Set(Object.keys(cleanGrants(v && v.items)).concat(hold)));
+          return { items: {}, hold: reset.slice() };
         }
-        const buf = await graph.call<unknown>('GET', `/drives/${loc.driveId}/items/${meta.id}/content`, undefined, undefined, undefined, true);
-        const text = buf instanceof ArrayBuffer ? new TextDecoder('utf-8').decode(buf).trim() : '';
-        const v: IGrantFile | undefined = buf instanceof ArrayBuffer ? (text ? JSON.parse(text) : undefined) : (buf as IGrantFile);
-        return cleanGrants(v && v.items);
+        return { items: cleanGrants(v && v.items), ...(hold.length ? { hold } : {}) };
       } catch (e) {
-        if (isStatus(e, 404)) return {};
+        if (isStatus(e, 404)) return { items: {} };
         return undefined;
       }
     },
     save: async (changes: IGrantMap): Promise<void> => {
       if (!Object.keys(changes).length) return;
-      await updateJson<IGrantFile>(graph as Graph, loc, grantRel(), (cur) => ({ v: 1, items: { ...(reset ? {} : cleanGrants(cur && cur.items)), ...changes } }));
+      const done = Object.keys(changes);
+      await updateJson<IGrantFile>(graph as Graph, loc, grantRel(), (cur) => {
+        const hold = (reset ? reset : cleanHold(cur && cur.hold)).filter((k) => done.indexOf(k) < 0);
+        return { v: 1, items: { ...(reset ? {} : cleanGrants(cur && cur.items)), ...changes }, ...(hold.length ? { hold } : {}) };
+      });
     }
   };
+  return store;
 }
 
-/** 앱 권한 기록(믿을 수 있는 관리자·담당자·기본 관리자가 쓴 것만 믿음) */
+/**
+ * 앱 권한 기록. 믿는 쓴 분 = 지금 믿는 명단의 관리자·간편 관리센터 담당자·기본 관리자, 또는 기록을 고친 그때 관리자였던 분
+ * (관리자가 바뀌어도 기록이 날아가지 않게, R3C-3). 연수·지도 등 다른 담당자는 믿지 않는다(남의 권한을 '앱이 준 것'으로 적지 못하게, R3F-13)
+ */
 export function appGrantStore(graph: Pick<Graph, 'call'>, loc: IStoreLocation): IGrantStore {
   const st = roleStatus();
-  return grantStore(graph, loc, roleMails(st.roles).concat(st.origin.map((p) => lower(p.email))));
+  const now = (st.roles.admins || [])
+    .concat((st.roles.m365 && st.roles.m365.managers) || [])
+    .concat(st.origin)
+    .map((p) => lower(p && p.email))
+    .filter((m) => /@/.test(m));
+  return grantStore(graph, loc, (mail, at) => now.indexOf(lower(mail)) >= 0 || (!!at && (wasInRoleAt(['admins'], mail, at) === true || wasInRoleAt(['m365', 'managers'], mail, at) === true)));
 }
 
 /** 사이트에서 한 번 읽는 값(소유자 그룹·권한 종류)과 사람 id 캐시 */
@@ -131,6 +176,8 @@ export interface ISiteCtx {
   ownerId: number;
   fullId: number;
   editId: number;
+  /** 모든 선생님에게 여는 사이트 그룹(구성원·방문자 그룹) id(R3C-2) */
+  wideIds?: number[];
   ids: { [mail: string]: number };
 }
 
@@ -138,7 +185,25 @@ export async function siteCtx(d: ICenterFolderDeps, siteUrl: string): Promise<IS
   const owner = await d.sp<{ Id: number }>(siteUrl, 'GET', 'web/associatedownergroup?$select=Id');
   const full = await d.sp<{ Id: number }>(siteUrl, 'GET', 'web/roledefinitions/getbytype(5)?$select=Id');
   const edit = await d.sp<{ Id: number }>(siteUrl, 'GET', 'web/roledefinitions/getbytype(3)?$select=Id');
-  return { siteUrl, ownerId: owner.Id, fullId: full.Id, editId: edit.Id, ids: {} };
+  // 구성원·방문자 그룹이 없는 사이트도 있다(없으면 이름 규칙으로만 찾음)
+  const idOf = (p: string): Promise<number | undefined> =>
+    d.sp<{ Id?: number }>(siteUrl, 'GET', p).then(
+      (g) => (g && typeof g.Id === 'number' ? g.Id : undefined),
+      () => undefined
+    );
+  const wideIds = [await idOf('web/associatedmembergroup?$select=Id'), await idOf('web/associatedvisitorgroup?$select=Id')].filter((x): x is number => x !== undefined && x !== owner.Id);
+  return { siteUrl, ownerId: owner.Id, fullId: full.Id, editId: edit.Id, wideIds, ids: {} };
+}
+
+/**
+ * 모든 선생님(또는 조직 전체)에게 여는 그룹인가(R3C-2): 사이트 구성원·방문자 그룹, '모든 사람'·'외부 사용자를 제외한 모든 사람',
+ * 팀(Microsoft 365 그룹) 구성원. 공유 링크·다른 그룹·사람은 아님(그대로 둠)
+ */
+export function isWideGroup(c: Pick<ISiteCtx, 'wideIds'>, r: { PrincipalId: number; Member?: { PrincipalType?: number; LoginName?: string } }): boolean {
+  if ((c.wideIds || []).indexOf(r.PrincipalId) >= 0) return true;
+  if (r.Member && r.Member.PrincipalType === 1) return false;
+  const login = lower(r.Member && r.Member.LoginName);
+  return login === 'c:0(.s|true' || login.indexOf('spo-grid-all-users') >= 0 || /^c:0o\.c\|federateddirectoryclaimprovider\|[0-9a-f-]+$/.test(login);
 }
 
 async function principal(d: ICenterFolderDeps, c: ISiteCtx, mail: string): Promise<number> {
@@ -153,7 +218,8 @@ const labelOf = (r: IRole): string => (r.Member && r.Member.PrincipalType === 1 
 /**
  * 파일 하나를 사이트 소유자 그룹 + want(메일)만 편집하게 맞춘다.
  * 잠기지 않은 파일: 사람 id를 먼저 구한 뒤 끊는다(중간에 멈춰도 볼 분이 못 보게 되는 일을 줄이려고).
- * 잠긴 파일: 빠진 분을 넣고, 넣기가 다 되면 앱이 전에 넣은 사람 중 지금 볼 분이 아닌 분만 뺀다(R2C-4).
+ * 잠긴 파일: 빠진 분을 넣고, 넣기가 다 되면 앱이 전에 넣은 사람 중 지금 볼 분이 아닌 분과
+ * 모든 선생님에게 여는 사이트 그룹(isWideGroup)을 뺀다(R2C-4·R3C-2). 그 밖의 그룹·공유 링크는 둔다.
  *  granted: 이 파일에 앱이 전에 넣은 사람 id. undefined = 기록 없음(앞 버전이 잠근 파일: 사람은 앱이 넣은 것으로 봄, 그룹·링크는 둠),
  *  'unreadable' = 기록을 읽지 못함(아무도 빼지 않음)
  * 사람 비교는 SharePoint 사용자 id로(메일과 UPN이 다른 분을 넣자마자 빼지 않게). 메일이 맞으면 id를 따로 구하지 않는다.
@@ -206,9 +272,11 @@ export async function syncItemRights(
   for (const r of now) {
     if (r.PrincipalId === c.ownerId || wantIds.indexOf(r.PrincipalId) >= 0) continue;
     const isPerson = !!r.Member && r.Member.PrincipalType === 1;
-    const mine = granted === 'unreadable' ? false : granted === undefined ? isPerson : granted.indexOf(r.PrincipalId) >= 0;
+    // 모든 선생님에게 여는 사이트 그룹은 기록과 관계없이 뺀다(앱이 맞춘 파일에는 원래 없음, R3C-2)
+    const mine = isWideGroup(c, r) || (granted === 'unreadable' ? false : granted === undefined ? isPerson : granted.indexOf(r.PrincipalId) >= 0);
     if (!mine) {
       out.kept!.push(labelOf(r));
+      if (!isPerson) out.keptGroups = (out.keptGroups || 0) + 1;
       continue;
     }
     await d.sp(c.siteUrl, 'DELETE', `${item}/roleassignments/getbyprincipalid(${r.PrincipalId})`);
@@ -248,6 +316,8 @@ export interface IClassLockResult {
   unknown: string[];
   /** 앱이 넣지 않아 그대로 둔 그룹·공유 링크·사람이 있는 파일 수(R2C-4) */
   foreign?: number;
+  /** 그중 그룹·공유 링크가 남은 파일 수(여러 분이 열 수 있어 '정상'으로 보이지 않음, R3C-2) */
+  foreignGroups?: number;
   /** 권한을 맞춘 학년도(R2F-5) */
   years?: number[];
   /** 담임 명단을 쓸 수 없어 건드리지 않은 학년도(R2C-3) */
@@ -296,13 +366,14 @@ const lockWhy = (e: unknown): string => {
   const s = st(e);
   return s === 401 || s === 403
     ? '파일 권한을 바꾸려면 이 SharePoint 사이트의 소유자여야 합니다. 사이트 소유자인 관리자가 ⚙️ 관리 › 새 학년도·학생 자료를 한 번 열면 맞춰집니다.'
-    : `잠시 뒤 이 화면을 다시 열어 주세요. (${String((e as { message?: string })?.message || e)})`;
+    : `잠시 뒤 이 화면을 다시 열어 주세요. (${friendlyError(e)})`;
 };
 
 /** 기록을 한 번 읽어 파일마다 넘기고, 바뀐 것만 모았다가 끝에 한 번 쓴다 */
 class GrantBook {
   /** 읽은 기록(undefined = 읽지 못함) */
   private map: IGrantMap | undefined;
+  private hold: string[] = [];
   private loaded = false;
   public changes: IGrantMap = {};
   constructor(private marks?: IGrantStore) {}
@@ -310,10 +381,15 @@ class GrantBook {
     if (!this.marks) return undefined;
     if (!this.loaded) {
       this.loaded = true;
-      this.map = await this.marks.load().catch(() => undefined);
+      const m = this.marks;
+      if (m.read) {
+        const r = await m.read().catch(() => undefined);
+        this.map = r && r.items;
+        this.hold = (r && r.hold) || [];
+      } else this.map = await m.load().catch(() => undefined);
     }
-    // 기록을 읽지 못함 → 아무도 빼지 않음
-    if (!this.map) return 'unreadable';
+    // 기록을 읽지 못함·믿지 못해 보류한 파일 → 아무도 빼지 않음
+    if (!this.map || this.hold.indexOf(grantKey(ids)) >= 0) return 'unreadable';
     return this.map[grantKey(ids)];
   }
   public note(ids: { listId: string; listItemId: string }, r: IItemRights): void {
@@ -380,6 +456,7 @@ export async function lockClassFiles(
       const r = await syncItemRights(d, c, ids, adm.concat(who), await book.of(ids));
       book.note(ids, r);
       if (r.kept && r.kept.length) out.foreign = (out.foreign || 0) + 1;
+      if (r.keptGroups) out.foreignGroups = (out.foreignGroups || 0) + 1;
       if (r.broke) out.locked++;
       else if (r.fixed) out.fixed++;
       else out.same++;
@@ -452,6 +529,7 @@ export async function lockAllClassFiles(
     out.skipped.push(...r.skipped.map((x) => (y === rosterYear ? x : `${y}학년도 ${x}`)));
     out.unknown.push(...r.unknown);
     if (r.foreign) out.foreign = (out.foreign || 0) + r.foreign;
+    if (r.foreignGroups) out.foreignGroups = (out.foreignGroups || 0) + r.foreignGroups;
     if (!r.ok) {
       out.ok = false;
       out.error = r.error;
@@ -473,9 +551,13 @@ export function classLockNote(r: IClassLockResult): { ok: boolean; text: string 
   if (r.skipped.length)
     parts.push(`담임 메일을 정하지 못했거나 담임 명단에 없는 반(${r.skipped.join(', ')})의 학생 정보 파일은 담임이 못 열게 될까 봐 그대로 두었습니다(다른 선생님도 열 수 있음). 담임 명단에 담임과 메일을 적어 주세요.`);
   if (r.unknown.length) parts.push(`반을 알 수 없는 파일 ${r.unknown.length}개는 관리자만 보게 맞췄습니다.`);
-  if (r.foreign) parts.push(`학생 정보 파일 ${r.foreign}개에 앱이 넣지 않은 공유 링크·그룹·사람이 있어 그대로 두었습니다. 필요 없으면 SharePoint의 '액세스 관리'에서 빼 주세요.`);
+  if (r.foreign)
+    parts.push(
+      `학생 정보 파일 ${r.foreign}개에 앱이 넣지 않은 ${r.foreignGroups ? '공유 링크·그룹·사람' : '사람'}이 있어 그대로 두었습니다(그분들은 계속 열 수 있음). 필요 없으면 SharePoint의 '액세스 관리'에서 빼 주세요.`
+    );
   if (!parts.length) return undefined;
-  return { ok: !r.skipped.length && !(r.waitYears && r.waitYears.length), text: parts.join(' ') };
+  // 공유 링크·그룹이 남아 여러 분이 열 수 있으면 '정상'으로 보이지 않게(R3C-2). 사이트 소유자가 손으로 넣은 사람만 남았으면 안내만
+  return { ok: !r.skipped.length && !(r.waitYears && r.waitYears.length) && !r.foreignGroups, text: parts.join(' ') };
 }
 
 // ---------------------------------------------------------------- 연수증 파일(R1F-16)
@@ -526,7 +608,7 @@ export async function syncCertFiles(d: ICenterFolderDeps, driveId: string, folde
     const why =
       s === 401 || s === 403
         ? '연수증 파일 권한을 바꾸려면 이 SharePoint 사이트의 소유자여야 합니다. 사이트 소유자인 관리자가 이 연수를 열면 맞춰집니다.'
-        : `연수증 파일 권한을 맞추지 못했습니다. 잠시 뒤 이 연수를 다시 열어 주세요. (${String((e as { message?: string })?.message || e)})`;
+        : `연수증 파일 권한을 맞추지 못했습니다. 잠시 뒤 이 연수를 다시 열어 주세요. (${friendlyError(e)})`;
     return { ...out, error: why };
   }
 }

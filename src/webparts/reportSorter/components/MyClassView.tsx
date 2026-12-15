@@ -64,6 +64,7 @@ import { MyClassAsks } from './MyClassAsks';
 import { MyClassPassword } from './MyClassPassword';
 import { MyClassDirect } from './MyClassDirect';
 import { ISubOpen, ISubState, SubAdminNote, SubPaused } from './SubFeature';
+import { saveBlob } from '../services/download';
 
 export interface IMyClassProps {
   data: IAppData;
@@ -155,17 +156,6 @@ function counselOf(c: ICounsel, s: { id: string; name: string }): boolean {
 
 function escHtml(s: string): string {
   return (s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-}
-
-function saveBlob(blob: Blob, name: string): void {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = name;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
 
 export function MyClassView(props: IMyClassProps): React.ReactElement {

@@ -9,7 +9,7 @@
  */
 import { TextDecoder as NodeTextDecoder, TextEncoder as NodeTextEncoder } from 'util';
 import * as config from './config';
-import { ICenterFolderDeps, ROLES_WAIT_NOTE, secureCenterFolder } from './centerFolder';
+import { ICenterFolderDeps, ROLES_READ_FAIL_NOTE, ROLES_WAIT_NOTE, secureCenterFolder } from './centerFolder';
 import { IGrantMap, IGrantStore, classLockNote, classViewers, grantStore, lockAllClassFiles, lockClassFiles, siteCtx, syncCertFiles, syncItemRights } from './classFileLock';
 import { IRoleHistory, ITrainState, ITraining, TrainingStore, nameOnlyManagers, pastVerdict, readRoleHistory, reviewKey, statusOf, trustReviews } from './training';
 import { roleRecordPath } from './adminRecord';
@@ -80,7 +80,7 @@ describe('R2C-2·R2F-2 지금 담당자가 아닌 분의 확인은 권한 명단
     const g = { call: async (): Promise<never> => Promise.reject(status(404)) } as unknown as Pick<Graph, 'call'>;
     expect(await readRoleHistory(g, LOC, { mails: ['boss@x'] })).toBeUndefined();
   });
-  it('판정: 그때 담당자 = past, 그 뒤 = 인정 안 함, 보호 전 = before, 명단을 못 믿음 = hold, 시각 모름 = 인정 안 함', async () => {
+  it('판정: 그때 담당자 = past, 그 뒤 = 인정 안 함, 보호 전 = 처음 명단의 담당자면 before·아니면 early, 명단을 못 믿음 = hold, 시각 모름 = 인정 안 함', async () => {
     const h = (await readRoleHistory(fakeRoleGraph().g, LOC, { mails: ['boss@x'] }))!;
     expect(await pastVerdict(h, 'd1', { by: 'old@x', at: '2026-04-01T00:00:00Z' })).toBe('past');
     expect(await pastVerdict(h, 'd1', { by: 'old@x', at: '2026-07-01T00:00:00Z' })).toBeUndefined();
@@ -88,7 +88,11 @@ describe('R2C-2·R2F-2 지금 담당자가 아닌 분의 확인은 권한 명단
     expect(await pastVerdict(h, 'd2', { by: 'old@x', at: '2026-04-01T00:00:00Z' })).toBeUndefined();
     // 스스로 명단에 넣은 판 뒤에 쓴 확인
     expect(await pastVerdict(h, 'd1', { by: 'x@x', at: '2026-08-02T00:00:00Z' })).toBeUndefined();
-    expect(await pastVerdict(h, 'd1', { by: 'x@x', at: '2026-02-01T00:00:00Z' })).toBe('before');
+    // 보호 전 확인(R3C-1): 처음 믿은 명단(boss@x·old@x)에 없는 분 = early(인정 안 함), 있는 분 = before(인정)
+    expect(await pastVerdict(h, 'd1', { by: 'x@x', at: '2026-02-01T00:00:00Z' })).toBe('early');
+    expect(await pastVerdict(h, 'd1', { by: 'old@x', at: '2026-02-01T00:00:00Z' })).toBe('before');
+    expect(await pastVerdict(h, 'd2', { by: 'old@x', at: '2026-02-01T00:00:00Z' })).toBe('early');
+    expect(await pastVerdict(h, 'd2', { by: 'boss@x', at: '2026-02-01T00:00:00Z' })).toBe('before');
     expect(await pastVerdict('hold', 'd1', { by: 'x@x', at: '2026-08-02T00:00:00Z' })).toBe('hold');
     expect(await pastVerdict(h, 'd1', { by: 'old@x', at: '' })).toBeUndefined();
     expect(await pastVerdict(undefined, 'd1', { by: 'old@x', at: '2026-04-01T00:00:00Z' })).toBeUndefined();
@@ -126,19 +130,65 @@ describe('R2C-2·R2F-2 지금 담당자가 아닌 분의 확인은 권한 명단
     expect(statusOf(s, 't@x')).toBe('ok');
     expect(s.reviewFlags).toEqual({ 't@x': 'past' });
   });
-  it('명단을 믿을 수 없을 때는 판정 보류(그대로 보임), 판 기록을 못 읽어도 보류', async () => {
+  it('R3C-1 명단을 믿을 수 없을 때·판 기록을 못 읽을 때는 확인 보류: 확인 완료로 세지 않는다(위조 확인이 통과하지 않게)', async () => {
     const s = await readAs('x@x', '2026-08-02T00:00:00Z', async () => 'hold');
-    expect(statusOf(s, 't@x')).toBe('ok');
+    expect(statusOf(s, 't@x')).toBe('submitted');
     expect(s.reviewFlags).toEqual({ 't@x': 'hold' });
+    expect(s.heldReviews).toBe(1);
+    // 보류는 '인정하지 않음' 안내 수에 넣지 않는다(따로 안내)
+    expect(s.untrustedReviews).toBeUndefined();
     const s2 = await readAs('x@x', '2026-08-02T00:00:00Z', () => Promise.reject(status(503)));
+    expect(statusOf(s2, 't@x')).toBe('submitted');
     expect(s2.reviewFlags).toEqual({ 't@x': 'hold' });
   });
-  it('trustReviews는 판정만 믿는다', () => {
+  it('R3C-1 보호 전 확인: 처음 명단에 없는 분이 남긴 것은 인정하지 않고(다시 확인 필요), 처음 명단의 담당자 것은 인정', async () => {
+    const h = await readRoleHistory(fakeRoleGraph().g, LOC, { mails: ['boss@x'] });
+    const forged = await readAs('x@x', '2026-02-01T00:00:00Z', async () => h);
+    expect(statusOf(forged, 't@x')).toBe('submitted');
+    expect(forged.reviewFlags).toEqual({ 't@x': 'early' });
+    expect(forged.untrustedReviews).toBe(1);
+    const real = await readAs('old@x', '2026-02-01T00:00:00Z', async () => h);
+    expect(statusOf(real, 't@x')).toBe('ok');
+    expect(real.reviewFlags).toEqual({ 't@x': 'before' });
+  });
+  it('R3C-1 명단 파일을 지우고 선생님이 다시 만들면(기본 관리자 판이 없음) 앞선 확인은 보호 전이라도 인정하지 않는다', async () => {
+    const g = {
+      call: async <T>(_m: string, p: string): Promise<T> => {
+        if (p.indexOf(roleRecordPath(LOC)) === 0) return { id: 'R', createdDateTime: '2026-09-01T00:00:00Z' } as unknown as T;
+        if (p.indexOf('/items/R/versions?') >= 0) return { value: [{ id: '1.0', lastModifiedBy: { user: { email: 'x@x' } }, lastModifiedDateTime: '2026-09-01T00:00:00Z' }] } as unknown as T;
+        return enc(rec(['x@x'], ['x@x'])) as unknown as T;
+      }
+    } as unknown as Pick<Graph, 'call'>;
+    const h = await readRoleHistory(g, LOC, { mails: ['boss@x'] });
+    const s = await readAs('x@x', '2026-08-02T00:00:00Z', async () => h);
+    expect(statusOf(s, 't@x')).toBe('submitted');
+    expect(s.reviewFlags).toEqual({ 't@x': 'early' });
+  });
+  it('R3C-6 앱이 이미 읽은 판 사슬(wasInRoleAt)이 답하면 그것을 쓰고, 모르면 판 기록으로 본다', async () => {
+    const h = (await readRoleHistory(fakeRoleGraph().g, LOC, { mails: ['boss@x'] }))!;
+    const asked: string[] = [];
+    const yes = (p: string[], m: string): boolean => {
+      asked.push(`${p.join('.')} ${m}`);
+      return p[0] === 'training';
+    };
+    expect(await pastVerdict(h, 'd1', { by: 'z@x', at: '2026-07-01T00:00:00Z' }, yes)).toBe('past');
+    expect(asked).toEqual(['admins z@x', 'training.managers.d1 z@x']);
+    expect(await pastVerdict(h, 'd1', { by: 'old@x', at: '2026-04-01T00:00:00Z' }, () => false)).toBeUndefined();
+    expect(await pastVerdict(h, 'd1', { by: 'old@x', at: '2026-04-01T00:00:00Z' }, () => undefined)).toBe('past');
+    // 기본 관리자는 늘 관리자
+    expect(await pastVerdict(h, 'd1', { by: 'boss@x', at: '2026-07-01T00:00:00Z' }, () => false)).toBe('past');
+  });
+  it('trustReviews는 판정만 믿는다(past·before만 인정, early·hold는 꼬리표만)', () => {
     const st: ITrainState = { t: T, subs: [{ email: 't@x', at: '2026-01-10T00:00:00Z' }], oks: [{ email: 't@x', at: '2026-04-01T00:00:00Z', by: 'old@x' }], redos: [] };
     expect(statusOf(trustReviews(st, ['new@x']), 't@x')).toBe('submitted');
     const ok = trustReviews(st, ['new@x'], { [reviewKey('ok', 't@x')]: 'before' });
     expect(statusOf(ok, 't@x')).toBe('ok');
     expect(ok.reviewFlags).toEqual({ 't@x': 'before' });
+    (['early', 'hold'] as const).forEach((v) => {
+      const no = trustReviews(st, ['new@x'], { [reviewKey('ok', 't@x')]: v });
+      expect(statusOf(no, 't@x')).toBe('submitted');
+      expect(no.reviewFlags).toEqual({ 't@x': v });
+    });
   });
   it('R2F-3 이름만 적힌 연수 담당자를 찾는다', () => {
     expect(nameOnlyManagers({ training: { managers: { d1: [{ name: '가', email: 'a@x' }, { name: '나' }] } } }, 'd1').map((p) => p.name)).toEqual(['나']);
@@ -195,6 +245,9 @@ function fakeSp(o: { files: { [year: number]: IFile[] } | IFile[]; years?: numbe
         return undefined as unknown as T;
       }
       if (p.indexOf('associatedownergroup') >= 0) return { Id: 1 } as unknown as T;
+      // 사이트 구성원 그룹 = 21, 방문자 그룹 = 22
+      if (p.indexOf('associatedmembergroup') >= 0) return { Id: 21 } as unknown as T;
+      if (p.indexOf('associatedvisitorgroup') >= 0) return { Id: 22 } as unknown as T;
       const k = /getbytype\((\d)\)/.exec(p);
       if (k) return { Id: Number(k[1]) * 10 } as unknown as T;
       const f = byItem(p);
@@ -213,17 +266,20 @@ describe('R2F-1 권한 명단을 믿을 수 없으면 파일·폴더 권한을 �
   (['absent', 'untrusted', 'error'] as const).forEach((k) =>
     it(`명단 상태 ${k}`, async () => {
       roleKind(k);
+      // 읽기 오류는 '명단 옮기기'를 시키지 않는다(R3U-11)
+      const note = k === 'error' ? ROLES_READ_FAIL_NOTE : ROLES_WAIT_NOTE;
       const f = fakeSp({ files: { 2026: [{ id: '1', name: '학생 상세 1-1.xlsx', unique: true, roles: [{ PrincipalId: 1 }, person(7, 'other-admin@x')] }] }, years: [2026] });
       const a = await lockClassFiles(f.d, LOC, 2026, ['boss@x'], () => ['ga@x']);
-      expect(a).toMatchObject({ ok: false, waiting: true, error: ROLES_WAIT_NOTE });
+      expect(a).toMatchObject({ ok: false, waiting: true, error: note });
       const b = await lockAllClassFiles(f.d, LOC, 2026, ['boss@x'], () => ['ga@x']);
       expect(b).toMatchObject({ ok: false, waiting: true });
       const c = await syncCertFiles(f.d, 'D', 'CERT', ['boss@x']);
       expect(c).toMatchObject({ ok: false, waiting: true });
       const e = await secureCenterFolder(f.d, LOC, ['boss@x']);
-      expect(e).toMatchObject({ ok: false, error: ROLES_WAIT_NOTE });
+      expect(e).toMatchObject({ ok: false, error: note });
       expect(f.log).toEqual([]);
-      expect(classLockNote(a)!.text).toBe(ROLES_WAIT_NOTE);
+      expect(classLockNote(a)!.text).toBe(note);
+      if (k === 'error') expect(note).not.toContain('명단 옮기기');
     })
   );
   it('명단을 믿을 수 있으면 맞춘다', async () => {
@@ -284,12 +340,15 @@ describe('R2F-5 모든 학년도의 반 파일', () => {
 describe('R2C-4 앱이 넣은 사람만 뺀다', () => {
   const ITEM = { listId: 'L', listItemId: '5' };
   const ctx = async (f: { d: ICenterFolderDeps }): Promise<ReturnType<typeof siteCtx>> => siteCtx(f.d, 'https://s');
-  it('기록이 없는 파일(앞 버전이 잠금): 사람은 앱이 넣은 것으로 보고 빼지만 그룹·공유 링크는 둔다', async () => {
-    const f = fakeSp({ files: [{ id: '5', name: 'x', unique: true, roles: [{ PrincipalId: 1 }, person(7, 'boss@x'), person(9, 'old@x'), group(20, 'SharingLinks.abc'), group(21, '구성원')] }] });
+  it('기록이 없는 파일(앞 버전이 잠금): 사람은 앱이 넣은 것으로 보고 빼고, 사이트 구성원 그룹도 빼지만 다른 그룹·공유 링크는 둔다(R3C-2)', async () => {
+    const f = fakeSp({
+      files: [{ id: '5', name: 'x', unique: true, roles: [{ PrincipalId: 1 }, person(7, 'boss@x'), person(9, 'old@x'), group(20, 'SharingLinks.abc'), group(21, '구성원'), group(25, '학년부')] }]
+    });
     const r = await syncItemRights(f.d, await ctx(f), ITEM, ['boss@x']);
-    expect(r.removed).toEqual(['old@x']);
-    expect(r.kept).toEqual(['SharingLinks.abc', '구성원']);
-    expect(changes(f.log)).toEqual(["DELETE web/lists(guid'L')/items(5)/roleassignments/getbyprincipalid(9)"]);
+    expect(r.removed).toEqual(['old@x', '구성원']);
+    expect(r.kept).toEqual(['SharingLinks.abc', '학년부']);
+    expect(r.keptGroups).toBe(2);
+    expect(changes(f.log)).toEqual(["DELETE web/lists(guid'L')/items(5)/roleassignments/getbyprincipalid(9)", "DELETE web/lists(guid'L')/items(5)/roleassignments/getbyprincipalid(21)"]);
     expect(r.grants).toEqual([7]);
   });
   it('메일과 UPN이 다른 분은 SharePoint 사용자 id로 견줘 넣고 빼기를 되풀이하지 않는다', async () => {

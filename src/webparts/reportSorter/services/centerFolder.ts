@@ -29,7 +29,10 @@ export interface ISecureResult {
 
 /** 권한 명단을 아직 믿을 수 없어 파일·폴더 권한을 맞추지 않았을 때 안내(R2F-1) */
 export const ROLES_WAIT_NOTE =
-  "관리자·담당자 명단(권한 명단)을 아직 확인하지 못해 파일 권한은 그대로 두었습니다(지금 명단으로 맞추면 다른 관리자·담당자가 파일을 못 열게 될 수 있음). ⚙️ 관리 › 담당자·권한에서 명단을 확인한 뒤 이 화면을 다시 열면 맞춥니다.";
+  "관리자·담당자 명단(권한 명단)을 아직 확인하지 못해 파일 권한은 그대로 두었습니다(지금 명단으로 맞추면 다른 관리자·담당자가 파일을 못 열게 될 수 있음). 기본 관리자가 ⚙️ 관리 › 담당자·권한에서 '명단 옮기기 확인'을 누른 뒤 이 화면을 다시 열면 맞춥니다.";
+/** 권한 명단을 잠깐 읽지 못해 파일 권한을 맞추지 않았을 때(R3U-11: 옮기기를 시키지 않음) */
+export const ROLES_READ_FAIL_NOTE =
+  '관리자·담당자 명단(권한 명단)을 잠깐 읽지 못해 파일 권한은 그대로 두었습니다(지금 명단으로 맞추면 다른 관리자·담당자가 파일을 못 열게 될 수 있음). 잠시 뒤 이 화면을 다시 열어 주세요.';
 
 /**
  * 파일·폴더 권한을 맞춰도 되는지(R2F-1). 권한 명단을 읽어 믿을 수 있을 때만(record).
@@ -39,7 +42,8 @@ export const ROLES_WAIT_NOTE =
  */
 export function rolesNotReady(): string | undefined {
   const k = roleStatus().kind;
-  return k === 'absent' || k === 'untrusted' || k === 'error' ? ROLES_WAIT_NOTE : undefined;
+  if (k === 'error') return ROLES_READ_FAIL_NOTE;
+  return k === 'absent' || k === 'untrusted' ? ROLES_WAIT_NOTE : undefined;
 }
 
 const lower = (s?: string | null): string => String(s || '').trim().toLowerCase();
@@ -142,6 +146,7 @@ export async function secureCenterFolder(d: ICenterFolderDeps, loc: IStoreLocati
  * 폴더가 이미 따로 잠겨 있고(상속 끊김) 권한이 사이트 소유자 그룹과 관리자·담당자(allowed)뿐인지.
  * 사이트 소유자가 아닌 담당자는 권한을 맞추지 못하므로, 이미 이렇게 잠겨 있으면 그대로 써도 된다.
  * 권한 목록을 읽지 못하거나 다른 사람·그룹이 있으면 false(비밀번호를 두지 않음).
+ * 확인만 한다: 사이트에 사용자를 더하는 쓰기(ensureuser)는 하지 않는다(R3C-10).
  */
 export async function centerFolderLocked(d: ICenterFolderDeps, loc: IStoreLocation, allowed: string[]): Promise<boolean> {
   const want = allowed.map(lower).filter((x) => /@/.test(x));
@@ -162,9 +167,12 @@ export async function centerFolderLocked(d: ICenterFolderDeps, loc: IStoreLocati
     // 메일이 명단과 다른 사람(메일 ≠ UPN)은 SharePoint 사용자 id로 견준다(R2C-4)
     const odd = now.filter((r) => r.PrincipalId !== owner.Id && want.indexOf(mailOf(r)) < 0);
     if (!odd.length) return true;
+    // 확인만 하므로 사이트 사용자 목록에 더하지 않고(ensureuser 아님) 찾기만 한다. 못 찾으면 '모름' = 잠겼다고 보지 않음(R3C-10)
     const ids: number[] = [];
-    for (const mail of want.filter((m) => !now.some((r) => mailOf(r) === m)))
-      ids.push((await d.sp<{ Id: number }>(siteUrl, 'POST', 'web/ensureuser', { logonName: `i:0#.f|membership|${mail}` })).Id);
+    for (const mail of want.filter((m) => !now.some((r) => mailOf(r) === m))) {
+      const u = await d.sp<{ Id?: number }>(siteUrl, 'GET', `web/siteusers/getbyemail('${encodeURIComponent(mail.replace(/'/g, "''"))}')?$select=Id`).catch(() => undefined);
+      if (u && typeof u.Id === 'number') ids.push(u.Id);
+    }
     return odd.every((r) => ids.indexOf(r.PrincipalId) >= 0);
   } catch {
     return false;

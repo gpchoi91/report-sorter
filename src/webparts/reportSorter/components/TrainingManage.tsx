@@ -3,6 +3,7 @@ import { Checkbox, DefaultButton, MessageBar, MessageBarType, PrimaryButton, Pro
 import { safeUrl } from '../services/safeUrl';
 import styles from './ReportSorter.module.scss';
 import { friendlyError } from '../services/graph';
+import { IRoleStatus, roleStatus } from '../services/config';
 import { isoDate } from '../services/dates';
 import { audit } from '../services/audit';
 import { saveBlob, safeFileName, XLSX_TYPE } from '../services/download';
@@ -62,6 +63,8 @@ async function syncOpenCerts(ctx: ICtx, list: ITrainState[], alive: () => boolea
 
 /** '다시 확인 필요' 표시(현황표 칸·범례가 같은 기호, R2U-7) */
 export const RECHECK_ICON = '✔?';
+/** '확인 보류' 기호(현황표 칸·범례·꼬리표가 같게, R3C-1) */
+export const HOLD_ICON = '⏸';
 
 /** 선생님×연수 현황표 칸 색: 낸 칸은 초록, 필수 미제출은 빨강, 다시 요청은 노랑 */
 function cellClass(st: CertStatus, required: boolean): string {
@@ -274,21 +277,38 @@ export function zipDoneText(count: number, hint?: string): string {
 }
 
 /**
- * 확인 표시 꼬리표(R1U-10): 예전 담당자 확인·명단 보호 전 확인(인정) / 판정 보류(그대로) / 다시 확인 필요(인정 안 함).
+ * 확인 표시 꼬리표(R1U-10): 예전 담당자 확인·명단 보호 전 확인(인정) / 확인 보류·다시 확인 필요(인정 안 함, '제출'로 보임, R3C-1).
  * '다시 확인 필요'는 할 일이라 빨강이 아니라 노랑(R2U-7)
  */
 export function ReviewFlagNote({ flag, st }: { flag?: TrainFlag; st: CertStatus }): React.ReactElement {
   const done = st === 'ok' || st === 'redo';
   if (flag === 'past' && done) return <div className={styles.muted}>예전 담당자가 확인함</div>;
-  if (flag === 'before' && done) return <div className={styles.muted}>명단 보호 전에 남긴 확인</div>;
-  if (flag === 'hold' && done) return <div className={styles.muted}>담당자 명단 확인 전이라 판정을 미룸</div>;
-  if (flag === 'recheck' && st === 'submitted')
+  if (flag === 'before' && done) return <div className={styles.muted}>명단 보호 전에 남긴 확인(보호를 시작할 때 담당자)</div>;
+  if (flag === 'hold' && st === 'submitted') return <div className={styles.muted}>{HOLD_ICON} 확인 보류: 담당자 명단 확인 전이라 판정을 미룸</div>;
+  if ((flag === 'recheck' || flag === 'early') && st === 'submitted')
     return (
       <div className={styles.trWarnText}>
-        {RECHECK_ICON} 다시 확인 필요
+        {RECHECK_ICON} 다시 확인 필요{flag === 'early' ? ' (명단 보호 전 표시, 남긴 분을 확인할 수 없음)' : ''}
       </div>
     );
   return <></>;
+}
+
+/**
+ * 확인 보류 안내(R3C-1·R3U-11). 누가 무엇을 하면 풀리는지: 보호 전·믿지 못함 = 기본 관리자의 '명단 옮기기 확인',
+ * 읽기 실패 = 잠시 뒤 다시 열기
+ */
+export function holdNoteText(count: number, kind: IRoleStatus['kind']): string {
+  const head = `지금 담당자가 아닌 분이 남긴 연수증 확인 ${count}개는 '확인 보류'로 두고 확인 완료로 세지 않았습니다(그 선생님은 '제출'로 보입니다). `;
+  const tail = '급하면 연수증을 보고 지금 다시 \'확인\'을 눌러도 됩니다.';
+  if (kind === 'absent' || kind === 'untrusted')
+    return `${head}관리자·담당자 명단(권한 명단) 보호를 시작하기 전이라 그때 담당자였는지 확인할 수 없기 때문입니다. 기본 관리자가 ⚙️ 관리 › 담당자·권한에서 '명단 옮기기 확인'을 누르면 다시 판정합니다. ${tail}`;
+  return `${head}관리자·담당자 명단(권한 명단)이나 그 판 기록을 잠깐 읽지 못했기 때문입니다. 잠시 뒤 이 화면을 다시 열어 주세요. ${tail}`;
+}
+
+/** 이름만 적힌 연수 담당자 안내(R3U-4: 연수 담당자는 이 화면의 '👥 담당자 변경'에서 바꿈) */
+export function nameOnlyText(names: string[]): string {
+  return `이 부서 연수 담당자 중 ${names.join(', ')} 선생님은 메일 없이 이름만 적혀 있어 확인 표시를 인정할 수 없습니다. 부서 이름 아래 '👥 담당자 변경'에서 메일이 있는 선생님으로 다시 골라 주세요(관리자·이 부서 담당자).`;
 }
 
 // ---------------------------------------------------------------- 연수 하나: 선생님별 현황
@@ -319,7 +339,7 @@ function TrainingDetail({ ctx, s, onEdit, onRemoved }: { ctx: ICtx; s: ITrainSta
     });
   const todo = remindTargets(s, rows, ctx.myEmail);
   const label = (r: IRow): string => showName(r, rows);
-  const holdCount = Object.keys(s.reviewFlags || {}).filter((k) => s.reviewFlags![k] === 'hold').length;
+  const holdCount = s.heldReviews || 0;
   const nameOnly = nameOnlyManagers(ctx.settings, t.deptId);
   // 연수증 파일을 올린 분·관리자·담당자만 보게 맞춘다(U-4, 사이트 소유자만 됨). 연수마다 이 화면을 열 때 한 번
   const [lockNote, setLockNote] = React.useState<string | undefined>();
@@ -491,7 +511,7 @@ function TrainingDetail({ ctx, s, onEdit, onRemoved }: { ctx: ICtx; s: ITrainSta
         return { path: f.name, data };
       });
       setStep({ text: 'zip으로 묶는 중...' });
-      const hint = saveBlob(await buildZip(out), `${safeFileName(`${t.year}학년도 ${t.deptName} ${t.no}. ${t.title} 연수증`)}.zip`);
+      const hint = saveBlob(await buildZip(out), `${safeFileName(`${t.year}학년도 ${t.deptName} ${t.no}. ${t.title} 연수증`)}.zip`, { note: false });
       setMsg({ ok: true, text: zipDoneText(out.length, hint) });
       audit('training', '연수증 zip 받음', out.length, t.title.slice(0, 40));
     } catch (e) {
@@ -613,17 +633,17 @@ function TrainingDetail({ ctx, s, onEdit, onRemoved }: { ctx: ICtx; s: ITrainSta
       )}
       {!!s.untrustedReviews && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginBottom: 8 } }}>
-          연수증 &apos;확인&apos; 표시 {s.untrustedReviews}개는 관리자·이 부서 연수 담당자가 남긴 것인지 확인할 수 없어(본인이 남긴 표시, 남길 때 관리자·이 부서 담당자가 아니었던 분의 표시 등) 인정하지 않았습니다. 그 선생님은 &apos;제출&apos;에 &apos;다시 확인 필요&apos;로 보입니다. 연수증을 보고 다시 &apos;확인&apos;을 눌러 주세요.
+          연수증 &apos;확인&apos; 표시 {s.untrustedReviews}개는 관리자·이 부서 연수 담당자가 남긴 것인지 확인할 수 없어(본인이 남긴 표시, 남길 때 관리자·이 부서 담당자가 아니었던 분의 표시, 명단 보호 전 표시 중 남긴 분을 확인할 수 없는 것 등) 인정하지 않았습니다. 그 선생님은 &apos;제출&apos;에 &apos;다시 확인 필요&apos;로 보입니다. 연수증을 보고 다시 &apos;확인&apos;을 눌러 주세요.
         </MessageBar>
       )}
       {holdCount > 0 && (
         <MessageBar messageBarType={MessageBarType.info} isMultiline styles={{ root: { marginBottom: 8 } }}>
-          관리자·담당자 명단(권한 명단)을 아직 확인하지 못해, 지금 담당자가 아닌 분이 남긴 확인 {holdCount}개는 판정을 미루고 그대로 보입니다. 명단을 확인한 뒤 다시 열면 맞게 보입니다.
+          {holdNoteText(holdCount, roleStatus().kind)}
         </MessageBar>
       )}
       {nameOnly.length > 0 && (ctx.admin || canManage) && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginBottom: 8 } }}>
-          이 부서 연수 담당자 중 {nameOnly.map((p) => p.name).join(', ')} 선생님은 메일 없이 이름만 적혀 있어 확인 표시를 인정할 수 없습니다. 관리자가 ⚙️ 관리 › 담당자·권한에서 메일이 있는 선생님으로 다시 골라 주세요.
+          {nameOnlyText(nameOnly.map((p) => p.name))}
         </MessageBar>
       )}
       {(t.remindDates || []).some((d) => d >= ctx.today) && !t.closed && (
@@ -963,10 +983,16 @@ function DeptMatrix({ ctx, dept, items, onPick }: { ctx: ICtx; dept: ITrainDept;
                       </td>
                     );
                   const st = statusOf(s, r.email);
-                  const recheck = st === 'submitted' && !!s.reviewFlags && s.reviewFlags[r.email] === 'recheck';
+                  const flag = st === 'submitted' && s.reviewFlags ? s.reviewFlags[r.email] : undefined;
+                  const recheck = flag === 'recheck' || flag === 'early';
+                  const hold = flag === 'hold';
                   return (
-                    <td key={s.t.id} className={recheck ? styles.trCellWarn : cellClass(st, s.t.required)} title={recheck ? `${STATUS_LABEL[st]} · 다시 확인 필요` : STATUS_LABEL[st]}>
-                      {recheck ? RECHECK_ICON : needsAction(st) && !s.t.required ? '○' : STATUS_ICON[st]}
+                    <td
+                      key={s.t.id}
+                      className={recheck ? styles.trCellWarn : cellClass(st, s.t.required)}
+                      title={recheck ? `${STATUS_LABEL[st]} · 다시 확인 필요` : hold ? `${STATUS_LABEL[st]} · 확인 보류` : STATUS_LABEL[st]}
+                    >
+                      {recheck ? RECHECK_ICON : hold ? HOLD_ICON : needsAction(st) && !s.t.required ? '○' : STATUS_ICON[st]}
                     </td>
                   );
                 })}
@@ -990,7 +1016,7 @@ function DeptMatrix({ ctx, dept, items, onPick }: { ctx: ICtx; dept: ITrainDept;
       </div>
       <p className={`${styles.muted} ${styles.trLegend}`}>
         <span className={styles.trLgOk}>✔ 제출</span> <span className={styles.trLgOk}>✅ 확인 완료</span> <span className={styles.trLgBad}>✖ 필수 미제출</span> <span>○ 선택 미제출</span>{' '}
-        <span className={styles.trLgWarn}>↩️ 다시 요청</span> <span className={styles.trLgWarn}>{RECHECK_ICON} 다시 확인 필요</span> <span>➖ 해당 없음</span> <span>– 대상 아님</span>
+        <span className={styles.trLgWarn}>↩️ 다시 요청</span> <span className={styles.trLgWarn}>{RECHECK_ICON} 다시 확인 필요</span> <span>{HOLD_ICON} 확인 보류</span> <span>➖ 해당 없음</span> <span>– 대상 아님</span>
         <span>연수 이름을 누르면 그 연수 현황으로 갑니다.</span>
       </p>
     </div>
