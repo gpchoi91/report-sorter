@@ -9,7 +9,7 @@ import {
 import { app } from '@microsoft/teams-js';
 import { ITokenProvider } from '../src/webparts/reportSorter/services/graph';
 
-/** 예전부터 로그인 때 받던 권한(채널 권한에 아직 동의하지 않은 학교도 이것만으로 조용히 로그인된다) */
+/** 로그인 때 받는 권한(모든 선생님). 채널 권한은 넣지 않는다(R3U-3·R3F-8) */
 export const BASE_GRAPH_SCOPES = [
   'https://graph.microsoft.com/User.Read',
   'https://graph.microsoft.com/User.ReadBasic.All',
@@ -22,8 +22,10 @@ export const BASE_GRAPH_SCOPES = [
 ];
 
 /**
- * 채널 글쓰기·팀/채널 고르기 권한(W-48: 주간 계획 채널 올리기, 학적변동 채널 알림).
- * 로그인할 때 함께 받아 두어, 기능을 쓰는 중간에 동의 창(팝업 차단에 걸리기 쉬움)이 뜨지 않게 한다. REQUIRED_SCOPES(관리 화면 권한 목록)와 같다
+ * 채널 글쓰기·팀/채널 고르기 권한(W-48: 주간 계획 채널 올리기, 학적변동 채널 알림). REQUIRED_SCOPES(관리 화면 권한 목록)와 같다.
+ * 로그인 때는 받지 않고, 채널에 올리거나 채널을 고를 때만 따로 받는다(services/enrollment CHANNEL_SCOPES → getTokenFor).
+ * 전에는 로그인 때 함께 받아, 관리자 동의가 없는 학교에서는 올린 날 모든 선생님께 영어 동의 창이 뜨고
+ * '거절'·창 닫기면 로그인 자체가 실패했다(R3U-3·R3F-8). 관리자가 미리 동의해 두면 창 없이 조용히 받는다.
  */
 export const CHANNEL_GRAPH_SCOPES = [
   'https://graph.microsoft.com/ChannelMessage.Send',
@@ -31,8 +33,28 @@ export const CHANNEL_GRAPH_SCOPES = [
   'https://graph.microsoft.com/Channel.ReadBasic.All'
 ];
 
-/** 로그인 때 받는 권한 전부 */
-export const GRAPH_SCOPES = [...BASE_GRAPH_SCOPES, ...CHANNEL_GRAPH_SCOPES];
+/** 로그인·보통 Graph 호출에 쓰는 권한(채널 권한 없음) */
+export const GRAPH_SCOPES = BASE_GRAPH_SCOPES;
+
+/** 이 권한 묶음에 채널 권한이 들어 있는지(동의 창 앞 안내용) */
+export function wantsChannel(scopes: string[]): boolean {
+  const ch = CHANNEL_GRAPH_SCOPES.map((x) => x.toLowerCase());
+  return scopes.some((x) => ch.indexOf(String(x).toLowerCase()) >= 0);
+}
+
+/** 채널 권한 동의 창을 띄우기 직전 안내(화면 위 막대) */
+export const CHANNEL_CONSENT_NOTICE =
+  "채널에 올리거나 채널을 고르려면 Microsoft 권한 확인 창이 한 번 뜹니다(영어일 수 있음). 창에서 '동의'(Accept)를 눌러 주세요. 창이 안 보이면 브라우저 주소창 오른쪽에서 팝업을 허용해 주세요.";
+
+/** 채널 권한 확인 창에서 '동의'를 누르지 않았거나 창을 닫았을 때(그 기능만 멈춤, 로그인은 그대로) */
+export const CHANNEL_DECLINED_TEXT =
+  "Microsoft 권한 확인 창에서 '동의'를 누르지 않아(또는 창이 닫혀) 채널에 올리지 않았습니다. 다른 기능은 그대로 쓸 수 있습니다. 채널에 올리려면 같은 단추를 다시 누르고 창에서 '동의'(Accept)를 눌러 주세요.";
+
+/** 권한 확인 창에서 '동의'를 누르지 않았는지(거절 AADSTS65004·access_denied, 창 닫기 user_cancelled) */
+export function isDeclined(e: unknown): boolean {
+  const err = (e || {}) as { errorCode?: string; message?: string; subError?: string };
+  return /AADSTS65004|access_denied|user_cancelled|consent_declined/i.test(`${err.errorCode || ''} ${err.subError || ''} ${err.message || ''}`);
+}
 
 /** 관리자 동의가 필요하거나 아직 동의하지 않은 권한 때문에 실패했는지 */
 export function isConsentError(e: unknown): boolean {
@@ -64,6 +86,8 @@ export function authErrorText(e: unknown): string {
   const err = (e || {}) as { errorCode?: string; message?: string };
   const all = `${err.errorCode || ''} ${err.message || String(e)}`;
   if (/popup_window_error|empty_window_error|popup.*block/i.test(all)) return '로그인 창(팝업)이 막혔습니다. 브라우저 주소창 오른쪽에서 팝업을 허용한 뒤 [다시 로그인]을 눌러 주세요.';
+  if (/AADSTS65004|access_denied|consent_declined/i.test(all))
+    return "Microsoft 권한 확인 창에서 '동의'를 누르지 않아 멈췄습니다. 다시 하려면 같은 단추를 누르고 창에서 '동의'(Accept)를 눌러 주세요. 계속 안 되면 관리자에게 알려 주세요.";
   if (/user_cancelled/i.test(all)) return '로그인 창이 닫혔습니다. [다시 로그인]을 눌러 주세요.';
   if (/interaction_in_progress/i.test(all)) return '다른 로그인 창이 이미 열려 있습니다. 그 창을 마친 뒤 다시 해 주세요.';
   if (/consent|AADSTS65001|AADSTS90094/i.test(all)) return '관리자 동의가 필요한 권한이 있습니다. 관리자에게 알려 주세요.';
@@ -101,6 +125,8 @@ export class MsalTokenProvider implements ITokenProvider {
   private pending: { key: string; p: Promise<AuthenticationResult> } | undefined;
   /** 조용한 로그인이 안 되어 '다시 로그인'이 필요할 때 알릴 곳 */
   private needLogin = new Set<() => void>();
+  /** 추가 권한(채널) 동의 창을 띄우기 직전·끝난 뒤 알릴 곳(화면 위 안내 막대). text가 없으면 막대를 닫음 */
+  private consent = new Set<(text: string | undefined) => void>();
 
   private constructor(private pca: IPublicClientApplication, private loginHint?: string, private inTeams = false) {
     // NAA(특히 모바일 Teams)에서는 Teams가 아는 계정을 loginHint로 찾아야 조용한 로그인이 된다
@@ -136,6 +162,24 @@ export class MsalTokenProvider implements ITokenProvider {
     };
   }
 
+  /** 채널 권한 동의 창 안내를 들을 곳(text가 있으면 보이고, undefined면 닫는다). 돌려준 함수로 그만 듣는다 */
+  public onConsentNotice(fn: (text: string | undefined) => void): () => void {
+    this.consent.add(fn);
+    return () => {
+      this.consent.delete(fn);
+    };
+  }
+
+  private tellConsent(text: string | undefined): void {
+    this.consent.forEach((f) => {
+      try {
+        f(text);
+      } catch {
+        /* 알림 실패는 무시 */
+      }
+    });
+  }
+
   /** 로그인·동의 창은 한 번에 하나만(같은 요청이면 함께 기다리고, 다른 요청이면 앞 창이 끝난 뒤) */
   private async interact(key: string, fn: () => Promise<AuthenticationResult>): Promise<AuthenticationResult> {
     const cur = this.pending;
@@ -160,14 +204,8 @@ export class MsalTokenProvider implements ITokenProvider {
           ? this.pca.acquireTokenPopup({ scopes, loginHint: this.loginHint })
           : this.pca.loginPopup({ scopes, loginHint: this.loginHint, prompt: 'select_account' })
       );
-    let r: AuthenticationResult;
-    try {
-      r = await open(GRAPH_SCOPES);
-    } catch (e) {
-      // 채널 권한에 관리자 동의가 아직 없는 학교: 예전 권한만으로 로그인(채널 기능을 쓸 때 다시 동의를 묻는다)
-      if (!isConsentError(e)) throw e;
-      r = await open(BASE_GRAPH_SCOPES);
-    }
+    // 채널 권한은 여기서 받지 않는다: 채널 기능을 쓰는 분만 그때 동의(R3U-3). 거절·창 닫기가 로그인을 막지 않게
+    const r = await open(GRAPH_SCOPES);
     this.account = r.account || undefined;
     if (this.account) this.pca.setActiveAccount(this.account);
   }
@@ -190,11 +228,19 @@ export class MsalTokenProvider implements ITokenProvider {
       if (!this.account) throw new InteractionRequiredAuthError('no_account');
       return (await this.pca.acquireTokenSilent({ ...req, account: this.account })).accessToken;
     } catch {
+      // 채널 권한을 처음 받는 때(관리자 동의가 없는 학교): 영어 동의 창이 무엇인지 화면 위에 미리 알린다(R3U-3)
+      const channel = wantsChannel(scopes);
+      if (channel) this.tellConsent(CHANNEL_CONSENT_NOTICE);
       try {
         const r = await this.interact(`for:${scopes.join(' ')}`, () => this.pca.acquireTokenPopup(req));
         this.remember(r.account);
+        if (channel) this.tellConsent(undefined);
         return r.accessToken;
       } catch (x) {
+        // 거절·창 닫기: 로그인은 그대로 두고 이 기능만 멈춘다(안내 막대는 닫음, 오류 글이 까닭을 알림)
+        if (channel) this.tellConsent(undefined);
+        // 상태 번호는 붙이지 않는다(403이면 화면이 '팀 구성원인지 확인'처럼 엉뚱하게 안내함)
+        if (channel && isDeclined(x)) throw Object.assign(new Error(CHANNEL_DECLINED_TEXT), { plain: true, errorCode: (x as { errorCode?: string }).errorCode });
         throw authError(x);
       }
     }
@@ -207,28 +253,19 @@ export class MsalTokenProvider implements ITokenProvider {
   }
 
   public async getToken(_resource?: string, forceRefresh?: boolean): Promise<string> {
+    // 보통 호출은 로그인 권한만(채널 권한은 getTokenFor로 따로, R3U-3)
     const req = { scopes: GRAPH_SCOPES, loginHint: this.loginHint };
-    // 채널 권한(W-48)에 아직 동의하지 않은 학교도 예전 권한만으로 조용히 이어 쓴다
-    const tries = [GRAPH_SCOPES, BASE_GRAPH_SCOPES];
     if (this.account) {
-      for (const scopes of tries) {
-        try {
-          return (await this.pca.acquireTokenSilent({ ...req, scopes, account: this.account, forceRefresh: !!forceRefresh })).accessToken;
-        } catch (e) {
-          if (this.signingOut) throw e;
-          /* 다음 권한 묶음, 그다음 아래에서 다시 시도 */
-        }
+      try {
+        return (await this.pca.acquireTokenSilent({ ...req, account: this.account, forceRefresh: !!forceRefresh })).accessToken;
+      } catch (e) {
+        if (this.signingOut) throw e;
+        /* 아래에서 다시 시도 */
       }
     }
     if (this.signingOut) throw authError(new InteractionRequiredAuthError('signed_out'), 401);
     try {
-      let r: AuthenticationResult;
-      try {
-        r = await this.pca.ssoSilent(req);
-      } catch (e) {
-        if (!isConsentError(e)) throw e;
-        r = await this.pca.ssoSilent({ ...req, scopes: BASE_GRAPH_SCOPES });
-      }
+      const r = await this.pca.ssoSilent(req);
       this.remember(r.account);
       return r.accessToken;
     } catch (e) {

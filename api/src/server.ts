@@ -13,7 +13,7 @@ import { IStore, storeFromEnv } from './blob';
 import { IKeyRecord, KeyBook, TOUCH_EVERY_MS } from './keys';
 import { IAuthConfig, ITokenResult, RefreshTokenProvider, authorizeUrl, newPkce, redeemCode, redeemRefresh, tokenClaims } from './msauth';
 import { KeyRole, hashKey, newId, roleOfKey, sameText, seal, tokenKeyFrom, unseal } from './secret';
-import { ICtx, appConfig, buildCtx, forgetAppData, publicError, serial } from './context';
+import { ICtx, appConfig, buildCtx, forgetAppData, publicError, serial, withOpDeadline } from './context';
 import { ApiError, OPS, allowedOps, findOp, opAllowed } from './ops';
 import { IOpInfo, handleRpc } from './mcp';
 import { openApi } from './openapi';
@@ -24,6 +24,7 @@ import { isTestEnv } from '../../src/webparts/reportSorter/services/env';
 import { clearTeacherCache, loadTeacherList, teacherSource } from '../../src/webparts/reportSorter/services/teachers';
 import { clearScheduleCache } from '../../src/webparts/reportSorter/services/scheduleSource';
 import { APP_VERSION } from '../../src/webparts/reportSorter/services/version';
+import { ITokenProvider } from '../../src/webparts/reportSorter/services/graph';
 
 /** 빌드 때 넣는 '앱 버전+커밋'(api/build.mjs). 없으면(시험·내 컴퓨터) 앱 버전-dev */
 declare const RS_BUILD: string | undefined;
@@ -70,7 +71,7 @@ interface IHooks {
 /** 실제 작업 실행(runOp)의 부품. 시험에서 가짜 앱 자료로 바꿔 끼워 진짜 권한 확인 경로를 돌린다 */
 interface IRealParts {
   /** 요청 환경(그 키의 선생님으로 로그인한 Graph + 앱 자료) */
-  ctxFor(role: KeyRole, who: string, tokens: RefreshTokenProvider): Promise<ICtx>;
+  ctxFor(role: KeyRole, who: string, tokens: ITokenProvider): Promise<ICtx>;
   /** 이 계정이 지금도 앱 선생님 명단에 있는지 */
   inRoster(ctx: ICtx): Promise<boolean>;
 }
@@ -313,84 +314,91 @@ function realHooks(book: KeyBook, auth: IAuthConfig, parts: IRealParts, sweep: (
         if (!ctx.access.admin && !(await parts.inRoster(ctx))) throw new ApiError(403, '앱 선생님 명단에 있는 계정만 키를 만들 수 있습니다.');
         return { email: ctx.myEmail, name: ctx.data.me.displayName, oid: ctx.data.me.id, admin: !!ctx.access.admin };
       }),
-    runOp: (rec, hash, name, args) =>
-      serial(async () => {
-        freshCaches();
-        let entry = providers[hash];
-        if (!entry) {
-          const found = await book.findByHash(hash);
-          if (!found) throw new ApiError(401, '지워진 키입니다.');
-          const made: IProviderEntry = { p: undefined as unknown as RefreshTokenProvider, rec: found.record };
-          made.p = new RefreshTokenProvider(auth, found.refreshToken, (rt) => (made.pending = rt));
-          entry = providers[hash] = made;
-        }
-        const e = entry;
-        // 새 리프레시 토큰은 하루에 한 번만 저장. 그새 지운 키면 되살리지 않고 잊는다
-        const save = async (): Promise<void> => {
-          if (!e.pending) return;
-          if (Date.now() - Date.parse(e.rec.savedAt) < ROTATE_AFTER_MS) return;
-          const rt = e.pending;
-          e.pending = undefined;
-          if (!(await book.rotate(hash, rt))) return forget(hash);
-          e.rec = { ...e.rec, savedAt: new Date().toISOString() };
-        };
-        const op = name === 'ops' ? undefined : findOp(name);
-        if (name !== 'ops' && !op) throw new ApiError(404, `'${name}' 작업은 없습니다. GET /v1/ops 로 목록을 보세요.`);
-        // 관리자 작업은 '지금도' 관리자인지 앱 자료를 새로 읽어 본다(10분 묶음 자료를 쓰면 관리자에서 빠져도 10분 동안 됨)
-        if (op && op.level === 'admin') forgetAppData();
-        try {
-          const ctx = await parts.ctxFor(rec.role, hash, e.p);
-          // 선생님 명단에서 빠진 계정(전출·퇴직·기간제 끝)은 키를 만든 뒤라도 못 쓴다(관리자는 앱 관리자 판정으로)
-          if (!ctx.access.admin) {
-            const c = roster[hash];
-            if (!c || Date.now() - c.at > ROSTER_TTL_MS) {
-              let ok: boolean;
-              try {
-                ok = await parts.inRoster(ctx);
-              } catch (err) {
-                if (!c) {
-                  console.error('[rs-api] 선생님 명단 읽기 실패:', (err as Error).message);
-                  throw new ApiError(503, '선생님 명단을 읽지 못했습니다. 잠시 뒤에 다시 해 주세요.');
+    runOp: (rec, hash, name, args) => {
+      // 읽기 작업은 받은 때부터 시간 한도까지만 한다(R3F-7): 줄에서 오래 기다렸거나 요청 과다로 늦어지면
+      // 504를 받은 뒤에도 계속 Graph를 부르며 다른 선생님 요청을 막지 않게. 쓰기는 끝까지(504 뒤 다시 보내면 결과를 돌려줌)
+      const op0 = name === 'ops' ? undefined : findOp(name);
+      const until = op0 && op0.write ? undefined : Date.now() + opLimitMs();
+      return serial(() =>
+        withOpDeadline(until, async () => {
+          freshCaches();
+          let entry = providers[hash];
+          if (!entry) {
+            const found = await book.findByHash(hash);
+            if (!found) throw new ApiError(401, '지워진 키입니다.');
+            const made: IProviderEntry = { p: undefined as unknown as RefreshTokenProvider, rec: found.record };
+            made.p = new RefreshTokenProvider(auth, found.refreshToken, (rt) => (made.pending = rt));
+            entry = providers[hash] = made;
+          }
+          const e = entry;
+          // 새 리프레시 토큰은 하루에 한 번만 저장. 그새 지운 키면 되살리지 않고 잊는다
+          const save = async (): Promise<void> => {
+            if (!e.pending) return;
+            if (Date.now() - Date.parse(e.rec.savedAt) < ROTATE_AFTER_MS) return;
+            const rt = e.pending;
+            e.pending = undefined;
+            if (!(await book.rotate(hash, rt))) return forget(hash);
+            e.rec = { ...e.rec, savedAt: new Date().toISOString() };
+          };
+          const op = name === 'ops' ? undefined : findOp(name);
+          if (name !== 'ops' && !op) throw new ApiError(404, `'${name}' 작업은 없습니다. GET /v1/ops 로 목록을 보세요.`);
+          // 관리자 작업은 '지금도' 관리자인지 앱 자료를 새로 읽어 본다(10분 묶음 자료를 쓰면 관리자에서 빠져도 10분 동안 됨)
+          if (op && op.level === 'admin') forgetAppData();
+          try {
+            const ctx = await parts.ctxFor(rec.role, hash, e.p);
+            // 선생님 명단에서 빠진 계정(전출·퇴직·기간제 끝)은 키를 만든 뒤라도 못 쓴다(관리자는 앱 관리자 판정으로)
+            if (!ctx.access.admin) {
+              const c = roster[hash];
+              if (!c || Date.now() - c.at > ROSTER_TTL_MS) {
+                let ok: boolean;
+                try {
+                  ok = await parts.inRoster(ctx);
+                } catch (err) {
+                  if (!c) {
+                    console.error('[rs-api] 선생님 명단 읽기 실패:', (err as Error).message);
+                    throw new ApiError(503, '선생님 명단을 읽지 못했습니다. 잠시 뒤에 다시 해 주세요.');
+                  }
+                  ok = c.ok;
                 }
-                ok = c.ok;
+                roster[hash] = { at: Date.now(), ok };
               }
-              roster[hash] = { at: Date.now(), ok };
+              if (!roster[hash].ok) throw new ApiError(403, '이 키를 만든 계정이 지금 앱 선생님 명단에 없습니다(전출·퇴직 등). 명단에 다시 들어가면 쓸 수 있고, 필요 없는 키는 지워 주세요.');
             }
-            if (!roster[hash].ok) throw new ApiError(403, '이 키를 만든 계정이 지금 앱 선생님 명단에 없습니다(전출·퇴직 등). 명단에 다시 들어가면 쓸 수 있고, 필요 없는 키는 지워 주세요.');
+            if (op) {
+              const allowed = opAllowed(ctx, op);
+              if (!allowed.ok) throw new ApiError(allowed.status, allowed.why);
+            }
+            if (name === 'admin-keys') return (await book.listWithUse()).map(({ hash: _h, ...k }) => k);
+            if (name === 'admin-key-revoke') {
+              const id = String(args.id || '').trim();
+              if (!id) throw new ApiError(400, "'id' 값이 필요합니다.");
+              const gone = await book.revoke(id);
+              if (!gone) throw new ApiError(404, '그 id의 키가 없습니다. 목록에서 빠진 키는 admin-keys-reconcile(fix=true)로 목록에 넣은 뒤 지워 주세요.');
+              Object.keys(providers).forEach((h) => h.startsWith(id) && forget(h));
+              return { revoked: gone };
+            }
+            if (name === 'admin-keys-reconcile') {
+              const fix = args.fix === true || /^(true|1|yes|예|네)$/i.test(String(args.fix || ''));
+              const r = await book.reconcile(fix);
+              const swept = await sweep(true).catch(() => 0);
+              return {
+                ...r,
+                swept,
+                note: r.orphans.length
+                  ? fix
+                    ? '목록에서 빠졌던 키를 다시 넣었습니다. admin-keys에서 보고 admin-key-revoke로 지울 수 있습니다.'
+                    : '목록에서 빠진 키가 있습니다. fix=true로 다시 부르면 목록에 넣습니다.'
+                  : '목록에서 빠진 키가 없습니다.'
+              };
+            }
+            if (name === 'ops') return allowedOps(ctx).map((o) => ({ name: o.name, summary: o.summary, write: !!o.write, params: o.params || {} }));
+            return await (op as NonNullable<typeof op>).run(ctx, args);
+          } finally {
+            await save().catch(() => undefined);
           }
-          if (op) {
-            const allowed = opAllowed(ctx, op);
-            if (!allowed.ok) throw new ApiError(allowed.status, allowed.why);
-          }
-          if (name === 'admin-keys') return (await book.listWithUse()).map(({ hash: _h, ...k }) => k);
-          if (name === 'admin-key-revoke') {
-            const id = String(args.id || '').trim();
-            if (!id) throw new ApiError(400, "'id' 값이 필요합니다.");
-            const gone = await book.revoke(id);
-            if (!gone) throw new ApiError(404, '그 id의 키가 없습니다. 목록에서 빠진 키는 admin-keys-reconcile(fix=true)로 목록에 넣은 뒤 지워 주세요.');
-            Object.keys(providers).forEach((h) => h.startsWith(id) && forget(h));
-            return { revoked: gone };
-          }
-          if (name === 'admin-keys-reconcile') {
-            const fix = args.fix === true || /^(true|1|yes|예|네)$/i.test(String(args.fix || ''));
-            const r = await book.reconcile(fix);
-            const swept = await sweep(true).catch(() => 0);
-            return {
-              ...r,
-              swept,
-              note: r.orphans.length
-                ? fix
-                  ? '목록에서 빠졌던 키를 다시 넣었습니다. admin-keys에서 보고 admin-key-revoke로 지울 수 있습니다.'
-                  : '목록에서 빠진 키가 있습니다. fix=true로 다시 부르면 목록에 넣습니다.'
-                : '목록에서 빠진 키가 없습니다.'
-            };
-          }
-          if (name === 'ops') return allowedOps(ctx).map((o) => ({ name: o.name, summary: o.summary, write: !!o.write, params: o.params || {} }));
-          return await (op as NonNullable<typeof op>).run(ctx, args);
-        } finally {
-          await save().catch(() => undefined);
-        }
-      })
+        })
+      );
+    }
   };
 }
 
@@ -485,7 +493,31 @@ export function createServer(deps: IServerDeps): http.Server {
     });
     return Promise.race([p, t]).finally(() => timer && clearTimeout(timer));
   };
-  function runGuarded(found: { record: IKeyRecord; hash: string }, name: string, args: Record<string, unknown>, idem?: string): Promise<unknown> {
+  /**
+   * 답을 받기 전에 연결이 끊긴 요청(부르는 쪽 시간 제한이 서버보다 짧음, 앞단이 먼저 끊음, 망 끊김)도 504처럼 '결과를 못 받음'으로 둔다(R3C-5).
+   * 그래야 같은 요청을 다시 보내면 새로 하지 않고 앞 결과를 받는다(채팅이 두 번 가지 않게)
+   */
+  const waiting = new WeakMap<http.ServerResponse, IRun[]>();
+  const lateOnClose = (r: IRun, res?: http.ServerResponse): void => {
+    if (!res) return;
+    if (res.destroyed) {
+      if (!res.writableFinished) r.late = true;
+      return;
+    }
+    // MCP 묶음 요청은 한 연결에 작업이 여럿이라 듣기는 하나만 단다
+    const list = waiting.get(res);
+    if (list) {
+      list.push(r);
+      return;
+    }
+    const mine = [r];
+    waiting.set(res, mine);
+    res.once('close', () => {
+      if (!res.writableFinished) mine.forEach((x) => (x.late = true));
+      waiting.delete(res);
+    });
+  };
+  function runGuarded(found: { record: IKeyRecord; hash: string }, name: string, args: Record<string, unknown>, idem?: string, res?: http.ServerResponse): Promise<unknown> {
     const op = findOp(name);
     if (!op || !op.write) return limited(hooks.runOp(found.record, found.hash, name, args), false);
     const now = Date.now();
@@ -501,6 +533,7 @@ export function createServer(deps: IServerDeps): http.Server {
     if (prev && (prev.idem || prev.late)) {
       // 결과를 못 받은 요청의 다시 보내기: 끝났으면 앞 결과를 한 번 주고 잊는다(그 뒤 같은 요청은 새 작업)
       if (prev.done && !prev.idem) runs.delete(key);
+      else lateOnClose(prev, res);
       return limited(prev.p, true, prev);
     }
     const r: IRun = { p: Promise.resolve(), done: false, late: false, idem: !!idem, sum, at: now };
@@ -512,6 +545,7 @@ export function createServer(deps: IServerDeps): http.Server {
     // 실패한 작업은 기억하지 않는다(다시 하면 새로)
     r.p.catch(() => runs.get(key) === r && runs.delete(key));
     runs.set(key, r);
+    lateOnClose(r, res);
     return limited(r.p, true, r);
   }
   const idemKey = (req: http.IncomingMessage): string | undefined => {
@@ -741,7 +775,7 @@ export function createServer(deps: IServerDeps): http.Server {
         return send(res, 200, {
           ok: true,
           email: pend.email,
-          keys: mine.map((k) => ({ id: k.id, role: k.role, label: k.label, createdAt: k.createdAt, lastUsedAt: k.lastUsedAt, connector: k.via === 'connector' }))
+          keys: mine.map((k) => ({ id: k.id, role: k.role, label: k.label, createdAt: k.createdAt, lastUsedAt: k.lastUsedAt, connector: k.via === 'connector', ...(k.legacy ? { legacy: true } : {}) }))
         });
       }
       const kid = String(body.id || '').trim();
@@ -945,7 +979,7 @@ export function createServer(deps: IServerDeps): http.Server {
         version: API_VERSION,
         exists: (n: string) => !!findOp(n),
         listOps: () => watch(async () => (await runGuarded(found, 'ops', {})) as IOpInfo[]),
-        runOp: (n: string, a: Record<string, unknown>) => watch(() => runGuarded(found, n, a))
+        runOp: (n: string, a: Record<string, unknown>) => watch(() => runGuarded(found, n, a, undefined, res))
       };
       const list = Array.isArray(msg) ? msg : [msg];
       const out: Record<string, unknown>[] = [];
@@ -1006,7 +1040,7 @@ export function createServer(deps: IServerDeps): http.Server {
       if (op && op.secret && op.secret.some((k) => url.searchParams.has(k))) return fail(res, 400, `'${op.secret.join("', '")}'은(는) 주소에 넣지 말고 본문(JSON)으로 보내 주세요.`);
       const args: Record<string, unknown> = Object.fromEntries(url.searchParams);
       if (method === 'POST') Object.assign(args, await readBody(req, (op && op.maxBody) || MAX_BODY));
-      const result = await runGuarded(found, name, args, idemKey(req));
+      const result = await runGuarded(found, name, args, idemKey(req), res);
       return send(res, 200, { ok: true, result });
     }
 

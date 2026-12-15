@@ -7,7 +7,8 @@ import { DEFAULT_CONFIG, IAppConfig, IAppData, envConfig, featureState, isAdmin,
 import { initUserData, stopUserSave } from '../../src/webparts/reportSorter/services/store';
 import { initAudit, stopAudit } from '../../src/webparts/reportSorter/services/audit';
 import { setAppEnv } from '../../src/webparts/reportSorter/services/env';
-import { Graph, ITokenProvider, friendlyError } from '../../src/webparts/reportSorter/services/graph';
+import { Graph, IGraphLimits, ITokenProvider, friendlyError, isStatus } from '../../src/webparts/reportSorter/services/graph';
+import { roleRecordPath } from '../../src/webparts/reportSorter/services/adminRecord';
 import { homeAccess } from '../../src/webparts/reportSorter/services/access';
 import { IHomeroom, shortName } from '../../src/webparts/reportSorter/services/classify';
 import { isM365Manager } from '../../src/webparts/reportSorter/services/config';
@@ -86,6 +87,59 @@ export interface ICtx {
   access: IAccess;
 }
 
+/** 읽기 작업이 시간 한도를 넘겼을 때(줄에서 기다리다 넘긴 경우 포함) */
+export const READ_LATE_MSG = '처리 시간이 너무 깁니다(학교 서버가 바쁘거나 앞선 요청이 길었음). 잠시 뒤에 다시 해 주세요.';
+
+/** 지금 처리 중인 읽기 작업의 시간 한도(ms, 없으면 한도 없음). 요청은 한 번에 하나씩(serial)이라 하나만 둔다 */
+let opUntil: number | undefined;
+
+/**
+ * 시간 한도(until, ms)를 두고 작업 하나를 한다(server가 serial 안에서). undefined면 한도 없음(쓰기 작업).
+ * 이미 한도가 지났으면(줄에서 기다리다 넘김) 시작하지 않고 504.
+ */
+export async function withOpDeadline<T>(until: number | undefined, fn: () => Promise<T>): Promise<T> {
+  if (until !== undefined && Date.now() > until) throw new ApiError(504, READ_LATE_MSG);
+  opUntil = until;
+  try {
+    return await fn();
+  } finally {
+    opUntil = undefined;
+  }
+}
+
+/**
+ * 지금 작업의 시간 한도가 지나면 더 Graph를 부르지 않게 하는 토큰 공급자(R3F-7).
+ * Graph는 요청(다시 보내기 포함)마다 토큰을 새로 받으므로, 한도를 넘긴 읽기 작업은 다음 호출에서 멈추고
+ * 줄(serial)을 다음 선생님 요청에 넘긴다. 쓰기 작업에는 한도를 두지 않는다(보내다 말면 반쯤 보낸 채 남음).
+ * 한도는 만들 때가 아니라 부를 때의 것을 본다: 앱 서비스는 앞 요청의 Graph를 모듈에 들고 있다가(개인 설정·사용 기록) 다음 요청에도 쓴다.
+ */
+export function deadlineTokens(tokens: ITokenProvider): ITokenProvider {
+  const check = (): void => {
+    if (opUntil !== undefined && Date.now() > opUntil) throw new ApiError(504, READ_LATE_MSG);
+  };
+  const out: ITokenProvider = {
+    getToken: async (resource, force) => {
+      check();
+      return tokens.getToken(resource, force);
+    }
+  };
+  if (tokens.getTokenFor) {
+    const f = tokens.getTokenFor.bind(tokens);
+    out.getTokenFor = async (scopes) => {
+      check();
+      return f(scopes);
+    };
+  }
+  if (tokens.getTokenSilentFor) {
+    const f = tokens.getTokenSilentFor.bind(tokens);
+    out.getTokenSilentFor = async (scopes) => {
+      check();
+      return f(scopes);
+    };
+  }
+  return out;
+}
+
 /** 한 번에 하나씩 */
 let chain: Promise<unknown> = Promise.resolve();
 export function serial<T>(fn: () => Promise<T>): Promise<T> {
@@ -95,11 +149,31 @@ export function serial<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 /**
+ * API 서버가 Graph를 부를 때의 한도(R3C-5·R3F-7). 앱 기본값(요청 120초, 요청 과다 대기 합 300초)으로는
+ * 호출 하나가 작업 시간 한도(200초)와 앞단(약 230초)을 넘길 수 있어 짧게 잡는다.
+ * 요청 과다가 길게 이어지면 오래 기다리지 않고 실패해(그동안 다른 선생님 요청이 줄에서 막히지 않게) 잠시 뒤 다시 하게 한다.
+ */
+export const API_GRAPH_LIMITS: IGraphLimits = {
+  requestMs: 45 * 1000,
+  chunkMs: 60 * 1000,
+  maxRetry: 2,
+  throttleRetry: 4,
+  maxWaitSec: 20,
+  throttleBudgetSec: 60
+};
+
+/**
  * 읽은 앱 자료(사람별, 최근 쓴 몇 명분, A-16). 전에는 한 칸뿐이라 다른 선생님 키가 번갈아 오면 요청마다 설정·명단 엑셀을 다시 읽었다.
  * 앱 서비스의 사람별 모듈 상태(개인 설정 파일·사용 기록 이름)는 owner 한 사람 것만 들고 있으므로,
  * 다른 분의 자료를 캐시에서 꺼낼 때는 그 둘만 다시 맞춘다(reinit). 설정 파일·권한 명단처럼 모두 같은 자료는 그대로 쓴다.
+ * mark: 읽을 때의 설정·권한 명단 표시값(settingsMark). 서버가 마지막으로 본 표시값(lastMark)과 다르면 그 자료는 버린다(R3C-4).
  */
-const loaded = new Map<string, { at: number; data: IAppData }>();
+interface ILoaded {
+  at: number;
+  data: IAppData;
+  mark: string;
+}
+const loaded = new Map<string, ILoaded>();
 /** 앱 서비스 모듈 상태가 지금 누구 것인지 */
 let owner: string | undefined;
 export const DATA_CACHE_PEOPLE = Math.max(1, Number(process.env.RS_DATA_CACHE_PEOPLE) || 16);
@@ -107,11 +181,18 @@ const DATA_TTL_MS = 10 * 60 * 1000;
 /** 통합 자료를 읽지 못한 결과(잠김·일시 오류)는 짧게만 쓴다: 파일이 풀리면 곧 다시 읽는다 */
 export const DATA_ERROR_TTL_MS = 30 * 1000;
 /**
- * 기능 켜기·끄기·특별실 설정이 바뀌었는지 설정 파일만 가볍게 다시 보는 간격(A-16: 전에는 관리자가 기능을 꺼도 10분 동안 API로 열려 있었음).
- * 서버 전체에서 이 간격에 한 번만 읽는다(모든 선생님이 같은 설정 파일을 씀)
+ * 기능 켜기·끄기·특별실 설정·관리자·담당자 명단이 바뀌었는지 설정 파일과 권한 명단 판(eTag)만 가볍게 다시 보는 간격
+ * (A-16: 전에는 관리자가 기능을 꺼도 10분 동안 API로 열려 있었음. R3C-4·R3F-10: 담당자에서 뺀 분도 1분 안에).
+ * 서버 전체에서 이 간격에 한 번만 읽고(모든 선생님이 같은 파일을 씀), 바뀌었으면 모든 분의 자료를 버린다.
  */
 export const SETTINGS_CHECK_MS = 60 * 1000;
 let settingsCheckedAt = 0;
+/** 서버가 마지막으로 본 설정·권한 명단 표시값(없으면 아직 모름) */
+let lastMark: string | undefined;
+/** 앱 설정 폴더 위치(권한 명단 판을 읽기 전에 알아 두려고. 한 번 읽으면 바뀌지 않음) */
+let knownLoc: IAppData['settingsLoc'] | undefined;
+/** 권한 명단 판을 못 읽었을 때의 표시(어떤 표시값과도 같지 않아 다음 확인 뒤 다시 읽음) */
+const UNKNOWN_TAG = '?';
 
 /** 읽은 앱 자료를 얼마나 쓸지(통합 자료 오류가 있으면 30초, 없으면 10분) */
 export function dataTtl(data: Pick<IAppData, 'rosterError' | 'timetableError'>): number {
@@ -123,12 +204,32 @@ export function forgetAppData(): void {
   loaded.clear();
   owner = undefined;
   settingsCheckedAt = 0;
+  lastMark = undefined;
 }
 
-/** 기능 열림·특별실 판정에 쓰는 설정 부분(바뀌었으면 읽은 앱 자료를 모두 버린다) */
-export function settingsMark(s: IAppData['settings'] | undefined): string {
-  const pick = s || {};
-  return JSON.stringify({ features: pick.features || null, rooms: pick.rooms || null });
+/**
+ * 권한·기능 열림 판정에 쓰는 설정 부분의 표시값(바뀌었으면 읽은 앱 자료를 모두 버린다).
+ * 설정 파일은 선생님 누구나 쓰는 칸(인수인계 요청·고친 기록·알림 글)을 빼고 통째로 본다(기능 범위·특별실·부서·같은 이름·파일 위치 등).
+ * roleTag: 권한 명단 파일 판(eTag). 설정 파일의 명단 칸은 믿지 않고 권한 명단으로 바꿔 끼우므로, 명단이 바뀐 것은 이 값으로 안다(R3C-4).
+ */
+export function settingsMark(s: IAppData['settings'] | undefined, roleTag: string = ''): string {
+  const pick: Record<string, unknown> = { ...((s || {}) as Record<string, unknown>) };
+  delete pick.roleRequests;
+  delete pick.changes;
+  delete pick.notice;
+  delete pick.soon;
+  return `${roleTag}|${JSON.stringify(pick)}`;
+}
+
+/** 권한 명단 파일의 지금 판(eTag). 없으면 'absent'. 못 읽으면 오류 */
+async function roleTagOf(graph: Graph, loc: IAppData['settingsLoc']): Promise<string> {
+  try {
+    const m = await graph.call<{ eTag?: string }>('GET', `${roleRecordPath(loc)}?$select=eTag`);
+    return `e:${(m && m.eTag) || ''}`;
+  } catch (e) {
+    if (isStatus(e, 404)) return 'absent';
+    throw e;
+  }
 }
 
 /** 사람별 모듈 상태 다시 맞추기(개인 설정 파일·사용 기록 이름). loadAppData가 하는 것과 같게 */
@@ -152,6 +253,8 @@ export interface IBuildParts {
   peek: (graph: Graph, data: IAppData) => Promise<IAppData['settings'] | undefined>;
   /** 캐시에서 다른 분 자료를 꺼낼 때 사람별 모듈 상태 맞추기 */
   reinit: (graph: Graph, data: IAppData) => Promise<void>;
+  /** 권한 명단 파일 판(eTag) 읽기. 못 읽으면 오류. 시험에서 부품을 바꿔 끼울 때 빠지면 늘 ''(Graph로 나가지 않음) */
+  roleTag: (graph: Graph, loc: IAppData['settingsLoc']) => Promise<string>;
 }
 
 /**
@@ -194,33 +297,63 @@ export async function buildCtx(
   cfg: IAppConfig,
   load: IBuildParts['load'] | Partial<IBuildParts> = loadAppData
 ): Promise<ICtx> {
+  const custom = typeof load !== 'function';
   const parts: IBuildParts = {
     load: loadAppData,
     peek: (g, d) => peekSettings(g, d.settingsLoc),
     reinit: reinitPerson,
-    ...(typeof load === 'function' ? { load } : load)
+    // 부품을 바꿔 끼운 시험은 권한 명단 판을 따로 주지 않으면 늘 같은 값(진짜 Graph로 나가지 않게)
+    roleTag: custom ? async () => '' : roleTagOf,
+    ...(custom ? load : { load })
   };
-  const graph = new Graph(tokens);
+  const graph = new Graph(deadlineTokens(tokens), API_GRAPH_LIMITS);
   const now = Date.now();
   let hit = loaded.get(who);
   if (hit && now - hit.at > dataTtl(hit.data)) {
     loaded.delete(who);
     hit = undefined;
   }
-  // 기능 켜기·끄기가 바뀌었는지 1분에 한 번 설정 파일만 본다. 바뀌었으면 모두 다시 읽는다
+  // 설정·권한 명단이 바뀌었는지 서버 전체에서 1분에 한 번 본다(누구의 요청이든). 바뀌었으면 모든 분의 자료를 버린다(R3C-4).
+  // 기억한 자료가 없는 분은 아래에서 새로 읽으며 같은 일을 한다
   if (hit && now - settingsCheckedAt > SETTINGS_CHECK_MS) {
     settingsCheckedAt = now;
-    const latest = await parts.peek(graph, hit.data).catch(() => undefined);
-    if (latest && settingsMark(latest) !== settingsMark(hit.data.settings)) {
-      forgetAppData();
-      hit = undefined;
+    try {
+      const [tag, latest] = await Promise.all([parts.roleTag(graph, hit.data.settingsLoc), parts.peek(graph, hit.data)]);
+      if (latest) lastMark = settingsMark(latest, tag);
+    } catch {
+      // 못 읽으면 이번 확인은 건너뛴다(앞서 본 표시값으로 판정)
     }
   }
+  if (lastMark !== undefined) {
+    const mark = lastMark;
+    loaded.forEach((v, k) => {
+      if (v.mark !== mark) loaded.delete(k);
+    });
+    if (hit && hit.mark !== mark) hit = undefined;
+  }
   if (!hit) {
-    hit = { at: now, data: await parts.load(graph, cfg) };
+    // 권한 명단 판은 앱 자료를 읽기 '전에' 본다: 읽는 사이 명단이 바뀌면 옛 판으로 적혀 다음 확인에서 버려진다
+    const tagOf = (loc: IAppData['settingsLoc']): Promise<string> => parts.roleTag(graph, loc).catch(() => UNKNOWN_TAG);
+    let tag = knownLoc ? await tagOf(knownLoc) : undefined;
+    const data = await parts.load(graph, cfg);
+    if (data.settingsLoc) knownLoc = data.settingsLoc;
+    // 처음 읽을 때만(설정 폴더 위치를 몰라) 읽은 뒤에 본다
+    if (tag === undefined) tag = await tagOf(data.settingsLoc);
+    if (tag !== UNKNOWN_TAG) {
+      // 방금 설정 파일·권한 명단까지 새로 읽었다: 이것이 가장 새 표시값(다른 분의 옛 자료는 버림)
+      const mark = settingsMark(data.settings, tag);
+      hit = { at: now, data, mark };
+      lastMark = mark;
+      settingsCheckedAt = now;
+      loaded.forEach((v, k) => {
+        if (v.mark !== mark) loaded.delete(k);
+      });
+    } else {
+      // 판을 못 읽었으면 방금 읽은 자료를 지금 표시값의 것으로 둔다(다음 확인에서 바뀐 것이 보이면 버림).
+      // 요청마다 다시 읽지 않게, 못 읽었다고 확인 간격을 당기지는 않는다
+      hit = { at: now, data, mark: lastMark !== undefined ? lastMark : settingsMark(data.settings, UNKNOWN_TAG) };
+    }
     owner = who;
-    // 방금 설정 파일까지 새로 읽었다
-    settingsCheckedAt = now;
   } else if (owner !== who) {
     await parts.reinit(graph, hit.data);
     owner = who;
