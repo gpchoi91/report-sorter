@@ -71,6 +71,7 @@ import { MyClassDirect } from './MyClassDirect';
 import { ISubOpen, ISubState, SubAdminNote, SubPaused } from './SubFeature';
 import { saveBlob } from '../services/download';
 import { sameStudentName } from '../services/studentName';
+import { ExternalLink } from './ExternalLink';
 
 export interface IMyClassProps {
   data: IAppData;
@@ -720,9 +721,9 @@ function StudentsTab({ ctx, reload }: { ctx: IMyClassCtx; reload: () => void }):
         <MessageBar messageBarType={MessageBarType.warning} isMultiline>
           {stuck.text}{' '}
           {stuck.url && (
-            <a href={stuck.url} target="_blank" rel="noreferrer">
+            <ExternalLink href={stuck.url}>
               학생 정보 파일 열기
-            </a>
+            </ExternalLink>
           )}{' '}
           <Link onClick={reload}>고친 뒤 다시 시도</Link>
         </MessageBar>

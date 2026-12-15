@@ -19,6 +19,7 @@ import { TrainingEditor } from './TrainingEditor';
 import { RemindLog } from './RemindLog';
 import { logStartDate, trainingRowMatch } from '../services/remindLog';
 import { certHeldNote } from '../services/classFileLock';
+import { ExternalLink, useExternalOpener } from './ExternalLink';
 
 // ================================================================ 연수 관리(담당자)
 
@@ -324,6 +325,7 @@ function TrainingDetail({ ctx, s, onEdit, onRemoved }: { ctx: ICtx; s: ITrainSta
   const [msg, setMsg] = React.useState<{ ok: boolean; text: string } | undefined>();
   const [chat, setChat] = React.useState<'notice' | 'remind' | undefined>();
   const [ask, askEl] = useConfirm();
+  const opener = useExternalOpener();
   const [reasonFor, setReasonFor] = React.useState<{ row: IRow; kind: 'redo' | 'exempt' } | undefined>();
   const rows = React.useMemo(() => rowsFor(ctx, s), [s, ctx.teachers]);
   const c = counts(ctx, s);
@@ -370,21 +372,21 @@ function TrainingDetail({ ctx, s, onEdit, onRemoved }: { ctx: ICtx; s: ITrainSta
   };
 
   const openCert = async (r: IRow): Promise<void> => {
-    const w = window.open('', '_blank');
+    // 팝업 막힘을 피하려고 누른 그때 연다(Teams 안은 주소가 나온 뒤 Teams에게, 12회차 g3)
+    const w = opener.begin();
     try {
       const sub = await ctx.store.submissionOf(t, r.email);
       const first = sub && sub.files[0];
       const it = first ? await ctx.store.certItem(first.id) : undefined;
       if (!it) {
-        if (w) w.close();
+        w.cancel();
         setMsg({ ok: false, text: `${r.name} 선생님 연수증 파일을 찾지 못했습니다. SharePoint에서 지워졌을 수 있습니다. 폴더 열기로 확인해 주세요.` });
         return;
       }
       if (sub && sub.files.length > 1) setMsg({ ok: true, text: `${r.name} 선생님은 연수증 ${sub.files.length}장을 냈습니다. 첫 장을 열었고, 나머지는 폴더에서 볼 수 있습니다.` });
-      if (w) w.location.href = it.webUrl;
-      else window.open(it.webUrl, '_blank');
+      await w.go(it.webUrl);
     } catch (e) {
-      if (w) w.close();
+      w.cancel();
       fail(e);
     }
   };
@@ -566,6 +568,7 @@ function TrainingDetail({ ctx, s, onEdit, onRemoved }: { ctx: ICtx; s: ITrainSta
   return (
     <div className={styles.trDetail}>
       {askEl}
+      {opener.dialog}
       <div className={styles.trDetailHead}>
         <div>
           <h3 style={{ margin: 0 }}>
@@ -599,9 +602,9 @@ function TrainingDetail({ ctx, s, onEdit, onRemoved }: { ctx: ICtx; s: ITrainSta
             </button>
           )}
           {safeUrl(t.folderUrl) && (
-            <a className={styles.pillBtn} href={safeUrl(t.folderUrl)} target="_blank" rel="noreferrer">
+            <ExternalLink className={styles.pillBtn} href={safeUrl(t.folderUrl) || ''}>
               📂 폴더 열기
-            </a>
+            </ExternalLink>
           )}
           <button type="button" className={styles.pillBtn} disabled={busy} onClick={zip}>
             📦 zip 받기

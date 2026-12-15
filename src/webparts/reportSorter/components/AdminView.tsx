@@ -95,6 +95,7 @@ import {
   visibleLines
 } from '../services/guides';
 import { FeaturePivot, GuideText, Rich, useFirstTab, FeatureTitle } from './Guide';
+import { ExternalFluentLink } from './ExternalLink';
 
 /** 다른 기능 안의 탭으로 옮긴 기능 */
 export interface ISubFeatureInfo {
@@ -1284,9 +1285,9 @@ function FilesTab(props: IProps): React.ReactElement {
                   </td>
                   <td>
                     {urls[k] ? (
-                      <Link href={urls[k]} target="_blank">
+                      <ExternalFluentLink href={urls[k]}>
                         파일 열기
-                      </Link>
+                      </ExternalFluentLink>
                     ) : (
                       <span className={styles.muted}>찾는 중…</span>
                     )}{' '}
@@ -1322,7 +1323,7 @@ function FilesTab(props: IProps): React.ReactElement {
               </td>
               <td colSpan={2}>
                 {data.settingsLoc.webUrl ? (
-                  <Link href={data.settingsLoc.webUrl} target="_blank">폴더 열기</Link>
+                  <ExternalFluentLink href={data.settingsLoc.webUrl}>폴더 열기</ExternalFluentLink>
                 ) : (
                   <span className={styles.badText}>공유 링크 폴더를 열지 못해 예전 위치({data.settingsLoc.path})를 쓰고 있습니다.</span>
                 )}{' '}
@@ -1395,9 +1396,9 @@ function DutyFileRow(props: IProps & { kindKey: string }): React.ReactElement {
         {url === undefined ? (
           <span className={styles.muted}>찾는 중…</span>
         ) : url ? (
-          <Link href={url} target="_blank">
+          <ExternalFluentLink href={url}>
             파일 열기
-          </Link>
+          </ExternalFluentLink>
         ) : (
           <span className={styles.badText}>{link ? '링크로 파일을 찾지 못함' : '아직 없음(지도 당번 화면에서 만들기)'}</span>
         )}{' '}
@@ -1447,9 +1448,9 @@ function NeisBox(props: IProps): React.ReactElement {
       <p className={styles.muted} style={{ marginTop: 0 }}>
         개방 포털 인증키를 넣으면 지도 당번 정하기에 학사일정 휴업일이 &lsquo;당번 없음&rsquo;으로 들어가고, 처음 화면 오늘 한눈에 급식이 보입니다. 학교 코드: 서울({cur.office || NEIS_DEFAULT.office})
         · 대진고({cur.school || NEIS_DEFAULT.school}). 키는 앱 설정 파일에 저장되어 학교 계정으로는 볼 수 있으니, 다른 곳에 쓰는 키는 넣지 말아 주세요. 인증키는{' '}
-        <Link href="https://open.neis.go.kr/portal/mainPage.do" target="_blank">
+        <ExternalFluentLink href="https://open.neis.go.kr/portal/mainPage.do">
           개방 포털
-        </Link>
+        </ExternalFluentLink>
         에서 로그인한 뒤 &lsquo;인증키 신청&rsquo;으로 받습니다.
       </p>
       <div>

@@ -6,6 +6,7 @@ import { Sheet } from './Sheet';
 import { friendlyError } from '../services/graph';
 import { ITeacher } from '../services/teachers';
 import { IChatMsg, ISavedMsg, msgTime, plain, QUICK_REACTIONS } from '../services/directChat';
+import { ExternalLink } from './ExternalLink';
 
 /**
  * 1:1 대화의 메시지 메뉴(Teams처럼): 메시지 위에 올리면 빠른 반응과 ⋯ 메뉴가 보인다.
@@ -200,9 +201,9 @@ export function SavedList(props: {
           </button>
           <span className={styles.savedBtns}>
             {safeUrl(props.linkOf(s)) && (
-              <a href={safeUrl(props.linkOf(s))} target="_blank" rel="noreferrer" title="Teams에서 보기">
+              <ExternalLink href={safeUrl(props.linkOf(s)) || ''} title="Teams에서 보기">
                 Teams
-              </a>
+              </ExternalLink>
             )}
             <button type="button" className={styles.ceBtn} aria-label="저장 취소" title="저장 취소" onClick={() => props.onRemove(s)}>
               ✕

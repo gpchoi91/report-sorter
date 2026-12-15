@@ -77,6 +77,8 @@ import { isClassChangeRow } from '../services/remindLog';
 import { ensureRemindColumns } from '../services/dutyRemind';
 
 import { featureLink } from '../services/enrollment';
+import { ExternalFluentLink } from './ExternalLink';
+
 interface IProps {
   data: IAppData;
   graph: Graph;
@@ -973,9 +975,9 @@ export function ClassChangeView(props: IProps): React.ReactElement {
                   {remindResultText(remindResult)}
                   {remindResult.failed && ` 못 건 알림 ${remindResult.failed.length}건: ${remindResult.failed.join(', ')}`}{' '}
                   {remindResult.url && (
-                    <Link href={remindResult.url} target="_blank">
+                    <ExternalFluentLink href={remindResult.url}>
                       예약 목록 열기
-                    </Link>
+                    </ExternalFluentLink>
                   )}
                 </>
               )}

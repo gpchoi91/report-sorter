@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { createRoot } from 'react-dom/client';
-import { DefaultButton, initializeIcons, MessageBar, MessageBarType, PrimaryButton, Spinner } from '@fluentui/react';
+import { initializeIcons, MessageBar, MessageBarType, PrimaryButton, Spinner } from '@fluentui/react';
 import ReportSorter, { ROLE_KEY } from '../src/webparts/reportSorter/components/ReportSorter';
 import { flushUserData } from '../src/webparts/reportSorter/services/store';
 
@@ -14,6 +14,7 @@ import { app, nestedAppAuth } from '@microsoft/teams-js';
 import { MsalTokenProvider, initTeams, loadWebConfig, loginErrorText } from './auth';
 import { SINGLE_APP_IDS, SINGLE_APPS, singleAppOf } from '../src/webparts/reportSorter/services/singleApp';
 import { setHostLinkOpener } from '../src/webparts/reportSorter/services/externalLink';
+import { ExternalButton, ExternalLinkCatcher } from '../src/webparts/reportSorter/components/ExternalLink';
 
 // 테스트 주소(…/staging/)는 VITE_APP_ENV=test 로 빌드한다(.github/workflows/pages.yml)
 setAppEnv(import.meta.env.VITE_APP_ENV === 'test' ? 'test' : 'production');
@@ -130,8 +131,9 @@ function App(): React.ReactElement {
         setDiag(`Teams ${teams.app.host.clientType} · 중첩 로그인(NAA) ${naa}`);
         setInTeams(true);
         // Teams 탭 안에서는 a target=_blank가 열리지 않는 일이 있어 바깥 링크(도우미·채팅 딥링크)는 Teams에게 열게 한다(11회차 g3).
-        // 데스크톱·웹은 기본 브라우저 새 창(탭), 모바일은 Teams가 정한 브라우저, Teams 딥링크는 Teams 화면으로
-        setHostLinkOpener((url) => app.openLink(url));
+        // 데스크톱·웹은 기본 브라우저 새 창(탭), 모바일은 Teams가 정한 브라우저, Teams 딥링크는 Teams 화면으로.
+        // 웹 Teams(브라우저)는 주소를 찾은 뒤 여는 곳에서 지금처럼 빈 창을 먼저 연다(팝업 차단, 12회차 g3 beginOpen)
+        setHostLinkOpener((url) => app.openLink(url), { inBrowser: String(teams.app.host.clientType) === 'web' });
         setDark(teams.app.theme !== 'default');
         if (teams.page.subPageId) setInitialFeature(teams.page.subPageId);
         const appId = teams.app.appId ? teams.app.appId.toString() : '';
@@ -181,7 +183,7 @@ function App(): React.ReactElement {
         <p style={{ fontSize: 12, opacity: 0.7 }}>진단 정보: {diag}</p>
         <div style={{ display: 'flex', gap: 8, marginTop: 12, flexWrap: 'wrap' }}>
           {provider && <PrimaryButton text="다시 로그인" onClick={login} />}
-          <DefaultButton text="브라우저에서 열기" href={WEB_URL} target="_blank" />
+          <ExternalButton text="브라우저에서 열기" href={WEB_URL} />
         </div>
       </div>
     );
@@ -259,5 +261,7 @@ createRoot(document.getElementById('root')!).render(
     <TestBanner />
     <NewVersionBanner />
     <App />
+    {/* Teams 안에서 채팅·회람·주간 계획 본문(HTML) 속 새 창 링크도 Teams에게 열게(12회차 g3). Teams 밖에서는 아무것도 하지 않음 */}
+    <ExternalLinkCatcher />
   </>
 );

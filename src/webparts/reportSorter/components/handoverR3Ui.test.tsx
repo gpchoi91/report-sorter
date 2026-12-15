@@ -47,7 +47,8 @@ describe('TrainingLinks: 연수 바로 가기·첨부 (BlockedLink)', () => {
     const links = host.querySelectorAll('a');
     expect(links.length).toBe(2);
     expect(links[0].getAttribute('href')).toBe('https://example.com/training');
-    expect(links[0].getAttribute('rel')).toBe('noreferrer');
+    // 12회차 g3: ExternalLink(Teams 안은 app.openLink)라 rel은 noopener noreferrer
+    expect(links[0].getAttribute('rel')).toBe('noopener noreferrer');
     expect(host.textContent).toContain('연수 바로 가기');
     expect(host.textContent).toContain('안내.pdf');
     expect(host.textContent).not.toContain(BAD_LINK_NOTE);

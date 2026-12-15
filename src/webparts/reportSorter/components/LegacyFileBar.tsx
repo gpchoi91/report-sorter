@@ -1,10 +1,11 @@
 import * as React from 'react';
-import { DefaultButton, Link, MessageBar, MessageBarType } from '@fluentui/react';
+import { DefaultButton, MessageBar, MessageBarType } from '@fluentui/react';
 import { IAppConfig, IAppData } from '../services/config';
 import { Graph } from '../services/graph';
 import { ITaskConfig, TASK_FILE } from '../services/graphRunner';
 import { ILegacyEdit, findLegacyEdits, legacyEditLine, legacyEditParts } from '../services/legacyWatch';
 import { readJson } from '../services/store';
+import { ExternalFluentLink } from './ExternalLink';
 
 /** 이 기기에서 '확인했습니다'를 누른 때까지의 고침은 다시 알리지 않는다(더 늦게 고치면 또 알림) */
 const SEEN_KEY = 'rs.legacyEditSeen';
@@ -58,9 +59,9 @@ export function LegacyFileBar(props: { graph: Graph; data: IAppData; config: IAp
         <React.Fragment key={`${e.name}|${e.at}|${i}`}>
           {i ? ', ' : ''}
           {e.webUrl && /^https:\/\//i.test(e.webUrl) ? (
-            <Link href={e.webUrl} target="_blank" rel="noopener noreferrer">
+            <ExternalFluentLink href={e.webUrl}>
               {legacyEditLine(e)}
-            </Link>
+            </ExternalFluentLink>
           ) : (
             legacyEditLine(e)
           )}
