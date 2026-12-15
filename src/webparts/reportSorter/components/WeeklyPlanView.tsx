@@ -63,7 +63,10 @@ import {
   wpEventName,
   wpSettings,
   WP_MAX_TOTAL,
-  WpTagBook
+  WpTagBook,
+  WORD_RETRY_LEFT_TEXT,
+  markWordRetry,
+  needsWordRetry
 } from '../services/weeklyPlan';
 import { htmlEmpty, textToCellHtml } from '../services/weeklyHtml';
 import { buildWeeklyDocx } from '../services/weeklyPlanDoc';
@@ -957,8 +960,10 @@ function Write(p: {
     setLoadErr(undefined);
     setConflict(undefined);
     setShowTheirs(false);
-    setMsg(undefined);
-    setWordRetry(false);
+    // 앞서(앱을 다시 열기 전) Word를 못 만든 주면 'Word만 다시 만들기'를 다시 보인다(R4U-3)
+    const left = needsWordRetry(monday);
+    setMsg(left ? { level: 'warn', text: WORD_RETRY_LEFT_TEXT } : undefined);
+    setWordRetry(left);
     setDayAi(undefined);
     setAi(undefined);
     aiSeq.current++;
@@ -1185,7 +1190,13 @@ function Write(p: {
           text: `${kept}Word 파일이 열려 있어(누군가 Word로 편집 중) 바꾸지 못했습니다. 그 파일을 닫은 뒤 ‘Word만 다시 만들기’를 눌러 주세요.`,
           retry: true
         };
-      if (isChunkLoadError(x)) return { ok: false, text: `${kept}앱이 새 버전으로 바뀌어 Word를 만들지 못했습니다. 앱을 닫았다 다시 연 뒤 ‘Word만 다시 만들기’를 눌러 주세요.`, retry: true };
+      // 다시 연 뒤에도 단추가 보이게 이 주를 기기에 적어 둔다(markWordRetry, R4U-3)
+      if (isChunkLoadError(x))
+        return {
+          ok: false,
+          text: `${kept}앱이 새 버전으로 바뀌어 Word를 만들지 못했습니다. 앱을 닫았다 다시 열고 이 주 계획 쓰기 화면을 열면 ‘Word만 다시 만들기’ 단추가 다시 나옵니다. 그 단추를 눌러 주세요.`,
+          retry: true
+        };
       return {
         ok: false,
         text: `${kept}Word 파일을 바꾸지 못했습니다(그 폴더에 쓸 권한이 없거나 파일이 열려 있을 수 있습니다). ‘Word만 다시 만들기’로 다시 해 보세요. (${friendlyError(x)})`,
@@ -1230,6 +1241,8 @@ function Write(p: {
       p.onSaved(e);
       // Word에 넣을 내 부서: 서버가 매긴 판·시각을 붙여 다시 읽은 목록과 견준다(기기 시계 대신, W-23)
       const w = await makeWord({ ...e, rev: next.eTag || undefined, revAt: next.at });
+      // Word 자체를 못 만들었을 때만 기기에 남긴다(만들었으면 지움)
+      markWordRetry(e.monday, w.retry && !w.url);
       setWordRetry(w.retry);
       setMsg({ level: w.ok ? 'ok' : 'warn', text: w.text, url: w.url });
       // 내용은 저장했으니(Word만 못 바꿨어도) 넘어가도 내용은 남는다
@@ -1258,6 +1271,7 @@ function Write(p: {
     setMsg(undefined);
     try {
       const w = await makeWord();
+      markWordRetry(monday, w.retry && !w.url);
       setWordRetry(w.retry);
       setMsg({ level: w.ok ? 'ok' : 'warn', text: w.text, url: w.url });
     } finally {

@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { MessageBar, MessageBarType, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
-import { Graph, friendlyError, isStatus } from '../services/graph';
+import { Graph, friendlyError, isStatus, silentScopes } from '../services/graph';
 import { IAppData, IAppSettings, saveSettingsAs } from '../services/config';
 import { safeUrl } from '../services/safeUrl';
 import { makeWeekPdf, uploadWeekAttachment, weekRangeText, withWp, wordFolder, wpPostFail, wpPostHtml, wpPostTitle, wpSettings } from '../services/weeklyPlan';
@@ -9,7 +9,7 @@ import { sanitizeWp } from './wpHtml';
 import { Sheet } from './Sheet';
 import { useConfirm } from './Confirm';
 import { ChannelPicker } from './EnrollmentView';
-import { CHANNEL_SCOPES, IBannerImage, IChannelRef, featureLink, postToChannel, prepareBannerImage } from '../services/enrollment';
+import { CHANNEL_SCOPES, IBannerImage, IChannelRef, askChannelConsent, featureLink, postToChannel, prepareBannerImage } from '../services/enrollment';
 import { isTestEnv } from '../services/env';
 import { attachmentId } from '../services/teachers';
 
@@ -64,6 +64,12 @@ export function PostSheet(
     sent.current[k] = a;
   };
   const fileRef = React.useRef<HTMLInputElement>(null);
+  /** 결과 막대: 누른 단추(아래 바닥줄) 가까이 보이게 나타날 때 그쪽으로 굴린다(R4U-2) */
+  const msgRef = React.useRef<HTMLDivElement>(null);
+  React.useEffect(() => {
+    const el = msgRef.current;
+    if (msg && el && el.scrollIntoView) el.scrollIntoView({ block: 'nearest' });
+  }, [msg]);
   const [confirm, confirmEl] = useConfirm();
   const html = wpPostHtml({
     text,
@@ -110,9 +116,13 @@ export function PostSheet(
     setBusy(true);
     setMsg(undefined);
     // 어느 단계에서 실패했는지 알려 주려고(W-15)
-    let step: 'pdf' | 'attach' | 'post' = 'pdf';
+    let step: 'consent' | 'pdf' | 'attach' | 'post' = 'consent';
     let failFile: string | undefined;
     try {
+      // 확인 창의 '채널에 올리기'를 누른 바로 그때(PDF·첨부 같은 오래 걸리는 일 전에) 채널 권한부터 받는다(R4C-8):
+      // 늦게 받으면 브라우저가 동의 창을 팝업 차단으로 막는다
+      await askChannelConsent(graph);
+      step = 'pdf';
       const f = withPdf || files.length ? await wordFolder(graph, data) : undefined;
       // 올리는 때의 Word로 PDF를 새로 만든다(선생님들이 고칠 수 없게 Word 대신 PDF 링크)
       let pdfUrl: string | undefined;
@@ -158,9 +168,14 @@ export function PostSheet(
       });
       setDone(true);
     } catch (e) {
-      // 권한 오류면 토큰에 채널 글쓰기 권한이 있는지 함께 알려 준다(학적변동 화면과 같은 진단)
+      if (step === 'consent') {
+        // 권한 확인 창에서 멈춤(거절·창 닫기·팝업 차단·관리자 승인 필요): 로그인 쪽이 만든 쉬운 글을 누른 단추 바로 위 막대에 보인다(R4U-2)
+        setMsg({ level: 'warn', text: friendlyError(e) });
+        return;
+      }
+      // 권한 오류면 토큰에 채널 글쓰기 권한이 있는지 함께 알려 준다(학적변동 화면과 같은 진단). 동의 창은 다시 띄우지 않는다(R4C-8)
       const forbidden = step === 'post' && (isStatus(e, 403) || /403|Forbidden|denied|consent|Privilege/i.test((e as Error).message || ''));
-      const scopes = forbidden ? await graph.grantedScopes(CHANNEL_SCOPES).catch(() => undefined) : undefined;
+      const scopes = forbidden ? await graph.grantedScopes(silentScopes(CHANNEL_SCOPES)).catch(() => undefined) : undefined;
       const fail = wpPostFail(step, e, scopes, failFile);
       setMsg({ level: 'err', text: fail.text, admin: fail.admin });
     } finally {
@@ -296,17 +311,19 @@ export function PostSheet(
           {files.length > 0 && <div className={styles.muted}>📎 {files.map((x) => x.name).join(', ')}</div>}
         </div>
         {progress && <Spinner size={SpinnerSize.small} label={progress} labelPosition="right" />}
-        {msg && (
-          <MessageBar messageBarType={msg.level === 'ok' ? MessageBarType.success : msg.level === 'err' ? MessageBarType.error : MessageBarType.warning} isMultiline>
-            {msg.text}
-            {msg.admin && (
-              <details>
-                <summary>관리자용 자세히</summary>
-                {msg.admin}
-              </details>
-            )}
-          </MessageBar>
-        )}
+        <div ref={msgRef}>
+          {msg && (
+            <MessageBar messageBarType={msg.level === 'ok' ? MessageBarType.success : msg.level === 'err' ? MessageBarType.error : MessageBarType.warning} isMultiline>
+              {msg.text}
+              {msg.admin && (
+                <details>
+                  <summary>관리자용 자세히</summary>
+                  {msg.admin}
+                </details>
+              )}
+            </MessageBar>
+          )}
+        </div>
       </div>
       {chEdit && p.admin && (
         <ChannelPicker

@@ -42,13 +42,41 @@ export function wantsChannel(scopes: string[]): boolean {
   return scopes.some((x) => ch.indexOf(String(x).toLowerCase()) >= 0);
 }
 
-/** 채널 권한 동의 창을 띄우기 직전 안내(화면 위 막대) */
-export const CHANNEL_CONSENT_NOTICE =
-  "채널에 올리거나 채널을 고르려면 Microsoft 권한 확인 창이 한 번 뜹니다(영어일 수 있음). 창에서 '동의'(Accept)를 눌러 주세요. 창이 안 보이면 브라우저 주소창 오른쪽에서 팝업을 허용해 주세요.";
+/** 채널 기능에 쓰는 위임 권한 이름(관리자에게 부탁할 때 그대로 보이는 글) */
+export const CHANNEL_PERM_NAMES = 'ChannelMessage.Send, Team.ReadBasic.All, Channel.ReadBasic.All';
 
-/** 채널 권한 확인 창에서 '동의'를 누르지 않았거나 창을 닫았을 때(그 기능만 멈춤, 로그인은 그대로) */
+/** 채널 권한 동의 창을 띄우기 직전 안내(화면 위에 고정된 막대, 브라우저) */
+export const CHANNEL_CONSENT_NOTICE =
+  "채널에 올리거나 채널을 고르려면 Microsoft 권한 확인 창이 한 번 뜹니다(영어일 수 있음). 창에서 '동의'(Accept)를 눌러 주세요. 창이 안 보이면 브라우저 주소창 오른쪽에서 이 사이트의 팝업을 허용해 주세요.";
+
+/** 같은 안내, Teams 안(NAA): 창은 Teams가 띄우므로 브라우저 팝업 이야기는 하지 않는다(R4U-2) */
+export const CHANNEL_CONSENT_NOTICE_TEAMS = "채널에 올리거나 채널을 고르려면 Teams가 Microsoft 권한 확인 창을 한 번 띄웁니다(영어일 수 있음). 창에서 '동의'(Accept)를 눌러 주세요.";
+
+/** 채널 권한 확인 창에서 '동의'를 누르지 않았거나 창을 닫았을 때(처음 한 번, 그 기능만 멈춤, 로그인은 그대로) */
 export const CHANNEL_DECLINED_TEXT =
-  "Microsoft 권한 확인 창에서 '동의'를 누르지 않아(또는 창이 닫혀) 채널에 올리지 않았습니다. 다른 기능은 그대로 쓸 수 있습니다. 채널에 올리려면 같은 단추를 다시 누르고 창에서 '동의'(Accept)를 눌러 주세요.";
+  "Microsoft 권한 확인 창에서 '동의'를 누르지 않아(또는 창이 닫혀) 채널에 올리지 않았습니다. 다른 기능은 그대로 쓸 수 있습니다. 다시 하려면 같은 단추를 누르고 창에서 '동의'(Accept)를 눌러 주세요. " +
+  `창에 '동의' 단추 대신 '관리자 승인 필요'(Need admin approval)가 보였다면 선생님이 직접 동의할 수 없는 학교 설정입니다. 관리자에게 이 앱의 위임 권한 ${CHANNEL_PERM_NAMES}에 관리자 동의를 부탁해 주세요.`;
+
+/**
+ * 관리자 승인이 있어야 하는 학교(R4F-8): 승인 필요 오류가 왔거나 두 번째로 거절·창 닫기가 되면 이 글을 보이고,
+ * 이 창에서는 동의 창을 다시 띄우지 않는다(같은 단추를 되풀이해도 같은 창이 뜨는 일이 없게). 관리자가 동의하면 조용히 받아진다.
+ */
+export const CHANNEL_ADMIN_TEXT =
+  `채널 기능에 필요한 권한을 학교 관리자가 승인해야 합니다. 관리자에게 Entra 관리 센터 › 앱 등록 › 이 앱 › API 사용 권한에서 위임 권한 ${CHANNEL_PERM_NAMES}에 '관리자 동의 허용'을 눌러 달라고 부탁해 주세요. ` +
+  '그 전에는 이 창에서 권한 확인 창을 다시 띄우지 않습니다(관리자가 승인한 뒤에는 그대로 됩니다). 다른 기능은 그대로 쓸 수 있습니다.';
+
+/** 권한 확인 창이 팝업 차단에 막혔을 때(채널 기능 등, 로그인이 아니라 [다시 로그인] 단추가 없음, R4U-2) */
+export function scopePopupBlockedText(inTeams: boolean): string {
+  return inTeams
+    ? 'Teams가 Microsoft 권한 확인 창을 띄우지 못했습니다. 같은 단추를 다시 눌러 주세요. 계속되면 Teams를 완전히 닫았다 다시 열어 주세요.'
+    : 'Microsoft 권한 확인 창이 팝업 차단에 막혔습니다. 브라우저 주소창 오른쪽에서 이 사이트의 팝업을 허용한 뒤 같은 단추를 다시 눌러 주세요.';
+}
+
+/** 팝업이 막혀(또는 빈 창으로) 창을 띄우지 못했는지 */
+export function isPopupBlocked(e: unknown): boolean {
+  const err = (e || {}) as { errorCode?: string; message?: string };
+  return /popup_window_error|empty_window_error|popup.*block/i.test(`${err.errorCode || ''} ${err.message || ''}`);
+}
 
 /** 권한 확인 창에서 '동의'를 누르지 않았는지(거절 AADSTS65004·access_denied, 창 닫기 user_cancelled) */
 export function isDeclined(e: unknown): boolean {
@@ -127,6 +155,10 @@ export class MsalTokenProvider implements ITokenProvider {
   private needLogin = new Set<() => void>();
   /** 추가 권한(채널) 동의 창을 띄우기 직전·끝난 뒤 알릴 곳(화면 위 안내 막대). text가 없으면 막대를 닫음 */
   private consent = new Set<(text: string | undefined) => void>();
+  /** 채널 권한 창에서 거절·창 닫기를 한 횟수(이 창에서) */
+  private channelDeclines = 0;
+  /** 관리자 승인이 있어야 채널 권한을 받을 수 있음(이 창에서는 동의 창을 다시 띄우지 않음, R4F-8) */
+  private channelAdminNeeded = false;
 
   private constructor(private pca: IPublicClientApplication, private loginHint?: string, private inTeams = false) {
     // NAA(특히 모바일 Teams)에서는 Teams가 아는 계정을 loginHint로 찾아야 조용한 로그인이 된다
@@ -228,9 +260,14 @@ export class MsalTokenProvider implements ITokenProvider {
       if (!this.account) throw new InteractionRequiredAuthError('no_account');
       return (await this.pca.acquireTokenSilent({ ...req, account: this.account })).accessToken;
     } catch {
-      // 채널 권한을 처음 받는 때(관리자 동의가 없는 학교): 영어 동의 창이 무엇인지 화면 위에 미리 알린다(R3U-3)
       const channel = wantsChannel(scopes);
-      if (channel) this.tellConsent(CHANNEL_CONSENT_NOTICE);
+      const plain = (text: string, x?: unknown): Error =>
+        // 상태 번호는 붙이지 않는다(403이면 화면이 '팀 구성원인지 확인'처럼 엉뚱하게 안내함)
+        Object.assign(new Error(text), { plain: true, errorCode: x ? (x as { errorCode?: string }).errorCode : undefined });
+      // 관리자 승인이 있어야 하는 학교라고 이미 알렸으면 창을 다시 띄우지 않는다(되풀이 막기, R4F-8)
+      if (channel && this.channelAdminNeeded) throw plain(CHANNEL_ADMIN_TEXT);
+      // 채널 권한을 처음 받는 때(관리자 동의가 없는 학교): 영어 동의 창이 무엇인지 화면 위에 미리 알린다(R3U-3)
+      if (channel) this.tellConsent(this.inTeams ? CHANNEL_CONSENT_NOTICE_TEAMS : CHANNEL_CONSENT_NOTICE);
       try {
         const r = await this.interact(`for:${scopes.join(' ')}`, () => this.pca.acquireTokenPopup(req));
         this.remember(r.account);
@@ -239,8 +276,21 @@ export class MsalTokenProvider implements ITokenProvider {
       } catch (x) {
         // 거절·창 닫기: 로그인은 그대로 두고 이 기능만 멈춘다(안내 막대는 닫음, 오류 글이 까닭을 알림)
         if (channel) this.tellConsent(undefined);
-        // 상태 번호는 붙이지 않는다(403이면 화면이 '팀 구성원인지 확인'처럼 엉뚱하게 안내함)
-        if (channel && isDeclined(x)) throw Object.assign(new Error(CHANNEL_DECLINED_TEXT), { plain: true, errorCode: (x as { errorCode?: string }).errorCode });
+        // 팝업 차단: 로그인이 끊긴 것이 아니라 [다시 로그인] 단추가 없으니 '같은 단추를 다시'로(R4U-2)
+        if (isPopupBlocked(x)) throw plain(scopePopupBlockedText(this.inTeams), x);
+        if (channel && isConsentError(x)) {
+          this.channelAdminNeeded = true;
+          throw plain(CHANNEL_ADMIN_TEXT, x);
+        }
+        if (channel && isDeclined(x)) {
+          // 처음 한 번은 다시 해 볼 수 있게(실수로 닫았을 수 있음), 두 번째부터는 관리자 승인 안내로 멈춘다
+          this.channelDeclines++;
+          if (this.channelDeclines >= 2) {
+            this.channelAdminNeeded = true;
+            throw plain(CHANNEL_ADMIN_TEXT, x);
+          }
+          throw plain(CHANNEL_DECLINED_TEXT, x);
+        }
         throw authError(x);
       }
     }

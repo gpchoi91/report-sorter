@@ -256,7 +256,20 @@ export class Graph {
     return !!this.tokenProvider.getTokenFor;
   }
 
-  /** 진단용: 토큰에 들어 있는 위임 권한(scp) 목록 */
+  /**
+   * 추가 권한을 지금 받아 둔다(필요하면 동의 창). 단추를 누르자마자(다른 await 전에) 불러, 브라우저가 동의 창을
+   * '사용자 동작 없는 팝업'으로 막지 않게 한다(R4C-8). 받은 토큰은 MSAL이 기억해 뒤 호출은 조용히 받는다.
+   * 거절·창 닫기 등은 그대로 오류로(화면이 까닭을 보임). 동의 창을 띄울 수 없는 곳(SharePoint 웹파트)에서는 아무것도 하지 않는다.
+   */
+  public async askScopes(scopes: string[]): Promise<void> {
+    if (!this.tokenProvider.getTokenFor) return;
+    await this.tokenProvider.getTokenFor(scopes);
+  }
+
+  /**
+   * 진단용: 토큰에 들어 있는 위임 권한(scp) 목록. 못 받으면 빈 목록.
+   * 화면을 열기만 해도 부르는 곳(관리 › 점검)에서는 silentScopes로 불러 동의 창이 뜨지 않게 한다(R4C-8·R4F-5).
+   */
   public async grantedScopes(scopes?: string[]): Promise<string[]> {
     try {
       const t = await this.token(scopes);

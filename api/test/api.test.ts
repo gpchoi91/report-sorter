@@ -18,7 +18,19 @@ import { LOOKUP_LANES, classRoster } from '../src/classRoster';
 import type { ILogRow } from '../../src/webparts/reportSorter/services/activities';
 import { toolsOf } from '../src/mcp';
 import { API_GRAPH_LIMITS, DATA_ERROR_TTL_MS, GENERIC_ERROR, READ_LATE_MSG, SETTINGS_CHECK_MS, buildCtx, dataTtl, deadlineTokens, featureOpen, forgetAppData, ICtx, needRoster, publicError, settingsMark, withOpDeadline } from '../src/context';
-import { BASE_GRAPH_SCOPES, CHANNEL_CONSENT_NOTICE, CHANNEL_DECLINED_TEXT, CHANNEL_GRAPH_SCOPES, GRAPH_SCOPES, MsalTokenProvider, authErrorText, isDeclined } from '../../web/auth';
+import {
+  BASE_GRAPH_SCOPES,
+  CHANNEL_ADMIN_TEXT,
+  CHANNEL_CONSENT_NOTICE,
+  CHANNEL_CONSENT_NOTICE_TEAMS,
+  CHANNEL_DECLINED_TEXT,
+  CHANNEL_GRAPH_SCOPES,
+  GRAPH_SCOPES,
+  MsalTokenProvider,
+  authErrorText,
+  isDeclined,
+  scopePopupBlockedText
+} from '../../web/auth';
 import type { IAppConfig, IAppData } from '../../src/webparts/reportSorter/services/config';
 import { isoDate, isoMonth } from '../../src/webparts/reportSorter/services/dates';
 import { currentSchoolYear } from '../../src/webparts/reportSorter/services/classify';
@@ -2087,4 +2099,63 @@ test('웹 로그인: 채널 권한은 로그인 때 받지 않고, 채널을 쓸
   assert.deepEqual(notes2, []);
   assert.equal(ok.calls.filter((c) => c.kind === 'popup').length, 0);
   assert.match(authErrorText({ errorCode: 'AADSTS65004' }), /'동의'를 누르지 않아/);
+});
+
+test('채널 권한: 관리자 승인이 필요한 학교는 한 번 알리고 창을 되풀이하지 않음, 팝업 차단 글은 있는 단추를 말함(R4F-8·R4U-2)', async () => {
+  type P = new (pca: unknown, hint?: string, teams?: boolean) => MsalTokenProvider;
+  const tryCh = async (p: MsalTokenProvider): Promise<string> => {
+    try {
+      await p.getTokenFor(CHANNEL_GRAPH_SCOPES);
+      return 'ok';
+    } catch (e) {
+      return (e as Error).message;
+    }
+  };
+  const popups = (calls: { kind: string }[]): number => calls.filter((c) => c.kind === 'popup').length;
+  // 관리자 승인 필요 화면에서 창을 닫음(user_cancelled): 처음엔 다시 해 볼 수 있게 + 관리자 승인 안내, 두 번째부터는 관리자 승인 안내로 멈춤
+  {
+    const { pca, calls } = fakePca({ declineChannel: 'user_cancelled' });
+    const p = new (MsalTokenProvider as unknown as P)(pca);
+    await p.login();
+    assert.equal(await tryCh(p), CHANNEL_DECLINED_TEXT);
+    assert.match(CHANNEL_DECLINED_TEXT, /관리자 승인 필요/);
+    assert.equal(await tryCh(p), CHANNEL_ADMIN_TEXT);
+    const n = popups(calls);
+    assert.equal(await tryCh(p), CHANNEL_ADMIN_TEXT);
+    assert.equal(popups(calls), n, '관리자 승인 안내 뒤에는 동의 창을 다시 띄우지 않음');
+    assert.equal(await p.getToken(), 's', '다른 기능은 그대로');
+  }
+  // 승인 필요 오류(AADSTS90094): 바로 관리자 승인 안내(권한 이름 그대로), 그 뒤 창 없음
+  {
+    const { pca, calls } = fakePca({ declineChannel: 'AADSTS90094' });
+    const p = new (MsalTokenProvider as unknown as P)(pca);
+    await p.login();
+    assert.equal(await tryCh(p), CHANNEL_ADMIN_TEXT);
+    for (const name of ['ChannelMessage.Send', 'Team.ReadBasic.All', 'Channel.ReadBasic.All']) assert.ok(CHANNEL_ADMIN_TEXT.indexOf(name) >= 0, name);
+    const n = popups(calls);
+    await tryCh(p);
+    assert.equal(popups(calls), n);
+  }
+  // 브라우저 팝업 차단: [다시 로그인](없는 단추) 대신 '같은 단추를 다시'
+  {
+    const { pca } = fakePca({ declineChannel: 'popup_window_error' });
+    const p = new (MsalTokenProvider as unknown as P)(pca);
+    await p.login();
+    const m = await tryCh(p);
+    assert.equal(m, scopePopupBlockedText(false));
+    assert.doesNotMatch(m, /다시 로그인/);
+    assert.match(m, /같은 단추를 다시/);
+  }
+  // Teams 안(NAA): 안내 막대·오류 글에 브라우저 팝업 이야기를 하지 않음
+  {
+    const { pca } = fakePca({ declineChannel: 'popup_window_error' });
+    const p = new (MsalTokenProvider as unknown as P)(pca, undefined, true);
+    const notes: (string | undefined)[] = [];
+    p.onConsentNotice((t) => notes.push(t));
+    await p.login();
+    const m = await tryCh(p);
+    assert.deepEqual(notes, [CHANNEL_CONSENT_NOTICE_TEAMS, undefined]);
+    assert.doesNotMatch(CHANNEL_CONSENT_NOTICE_TEAMS, /브라우저|팝업/);
+    assert.doesNotMatch(m, /브라우저|팝업|다시 로그인/);
+  }
 });
