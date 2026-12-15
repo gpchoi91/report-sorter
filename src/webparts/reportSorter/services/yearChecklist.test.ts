@@ -588,7 +588,7 @@ describe('2.4.x 2회차 인수인계: 1~2회차에 바뀐 내용이 체크리스
     const api = all('apiServer');
     ['daejin-rs-api', 'rs-report-sorter', '내 키 보기·지우기', 'lastUsedAt', 'admin-keys-reconcile', 'fix: true', 'RS_TOKEN_KEY', 'Asia/Seoul', '장치 코드'].forEach((w) => expect(api).toContain(w));
     const d = all('deploy');
-    ['AZURE_FUNCTIONAPP_NAME_TEST', 'AZURE_API_URL_TEST', 'RS_SMOKE_KEY_TEST', 'rs-api', 'main', 'Required reviewers', 'API 서버는 그대로 두기'].forEach((w) => expect(d).toContain(w));
+    ['AZURE_FUNCTIONAPP_NAME_TEST', 'AZURE_API_URL_TEST', 'RS_SMOKE_KEY_TEST', 'rs-api', 'main', 'Required reviewers', 'API 서버(피클·Claude 연결)는 그대로 두기'].forEach((w) => expect(d).toContain(w));
     const c = all('connector');
     ['/setup/callback', '공용 클라이언트 흐름 허용', 'RS_MCP_REDIRECTS'].forEach((w) => expect(c).toContain(w));
     // 통합 전환 ②: API 시험은 테스트 함수 앱(없으면 내 컴퓨터)
@@ -670,3 +670,205 @@ describe('2.4.x 2회차 인수인계: 1~2회차에 바뀐 내용이 체크리스
     expect(g).toContain('페이지 매김 켜기, 임계값 5000');
   });
 });
+
+describe('2.4.x 3회차 인수인계: 3회차에 바뀐 내용이 체크리스트·인수인계 문서·관리 안내에 있다', () => {
+  const ROOT = path.join(__dirname, '../../../..');
+  const src = (rel: string): string => fs.readFileSync(path.join(ROOT, rel), 'utf8');
+  const comp = (name: string): string => fs.readFileSync(path.join(COMPONENTS, name), 'utf8');
+  const step = (id: string): IYearStep => {
+    const s = YEAR_STEPS.find((x) => x.id === id);
+    expect(s).toBeTruthy();
+    return s!;
+  };
+  const all = (id: string): string => {
+    const s = step(id);
+    return [s.title, s.what, s.where, s.when || '', s.perms || '', ...(s.cautions || [])].join(' ');
+  };
+  const facts = (): string =>
+    handoverFacts({ rootFolder: '보고서', feedbackEmail: 'boss@x.kr', dataFolder: 'D', appRootFolder: 'R' })
+      .map((x) => `${x.label}: ${x.value}`)
+      .join('\n');
+
+  it('인수인계 요청·보호 시작·다음 기본 관리자: 체크리스트가 말하는 단추가 담당자·권한 화면에 그대로 있다', () => {
+    const h = all('handover');
+    const ui = comp('AdminRoles.tsx');
+    ['반영하지 않고 지우기', '지금 값으로 보호 시작', '다음 기본 관리자 정하기', '기본 관리자 인수 확인', '지정 지우기', '요청한 분이 지금 이 명단에 없습니다', '아직 인수 확인 전입니다', '인수 확인을 마쳤습니다'].forEach((w) => {
+      expect(h).toContain(w);
+      expect(ui).toContain(w);
+    });
+    expect(h).toContain('담당자 인수인계 요청이 N건 있습니다');
+    expect(ui).toContain('담당자 인수인계 요청이 {st.requests.length}건 있습니다');
+    // 담당자는 파일을 고치지 못함(예전 '담당자가 저장한 판은 자기 역할 명단만' 글은 없어야)
+    expect(h).not.toContain('담당자가 저장한 판은 자기 역할 명단만');
+    expect(all('managers')).toContain('‘반영’해야 바뀝니다');
+  });
+
+  it('넓히는 칸 보호: 기능 공개 범위·부서 인원·같은 이름 연결 단계마다 알린다', () => {
+    ['features', 'deptSpaces', 'homonyms'].forEach((id) => expect(all(id)).toContain('지금 값으로 보호 시작'));
+    // 부서 인원은 관리자만 바꾼다(부서 관리자는 못 바꿈: 부서 공간 화면 글과 같게)
+    expect(all('deptSpaces')).not.toContain('부서 관리자가 앱에서 더한');
+    expect(comp('DeptSpaceView.tsx')).toContain('부서 인원과 부서 관리자는 학교 관리자가 ⚙️ 관리 › 부서 공간에서 바꿉니다');
+  });
+
+  it('파일 권한 맞추기는 권한 명단을 믿을 때만, 파일 권한 기록 파일은 지우지 않는다', () => {
+    const h = all('handover');
+    const { ROLES_WAIT_NOTE } = jest.requireActual('./centerFolder') as typeof import('./centerFolder');
+    const { GRANT_FILE } = jest.requireActual('./classFileLock') as typeof import('./classFileLock');
+    // 화면 안내의 첫 부분을 그대로 인용한다
+    const quoted = '관리자·담당자 명단(권한 명단)을 아직 확인하지 못해 파일 권한은 그대로 두었습니다';
+    expect(ROLES_WAIT_NOTE.indexOf(quoted)).toBe(0);
+    expect(h).toContain(quoted);
+    expect(h).toContain(`관리자 기록/${GRANT_FILE}`);
+    expect(all('trainingDepts')).toContain('권한 명단을 믿을 수 있을 때만');
+    expect(all('studentDetails')).toContain('지난 학년도와 미리 올린 새 학년도 파일은 관리자만');
+    expect(all('studentDetails')).toContain('액세스 관리');
+    expect(facts()).toContain(GRANT_FILE);
+    const g = comp('AdminGuide.tsx');
+    expect(g).toContain('{GRANT_FILE}');
+  });
+
+  it('연수증 확인 판정: 화면 꼬리표 글과 같고, 명단 보호 전 확인은 인정한다고 쓴다', () => {
+    const t = all('trainingDepts');
+    const ui = comp('TrainingManage.tsx');
+    ['예전 담당자가 확인함', '명단 보호 전에 남긴 확인', '담당자 명단 확인 전이라 판정을 미룸', '다시 확인 필요'].forEach((w) => {
+      expect(t).toContain(w);
+      expect(ui).toContain(w);
+    });
+    // 예전 글: '이 버전 전에 예전 담당자가 남긴 표시'는 이제 인정(before)이라 틀린 말
+    expect(t).not.toContain('이 버전 전에 예전 담당자가 남긴 표시');
+    expect(all('managers')).toContain('메일 없이 이름만');
+  });
+
+  it('실행기 v19: 기본 관리자 다시 저장과 실행기 확인 결과 글이 화면과 같다', () => {
+    const r = all('runnerTasks');
+    const ui = comp('AdminGraphRunner.tsx');
+    expect(r).toContain(`v${GRAPH_RUNBOOK_VERSION}`);
+    expect(r).toContain('관리자·담당자 명단: 권한 명단 사용');
+    expect(ui).toContain('관리자·담당자 명단: 권한 명단 사용');
+    expect(r).toContain('이 화면에 저장한 명단 사용');
+    expect(ui).toContain('관리자·담당자 명단: 이 화면에 저장한 명단 사용');
+    // 기본 관리자를 바꿔 배포하면 '기본 관리자'가 다시 저장할 것으로 뜬다
+    expect(ui).toContain("? '기본 관리자' : ''");
+    expect(r).toContain('기본 관리자이(가) 실행기에 저장된 것과 다릅니다');
+    expect(all('handover')).toContain('기본 관리자이(가) 실행기에 저장된 것과 다릅니다');
+  });
+
+  it('배포: 운영 배포 칸 이름이 release.yml과 같고, sppkg는 같은 날 손으로, 옛 조각은 한 번 더 남는다', () => {
+    const rel = src('.github/workflows/release.yml');
+    const label = 'API 서버(피클·Claude 연결)는 그대로 두기';
+    expect(rel).toContain(`description: '${label}`);
+    expect(rel).toContain('skip_api');
+    const d = all('deploy');
+    expect(d).toContain(label);
+    expect(d).not.toContain('‘API 서버는 그대로 두기’');
+    expect(JSON.stringify(YEAR_STEPS)).not.toContain('API 서버(피클·Claude 연결)도 같은 버전으로 다시 올리기');
+    expect(d).toContain('sppkg');
+    expect(d).toContain('같은 버전의 sppkg');
+    expect(src('.github/workflows/pages.yml')).toContain('assets-list.txt');
+    expect(d).toContain('한 번 더 남겨');
+    const f = facts();
+    expect(f).toContain(label);
+    expect(f).toContain('sppkg');
+    expect(src('api/README.md')).toContain(label);
+  });
+
+  it('웹 채널 권한 세 가지에 관리자 동의(웹 로그인이 함께 받는 권한과 같음)', () => {
+    const auth = src('web/auth.ts');
+    const m = /export const CHANNEL_GRAPH_SCOPES = \[([^\]]*)\]/.exec(auth);
+    expect(m).toBeTruthy();
+    const scopes = (m![1].match(/graph\.microsoft\.com\/([A-Za-z.]+)/g) || []).map((x) => x.replace('graph.microsoft.com/', ''));
+    expect(scopes.length).toBe(3);
+    const sc = all('scopes');
+    scopes.forEach((x) => expect(sc).toContain(x));
+    expect(sc).toContain('관리자 동의 허용');
+  });
+
+  it('저장한 메시지 옛 판: 앱의 판 지우기·AllSites.FullControl·관리자 손 순서(코드 상수 그대로)', () => {
+    const { LEGACY_VERSIONS_ADMIN_STEPS } = jest.requireActual('./savedMsgs') as typeof import('./savedMsgs');
+    const u = all('userFiles');
+    expect(u).toContain('DeleteAll');
+    expect(u).toContain('AllSites.FullControl');
+    LEGACY_VERSIONS_ADMIN_STEPS.forEach((x) => expect(u).toContain(x));
+    expect(src('src/webparts/reportSorter/services/store.ts')).toContain('versions/DeleteAll()');
+    // 설정 파일 고치기 단추 이름이 화면과 같다
+    expect(u).toContain('설정 파일 고치기');
+    expect(comp('ReportSorter.tsx')).toContain('설정 파일 고치기');
+    const sc = EXTRA_SCOPES.find((x) => x.scope === 'AllSites.FullControl');
+    expect(sc && sc.why).toContain('옛 판');
+    expect(facts()).toContain('AllSites.FullControl');
+  });
+
+  it('API: 사람별 자료 묶음 수(RS_DATA_CACHE_PEOPLE 기본값이 코드와 같음)와 남의 특별실 예약 취소', () => {
+    const ctxSrc = src('api/src/context.ts');
+    const m = /RS_DATA_CACHE_PEOPLE\) \|\| (\d+)\)/.exec(ctxSrc);
+    expect(m).toBeTruthy();
+    const a = all('apiServer');
+    expect(a).toContain('RS_DATA_CACHE_PEOPLE');
+    expect(a).toContain(`기본 ${m![1]}명`);
+    expect(facts()).toContain(`기본 ${m![1]}명, 함수 앱 설정 RS_DATA_CACHE_PEOPLE`);
+    expect(src('api/README.md')).toContain('`RS_DATA_CACHE_PEOPLE`');
+    expect(a).toContain('room-cancel');
+    expect(src('api/src/ops.ts')).toContain("ctx.access.admin && ctx.keyRole === 'admin'");
+    expect(all('rooms')).toContain('예약한 선생님께 1:1 채팅');
+  });
+
+  it('지도 당번 주말 문구·옛 며칠 전 알림 정리: 체크리스트 예시가 실제 문구 함수와 같다', () => {
+    const { dutyWhen } = jest.requireActual('./dutyHtml') as typeof import('./dutyHtml');
+    // 2026-12-19는 토요일, 앞 평일 2026-12-18(금)에 간다
+    expect(dutyWhen('2026-12-19', '2026-12-18')).toBe('내일(토)');
+    expect(dutyWhen('2026-12-19', '2026-12-19')).toBe('오늘');
+    const dp = all('dutyPlan');
+    expect(dp).toContain('내일(토)');
+    expect(dp).toContain('한 통만');
+    expect(dp).toContain('며칠 전');
+    expect(comp('DutyView.tsx')).toContain("예전에 다른 &lsquo;며칠 전&rsquo;으로 건 알림");
+  });
+
+  it('새 도메인 확인 칸·대표 비밀번호 새 모양과 휴지통·사용 기록 고친 흔적·학사력 기록 복구', () => {
+    const st = all('staffM365');
+    expect(st).toContain('(아직 쓰는 계정 없음)');
+    expect(st).toContain('새 도메인(@도메인)으로 처음 만듭니다');
+    const cr = comp('M365Create.tsx');
+    expect(cr).toContain('(아직 쓰는 계정 없음)');
+    expect(cr).toContain('새 도메인(@${domain})으로 처음 만듭니다');
+    const { LEGACY_PW_RECYCLE_NOTE, PRIMARY_PW_TEMP, PRIMARY_PW_FILE } = jest.requireActual('./primaryPassword') as typeof import('./primaryPassword');
+    const e = all('enrollAccounts');
+    expect(LEGACY_PW_RECYCLE_NOTE).toContain('두 번째 단계 휴지통');
+    expect(e).toContain('두 번째 단계 휴지통');
+    expect(e).toContain(PRIMARY_PW_TEMP.split('/').pop()!);
+    expect(e).toContain(PRIMARY_PW_FILE.split('/').pop()!);
+    expect(e).toContain('글자 그대로');
+    const auditSrc = src('src/webparts/reportSorter/services/audit.ts');
+    expect(auditSrc).toContain("action: '⚠️ 사용 기록 파일에 고친 흔적'");
+    expect(all('handover')).toContain('⚠️ 사용 기록 파일에 고친 흔적');
+    expect(all('academicCal')).toContain('기록 복구');
+    expect(comp('AdminAcademic.tsx')).toContain("'기록 파일이 손상되어 읽을 수 없습니다.");
+  });
+
+  it('인수인계 문서 사실과 관리 안내: 담당자가 명단을 직접 고친다는 옛 말이 없고, 기본 관리자 넘기는 세 단계가 있다', () => {
+    const f = facts();
+    expect(f).not.toContain('(담당자는 자기 명단만)');
+    expect(f).toContain('인수인계 요청');
+    expect(f).toContain('지금 값으로 보호 시작');
+    ['다음 기본 관리자 정하기', '기본 관리자 인수 확인'].forEach((w) => expect(f).toContain(w));
+    expect(f).toContain('boss@x.kr');
+    const g = comp('AdminGuide.tsx');
+    expect(g).not.toContain('믿을 수 있는 관리자·담당자가 저장한 판만 믿습니다');
+    expect(g).toContain('&apos;다음 기본 관리자 정하기&apos;');
+    expect(g).toContain('&apos;인수인계 요청&apos;');
+    // 문서에 넣어도 올바른 XML(새 사실 포함)
+    expect(wellFormed(buildHandoverXml(input({ facts: handoverFacts({ rootFolder: 'R', dataFolder: 'D', appRootFolder: 'A' }) })))).toBeUndefined();
+  });
+
+  it('도움말: 담당자끼리 바로 넘긴다는 옛 말 대신 인수인계 요청, 관리자의 남의 예약 취소', () => {
+    const txt = JSON.stringify(GUIDES_ALL());
+    expect(txt).not.toContain('담당자끼리 인수인계도 할 수 있습니다');
+    expect(txt).toContain('인수인계 요청으로 남고 관리자가 반영합니다');
+    expect(txt).toContain('관리자는 다른 선생님의 예약도 취소할 수 있고');
+    expect(txt).toContain('✔? 다시 확인 필요');
+  });
+});
+
+function GUIDES_ALL(): unknown {
+  return (jest.requireActual('./guides') as typeof import('./guides')).GUIDES;
+}

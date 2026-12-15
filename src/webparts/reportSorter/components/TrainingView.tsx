@@ -11,9 +11,10 @@ import { isoDate } from '../services/dates';
 import { audit } from '../services/audit';
 import { dueLabel } from '../services/circular';
 import { homonymLinks } from '../services/names';
-import { CERT_EXTS, CERT_FILES_MAX, ISubmission, ITrainState, TrainingStore, certFileName, certLabel, checkCertFile, daysLeft, dday, extOf, isExempt, isGone, isLate, isOverdue, isTarget, myDepts, needsAction, NOT_STARTED_MSG, startedBy, statusOf, submitOpen, submittedAt, yearChoices, yearKind } from '../services/training';
+import { CERT_EXTS, CERT_FILES_MAX, ISubmission, ITrainState, ITraining, TrainingStore, certFileName, certLabel, checkCertFile, daysLeft, dday, extOf, isExempt, isGone, isLate, isOverdue, isTarget, myDepts, needsAction, NOT_STARTED_MSG, startedBy, statusOf, submitOpen, submittedAt, yearChoices, yearKind } from '../services/training';
 import { TrainingReminders } from '../services/trainingRemind';
 import { Sheet } from './Sheet';
+import { BlockedLink } from './BlockedLink';
 import { FeatureIntro, FeaturePivot, FeatureTitle, Guide, useFirstTab } from './Guide';
 import { useConfirm } from './Confirm';
 import { IProps, ICtx, Tab, lower, when, fmtSize, period, StatusChip, Tag, deptNameOf, writable, manageable, armReminders } from './TrainingParts';
@@ -299,6 +300,34 @@ function MineTab({ ctx, openId, onOpened }: { ctx: ICtx; openId?: string; onOpen
 
 // ---------------------------------------------------------------- 연수증 올리기
 
+/**
+ * 연수 안내의 바로 가기·첨부 파일. 열 수 없는 주소(javascript: 같은, safeUrl)는 단추 대신 흐린 글(BlockedLink, R2U-19: 채팅·회람과 같은 모양·같은 글)
+ */
+export function TrainingLinks({ t }: { t: Pick<ITraining, 'link' | 'files'> }): React.ReactElement {
+  if (!t.link && !(t.files && t.files.length > 0)) return <></>;
+  return (
+    <div className={styles.circFiles}>
+      {t.link &&
+        (safeUrl(t.link) ? (
+          <a href={safeUrl(t.link)} target="_blank" rel="noreferrer">
+            🔗 연수 바로 가기
+          </a>
+        ) : (
+          <BlockedLink icon="🔗" name="연수 바로 가기" fontSize={13} />
+        ))}
+      {(t.files || []).map((f, i) =>
+        safeUrl(f.url) ? (
+          <a key={`${i}${f.url}`} href={safeUrl(f.url)} target="_blank" rel="noreferrer">
+            📎 {f.name} <span className={styles.muted}>{fmtSize(f.size)}</span>
+          </a>
+        ) : (
+          <BlockedLink key={`${i}${f.url}`} icon="📎" name={f.name} extra={fmtSize(f.size)} fontSize={13} />
+        )
+      )}
+    </div>
+  );
+}
+
 function SubmitSheet({ ctx, s, onClose }: { ctx: ICtx; s: ITrainState; onClose: () => void }): React.ReactElement {
   const st = statusOf(s, ctx.myEmail);
   const [sub, setSub] = React.useState<ISubmission | undefined | null>(null);
@@ -444,29 +473,7 @@ function SubmitSheet({ ctx, s, onClose }: { ctx: ICtx; s: ITrainState; onClose: 
         <Tag required={t.required} /> <b>{deptNameOf(ctx, t)}</b> · {period(t)} · {t.closed ? '마감됨' : dday(t.end, ctx.today)}
       </div>
       {t.desc && <div className={styles.circBody}>{t.desc}</div>}
-      {(t.link || (t.files && t.files.length > 0)) && (
-        <div className={styles.circFiles}>
-          {t.link &&
-            (safeUrl(t.link) ? (
-              <a href={safeUrl(t.link)} target="_blank" rel="noreferrer">
-                🔗 연수 바로 가기
-              </a>
-            ) : (
-              <span className={styles.muted}>🔗 연수 주소 형식이 올바르지 않아 열 수 없습니다</span>
-            ))}
-          {(t.files || []).map((f, i) =>
-            safeUrl(f.url) ? (
-              <a key={`${i}${f.url}`} href={safeUrl(f.url)} target="_blank" rel="noreferrer">
-                📎 {f.name} <span className={styles.muted}>{fmtSize(f.size)}</span>
-              </a>
-            ) : (
-              <span key={`${i}${f.url}`} title="주소 형식이 올바르지 않아 열 수 없습니다">
-                📎 {f.name} <span className={styles.muted}>{fmtSize(f.size)}</span>
-              </span>
-            )
-          )}
-        </div>
-      )}
+      <TrainingLinks t={t} />
       {isExempt(t, ctx.myEmail) && (
         <MessageBar messageBarType={MessageBarType.info} isMultiline styles={{ root: { marginTop: 10 } }}>
           담당자가 &apos;해당 없음&apos;으로 표시했습니다{isExempt(t, ctx.myEmail)!.reason ? `(${isExempt(t, ctx.myEmail)!.reason})` : ''}. 내지 않아도 됩니다.

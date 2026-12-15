@@ -82,7 +82,7 @@ Claude(claude.ai·데스크톱·모바일 앱)에서 키를 붙여 넣지 않고
 
 Actions › **API 서버(피클 연결)** › Run workflow (mode: test / production, 확인 칸에 고른 이름을 그대로 적음). PR·푸시에서는 시험과 빌드만 합니다.
 - **production은 main 브랜치에서만** 돌립니다(다른 브랜치에서 고르면 멈춤). 저장소 Settings › Environments › `rs-api`에서 **Deployment branches를 `main`만**, **Required reviewers**(배포 승인할 선생님)를 꼭 걸어 두세요. 그래야 쓰기 권한이 있는 누구든 아무 브랜치로 운영에 올리는 일을 막습니다.
-- 웹 운영 배포(`release.yml`)는 **기본으로** 이 워크플로를 main·production으로 불러 API도 같은 커밋으로 다시 올립니다(위 승인은 그대로 받음). `API 서버는 그대로 두기` 칸을 켰을 때만 건너뛰고, 그때는 실행 요약에 경고가 남습니다(웹과 API 버전이 달라지면 관리자 판정·파일 모양이 어긋나므로 되도록 켜지 마세요).
+- 웹 운영 배포(`release.yml`)는 **기본으로** 이 워크플로를 main·production으로 불러 API도 같은 커밋으로 다시 올립니다(위 승인은 그대로 받음). `API 서버(피클·Claude 연결)는 그대로 두기` 칸을 켰을 때만 건너뛰고, 그때는 실행 요약에 경고가 남습니다(웹과 API 버전이 달라지면 관리자 판정·파일 모양이 어긋나므로 되도록 켜지 마세요).
 - 서버 버전은 빌드할 때 `package.json` 버전 + 커밋(예: `2.4.0+d10b27e`)으로 박습니다. `GET /`, MCP `initialize`, `/openapi.json`에 나옵니다. 내 컴퓨터 시험에서는 `-dev`.
 - **production**: 운영 함수 앱 `daejin-rs-api`에, `deploy/production-version`에 적힌 커밋(웹 운영 배포와 같은 커밋)으로 빌드해 올립니다. 실행 요약에 그 버전과 커밋이 나옵니다. 웹을 운영 배포(되돌리기 포함)한 뒤 API도 이것으로 다시 올립니다.
 - **test**: 지금 브랜치를 **테스트 함수 앱에만** 올립니다. 저장소 변수(Settings › Secrets and variables › Actions › Variables)에 아래가 없거나 운영과 같으면 **올리지 않고 멈춥니다**(운영 앱이 테스트 환경으로 바뀌는 일을 막음).
@@ -114,6 +114,7 @@ Actions › **API 서버(피클 연결)** › Run workflow (mode: test / product
 | `AzureWebJobsStorage` | 함수 앱을 만들 때 생김(연결 문자열 또는 `__accountName` + 관리 ID). 관리 ID면 함수 앱 ID에 저장소 **Storage Blob 데이터 기여자** 필요 |
 | `RS_STORE_CONTAINER` | (선택) 기본 `rs-api` |
 | `RS_OP_TIMEOUT_MS` | (선택) 한 요청을 기다리는 시간. 기본 200000(앞단 230초보다 짧게) |
+| `RS_DATA_CACHE_PEOPLE` | (선택) 앱 자료(설정·명단·시간표)를 사람별로 들고 있을 최근 선생님 수. 기본 16. 한 분 자료는 10분, 기능 켜기·끄기·특별실 설정은 1분마다 다시 봄 |
 | `RS_SIGNIN_SCOPES` | (선택) 로그인 때 청할 권한(빈칸으로 구분). 기본은 앱 등록의 `.default`. 아래 '로그인 권한' 참고 |
 
 웹 앱 등록(`b4d31b71…`) 준비:
