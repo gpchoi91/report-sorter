@@ -198,7 +198,7 @@ export class MsalTokenProvider implements ITokenProvider {
         notice: inTeams ? CHANNEL_CONSENT_NOTICE_TEAMS : CHANNEL_CONSENT_NOTICE,
         declineStops: 2
       },
-      teamMember: teamMemberConsentRules(clientId)
+      teamMember: teamMemberConsentRules(inTeams)
     });
   }
 

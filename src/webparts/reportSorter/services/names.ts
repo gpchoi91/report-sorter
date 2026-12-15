@@ -709,6 +709,8 @@ export interface IPermCheck {
   why?: DenyWhy;
   /** paren일 때 내 계정에 연결된 괄호 이름 */
   mine?: string;
+  /** cellPermission: 이 판정을 낸 칸 안의 이름(까닭별 안내에 적음, R14U-4) */
+  name?: string;
 }
 
 /**
@@ -754,7 +756,7 @@ export function isMeStrict(entryName: string, me: IMyName, homonyms: string[] = 
  * 한 이름이라도 엄격하게 나면 ok. 아니면 읽는 중(loading)을 먼저, 그다음 같은 이름 까닭(homonym·linkOnly·paren·failed), 그 밖은 남(why 없음)
  */
 export function cellPermission(cell: string, me: IMyName, homonyms: string[] = me.homonyms): IPermCheck {
-  const checks = splitNameCell(cell).map((n) => permissionCheck(n, me, homonyms));
+  const checks = splitNameCell(cell).map((n): IPermCheck => ({ ...permissionCheck(n, me, homonyms), name: n }));
   const ok = checks.find((c) => c.ok);
   if (ok) return ok;
   return checks.find((c) => c.why === 'loading') || checks.find((c) => !!c.why && c.why !== 'other') || { ok: false };

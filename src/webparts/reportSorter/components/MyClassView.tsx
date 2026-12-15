@@ -952,7 +952,7 @@ export function ReopenNote({ renamedFrom, gone, name }: { renamedFrom?: string; 
   if (gone)
     return (
       <MessageBar messageBarType={MessageBarType.error} isMultiline>
-        다시 읽은 학생 정보에서 이 학생을 찾지 못했습니다(다른 곳에서 이름이나 학번이 바뀌었거나 빠졌을 수 있음). 잘못 저장되지 않게 막았으니 이 창을 닫고 표에서 학생을 다시 골라 주세요.
+        다시 읽은 학생 정보에서 이 학생을 찾지 못했습니다(다른 곳에서 이름이나 학번이 바뀌었거나 빠졌을 수 있음). 잘못 저장되지 않게 막았으니 이 창을 닫고 표에서 학생을 다시 골라 주세요. 쓰던 내용은 닫기 전에 칸에서 골라 복사해 두세요.
       </MessageBar>
     );
   if (renamedFrom)
@@ -1260,9 +1260,10 @@ export function EditStudent(props: {
       )}
       <TextField label="MS 계정" value={s.email || BLANK_CELL} readOnly borderless />
       {!!s.senAccount && <TextField label="센스쿨 계정" value={s.senAccount} readOnly borderless />}
-      <TextField label="학생 전화" value={phone} disabled={locked} onChange={(_, v) => setPhone(v || '')} placeholder="010-0000-0000" />
-      <TextField label="보호자 전화" value={parent} disabled={locked} onChange={(_, v) => setParent(v || '')} placeholder="010-0000-0000" />
-      <TextField label="비고" value={note} disabled={locked} onChange={(_, v) => setNote((v || '').slice(0, 200))} multiline autoAdjustHeight />
+      {/* 잠긴 글 칸은 disabled가 아니라 readOnly(쓰던 글을 골라 복사할 수 있게, R14C-4). 화면 읽기에는 aria-disabled로 잠김을 알리고 저장 단추만 막는다 */}
+      <TextField label="학생 전화" value={phone} readOnly={locked} aria-disabled={locked || undefined} onChange={(_, v) => setPhone(v || '')} placeholder="010-0000-0000" />
+      <TextField label="보호자 전화" value={parent} readOnly={locked} aria-disabled={locked || undefined} onChange={(_, v) => setParent(v || '')} placeholder="010-0000-0000" />
+      <TextField label="비고" value={note} readOnly={locked} aria-disabled={locked || undefined} onChange={(_, v) => setNote((v || '').slice(0, 200))} multiline autoAdjustHeight />
       <fieldset disabled={locked} style={{ marginTop: 10, border: 0, padding: 0, minWidth: 0 }}>
         {/* 묶음 이름을 legend로(화면 읽기에서 이름 없는 묶음이 되지 않게, R13U-6) */}
         <legend className={styles.sectionTitle} style={{ padding: 0 }}>
@@ -1366,10 +1367,11 @@ function CounselSheet(props: { ctx: IMyClassCtx; s: IClassStudent; renamedFrom?:
         }} />
       <ReopenNote renamedFrom={props.renamedFrom} gone={props.gone} name={s.name} />
       <div className={styles.filterRow} style={{ alignItems: 'flex-end' }}>
-        <TextField label="날짜" type="date" value={date} disabled={!!props.gone} onChange={(_, v) => setDate(v || isoDate())} styles={{ root: { width: 160 } }} />
+        <TextField label="날짜" type="date" value={date} readOnly={!!props.gone} aria-disabled={!!props.gone || undefined} onChange={(_, v) => setDate(v || isoDate())} styles={{ root: { width: 160 } }} />
         <AppComboBox label="구분" disabled={!!props.gone} selectedKey={kind} options={COUNSEL_KINDS.map((k) => ({ key: k, text: k }))} onChange={(_, o) => o && setKind(String(o.key))} styles={{ root: { width: 140 } }} />
       </div>
-      <TextField label="내용" multiline rows={4} value={text} disabled={!!props.gone} onChange={(_, v) => setText((v || '').slice(0, 2000))} />
+      {/* 학생을 못 찾아도 써 둔 내용을 복사해 갈 수 있게 readOnly(R14C-4). 기록 더하기 단추만 막는다 */}
+      <TextField label="내용" multiline rows={4} value={text} readOnly={!!props.gone} aria-disabled={!!props.gone || undefined} onChange={(_, v) => setText((v || '').slice(0, 2000))} />
       <div style={{ marginTop: 8 }}>
         <PrimaryButton text={busy ? '저장하는 중...' : '기록 더하기'} disabled={busy || loading || !text.trim() || counselStuck || !!props.gone} onClick={() => add()} />
         {counselStuck && <p className={styles.badText}>{STUCK_SHORT} 위 안내의 줄을 고친 뒤 다시 불러와 주세요.</p>}

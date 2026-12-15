@@ -276,10 +276,17 @@ export class Graph {
   /**
    * 진단용: 토큰에 들어 있는 위임 권한(scp) 목록. 못 받으면 빈 목록.
    * 화면을 열기만 해도 부르는 곳(관리 › 점검)에서는 silentScopes로 불러 동의 창이 뜨지 않게 한다(R4C-8·R4F-5).
+   * strict: 토큰을 못 받은 오류는 던진다(점검 표가 '동의 없음'과 '확인 못 함'을 가리게, R14C-8). 토큰 풀기 실패는 그대로 빈 목록
    */
-  public async grantedScopes(scopes?: string[]): Promise<string[]> {
+  public async grantedScopes(scopes?: string[], strict?: boolean): Promise<string[]> {
+    let t: string;
     try {
-      const t = await this.token(scopes);
+      t = await this.token(scopes);
+    } catch (e) {
+      if (strict) throw e;
+      return [];
+    }
+    try {
       const part = t.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
       const json = decodeURIComponent(
         Array.prototype.map.call(atob(part), (c: string) => '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2)).join('')

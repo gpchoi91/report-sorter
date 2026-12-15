@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { DefaultButton, Dialog, DialogFooter, Dropdown, IButton, IDropdownStyles, MessageBar, MessageBarType, PrimaryButton, Spinner } from '@fluentui/react';
+import { DefaultButton, Dialog, DialogFooter, Dropdown, IButton, IDropdownStyles, MessageBar, MessageBarType, PrimaryButton, Spinner, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { Graph } from '../services/graph';
 import { audit } from '../services/audit';
@@ -9,6 +9,8 @@ import {
   IAddPlan,
   IAddResult,
   IOwnedTeam,
+  TEAM_ADMIN_COPY_LABEL,
+  TEAM_CONSENT_RETRY_LABEL,
   TEAM_MEMBER_SCOPES,
   TeamReadError,
   addTeamMembers,
@@ -16,12 +18,15 @@ import {
   planAdd,
   planLine,
   resultLine,
+  teamAdminRequest,
   teamAdminText,
+  teamErrorActions,
   teamErrorText,
   teamMemberMails
 } from '../services/teamMembers';
 import { latestNoStudentTeamIds } from '../services/noStudentGroups';
 import { ExternalButton, ExternalLink } from './ExternalLink';
+import { copyText } from './Confirm';
 import { dialogFooterStyles } from './dialogStyles';
 
 /**
@@ -59,6 +64,34 @@ export function GroupChatButtons(props: { emails: (string | undefined)[]; me?: s
         />
       ))}
     </>
+  );
+}
+
+/**
+ * '관리자에게 보낼 글 복사'(R14U-2): 창 안 글은 짧게 두고, 관리자에게 전할 Entra 경로·클라이언트 ID·두 권한 이름은 이 글로 복사한다.
+ * 복사 결과는 role=status로 알리고(화면 읽기), 복사가 막히면 글을 보여 직접 골라 복사하게 한다
+ */
+export function AdminRequestCopy(): React.ReactElement {
+  const [copied, setCopied] = React.useState<boolean | undefined>();
+  const text = teamAdminRequest();
+  return (
+    <div data-admin-request="1" style={{ marginTop: 6 }}>
+      <DefaultButton
+        iconProps={{ iconName: 'Copy' }}
+        text={TEAM_ADMIN_COPY_LABEL}
+        onClick={() => {
+          copyText(text)
+            .then((ok) => setCopied(!!ok))
+            .catch(() => setCopied(false));
+        }}
+      />
+      <p role="status" style={{ margin: copied === undefined ? 0 : '4px 0 0' }}>
+        {copied === true ? '복사했어요. 관리자에게 보내 주세요.' : copied === false ? '복사하지 못했어요. 아래 글을 골라 복사해 주세요.' : ''}
+      </p>
+      {copied === false && (
+        <TextField readOnly multiline autoAdjustHeight value={text} ariaLabel="관리자에게 보낼 글" onFocus={(e) => (e.target as HTMLTextAreaElement).select()} />
+      )}
+    </div>
   );
 }
 
@@ -112,6 +145,8 @@ export function TeamAddButton(props: {
   const [plan, setPlan] = React.useState<IAddPlan | undefined>();
   const [loading, setLoading] = React.useState<string | undefined>();
   const [err, setErr] = React.useState<string | undefined>();
+  /** 오류 막대의 단추(권한 확인 다시·관리자에게 보낼 글 복사, R14U-2·R14U-5) */
+  const [errActs, setErrActs] = React.useState<{ retry: boolean; copy: boolean }>({ retry: false, copy: false });
   const [busy, setBusy] = React.useState<number | undefined>();
   const [result, setResult] = React.useState<IAddResult | undefined>();
   const alive = React.useRef(true);
@@ -123,6 +158,11 @@ export function TeamAddButton(props: {
     },
     []
   );
+  /** 오류를 막대에 보인다(글과 그 오류에 맞는 단추). tail = 글 뒤에 붙일 말 */
+  const fail = (e: unknown, tail = ''): void => {
+    setErr(teamErrorText(e) + tail);
+    setErrActs(teamErrorActions(e));
+  };
   // 넣기가 끝나면 '닫기'로 포커스(눌렀던 단추가 사라져 포커스를 잃지 않게, R12U-8)
   React.useEffect(() => {
     if (result && closeBtn.current) closeBtn.current.focus();
@@ -158,7 +198,7 @@ export function TeamAddButton(props: {
         }
       })
       .catch((e) => {
-        if (alive.current && my === req.current) setErr(teamErrorText(e));
+        if (alive.current && my === req.current) fail(e);
       })
       .then(() => {
         if (alive.current && my === req.current) setLoading(undefined);
@@ -187,7 +227,7 @@ export function TeamAddButton(props: {
         if (alive.current && my === req.current) setPlan(planAdd(props.emails, m, props.gone));
       })
       .catch((e) => {
-        if (alive.current && my === req.current) setErr(teamErrorText(e));
+        if (alive.current && my === req.current) fail(e);
       })
       .then(() => {
         if (alive.current && my === req.current) setLoading(undefined);
@@ -221,8 +261,9 @@ export function TeamAddButton(props: {
           setSkipped((n) => n + 1);
           setTeamId(undefined);
           setPlan(undefined);
-          setErr(`${teamErrorText(e)} 그 팀은 목록에서 뺐어요.`);
-        } else setErr(teamErrorText(e));
+          // 보관한 팀: 보관을 풀어도 이 창에서는 이미 빠졌으니 다시 여는 법까지(R14U-7)
+          fail(e, (e as { archivedTeam?: boolean }).archivedTeam === true ? ' 그 팀은 목록에서 뺐어요(보관을 풀었다면 이 창을 닫았다 다시 열어 주세요).' : ' 그 팀은 목록에서 뺐어요.');
+        } else fail(e);
       })
       .then(() => {
         if (alive.current && my === req.current) setBusy(undefined);
@@ -315,6 +356,7 @@ export function TeamAddButton(props: {
           <MessageBar messageBarType={ok ? MessageBarType.success : MessageBarType.warning} isMultiline>
             {resultLine(result)}
             {result.stopped && !result.ok && <div>{teamAdminText()}</div>}
+            {result.stopped && !result.ok && <AdminRequestCopy />}
             {result.stopped && result.ok > 0 && (
               <div data-resume="1">
                 남은 학생은 잠시 뒤 이 창을 다시 열어 같은 팀을 고르면 이어서 넣을 수 있어요(이미 넣은 학생은 &apos;이미 있음&apos;으로 세요). 계속 안 되면 관리자에게 알려 주세요.
@@ -329,8 +371,18 @@ export function TeamAddButton(props: {
           </MessageBar>
         )}
         {err && (
-          <MessageBar messageBarType={MessageBarType.error} isMultiline>
+          <MessageBar
+            messageBarType={MessageBarType.error}
+            isMultiline
+            actions={
+              // 권한 확인 창을 처음 닫았거나 연결이 끊김: 창 뒤 페이지 단추를 찾지 않고 여기서 바로 다시(R14U-5). 두 번 닫아 멈춘 뒤에는 없음
+              errActs.retry ? (
+                <DefaultButton text={TEAM_CONSENT_RETRY_LABEL} disabled={!!loading || busy !== undefined} onClick={() => loadTeams(false)} />
+              ) : undefined
+            }
+          >
             {err}
+            {errActs.copy && <AdminRequestCopy />}
           </MessageBar>
         )}
         <DialogFooter styles={dialogFooterStyles}>

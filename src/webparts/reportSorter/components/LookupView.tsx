@@ -18,7 +18,7 @@ import {
   teacherText
 } from '../services/timetable';
 import { FeatureIntro, FeaturePivot, Guide, useFirstTab, FeatureTitle } from './Guide';
-import { ACCOUNTS_LOADING_MSG, HOMONYM_ME_MSG, HOMONYM_SHARED_MSG, HOMONYM_TAG, IPermCheck, cellPermission, mineOf, myTeacherName, permissionWho } from '../services/names';
+import { ACCOUNTS_LOADING_MSG, HOMONYM_ME_MSG, HOMONYM_SHARED_MSG, HOMONYM_TAG, IPermCheck, cellPermission, mineOf, myTeacherName, nameKey, permissionWho } from '../services/names';
 import { useSchoolAccounts } from './useSchoolAccounts';
 import { copyText, useCopyFallback } from './Confirm';
 import { IRollRow, buildRollbook } from '../services/rollbook';
@@ -783,8 +783,27 @@ function CourseTab(props: {
 export const COURSE_HOMONYM_DENY_MSG =
   "같은 이름 선생님이 있어 누구의 수업인지 확인하지 못해 팀즈 단체 채팅·팀에 구성원 넣기를 열지 않았습니다. 관리자에게 수업 편성표 교사 칸에 괄호로 과목을 적거나 관리 › 같은 이름 선생님에서 계정을 연결해 달라고 부탁해 주세요.";
 
-function courseDenyText(perm?: IPermCheck): string {
-  return perm && perm.why === 'loading' ? ACCOUNTS_LOADING_MSG : COURSE_HOMONYM_DENY_MSG;
+/** 학교 계정 목록을 읽지 못해 괄호 이름 교사 칸을 내 계정으로 확인하지 못했을 때(R14C-7: 같은 이름 글이 아니라 다시 열기) */
+export const COURSE_ACCOUNTS_FAILED_DENY_MSG =
+  '학교 계정 목록을 읽지 못해 선생님 수업인지 확인하지 못했습니다. 팀즈 단체 채팅·팀에 구성원 넣기는 앱을 다시 연 뒤 쓸 수 있습니다.';
+/** 내 수업 분반으로 보이지만 그 밖의 까닭으로 엄격 판정이 나지 않을 때 */
+export const COURSE_NOT_MINE_MSG = '팀즈 단체 채팅·팀에 구성원 넣기는 선생님 수업 분반에서만 쓸 수 있습니다.';
+
+/**
+ * 열지 않은 까닭별 안내(R14U-4·R14C-7, names.ts denyMessage와 같은 갈래): 읽는 중·계정 목록 못 읽음·괄호 다름·예전 연결·같은 이름, 그 밖.
+ * 수업용 '어디'는 수업 편성표 교사 칸
+ */
+export function courseDenyText(perm?: IPermCheck): string {
+  const why = perm ? perm.why : undefined;
+  const entry = perm && perm.name ? nameKey(perm.name) : '';
+  if (why === 'loading') return ACCOUNTS_LOADING_MSG;
+  if (why === 'failed') return COURSE_ACCOUNTS_FAILED_DENY_MSG;
+  if (why === 'paren' && entry && perm && perm.mine)
+    return `수업 편성표 교사 칸의 ‘${entry}’와 내 계정에 연결된 ‘${perm.mine}’의 괄호가 달라 팀즈 단체 채팅·팀에 구성원 넣기를 열지 않았습니다. 같은 분이면 관리자에게 관리 › 같은 이름 선생님에서 ‘${entry}’도 내 계정에 연결해 달라고 부탁해 주세요.`;
+  if (why === 'linkOnly')
+    return '관리 › 같은 이름 선생님에 남아 있는 예전 연결 때문에 누구의 수업인지 확인하지 못해 팀즈 단체 채팅·팀에 구성원 넣기를 열지 않았습니다. 떠난 분의 연결이면 관리자에게 그 연결을 지워 달라고 부탁해 주세요.';
+  if (why === 'homonym' || why === 'paren') return COURSE_HOMONYM_DENY_MSG;
+  return COURSE_NOT_MINE_MSG;
 }
 
 /** 분반 한 개의 명단(시험에서도 그림) */
@@ -876,7 +895,7 @@ export function CourseDetail(props: {
         </p>
       ) : (
         <p className={styles.muted} data-not-mine="1">
-          팀즈 단체 채팅·팀에 구성원 넣기는 선생님 수업 분반에서만 쓸 수 있습니다.
+          {COURSE_NOT_MINE_MSG}
         </p>
       )}
       <div className={styles.classMix}>

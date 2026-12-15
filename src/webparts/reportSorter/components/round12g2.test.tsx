@@ -35,7 +35,9 @@ import {
   planAdd,
   planLine,
   resultLine,
-  teamErrorText
+  teamConsentText,
+  teamErrorText,
+  teamStoppedText
 } from '../services/teamMembers';
 import { GROUP_CHAT_MAX_OTHERS, groupChatLinks, groupChatNote } from '../services/teamsChat';
 import { buildTimetable, ICourse, ITTStudent } from '../services/timetable';
@@ -91,7 +93,7 @@ const channelRules: IConsentRules = {
   notice: 'CHANNEL-NOTICE',
   declineStops: 2
 };
-const newGate = (): ConsentGate => new ConsentGate({ channel: channelRules, teamMember: teamMemberConsentRules('client-123') });
+const newGate = (): ConsentGate => new ConsentGate({ channel: channelRules, teamMember: teamMemberConsentRules() });
 
 /** 가짜 MSAL: 조용히 받기는 늘 실패(아직 동의 없음), 창은 popupErr를 던짐(없으면 토큰) */
 function msal(gate: ConsentGate, popupErr?: () => unknown): { ask: (scopes: string[]) => Promise<string>; popups: string[][]; notes: (string | undefined)[] } {
@@ -136,7 +138,7 @@ describe('R12C-1·R12F-3 팀 넣기 권한은 채널 동의 처리와 따로', (
     expect(consentGroupOf(['TeamMember.ReadWrite.All'], CHANNEL_SCOPES)).toBe('teamMember');
   });
 
-  it("승인 필요 창을 두 번 닫으면: TeamMember.ReadWrite.All 관리자 동의 안내('동의'를 누르라는 말 없음), 채널은 그대로(13회차: 처음 닫기는 한 번 더 물음)", async () => {
+  it("창을 두 번 닫으면 멈춤: 두 번 닫음 글(14회차: 승인 필요 글과 다름, Entra 경로는 복사 글로), 채널은 그대로(13회차: 처음 닫기는 한 번 더 물음)", async () => {
     const gate = newGate();
     const m = msal(gate, cancelled);
     await caught(m.ask(TEAM_MEMBER_SCOPES));
@@ -144,12 +146,13 @@ describe('R12C-1·R12F-3 팀 넣기 권한은 채널 동의 처리와 따로', (
     const e = await caught(m.ask(TEAM_MEMBER_SCOPES));
     expect(e.consentGroup).toBe('teamMember');
     expect(e.plain).toBe(true);
-    expect(e.message).toContain('TeamMember.ReadWrite.All');
-    expect(e.message).toContain('관리자 동의가 필요');
-    expect(e.message).toContain("'관리자 동의 허용'");
-    expect(e.message).toContain('client-123');
-    expect(e.message).toContain('앱을 닫았다 다시 열기 전까지');
-    expect(e.message).not.toMatch(/'동의'\(Accept\)를 눌러|'동의'를 눌러/);
+    // 14회차 R14U-2: 두 번 닫음은 승인 필요(teamConsentText)와 다른 글. 관리자 위치·권한 이름은 창 안 글에 넣지 않음
+    expect(e.message).toBe(teamStoppedText());
+    expect(e.message).not.toBe(teamConsentText());
+    expect(e.message).toContain('두 번 닫아');
+    expect(e.message).toContain('앱을 닫았다 다시 열 때까지');
+    expect(e.message).not.toContain('client-123');
+    expect((e as { consentKind?: string }).consentKind).toBe('stopped');
     expect(e.message).not.toContain('CHANNEL');
     // 창 앞 안내 막대: 승인 필요면 창을 닫으라고 하고, 끝나면 닫힘
     expect(m.notes).toEqual([TEAM_CONSENT_NOTICE, undefined, TEAM_CONSENT_NOTICE, undefined]);
@@ -168,7 +171,7 @@ describe('R12C-1·R12F-3 팀 넣기 권한은 채널 동의 처리와 따로', (
     await caught(m.ask(TEAM_MEMBER_SCOPES));
     const again = await caught(m.ask(TEAM_MEMBER_SCOPES));
     expect(m.popups).toHaveLength(2);
-    expect(again.message).toContain('TeamMember.ReadWrite.All');
+    expect(again.message).toBe(teamStoppedText());
     // 채널: 팀 넣기 멈춤과 상관없이 창을 띄우고, 채널 규칙(첫 거절은 다시 해 볼 수 있음)대로
     const ch = await caught(m.ask(CHANNEL_SCOPES));
     expect(m.popups).toHaveLength(3);
@@ -181,7 +184,7 @@ describe('R12C-1·R12F-3 팀 넣기 권한은 채널 동의 처리와 따로', (
     const gate = newGate();
     const m = msal(gate, needAdmin);
     const e = await caught(m.ask(TEAM_MEMBER_SCOPES));
-    expect(e.message).toContain('TeamMember.ReadWrite.All');
+    expect(e.message).toBe(teamConsentText());
     expect(gate.stopOf('teamMember')).toBe('admin');
     await caught(m.ask(TEAM_MEMBER_SCOPES));
     expect(m.popups).toHaveLength(1);
@@ -216,7 +219,7 @@ describe('R12C-1·R12F-3 팀 넣기 권한은 채널 동의 처리와 따로', (
   it('web/auth.ts가 이 판정을 쓴다(묶음 판정·팀 넣기 규칙·멈춤 상태를 묶음마다)', () => {
     const a = readRoot('web/auth.ts');
     expect(a).toContain('return getTokenWithConsent(scopes, {');
-    expect(a).toContain('teamMember: teamMemberConsentRules(clientId)');
+    expect(a).toContain('teamMember: teamMemberConsentRules(inTeams)');
     expect(a).toContain("return consentGroupOf(scopes, CHANNEL_GRAPH_SCOPES) === 'channel';");
     expect(a).not.toContain('this.channelStop');
     expect(a).not.toContain('channelDeclines');
@@ -228,17 +231,18 @@ describe('R12C-1·R12F-3 팀 넣기 권한은 채널 동의 처리와 따로', (
     const g = { askScopes: (s: string[]) => m.ask(s).then(() => undefined), call: jest.fn() };
     await mount(<TeamAddButton graph={g as never} emails={[mail(1)]} myId="me-id" title="물리학 (2-3)" blocked={[]} feature="lookup" />);
     await click(btn('팀에 구성원 넣기')!);
-    expect(body()).toContain('TeamMember.ReadWrite.All, Team.ReadBasic.All 권한에 학교 관리자 동의가 필요해요');
-    expect(body()).toContain('한 번 더 눌러 주세요');
+    // 14회차 R14U-5: 첫 닫기는 창 안 '권한 확인 다시'로
+    expect(body()).toContain('Microsoft 권한 확인 창이 닫혔어요');
+    expect(btn('권한 확인 다시')).toBeDefined();
     expect(g.call).not.toHaveBeenCalled();
     await click(btn('취소')!);
     await click(btn('팀에 구성원 넣기')!);
     expect(m.popups).toHaveLength(2);
-    expect(body()).toContain('권한 확인 창을 다시 띄우지 않아요');
+    expect(body()).toContain('다시 열 때까지 창을 띄우지 않아요');
     await click(btn('취소')!);
     await click(btn('팀에 구성원 넣기')!);
     expect(m.popups).toHaveLength(2);
-    expect(body()).toContain('권한 확인 창을 다시 띄우지 않아요');
+    expect(body()).toContain('다시 열 때까지 창을 띄우지 않아요');
   });
 });
 
@@ -458,7 +462,10 @@ describe('팀 넣기 창', () => {
     await pickTeam('3반 수업 팀');
     await click(btn('1명 넣기')!);
     expect(body()).toContain('넣지 못했어요(권한 없음).');
-    expect(body().split('TeamMember.ReadWrite.All').length - 1).toBe(2); // 안내 한 덩어리(권한 이름이 두 번 나오는 한 글)
+    // 14회차 R14U-2: 안내는 짧은 글 하나, 권한 이름·Entra 위치는 '관리자에게 보낼 글 복사'로
+    expect(body().split('팀 구성원을 넣을 권한이 없어요').length - 1).toBe(1);
+    expect(body()).not.toContain('TeamMember.ReadWrite.All');
+    expect(btn('관리자에게 보낼 글 복사')).toBeTruthy();
     expect(body()).not.toContain('실패한 계정');
   });
 

@@ -30,7 +30,7 @@ export const ADMIN_CONSENT_SCOPES: { scope: string; why: string; missing: string
   {
     scope: 'TeamMember.ReadWrite.All',
     why: '팀에 구성원 넣기(분반 명단·우리 반 › 학생, Team.ReadBasic.All과 함께)',
-    missing: '팀에 구성원 넣기만 안 됨(다른 기능은 그대로). 관리자 동의가 있어야 함'
+    missing: '팀에 구성원 넣기만 안 됨(다른 기능은 그대로)'
   }
 ];
 

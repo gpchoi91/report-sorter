@@ -198,10 +198,13 @@ function App(): React.ReactElement {
             }}
           />
         </div>
-        {/* 단추로 열리지 않을 때 주소를 직접 골라 복사할 수 있게 글로도 보인다(R13U-9) */}
-        <p style={{ fontSize: 12, marginTop: 8, wordBreak: 'break-all', userSelect: 'all' }} role="status">
-          앱 주소: {WEB_URL}
-          {copied === false ? ' (복사하지 못했습니다. 주소를 직접 골라 복사해 주세요.)' : ''}
+        {/* 단추로 열리지 않을 때 주소를 직접 골라 복사할 수 있게 글로도 보인다(R13U-9). 누르면 주소만 골라지게 주소 조각에만 userSelect all(R14U-8) */}
+        <p style={{ fontSize: 12, marginTop: 8, wordBreak: 'break-all' }} data-app-url="1">
+          앱 주소: <span style={{ userSelect: 'all' }}>{WEB_URL}</span>
+        </p>
+        {/* 복사 결과는 성공·실패 모두 화면 읽기가 읽게 따로 둔 짧은 문단에만 role=status(R14U-8) */}
+        <p style={{ fontSize: 12, margin: 0 }} role="status" data-copy-result="1">
+          {copied === true ? '주소를 복사했습니다.' : copied === false ? '복사하지 못했습니다. 위 주소를 직접 골라 복사해 주세요.' : ''}
         </p>
       </div>
     );
