@@ -642,10 +642,20 @@ export class DutyReminders {
         failed.splice(f, 1);
         out.failedRemove--;
         out.removed++;
-      } else out.deduped = (out.deduped || 0) + 1;
+      } else {
+        // 이 기기가 이번에 건 알림을 지움(R5C-2). 화면의 '예약했습니다' 수에서 빼려고 당번 알림·담당자 사본을 나눠 센다(R6U-7)
+        out.deduped = (out.deduped || 0) + 1;
+        const k = mine.indexOf(id);
+        if (k >= 0 && adds[k] && String(adds[k].Title || '').indexOf('당번사본|') === 0) out.dedupedCopies = (out.dedupedCopies || 0) + 1;
+      }
     }
   }
 }
+
+/**
+ * 겹쳐서 지운 알림 안내(R6U-7). 이 기기가 이번에 건 알림만 지우므로(R5C-2) 다른 기기의 알림을 지운 것처럼 읽히지 않게
+ */
+export const dedupedNote = (n: number): string => `다른 기기에서 이미 건 같은 알림과 겹친 이번 알림 ${n}건은 지웠습니다(알림은 한 번씩만 갑니다).`;
 
 /** 알림 바꿔 끼우기 결과 */
 export interface IReplaceResult {
@@ -662,8 +672,13 @@ export interface IReplaceResult {
   failedRemove: number;
   /** 첫 실패 까닭(쉬운 말) */
   why?: string;
-  /** 다시 읽어 보니 다른 기기가 같은 때 건 같은 알림이 있어 하나만 남기고 지운 수(R4F-6) */
+  /**
+   * 다시 읽어 보니 다른 기기가 이미 건 같은 알림과 겹쳐, 이 기기가 이번에 건 알림을 지운 수(R4F-6·R5C-2).
+   * added에 들어 있으므로 남은 새 알림 수는 added - deduped
+   */
   deduped?: number;
+  /** 그중 담당자 사본 수(R6U-7) */
+  dedupedCopies?: number;
 }
 
 /**

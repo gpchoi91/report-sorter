@@ -1239,8 +1239,15 @@ describe('2.4.x 6회차 인수인계: 6회차에 바뀐 내용이 체크리스�
     expect(sd).toContain('액세스 관리’에서 뺍니다');
     expect(fact('폴더 권한')).toContain('손으로 공유한 분으로 보아 빼지 않고');
     expect(comp('AdminGuide.tsx')).toContain('손으로 공유한 분으로 보아 빼지 않고');
-    // 기록 파일이 없어졌을 때 설명이 학생 정보 파일과 연수증 파일을 나눠 말한다
-    expect(all('handover')).toContain('학생 정보 파일에서는 앱이 넣었던 분(옛 담임 등)도 빼지 않고 남깁니다');
+    // 기록 파일이 없어졌을 때 설명이 학생 정보 파일과 연수증 파일을 나눠 말한다(R6C-1: 학생 정보 파일은 처음 맞출 때처럼 알림)
+    expect(all('handover')).toContain('학생 정보 파일에서는 처음 맞출 때처럼 이미 있던 분(옛 담임일 수도 있음)을 빼지 않고 ‘반별로 남은 분’으로 알립니다');
+    // 손 공유로 보는 것은 처음 맞출 때만, 그 뒤 줄 없는 파일은 앱이 넣은 분으로, 믿지 못한 기록은 보류, 저장 실패는 알림(R6C-1)
+    expect(all('handover')).toContain('처음 맞출 때(기록 파일이 아직 없을 때)만');
+    expect(all('handover')).toContain('믿지 못하는 기록에 줄이 없으면 그 파일은 ‘보류’');
+    expect(sd).toContain('반별로 남은 분');
+    expect(sd).toContain('파일 권한 기록을 저장하지 못했습니다');
+    expect(fact('폴더 권한')).toContain('믿지 못하는 기록에 줄이 없으면 보류');
+    expect(comp('AdminGuide.tsx')).toContain('처음 맞출 때(기록 파일이 아직 없을 때)만');
   });
 
   it('기능 화면 오류 카드: 한국어 안내와 접은 관리자용 자세히(화면 글과 같음)', () => {

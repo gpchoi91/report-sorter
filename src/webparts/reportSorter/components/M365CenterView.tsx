@@ -67,6 +67,7 @@ import { IMailOp } from '../services/exoRunner';
 import { clearEnrollTodoCache } from './EnrollTodoBox';
 import { useCenterRunner } from './centerRunner';
 import { CENTER_OPS_PER_JOB, withoutAppHeaders } from '../services/graphRunner';
+import { DetailText } from './ViewBoundary';
 
 type Tab = 'change' | 'enroll' | 'groupMembers' | 'newUser' | 'newGroup' | 'log';
 
@@ -299,7 +300,7 @@ export function M365CenterView(props: { data: IAppData; graph: Graph; manager: b
       )}
       {loadErr && (
         <MessageBar messageBarType={MessageBarType.error} isMultiline styles={{ root: { marginBottom: 8 } }} actions={<DefaultButton text="다시 시도" onClick={() => loadAll().catch(() => undefined)} />}>
-          {loadErr}
+          <DetailText text={loadErr} />
         </MessageBar>
       )}
       <FeaturePivot feature="m365" selected={tab} onSelect={(k) => {
@@ -802,7 +803,7 @@ export function ChangeTab(p: ITabProps & { preset?: IChangePreset; embedded?: bo
       )}
       {note && (
         <MessageBar messageBarType={note.ok ? MessageBarType.success : MessageBarType.error} isMultiline onDismiss={() => setNote(undefined)} styles={{ root: { marginTop: 8 }, text: { wordBreak: 'keep-all' } }}>
-          {note.text}
+          <DetailText text={note.text} />
         </MessageBar>
       )}
 
@@ -1027,14 +1028,16 @@ export function ResultBox({ r, onShowPw }: { r: ICApplyResult; onShowPw?: () => 
         <ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>
           {fails.slice(0, 30).map((f, i) => (
             <li key={i}>
-              {f.name} · {f.label}: {f.error}
+              {f.name} · {f.label}: <DetailText text={f.error} />
             </li>
           ))}
           {fails.length > 30 && <li>그 밖에 {fails.length - 30}개(기록 탭에서 모두 볼 수 있음)</li>}
         </ul>
       )}
       {notes.map((n, i) => (
-        <div key={i}>⚠ {n}</div>
+        <div key={i}>
+          ⚠ <DetailText text={n} />
+        </div>
       ))}
       {r.passwords.length > 0 && onShowPw && (
         <div style={{ marginTop: 6 }}>

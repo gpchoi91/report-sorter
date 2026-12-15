@@ -64,6 +64,11 @@ export interface IItemRights {
 /** 보류 파일: 아무도 빼지 않되, 믿지 못한 옛 기록의 사람 id(지금 파일에 남은 분만 새 기록으로 이어 감, R4C-2) */
 export interface IHeldGrant {
   hold: number[];
+  /**
+   * 믿지 못한 기록에 이 파일 줄조차 없음(고친 분이 줄을 지웠을 수 있음, R6C-1): 지금 담임·관리자가 아닌 사람은 모두
+   * 앱이 넣었을 수 있는 분으로 보아 이번에는 빼지 않고 알리며, 새 기록에 넣어 다음에 맞출 때 빠지게 한다
+   */
+  all?: boolean;
 }
 
 /** 파일마다 앱이 넣은 사람 id('목록id|항목id' → SharePoint 사용자 id) */
@@ -76,7 +81,8 @@ export interface IGrantStore {
   load: () => Promise<IGrantMap | undefined>;
   /** 보류 파일까지(있으면 load 대신 씀, R3C-3) */
   read?: () => Promise<IGrantRead | undefined>;
-  save: (changes: IGrantMap) => Promise<void>;
+  /** opts.classes: 학생 정보 파일을 이 기록으로 한 번 맞췄다는 표시를 남김(R6C-1) */
+  save: (changes: IGrantMap, opts?: { classes?: boolean }) => Promise<void>;
 }
 
 export const GRANT_FILE = '파일 권한 기록.json';
@@ -90,6 +96,8 @@ interface IGrantFile {
   hold?: string[];
   /** 보류 파일의 믿지 못한 옛 기록(다시 맞출 때 그 파일에 남은 분만 새 기록에 이어 감, R4C-2) */
   suspect?: IGrantMap;
+  /** 학생 정보 파일을 이 기록으로 한 번이라도 맞췄음(그 뒤로는 줄이 없는 반 파일을 손 공유로 보지 않음, R6C-1) */
+  classes?: boolean;
 }
 
 /** 읽은 권한 기록. hold = 사람을 빼지 않을 파일(기록을 믿지 못해 다시 시작한 파일) */
@@ -98,6 +106,12 @@ export interface IGrantRead {
   hold?: string[];
   /** 보류 파일마다 믿지 못한 옛 기록의 사람 id(앱이 넣었을 수 있는 분, R4C-2) */
   suspect?: IGrantMap;
+  /** 기록 파일이 아직 없음(처음 맞추거나 지워짐, R6C-1) */
+  absent?: boolean;
+  /** 마지막으로 고친 분을 믿지 못함(R6C-1: 줄이 없는 반 파일도 보류) */
+  untrusted?: boolean;
+  /** 학생 정보 파일을 이 기록으로 이미 맞춘 적이 있음(믿는 기록일 때만) */
+  classes?: boolean;
 }
 
 const cleanGrants = (m: unknown): IGrantMap => {
@@ -158,7 +172,7 @@ export function grantStore(graph: Pick<Graph, 'call'>, loc: IStoreLocation, writ
           'GET',
           `${path()}?$select=id,lastModifiedBy,lastModifiedDateTime`
         );
-        if (!meta || !meta.id) return { items: {} };
+        if (!meta || !meta.id) return { items: {}, absent: true };
         const u = (meta.lastModifiedBy && meta.lastModifiedBy.user) || {};
         const by = lower(u.email);
         const v = await read(meta.id);
@@ -173,20 +187,20 @@ export function grantStore(graph: Pick<Graph, 'call'>, loc: IStoreLocation, writ
             const ids = Array.from(new Set((items[k] || []).concat(sus[k] || [])));
             if (ids.length) resetSuspect[k] = ids;
           });
-          return { items: {}, hold: reset.slice(), suspect: { ...resetSuspect } };
+          return { items: {}, hold: reset.slice(), suspect: { ...resetSuspect }, untrusted: true };
         }
         const suspect: IGrantMap = {};
         hold.forEach((k) => {
           if (sus[k] && sus[k].length) suspect[k] = sus[k];
         });
-        return { items, ...(hold.length ? { hold } : {}), ...(Object.keys(suspect).length ? { suspect } : {}) };
+        return { items, ...(hold.length ? { hold } : {}), ...(Object.keys(suspect).length ? { suspect } : {}), ...(v && v.classes === true ? { classes: true } : {}) };
       } catch (e) {
-        if (isStatus(e, 404)) return { items: {} };
+        if (isStatus(e, 404)) return { items: {}, absent: true };
         return undefined;
       }
     },
-    save: async (changes: IGrantMap): Promise<void> => {
-      if (!Object.keys(changes).length) return;
+    save: async (changes: IGrantMap, opts?: { classes?: boolean }): Promise<void> => {
+      if (!Object.keys(changes).length && !(opts && opts.classes)) return;
       const done = Object.keys(changes);
       await updateJson<IGrantFile>(graph as Graph, loc, grantRel(), (cur) => {
         const hold = (reset ? reset : cleanHold(cur && cur.hold)).filter((k) => done.indexOf(k) < 0);
@@ -195,11 +209,15 @@ export function grantStore(graph: Pick<Graph, 'call'>, loc: IStoreLocation, writ
         hold.forEach((k) => {
           if (was[k] && was[k].length) suspect[k] = was[k];
         });
+        // 학생 정보 파일 표시(R6C-1): 이번에 맞췄거나, 이미 있었거나, 믿지 못한 기록을 다시 시작한 경우(누가 줄을 지웠을 수 있어
+        // 그 뒤로 줄이 없는 반 파일을 '처음'으로 보아 손 공유로 굳히지 않게)
+        const classes = (opts && opts.classes) || !!reset || (!!cur && cur.classes === true);
         return {
           v: 1,
           items: { ...(reset ? {} : cleanGrants(cur && cur.items)), ...changes },
           ...(hold.length ? { hold } : {}),
-          ...(Object.keys(suspect).length ? { suspect } : {})
+          ...(Object.keys(suspect).length ? { suspect } : {}),
+          ...(classes ? { classes: true } : {})
         };
       });
     }
@@ -289,7 +307,8 @@ const labelOf = (r: IRole): string => (r.Member && r.Member.PrincipalType === 1 
  * 모든 선생님에게 여는 사이트 그룹(isWideGroup)을 뺀다(R2C-4·R3C-2). 그 밖의 그룹·공유 링크는 둔다.
  *  granted: 이 파일에 앱이 전에 넣은 사람 id. undefined = 기록 없음(앞 버전이 잠근 파일: 사람은 앱이 넣은 것으로 봄, 그룹·링크는 둠),
  *  'unreadable' = 기록을 읽지 못함(아무도 빼지 않음),
- *  { hold } = 기록을 믿지 못해 보류한 파일(아무도 빼지 않음. 옛 기록에 있던 분이 남았으면 held로 알리고 새 기록 grants에 이어 감, R4C-2)
+ *  { hold } = 기록을 믿지 못해 보류한 파일(아무도 빼지 않음. 옛 기록에 있던 분이 남았으면 held로 알리고 새 기록 grants에 이어 감, R4C-2).
+ *  { hold, all } = 믿지 못한 기록에 이 파일 줄도 없음: 지금 볼 분이 아닌 사람은 모두 held(R6C-1)
  * 사람 비교는 SharePoint 사용자 id로(메일과 UPN이 다른 분을 넣자마자 빼지 않게). 메일이 맞으면 id를 따로 구하지 않는다.
  */
 export async function syncItemRights(
@@ -337,13 +356,14 @@ export async function syncItemRights(
     out.fixed = true;
   }
   out.grants = wantIds.slice();
-  const held = granted && typeof granted === 'object' && !Array.isArray(granted) ? granted.hold : undefined;
+  const heldGrant = granted && typeof granted === 'object' && !Array.isArray(granted) ? granted : undefined;
+  const held = heldGrant ? heldGrant.hold : undefined;
   for (const r of now) {
     if (r.PrincipalId === c.ownerId || wantIds.indexOf(r.PrincipalId) >= 0) continue;
     const isPerson = !!r.Member && r.Member.PrincipalType === 1;
     // 모든 선생님에게 여는 사이트 그룹은 기록과 관계없이 뺀다(앱이 맞춘 파일에는 원래 없음, R3C-2)
     const mine = isWideGroup(c, r) || (granted === undefined ? isPerson : Array.isArray(granted) ? granted.indexOf(r.PrincipalId) >= 0 : false);
-    if (!mine && held && isPerson && held.indexOf(r.PrincipalId) >= 0) {
+    if (!mine && held && isPerson && (heldGrant!.all || held.indexOf(r.PrincipalId) >= 0)) {
       // 보류 파일: 앱이 넣었을 수 있는 분은 이번에는 빼지 않고 알리며, 새 기록에 넣어 다음에 맞출 때 빠지게(R4C-2)
       (out.held = out.held || []).push(labelOf(r));
       out.grants.push(r.PrincipalId);
@@ -400,6 +420,17 @@ export interface IClassLockResult {
   heldFiles?: number;
   /** 앱이 넣지 않아(기록 없이 손으로 공유) 그대로 둔 사람(메일, 겹침 없이, R5F-4) */
   keptPeople?: string[];
+  /** 반 파일마다('1-2', 지난·다음 학년도는 '2025학년도 1-2') 그대로 둔 사람(R6F-3: 누가 어느 반 파일에 남았는지) */
+  keptBy?: { [file: string]: string[] };
+  /** 반 파일마다 보류로 남은 분(R6F-3) */
+  heldBy?: { [file: string]: string[] };
+  /**
+   * 파일 권한 기록이 아직 없어(처음 맞춤, 또는 기록 파일이 지워짐) 기록 줄이 없는 파일의 사람을 손으로 공유한 분으로 보고 둔 경우(R6C-1).
+   * 옛 담임 등 앱이 넣었던 분일 수도 있어 결과를 '정상'으로 보이지 않는다
+   */
+  firstKept?: boolean;
+  /** 파일 권한 기록을 저장하지 못함(R6C-1: 다음에 담임이 바뀌어도 옛 담임이 빠지지 않을 수 있음) */
+  saveFailed?: boolean;
   /** 권한을 맞춘 학년도(R2F-5) */
   years?: number[];
   /** 담임 명단을 쓸 수 없어 건드리지 않은 학년도(R2C-3) */
@@ -460,39 +491,62 @@ export function shortList(list: string[], max: number = 5): string {
 
 /**
  * 기록을 한 번 읽어 파일마다 넘기고, 바뀐 것만 모았다가 끝에 한 번 쓴다.
- * unrecordedManual: 기록은 읽었는데 이 파일 줄이 없으면(기록 파일이 아예 없던 첫 잠금 포함) 그 파일의 사람은
- * 앱이 넣은 분이 아닌 것으로 본다(빼지 않고 '그대로 둔 분'으로 알림, R5F-4). 학생 정보 파일은 앞 버전이 잠근 적이 없어
- * 기록 없이 이미 잠겨 있으면 손으로 공유한 것(부담임·상담 교사 등)이기 때문이다. 연수증 파일은 앞 버전이 잠갔으므로 쓰지 않음
+ * unrecordedManual(학생 정보 파일, R5F-4·R6C-1): 기록에 이 파일 줄이 없을 때
+ *  - 학생 정보 파일을 이 기록으로 처음 맞춤(기록 파일이 없음, 또는 믿는 기록에 '학생 정보 파일 맞춤' 표시가 아직 없음)
+ *    → 그 파일의 사람은 손으로 공유한 분으로 보고 빼지 않는다. 다만 결과를 '정상'으로 보이지 않고 반별 이름을 알린다(firstKept)
+ *  - 믿지 못한 기록 → 보류(아무도 빼지 않고, 지금 볼 분이 아닌 사람은 모두 '앱이 넣었을 수 있는 분'으로 알림)
+ *  - 그 밖(믿는 기록, 이미 맞춘 적 있음) → 앞 버전처럼 사람은 앱이 넣은 것으로 봄(옛 담임이 빠짐)
+ * 연수증 파일은 앞 버전이 잠갔으므로 쓰지 않음(줄이 없으면 앱이 넣은 것으로 봄)
  */
 class GrantBook {
   /** 읽은 기록(undefined = 읽지 못함) */
   private map: IGrantMap | undefined;
   private hold: string[] = [];
   private loaded = false;
+  private suspect: IGrantMap = {};
+  /** 학생 정보 파일을 이 기록으로 처음 맞춤(R6C-1) */
+  private first = false;
+  /** 믿지 못한 기록(R6C-1) */
+  private untrusted = false;
+  /** 맞춘 파일이 있음(학생 정보 파일 표시를 남기려고) */
+  private used = false;
   public changes: IGrantMap = {};
   constructor(
     private marks?: IGrantStore,
     private unrecordedManual: boolean = false
   ) {}
-  private suspect: IGrantMap = {};
+  private async load(): Promise<void> {
+    if (this.loaded || !this.marks) return;
+    this.loaded = true;
+    const m = this.marks;
+    if (m.read) {
+      const r = await m.read().catch(() => undefined);
+      this.map = r && r.items;
+      this.hold = (r && r.hold) || [];
+      this.suspect = (r && r.suspect) || {};
+      this.untrusted = !!(r && r.untrusted);
+      this.first = !!r && (!!r.absent || (!r.untrusted && !r.classes));
+    } else {
+      this.map = await m.load().catch(() => undefined);
+      this.first = true;
+    }
+  }
   public async of(ids: { listId: string; listItemId: string }): Promise<number[] | 'unreadable' | IHeldGrant | undefined> {
     if (!this.marks) return undefined;
-    if (!this.loaded) {
-      this.loaded = true;
-      const m = this.marks;
-      if (m.read) {
-        const r = await m.read().catch(() => undefined);
-        this.map = r && r.items;
-        this.hold = (r && r.hold) || [];
-        this.suspect = (r && r.suspect) || {};
-      } else this.map = await m.load().catch(() => undefined);
-    }
+    await this.load();
     // 기록을 읽지 못함 → 아무도 빼지 않음. 믿지 못해 보류한 파일 → 아무도 빼지 않되 옛 기록의 분을 알림(R4C-2)
     if (!this.map) return 'unreadable';
+    this.used = true;
     const k = grantKey(ids);
     if (this.hold.indexOf(k) >= 0) return { hold: (this.suspect[k] || []).slice() };
     const v = this.map[k];
-    return v === undefined && this.unrecordedManual ? [] : v;
+    if (v !== undefined || !this.unrecordedManual) return v;
+    if (this.untrusted) return { hold: [], all: true };
+    return this.first ? [] : undefined;
+  }
+  /** 이 파일을 '처음 맞춤'이라 손 공유로 보고 두었는가(of 다음에) */
+  public firstFor(ids: { listId: string; listItemId: string }): boolean {
+    return !!this.map && this.unrecordedManual && this.first && !this.untrusted && this.hold.indexOf(grantKey(ids)) < 0 && this.map[grantKey(ids)] === undefined;
   }
   public note(ids: { listId: string; listItemId: string }, r: IItemRights): void {
     if (!this.marks || !r.grants) return;
@@ -501,8 +555,15 @@ class GrantBook {
     const next = r.grants.slice().sort((a, b) => a - b);
     if (!prev || prev.length !== next.length || prev.some((x, i) => x !== next[i])) this.changes[k] = next;
   }
-  public async flush(): Promise<void> {
-    if (this.marks && this.map) await this.marks.save(this.changes).catch(() => undefined);
+  /** 기록을 쓴다. 쓰지 못하면 false(R6C-1: 조용히 삼키지 않고 안내에 남김) */
+  public async flush(): Promise<boolean> {
+    if (!this.marks || !this.map) return true;
+    const classes = this.unrecordedManual && this.used && this.first;
+    if (!Object.keys(this.changes).length && !classes) return true;
+    return this.marks.save(this.changes, classes ? { classes: true } : undefined).then(
+      () => true,
+      () => false
+    );
   }
 }
 
@@ -511,7 +572,7 @@ class GrantBook {
  * 폴더 자체는 잠그지 않는다(담임이 처음 저장할 때 새 파일을 만들 수 있게). 새로 생긴 파일은 다음에 관리자가 화면을 열 때 잠긴다.
  * viewers(grade, cls): 그 반 담임 메일(undefined면 그 반 파일은 건드리지 않음)
  * marks: 앱이 넣은 권한 기록(없으면 앞 버전처럼 사람은 앱이 넣은 것으로 봄. 그룹·링크는 늘 둠).
- *  기록에 이 파일 줄이 없으면(기록 파일이 없던 첫 잠금 포함) 이미 잠긴 파일의 사람은 손으로 공유한 분으로 보고 빼지 않는다(R5F-4)
+ *  기록 줄이 없는 파일은 GrantBook의 규칙대로(처음 맞춤이면 손 공유로 두되 알림, 믿지 못한 기록이면 보류, R5F-4·R6C-1)
  */
 export async function lockClassFiles(
   d: ICenterFolderDeps,
@@ -521,13 +582,29 @@ export async function lockClassFiles(
   viewers: (grade: number, cls: number) => string[] | undefined,
   marks?: IGrantStore
 ): Promise<IClassLockResult> {
+  const book = new GrantBook(marks, true);
+  const r = await lockYearFiles(d, loc, year, admins, viewers, book, '');
+  if (r.waiting) return r;
+  if (!(await book.flush())) return { ...r, ok: false, saveFailed: true };
+  return r;
+}
+
+/** 한 학년도 반 파일 맞추기(기록은 쓰지 않음: 여러 학년도를 맞출 때 한 번 읽고 한 번 쓰게, R6C-1). tag = 안내에서 파일 앞에 붙일 말 */
+async function lockYearFiles(
+  d: ICenterFolderDeps,
+  loc: IStoreLocation,
+  year: number,
+  admins: string[],
+  viewers: (grade: number, cls: number) => string[] | undefined,
+  book: GrantBook,
+  tag: string
+): Promise<IClassLockResult> {
   const out: IClassLockResult = { ok: false, locked: 0, fixed: 0, same: 0, skipped: [], unknown: [] };
   const wait = rolesNotReady();
   if (wait) return { ...out, waiting: true, error: wait };
   const adm = admins.map(lower).filter((x) => /@/.test(x));
   if (!adm.length) return { ...out, error: CLASS_LOCK_FAIL('관리자 메일을 찾지 못해 권한을 맞추지 않았습니다.') };
   if (!loc.folderId) return { ...out, error: CLASS_LOCK_FAIL('앱 설정 폴더를 찾지 못했습니다.') };
-  const book = new GrantBook(marks, true);
   const rel = `${MYCLASS_DIR}/${yearDir(year)}/${DETAIL_DIR}`;
   try {
     let folderId: string;
@@ -555,24 +632,28 @@ export async function lockClassFiles(
           continue;
         }
       }
+      const label = `${tag}${gc ? `${gc.grade}-${gc.cls}` : f.name}`;
       const ids = f.sharepointIds!;
       const r = await syncItemRights(d, c, ids, adm.concat(who), await book.of(ids));
       book.note(ids, r);
       if (r.kept && r.kept.length) out.foreign = (out.foreign || 0) + 1;
       if (r.keptGroups) out.foreignGroups = (out.foreignGroups || 0) + 1;
-      if (r.keptPeople && r.keptPeople.length) out.keptPeople = addUniq(out.keptPeople, r.keptPeople);
+      if (r.keptPeople && r.keptPeople.length) {
+        out.keptPeople = addUniq(out.keptPeople, r.keptPeople);
+        out.keptBy = { ...out.keptBy, [label]: r.keptPeople.slice() };
+        if (book.firstFor(ids)) out.firstKept = true;
+      }
       if (r.held && r.held.length) {
         out.heldFiles = (out.heldFiles || 0) + 1;
         out.held = addUniq(out.held, r.held);
+        out.heldBy = { ...out.heldBy, [label]: r.held.slice() };
       }
       if (r.broke) out.locked++;
       else if (r.fixed) out.fixed++;
       else out.same++;
     }
-    await book.flush();
     return { ...out, ok: true };
   } catch (e) {
-    await book.flush();
     return { ...out, error: CLASS_LOCK_FAIL(lockWhy(e)) };
   }
 }
@@ -618,6 +699,8 @@ export async function lockAllClassFiles(
   const out: IClassLockResult = { ok: true, locked: 0, fixed: 0, same: 0, skipped: [], unknown: [], years: [], waitYears: [] };
   const wait = rolesNotReady();
   if (wait) return { ...out, ok: false, waiting: true, error: wait };
+  // 여러 학년도를 맞춰도 기록은 한 번 읽고 끝에 한 번 쓴다(처음 맞춤 여부가 학년도마다 달라지지 않게, R6C-1)
+  const book = new GrantBook(marks, true);
   let years: number[];
   try {
     years = await classFileYears(d, loc);
@@ -630,7 +713,7 @@ export async function lockAllClassFiles(
       out.waitYears!.push(y);
       continue;
     }
-    const r = await lockClassFiles(d, loc, y, admins, y === rosterYear ? viewers! : () => [], marks);
+    const r = await lockYearFiles(d, loc, y, admins, y === rosterYear ? viewers! : () => [], book, y === rosterYear ? '' : `${y}학년도 `);
     out.locked += r.locked;
     out.fixed += r.fixed;
     out.same += r.same;
@@ -639,9 +722,12 @@ export async function lockAllClassFiles(
     if (r.foreign) out.foreign = (out.foreign || 0) + r.foreign;
     if (r.foreignGroups) out.foreignGroups = (out.foreignGroups || 0) + r.foreignGroups;
     if (r.keptPeople && r.keptPeople.length) out.keptPeople = addUniq(out.keptPeople, r.keptPeople);
+    if (r.keptBy) out.keptBy = { ...out.keptBy, ...r.keptBy };
+    if (r.firstKept) out.firstKept = true;
     if (r.held && r.held.length) {
       out.held = addUniq(out.held, r.held);
       out.heldFiles = (out.heldFiles || 0) + (r.heldFiles || 0);
+      out.heldBy = { ...out.heldBy, ...r.heldBy };
     }
     if (!r.ok) {
       out.ok = false;
@@ -651,11 +737,31 @@ export async function lockAllClassFiles(
     }
     out.years!.push(y);
   }
+  if (!(await book.flush())) {
+    out.ok = false;
+    out.saveFailed = true;
+  }
   return out;
 }
 
-/** 결과 한 줄(관리자 화면). 바꾼 것도 문제도 없으면 undefined */
-export function classLockNote(r: IClassLockResult): { ok: boolean; text: string } | undefined {
+/** 반 파일마다 남은 분(접은 '자세히'에 보일 줄, R6F-3). 없으면 undefined */
+function byFileDetail(r: IClassLockResult): string | undefined {
+  const lines: string[] = [];
+  const add = (m: { [file: string]: string[] } | undefined, mark: string): void => {
+    Object.keys(m || {})
+      .sort((x, y) => x.localeCompare(y, 'ko', { numeric: true }))
+      .forEach((k) => lines.push(`${k}${mark}: ${m![k].join(', ')}`));
+  };
+  add(r.keptBy, '');
+  add(r.heldBy, ' (보류)');
+  return lines.length ? lines.join('\n') : undefined;
+}
+
+/**
+ * 결과 한 줄(관리자 화면). 바꾼 것도 문제도 없으면 undefined.
+ * detail: 반 파일마다 남은 분(화면은 접은 '반별로 남은 분' 안에 보임, R6F-3)
+ */
+export function classLockNote(r: IClassLockResult): { ok: boolean; text: string; detail?: string } | undefined {
   if (r.error) return { ok: false, text: r.error };
   const parts: string[] = [];
   if (r.locked || r.fixed) parts.push(`학생 정보 파일 ${r.locked + r.fixed}개를 그 반 담임·관리자만 보게 맞췄습니다${r.years && r.years.length > 1 ? '(지난·다음 학년도 파일은 관리자만)' : ''}.`);
@@ -668,14 +774,30 @@ export function classLockNote(r: IClassLockResult): { ok: boolean; text: string 
     parts.push(
       `파일 권한 기록을 마지막으로 고친 분을 확인하지 못해, 이번에는 학생 정보 파일 ${r.heldFiles || r.held.length}개에서 아무도 빼지 않았습니다. 앱이 전에 넣었을 수 있는 분(${shortList(r.held)})이 아직 열 수 있습니다. 이 화면을 한 번 더 열면 지금 담임·관리자가 아닌 분은 빠집니다. 일부러 넣은 분이면 빠진 뒤 SharePoint의 '액세스 관리'에서 다시 넣어 주세요.`
     );
-  if (r.foreign)
+  if (r.foreign) {
+    // 사람 메일이 '공유 링크·그룹' 목록처럼 읽히지 않게 따로 적는다(R6U-9)
+    const people = r.keptPeople && r.keptPeople.length ? `사람 ${r.keptPeople.length}명(${shortList(r.keptPeople)})` : '';
+    const what = r.foreignGroups ? `앱이 넣지 않은 공유 링크·그룹이 있${people ? `고, 앱이 넣지 않은 ${people}도 있` : ''}어` : `앱이 넣지 않은 ${people || '사람'}이 있어`;
+    parts.push(`학생 정보 파일 ${r.foreign}개에 ${what} 그대로 두었습니다(그분들은 계속 열 수 있음).`);
+    if (r.firstKept)
+      parts.push(
+        "파일 권한 기록이 아직 없어(처음 맞춤이거나 기록 파일이 지워짐) 이미 공유되어 있던 분을 손으로 공유한 분으로 보고 빼지 않았습니다. 앱이 전에 넣은 예전 담임일 수도 있으니 '반별로 남은 분'을 담임과 함께 확인하고, 맞지 않는 분은 SharePoint의 '액세스 관리'에서 빼 주세요. 다음부터는 이 기록대로 맞춥니다."
+      );
+    else parts.push("손으로 공유한 부담임·상담 선생님 등은 앱이 빼지 않습니다. 필요 없거나, 담임이 바뀐 반에서 예전 담임이 보이면 SharePoint의 '액세스 관리'에서 빼 주세요.");
+  }
+  if (r.saveFailed)
     parts.push(
-      `학생 정보 파일 ${r.foreign}개에 앱이 넣지 않은 ${r.foreignGroups ? '공유 링크·그룹·사람' : '사람'}${r.keptPeople && r.keptPeople.length ? `(${shortList(r.keptPeople)})` : ''}이 있어 그대로 두었습니다(그분들은 계속 열 수 있음). 손으로 공유한 부담임·상담 선생님 등은 앱이 빼지 않습니다. 필요 없으면 SharePoint의 '액세스 관리'에서 빼 주세요.`
+      `앱이 넣은 분을 적어 두는 파일 권한 기록(‘${CENTER_FOLDER}/${GRANT_FILE}’)을 저장하지 못했습니다. 이대로면 나중에 담임이 바뀌어도 예전 담임이 빠지지 않을 수 있습니다. 잠시 뒤 이 화면을 다시 열어 주세요. 계속되면 관리자 기록 폴더를 사이트 소유자가 열 수 있는지 확인해 주세요.`
     );
   if (!parts.length) return undefined;
   // 공유 링크·그룹이 남아 여러 분이 열 수 있으면 '정상'으로 보이지 않게(R3C-2). 사이트 소유자가 손으로 넣은 사람만 남았으면 안내만
-  // 앱이 넣었을 수 있는 분이 보류로 남았으면(R4C-2)도 '정상'이 아님
-  return { ok: !r.skipped.length && !(r.waitYears && r.waitYears.length) && !r.foreignGroups && !(r.held && r.held.length), text: parts.join(' ') };
+  // 앱이 넣었을 수 있는 분이 보류로 남았으면(R4C-2), 처음 맞춤으로 손 공유를 두었거나 기록을 저장하지 못했으면(R6C-1)도 '정상'이 아님
+  const detail = byFileDetail(r);
+  return {
+    ok: !r.skipped.length && !(r.waitYears && r.waitYears.length) && !r.foreignGroups && !(r.held && r.held.length) && !r.firstKept && !r.saveFailed,
+    text: parts.join(' '),
+    ...(detail ? { detail } : {})
+  };
 }
 
 // ---------------------------------------------------------------- 연수증 파일(R1F-16)

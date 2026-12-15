@@ -23,7 +23,7 @@ import {
   examTitle,
   parseExamSheets
 } from '../services/examProctor';
-import { ExamSender, IExamItem, examTargets } from '../services/examSend';
+import { ExamSender, IExamItem, examChannelStopText, examTargets } from '../services/examSend';
 import { dataImageTag, fitDataUrl } from '../services/chatImage';
 import { IBannerImage, announcementBody, askChannelConsent, prepareBannerImage } from '../services/enrollment';
 import { attachmentId } from '../services/teachers';
@@ -293,7 +293,7 @@ export function ExamView(props: IProps): React.ReactElement {
         try {
           await askChannelConsent(graph);
         } catch (e) {
-          setResult({ ok: false, text: `${friendlyError(e)} 아직 아무것도 보내거나 예약하지 않았습니다.` });
+          setResult({ ok: false, text: examChannelStopText(friendlyError(e), personal !== 'none') });
           return;
         }
       }

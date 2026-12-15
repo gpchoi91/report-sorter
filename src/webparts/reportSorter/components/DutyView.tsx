@@ -106,7 +106,7 @@ import { friendlyError } from '../services/graph';
 import { buildMonthSheet } from '../services/dutyBook';
 import { DutyFilesMaker, DutyOpenLink } from './DutyFiles';
 import { myDutiesView } from '../services/today';
-import { BEFORE_CHOICES, DutyReminders, IRemindEntry, IRemindFields, IRemindItem, alreadySent, beforeLabel, firstNotifyDay, scheduleAdds, notifyWindow, outdatedWeekendReminders, planReminders, reconcileReminders, REMIND_NOTICE_SAVED, replaceText, shownNotifyDays, staleReminders, uncheckedReminders, withSentNote } from '../services/dutyRemind';
+import { BEFORE_CHOICES, DutyReminders, IRemindEntry, IRemindFields, IRemindItem, alreadySent, beforeLabel, dedupedNote, firstNotifyDay, scheduleAdds, notifyWindow, outdatedWeekendReminders, planReminders, reconcileReminders, REMIND_NOTICE_SAVED, replaceText, shownNotifyDays, staleReminders, uncheckedReminders, withSentNote } from '../services/dutyRemind';
 import { ManagerPicker } from './ManagerPicker';
 import { Segment } from './LookupView';
 import { FeatureIntro, FeaturePivot, Guide, useFirstTab, useFirstTabAfterCheck, FeatureTitle } from './Guide';
@@ -388,7 +388,8 @@ export function DutyView(props: IProps): React.ReactElement {
     // 오늘 알림 날은 이번에 건 오늘 알림이 겹칠 때만 그것을 지우고, 예전부터 있던 오늘 알림은 건드리지 않는다(R5F-6)
     const done = await reminders.replace(adds, removes, { dedupeFrom: addDays(today, 1), dedupeToday: today });
     const t = replaceText(done, '안내 보내기 탭에서 다시 예약해 주세요.');
-    return { n: done.stopped ? 0 : done.added, missing, level: t.level, text: t.text };
+    // 겹쳐서 지운 이번 알림은 빼고 센다(R6U-7)
+    return { n: done.stopped ? 0 : Math.max(0, done.added - (done.deduped || 0)), missing, level: t.level, text: t.text };
   };
   if (err)
     return (
@@ -2734,7 +2735,7 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
           .then(ctx.onSettings)
           .catch(() => undefined);
       }
-      if (r.added) audit('duty', '예약 알림', r.added);
+      if (r.added - (r.deduped || 0) > 0) audit('duty', '예약 알림', r.added - (r.deduped || 0));
       const nGone = stale.offDay.length + stale.otherBefore.length + dropNow.length;
       if (!r.stopped && nGone) audit('duty', '예약 알림 취소', nGone);
       const goneNote = r.stopped
@@ -2743,18 +2744,19 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
           (stale.otherBefore.length ? ` 예전에 다른 '며칠 전'으로 건 알림 ${stale.otherBefore.length}건을 지웠습니다.` : '') +
           (dropNow.length ? ` 이번에 뺀 선생님 알림 ${dropNow.length}건을 지웠습니다.` : '') +
           (picked.same ? ` 이미 걸려 있는 같은 알림 ${picked.same}건은 그대로 둡니다(오늘 갈 알림은 글이 바뀌어도 그대로).` : '') +
-          (r.deduped ? ` 다른 기기에서 같은 때 건 같은 알림 ${r.deduped}건은 하나만 남겼습니다.` : '') +
+          (r.deduped ? ` ${dedupedNote(r.deduped)}` : '') +
           (firstUnchecked.length && !dropIds.length ? ` 이번에 뺀 선생님께 예전에 건 알림 ${firstUnchecked.length}건은 그대로 둡니다(아래 예약 현황에서 취소할 수 있음).` : '');
       if (t.level === 'err') setResult({ ok: false, text: t.text });
       else if (t.level === 'warn') setResult({ ok: false, warn: true, text: t.text + offNote });
       else {
-        const nT = adds.filter((x) => x.Title.indexOf('당번|') === 0).length;
-        const nC = adds.length - nT;
+        // 겹쳐서 지운 이번 알림은 빼고 센다(R6U-7)
+        const nC = Math.max(0, adds.length - adds.filter((x) => x.Title.indexOf('당번|') === 0).length - (r.dedupedCopies || 0));
+        const nT = Math.max(0, adds.length - (r.deduped || 0) - nC);
         setResult({
           ok: !plan.missing.length && !plan.offDays.length,
           warn: true,
           text:
-            (adds.length ? `예약했습니다: 당번 알림 ${nT}건${nC ? `, 담당자 사본 ${nC}건` : ''}.` : !nGone ? '새로 걸 알림이 없습니다.' : '') +
+            (nT + nC ? `예약했습니다: 당번 알림 ${nT}건${nC ? `, 담당자 사본 ${nC}건` : ''}.` : !nGone && !r.deduped ? '새로 걸 알림이 없습니다.' : '') +
             (skipped ? ` 이미 보낸 같은 알림 ${skipped}건은 다시 걸지 않았습니다.` : '') +
             (plan.past ? ` 이미 지난 알림 ${plan.past}건은 건너뛰었습니다.` : '') +
             (plan.shared ? ` 같은 이름 선생님 칸 ${plan.shared}곳은 같은 이름 선생님께 함께 보냅니다.` : '') +
