@@ -6,8 +6,12 @@ import { IAppData } from '../services/config';
 import { audit } from '../services/audit';
 import { currentSchoolYear } from '../services/classify';
 import { IN_KINDS, loadEnrollTodoRows, parseId } from '../services/enrollment';
-import { IPrimaryPassword, loadPrimaryPasswordInfo, savePrimaryPassword } from '../services/primaryPassword';
-import { IEnrollMark, IEnrollMarks, loadEnrollMarks, setEnrollMark } from '../services/enrollMarks';
+import { IPrimaryPassword, convertLegacyPrimaryPassword, legacyPwFailText, loadPrimaryPasswordInfo, savePrimaryPassword } from '../services/primaryPassword';
+import { IEnrollMark, IEnrollMarks, ignoredAliases, loadEnrollMarks, setBlockedManual, setEnrollMark, updateBlockedSeen } from '../services/enrollMarks';
+import { useConfirm } from './Confirm';
+import { readJson } from '../services/store';
+import { ITaskConfig, TASK_FILE } from '../services/graphRunner';
+import { auStudentRe } from '../services/auWant';
 import { clearEnrollTodoCache } from './EnrollTodoBox';
 import { classOfGroupName, idOfUpn, isStudentUpn, skuName, splitKoreanName } from '../services/studentAccounts';
 import { checkPassword } from '../services/classPassword';
@@ -40,6 +44,7 @@ import {
   enrollInIds,
   enrollKeys,
   aliasesOf,
+  blockedSeenChanges,
   doneKey,
   enrollTodo,
   latestRows,
@@ -51,9 +56,10 @@ import {
   studentDomain,
   studentNameFormat,
   studentPrefix,
+  studentPrefixNote,
   studentSku
 } from '../services/enrollAccounts';
-import { ConfirmRun, GroupMulti, PasswordDialog, ScriptBox, Upn } from './M365Parts';
+import { ConfirmRun, GroupMulti, IPwSavedBar, PasswordDialog, ScriptBox, Upn, legacyPwBar, pwBarClass, pwSavedBar } from './M365Parts';
 import { MailRunBox, runnerUsable, useRunnerConfig } from './MailRun';
 import { MailAfterCreate } from './M365MailAfter';
 import { IMailOp, groupAllowed, isRunnerGroup } from '../services/exoRunner';
@@ -64,6 +70,9 @@ import { clubSaveCountText, clubSaveCounts, clubSaveText, clubSaveTone, editClub
 import { clubRosterOf } from '../services/clubRoster';
 
 type Prefill = Omit<IChangePreset, 'n'>;
+
+/** 학적변동 엑셀을 읽지 못해 목록이 빈 때(초록 '다 됨'이 아니라 정보 막대로, 단추 이름은 위 막대와 같게, R5U-10) */
+export const EMPTY_AFTER_READ_ERR = "학적변동 목록을 읽지 못해 보일 기록이 없습니다. 위 '다시 시도'를 눌러 주세요.";
 
 interface IProps extends ITabProps {
   graph: Graph;
@@ -112,11 +121,14 @@ export function EnrollTab(p: IProps): React.ReactElement {
   const year = currentSchoolYear();
   const [rows, setRows] = React.useState<IEaRow[] | undefined>();
   const [rowsErr, setRowsErr] = React.useState<string | undefined>();
+  /** 학적변동 엑셀 읽기 자체가 실패함(연결 안 됨·시트 없음과 구별) */
+  const [rowsFailed, setRowsFailed] = React.useState(false);
   const [readN, setReadN] = React.useState(0);
   const [prevErr, setPrevErr] = React.useState<string | undefined>();
   React.useEffect(() => {
     let live = true;
     setRowsErr(undefined);
+    setRowsFailed(false);
     setPrevErr(undefined);
     if (!p.enrollLink) {
       setRows([]);
@@ -134,6 +146,7 @@ export function EnrollTab(p: IProps): React.ReactElement {
       .catch((e) => {
         if (!live) return;
         setRows([]);
+        setRowsFailed(true);
         setRowsErr(`학적변동 엑셀을 읽지 못했습니다. ${friendlyError(e)}`);
       });
     return () => {
@@ -143,19 +156,47 @@ export function EnrollTab(p: IProps): React.ReactElement {
 
   // '이미 처리함' 표시
   const [marks, setMarks] = React.useState<IEnrollMarks['marks'] | undefined>();
+  /** 표시 파일에 따로 남긴 막은 날(user id → ISO). 관리센터 기록이 잘려도 30일 삭제 기다림을 지킨다 */
+  const [blockedSeen, setBlockedSeen] = React.useState<IEnrollMarks['blocked'] | undefined>();
+  /** 관리자가 직접 확인해 넣은 막은 날(넣은 분·때) */
+  const [blockedManual, setBlockedManual2] = React.useState<IEnrollMarks['blockedManual']>();
+  /** 표시 파일 읽기·저장을 한곳에서: 표시·막은 날·직접 넣은 막은 날 */
+  const takeMarks = (m: IEnrollMarks): void => {
+    setMarks(m.marks);
+    setBlockedSeen(m.blocked || {});
+    setBlockedManual2(m.blockedManual);
+  };
+  /** 막은 날을 표시 파일에 남기지 못함(쓰기 권한 없음·저장 실패) */
+  const [blockSaveErr, setBlockSaveErr] = React.useState(false);
+  // 실행기 설정의 학생 계정 모양(별칭을 믿는 기준을 실행기와 같게). 못 읽으면 기본 모양
+  const [studentPattern, setStudentPattern] = React.useState<string | undefined>();
+  React.useEffect(() => {
+    let live = true;
+    readJson<ITaskConfig>(graph, app.settingsLoc, TASK_FILE)
+      .then((t) => live && setStudentPattern(t && typeof t.studentPattern === 'string' ? t.studentPattern : undefined))
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [graph, app.settingsLoc]);
+  const isStudentAlias = React.useMemo(() => {
+    const re = auStudentRe(studentPattern);
+    return (upn: string): boolean => re.test(String(upn || '').trim().toLowerCase());
+  }, [studentPattern]);
   const [marksErr, setMarksErr] = React.useState<string | undefined>();
   React.useEffect(() => {
     let live = true;
     loadEnrollMarks(graph, app.settingsLoc)
       .then((m) => {
         if (!live) return;
-        setMarks(m.marks);
+        takeMarks(m);
         setMarksErr(undefined);
       })
       .catch((e) => {
         if (!live) return;
         setMarks({});
-        setMarksErr(`'이미 처리함' 표시를 읽지 못했습니다. 처리한 줄이 다시 할 일로 보일 수 있으니 '다시 읽기'를 눌러 주세요. ${friendlyError(e)}`);
+        setBlockedSeen(undefined);
+        setMarksErr(`'이미 처리함' 표시를 읽지 못했습니다. 처리한 줄이 다시 할 일로 보일 수 있으니 '다시 시도'를 눌러 주세요. ${friendlyError(e)}`);
       });
     return () => {
       live = false;
@@ -164,9 +205,12 @@ export function EnrollTab(p: IProps): React.ReactElement {
 
   const myDomain = (app.me.userPrincipalName || '').split('@')[1] || '';
   const prefix = React.useMemo(() => studentPrefix(data.users, year), [data.users, year]);
+  const prefixNote = React.useMemo(() => studentPrefixNote(data.users, year), [data.users, year]);
   const domain = React.useMemo(() => studentDomain(data.users, myDomain), [data.users, myDomain]);
   const nameFormat = React.useMemo(() => studentNameFormat(data.users), [data.users]);
-  const aliases = React.useMemo(() => aliasesOf(marks), [marks]);
+  const aliases = React.useMemo(() => aliasesOf(marks, isStudentAlias), [marks, isStudentAlias]);
+  /** 학생 계정 모양이 아니어서 할 일에 쓰지 않는 별칭(파일에는 남아 있음): 관리자가 직접 처리하게 보여 준다 */
+  const badAliases = React.useMemo(() => ignoredAliases(marks, (u) => isStudentUpn(u) && isStudentAlias(u)), [marks, isStudentAlias]);
   // 전입생 반 그룹의 실제 회원(메일 그룹도 읽기는 됨): 계정은 있는데 반 그룹에 없으면 '반 그룹 넣기'로 남긴다(1.90.1)
   const [members, setMembers] = React.useState<{ [groupId: string]: string[] | undefined }>({});
   const [memberN, setMemberN] = React.useState(0);
@@ -179,7 +223,7 @@ export function EnrollTab(p: IProps): React.ReactElement {
     let live = true;
     const ids = rows ? classGroupsToCheck(rows, data.groups) : [];
     // 계정 목록이 바뀌었으면(만들기·바꾸기 뒤) 읽는 동안 회원 확인을 건너뛴다(옛 회원 목록 때문에 방금 넣은 학생이 '반 그룹 넣기'로 깜빡이지 않게).
-    // '다시 확인'일 때는 앞 값을 둔 채 읽는다(안내가 닫혔다 열리지 않게)
+    // '다시 시도'일 때는 앞 값을 둔 채 읽는다(안내가 닫혔다 열리지 않게)
     if (usersRef.current !== data.users) {
       usersRef.current = data.users;
       setMembers({});
@@ -208,9 +252,42 @@ export function EnrollTab(p: IProps): React.ReactElement {
       live = false;
     };
   }, [rows, data.groups, data.users, memberN]);
-  const input = { users: data.users, groups: data.groups, runs: p.runs, prefix, domain, nameFormat, now: Date.now(), test: data.test, aliases, members };
+  const input = { users: data.users, groups: data.groups, runs: p.runs, prefix, domain, nameFormat, now: Date.now(), test: data.test, aliases, members, blockedSeen, blockedManual };
   // 표시와 상관없이 모든 할 일(목록에 '직접 처리함'으로 보이게), 할 일 셈은 표시한 것을 뺀다
-  const rawItems = React.useMemo(() => (rows ? enrollTodo({ ...input, rows }) : []), [rows, data.users, data.groups, p.runs, prefix, domain, nameFormat, data.test, aliases, members]);
+  const rawItems = React.useMemo(
+    () => (rows ? enrollTodo({ ...input, rows }) : []),
+    [rows, data.users, data.groups, p.runs, prefix, domain, nameFormat, data.test, aliases, members, blockedSeen, blockedManual]
+  );
+  // 막은 날을 표시 파일에 따로 남긴다(관리센터 기록은 최근 것만 남아, 잘리면 막은 날을 잃음). 같은 내용은 한 번만 시도
+  const blockSaveTried = React.useRef('');
+  React.useEffect(() => {
+    if (!blockedSeen || marksErr || !rows) return;
+    if (!data.canWrite) {
+      // 쓰기 권한이 없으면 막은 날을 남길 수 없다(계속 '막은 날 모름'으로 남음)
+      const ch0 = blockedSeenChanges(rawItems, { runs: p.runs, test: data.test, users: data.users, blockedSeen }, new Date().toISOString());
+      setBlockSaveErr(Object.keys(ch0.add).length > 0);
+      return;
+    }
+    const ch = blockedSeenChanges(rawItems, { runs: p.runs, test: data.test, users: data.users, blockedSeen }, new Date().toISOString());
+    const sig = JSON.stringify([Object.keys(ch.add).sort(), ch.remove.slice().sort()]);
+    if ((!Object.keys(ch.add).length && !ch.remove.length) || blockSaveTried.current === sig) return;
+    blockSaveTried.current = sig;
+    let live = true;
+    // 지워진 계정(지금 목록에 없음)의 막은 날도 정리한다. 목록이 덜 읽혔을 수 있어 막은 지 60일이 넘은 것만
+    const ids: { [id: string]: boolean } = {};
+    data.users.forEach((u) => (ids[u.id] = true));
+    const gone = Object.keys(blockedSeen).filter((id) => !ids[id] && Date.now() - Date.parse(blockedSeen[id]) > 60 * 86400e3);
+    updateBlockedSeen(graph, app.settingsLoc, ch.add, ch.remove.concat(gone))
+      .then((m) => {
+        if (!live) return;
+        takeMarks(m);
+        setBlockSaveErr(false);
+      })
+      .catch(() => live && setBlockSaveErr(true));
+    return () => {
+      live = false;
+    };
+  }, [rawItems, blockedSeen, marksErr, data.canWrite]);
   const markOf = (x: IEaItem): IEnrollMark | undefined => (marks && x.mark && x.action !== 'wait' ? marks[doneKey(x)] : undefined);
   const items = React.useMemo(() => rawItems.filter((x) => !markOf(x)), [rawItems, marks]);
   // 주소 앞자리가 올해 학년도와 다르면(학생 계정 전환 전후) 만들기 전에 확인
@@ -243,7 +320,7 @@ export function EnrollTab(p: IProps): React.ReactElement {
       Object.keys(members).forEach((k) => !members[k] && delete members[k]);
       setRoster(rosterCheck(app.students, { ...input, rows: [] }, members, items.map((x) => rosterKey(x.id, x.name)).concat(enrollKeys(thisYear)), enrollInIds(thisYear)));
     } catch (e) {
-      setRosterErr(e instanceof Error ? e.message : friendlyError(e));
+      setRosterErr(friendlyError(e));
     } finally {
       setRosterBusy(false);
     }
@@ -352,6 +429,7 @@ export function EnrollTab(p: IProps): React.ReactElement {
   const [clubText, setClubText] = React.useState('');
   const clubs = useClubDir(graph, app);
   const [childBusy, setChildBusy] = React.useState(false);
+  const [pwBar, setPwBar] = React.useState<IPwSavedBar | undefined>();
   React.useEffect(() => {
     let live = true;
     setPwErr(undefined);
@@ -361,6 +439,16 @@ export function EnrollTab(p: IProps): React.ReactElement {
           if (!live) return;
           setPwInfo(v);
           setPwLoaded(true);
+          // 예전 모양(글자 그대로) 파일: 관리자·담당자가 열면 가린 모양으로 바꾸고 예전 버전 기록을 지운다(폴더 잠김 확인 뒤)
+          if (v && v.legacy && data.canWrite && !data.test)
+            convertLegacyPrimaryPassword(graph, app.settingsLoc, v, p.allowed, app.me.mail || app.me.userPrincipalName || '')
+              .then((r) => {
+                if (!live) return;
+                setPwInfo({ ...v, legacy: undefined });
+                setPwBar(legacyPwBar(r));
+                audit('m365', '학생 대표 비밀번호 예전 모양 고침', 1);
+              })
+              .catch((e) => live && setPwBar({ level: 'err', text: legacyPwFailText(e) }));
         },
         (e) => live && setPwErr(`저장한 대표 비밀번호를 읽지 못했습니다. ${friendlyError(e)}`)
       )
@@ -459,8 +547,11 @@ export function EnrollTab(p: IProps): React.ReactElement {
       // 앱이 채운 주소와 다르게 만들었으면 앱이 계정을 못 찾으므로 '이미 처리함'으로 저절로 표시
       if (ok && x.mark && val(x).local.trim().toLowerCase() !== String(x.local || '').toLowerCase()) {
         const part = r.run.rows.some((row) => row.steps.some((st) => st.result === 'fail')) ? ' · 일부 단계(라이선스·그룹) 실패, 계정 바꾸기에서 확인' : '';
-        await setEnrollMark(graph, app.settingsLoc, doneKey(x), { by: app.me.displayName, at: new Date().toISOString(), note: `${upn}(으)로 만듦${part}`, upn })
-          .then((m) => setMarks(m.marks))
+        // 학생 계정 모양(26_10101@)이 아닌 주소는 표시에 적지 않는다(나중 전출 때 막기·삭제 대상으로 잡지 않게, 직접 처리)
+        const track = isStudentUpn(upn);
+        const far = track ? '' : ' · 학생 계정 모양이 아닌 주소라 전출 때 앱이 찾지 않음(Microsoft 365 관리 센터에서 직접 처리)';
+        await setEnrollMark(graph, app.settingsLoc, doneKey(x), { by: app.me.displayName, at: new Date().toISOString(), note: `${upn}(으)로 만듦${part}${far}`, upn: track ? upn : undefined })
+          .then(takeMarks)
           .catch((e) =>
             setNote(`계정은 ${upn}(으)로 만들었지만 '이미 처리함' 표시를 저장하지 못했습니다. 같은 학생을 다시 만들지 않도록 목록에서 '이미 처리함'을 직접 체크해 주세요. ${friendlyError(e)}`)
           );
@@ -474,7 +565,8 @@ export function EnrollTab(p: IProps): React.ReactElement {
       // 더 넣을 그룹 가운데 메일 그룹은 Graph로 못 넣어 아래 상자(메일 그룹 실행기·명령)로 넣는다
       const mailExtra = grpNow.filter((id) => id !== gid && (!g || id !== g.id) && isMailId(id)).map((id) => data.groupMap[id]);
       setMailAfter(ok && mailExtra.length ? { upn, name: x.name, groups: mailExtra } : undefined);
-      audit('m365', `학적변동 계정 만들기${data.test ? '(테스트)' : ''}`, ok ? 1 : 0, `${x.id} ${x.name}`);
+      // 감사 기록에는 학번·이름을 남기지 않는다(E-32): 변동 구분과 반만
+      audit('m365', `학적변동 계정 만들기${data.test ? '(테스트)' : ''}`, ok ? 1 : 0, `${x.kind} ${x.grade}-${x.cls}`);
       const want = cleanClubs([clubText]);
       if (ok && want.length) {
         setBusy('동아리를 적는 중…');
@@ -497,7 +589,7 @@ export function EnrollTab(p: IProps): React.ReactElement {
           .catch((e) => setNote(`계정은 만들었지만 동아리를 적지 못했습니다. 계정 바꾸기의 동아리 칸에서 다시 적어 주세요. ${friendlyError(e)}`));
       }
     } catch (e) {
-      setNote(e instanceof Error ? e.message : friendlyError(e));
+      setNote(friendlyError(e));
     } finally {
       await p.onDone().catch(() => undefined);
       clearEnrollTodoCache();
@@ -510,26 +602,25 @@ export function EnrollTab(p: IProps): React.ReactElement {
 
   // 🔑 대표 비밀번호 바꾸기(맨 위 칸)
   const [pwEdit, setPwEdit] = React.useState<string | undefined>();
-  const [pwBar, setPwBar] = React.useState<{ ok: boolean; text: string } | undefined>();
   const [pwSaving, setPwSaving] = React.useState(false);
   const savePw = async (): Promise<void> => {
     if (pwEdit === undefined) return;
     const err = checkPassword(pwEdit);
     if (err) {
-      setPwBar({ ok: false, text: err });
+      setPwBar({ level: 'err', text: err });
       return;
     }
     setPwSaving(true);
     setPwBar(undefined);
     try {
-      await savePrimaryPassword(graph, app.settingsLoc, pwEdit, app.me.displayName, p.allowed, app.me.mail || app.me.userPrincipalName || '');
+      const r = await savePrimaryPassword(graph, app.settingsLoc, pwEdit, app.me.displayName, p.allowed, app.me.mail || app.me.userPrincipalName || '');
       setPwInfo({ password: pwEdit, by: app.me.displayName, at: new Date().toISOString() });
       setPwEdit(undefined);
       setPwMode('same');
-      setPwBar({ ok: true, text: '대표 비밀번호를 저장했습니다. 이제 계정을 만들 때 이 값이 채워집니다.' });
+      setPwBar(pwSavedBar('대표 비밀번호를 저장했습니다. 이제 계정을 만들 때 이 값이 채워집니다.', r));
       audit('m365', '학생 대표 비밀번호 저장', 1);
     } catch (e) {
-      setPwBar({ ok: false, text: e instanceof Error ? e.message : friendlyError(e) });
+      setPwBar({ level: 'err', text: friendlyError(e) });
     } finally {
       setPwSaving(false);
     }
@@ -543,14 +634,56 @@ export function EnrollTab(p: IProps): React.ReactElement {
     setNote(undefined);
     try {
       const m = await setEnrollMark(graph, app.settingsLoc, x.markKey, on ? { by: app.me.displayName, at: new Date().toISOString(), note: memo.trim() || undefined } : undefined);
-      setMarks(m.marks);
+      takeMarks(m);
       setMarkNote('');
       clearEnrollTodoCache();
-      audit('m365', on ? '학적변동 계정 이미 처리함 표시' : '학적변동 계정 처리 표시 지움', 1, `${x.id} ${x.name}`);
+      audit('m365', on ? '학적변동 계정 이미 처리함 표시' : '학적변동 계정 처리 표시 지움', 1, x.kind);
     } catch (e) {
       setNote(`'이미 처리함' 표시를 저장하지 못했습니다. ${friendlyError(e)}`);
     } finally {
       setMarkBusy(undefined);
+    }
+  };
+
+  // 막은 날 넣기(R1F-18): 관리 센터 기록이 없어 '처음 본 날'부터 세는 계정에 실제 막은 날을 넣는다
+  const [askConfirm, confirmEl] = useConfirm();
+  const [manualDay, setManualDay] = React.useState('');
+  const saveManualDay = async (x: IEaItem): Promise<void> => {
+    if (!x.user || markBusy) return;
+    const day = manualDay.trim();
+    const ok = await askConfirm(
+      `${x.name} 학생 계정(${x.user.userPrincipalName})의 막은 날을 ${day}(으)로 넣습니다.\nMicrosoft 365 관리 센터에서 실제로 막은 날을 확인했을 때만 넣어 주세요. 이 날부터 ${DELETE_WAIT_DAYS}일 뒤에 '삭제 가능'으로 바뀝니다. 넣은 분과 때를 함께 남깁니다.`,
+      '막은 날 넣기'
+    );
+    if (!ok) return;
+    setMarkBusy(x.key);
+    setNote(undefined);
+    try {
+      takeMarks(await setBlockedManual(graph, app.settingsLoc, x.user.id, day, app.me.displayName));
+      setManualDay('');
+      clearEnrollTodoCache();
+      audit('m365', '학적변동 계정 막은 날 직접 넣음', 1);
+    } catch (e) {
+      setNote(`막은 날을 넣지 못했습니다. ${friendlyError(e)}`);
+    } finally {
+      setMarkBusy(undefined);
+    }
+  };
+  // 막은 날을 몰라(또는 처음 본 날부터 세어) 삭제를 미룬 계정: 한 번 설명을 보인다(닫으면 이 컴퓨터에서 다시 안 보임)
+  const firstSeenN = rawItems.filter((x) => (x.action === 'wait' || x.action === 'delete') && (x.blockUnknown || x.blockFirstSeen)).length;
+  const [firstSeenClosed, setFirstSeenClosed] = React.useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('rs.enrollFirstSeenNote') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const closeFirstSeen = (): void => {
+    setFirstSeenClosed(true);
+    try {
+      window.localStorage.setItem('rs.enrollFirstSeenNote', '1');
+    } catch {
+      /* 이 창에서만 닫힘 */
     }
   };
 
@@ -621,7 +754,8 @@ export function EnrollTab(p: IProps): React.ReactElement {
     if (a.action === 'block') return { cls: styles.eaBlk, text: '🔒 로그인 막기·라이선스 회수' };
     if (a.action === 'hold') return { cls: styles.eaHold, text: '🔒 로그인만 막기(휴학)' };
     if (a.action === 'delete') return { cls: styles.eaDel, text: `🗑 삭제 가능(막은 지 ${DELETE_WAIT_DAYS}일 지남)` };
-    if (a.action === 'wait') return { cls: styles.eaWait, text: a.deleteFrom ? `⏳ ${a.deleteFrom}부터 삭제 가능` : `⏳ ${a.date || '날짜'} 뒤에 할 일` };
+    if (a.action === 'wait')
+      return { cls: styles.eaWait, text: a.deleteFrom ? `⏳ ${a.deleteFrom}부터 삭제 가능` : a.blockUnknown ? '⏳ 막은 날 모름(삭제 미룸)' : `⏳ ${a.date || '날짜'} 뒤에 할 일` };
     return { cls: styles.eaBlk, text: '❗ 앱이 정하지 못함: 확인' };
   };
   const canMark = (x: IListRow): boolean => !!x.row && x.latest && !!x.markKey && !marksErr;
@@ -635,6 +769,7 @@ export function EnrollTab(p: IProps): React.ReactElement {
 
   return (
     <div>
+      {confirmEl}
       {/* 🔑 학교 대표 비밀번호 */}
       <div className={styles.eaPwBar}>
         <b>🔑 학교 대표 비밀번호</b>
@@ -665,14 +800,29 @@ export function EnrollTab(p: IProps): React.ReactElement {
               styles={{ root: { width: 220 } }}
             />
             <PrimaryButton text={pwSaving ? '저장하는 중…' : '저장'} disabled={pwSaving || !pwEdit} onClick={() => savePw().catch(() => undefined)} />
-            <DefaultButton text="취소" disabled={pwSaving} onClick={() => (setPwEdit(undefined), setPwBar(undefined))} />
+            <DefaultButton
+              text="취소"
+              disabled={pwSaving}
+              onClick={() => {
+                setPwEdit(undefined);
+                setPwBar(undefined);
+              }}
+            />
             <span className={styles.muted}>
               8자 이상, 대문자·소문자·숫자·기호 가운데 3가지 이상.{' '}
-              {data.test ? <b>테스트 주소라 잠그지 않은 테스트 설정 폴더에 저장됩니다. 실제 대표 비밀번호는 넣지 마세요.</b> : '관리자·담당자만 볼 수 있는 곳에 저장합니다.'}
+              {data.test ? <b>테스트 주소라 잠그지 않은 테스트 설정 폴더에 저장됩니다. 실제 대표 비밀번호는 넣지 마세요.</b> : '관리자·담당자만 볼 수 있게 잠긴 것을 확인한 폴더에만 저장합니다(파일에서 바로 읽히지 않게 바꿔 두지만 암호화는 아닙니다. 잠김을 확인하지 못하면 저장하지 않음). 원래 값은 따로 안전하게 보관해 두세요.'}
             </span>
           </>
         )}
-        {pwBar && <div className={pwBar.ok ? styles.muted : styles.mcErr} style={{ flexBasis: '100%' }}>{pwBar.text}</div>}
+        {pwBar && (
+          <div style={{ flexBasis: '100%' }}>
+            <div className={pwBarClass(pwBar.level)} style={{ whiteSpace: 'pre-line' }}>
+              {pwBar.level === 'ok' ? '✓ ' : ''}
+              {pwBar.text}
+            </div>
+            {pwBar.sub && <div className={styles.muted}>{pwBar.sub}</div>}
+          </div>
+        )}
       </div>
 
       {sum.length > 0 && (
@@ -682,44 +832,67 @@ export function EnrollTab(p: IProps): React.ReactElement {
         </div>
       )}
       {marksErr && (
-        <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { margin: '8px 0' }, text: { wordBreak: 'keep-all' } }} actions={<DefaultButton text="다시 읽기" disabled={anyBusy} onClick={() => setReadN((n) => n + 1)} />}>
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { margin: '8px 0' }, text: { wordBreak: 'keep-all' } }} actions={<DefaultButton text="다시 시도" disabled={anyBusy} onClick={() => setReadN((n) => n + 1)} />}>
           {marksErr}
         </MessageBar>
       )}
+      {blockSaveErr && !marksErr && (
+        <MessageBar
+          messageBarType={MessageBarType.warning}
+          isMultiline
+          styles={{ root: { margin: '8px 0' }, text: { wordBreak: 'keep-all' } }}
+          actions={data.canWrite ? <DefaultButton text="다시 시도" disabled={anyBusy} onClick={() => setReadN((n) => n + 1)} /> : undefined}
+        >
+          {data.canWrite ? '막은 날을 남기지 못했습니다. 다시 시도를 눌러 주세요.' : '막은 날을 남기려면 관리자 기록 폴더에 쓸 수 있는 관리자·담당자가 이 화면을 열어야 합니다.'} 막은 날을 남기기 전까지 그 계정은 &apos;막은 날 모름&apos;으로 삭제를 미룹니다.
+        </MessageBar>
+      )}
+      {firstSeenN > 0 && !firstSeenClosed && (
+        <MessageBar messageBarType={MessageBarType.info} isMultiline onDismiss={closeFirstSeen} dismissButtonAriaLabel="이 안내 닫기" styles={{ root: { margin: '8px 0' }, text: { wordBreak: 'keep-all' } }}>
+          막은 날을 몰라 삭제를 미룬 계정이 {firstSeenN}개 있습니다. 이 앱 간편 관리센터의 실행 기록은 최근 것만 남고, Microsoft 365 관리 센터에서 직접 막은 계정은 이 앱에 기록이 없어서, 앱이 막힌 것을 처음 본 날부터 {DELETE_WAIT_DAYS}일을 셉니다(그래서 예전에 막은 계정도 {DELETE_WAIT_DAYS}일을 더 기다릴 수 있습니다). 실제 막은 날을 Microsoft 365 관리 센터에서 확인했으면 그 줄을 골라 날짜를 고른 뒤 &apos;막은 날 넣기&apos;를 눌러 주세요.
+        </MessageBar>
+      )}
+      {badAliases.length > 0 && data.canWrite && (
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { margin: '8px 0' }, text: { wordBreak: 'keep-all' } }}>
+          &apos;다른 주소로 만든 계정&apos; 표시 가운데 학생 계정 모양이 아닌 주소 {badAliases.length}개는 전출·자퇴 때 앱이 막기·삭제 대상으로 찾지 않습니다(표시는 그대로 남아 있음):{' '}
+          {badAliases.slice(0, 10).map((a) => `${a.upn}(${a.at.slice(0, 10)} ${a.by})`).join(', ')}
+          {badAliases.length > 10 ? ` 외 ${badAliases.length - 10}개` : ''}. 이 학생이 전출하면 Microsoft 365 관리 센터에서 직접 막아 주세요.
+        </MessageBar>
+      )}
       {prevErr && (
-        <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { margin: '8px 0' }, text: { wordBreak: 'keep-all' } }} actions={<DefaultButton text="다시 읽기" disabled={anyBusy} onClick={() => setReadN((n) => n + 1)} />}>
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { margin: '8px 0' }, text: { wordBreak: 'keep-all' } }} actions={<DefaultButton text="다시 시도" disabled={anyBusy} onClick={() => setReadN((n) => n + 1)} />}>
           {prevErr}
         </MessageBar>
       )}
       {memberErr.length > 0 && (
-        <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { margin: '8px 0' }, text: { wordBreak: 'keep-all' } }} actions={<DefaultButton text="다시 확인" disabled={anyBusy || memberBusy} onClick={() => setMemberN((n) => n + 1)} />}>
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { margin: '8px 0' }, text: { wordBreak: 'keep-all' } }} actions={<DefaultButton text="다시 시도" disabled={anyBusy || memberBusy} onClick={() => setMemberN((n) => n + 1)} />}>
           반 그룹({memberErr.join(', ')})의 회원을 읽지 못했습니다. 그래서 전입생이 반 그룹에 들어갔는지 알 수 없고, &apos;👥 반 그룹 넣기&apos; 할 일이 빠져 보일 수 있습니다.
         </MessageBar>
       )}
       {rowsErr && (
-        <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { margin: '8px 0' }, text: { wordBreak: 'keep-all' } }} actions={p.enrollLink ? <DefaultButton text="다시 읽기" disabled={anyBusy} onClick={() => setReadN((n) => n + 1)} /> : undefined}>
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { margin: '8px 0' }, text: { wordBreak: 'keep-all' } }} actions={p.enrollLink ? <DefaultButton text="다시 시도" disabled={anyBusy} onClick={() => setReadN((n) => n + 1)} /> : undefined}>
           {rowsErr}
         </MessageBar>
       )}
 
       <h4 className={styles.mySetHead}>
         ① {year}학년도 학적변동 목록{' '}
-        <DefaultButton text="다시 읽기" disabled={anyBusy || !p.enrollLink} onClick={() => setReadN((n) => n + 1)} styles={{ root: { height: 26, minWidth: 0, padding: '0 8px', marginLeft: 6, fontSize: 12 } }} />
+        <DefaultButton text="새로 고침" disabled={anyBusy || !p.enrollLink} onClick={() => setReadN((n) => n + 1)} styles={{ root: { height: 26, minWidth: 0, padding: '0 8px', marginLeft: 6, fontSize: 12 } }} />
       </h4>
       <div className={styles.muted} style={{ marginTop: -2, marginBottom: 6 }}>
         학적변동 엑셀에 적힌 순서입니다(번호도 엑셀 순서). 한 명을 고르면 아래 칸이 채워집니다.
       </div>
       {doneN > 0 && <Checkbox styles={{ root: { margin: '2px 0 8px' } }} label={`처리한 것도 보기 (${doneN})`} checked={showDone} onChange={(_, c) => setShowDone(!!c)} />}
       {!list.length ? (
-        <MessageBar messageBarType={MessageBarType.success} isMultiline>
-          {rowsErr ? '보일 학적변동 기록이 없습니다.' : '올해 학적변동 기록이 아직 없습니다. 학적변동 기능에 기록되면 여기에 뜹니다.'}
+        // 목록을 읽지 못해 빈 것이면 초록 '다 됨'처럼 보이지 않게(R5U-10)
+        <MessageBar messageBarType={rowsErr ? MessageBarType.info : MessageBarType.success} isMultiline>
+          {rowsFailed ? EMPTY_AFTER_READ_ERR : rowsErr ? '보일 학적변동 기록이 없습니다.' : '올해 학적변동 기록이 아직 없습니다. 학적변동 기능에 기록되면 여기에 뜹니다.'}
         </MessageBar>
       ) : !shown.length ? (
         memberBusy ? (
           <Spinner size={SpinnerSize.small} label="반 그룹 회원을 확인하는 중…" labelPosition="right" style={{ justifyContent: 'flex-start' }} />
         ) : prevErr || memberErr.length ? (
           <MessageBar messageBarType={MessageBarType.info} isMultiline>
-            지금 보이는 할 일은 없습니다. 위 안내처럼 확인하지 못한 부분이 있으니 &apos;다시 읽기&apos;로 확인해 주세요. 끝낸 학생은 &apos;처리한 것도 보기&apos;를 켜면 볼 수 있습니다.
+            지금 보이는 할 일은 없습니다. 위 안내처럼 확인하지 못한 부분이 있으니 위 &apos;다시 시도&apos;를 눌러 확인해 주세요. 끝낸 학생은 &apos;처리한 것도 보기&apos;를 켜면 볼 수 있습니다.
           </MessageBar>
         ) : (
           <MessageBar messageBarType={MessageBarType.success} isMultiline>
@@ -825,6 +998,11 @@ export function EnrollTab(p: IProps): React.ReactElement {
                   <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginBottom: 8 }, text: { wordBreak: 'keep-all' } }}>
                     지금 학생 계정 주소가 대부분 <b>{prefix}_</b>로 시작해, 올해({year}학년도) 앞자리 <b>{yy}_</b>와 다릅니다. 학생 계정 학년 전환 전후라면 전환을 먼저 마친 뒤 만드는 것이 맞습니다.
                     <Checkbox styles={{ root: { marginTop: 6 } }} label={`확인했습니다. 이대로 만듭니다`} checked={prefixOk} onChange={(_, c) => setPrefixOk(!!c)} />
+                  </MessageBar>
+                )}
+                {!prefixOff && prefixNote && (
+                  <MessageBar messageBarType={MessageBarType.info} isMultiline styles={{ root: { marginBottom: 8 }, text: { wordBreak: 'keep-all' } }}>
+                    {prefixNote}
                   </MessageBar>
                 )}
                 <div className={styles.eaGrid}>
@@ -933,7 +1111,26 @@ export function EnrollTab(p: IProps): React.ReactElement {
             )}
 
             {chg && chg.key === sel && cur.latest && !cur.mark && <ChangeTab key={chg.key} data={data} deps={p.deps} onBusy={setChildBusy} onDone={p.onDone} preset={chg.preset} embedded runner={{ graph, app, allowed: p.allowed }} />}
-            {it && !canCreate && !chg && it.action === 'wait' && <p style={{ margin: 0, wordBreak: 'keep-all' }}>{it.deleteFrom ? `${it.deleteFrom}부터 삭제할 수 있습니다${it.since ? `(${it.since.slice(0, 10)}에 막음)` : ''}.` : `${it.date}이(가) 되면 할 일이 뜹니다.`}</p>}
+            {it && !canCreate && !chg && it.action === 'wait' && <p style={{ margin: 0, wordBreak: 'keep-all' }}>{it.deleteFrom
+                    ? `${it.deleteFrom}부터 삭제할 수 있습니다${it.since ? `(${it.since.slice(0, 10)}에 막음)` : ''}.`
+                    : it.blockUnknown
+                      ? `막은 날을 몰라 아직 지우지 않습니다. 막힌 것을 처음 본 날을 남기고 그날부터 ${DELETE_WAIT_DAYS}일 뒤에 지울 수 있습니다.`
+                      : `${it.date}이(가) 되면 할 일이 뜹니다.`}</p>}
+            {it && !canCreate && !chg && it.action === 'wait' && it.user && (it.blockUnknown || it.blockFirstSeen) && data.canWrite && (
+              <div className={styles.eaMarkRow}>
+                <TextField
+                  type="date"
+                  ariaLabel="Microsoft 365 관리 센터에서 확인한 막은 날"
+                  value={manualDay}
+                  max={new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10)}
+                  onChange={(_, x) => setManualDay(x || '')}
+                  disabled={anyBusy}
+                  styles={{ root: { width: 170 } }}
+                />
+                <DefaultButton text="막은 날 넣기" disabled={anyBusy || !manualDay} onClick={() => saveManualDay(it).catch(() => undefined)} />
+                <span className={styles.muted}>Microsoft 365 관리 센터에서 실제로 막은 날을 확인했으면 넣어 주세요(넣은 분·때를 남김).</span>
+              </div>
+            )}
             {it && !canCreate && !chg && it.action === 'group' && it.groupId && data.groupMap[it.groupId] && isMailOnlyGroup(data.groupMap[it.groupId]) && (
               <MailGroupGuide
                 key={`${it.key}|${it.user ? it.user.userPrincipalName : ''}`}
@@ -954,7 +1151,7 @@ export function EnrollTab(p: IProps): React.ReactElement {
             {canMark(cur) && !cur.mark && (
               <div className={styles.eaMarkRow}>
                 <TextField placeholder="메모(선택) 예: 관리 센터에서 만듦" ariaLabel="이미 처리함 메모" value={markNote} onChange={(_, x) => setMarkNote(x || '')} disabled={anyBusy} styles={{ root: { width: 260, maxWidth: '100%' } }} />
-                <DefaultButton text="☐ 이미 처리함(관리 센터에서 처리·해당 없음)" disabled={anyBusy || !data.canWrite} onClick={() => toggleMark(cur, true, markNote).catch(() => undefined)} />
+                <DefaultButton text="☐ 이미 처리함(Microsoft 365 관리 센터에서 처리·해당 없음)" disabled={anyBusy || !data.canWrite} onClick={() => toggleMark(cur, true, markNote).catch(() => undefined)} />
               </div>
             )}
           </div>

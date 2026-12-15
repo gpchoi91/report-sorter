@@ -23,6 +23,7 @@ import { logKind } from '../services/participants';
 import { FeatureIntro, FeaturePivot, FeatureTitle, Guide, useFirstTab } from './Guide';
 import { copyText, useConfirm, useCopyFallback } from './Confirm';
 import { buildZip } from '../services/zip';
+import { saveBlob } from '../services/download';
 
 interface IProps {
   data: IAppData;
@@ -50,17 +51,6 @@ async function collectFiles(
     else out.push({ path: `${prefix}${c.name}`, item: c });
   }
   return out;
-}
-
-function saveBlob(blob: Blob, name: string): void {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = name;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
 
 /** 이보다 크면 받기 전에 확인을 받는다 */
@@ -215,7 +205,7 @@ export function HomeroomView({ data, graph, config, embedded }: IProps): React.R
         }
       }
       if (!files.length) {
-        setMsg({ type: MessageBarType.error, text: '파일을 하나도 받지 못했습니다. 그사이 지워졌거나 옮겨졌을 수 있으니 새로 고친 뒤 다시 해 주세요.' });
+        setMsg({ type: MessageBarType.error, text: '파일을 하나도 받지 못했습니다. 그사이 지워졌거나 옮겨졌을 수 있으니 앱을 닫았다 다시 연 뒤 다시 해 주세요.' });
         return;
       }
       setBusy('zip으로 묶는 중...');

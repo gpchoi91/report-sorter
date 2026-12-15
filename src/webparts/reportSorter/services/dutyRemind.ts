@@ -1,9 +1,10 @@
-import { Graph, getAllPages } from './graph';
+import { Graph, friendlyError, getAllPages, isStatus } from './graph';
+import { offDayOf } from './holidays';
 import { homonymSentNote } from './names';
 import { openRemindList } from './remindList';
 import { IAppConfig } from './config';
 import { REMIND_COLUMNS } from './classChange';
-import { IDutyKind, schoolDaysBefore } from './duty';
+import { IDutyKind, addDays, schoolDaysBefore } from './duty';
 
 /**
  * 지도 당번 예약 알림.
@@ -54,6 +55,8 @@ export interface IRemindItem extends IRemindKey {
   /** 흐름이 보내지 못했으면 그 표시(SendError) */
   failed?: string;
   tries?: number;
+  /** 걸 때 적은 메시지(Message). 읽지 않았으면 없음 */
+  message?: string;
 }
 
 export interface IRemindFields {
@@ -85,6 +88,41 @@ export function withSentNote(html: string, sent: number, missing: number = 0): s
   return note ? `${html}<p>${note}</p>` : html;
 }
 
+const isWeekend = (date: string): boolean => {
+  const [y, m, d] = date.split('-').map(Number);
+  const w = new Date(y, m - 1, d).getDay();
+  return w === 0 || w === 6;
+};
+
+/** 예약 알림 흐름이 마지막으로 도는 시각(평일 18:50)보다 10분 앞. 이때까지 건 오늘 알림은 그날 간다 */
+export const LAST_NOTIFY_MIN = 18 * 60 + 40;
+
+/**
+ * 안내 보내기 › '예약 알림 안내 문구'를 저장한 뒤 보이는 글(4회차 인수인계, R4U-7).
+ * 이미 걸린 알림은 예전 문구로 남는다. 같은 기간으로 '예약하기'를 다시 누르면 내일 이후 알림 가운데 글이 바뀐 것만
+ * 새 알림으로 바꿔 끼우고(scheduleAdds·staleReminders, 취소할 필요 없음) 오늘 갈 알림은 그대로 둔다.
+ * 같은 탭 아래 '예전 버전이 건 주말 알림' 막대도 같은 일('예약하기' 한 번 더)을 시킨다.
+ */
+export const REMIND_NOTICE_SAVED =
+  "예약 알림 안내 문구를 저장했습니다. 이미 걸어 둔 알림에 새 문구를 쓰려면 같은 기간으로 '예약하기'를 한 번 더 눌러 주세요(내일 이후 알림을 새 문구로 바꿔 끼웁니다. 오늘 갈 알림은 그대로)."
+
+/**
+ * 예약 알림을 걸 수 있는 첫날(D-18). 흐름 '예약 알림 보내기'는 평일 6~18시 10분마다 돌고,
+ * 시각(NotifyTime)이 없는 당번 알림은 07:30부터 보낼 차례가 된다. 그래서 7시 30분이 지나 건 오늘 알림도
+ * 다음 흐름(10분 안)에 간다. 마지막 흐름(18:50)에 못 미칠 만큼 늦으면 내일부터.
+ */
+export function firstNotifyDay(today: string, now: Date = new Date()): string {
+  return now.getHours() * 60 + now.getMinutes() < LAST_NOTIFY_MIN ? today : addDays(today, 1);
+}
+
+const dayPart = (v: string): string => (v || '').slice(0, 10);
+
+/** 이미 보낸 같은 알림(같은 제목·받는 분·알림 날)이 있으면 true: 다시 걸면 두 번 간다 */
+export function alreadySent(f: IRemindFields, existing: IRemindItem[]): boolean {
+  const to = (f.ToEmail || '').toLowerCase();
+  return existing.some((x) => x.sent && x.title === f.Title && x.to.toLowerCase() === to && dayPart(x.notifyDate) === dayPart(f.NotifyDate));
+}
+
 /**
  * 예약할 목록 줄 만들기.
  * 알림 날이 오늘보다 앞이면 건너뛴다(past로 셈). 이메일을 못 찾은 선생님은 missing.
@@ -96,20 +134,32 @@ export function planReminders(o: {
   cc: { name: string; email: string }[];
   today: string;
   sender: string;
-  html: (e: IRemindEntry, date: string, before: number) => string;
-  ccHtml: (date: string, before: number, entries: IRemindEntry[]) => string;
+  /** notify = 실제로 가는 날(주말 당번 '당일 아침'은 앞 평일로 당겨져 당번 날과 다르다, R2F-4) */
+  html: (e: IRemindEntry, date: string, before: number, notify: string) => string;
+  ccHtml: (date: string, before: number, entries: IRemindEntry[], notify: string) => string;
   /** 쉬는 날인지(알림 날을 셀 때 건너뜀). 없으면 공휴일 표만 */
   off?: (date: string) => boolean;
-}): { items: IRemindFields[]; missing: string[]; past: number; shared: number } {
+}): { items: IRemindFields[]; missing: string[]; past: number; shared: number; offDays: string[] } {
   const items: IRemindFields[] = [];
   const missing: string[] = [];
   let past = 0;
+  /** 당번 날이 쉬는 날(공휴일·담당자가 정한 쉬는 날)이라 알림을 걸지 않은 날(D-17) */
+  const offDays: string[] = [];
   /** 두 분께 함께 보내는 칸(같은 이름, 기본 이름만) */
   const sharedCells: string[] = [];
+  const isOff = (date: string): boolean => (o.off ? o.off(date) : !!offDayOf(date));
   for (const d of o.days) {
     if (!d.entries.length) continue;
+    if (isOff(d.date)) {
+      if (offDays.indexOf(d.date) < 0) offDays.push(d.date);
+      continue;
+    }
     for (const before of o.befores) {
-      const notify = schoolDaysBefore(d.date, before, o.off);
+      // 주말 당번(토요 등교 등)의 '당일 아침' 알림은 흐름이 주말에 돌지 않아 가지 않는다 → 앞 평일 아침으로 당긴다
+      const pulled = before === 0 && isWeekend(d.date);
+      const notify = pulled ? schoolDaysBefore(d.date, 1, o.off) : schoolDaysBefore(d.date, before, o.off);
+      // 당긴 '당일 아침' 알림이 다른 '며칠 전' 알림과 같은 날이면 한 통만(같은 날 두 통 가지 않게, R2F-4)
+      if (pulled && o.befores.some((b) => b !== 0 && schoolDaysBefore(d.date, b, o.off) === notify)) continue;
       if (notify < o.today) {
         past++;
         continue;
@@ -119,7 +169,7 @@ export function planReminders(o: {
         lost.forEach((n) => missing.indexOf(n) < 0 && missing.push(n));
         if (!e.email && e.emails && e.emails.length) {
           if (sharedCells.indexOf(`${d.date}|${e.slot}`) < 0) sharedCells.push(`${d.date}|${e.slot}`);
-          const msg = withSentNote(o.html(e, d.date, before), e.emails.length, lost.length);
+          const msg = withSentNote(o.html(e, d.date, before, notify), e.emails.length, lost.length);
           for (const m of e.emails)
             items.push({
               Title: remindTitle({ cc: false, kind: o.kind.key, date: d.date, before, rest: e.slot }),
@@ -139,7 +189,7 @@ export function planReminders(o: {
           Title: remindTitle({ cc: false, kind: o.kind.key, date: d.date, before, rest: e.slot }),
           NotifyDate: notify,
           ToEmail: e.email,
-          Message: o.html(e, d.date, before),
+          Message: o.html(e, d.date, before, notify),
           Sent: false,
           Sender: o.sender
         });
@@ -149,13 +199,277 @@ export function planReminders(o: {
           Title: remindTitle({ cc: true, kind: o.kind.key, date: d.date, before, rest: m.email.toLowerCase() }),
           NotifyDate: notify,
           ToEmail: m.email,
-          Message: o.ccHtml(d.date, before, d.entries),
+          Message: o.ccHtml(d.date, before, d.entries, notify),
           Sent: false,
           Sender: o.sender
         });
     }
   }
-  return { items, missing, past, shared: sharedCells.length };
+  return { items, missing, past, shared: sharedCells.length, offDays };
+}
+
+/**
+ * 당번이 바뀐 뒤 이미 걸린 알림(old, 안 보낸 것)과 새 계획(plan)을 맞춰 본다.
+ *  - 같은 제목(지도·날짜·며칠 전·자리)·같은 받는 분·같은 알림 날인 선생님 알림은 그대로 둔다(바뀌지 않은 분 몫은 손대지 않음).
+ *  - 그 밖의 새 계획 줄은 더한다. 단 firstDay(오늘 걸 수 있는 첫날)보다 앞인 알림 날(오늘 아침 시각이 지난 날)은
+ *    그날 같은 제목의 옛 알림이 걸려 있어 바꿔 끼울 때만 더한다(흐름이 아직 그 알림을 기다리는 중이라서).
+ *  - 옛 알림은 firstDay 이후면 지운다(새 알림으로 바뀌었거나 당번이 없어짐).
+ *    firstDay보다 앞(오늘 보낼 차례이거나 다시 보내기 기다리는 중)이면, 같은 제목의 새 알림으로 바꿔 끼울 때만 지운다.
+ *  - 담당자 사본은 내용(그날 당번 명단)이 바뀌었으므로 늘 바꿔 끼운다.
+ *  - 이미 보낸 같은 알림(같은 제목·받는 분·알림 날)은 다시 걸지 않는다(old에 보낸 알림도 넘기면 된다).
+ *  - refreshFrom(보통 내일)을 주면, 그날 이후 알림은 제목·받는 분·날이 같아도 글(Message)이 다르면 바꿔 끼운다(R3F-11:
+ *    예전 판이 건 주말 당번 '오늘' 문구 등). 오늘 알림은 흐름이 보내는 중일 수 있어 글만 다르면 그대로 둔다.
+ * 지우기는 더하기가 끝난 뒤에 한다(DutyReminders.replace).
+ */
+export function reconcileReminders(
+  old: IRemindItem[],
+  plan: IRemindFields[],
+  firstDay: string,
+  refreshFrom?: string
+): { add: IRemindFields[]; remove: string[]; kept: number; refreshed?: number } {
+  const day = (v: string): string => (v || '').slice(0, 10);
+  const same = (x: IRemindItem, f: IRemindFields): boolean =>
+    !x.cc && x.title === f.Title && x.to.toLowerCase() === (f.ToEmail || '').toLowerCase() && day(x.notifyDate) === day(f.NotifyDate);
+  const pool = old.filter((x) => !x.sent);
+  const add: IRemindFields[] = [];
+  /** 글만 바뀌어 바꿔 끼우는 옛 알림(R3F-11) */
+  const refresh: string[] = [];
+  // 오늘 알림은 흐름이 지금 보내는 중일 수 있어 글이 달라도 그대로 둔다(두 번 가지 않게). refreshFrom은 firstDay보다 앞일 수 없다
+  const from = refreshFrom && refreshFrom > firstDay ? refreshFrom : refreshFrom ? firstDay : undefined;
+  let kept = 0;
+  for (const f of plan) {
+    // 이미 보낸 같은 알림(바뀌지 않은 분의 오늘 아침 알림 등)은 다시 걸지 않는다(두 번 가지 않게)
+    if (alreadySent(f, old)) {
+      kept++;
+      continue;
+    }
+    const i = pool.findIndex((x) => same(x, f));
+    if (i >= 0) {
+      const x = pool.splice(i, 1)[0];
+      // 제목·받는 분·날이 같아도 글(예전 판의 '오늘 당번' 문구, 바뀐 자리 설명 등)이 다르면 새 글로 바꿔 끼운다(R3F-11)
+      if (from && day(f.NotifyDate) >= from && x.message !== undefined && messageKey(x.message) !== messageKey(f.Message)) {
+        add.push(f);
+        refresh.push(x.id);
+        continue;
+      }
+      kept++;
+      continue;
+    }
+    if (day(f.NotifyDate) < firstDay && !old.some((x) => !x.sent && x.title === f.Title && day(x.notifyDate) === day(f.NotifyDate))) continue;
+    add.push(f);
+  }
+  const remove = pool.filter((x) => day(x.notifyDate) >= firstDay || add.some((f) => f.Title === x.title)).map((x) => x.id);
+  // refreshed는 글만 바뀌어 바꿔 끼운 수(있을 때만)
+  return refresh.length ? { add, remove: remove.concat(refresh), kept, refreshed: refresh.length } : { add, remove, kept };
+}
+
+/**
+ * 메시지 견주기용: 앱 링크 주소(기기마다 다를 수 있음)와 띄어쓰기 차이는 보지 않는다.
+ * '문의: ○○ 선생님' 줄(마지막으로 고친 분 이름)도 보지 않는다(R4F-6): 담당자가 아닌 분이 당번표를 저장하거나
+ * 교환이 자동 수락되어 이름만 바뀐 것으로 내일 이후 알림을 모두 바꿔 끼우지 않게. 이미 걸린 알림의 글은 그대로 둔다.
+ * 목록 열이 서식 있는 텍스트로 바뀐 학교에서 SharePoint가 감싸는 div·꼬리표 모양 차이도 보지 않는다(글자만 견줌).
+ */
+export function messageKey(html: string | undefined): string {
+  return (html || '')
+    .replace(/<p\b[^>]*>\s*(?:<[^>]+>\s*)*문의:[^<]*?선생님\s*(?:<\/[^>]+>\s*)*<\/p>/g, ' ')
+    .replace(/<br\s*\/?>/gi, ' ')
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/&nbsp;|&#160;/g, ' ')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;|&#34;/g, '"')
+    .replace(/&#39;|&#x27;/g, "'")
+    .replace(/&#58;/g, ':')
+    .replace(/&amp;/g, '&')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * 예전 판(2.4.0 전)이 걸어 둔, 지금 규칙과 어긋난 주말 당번 알림(보내기 전, R3F-11):
+ *  - 당일 아침 알림이 앞 평일로 당겨 가는데 글이 '오늘 당번'(금요일에 '오늘'이라고 감)
+ *  - 같은 분·같은 자리·같은 알림 날에 '며칠 전'만 다른 알림이 둘(같은 날 두 통)
+ * 화면은 이 수를 알려 '예약하기'를 한 번 다시 누르게 한다(다시 예약하면 바꿔 끼우고 겹친 것은 지운다)
+ */
+export function outdatedWeekendReminders(items: IRemindItem[]): IRemindItem[] {
+  const day = (v: string): string => (v || '').slice(0, 10);
+  const waiting = items.filter((x) => !x.sent && isWeekend(x.date));
+  const out: IRemindItem[] = [];
+  for (const x of waiting) {
+    const pulled = x.before === 0 && day(x.notifyDate) !== x.date;
+    const wrongToday = pulled && !!x.message && (/오늘 당번\]/.test(x.message) || /\[담당자 사본\]<\/b> 오늘 /.test(x.message));
+    const twin =
+      pulled &&
+      waiting.some(
+        (y) => y !== x && y.cc === x.cc && y.kind === x.kind && y.date === x.date && y.rest === x.rest && y.before !== 0 && y.to.toLowerCase() === x.to.toLowerCase() && day(y.notifyDate) === day(x.notifyDate)
+      );
+    if (wrongToday || twin) out.push(x);
+  }
+  return out;
+}
+
+/**
+ * 안내 보내기 탭 '예약하기'로 새로 걸 알림을 고른다(R4C-6·R4U-7).
+ *  - 이미 보낸 같은 알림(같은 제목·받는 분·알림 날)은 다시 걸지 않는다(alreadySent).
+ *  - 보내기 전 같은 알림이 하나 걸려 있으면: 오늘(tomorrow 앞) 알림은 글이 달라도 그대로 둔다(흐름이 보내는 중일 수 있어
+ *    두 번 가지 않게, reconcileReminders와 같은 규칙). 내일 이후 알림은 글(messageKey)이 같고 못 보낸 표시가 없으면 그대로,
+ *    글이 다르거나 옛 글을 읽지 못했거나 못 보낸 표시가 있으면 새로 걸어 바꿔 끼운다.
+ *  - 같은 알림이 둘 이상 걸려 있으면(예전에 겹침) 새로 걸어 모두 바꿔 끼운다(staleReminders가 받는 분까지 같은 옛 알림을 지움).
+ * same = 그대로 두는 수
+ */
+export function scheduleAdds(plan: IRemindFields[], existing: IRemindItem[], tomorrow: string): { adds: IRemindFields[]; same: number } {
+  const adds: IRemindFields[] = [];
+  let same = 0;
+  for (const f of plan) {
+    if (alreadySent(f, existing)) continue;
+    const to = (f.ToEmail || '').toLowerCase();
+    const hit = existing.filter((x) => !x.sent && x.title === f.Title && x.to.toLowerCase() === to && dayPart(x.notifyDate) === dayPart(f.NotifyDate));
+    if (hit.length === 1) {
+      const x = hit[0];
+      if (dayPart(f.NotifyDate) < tomorrow || (x.message !== undefined && !x.failed && messageKey(x.message) === messageKey(f.Message))) {
+        same++;
+        continue;
+      }
+    }
+    adds.push(f);
+  }
+  return { adds, same };
+}
+
+/**
+ * 안내 보내기 탭 '예약하기'로 다시 걸 때 지울 옛 알림(보내기 전)을 고른다(R2C-5, D-47).
+ *  - replaced: 이번에 새로 거는 알림(adds)과 제목이 같은 옛 알림(바꿔 끼움). 받는 분으로 견준다(R4C-6):
+ *    받는 분까지 같은 새 알림이 있으면 바꿔 끼우고, 이번 계획에 그 받는 분이 이 제목으로 들어 있으면(그대로 두는 알림) 두고,
+ *    이번 계획에 없는 받는 분(이 칸에서 바뀐 예전 선생님)은 지운다. 단 뺀 선생님 칸(offSlots)이면 지우지 않고 묻는다.
+ *  - offDay: 당번 날이 쉬는 날(공휴일·담당자가 정한 쉬는 날)이 되어 이번 계획에서 빠진 날의 옛 알림
+ *  - otherBefore: 같은 날·같은 자리(사본이면 같은 받는 분)인데 이번 계획에 없는 제목의 옛 알림
+ *    (예전에 고른 다른 '며칠 전', 하루 전 알림과 같은 날로 당겨져 이제 걸지 않는 주말 당번 '당일 아침' 등)
+ * offDay·otherBefore는 reconcileReminders와 같은 규칙으로 firstDay(오늘 걸 수 있는 첫날) 이후 알림만 지운다.
+ * 이번 계획이 다시 걸지 않는 자리(이번에 뺀 선생님·끈 사본·비운 칸)는 건드리지 않는다(당번표 저장이 맞춘다).
+ * 제목 형식은 그대로라 이미 걸린 알림과 흐름은 바뀌지 않는다.
+ */
+export function staleReminders(
+  existing: IRemindItem[],
+  o: {
+    kind: string;
+    dates: string[];
+    plan: IRemindFields[];
+    adds: IRemindFields[];
+    off: (date: string) => boolean;
+    firstDay: string;
+    /**
+     * 이번에 뺀(체크를 끈) 선생님이 당번표에 적힌 'YYYY-MM-DD|자리'(R4C-6).
+     * 한 칸을 두 분이 나눠 맡으면 알림 제목이 같다. 이 칸의 옛 알림은 받는 분까지 같은 새 알림이 있을 때만 바꿔 끼우고,
+     * 받는 분이 다르면(뺀 선생님 몫) 여기서 지우지 않는다. 그 알림은 uncheckedReminders가 담당자에게 묻는다.
+     */
+    offSlots?: string[];
+  }
+): { replaced: IRemindItem[]; offDay: IRemindItem[]; otherBefore: IRemindItem[]; ids: string[] } {
+  const day = (v: string): string => (v || '').slice(0, 10);
+  const lower = (v: string): string => (v || '').toLowerCase();
+  const offSlots = o.offSlots || [];
+  const addTitles = o.adds.map((f) => f.Title);
+  const addTo = o.adds.map((f) => `${f.Title}\n${lower(f.ToEmail)}`);
+  const planTo = o.plan.map((f) => `${f.Title}\n${lower(f.ToEmail)}`);
+  const planTitles = o.plan.map((f) => f.Title);
+  const planKeys = o.plan.map((f) => parseRemindTitle(f.Title)).filter((k): k is IRemindKey => !!k);
+  const keyOf = (k: IRemindKey): string => `${k.cc ? 'c' : 't'}|${k.kind}|${k.date}|${k.cc ? k.rest.toLowerCase() : k.rest}`;
+  const planned = planKeys.map(keyOf);
+  const waiting = existing.filter((x) => !x.sent);
+  // 제목이 같은 새 알림이 있으면 받는 분으로 견줘 바꿔 끼운다(나눈 칸의 다른 분 알림·그대로 두는 알림을 지우지 않게)
+  const replaced = waiting.filter((x) => {
+    if (addTitles.indexOf(x.title) < 0) return false;
+    const k = `${x.title}\n${lower(x.to)}`;
+    if (addTo.indexOf(k) >= 0) return true;
+    if (planTo.indexOf(k) >= 0) return false;
+    return x.cc || offSlots.indexOf(`${x.date}|${x.rest}`) < 0;
+  });
+  const mine = waiting.filter((x) => replaced.indexOf(x) < 0 && x.kind === o.kind && o.dates.indexOf(x.date) >= 0 && day(x.notifyDate) >= o.firstDay);
+  const offDay = mine.filter((x) => o.off(x.date));
+  const otherBefore = mine.filter((x) => offDay.indexOf(x) < 0 && planTitles.indexOf(x.title) < 0 && planned.indexOf(keyOf(x)) >= 0);
+  const ids = replaced.concat(offDay, otherBefore).map((x) => x.id);
+  return { replaced, offDay, otherBefore, ids: ids.filter((v, i) => ids.indexOf(v) === i) };
+}
+
+/**
+ * '예약하기'에서 이번에 뺀(체크를 끈) 선생님 자리에 예전에 걸어 둔 알림(보내기 전).
+ * staleReminders는 이번 계획이 다시 걸지 않는 자리를 건드리지 않으므로, 이 알림은 그대로 가게 된다.
+ * 화면이 이 목록을 이름과 함께 보이고 담당자가 '함께 지우기'를 고를 때만 지운다(묻지 않고 지우지 않음).
+ *  - offSlots: 이번에 뺀 선생님이 당번표에 적힌 'YYYY-MM-DD|자리'
+ *  - firstDay 이후 알림 날만(다른 정리 규칙과 같음). skip = 이미 지우기로 정한 번호
+ * 담당자 사본(당번사본)은 받는 분이 담당자라 여기 넣지 않는다(이번 계획이 다시 건다)
+ */
+export function uncheckedReminders(
+  existing: IRemindItem[],
+  o: {
+    kind: string;
+    offSlots: string[];
+    firstDay: string;
+    skip?: string[];
+    /**
+     * 이번 계획(planReminders의 items). 같은 날·같은 자리에 이번에도 거는 받는 분(같은 칸을 나눈 체크한 선생님)의 알림은
+     * 뺀 선생님 몫이 아니므로 넣지 않는다(R4C-6: 제목이 아니라 받는 분으로 견줌)
+     */
+    plan?: IRemindFields[];
+  }
+): IRemindItem[] {
+  const skip = o.skip || [];
+  const kept: string[] = [];
+  for (const f of o.plan || []) {
+    const k = parseRemindTitle(f.Title);
+    if (k && !k.cc) kept.push(`${k.date}|${k.rest}|${(f.ToEmail || '').toLowerCase()}`);
+  }
+  return existing.filter(
+    (x) =>
+      !x.sent &&
+      !x.cc &&
+      x.kind === o.kind &&
+      skip.indexOf(x.id) < 0 &&
+      (x.notifyDate || '').slice(0, 10) >= o.firstDay &&
+      o.offSlots.indexOf(`${x.date}|${x.rest}`) >= 0 &&
+      kept.indexOf(`${x.date}|${x.rest}|${(x.to || '').toLowerCase()}`) < 0
+  );
+}
+
+/**
+ * 두 기기에서 거의 같이 바꿔 끼우면(R4F-6) 같은 알림(같은 제목·받는 분·알림 날, 보내기 전)이 둘 남을 수 있다.
+ * 바꿔 끼운 뒤 다시 읽어 이번에 건 알림(mine)이 든 겹침 묶음에서 지울 번호를 돌려준다.
+ *  - 이 기기가 이번에 건 알림(mine)만 지운다: 같은 묶음에 지우려던 것(removed)이 아닌 살아 있는 알림 가운데
+ *    번호가 더 작은 것이 있을 때만(R5C-2). 다른 기기가 건 알림·예전부터 있던 알림은 절대 지우지 않는다.
+ *    두 기기가 서로 다른 목록을 읽어도 각자 자기 것만, 더 작은 번호가 남을 때만 지우므로 알림이 0개가 되지 않는다.
+ *  - 지우려다 못 지운 옛 알림(removed)은 내일 이후(from부터)만 다시 지운다(바꿔 끼우기에서 지우기로 한 것을 마저 지움).
+ *  - today(보통 오늘)를 주면 오늘 알림 날도 본다(R5F-6). 오늘 것은 이 기기가 이번에 건 알림만 위 규칙으로 지우고,
+ *    오늘 알림 날의 옛 알림은 지우려던 것이라도 건드리지 않는다(흐름이 보내는 중일 수 있음).
+ *  - today가 없으면 from(보통 내일) 앞 알림 날은 보지 않는다.
+ */
+export function duplicateReminders(items: IRemindItem[], o: { mine: string[]; removed?: string[]; from: string; today?: string }): string[] {
+  const removed = o.removed || [];
+  const start = o.today && o.today < o.from ? o.today : o.from;
+  const groups: { [k: string]: IRemindItem[] } = {};
+  for (const x of items) {
+    const d = (x.notifyDate || '').slice(0, 10);
+    if (x.sent || d < start) continue;
+    const k = `${x.title}\n${(x.to || '').toLowerCase()}\n${d}`;
+    (groups[k] = groups[k] || []).push(x);
+  }
+  const num = (id: string): number => (/^\d+$/.test(id) ? Number(id) : Number.MAX_SAFE_INTEGER);
+  const order = (a: IRemindItem, b: IRemindItem): number => num(a.id) - num(b.id) || a.id.localeCompare(b.id);
+  const out: string[] = [];
+  for (const k of Object.keys(groups)) {
+    const g = groups[k];
+    if (g.length < 2 || !g.some((x) => o.mine.indexOf(x.id) >= 0)) continue;
+    // 남길 것: 지우려던 것이 아닌 것 가운데 가장 작은 번호(이번에 건 알림은 removed에 없으므로 늘 하나는 있다)
+    const live = g.filter((x) => removed.indexOf(x.id) < 0).sort(order);
+    if (!live.length) continue;
+    const keep = live[0];
+    const later = (keep.notifyDate || '').slice(0, 10) >= o.from;
+    for (const x of g) {
+      if (x === keep) continue;
+      if (o.mine.indexOf(x.id) >= 0) out.push(x.id);
+      else if (later && removed.indexOf(x.id) >= 0) out.push(x.id);
+    }
+  }
+  return out;
 }
 
 /**
@@ -218,9 +532,9 @@ export class DutyReminders {
     const { siteId, listId } = await this.list();
     const lists = await Promise.all(
       dates.map((d) =>
-        getAllPages<{ id: string; fields: { Title?: string; NotifyDate?: string; ToEmail?: string; Sent?: boolean; SendError?: string; Tries?: number } }>(
+        getAllPages<{ id: string; fields: { Title?: string; NotifyDate?: string; ToEmail?: string; Message?: string; Sent?: boolean; SendError?: string; Tries?: number } }>(
           this.graph,
-          `/sites/${siteId}/lists/${listId}/items?$expand=fields($select=Title,NotifyDate,ToEmail,Sent,SendError,Tries)&$filter=fields/NotifyDate eq '${d}'&$top=999`,
+          `/sites/${siteId}/lists/${listId}/items?$expand=fields($select=Title,NotifyDate,ToEmail,Message,Sent,SendError,Tries)&$filter=fields/NotifyDate eq '${d}'&$top=999`,
           { Prefer: 'HonorNonIndexedQueriesWarningMayFailRandomly' }
         )
       )
@@ -230,18 +544,160 @@ export class DutyReminders {
       for (const it of l.value) {
         const k = parseRemindTitle(it.fields.Title || '');
         if (!k) continue;
-        out.push({ ...k, id: it.id, title: it.fields.Title || '', notifyDate: it.fields.NotifyDate || '', to: it.fields.ToEmail || '', sent: !!it.fields.Sent, failed: (it.fields.SendError || '').trim() || undefined, tries: Number(it.fields.Tries) || undefined });
+        out.push({ ...k, id: it.id, title: it.fields.Title || '', notifyDate: it.fields.NotifyDate || '', to: it.fields.ToEmail || '', sent: !!it.fields.Sent, failed: (it.fields.SendError || '').trim() || undefined, tries: Number(it.fields.Tries) || undefined, message: typeof it.fields.Message === 'string' ? it.fields.Message : undefined });
       }
     return out;
   }
 
-  public async add(fields: IRemindFields): Promise<void> {
+  /** 알림 한 줄 걸기. 돌려주는 값 = 목록 항목 번호(되돌릴 때 씀) */
+  public async add(fields: IRemindFields): Promise<string> {
     const { siteId, listId } = await this.list();
-    await this.graph.addListItem(siteId, listId, fields as unknown as Record<string, unknown>);
+    const r = await this.graph.call<{ id?: string } | undefined>('POST', `/sites/${siteId}/lists/${listId}/items`, { fields });
+    return (r && r.id) || '';
   }
 
   public async remove(id: string): Promise<void> {
     const { siteId, listId } = await this.list();
     await this.graph.call('DELETE', `/sites/${siteId}/lists/${listId}/items/${id}`);
   }
+
+  /**
+   * 알림 바꿔 끼우기: 새 알림을 모두 먼저 건 뒤에 옛 알림을 지운다(도중에 끊겨도 알림이 사라지지 않게).
+   * 더하다 멈추면 옛 알림은 하나도 지우지 않고, 이번에 건 새 알림을 되돌린다(두 번 가지 않게).
+   * 던지지 않고 결과를 돌려준다(화면이 상황별로 안내: replaceText).
+   */
+  public async replace(adds: IRemindFields[], removeIds: string[], opts: { dedupeFrom?: string; dedupeToday?: string } = {}): Promise<IReplaceResult> {
+    const out: IReplaceResult = { added: 0, removed: 0, total: adds.length, stopped: false, leftover: 0, failedRemove: 0 };
+    const ids: string[] = [];
+    for (const f of adds) {
+      try {
+        ids.push(await this.add(f));
+        out.added++;
+      } catch (e) {
+        out.stopped = true;
+        out.why = friendlyError(e);
+        break;
+      }
+    }
+    if (out.stopped) {
+      // 건 새 알림을 되돌린다(번호를 모르거나 지우지 못한 것은 옛 알림과 함께 남아 두 번 갈 수 있음)
+      for (const id of ids) {
+        if (!id) {
+          out.leftover++;
+          continue;
+        }
+        try {
+          await this.remove(id);
+        } catch (e) {
+          if (!isStatus(e, 404)) out.leftover++;
+        }
+      }
+      out.added = out.leftover;
+      return out;
+    }
+    const failed: string[] = [];
+    for (const id of removeIds) {
+      try {
+        await this.remove(id);
+        out.removed++;
+      } catch (e) {
+        // 이미 없는 알림(그사이 지워짐)은 지운 것으로 본다
+        if (isStatus(e, 404)) {
+          out.removed++;
+          continue;
+        }
+        out.failedRemove++;
+        failed.push(id);
+        out.why = out.why || friendlyError(e);
+      }
+    }
+    if (opts.dedupeFrom) await this.dedupe(adds, ids, removeIds, failed, opts.dedupeFrom, out, opts.dedupeToday);
+    return out;
+  }
+
+  /**
+   * 바꿔 끼운 뒤 다시 읽어 겹친 알림을 하나로(R4F-6, duplicateReminders). 다른 기기가 같은 때 바꿔 끼웠거나
+   * 옛 알림 지우기가 실패했을 때 두 번 가지 않게. 읽거나 지우지 못하면 그대로 둔다(결과는 바꿔 끼우기 결과대로).
+   * today를 주면 오늘 알림 날도 다시 읽어, 이 기기가 이번에 건 오늘 알림만 겹치면 지운다(R5F-6).
+   */
+  private async dedupe(adds: IRemindFields[], mine: string[], removeIds: string[], failed: string[], from: string, out: IReplaceResult, today?: string): Promise<void> {
+    const start = today && today < from ? today : from;
+    const days = adds.map((f) => dayPart(f.NotifyDate)).filter((d, i, a) => d >= start && a.indexOf(d) === i);
+    if (!days.length || !mine.some((x) => !!x)) return;
+    let items: IRemindItem[];
+    try {
+      items = await this.itemsOn(days);
+    } catch {
+      return;
+    }
+    for (const id of duplicateReminders(items, { mine, removed: removeIds, from, today })) {
+      try {
+        await this.remove(id);
+      } catch (e) {
+        if (!isStatus(e, 404)) continue;
+      }
+      const f = failed.indexOf(id);
+      if (f >= 0) {
+        // 아까 지우지 못한 옛 알림을 이번에 지움
+        failed.splice(f, 1);
+        out.failedRemove--;
+        out.removed++;
+      } else {
+        // 이 기기가 이번에 건 알림을 지움(R5C-2). 화면의 '예약했습니다' 수에서 빼려고 당번 알림·담당자 사본을 나눠 센다(R6U-7)
+        out.deduped = (out.deduped || 0) + 1;
+        const k = mine.indexOf(id);
+        if (k >= 0 && adds[k] && String(adds[k].Title || '').indexOf('당번사본|') === 0) out.dedupedCopies = (out.dedupedCopies || 0) + 1;
+      }
+    }
+  }
+}
+
+/**
+ * 겹쳐서 지운 알림 안내(R6U-7). 이 기기가 이번에 건 알림만 지우므로(R5C-2) 다른 기기의 알림을 지운 것처럼 읽히지 않게
+ */
+export const dedupedNote = (n: number): string => `다른 기기에서 이미 건 같은 알림과 겹친 이번 알림 ${n}건은 지웠습니다(알림은 한 번씩만 갑니다).`;
+
+/** 알림 바꿔 끼우기 결과 */
+export interface IReplaceResult {
+  /** 남아 있는 새 알림 수(멈췄으면 되돌리지 못한 수) */
+  added: number;
+  removed: number;
+  /** 걸려던 새 알림 수 */
+  total: number;
+  /** 새 알림을 다 걸지 못하고 멈춤(옛 알림은 그대로) */
+  stopped: boolean;
+  /** 멈춘 뒤 되돌리지 못한 새 알림: 옛 알림과 함께 두 번 갈 수 있음 */
+  leftover: number;
+  /** 지우지 못한 옛 알림: 새 알림과 함께 두 번 갈 수 있음 */
+  failedRemove: number;
+  /** 첫 실패 까닭(쉬운 말) */
+  why?: string;
+  /**
+   * 다시 읽어 보니 다른 기기가 이미 건 같은 알림과 겹쳐, 이 기기가 이번에 건 알림을 지운 수(R4F-6·R5C-2).
+   * added에 들어 있으므로 남은 새 알림 수는 added - deduped
+   */
+  deduped?: number;
+  /** 그중 담당자 사본 수(R6U-7) */
+  dedupedCopies?: number;
+}
+
+/**
+ * 바꿔 끼우기 결과를 선생님께 보일 말로(R1U-2). retry = 다시 하는 곳 안내
+ * level: ok(다 됨) · warn(걸렸지만 두 번 갈 수 있음) · err(다시 걸지 못함, 옛 알림 그대로)
+ */
+export function replaceText(r: IReplaceResult, retry: string): { level: 'ok' | 'warn' | 'err'; text: string } {
+  const why = r.why ? `(${r.why})` : '';
+  if (r.stopped && !r.leftover)
+    return { level: 'err', text: `예약 알림을 다시 걸지 못했습니다${why}. 옛 알림은 그대로입니다. ${retry}` };
+  if (r.stopped)
+    return {
+      level: 'warn',
+      text: `예약 알림을 다시 걸다 멈췄습니다${why}. 옛 알림은 그대로인데, 이번에 건 새 알림 ${r.leftover}건을 되돌리지 못해 같은 알림이 두 번 갈 수 있습니다. 안내 보내기 탭의 예약 현황에서 겹친 알림(보내기 전)을 골라 취소해 주세요.`
+    };
+  if (r.failedRemove)
+    return {
+      level: 'warn',
+      text: `예약 알림을 바뀐 당번대로 다시 걸었습니다. 다만 옛 알림 ${r.failedRemove}건을 지우지 못해${why} 같은 알림이 두 번 갈 수 있습니다. 안내 보내기 탭의 예약 현황에서 겹친 알림(보내기 전)을 골라 취소해 주세요.`
+    };
+  return { level: 'ok', text: '' };
 }

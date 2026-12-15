@@ -7,9 +7,9 @@ import { shortName, toStudentId } from '../services/classify';
 import { idOfUpn, isStudentUpn } from '../services/studentAccounts';
 import { ClubEditBox, plainStudentName } from './ClubInput';
 import { isTestEnv } from '../services/env';
-import { readJson, writeJson } from '../services/store';
+import { readJson, updateJson, writeJson } from '../services/store';
 import { audit } from '../services/audit';
-import { CENTER_FOLDER, secureCenterFolder } from '../services/centerFolder';
+import { CENTER_FOLDER, rolesNotReady, secureCenterFolder } from '../services/centerFolder';
 import { useLeaveGuard } from './useLeaveGuard';
 import { FeatureIntro, FeaturePivot, FeatureTitle, Guide, useFirstTab } from './Guide';
 import {
@@ -26,7 +26,9 @@ import {
   ICGroup,
   ICHistory,
   IHistoryMeta,
+  historyHold,
   historyTamper,
+  partialListText,
   ICPlan,
   ICRow,
   ICRun,
@@ -42,6 +44,7 @@ import {
   loadCenterGroups,
   loadCenterSkus,
   loadCenterUsers,
+  isPartialList,
   loadGroupOwnerIds,
   loadGroupUserIds,
   loadManagers,
@@ -49,6 +52,7 @@ import {
   othersRunning,
   planScripts,
   planMailOps,
+  pwLostRows,
   runsOf,
   samePlanShape,
   summaryOf
@@ -56,13 +60,14 @@ import {
 import { ConfirmRun, GroupMulti, ICenterData, PasswordDialog, ScriptBox, SkuChecks, TargetPicker, UserPick, when } from './M365Parts';
 import { CenterLog, NewUserTab } from './M365Create';
 import { EnrollTab } from './M365Enroll';
-import { MailOpsTable, MailRunBox } from './MailRun';
+import { MailOpsTable, MailRunBox, UnfinishedMailRuns } from './MailRun';
 import { GroupMembersTab } from './M365GroupMembers';
 import { GroupMakeDeleteTab } from './M365GroupDelete';
 import { IMailOp } from '../services/exoRunner';
 import { clearEnrollTodoCache } from './EnrollTodoBox';
 import { useCenterRunner } from './centerRunner';
-import { CENTER_OPS_PER_JOB } from '../services/graphRunner';
+import { CENTER_OPS_PER_JOB, withoutAppHeaders } from '../services/graphRunner';
+import { DetailText } from './ViewBoundary';
 
 type Tab = 'change' | 'enroll' | 'groupMembers' | 'newUser' | 'newGroup' | 'log';
 
@@ -88,7 +93,8 @@ export function M365CenterView(props: { data: IAppData; graph: Graph; manager: b
     () => ({ id: data.me.id, name: shortName(data.me.displayName), mail: (data.me.mail || data.me.userPrincipalName || '').toLowerCase() }),
     [data.me]
   );
-  const direct = React.useCallback<CenterCall>((m, p, b, h, s) => graph.call(m, p, b, h, s), [graph]);
+  // 앱 안에서만 쓰는 머리글(새 도메인 확인)은 Graph로 보내지 않는다
+  const direct = React.useCallback<CenterCall>((m, p, b, h, s) => graph.call(m, p, b, withoutAppHeaders(h), s), [graph]);
   // 실행기 자동 작업 '간편 관리센터 대신 실행'이 켜져 있고 내 계정에 활성 관리자 역할이 없으면 바꾸기는 실행기가 대신 한다
   const runner = useCenterRunner(graph, data, direct);
   const call = runner ? runner.call : direct;
@@ -98,6 +104,7 @@ export function M365CenterView(props: { data: IAppData; graph: Graph; manager: b
   const [loadErr, setLoadErr] = React.useState<string | undefined>();
   const [runs, setRuns] = React.useState<ICRun[] | undefined>();
   const [runsErr, setRunsErr] = React.useState<string | undefined>();
+  const pwLost = React.useMemo(() => (runs ? pwLostRows(runs) : []), [runs]);
   const firstTab = useFirstTab('m365') as Tab;
   const okTab = (k?: string): k is Tab => ['change', 'enroll', 'groupMembers', 'newUser', 'newGroup', 'log'].indexOf(String(k)) >= 0;
   const [tab, setTab] = React.useState<Tab>(props.openTab && okTab(props.openTab.key) ? props.openTab.key : firstTab);
@@ -109,6 +116,8 @@ export function M365CenterView(props: { data: IAppData; graph: Graph; manager: b
   useLeaveGuard(busyAny);
   const loc = data.settingsLoc;
   const [tamper, setTamper] = React.useState<string | undefined>();
+  /** 권한 명단을 아직 믿을 수 없어 기록 파일 판정을 미룬 안내(R3F-9) */
+  const [tamperHold, setTamperHold] = React.useState<string | undefined>();
   const [folderNote, setFolderNote] = React.useState<string | undefined>();
   // 기록은 '00. 앱 설정/관리자 기록' 폴더(관리자·담당자만 편집)에 둔다
   const HIST = `${CENTER_FOLDER}/${CENTER_HISTORY_FILE}`;
@@ -125,17 +134,19 @@ export function M365CenterView(props: { data: IAppData; graph: Graph; manager: b
     };
   }, [graph, loc, allowedKey]);
   /** 기록 파일을 마지막으로 고친 분이 관리자·담당자인지 */
-  const checkHistory = React.useCallback(async (): Promise<string | undefined> => {
+  const checkHistory = React.useCallback(async (op?: 'rollback'): Promise<string | undefined> => {
     const f = `${encodeURIComponent(CENTER_FOLDER)}/${encodeURIComponent(CENTER_HISTORY_FILE)}`;
     const p = loc.folderId ? `/drives/${loc.driveId}/items/${loc.folderId}:/${f}:` : `/drives/${loc.driveId}/root:/${encodeURI(loc.path || '')}/${f}:`;
     try {
       const meta = await graph.call<IHistoryMeta>('GET', `${p}?$select=lastModifiedBy`);
-      const why = historyTamper(meta, props.allowed);
-      setTamper(why);
-      return why;
+      const v = historyHold(historyTamper(meta, props.allowed), !!rolesNotReady(), op);
+      setTamper(v.tamper);
+      setTamperHold(v.hold);
+      return v.block;
     } catch (e) {
       if ((e as { status?: number }).status === 404) {
         setTamper(undefined);
+        setTamperHold(undefined);
         return undefined;
       }
       throw new Error(`관리센터 기록 파일을 확인하지 못했습니다. ${friendlyError(e)}`);
@@ -192,6 +203,7 @@ export function M365CenterView(props: { data: IAppData; graph: Graph; manager: b
     call,
     loadHistory: () => readJson<ICHistory>(graph, loc, HIST),
     saveHistory: (h) => writeJson(graph, loc, HIST, h),
+    updateHistory: (fn) => updateJson<ICHistory>(graph, loc, HIST, fn),
     me,
     test,
     onProgress,
@@ -263,14 +275,32 @@ export function M365CenterView(props: { data: IAppData; graph: Graph; manager: b
           {folderNote}
         </MessageBar>
       )}
+      {graph.canAskScopes && <UnfinishedMailRuns graph={graph} app={{ settingsLoc: props.data.settingsLoc }} />}
+      {pwLost.length > 0 && (
+        <MessageBar messageBarType={MessageBarType.severeWarning} isMultiline styles={{ root: { marginBottom: 8 }, text: { wordBreak: 'keep-all' } }}>
+          계정 만들기·비밀번호 초기화가 끝까지 마치지 못한 채 멈췄습니다(창이 닫힘 등). 새 비밀번호는 저장하지 않으므로 아래 계정은 아무도 비밀번호를 모를 수 있습니다.
+          &apos;계정 바꾸기&apos; 탭에서 비밀번호 초기화를 다시 해 주세요: {pwLost.slice(0, 10).map((x) => x.upn).join(', ')}
+          {pwLost.length > 10 ? ` 외 ${pwLost.length - 10}개` : ''}
+        </MessageBar>
+      )}
+      {tamperHold && !tamper && (
+        <MessageBar messageBarType={MessageBarType.info} isMultiline styles={{ root: { marginBottom: 8 }, text: { wordBreak: 'keep-all' } }}>
+          {tamperHold}
+        </MessageBar>
+      )}
       {tamper && (
         <MessageBar messageBarType={MessageBarType.severeWarning} isMultiline styles={{ root: { marginBottom: 8 }, text: { wordBreak: 'keep-all' } }}>
           {tamper}
         </MessageBar>
       )}
+      {users && groups && (isPartialList(users) || isPartialList(groups)) && (
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { margin: '6px 0' }, text: { wordBreak: 'keep-all' } }}>
+          {partialListText(isPartialList(users), isPartialList(groups))} 고를 대상이 안 보이면 Microsoft 365 관리 센터에서 직접 해 주세요.
+        </MessageBar>
+      )}
       {loadErr && (
-        <MessageBar messageBarType={MessageBarType.error} isMultiline styles={{ root: { marginBottom: 8 } }} actions={<DefaultButton text="다시 읽기" onClick={() => loadAll().catch(() => undefined)} />}>
-          {loadErr}
+        <MessageBar messageBarType={MessageBarType.error} isMultiline styles={{ root: { marginBottom: 8 } }} actions={<DefaultButton text="다시 시도" onClick={() => loadAll().catch(() => undefined)} />}>
+          <DetailText text={loadErr} />
         </MessageBar>
       )}
       <FeaturePivot feature="m365" selected={tab} onSelect={(k) => {
@@ -540,10 +570,9 @@ export function ChangeTab(p: ITabProps & { preset?: IChangePreset; embedded?: bo
         r = adminRolesOnly(await loadRoleHolders(data.call, CENTER_SCOPES));
         setRoles(r);
       } catch (e) {
-        // 막아야 할 계정을 모르면 위험한 일은 하지 않는다
-        const risky = !!(plan.tasks.password || plan.tasks.signIn === 'block' || plan.tasks.del || plan.tasks.licRemove.length);
-        if (risky) throw new Error(`관리자 역할이 있는 계정을 확인하지 못해 멈췄습니다(아무것도 바꾸지 않음). 잠시 뒤 다시 해 주세요. ${friendlyError(e)}`);
-        r = roles;
+        // 막아야 할 계정(관리자 역할)을 모르면 바꾸지 않는다: 예전에 읽은 역할은 그사이 바뀌었을 수 있고,
+        // 위험해 보이지 않는 일(그룹 넣기·연락처 등)도 관리자 계정에는 권한을 넓히는 일이 될 수 있다
+        throw new Error(`관리자 역할이 있는 계정을 확인하지 못해 멈췄습니다(아무것도 바꾸지 않음). 잠시 뒤 다시 해 주세요. ${friendlyError(e)}`);
       }
       if (r && !data.test && !data.viaRunner) {
         const mine = (r[data.me.id] || []).filter((x) => !/\(대기\)$/.test(x));
@@ -605,7 +634,7 @@ export function ChangeTab(p: ITabProps & { preset?: IChangePreset; embedded?: bo
         if (first && res.failed === 0) setOff({ ...off, [first.user.id]: true });
       }
     } catch (e) {
-      setNote({ ok: false, text: e instanceof Error ? e.message : friendlyError(e) });
+      setNote({ ok: false, text: friendlyError(e) });
     } finally {
       setBusy(undefined);
       setProgress(undefined);
@@ -774,7 +803,7 @@ export function ChangeTab(p: ITabProps & { preset?: IChangePreset; embedded?: bo
       )}
       {note && (
         <MessageBar messageBarType={note.ok ? MessageBarType.success : MessageBarType.error} isMultiline onDismiss={() => setNote(undefined)} styles={{ root: { marginTop: 8 }, text: { wordBreak: 'keep-all' } }}>
-          {note.text}
+          <DetailText text={note.text} />
         </MessageBar>
       )}
 
@@ -993,20 +1022,22 @@ export function ResultBox({ r, onShowPw }: { r: ICApplyResult; onShowPw?: () => 
         {r.simulated ? `시험으로 ${r.simulated}개를 기록했습니다(실제로 바꾸지 않음).` : `${r.ok}개를 했습니다.`}
         {r.failed ? ` ${r.failed}개는 하지 못했습니다.` : ''}
       </b>
-      {r.saveFailed && <div>⚠ 결과 기록을 저장하지 못했습니다. 기록 탭의 되돌리기가 정확하지 않을 수 있으니 잠시 뒤 새로 고침해 확인해 주세요.</div>}
+      {r.saveFailed && <div>⚠ 결과 기록을 저장하지 못했습니다. 기록 탭의 되돌리기가 정확하지 않을 수 있으니 잠시 뒤 위 &lsquo;🔄 새로 고침&rsquo;을 눌러 확인해 주세요.</div>}
       {r.stoppedForRights && <div>권한 오류가 이어져 중간에 멈췄습니다. 로그인한 계정의 관리자 역할을 확인해 주세요.</div>}
       {fails.length > 0 && (
         <ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>
           {fails.slice(0, 30).map((f, i) => (
             <li key={i}>
-              {f.name} · {f.label}: {f.error}
+              {f.name} · {f.label}: <DetailText text={f.error} />
             </li>
           ))}
           {fails.length > 30 && <li>그 밖에 {fails.length - 30}개(기록 탭에서 모두 볼 수 있음)</li>}
         </ul>
       )}
       {notes.map((n, i) => (
-        <div key={i}>⚠ {n}</div>
+        <div key={i}>
+          ⚠ <DetailText text={n} />
+        </div>
       ))}
       {r.passwords.length > 0 && onShowPw && (
         <div style={{ marginTop: 6 }}>

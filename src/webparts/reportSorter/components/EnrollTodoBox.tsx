@@ -15,9 +15,12 @@ import { EA_ACTION_TEXT, IEaItem, actionable, aliasesOf, enrollTodo, studentDoma
  * 처음 화면 맨 위 칸(관리자·M365 간편 관리센터 담당자만, 1.89.0): 학적변동 계정 할 일 건수.
  * 누르면 M365 간편 관리센터 › 학적변동 계정 탭으로 간다. 할 일이 없으면 그리지 않고, 읽지 못하면 한 줄로 알린다.
  */
-/** 처음 화면을 오갈 때마다 다시 읽지 않게 5분 동안 기억(관리센터에서 처리하면 지워짐) */
-const CACHE_MS = 5 * 60 * 1000;
-let cache: { key: string; at: number; items: IEaItem[] } | undefined;
+/**
+ * 처음 화면을 오갈 때마다 다시 읽지 않게 30분 동안 기억(관리센터에서 처리하면 지워짐).
+ * 학교 전체 계정 목록을 읽는 일이라 자주 읽으면 느린 망·큰 학교에서 부담(요청 제한)이 된다
+ */
+const CACHE_MS = 30 * 60 * 1000;
+let cache: { key: string; at: number; items: IEaItem[]; histFailed: boolean } | undefined;
 export function clearEnrollTodoCache(): void {
   cache = undefined;
 }
@@ -26,6 +29,8 @@ export function EnrollTodoBox(props: { graph: Graph; data: IAppData; enrollLink?
   const { graph, data } = props;
   const [items, setItems] = React.useState<IEaItem[] | undefined>();
   const [failed, setFailed] = React.useState(false);
+  /** 관리센터 기록을 읽지 못함: 막은 날을 몰라 삭제 할 일은 세지 않는다 */
+  const [histFailed, setHistFailed] = React.useState(false);
   React.useEffect(() => {
     if (!props.enrollLink) return;
     let live = true;
@@ -33,10 +38,12 @@ export function EnrollTodoBox(props: { graph: Graph; data: IAppData; enrollLink?
     const key = `${props.enrollLink}|${data.me.id}`;
     if (cache && cache.key === key && Date.now() - cache.at < CACHE_MS) {
       setItems(cache.items);
+      setHistFailed(cache.histFailed);
       return;
     }
     const year = currentSchoolYear();
     const call: CenterCall = (m, p, b, h, s) => graph.call(m, p, b, h, s);
+    let histBad = false;
     (async (): Promise<IEaItem[]> => {
       // 올해 시트 + 지난 학년도의 전출·자퇴·휴학(막기·삭제가 남은 것, 1.90.1). 올해 시트가 아직 없어도 지난 것은 본다
       const { rows } = await loadEnrollTodoRows(graph, props.enrollLink!, year);
@@ -44,17 +51,38 @@ export function EnrollTodoBox(props: { graph: Graph; data: IAppData; enrollLink?
       if (!rows.some((r) => r.kind && r.name)) return [];
       const [users, hist, marks] = await Promise.all([
         loadCenterUsers(call),
-        readJson<ICHistory>(graph, data.settingsLoc, `${CENTER_FOLDER}/${CENTER_HISTORY_FILE}`).catch(() => undefined),
+        readJson<ICHistory>(graph, data.settingsLoc, `${CENTER_FOLDER}/${CENTER_HISTORY_FILE}`).catch(() => {
+          histBad = true;
+          return undefined;
+        }),
         // 표시 파일을 못 읽으면 처리한 줄이 다시 뜨므로 '읽지 못함'으로 보인다
         loadEnrollMarks(graph, data.settingsLoc)
       ]);
       const my = (data.me.userPrincipalName || '').split('@')[1] || '';
       // 처음 화면은 가볍게: 반 그룹 회원은 읽지 않아 '반 그룹 넣기'는 여기 건수에 들지 않는다(관리센터 학적변동 계정 탭에서 보임)
-      return enrollTodo({ rows, users, groups: [], runs: runsOf(hist), prefix: studentPrefix(users, year), domain: studentDomain(users, my), nameFormat: studentNameFormat(users), now: Date.now(), test: isTestEnv(), done: Object.keys(marks.marks), aliases: aliasesOf(marks.marks) });
+      const all = enrollTodo({
+        rows,
+        users,
+        groups: [],
+        runs: runsOf(hist),
+        prefix: studentPrefix(users, year),
+        domain: studentDomain(users, my),
+        nameFormat: studentNameFormat(users),
+        now: Date.now(),
+        test: isTestEnv(),
+        done: Object.keys(marks.marks),
+        aliases: aliasesOf(marks.marks),
+        blockedSeen: marks.blocked,
+        blockedManual: marks.blockedManual
+      });
+      // 기록을 못 읽으면 막은 날·로그인 푼 날을 몰라 삭제 제안이 틀릴 수 있다: 삭제는 빼고 '확인 불가'로 알린다
+      return histBad ? all.filter((x) => x.action !== 'delete') : all;
     })()
       .then((list) => {
-        cache = { key, at: Date.now(), items: list };
-        if (live) setItems(list);
+        cache = { key, at: Date.now(), items: list, histFailed: histBad };
+        if (!live) return;
+        setItems(list);
+        setHistFailed(histBad);
       })
       .catch(() => {
         if (!live) return;
@@ -76,7 +104,7 @@ export function EnrollTodoBox(props: { graph: Graph; data: IAppData; enrollLink?
     );
   if (!items) return null;
   const todo = actionable(items);
-  if (!todo.length) return null;
+  if (!todo.length && !histFailed) return null;
   const n = (a: IEaItem['action']): number => todo.filter((x) => x.action === a).length;
   const parts = [
     n('create') ? `만들기 ${n('create')}` : '',
@@ -111,6 +139,7 @@ export function EnrollTodoBox(props: { graph: Graph; data: IAppData; enrollLink?
         </button>
         <span className={styles.muted}>{parts.join(' · ')}</span>
       </div>
+      {histFailed && <div className={styles.muted}>관리센터 기록을 읽지 못해 막은 날을 확인할 수 없어, 계정 삭제 할 일은 세지 않았습니다(관리센터에서 확인해 주세요).</div>}
     </div>
   );
 }

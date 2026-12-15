@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { DefaultButton, Link, MessageBar, MessageBarType, PrimaryButton, ProgressIndicator, Spinner, SpinnerSize } from '@fluentui/react';
+import { safeUrl } from '../services/safeUrl';
 import styles from './ReportSorter.module.scss';
 import { DEFAULT_CONFIG, isAdmin } from '../services/config';
 import { friendlyError } from '../services/graph';
@@ -10,12 +11,13 @@ import { isoDate } from '../services/dates';
 import { audit } from '../services/audit';
 import { dueLabel } from '../services/circular';
 import { homonymLinks } from '../services/names';
-import { CERT_EXTS, CERT_FILES_MAX, ISubmission, ITrainState, TrainingStore, certFileName, certLabel, checkCertFile, daysLeft, dday, extOf, isExempt, isGone, isLate, isOverdue, isTarget, myDepts, needsAction, startedBy, statusOf, submittedAt, yearChoices, yearKind } from '../services/training';
+import { CERT_EXTS, CERT_FILES_MAX, ISubmission, ITrainState, ITraining, TrainingStore, certFileName, certLabel, checkCertFile, daysLeft, dday, extOf, isExempt, isGone, isLate, isOverdue, isTarget, myDepts, needsAction, NOT_STARTED_MSG, startedBy, statusOf, submitOpen, submittedAt, yearChoices, yearKind } from '../services/training';
 import { TrainingReminders } from '../services/trainingRemind';
 import { Sheet } from './Sheet';
+import { BlockedLink } from './BlockedLink';
 import { FeatureIntro, FeaturePivot, FeatureTitle, Guide, useFirstTab } from './Guide';
 import { useConfirm } from './Confirm';
-import { IProps, ICtx, Tab, lower, when, fmtSize, period, StatusChip, Tag, deptNameOf, writable, manageable, armReminders } from './TrainingParts';
+import { IProps, ICtx, Tab, lower, when, fmtSize, period, StatusChip, Tag, deptNameOf, writable, manageable, armReminders, heldForMe, HELD_MINE_NOTE, HOLD_ICON } from './TrainingParts';
 import { DeptTab } from './TrainingDepts';
 import { ManageTab } from './TrainingManage';
 
@@ -164,7 +166,7 @@ export function TrainingView(props: IProps): React.ReactElement {
       )}
       {teachersErr && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginTop: 10 } }}>
-          선생님 명단을 읽지 못했습니다({teachersErr}). 대상·제출 현황이 맞지 않을 수 있습니다. <Link onClick={loadTeachers}>다시 읽기</Link>
+          선생님 명단을 읽지 못했습니다({teachersErr}). 대상·제출 현황이 맞지 않을 수 있습니다. <Link onClick={loadTeachers}>다시 시도</Link>
         </MessageBar>
       )}
       {failed > 0 && (
@@ -222,7 +224,7 @@ function MineTab({ ctx, openId, onOpened }: { ctx: ICtx; openId?: string; onOpen
             const st = statusOf(s, ctx.myEmail);
             const at = submittedAt(s, ctx.myEmail);
             const left = daysLeft(s.t.end, ctx.today);
-            const can = writable(ctx, s.t);
+            const can = writable(ctx, s.t) && submitOpen(s.t, ctx.today);
             const act = needsAction(st) && can;
             return (
               <tr key={s.t.id}>
@@ -247,7 +249,7 @@ function MineTab({ ctx, openId, onOpened }: { ctx: ICtx; openId?: string; onOpen
                   )}
                 </td>
                 <td>
-                  <StatusChip st={st} required={s.t.required} late={isLate(s.t, at)} />
+                  <StatusChip st={st} required={s.t.required} late={isLate(s.t, at)} held={heldForMe(s, ctx.myEmail, st)} />
                   {at && <div className={styles.muted}>{when(at)} 냄</div>}
                 </td>
                 <td>
@@ -298,6 +300,34 @@ function MineTab({ ctx, openId, onOpened }: { ctx: ICtx; openId?: string; onOpen
 
 // ---------------------------------------------------------------- 연수증 올리기
 
+/**
+ * 연수 안내의 바로 가기·첨부 파일. 열 수 없는 주소(javascript: 같은, safeUrl)는 단추 대신 흐린 글(BlockedLink, R2U-19: 채팅·회람과 같은 모양·같은 글)
+ */
+export function TrainingLinks({ t }: { t: Pick<ITraining, 'link' | 'files'> }): React.ReactElement {
+  if (!t.link && !(t.files && t.files.length > 0)) return <></>;
+  return (
+    <div className={styles.circFiles}>
+      {t.link &&
+        (safeUrl(t.link) ? (
+          <a href={safeUrl(t.link)} target="_blank" rel="noreferrer">
+            🔗 연수 바로 가기
+          </a>
+        ) : (
+          <BlockedLink icon="🔗" name="연수 바로 가기" fontSize={13} />
+        ))}
+      {(t.files || []).map((f, i) =>
+        safeUrl(f.url) ? (
+          <a key={`${i}${f.url}`} href={safeUrl(f.url)} target="_blank" rel="noreferrer">
+            📎 {f.name} <span className={styles.muted}>{fmtSize(f.size)}</span>
+          </a>
+        ) : (
+          <BlockedLink key={`${i}${f.url}`} icon="📎" name={f.name} extra={fmtSize(f.size)} fontSize={13} />
+        )
+      )}
+    </div>
+  );
+}
+
 function SubmitSheet({ ctx, s, onClose }: { ctx: ICtx; s: ITrainState; onClose: () => void }): React.ReactElement {
   const st = statusOf(s, ctx.myEmail);
   const [sub, setSub] = React.useState<ISubmission | undefined | null>(null);
@@ -311,16 +341,25 @@ function SubmitSheet({ ctx, s, onClose }: { ctx: ICtx; s: ITrainState; onClose: 
   const [ask, askEl] = useConfirm();
   const input = React.useRef<HTMLInputElement>(null);
   const t = s.t;
-  const canSend = writable(ctx, t);
+  // 시작일 전에는 낼 수 없다(U-24). 내 제출 기록을 읽지 못했으면 덮어쓰지 않게 막는다(U-28)
+  const notYet = !submitOpen(t, ctx.today);
+  const [readErr, setReadErr] = React.useState<string | undefined>();
+  const canSend = writable(ctx, t) && !notYet && !readErr;
   // 같은 이름 선생님 구분(파일 이름)에 명단이 필요하다. 읽는 중이면 기다린다(못 읽었으면 겹치는 이름은 저장할 때 번호를 붙여 피함)
   const listWait = !ctx.teachers;
 
   React.useEffect(() => {
     let alive = true;
+    setReadErr(undefined);
     ctx.store
       .mySubmission(t, ctx.myEmail)
       .then((x) => alive && setSub(x))
-      .catch(() => alive && setSub(undefined));
+      .catch((e) => {
+        if (!alive) return;
+        // 읽지 못했으면 '미제출'로 보이지 않게 오류로 알린다
+        setSub(undefined);
+        setReadErr(`낸 연수증 기록을 읽지 못했습니다. 잠시 뒤 다시 열어 주세요. (${friendlyError(e)})`);
+      });
     if (st === 'redo')
       ctx.store
         .redoNote(t, ctx.myEmail)
@@ -380,10 +419,19 @@ function SubmitSheet({ ctx, s, onClose }: { ctx: ICtx; s: ITrainState; onClose: 
       setSub(r.sub);
       setFiles([]);
       audit('training', '연수증 냄', datas.length, t.title.slice(0, 40));
-      // 걸어 둔 예약 독촉에서 나는 뺀다(실패해도 제출은 된 것)
-      const rd = r.state.t.remindDates || [];
-      if (rd.length) ctx.reminders.clear(t.id, rd.filter((d) => d >= ctx.today), ctx.myEmail).catch(() => undefined);
-      setMsg({ ok: true, text: `'${t.title}' 연수증을 냈습니다. ${r.sub.files.map((f) => f.name).join(', ')}` });
+      // 걸어 둔 예약 독촉에서 나는 뺀다(실패해도 제출은 된 것). 한 번 더 해 보고, 그래도 못 하면 알린다(U-25)
+      const rd = (r.state.t.remindDates || []).filter((d) => d >= ctx.today);
+      let remindLeft = false;
+      if (rd.length)
+        remindLeft = await ctx.reminders
+          .clear(t.id, rd, ctx.myEmail)
+          .catch(() => ctx.reminders.clear(t.id, rd, ctx.myEmail))
+          .then(() => false)
+          .catch(() => true);
+      setMsg({
+        ok: true,
+        text: `'${t.title}' 연수증을 냈습니다. ${r.sub.files.map((f) => f.name).join(', ')}${remindLeft ? ' (예약된 독촉 알림에서 빼지 못해 마감 전 알림 채팅이 갈 수 있습니다. 이미 냈으니 무시해 주세요.)' : ''}`
+      });
     } catch (e) {
       if (isGone(e)) {
         ctx.remove(t.id);
@@ -425,20 +473,7 @@ function SubmitSheet({ ctx, s, onClose }: { ctx: ICtx; s: ITrainState; onClose: 
         <Tag required={t.required} /> <b>{deptNameOf(ctx, t)}</b> · {period(t)} · {t.closed ? '마감됨' : dday(t.end, ctx.today)}
       </div>
       {t.desc && <div className={styles.circBody}>{t.desc}</div>}
-      {(t.link || (t.files && t.files.length > 0)) && (
-        <div className={styles.circFiles}>
-          {t.link && (
-            <a href={t.link} target="_blank" rel="noreferrer">
-              🔗 연수 바로 가기
-            </a>
-          )}
-          {(t.files || []).map((f) => (
-            <a key={f.url} href={f.url} target="_blank" rel="noreferrer">
-              📎 {f.name} <span className={styles.muted}>{fmtSize(f.size)}</span>
-            </a>
-          ))}
-        </div>
-      )}
+      <TrainingLinks t={t} />
       {isExempt(t, ctx.myEmail) && (
         <MessageBar messageBarType={MessageBarType.info} isMultiline styles={{ root: { marginTop: 10 } }}>
           담당자가 &apos;해당 없음&apos;으로 표시했습니다{isExempt(t, ctx.myEmail)!.reason ? `(${isExempt(t, ctx.myEmail)!.reason})` : ''}. 내지 않아도 됩니다.
@@ -452,6 +487,11 @@ function SubmitSheet({ ctx, s, onClose }: { ctx: ICtx; s: ITrainState; onClose: 
       {st === 'ok' && (
         <MessageBar messageBarType={MessageBarType.success} styles={{ root: { marginTop: 10 } }}>
           담당자가 확인을 마쳤습니다.
+        </MessageBar>
+      )}
+      {heldForMe(s, ctx.myEmail, st) && (
+        <MessageBar messageBarType={MessageBarType.info} isMultiline styles={{ root: { marginTop: 10 } }}>
+          {HOLD_ICON} 확인 보류: {HELD_MINE_NOTE}
         </MessageBar>
       )}
 
@@ -543,7 +583,9 @@ function SubmitSheet({ ctx, s, onClose }: { ctx: ICtx; s: ITrainState; onClose: 
         </>
       )}
       {!canSend && t.closed && <p className={styles.muted}>담당자가 마감한 연수입니다. 내야 하면 담당자에게 문의해 주세요.</p>}
-      {!canSend && !t.closed && <p className={styles.muted}>지난 학년도 연수는 낼 수 없습니다.</p>}
+      {readErr && <MessageBar messageBarType={MessageBarType.error}>{readErr}</MessageBar>}
+      {!canSend && !t.closed && !readErr && <p className={styles.muted}>{notYet ? NOT_STARTED_MSG(t) : '지난 학년도 연수는 낼 수 없습니다.'}</p>}
+      {canSend && st === 'ok' && sub && <p className={styles.muted}>담당자가 확인을 마친 연수증은 취소할 수 없습니다. 바꿔야 하면 새로 내 주세요.</p>}
       {step && <ProgressIndicator label={step.text} percentComplete={step.pct} />}
       {msg && (
         <MessageBar messageBarType={msg.ok ? MessageBarType.success : MessageBarType.error} isMultiline styles={{ root: { marginTop: 10 } }}>
@@ -553,7 +595,7 @@ function SubmitSheet({ ctx, s, onClose }: { ctx: ICtx; s: ITrainState; onClose: 
       <div className={styles.composeSend}>
         {canSend && <PrimaryButton text={sub ? (mode === 'add' ? '더 내기' : '새로 내기') : '연수증 내기'} disabled={busy || listWait || !files.length || problems.length > 0} onClick={send} />}
         {canSend && !files.length && !busy && <span className={styles.muted}>파일을 고르면 누를 수 있습니다.</span>}
-        {canSend && sub && <DefaultButton text="제출 취소" disabled={busy} onClick={withdraw} />}
+        {canSend && sub && st !== 'ok' && <DefaultButton text="제출 취소" disabled={busy} onClick={withdraw} />}
         <DefaultButton text="닫기" disabled={busy} onClick={onClose} />
       </div>
     </Sheet>

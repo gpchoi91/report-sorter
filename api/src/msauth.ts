@@ -1,5 +1,6 @@
 /**
- * Microsoft 로그인(브라우저 리디렉션 + PKCE, 예비로 장치 코드)과 키마다의 위임 토큰.
+ * Microsoft 로그인(브라우저 리디렉션 + PKCE)과 키마다의 위임 토큰.
+ * 장치 코드 로그인은 피싱에 쓰일 수 있어 뺐다(server.ts '키 만들기' 참고).
  * 리디렉션 주소({API}/setup/callback)는 앱 등록의 '모바일 및 데스크톱 애플리케이션' 플랫폼에 넣어야 한다(공용 클라이언트라 비밀 없이 코드를 바꾼다).
  * 편의 기능 웹 앱의 앱 등록(공용 클라이언트 흐름 허용 필요)을 그대로 쓴다 → 이미 관리자 동의된 권한 안에서만 움직인다.
  */
@@ -12,16 +13,23 @@ export interface IAuthConfig {
 }
 
 const LOGIN = 'https://login.microsoftonline.com';
+/**
+ * 로그인 때 청하는 권한. 기본은 앱 등록에 이미 동의된 권한(.default).
+ * 알아 둘 것: Microsoft 리프레시 토큰은 청한 범위에 묶이지 않고 그 앱 등록에 동의된 **모든** 권한의 토큰으로 바꿀 수 있다.
+ * 그래서 여기서 범위를 좁혀도 저장하는 토큰의 힘은 줄지 않는다. 줄이려면 필요한 권한만 동의한 API 전용 앱 등록을 만들고
+ * 함수 앱 설정 RS_CLIENT_ID로 그 앱을 쓴다(api/README.md '로그인 권한'). RS_SIGNIN_SCOPES로 로그인 범위를 바꿀 수도 있다.
+ */
 export const SIGNIN_SCOPES = 'https://graph.microsoft.com/.default offline_access openid profile';
-
-export interface IDeviceStart {
-  device_code: string;
-  user_code: string;
-  verification_uri: string;
-  expires_in: number;
-  interval: number;
-  message: string;
+export function signinScopes(env: NodeJS.ProcessEnv = process.env): string {
+  const s = String(env.RS_SIGNIN_SCOPES || '').trim();
+  if (!s) return SIGNIN_SCOPES;
+  // 오래 쓰는 로그인(offline_access)과 사용자 확인(openid)은 늘 넣는다
+  const parts = s.split(/\s+/);
+  ['offline_access', 'openid', 'profile'].forEach((x) => parts.indexOf(x) < 0 && parts.push(x));
+  return parts.join(' ');
 }
+/** Microsoft 로그인 서버 요청 하나의 시간 한도 */
+export const LOGIN_TIMEOUT_MS = 30 * 1000;
 
 export interface ITokenResult {
   access_token: string;
@@ -31,7 +39,14 @@ export interface ITokenResult {
 }
 
 async function form(url: string, body: Record<string, string>): Promise<{ status: number; json: Record<string, unknown> }> {
-  const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(body).toString() });
+  let r: Response;
+  try {
+    r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(body).toString(), signal: AbortSignal.timeout(LOGIN_TIMEOUT_MS) });
+  } catch (e) {
+    const err = new Error(`Microsoft 로그인 서버가 응답하지 않습니다(${(e as Error).name === 'TimeoutError' ? '시간 초과' : '연결 오류'}). 잠시 뒤에 다시 해 주세요.`);
+    (err as Error & { status?: number }).status = 504;
+    throw err;
+  }
   let json: Record<string, unknown> = {};
   try {
     json = (await r.json()) as Record<string, unknown>;
@@ -39,27 +54,6 @@ async function form(url: string, body: Record<string, string>): Promise<{ status
     /* 본문 없음 */
   }
   return { status: r.status, json };
-}
-
-export async function startDeviceCode(cfg: IAuthConfig): Promise<IDeviceStart> {
-  const r = await form(`${LOGIN}/${cfg.tenantId}/oauth2/v2.0/devicecode`, { client_id: cfg.clientId, scope: SIGNIN_SCOPES });
-  if (r.status !== 200) throw new Error(`Microsoft 로그인을 시작하지 못했습니다: ${String(r.json.error_description || r.json.error || r.status)}`);
-  return r.json as unknown as IDeviceStart;
-}
-
-/** 로그인이 끝났으면 토큰, 아직이면 'pending', 끝났지만 실패면 오류 */
-export async function pollDeviceCode(cfg: IAuthConfig, deviceCode: string): Promise<ITokenResult | 'pending'> {
-  const r = await form(`${LOGIN}/${cfg.tenantId}/oauth2/v2.0/token`, {
-    client_id: cfg.clientId,
-    grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
-    device_code: deviceCode
-  });
-  if (r.status === 200) return r.json as unknown as ITokenResult;
-  const err = String(r.json.error || '');
-  if (err === 'authorization_pending' || err === 'slow_down') return 'pending';
-  if (err === 'expired_token') throw new Error('로그인 시간이 지났습니다. 처음부터 다시 해 주세요.');
-  if (err === 'authorization_declined') throw new Error('로그인을 취소하셨습니다.');
-  throw new Error(`로그인하지 못했습니다: ${String(r.json.error_description || err || r.status)}`);
 }
 
 export interface IPkce {
@@ -79,7 +73,7 @@ export function authorizeUrl(cfg: IAuthConfig, redirectUri: string, state: strin
     response_type: 'code',
     redirect_uri: redirectUri,
     response_mode: 'query',
-    scope: SIGNIN_SCOPES,
+    scope: signinScopes(),
     state,
     code_challenge: challenge,
     code_challenge_method: 'S256',
@@ -95,7 +89,7 @@ export async function redeemCode(cfg: IAuthConfig, code: string, redirectUri: st
     code,
     redirect_uri: redirectUri,
     code_verifier: verifier,
-    scope: SIGNIN_SCOPES
+    scope: signinScopes()
   });
   if (r.status !== 200) throw new Error(`로그인을 마치지 못했습니다: ${String(r.json.error_description || r.json.error || r.status).split('\r\n')[0]}`);
   return r.json as unknown as ITokenResult;
@@ -123,7 +117,7 @@ export async function redeemRefresh(cfg: IAuthConfig, refreshToken: string, scop
 }
 
 /** 액세스 토큰에서 사용자 정보(서명 확인 없이 읽기만: Microsoft에서 방금 받은 토큰에만 쓴다) */
-export function tokenClaims(accessToken: string): { oid?: string; upn?: string; name?: string; scp?: string } {
+export function tokenClaims(accessToken: string): { oid?: string; upn?: string; name?: string; scp?: string; preferred_username?: string; email?: string; unique_name?: string } {
   try {
     return JSON.parse(Buffer.from(accessToken.split('.')[1], 'base64url').toString('utf8'));
   } catch {

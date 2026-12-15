@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { classFolderPath } from '../services/classFolder';
+import { safeUrl } from '../services/safeUrl';
 import { Checkbox, DefaultButton, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { IAppConfig, IAppData } from '../services/config';
@@ -23,6 +24,8 @@ import {
 import { XLSX_TYPE, safeFileName, saveBlob } from '../services/download';
 import { audit } from '../services/audit';
 import { useConfirm } from './Confirm';
+import { useLeaveWarning } from './useLeaveWarning';
+import { BUSY_STOP_MSG, THROTTLE_STOP, isBusyError } from '../services/sendLoop';
 import { FeatureIntro, Guide, FeatureTitle } from './Guide';
 
 import { featureLink } from '../services/enrollment';
@@ -57,6 +60,8 @@ export function SurveyView(props: IProps): React.ReactElement {
   const [withMissing, setWithMissing] = React.useState(true);
   const [note, setNote] = React.useState('');
   const [busy, setBusy] = React.useState<string>();
+  // 반별로 보내는 동안 창을 닫으면 일부 반만 가니 한 번 묻는다(M-29)
+  useLeaveWarning(!!busy);
   const [error, setError] = React.useState<string>();
   const [log, setLog] = React.useState<{ text: string; level: Level }[]>([]);
   const [sent, setSent] = React.useState<{ [k: string]: ISent }>({});
@@ -151,10 +156,21 @@ export function SurveyView(props: IProps): React.ReactElement {
     };
     setError(undefined);
     let chats = 0;
+    // 요청이 많다는 답(429·503)이 잇달아 오면 남은 반은 건너뛴다(M-30)
+    let busyRun = 0;
+    const seen = (e?: unknown): void => {
+      busyRun = e !== undefined && isBusyError(e) ? busyRun + 1 : 0;
+    };
     for (let i = 0; i < targets.length; i++) {
       const s = targets[i];
       const k = classKey(s.grade, s.cls);
       const label = `${s.grade}학년 ${s.cls}반`;
+      if (busyRun >= THROTTLE_STOP) {
+        targets.slice(i).forEach((x) => (out[classKey(x.grade, x.cls)] = { chat: 'none', error: '요청이 많아 보내지 않음' }));
+        add(`${BUSY_STOP_MSG} 보내지 않은 반: ${targets.slice(i).map((x) => `${x.grade}-${x.cls}`).join(', ')}`, 'error');
+        setSent({ ...out });
+        break;
+      }
       setBusy(`${label} 저장하는 중... (${i + 1}/${targets.length})`);
       const hr = s.teacher;
       if (!hr) {
@@ -173,7 +189,9 @@ export function SurveyView(props: IProps): React.ReactElement {
         const up = await graph.upload(data.driveId, `${path}/${name}_${toClassCode(s.grade, s.cls)}.xlsx`, buf, 'replace');
         r.fileUrl = up.webUrl;
         add(`${label}: 응답 ${s.responses.length}명 · 미응답 ${s.missing.length}명 파일 저장`, 'ok');
+        seen();
       } catch (e) {
+        seen(e);
         r.error = `저장 실패: ${friendlyError(e)}`;
         add(`${label}: 파일을 저장하지 못했습니다 (${friendlyError(e)})`, 'error');
         setSent({ ...out });
@@ -193,8 +211,10 @@ export function SurveyView(props: IProps): React.ReactElement {
           );
           r.chat = 'ok';
           chats++;
+          seen();
           add(`${label}: ${hr.teacherName} 선생님께 채팅 보냄`, 'ok');
         } catch (e) {
+          seen(e);
           r.chat = 'fail';
           r.error = `알림 실패: ${friendlyError(e)}`;
           add(`${label}: 채팅을 보내지 못했습니다 (${friendlyError(e)})`, 'warn');
@@ -410,8 +430,8 @@ export function SurveyView(props: IProps): React.ReactElement {
                           <td style={{ whiteSpace: 'nowrap', fontSize: 12.5 }}>
                             {r ? (
                               <>
-                                {r.fileUrl && (
-                                  <a href={r.fileUrl} target="_blank" rel="noreferrer">
+                                {safeUrl(r.fileUrl) && (
+                                  <a href={safeUrl(r.fileUrl)} target="_blank" rel="noreferrer">
                                     파일
                                   </a>
                                 )}

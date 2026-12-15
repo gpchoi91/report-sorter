@@ -762,11 +762,11 @@ export function syncError(e: unknown): string {
   if (code === 'testGuard') return m;
   if (/user_cancelled|popup_window_error|BrowserAuthError/i.test(m)) return '권한 확인 창이 닫혀 진행하지 못했습니다. 다시 눌러 주세요.';
   if (/AADSTS65001|consent|interaction_required|AADSTS90094/i.test(m))
-    return "학사력에 쓸 권한(Calendars.ReadWrite.Shared)이 아직 없습니다. Entra 관리 센터 › 앱 등록 › '대진고 편의 기능' › API 권한에 Microsoft Graph 위임 권한 Calendars.ReadWrite.Shared를 추가하고 '관리자 동의'를 눌러 주세요. 그 뒤 앱을 완전히 닫았다 다시 열어 주세요.";
+    return "학사력에 쓸 권한(Calendars.ReadWrite.Shared)이 아직 없습니다. Entra 관리 센터 › 앱 등록 › 모든 애플리케이션에서 웹 버전이 로그인하는 앱 › API 권한에 Microsoft Graph 위임 권한 Calendars.ReadWrite.Shared를 추가하고 '관리자 동의'를 눌러 주세요. 그 뒤 앱을 완전히 닫았다 다시 열어 주세요.";
   if (err && (err.status === 404 || /ErrorInvalidUser|MailboxNotEnabled|ResourceNotFound|ErrorItemNotFound/i.test(code)))
     return '학사력 계정이나 일정을 찾지 못했습니다. 메일 주소가 맞는지, 학사력 계정이 이 선생님께 일정 공유를 끊지 않았는지 확인해 주세요.';
   if (err && (err.status === 403 || err.status === 401 || /ErrorAccessDenied|AccessDenied/i.test(code)))
-    return "학사력 일정에 쓸 권한이 없습니다. ① 앱 권한: Entra 관리 센터 › 앱 등록 › '대진고 편의 기능'에 위임 권한 Calendars.ReadWrite.Shared 추가·관리자 동의, ② 학사력 계정이 이 선생님께 일정 '편집' 권한을 공유했는지 확인해 주세요.";
+    return "학사력 일정에 쓸 권한이 없습니다. ① 앱 권한: Entra 관리 센터 › 앱 등록 › 모든 애플리케이션에서 웹 버전이 로그인하는 앱에 위임 권한 Calendars.ReadWrite.Shared 추가·관리자 동의, ② 학사력 계정이 이 선생님께 일정 '편집' 권한을 공유했는지 확인해 주세요.";
   if (err && (err.status === 429 || err.status === 503 || err.status === 504)) return '요청이 많아 Microsoft 서버가 잠시 쉬어 가라고 합니다. 1~2분 뒤 다시 해 주세요.';
   if (err && err.status === 0) return '인터넷 연결이 끊겼습니다. 연결을 확인하고 다시 해 주세요.';
   if (err && typeof err.status === 'number' && err.status >= 500) return `Microsoft 서버에 잠시 문제가 생겼습니다. 잠시 뒤 다시 해 주세요. (오류 ${err.status})`;
@@ -848,7 +848,7 @@ export function calReadError(e: unknown): string {
   const m = (err && err.message) || String(e);
   const code = (err && err.code) || '';
   if (/AADSTS65001|consent|AADSTS90094/i.test(m))
-    return "앱이 학사력을 읽을 권한을 아직 받지 못했습니다. Entra 관리 센터 › 앱 등록 › '대진고 편의 기능' › API 권한에서 Calendars.ReadWrite.Shared를 추가하고 '관리자 동의'를 눌러 주세요.";
+    return "앱이 학사력을 읽을 권한을 아직 받지 못했습니다. Entra 관리 센터 › 앱 등록 › 모든 애플리케이션에서 웹 버전이 로그인하는 앱 › API 권한에서 Calendars.ReadWrite.Shared를 추가하고 '관리자 동의'를 눌러 주세요.";
   if (/interaction_required|InteractionRequired|login_required|no_account/i.test(m) || (err && err.status === 401)) return '로그인이 만료되었습니다. 앱을 닫았다 다시 열어 주세요.';
   if (err && (err.status === 404 || /ErrorInvalidUser|MailboxNotEnabled|ResourceNotFound|ErrorItemNotFound/i.test(code)))
     return '학사력 계정이나 일정을 찾지 못했습니다. 메일 주소가 맞는지, 학사력 계정이 이 계정에 일정을 공유했는지 확인해 주세요.';

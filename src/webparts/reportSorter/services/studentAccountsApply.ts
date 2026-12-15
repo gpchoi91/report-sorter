@@ -122,7 +122,7 @@ export function saErrText(e: unknown): string {
   if (/quota|not enough licenses|no available licenses/i.test(raw)) return '남은 라이선스가 없습니다.';
   if (/usage ?location/i.test(raw)) return '사용 위치(국가)가 없어 라이선스를 넣지 못했습니다.';
   if (st === 0 || /network|Failed to fetch/i.test(raw)) return '인터넷 연결이 끊겼습니다.';
-  if (st === 401) return '로그인이 만료되었습니다. 앱을 새로 고쳐 주세요.';
+  if (st === 401) return '로그인이 만료되었습니다. 앱을 닫았다 다시 열어 주세요.';
   if (st === 403) return '권한이 없습니다(권한 동의 또는 사용자 관리자 역할이 필요합니다).';
   if (st === 404) return '계정이나 그룹을 찾지 못했습니다(지워졌거나 아직 반영 전).';
   if (st === 429 || st === 503 || st === 504) return 'Microsoft 서버가 바빠 처리하지 못했습니다. 잠시 뒤 다시 해 주세요.';

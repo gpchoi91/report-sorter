@@ -3,13 +3,14 @@ import { directKey, readSchoolCalendar } from '../services/academicSync';
 import { setDirectCalendar } from '../services/schoolCal';
 import { myDepts } from '../services/training';
 import { DigestButton } from './DigestButton';
-import { readJson, userCanSave, userGet, userSaveFailed, userSet } from '../services/store';
+import { REPAIR_ASK, readJson, repairResultText, repairUserFile, userCanSave, userFileBroken, userGet, userSaveFailed, userSaveProblem, userSet } from '../services/store';
+import { migrateLegacySaved } from '../services/savedMsgs';
 import { featureLink } from '../services/enrollment';
 import { dailyDigestRefresh } from '../services/todayDigest';
 import { MessageBar, MessageBarType, Spinner, SpinnerSize, Link, ThemeProvider, createTheme, Theme } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { IReportSorterProps } from './IReportSorterProps';
-import { DEFAULT_CONFIG, IAppData, REQUEST_AUTO_OFF, effectiveAdmins, fileLink, FEATURE_NO_ALL, m365Managers, featureState, isM365Manager, loadAppData, nameOnlyAdminMatch, needsRequestAutoOff, orderFeatures, saveSettingsAs, settingsUnavailable } from '../services/config';
+import { DEFAULT_CONFIG, IAppData, REQUEST_AUTO_OFF, dismissRoleNote, effectiveAdmins, onRoleNote, roleNoteInfo, fileLink, FEATURE_NO_ALL, m365Managers, featureState, isM365Manager, loadAppData, nameOnlyAdminMatch, needsRequestAutoOff, orderFeatures, saveSettingsAs, settingsUnavailable } from '../services/config';
 import { friendlyError } from '../services/graph';
 import { AdminView, DEFAULT_SOON } from './AdminView';
 import { shortName } from '../services/classify';
@@ -48,6 +49,7 @@ import { IDeptData, cleanDept, deptBadge, deptFile, myDeptSpaces, openableDept }
 import { DeptSpaceView } from './DeptSpaceView';
 import { WeeklyPlanView } from './WeeklyPlanView';
 import { useConfirm, useSaveConfirm } from './Confirm';
+import { ViewBoundary } from './ViewBoundary';
 
 type Role = 'chat' | 'classChange' | 'enrollment' | 'upload' | 'homeroom' | 'myclass' | 'lookup' | 'schedule' | 'duty' | 'circular' | 'rooms' | 'survey' | 'training' | 'm365' | 'admin';
 
@@ -258,33 +260,26 @@ export const ROLE_KEY = 'reportSorter.role';
 /** 열어 둔 부서 공간(부서 id) */
 export const DEPT_KEY = 'reportSorter.dept';
 
-/** 한 기능 화면에서 예상 못 한 오류가 나도 앱 전체가 하얗게 멈추지 않게 */
-class ViewBoundary extends React.Component<{ onHome?: () => void; children?: React.ReactNode }, { error?: string }> {
-  public state: { error?: string } = {};
-  public static getDerivedStateFromError(e: Error): { error: string } {
-    return { error: (e && e.message) || String(e) };
-  }
-  public render(): React.ReactNode {
-    if (!this.state.error) return this.props.children;
-    return (
-      <div className={styles.emptyCard}>
-        <div className={styles.emptyIcon}>🛠️</div>
-        <h3>화면을 보여 주다 문제가 생겼습니다</h3>
-        <p>잠시 뒤 다시 열어 보시고, 계속되면 오른쪽 위 📮 오류·개선 요청으로 알려 주세요.</p>
-        <p className={styles.muted}>오류 내용: {this.state.error}</p>
-        <div className={styles.emptyBtns}>
-          <button type="button" className={styles.folderBtn} onClick={() => this.setState({ error: undefined })}>
-            🔄 다시 열기
-          </button>
-          {this.props.onHome && (
-            <button type="button" className={styles.folderBtn} onClick={this.props.onHome}>
-              ← 처음 화면
-            </button>
-          )}
-        </div>
-      </div>
-    );
-  }
+
+/**
+ * 권한 명단 안내 막대(관리자·담당자·기본 관리자에게만, R1U-12). 파일 권한 맞추기 결과가 나중에 와도 다시 그린다.
+ * 닫으면 같은 종류의 안내는 이 기기에서 다시 띄우지 않는다: 권한이 멈춘 상태는 하루, 나머지는 7일(R2U-4).
+ */
+function RoleNoteBar(props: { me: IAppData['me'] }): React.ReactElement {
+  const [, setTick] = React.useState(0);
+  React.useEffect(() => onRoleNote(() => setTick((n) => n + 1)), []);
+  const note = roleNoteInfo(props.me);
+  if (!note) return <></>;
+  return (
+    <MessageBar
+      messageBarType={MessageBarType.warning}
+      isMultiline
+      onDismiss={() => dismissRoleNote(note.key)}
+      dismissButtonAriaLabel={note.days <= 1 ? '하루 동안 닫기' : `${note.days}일 동안 닫기`}
+    >
+      (관리자·담당자에게만 보임) {note.text}
+    </MessageBar>
+  );
 }
 
 export default function ReportSorter(props: IReportSorterProps): React.ReactElement {
@@ -432,6 +427,23 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   const arrangeStartShown = React.useRef('');
   /** 키보드로 옮긴 뒤 화면 읽기 프로그램에 알릴 말 */
   const [arrangeSay, setArrangeSay] = React.useState('');
+  /** 손상된 내 설정 파일 고치기(R3U-2): 고치는 중·결과(눈에 보이는 한 줄) */
+  const [fixBusy, setFixBusy] = React.useState(false);
+  const [fixMsg, setFixMsg] = React.useState<{ ok: boolean; text: string } | undefined>();
+  const [askFix, fixConfirmEl] = useConfirm();
+  const fixUserFile = async (): Promise<void> => {
+    if (fixBusy) return;
+    const go = await askFix(REPAIR_ASK, '고치기');
+    if (!go) return;
+    setFixBusy(true);
+    setFixMsg(undefined);
+    try {
+      const r = await repairUserFile();
+      setFixMsg(repairResultText(r));
+    } finally {
+      setFixBusy(false);
+    }
+  };
   const setArranging = (on: boolean): void => {
     if (on) {
       arrangeStart.current = myOrder;
@@ -449,6 +461,8 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
     setMyOrder(cleanKeys(userGet('myTileOrder')));
     setMyHidden(cleanKeys(userGet('myHiddenTiles')));
     setTodayHidden(userGet('todayHidden') || []);
+    // 옛 '저장한 메시지'(개인 대화 내용)를 공용 설정 폴더에서 본인 OneDrive 앱 폴더로 옮긴다(M-3, 없으면 아무것도 안 함)
+    migrateLegacySaved(props.graph).catch(() => undefined);
   }, [data]);
   const toggleBox = (k: string): void => {
     const next = todayHidden.indexOf(k) >= 0 ? todayHidden.filter((x) => x !== k) : todayHidden.concat(k);
@@ -749,7 +763,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   return (
     <ThemeProvider theme={props.isDarkTheme ? darkTheme : lightTheme} style={{ background: 'transparent' }}>
       <GuideContext.Provider value={guideCtx}>
-      <div className={`${styles.app} ${props.isDarkTheme ? styles.dark : ''}`}>
+      <div className={`${styles.app} ${props.isDarkTheme ? styles.dark : ''}`} data-rs-app="">
         <header className={styles.banner}>
           {only ? (
             // 전용 앱: 처음 화면이 없으므로 누르는 단추가 아니라 이름표
@@ -894,7 +908,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
             {data.rosterError && (
               <MessageBar messageBarType={MessageBarType.warning} isMultiline>
                 {data.rosterError} 보고서 올리기·확인하기·설문 모으기와 수업·분반 조회는 명단이 있어야 해서 잠시 쓸 수 없습니다. 채팅·당번·회람 등은 그대로 쓸 수 있습니다.{' '}
-                <Link onClick={load}>다시 불러오기</Link>
+                <Link onClick={load}>다시 시도</Link>
               </MessageBar>
             )}
             {nameOnlyAdminMatch(props.config, data) && (
@@ -917,13 +931,14 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
             {admin && settingsUnavailable() && (
               <MessageBar messageBarType={MessageBarType.warning} isMultiline>
                 (관리자에게만 보임) 학교 설정 파일이 손상됐거나 설정 폴더 링크를 열지 못해 기본 설정으로 열었습니다. 설정 저장은 막아 두었습니다. ⚙️ 관리 › 파일·연결에서 설정 폴더를 확인해 주세요.{' '}
-                <Link onClick={load}>다시 불러오기</Link>
+                <Link onClick={load}>다시 시도</Link>
               </MessageBar>
             )}
+            <RoleNoteBar me={data.me} />
             {!admin && settingsUnavailable() && (
               <MessageBar messageBarType={MessageBarType.warning} isMultiline>
                 학교 설정을 읽지 못해 기본 설정으로 열었습니다. 일부 기능이 평소와 다르게 보일 수 있습니다. 관리자에게 알려 주세요.{' '}
-                <Link onClick={load}>다시 불러오기</Link>
+                <Link onClick={load}>다시 시도</Link>
               </MessageBar>
             )}
             {notice && (
@@ -1040,7 +1055,21 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                 </div>
               ) : (
                 <div className={styles.tileBar}>
-                  {(!userCanSave() || userSaveFailed()) && <span className={styles.arrangeWarn}>설정을 저장할 수 없어 이 창에서만 유지됩니다</span>}
+                  {fixMsg && (
+                    <span className={fixMsg.ok ? styles.fixOk : styles.fixBad} role="status">
+                      {fixMsg.text}
+                    </span>
+                  )}
+                  {userFileBroken() ? (
+                    <span className={styles.arrangeWarn}>
+                      {userSaveProblem()}{' '}
+                      <button type="button" className={styles.linkBtn} disabled={fixBusy} aria-busy={fixBusy} onClick={() => fixUserFile().catch(() => undefined)}>
+                        {fixBusy ? '고치는 중…' : '설정 파일 고치기'}
+                      </button>
+                    </span>
+                  ) : (
+                    (!userCanSave() || userSaveFailed()) && <span className={styles.arrangeWarn}>설정을 저장할 수 없어 이 창에서만 유지됩니다</span>
+                  )}
                   <div className={styles.segment} role="group" aria-label="기능 타일 크기">
                     <button type="button" className={tileSize === 'large' ? styles.segOn : ''} aria-pressed={tileSize === 'large'} onClick={() => changeSize('large')}>
                       ▦ 설명까지
@@ -1172,7 +1201,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
             <p className={styles.muted}>학생 통합 자료가 다른 곳으로 옮겨졌거나 이름이 바뀌었으면 관리자가 ⚙️ 관리 › 파일·연결에서 다시 이어 주세요.</p>
             <div className={styles.emptyBtns}>
               <button type="button" className={styles.folderBtn} onClick={load}>
-                🔄 다시 불러오기
+                🔄 다시 시도
               </button>
               <button type="button" className={styles.folderBtn} onClick={() => choose(undefined)}>
                 ← 처음 화면
@@ -1216,7 +1245,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
             <p className={styles.muted}>다른 기능은 Teams의 ‘{APP_NAME}’ 앱에서 쓰세요. 계속 안 되면 관리자에게 알려 주세요.</p>
             <div className={styles.emptyBtns}>
               <button type="button" className={styles.folderBtn} onClick={load}>
-                🔄 다시 불러오기
+                🔄 다시 시도
               </button>
             </div>
           </div>
@@ -1330,6 +1359,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
         )}
       </div>
       {leaveConfirmEl}
+      {fixConfirmEl}
       {saveLeaveConfirmEl}
       </GuideContext.Provider>
     </ThemeProvider>

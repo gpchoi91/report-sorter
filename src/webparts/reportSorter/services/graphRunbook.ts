@@ -11,6 +11,7 @@
 import { AU_MARK } from './classPassword';
 import { CAL_FILE } from './schoolCal';
 import { DEFAULT_CONFIG, LEGACY_CONFIG_VALUES, SETTINGS_FILE } from './config';
+import { ROLE_RECORD_FILE } from './adminRecord';
 import { DUTY_KINDS, KIND_SHEET_ROWS, TEACHER_SHEET, dutyFileOf } from './duty';
 import { IN_KINDS, OUT_KINDS } from './enrollment';
 
@@ -24,7 +25,7 @@ export const GRAD_FILE = '졸업생 계정 정리.json';
 
 export const GRAPH_RUNBOOK_NAME = 'rs-graph-tasks';
 /** 메일 그룹 runbook(1~5)과 겹치지 않게 6부터 */
-export const GRAPH_RUNBOOK_VERSION = 17;
+export const GRAPH_RUNBOOK_VERSION = 23;
 
 const SCRIPT = String.raw`<#
   __NAME__  RS_RUNBOOK_VERSION=__VERSION__
@@ -52,6 +53,8 @@ $K_STUDENT = (K '__K_STUDENT__')
 $K_GRADE = (K '__K_GRADE__')
 $K_CLASS = (K '__K_CLASS__')
 $FILE_SETTINGS = (K '__K_FILESETTINGS__')
+$FILE_ROLES = (K '__K_FILEROLES__')
+$DEF_ADMIN = (K '__K_DEFADMIN__').Trim().ToLower()
 $K_TEACHER = (K '__K_TEACHER__')
 $K_NAMEHEAD = (K '__K_NAMEHEAD__')
 $DUTY_KINDS = @(ConvertFrom-Json -InputObject (K '__K_DUTYKINDS__'))
@@ -194,10 +197,226 @@ function People([string]$which) {
   foreach ($x in @($script:cfg.$which)) { $v = Low ([string]$x); if ($v) { $list += $v } }
   return ,$list
 }
+# user ids (lower case) of these mails, looked up once per run (accounts without a mailbox and UPN != mail)
+$script:idOf = @{}
+function Ids-Of($mails) {
+  $out = @()
+  foreach ($m in @($mails)) {
+    $k = Low ([string]$m)
+    if (-not $k) { continue }
+    if (-not $script:idOf.ContainsKey($k)) {
+      $v = ''
+      try { $u = G 'GET' ('/users/' + [uri]::EscapeDataString($k) + '?$select=id') $null; if ($u.s -lt 400 -and $u.s -ne 0 -and $u.b.id) { $v = Low ([string]$u.b.id) } } catch { }
+      $script:idOf[$k] = $v
+    }
+    if ($script:idOf[$k]) { $out += $script:idOf[$k] }
+  }
+  return ,$out
+}
+# the person who last saved a file ($f from Read-JsonFile) is one of these mails (by mail, or by user id)
+function Who-Ok($f, $mails) {
+  $list = @($mails)
+  if ($f.by -and $list -contains $f.by) { return $true }
+  if ($f.byId -and ((Ids-Of $list) -contains $f.byId)) { return $true }
+  return $false
+}
+# this mail is one of these mails (same user id counts too)
+function Same-Person([string]$mail, $mails) {
+  $m = Low $mail
+  if (-not $m) { return $false }
+  $list = @($mails)
+  if ($list -contains $m) { return $true }
+  $one = @(Ids-Of @($m))
+  if ($one.Count -eq 0) { return $false }
+  return ((Ids-Of $list) -contains $one[0])
+}
+
+# Admin and M365 manager lists the runner trusts (same rule as the app, services/adminRecord.ts trustRoles).
+# The role record (the app's role list file in the settings folder) keeps a version history. Trust starts at the newest
+# version saved by the default admin (runner config defAdmin, written by the app from its deployed config; the baked-in
+# value only when an old config has none). Later versions saved by an admin of the list at that point are taken whole;
+# versions by anyone else may only change the M365 manager list they are on (never the admins). A version whose content
+# names a different writer than the version history is skipped (forged). A missing file (not moved yet, or deleted) trusts
+# only the default admin, like the app (v21: the runner config lists are not trusted, so a deleted file cannot bring back
+# someone removed). No default admin version (trimmed by a version limit) or a read error falls back to the runner config
+# lists narrowed to the people still on the current role list (v20): an admin removed from the role list is not trusted
+# again just because the chain could not be checked. The trusted version's guard (protected settings values) is kept too:
+# the duty task uses its duty file links, name links and duty teacher pools instead of the settings file (v21, pools v22).
+# While the role list is not trusted (missing, no default admin version, read error) tasks that take rights away only add
+# (v22): the folder task does not remove anyone until the default admin confirms the role list move in the app.
+$script:trusted = $null
+$script:roleItemId = ''
+function Def-Admin() {
+  $d = ''
+  try { $d = Low ([string]$script:cfg.defAdmin) } catch { }
+  if (-not $d) { $d = $DEF_ADMIN }
+  return $d
+}
+function Role-Mails($list) {
+  $out = @()
+  foreach ($p in @($list)) { if ($p) { $m = Low ([string]$p.email); if ($m) { $out += $m } } }
+  return ,$out
+}
+function Role-Managers($rec) {
+  if ($rec -and $rec.roles -and $rec.roles.m365) { return ,(Role-Mails $rec.roles.m365.managers) }
+  return ,@()
+}
+# version author: @{ by; byId }
+function Ver-Who($v) {
+  $w = @{ by = ''; byId = '' }
+  try { if ($v.lastModifiedBy.user) { $w.by = Low ([string]$v.lastModifiedBy.user.email); $w.byId = Low ([string]$v.lastModifiedBy.user.id) } } catch { }
+  return $w
+}
+# the writer the app put in the content differs from the version history (both known, none matching)
+function Ver-Forged($rec, $w) {
+  $pairs = 0; $hit = 0
+  $cb = ''; $ci = ''; $ca = ''
+  try { $cb = Low ([string]$rec.by); $ci = Low ([string]$rec.byId); $ca = Low ([string]$rec.byAlt) } catch { }
+  # byAlt: the writer's sign-in name when it differs from the mail (either may be in the version history)
+  if ($cb -and $w.by) { $pairs++; if ($cb -eq $w.by -or ($ca -and $ca -eq $w.by)) { $hit++ } }
+  if ($ci -and $w.byId) { $pairs++; if ($ci -eq $w.byId) { $hit++ } }
+  return ($pairs -gt 0 -and $hit -eq 0)
+}
+# the version was saved by one of these mails (the record's ids table or a directory lookup for the user id)
+function Ver-By($w, $mails, $rec) {
+  $list = @($mails)
+  if ($list.Count -eq 0) { return $false }
+  if ($w.by -and $list -contains $w.by) { return $true }
+  if (-not $w.byId) { return $false }
+  try { foreach ($m in $list) { $i = Low ([string]$rec.ids.$m); if ($i -and $i -eq $w.byId) { return $true } } } catch { }
+  return ((Ids-Of $list) -contains $w.byId)
+}
+function Role-Chain([string]$def) {
+  $base = Item-Path $script:cfg.settingsFolderId $FILE_ROLES
+  $m = G 'GET' ($base + '?$select=id,lastModifiedBy,lastModifiedDateTime') $null
+  if ($m.s -eq 404) { return @{ why = 'role list missing'; missing = $true } }
+  if ($m.s -ge 400 -or $m.s -eq 0) { throw ('read role list: ' + $m.s + ' ' + $m.e) }
+  $id = [string]$m.b.id
+  $script:roleItemId = $id
+  $vers = @(G-All ('/drives/' + $script:cfg.driveId + '/items/' + $id + '/versions?$select=id,lastModifiedBy,lastModifiedDateTime'))
+  if ($vers.Count -eq 0) { $vers = @(@{ id = ''; lastModifiedBy = $m.b.lastModifiedBy }) }
+  $load = {
+    param([int]$i)
+    if ($i -eq 0) { $c = G 'GET' ('/drives/' + $script:cfg.driveId + '/items/' + $id + '/content') $null }
+    else { $c = G 'GET' ('/drives/' + $script:cfg.driveId + '/items/' + $id + '/versions/' + [uri]::EscapeDataString([string]$vers[$i].id) + '/content') $null }
+    if ($c.s -ge 400 -or $c.s -eq 0) { throw ('read role list version: ' + $c.s + ' ' + $c.e) }
+    $o = $c.b
+    if ($null -eq $o -and $c.raw) { try { $o = ConvertFrom-Json -InputObject $c.raw } catch { $o = $null } }
+    # very old shape { admins: [...] }
+    if ($o -and -not $o.roles -and $o.admins) { $o = @{ roles = @{ admins = @($o.admins) } } }
+    if ($o -and $o.roles) { return $o }
+    return $null
+  }
+  $start = -1; $cur = $null
+  for ($i = 0; $i -lt $vers.Count -and $i -lt 500; $i++) {
+    $w = Ver-Who $vers[$i]
+    if (-not (Ver-By $w @($def) $null)) { continue }
+    $r = & $load $i
+    if ($r -and -not (Ver-Forged $r $w)) { $start = $i; $cur = $r; break }
+  }
+  if ($start -lt 0) {
+    $lat = $null
+    try { $lat = & $load 0 } catch { }
+    return @{ why = 'no version saved by the default admin'; latest = $lat }
+  }
+  $admins = @(Role-Mails $cur.roles.admins)
+  $mgrs = @(Role-Managers $cur)
+  $loaded = 0
+  for ($i = $start - 1; $i -ge 0; $i--) {
+    $w = Ver-Who $vers[$i]
+    $isDef = Ver-By $w @($def) $cur
+    $isAdmin = (-not $isDef) -and (Ver-By $w $admins $cur)
+    $isMgr = (-not $isDef) -and (-not $isAdmin) -and (Ver-By $w $mgrs $cur)
+    if (-not ($isDef -or $isAdmin -or $isMgr)) { continue }
+    $loaded++
+    if ($loaded -gt 150) { throw 'role list has too many versions to check' }
+    $r = & $load $i
+    if (-not $r -or (Ver-Forged $r $w)) { continue }
+    if ($isDef -or $isAdmin) {
+      $cur = $r
+      $admins = @(Role-Mails $r.roles.admins)
+      $mgrs = @(Role-Managers $r)
+    } else {
+      # a manager may change only the manager list they are on
+      $mgrs = @(Role-Managers $r)
+    }
+  }
+  if ($admins.Count -eq 0) { $admins = @($def) }
+  $gd = $null
+  try { $gd = $cur.guard } catch { $gd = $null }
+  return @{ admins = $admins; managers = $mgrs; guard = $gd }
+}
+# The current content of the role list (not verified), or $null
+function Role-Latest() {
+  if (-not $script:roleItemId) { return $null }
+  $c = G 'GET' ('/drives/' + $script:cfg.driveId + '/items/' + $script:roleItemId + '/content') $null
+  if ($c.s -ge 400 -or $c.s -eq 0) { return $null }
+  $o = $c.b
+  if ($null -eq $o -and $c.raw) { try { $o = ConvertFrom-Json -InputObject $c.raw } catch { $o = $null } }
+  if ($o -and -not $o.roles -and $o.admins) { $o = @{ roles = @{ admins = @($o.admins) } } }
+  if ($o -and $o.roles) { return $o }
+  return $null
+}
+# The runner config lists, kept only for people still on the current (unverified) role list. The default admin always stays.
+# Narrowing only removes people, so an unverified role list can never add anyone.
+function Narrow-To($t, $rec, [string]$def) {
+  if (-not $rec -or -not $rec.roles) { return $t }
+  $ra = @(Role-Mails $rec.roles.admins)
+  $rm = @(Role-Managers $rec)
+  $a = @(@($t.admins) | Where-Object { ($ra -contains (Low ([string]$_))) -or ((Low ([string]$_)) -eq $def) })
+  if ($def -and -not ($a -contains $def)) { $a += $def }
+  $g = @(@($t.managers) | Where-Object { $rm -contains (Low ([string]$_)) })
+  return @{ admins = $a; managers = $g; source = ([string]$t.source + ' narrowed to the current role list') }
+}
+function Trusted-People() {
+  if ($null -ne $script:trusted) { return $script:trusted }
+  $t = @{ admins = @(People 'admins'); managers = @(People 'managers'); source = 'config' }
+  $def = ''
+  try {
+    $def = Def-Admin
+    if ($script:cfg.settingsFolderId -and $FILE_ROLES -and $def) {
+      $c = Role-Chain $def
+      if ($c.admins) { $t = @{ admins = @($c.admins); managers = @($c.managers); source = 'record'; guard = $c.guard } }
+      elseif ($c.missing) { $t = @{ admins = @($def); managers = @(); source = 'default admin only (role list missing: the default admin confirms the role list move in the app)' } }
+      else {
+        $t.source = 'config (' + [string]$c.why + ')'
+        if ($c.latest) { $t = Narrow-To $t $c.latest $def }
+      }
+    }
+  } catch {
+    $t.source = 'config (role list unreadable: ' + [string]$_.Exception.Message + ')'
+    try { $t = Narrow-To $t (Role-Latest) $def } catch { }
+  }
+  $script:trusted = $t
+  return $t
+}
+# the protected settings values of the trusted role list version ($null when not from the role list)
+function Trusted-Guard() {
+  $t = Trusted-People
+  if ($t.source -ne 'record') { return $null }
+  return $t.guard
+}
+function Has-Key($o, [string]$k) {
+  if ($null -eq $o) { return $false }
+  if ($o -is [System.Collections.IDictionary]) { return $o.Contains($k) }
+  return (@($o.PSObject.Properties | ForEach-Object { $_.Name }) -contains $k)
+}
+function Trusted-Admins() {
+  $t = Trusted-People
+  return ,@($t.admins)
+}
 function Allowed-Editors() {
-  $a = People 'admins'
-  $m = People 'managers'
-  return ,(@($a) + @($m))
+  $t = Trusted-People
+  return ,(@($t.admins) + @($t.managers))
+}
+# the role list is trusted (not the default admin only / config fallback): only then may a task remove rights (v22)
+function Roles-Confirmed() {
+  $t = Trusted-People
+  return ([string]$t.source -eq 'record')
+}
+# where the trusted lists came from (the app shows why the role list is not confirmed yet, v23)
+function Roles-Source() {
+  try { return [string](Trusted-People).source } catch { return '' }
 }
 
 function Item-Path([string]$folderId, [string]$name) {
@@ -223,7 +442,8 @@ function Read-JsonFile([string]$folderId, [string]$name) {
   if ($m.s -eq 404) { return @{ missing = $true } }
   if ($m.s -ge 400 -or $m.s -eq 0) { throw ('read ' + $name + ': ' + $m.s + ' ' + $m.e) }
   $by = ''
-  try { if ($m.b.lastModifiedBy.user) { $by = Low ([string]$m.b.lastModifiedBy.user.email) } } catch { }
+  $byId = ''
+  try { if ($m.b.lastModifiedBy.user) { $by = Low ([string]$m.b.lastModifiedBy.user.email); $byId = Low ([string]$m.b.lastModifiedBy.user.id) } } catch { }
   $appOnly = $false
   # written by this runner: the application is the runner's own app id (SharePoint may also fill a 'user' display name)
   try { $own = Own-AppId; if ($own -and $m.b.lastModifiedBy.application -and (Low ([string]$m.b.lastModifiedBy.application.id)) -eq $own -and -not ($m.b.lastModifiedBy.user -and $m.b.lastModifiedBy.user.email)) { $appOnly = $true } } catch { }
@@ -231,7 +451,7 @@ function Read-JsonFile([string]$folderId, [string]$name) {
   if ($c.s -ge 400 -or $c.s -eq 0) { throw ('read ' + $name + ': ' + $c.s + ' ' + $c.e) }
   $obj = $c.b
   if ($null -eq $obj -and $c.raw) { $obj = ConvertFrom-Json -InputObject $c.raw }
-  return @{ missing = $false; by = $by; appOnly = $appOnly; body = $obj; at = [string]$m.b.lastModifiedDateTime }
+  return @{ missing = $false; by = $by; byId = $byId; appOnly = $appOnly; body = $obj; at = [string]$m.b.lastModifiedDateTime }
 }
 
 # Run history carried from the last result file. Runners before v14 read that UTF-8 file as ISO-8859-1 and
@@ -289,13 +509,36 @@ function Write-JsonFile([string]$folderId, [string]$name, $obj) {
   if ($r.s -ge 400 -or $r.s -eq 0) { throw ('write ' + $name + ': ' + $r.s + ' ' + $r.e) }
 }
 
+# '' = saved, else why not. A lost result means the next run trusts an older state, so the caller puts the reason in the job output
 function Save-Result([string]$task, $res) {
   try {
     $res.task = $task
     $res.at = IsoNow
     $res.scheduled = ($Scheduled -eq '1')
     Write-JsonFile $script:cfg.adminFolderId ($RESULT_PREFIX + $task + '.json') $res
+    return ''
+  } catch { return ('result not saved: ' + [string]$_.Exception.Message) }
+}
+
+# center runs change accounts with the app identity: keep a server-side log (method, path, status, job id; no bodies, so no passwords)
+function Save-CenterLog($ops, $res) {
+  $list = @($ops)
+  $st = @{}
+  foreach ($r in @($res.results)) { if ($r) { $st[[int]$r.i] = [int]$r.s } }
+  $rows = New-Object System.Collections.ArrayList
+  for ($i = 0; $i -lt $list.Count -and $i -lt 300; $i++) {
+    $s = 0; if ($st.ContainsKey($i)) { $s = $st[$i] }
+    [void]$rows.Add(@{ m = ([string]$list[$i].m).ToUpper(); p = [string]$list[$i].p; s = $s })
+  }
+  $jid = ''
+  try { $jid = [string]$PSPrivateMetadata.JobId.Guid } catch { }
+  $hist = New-Object System.Collections.ArrayList
+  [void]$hist.Add(@{ at = (IsoNow); job = $jid; ok = [bool]$res.ok; count = $list.Count; error = [string]$res.error; ops = $rows.ToArray() })
+  try {
+    $old = Read-JsonFile $script:cfg.adminFolderId ($RESULT_PREFIX + 'center.json')
+    if (-not $old.missing -and $old.appOnly -and $old.body.history) { foreach ($h in @($old.body.history)) { if ($h -and $hist.Count -lt 30) { [void]$hist.Add($h) } } }
   } catch { }
+  return (Save-Result 'center' @{ ok = [bool]$res.ok; history = $hist.ToArray() })
 }
 
 # ---------------------------------------------------------------- guards
@@ -314,7 +557,8 @@ function Tenant-Admins() {
 $script:userGuard = @{}
 # app admins, managers and extra protected accounts (Azure owners etc.) from the config
 function Is-Protected([string]$upn, [string]$mail) {
-  $list = @((Allowed-Editors)) + @((People 'protect'))
+  # trusted lists and the runner config lists together (protect more, never less)
+  $list = @((Allowed-Editors)) + @((People 'admins')) + @((People 'managers')) + @((People 'protect'))
   $a = Low $upn; $b = Low $mail
   return (($a -and $list -contains $a) -or ($b -and $list -contains $b))
 }
@@ -438,7 +682,7 @@ function Plan-Au($classes, $aus, [hashtable]$idOf, [hashtable]$admins, [string]$
 function Task-Au($inp) {
   $f = Read-JsonFile $script:cfg.adminFolderId $FILE_AU
   if ($f.missing) { return @{ ok = $false; error = 'want file missing' } }
-  if ((Allowed-Editors) -notcontains $f.by) { return @{ ok = $false; error = 'want file edited by someone who is not an admin or manager'; by = $f.by } }
+  if (-not (Who-Ok $f (Allowed-Editors))) { return @{ ok = $false; error = 'want file edited by someone who is not an admin or manager'; by = $f.by; rolesPending = (-not (Roles-Confirmed)); people = (Roles-Source) } }
   $w = $f.body
   $roleId = [string]$w.roleId
   if ($AU_ROLES -notcontains $roleId) { return @{ ok = $false; error = 'role not allowed' } }
@@ -528,6 +772,10 @@ function Task-Folder() {
   $res = @{ ok = $true; broke = $false; added = @(); removed = @(); failed = @() }
   $u = Sp-Call $site 'GET' ($item + '?$select=HasUniqueRoleAssignments') $null
   if ($u.s -ge 400 -or $u.s -eq 0) { return @{ ok = $false; error = ('item unreadable: ' + $u.e) } }
+  if (-not $u.b.HasUniqueRoleAssignments -and -not (Roles-Confirmed)) {
+    # still inheriting and the role list is not confirmed: breaking inheritance would drop every other admin and manager (v23)
+    return @{ ok = $true; rolesPending = $true; waitInherit = $true; heldRemove = 0; added = @(); removed = @(); failed = @(); people = (Roles-Source) }
+  }
   if (-not $u.b.HasUniqueRoleAssignments) {
     $b = Sp-Call $site 'POST' ($item + '/breakroleinheritance(copyRoleAssignments=false,clearSubscopes=true)') $null
     if ($b.s -ge 400 -or $b.s -eq 0) { return @{ ok = $false; error = ('break inheritance: ' + $b.e) } }
@@ -566,6 +814,12 @@ function Task-Folder() {
     if ($x.s -ge 400 -or $x.s -eq 0) { $res.failed += ('add ' + $mail + ': ' + $x.e); $addFailed = $true } else { $res.added += $mail }
   }
   if ($addFailed) { $res.heldRemove = @($drop).Count }
+  elseif (-not (Roles-Confirmed)) {
+    # role list not confirmed yet (missing or untrusted): add only, never remove (v22)
+    $res.heldRemove = @($drop).Count
+    $res.rolesPending = $true
+    $res.people = (Roles-Source)
+  }
   else {
     foreach ($r in $drop) {
       $who = ''
@@ -599,7 +853,8 @@ function Task-Graduates() {
   } catch { }
   $f = Read-JsonFile $script:cfg.adminFolderId $FILE_GRAD
   if ($f.missing) { return @{ ok = $true; note = 'no list'; items = $prevItems } }
-  if ((People 'admins') -notcontains $f.by) { return @{ ok = $false; error = 'graduate list edited by someone who is not an admin'; by = $f.by; items = $prevItems } }
+  $trustedAdmins = Trusted-Admins
+  if (-not (Who-Ok $f $trustedAdmins)) { return @{ ok = $false; error = 'graduate list edited by someone who is not an admin'; by = $f.by; items = $prevItems; rolesPending = (-not (Roles-Confirmed)); people = (Roles-Source) } }
   $studentRe = [string]$script:cfg.studentPattern
   if (-not $studentRe) { $studentRe = '^(?:\d{2}_)?\d{3,5}@' }
   $now = Kst
@@ -612,7 +867,7 @@ function Task-Graduates() {
     $blockOn = [string]$b.blockOn; $deleteOn = [string]$b.deleteOn
     if (-not ($blockOn -match '^\d{4}-\d{2}-\d{2}$') -or -not ($deleteOn -match '^\d{4}-\d{2}-\d{2}$')) { continue }
     # only batches an app admin approved
-    if ((People 'admins') -notcontains (Low ([string]$b.approvedByMail))) { continue }
+    if (-not (Same-Person ([string]$b.approvedByMail) $trustedAdmins)) { continue }
     # at least 7 days between blocking and deleting (checked here too, not only in the app); a bad date skips only this batch
     $minDelete = ''
     try { $minDelete = [DateTime]::ParseExact($blockOn, 'yyyy-MM-dd', $null).AddDays(7).ToString('yyyy-MM-dd'); [void][DateTime]::ParseExact($deleteOn, 'yyyy-MM-dd', $null) } catch { continue }
@@ -923,6 +1178,19 @@ function Task-Duty($inp) {
   try { if ($set.duty) { $pools = $set.duty.pool } } catch { }
   try { if ($set.files) { $links = $set.files.duty } } catch { }
   try { $hom = @(@($set.homonyms) | Where-Object { $_ -and $_.name -and $_.email }) } catch { $hom = @() }
+  # protected values from the role list win over the settings file (anyone can edit it): duty file links, name links (v21), duty teacher pools (v22)
+  $tg = $null
+  try { $tg = Trusted-Guard } catch { $tg = $null }
+  if ($tg) {
+    try { if (Has-Key $tg 'dutyFiles') { $links = $tg.dutyFiles } } catch { }
+    try { if (Has-Key $tg 'dutyPool') { $pools = $tg.dutyPool } } catch { }
+    try {
+      if (Has-Key $tg 'homonyms') {
+        $hk = @(@($tg.homonyms) | ForEach-Object { [string]$_ })
+        $hom = @($hom | Where-Object { $hk -contains (([string]$_.name).Trim() + [string][char]1 + (Low ([string]$_.email))) })
+      }
+    } catch { }
+  }
   $changes = New-Object System.Collections.ArrayList
   $skipped = New-Object System.Collections.ArrayList
   $kindErrors = New-Object System.Collections.ArrayList
@@ -1433,6 +1701,52 @@ function Member-Rule([string]$gid, [string]$uid) {
   return 'security group member must be a student'
 }
 
+# A new account's address must use a verified domain that the school already uses for accounts (not some other or unverified domain).
+# A verified domain that no account uses yet is allowed only when the admin confirmed that domain in the app (op field nd).
+$NEW_DOMAIN_WHY = 'no account uses this domain yet'
+$script:upnDomain = @{}
+function Upn-Guard([string]$upn, [string]$newOk) {
+  $u = Low $upn
+  $x = [regex]::Match($u, '^[a-z0-9._''-]+@([a-z0-9-]+(?:\.[a-z0-9-]+)+)\z')
+  if (-not $x.Success) { return 'bad userPrincipalName' }
+  if (Is-Protected $u $u) { return 'app admin or manager' }
+  $d = $x.Groups[1].Value
+  if (-not $script:upnDomain.ContainsKey($d)) { $script:upnDomain[$d] = (Upn-Domain-Why $d) }
+  $why = [string]$script:upnDomain[$d]
+  if ($why -eq $NEW_DOMAIN_WHY -and $newOk -and (Low $newOk) -eq $d) { return '' }
+  return $why
+}
+
+function Upn-Domain-Why([string]$d) {
+  $why = ''
+  $v = G 'GET' ('/domains/' + $d + '?$select=id,isVerified') $null
+  if ($v.s -eq 404) { $why = 'domain not in this tenant' }
+  elseif ($v.s -ge 400 -or $v.s -eq 0) { $why = 'domain unreadable: ' + $v.e }
+  elseif ($v.b.isVerified -ne $true) { $why = 'domain not verified' }
+  else {
+    $q = Invoke-Api 'GET' ($GRAPH + '/v1.0/users?$filter=endswith(userPrincipalName,''@' + $d + ''')&$count=true&$top=1&$select=id') $null $GRAPH @{ 'ConsistencyLevel' = 'eventual' }
+    if ($q.s -ge 400 -or $q.s -eq 0) { $why = 'domain use unreadable: ' + $q.e }
+    elseif (@($q.b.value).Count -eq 0) { $why = $NEW_DOMAIN_WHY }
+  }
+  return $why
+}
+
+# Group create binds: members follow the member rule (User-Guard); an owner may also be an app admin or manager (the person creating it)
+function Bind-Guard([string]$k, [string]$v) {
+  $m = [regex]::Match($v, ('^https://graph\.microsoft\.com/v1\.0/(?:users|directoryObjects)/' + $GUID + '\z'))
+  if (-not $m.Success) { return 'bad owner or member' }
+  $id = $m.Groups[1].Value
+  if ($k -eq 'owners@odata.bind') {
+    $u = G 'GET' ('/users/' + $id + '?$select=userPrincipalName,mail') $null
+    if ($u.s -lt 300 -and $u.s -gt 0) {
+      $list = Allowed-Editors
+      $a = Low ([string]$u.b.userPrincipalName); $b = Low ([string]$u.b.mail)
+      if (($a -and $list -contains $a) -or ($b -and $list -contains $b)) { return '' }
+    }
+  }
+  return (User-Guard $id)
+}
+
 # '' = allowed, else the reason. Pure apart from the guard lookups.
 function Check-Op($o) {
   $m = ([string]$o.m).ToUpper()
@@ -1470,14 +1784,15 @@ function Check-Op($o) {
   if ($p -eq '/users') {
     if ($m -ne 'POST') { return 'method not allowed' }
     foreach ($k in (Keys-Of $b)) { if ($CREATE_USER_KEYS -notcontains $k) { return ('field not allowed: ' + $k) } }
-    return ''
+    return (Upn-Guard ([string]$b.userPrincipalName) ([string]$o.nd))
   }
   if ($p -eq '/groups') {
     if ($m -ne 'POST') { return 'method not allowed' }
     foreach ($k in (Keys-Of $b)) { if ($CREATE_GROUP_KEYS -notcontains $k) { return ('field not allowed: ' + $k) } }
     if ($b.isAssignableToRole -eq $true) { return 'role-assignable group' }
     foreach ($k in @('owners@odata.bind', 'members@odata.bind')) {
-      foreach ($v in @($b.$k)) { if ($v -and -not ([string]$v -match ('^https://graph\.microsoft\.com/v1\.0/(?:users|directoryObjects)/' + $GUID + '\z'))) { return 'bad owner or member' } }
+      if (@($b.$k).Count -gt 20) { return 'too many owners or members' }
+      foreach ($v in @($b.$k)) { if ($v) { $why = Bind-Guard $k ([string]$v); if ($why) { return $why } } }
     }
     return ''
   }
@@ -1542,6 +1857,7 @@ function Task-Center($ops) {
 function Task-Check() {
   $me = Who-Am-I
   $res = @{ ok = $true; graphRoles = @($me.roles); site = ''; pim = 'ok' }
+  try { $res.people = [string](Trusted-People).source } catch { }
   try { [void](Tenant-Admins) } catch { $res.pim = [string]$_.Exception.Message; $res.ok = $false }
   try { $kids = G 'GET' ('/drives/' + $script:cfg.driveId + '/items/' + $script:cfg.adminFolderId + '/children?$select=name&$top=5') $null; if ($kids.s -ge 400 -or $kids.s -eq 0) { $res.folder = $kids.e; $res.ok = $false } else { $res.folder = 'ok' } } catch { $res.folder = [string]$_.Exception.Message; $res.ok = $false }
   try {
@@ -1591,7 +1907,8 @@ function Main() {
   }
   # the history saved with this result is proper UTF-8 now (Prev-History repaired it), so later runs skip the repair
   if ($Task -eq 'duty' -or $Task -eq 'roster') { $res.textFixed = $true }
-  if ($Task -ne 'center' -and $Task -ne 'check') { Save-Result $Task $res }
+  if ($Task -ne 'center' -and $Task -ne 'check') { $why = Save-Result $Task $res; if ($why) { $res.saveError = $why } }
+  if ($Task -eq 'center' -and $null -ne $res) { $why = Save-CenterLog $inp $res; if ($why) { $res.saveError = $why } }
   # the log stays in the result file; the job output carries only this run
   if (($Task -eq 'duty' -or $Task -eq 'roster') -and $res.history) { $res.Remove('history') }
   Out-Result $res
@@ -1612,6 +1929,10 @@ export const RUNBOOK_TEXT: { [k: string]: string } = {
   GRADE: '학년 ',
   CLASS: '반',
   FILESETTINGS: SETTINGS_FILE,
+  // 권한 명단(2.4.x, v19~v22): 앱과 같은 판 사슬(기본 관리자 판에서 시작, 그 뒤 관리자 판)로 관리자·M365 담당자 명단을 정한다.
+  // 기본 관리자는 실행기 설정의 defAdmin(앱이 배포된 구성에서 적음)을 먼저 쓰고, 없을 때만 이 값(R2C-12)
+  FILEROLES: ROLE_RECORD_FILE,
+  DEFADMIN: DEFAULT_CONFIG.feedbackEmail || '',
   TEACHER: TEACHER_SHEET,
   NAMEHEAD: '이름',
   DUTYKINDS: JSON.stringify(DUTY_KINDS.map((k) => ({ key: k.key, file: dutyFileOf(k) }))),

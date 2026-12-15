@@ -22,15 +22,91 @@ const CHUNK = 5 * 320 * 1024; // 320KiB 배수
 /** 잠깐 기다렸다 다시 보내면 되는 응답(요청 과다·일시 장애·파일 잠김) */
 const RETRY_STATUS = [423, 429, 502, 503, 504];
 const MAX_RETRY = 4;
-/** Retry-After가 아무리 커도 이 이상은 기다리지 않는다(초) */
+/** Retry-After가 없을 때 스스로 늘려 기다리는 시간의 상한(초) */
 const MAX_WAIT_SEC = 30;
+/** 서버가 Retry-After로 알려 준 대기의 상한(초). 대량 작업 throttling은 1~2분을 요구하기도 한다(E-13) */
+const MAX_RETRY_AFTER_SEC = 120;
 export const NETWORK_MSG = '인터넷 연결이 끊겼거나 서버에 닿지 않습니다. 연결을 확인하고 다시 시도해 주세요.';
+export const TIMEOUT_MSG = 'Microsoft 서버의 응답이 너무 늦어 기다리지 않고 멈췄습니다. 잠시 뒤 다시 해 주세요.';
 
-/** 다시 보내기 전 기다릴 시간(ms): Retry-After(초)를 따르되 상한을 둔다 */
-export function retryDelay(attempt: number, retryAfter?: string | null | undefined): number {
-  const n = Number(retryAfter);
-  const sec = retryAfter && isFinite(n) && n >= 0 ? n : 2 ** attempt;
-  return Math.min(sec, MAX_WAIT_SEC) * 1000;
+/**
+ * 요청 한도(A-15·E-13). Graph마다 따로 바꿀 수 있다(API 서버는 앞단 시간 제한이 있어 더 짧게).
+ * - requestMs: 요청 하나가 응답(머리글)을 줄 때까지 기다리는 시간. 넘으면 멈추고 'timeout' 오류(0이면 제한 없음)
+ * - chunkMs: 큰 파일 조각 하나를 올리는 데 기다리는 시간
+ * - maxRetry: 일시 오류(502·504·잠김·연결 끊김)에 다시 보내는 횟수
+ * - throttleRetry: 요청 과다(429·503)에 다시 보내는 횟수(대량 작업은 여러 번 쉬어 가야 함)
+ * - maxWaitSec: Retry-After를 따르는 한 번의 대기 상한(초)
+ * - throttleBudgetSec: 요청 하나가 요청 과다로 기다리는 시간의 합 상한(초). 넘으면 더 기다리지 않고 실패
+ */
+export interface IGraphLimits {
+  requestMs: number;
+  chunkMs: number;
+  maxRetry: number;
+  throttleRetry: number;
+  maxWaitSec: number;
+  throttleBudgetSec: number;
+}
+export const DEFAULT_GRAPH_LIMITS: IGraphLimits = {
+  requestMs: 120000,
+  chunkMs: 180000,
+  maxRetry: MAX_RETRY,
+  throttleRetry: 8,
+  maxWaitSec: MAX_RETRY_AFTER_SEC,
+  throttleBudgetSec: 300
+};
+
+/** call 한 번에만 쓰는 선택 */
+export interface ICallOpts {
+  /** 파일이 잠겨 있으면(423) 기다렸다 다시 보내지 않고 바로 실패(주간 계획 Word처럼 '닫고 다시' 안내가 나은 곳, W-6) */
+  noLockRetry?: boolean;
+  /** 이 요청만 응답 기다리는 시간(ms). 없으면 limits.requestMs */
+  timeoutMs?: number;
+}
+
+/**
+ * 다시 보내기 전 기다릴 시간(ms).
+ * Retry-After(초 또는 HTTP 날짜)가 있으면 그대로 따르되 maxSec(기본 120초)까지, 없으면 2^attempt초(30초까지).
+ */
+export function retryDelay(attempt: number, retryAfter?: string | null | undefined, maxSec: number = MAX_RETRY_AFTER_SEC): number {
+  const s = (retryAfter || '').trim();
+  let sec: number | undefined;
+  if (s) {
+    const n = Number(s);
+    if (isFinite(n) && n >= 0) sec = n;
+    else {
+      const at = Date.parse(s);
+      if (isFinite(at)) sec = Math.max(0, Math.ceil((at - Date.now()) / 1000));
+    }
+  }
+  if (sec === undefined) return Math.min(2 ** attempt, MAX_WAIT_SEC, maxSec) * 1000;
+  return Math.min(sec, maxSec) * 1000;
+}
+
+/** 시간 제한이 지나 멈춘 요청 표시 */
+class FetchTimeout extends Error {
+  constructor() {
+    super(TIMEOUT_MSG);
+    Object.setPrototypeOf(this, FetchTimeout.prototype);
+  }
+}
+
+/** fetch에 시간 제한을 둔다(응답 머리글이 ms 안에 오지 않으면 끊고 FetchTimeout). ms가 0이거나 AbortController가 없으면 그냥 fetch */
+export async function timedFetch(url: string, init: RequestInit, ms: number): Promise<Response> {
+  if (!(ms > 0) || typeof AbortController === 'undefined') return fetch(url, init);
+  const ac = new AbortController();
+  let timedOut = false;
+  const t = setTimeout(() => {
+    timedOut = true;
+    ac.abort();
+  }, ms);
+  try {
+    return await fetch(url, { ...init, signal: ac.signal });
+  } catch (e) {
+    if (timedOut && ac.signal.aborted && (e as { name?: string } | undefined)?.name === 'AbortError') throw new FetchTimeout();
+    throw e;
+  } finally {
+    clearTimeout(t);
+  }
 }
 
 export interface IDriveItem {
@@ -39,6 +115,8 @@ export interface IDriveItem {
   webUrl: string;
   size?: number;
   lastModifiedDateTime?: string;
+  /** 마지막으로 고친 분(SharePoint가 적는 값: 연수 확인 파일처럼 누가 썼는지 확인할 때) */
+  lastModifiedBy?: { user?: { email?: string; displayName?: string } };
   folder?: { childCount: number };
   file?: { mimeType: string };
   '@microsoft.graph.downloadUrl'?: string;
@@ -104,7 +182,14 @@ export class Graph {
   /** 테스트 환경에서 쓰기 호출을 거르는 안전장치(처음 쓸 때 만든다) */
   private guard: TestGuard | undefined;
 
-  constructor(private tokenProvider: ITokenProvider) {}
+  /** 요청 한도(시간 제한·다시 보내기). 바꾸려면 만들 때 넘기거나 이 값을 고친다 */
+  public limits: IGraphLimits;
+  /** 요청 과다·잠김으로 잠시 기다릴 때 알림(진행 표시용, 초·상태 번호) */
+  public onWait: ((sec: number, status: number) => void) | undefined;
+
+  constructor(private tokenProvider: ITokenProvider, limits?: Partial<IGraphLimits>) {
+    this.limits = { ...DEFAULT_GRAPH_LIMITS, ...(limits || {}) };
+  }
 
   private testGuard(): TestGuard {
     if (!this.guard) this.guard = new TestGuard((p) => this.call('GET', p));
@@ -121,22 +206,36 @@ export class Graph {
    * SharePoint REST 호출(파일 권한 바꾸기처럼 Graph에 없는 것).
    * 웹 버전은 Entra 앱에 SharePoint 위임 권한 AllSites.FullControl(관리자 동의)이 있어야 한다.
    */
-  public async sp<T>(siteUrl: string, method: string, path: string, body?: unknown, extra?: Record<string, string>): Promise<T> {
+  public async sp<T>(siteUrl: string, method: string, path: string, body?: unknown, extra?: Record<string, string>, silent?: boolean): Promise<T> {
     if (isTestEnv() && method.toUpperCase() !== 'GET') await this.testGuard().checkSp(method, path, (p) => this.sp(siteUrl, 'GET', p));
     const origin = new URL(siteUrl).origin;
-    const token = this.tokenProvider.getTokenFor
-      ? await this.tokenProvider.getTokenFor([`${origin}/AllSites.FullControl`])
-      : await this.tokenProvider.getToken(origin);
-    const res = await fetch(`${siteUrl.replace(/\/$/, '')}/_api/${path}`, {
-      method,
-      headers: {
-        Authorization: `Bearer ${token}`,
-        Accept: 'application/json;odata=nometadata',
-        ...(body !== undefined ? { 'Content-Type': 'application/json;odata=nometadata' } : {}),
-        ...(extra || {})
-      },
-      body: body !== undefined ? JSON.stringify(body) : undefined
-    });
+    const scope = [`${origin}/AllSites.FullControl`];
+    // silent: 동의 창을 띄우지 않는다(이미 동의된 경우에만, 화면을 보다가 갑자기 창이 뜨면 안 되는 호출)
+    let token: string;
+    if (silent && this.tokenProvider.getTokenSilentFor) token = await this.tokenProvider.getTokenSilentFor(scope);
+    else if (silent && this.tokenProvider.getTokenFor) throw new GraphError(403, '동의 창 없이 SharePoint 권한을 받을 수 없습니다.');
+    else if (this.tokenProvider.getTokenFor) token = await this.tokenProvider.getTokenFor(scope);
+    else token = await this.tokenProvider.getToken(origin);
+    let res: Response;
+    try {
+      res = await timedFetch(
+        `${siteUrl.replace(/\/$/, '')}/_api/${path}`,
+        {
+          method,
+          headers: {
+            Authorization: `Bearer ${token}`,
+            Accept: 'application/json;odata=nometadata',
+            ...(body !== undefined ? { 'Content-Type': 'application/json;odata=nometadata' } : {}),
+            ...(extra || {})
+          },
+          body: body !== undefined ? JSON.stringify(body) : undefined
+        },
+        this.limits.requestMs
+      );
+    } catch (e) {
+      if (e instanceof FetchTimeout) throw new GraphError(0, TIMEOUT_MSG, 'timeout');
+      throw new GraphError(0, NETWORK_MSG, 'network');
+    }
     if (!res.ok) {
       let msg = `${res.status} ${res.statusText}`;
       try {
@@ -157,7 +256,20 @@ export class Graph {
     return !!this.tokenProvider.getTokenFor;
   }
 
-  /** 진단용: 토큰에 들어 있는 위임 권한(scp) 목록 */
+  /**
+   * 추가 권한을 지금 받아 둔다(필요하면 동의 창). 단추를 누르자마자(다른 await 전에) 불러, 브라우저가 동의 창을
+   * '사용자 동작 없는 팝업'으로 막지 않게 한다(R4C-8). 받은 토큰은 MSAL이 기억해 뒤 호출은 조용히 받는다.
+   * 거절·창 닫기 등은 그대로 오류로(화면이 까닭을 보임). 동의 창을 띄울 수 없는 곳(SharePoint 웹파트)에서는 아무것도 하지 않는다.
+   */
+  public async askScopes(scopes: string[]): Promise<void> {
+    if (!this.tokenProvider.getTokenFor) return;
+    await this.tokenProvider.getTokenFor(scopes);
+  }
+
+  /**
+   * 진단용: 토큰에 들어 있는 위임 권한(scp) 목록. 못 받으면 빈 목록.
+   * 화면을 열기만 해도 부르는 곳(관리 › 점검)에서는 silentScopes로 불러 동의 창이 뜨지 않게 한다(R4C-8·R4F-5).
+   */
   public async grantedScopes(scopes?: string[]): Promise<string[]> {
     try {
       const t = await this.token(scopes);
@@ -178,7 +290,8 @@ export class Graph {
     headers?: Record<string, string>,
     scopes?: string[],
     /** 파일 내용처럼 JSON이어도 그대로(ArrayBuffer) 받기 */
-    raw?: boolean
+    raw?: boolean,
+    opts?: ICallOpts
   ): Promise<T> {
     let url = path.indexOf('https://') === 0 ? path : GRAPH + path;
     if (isTestEnv() && method.toUpperCase() !== 'GET') {
@@ -217,6 +330,9 @@ export class Graph {
     const retryable = (st: number): boolean =>
       !sessionOp && (idempotent ? RETRY_STATUS.indexOf(st) >= 0 : st === 423 || st === 429 || st === 503);
     let refreshed = false;
+    const L = this.limits;
+    /** 요청 과다로 기다린 시간의 합(초) */
+    let throttled = 0;
     for (let attempt = 0; ; attempt++) {
       // 토큰은 매번 새로 받는다(오래 기다리는 사이 만료될 수 있음)
       const token = await this.token(scopes, refreshed && attempt > 0);
@@ -225,9 +341,16 @@ export class Graph {
       const sessHeader: Record<string, string> = autoSid ? { 'workbook-session-id': autoSid } : {};
       let res: Response;
       try {
-        res = await fetch(url, { method, headers: { Authorization: `Bearer ${token}`, ...extraHeaders, ...sessHeader }, body: payload });
-      } catch {
-        if (idempotent && attempt < MAX_RETRY) {
+        res = await timedFetch(
+          url,
+          { method, headers: { Authorization: `Bearer ${token}`, ...extraHeaders, ...sessHeader }, body: payload },
+          // 파일을 올리는 요청(본문이 파일)은 보내는 데도 시간이 걸려 조각 하나만큼 기다린다
+          opts && opts.timeoutMs !== undefined ? opts.timeoutMs : payload !== undefined && typeof payload !== 'string' ? L.chunkMs : L.requestMs
+        );
+      } catch (e) {
+        // 시간 제한: 다시 보내지 않는다(같은 시간을 또 기다리게 됨. 쓰기는 서버가 처리했을 수도 있음)
+        if (e instanceof FetchTimeout) throw new GraphError(0, TIMEOUT_MSG, 'timeout');
+        if (idempotent && attempt < L.maxRetry) {
           await sleep(retryDelay(attempt));
           continue;
         }
@@ -238,9 +361,22 @@ export class Graph {
         refreshed = true;
         continue;
       }
-      if (retryable(res.status) && attempt < MAX_RETRY) {
-        await sleep(retryDelay(attempt, res.headers.get('Retry-After')));
-        continue;
+      if (retryable(res.status) && !(res.status === 423 && opts && opts.noLockRetry)) {
+        // 요청 과다(429·503)는 Retry-After를 따라 더 여러 번(합계 상한까지), 그 밖의 일시 오류는 maxRetry번
+        const throttle = res.status === 429 || res.status === 503;
+        const ms = retryDelay(attempt, res.headers.get('Retry-After'), L.maxWaitSec);
+        if (attempt < (throttle ? Math.max(L.throttleRetry, L.maxRetry) : L.maxRetry) && (!throttle || throttled * 1000 + ms <= L.throttleBudgetSec * 1000)) {
+          if (throttle) throttled += ms / 1000;
+          if (this.onWait) {
+            try {
+              this.onWait(Math.round(ms / 1000), res.status);
+            } catch {
+              /* 알림 실패는 무시 */
+            }
+          }
+          await sleep(ms);
+          continue;
+        }
       }
       if (!res.ok) {
         let msg = `${res.status} ${res.statusText}`;
@@ -297,7 +433,7 @@ export class Graph {
     const out: IDriveItem[] = [];
     let next: string | undefined =
       `/drives/${driveId}/items/${itemId}/children?$top=200` +
-      '&$select=id,name,webUrl,size,lastModifiedDateTime,folder,file,@microsoft.graph.downloadUrl';
+      '&$select=id,name,webUrl,size,eTag,lastModifiedDateTime,lastModifiedBy,folder,file,@microsoft.graph.downloadUrl';
     while (next) {
       const page: { value: IDriveItem[]; '@odata.nextLink'?: string } = await this.call('GET', next);
       out.push(...page.value);
@@ -315,7 +451,7 @@ export class Graph {
     if (url) {
       // 사내망·CORS 등으로 downloadUrl이 막히면(fetch 예외) Graph content API로 다시 받는다
       try {
-        const res = await fetch(url);
+        const res = await timedFetch(url, {}, this.limits.requestMs);
         if (res.ok) return await res.arrayBuffer();
       } catch {
         /* 아래 대체 경로 */
@@ -332,24 +468,38 @@ export class Graph {
     driveId: string,
     path: string,
     data: ArrayBuffer,
-    conflict: 'rename' | 'replace' | 'fail' = 'rename'
+    conflict: 'rename' | 'replace' | 'fail' = 'rename',
+    opts?: ICallOpts
   ): Promise<IDriveItem> {
     const p = encodePath('/' + path);
     if (data.byteLength <= SIMPLE_UPLOAD_LIMIT) {
       return this.call<IDriveItem>(
         'PUT',
         `/drives/${driveId}/root:${p}:/content?@microsoft.graph.conflictBehavior=${conflict}`,
-        data
+        data,
+        undefined,
+        undefined,
+        undefined,
+        opts
       );
     }
-    const session = await this.call<{ uploadUrl: string }>('POST', `/drives/${driveId}/root:${p}:/createUploadSession`, {
-      item: { '@microsoft.graph.conflictBehavior': conflict }
-    });
-    return this.uploadChunks(session.uploadUrl, data);
+    const session = await this.call<{ uploadUrl: string }>(
+      'POST',
+      `/drives/${driveId}/root:${p}:/createUploadSession`,
+      {
+        item: { '@microsoft.graph.conflictBehavior': conflict }
+      },
+      undefined,
+      undefined,
+      undefined,
+      opts
+    );
+    return this.uploadChunks(session.uploadUrl, data, opts);
   }
 
   /** 업로드 세션으로 큰 파일을 나눠 올린다(조각마다 몇 번 다시 시도, 끝내 실패하면 세션을 지운다) */
-  private async uploadChunks(uploadUrl: string, data: ArrayBuffer): Promise<IDriveItem> {
+  private async uploadChunks(uploadUrl: string, data: ArrayBuffer, opts?: ICallOpts): Promise<IDriveItem> {
+    const L = this.limits;
     let result: IDriveItem | undefined;
     try {
       for (let start = 0; start < data.byteLength; start += CHUNK) {
@@ -357,12 +507,18 @@ export class Graph {
         for (let attempt = 0; ; attempt++) {
           let res: Response | undefined;
           try {
-            res = await fetch(uploadUrl, {
-              method: 'PUT',
-              headers: { 'Content-Range': `bytes ${start}-${end - 1}/${data.byteLength}` },
-              body: data.slice(start, end)
-            });
-          } catch {
+            res = await timedFetch(
+              uploadUrl,
+              {
+                method: 'PUT',
+                headers: { 'Content-Range': `bytes ${start}-${end - 1}/${data.byteLength}` },
+                body: data.slice(start, end)
+              },
+              L.chunkMs
+            );
+          } catch (e) {
+            // 조각이 시간 안에 안 올라가면 멈춘다(같은 조각을 또 오래 기다리지 않게)
+            if (e instanceof FetchTimeout) throw new GraphError(0, TIMEOUT_MSG, 'timeout');
             res = undefined;
           }
           if (res && res.ok) {
@@ -370,8 +526,9 @@ export class Graph {
             break;
           }
           const status = res ? res.status : 0;
-          if ((status === 0 || RETRY_STATUS.indexOf(status) >= 0 || status === 500) && attempt < MAX_RETRY) {
-            await sleep(retryDelay(attempt, res && res.headers.get('Retry-After')));
+          const lockStop = status === 423 && !!opts && !!opts.noLockRetry;
+          if (!lockStop && (status === 0 || RETRY_STATUS.indexOf(status) >= 0 || status === 500) && attempt < L.maxRetry) {
+            await sleep(retryDelay(attempt, res && res.headers.get('Retry-After'), L.maxWaitSec));
             continue;
           }
           throw new GraphError(status, status ? `큰 파일 올리기 실패 (${status})` : NETWORK_MSG, status ? undefined : 'network');
@@ -699,13 +856,9 @@ export class Graph {
     return this.call<ArrayBuffer>('GET', `/drives/${driveId}/items/${folderId}:${encodePath('/' + rel)}:/content`, undefined, undefined, undefined, true);
   }
 
-  /** 폴더 안 상대 경로에 저장(중간 폴더는 자동 생성) */
-  public async uploadAt(driveId: string, folderId: string, rel: string, data: ArrayBuffer): Promise<IDriveItem> {
-    return this.call<IDriveItem>(
-      'PUT',
-      `/drives/${driveId}/items/${folderId}:${encodePath('/' + rel)}:/content?@microsoft.graph.conflictBehavior=replace`,
-      data
-    );
+  /** 폴더 안 상대 경로에 저장(같은 이름이면 바꿈, 중간 폴더는 자동 생성, 4MB가 넘으면 나눠 올림: W-13) */
+  public async uploadAt(driveId: string, folderId: string, rel: string, data: ArrayBuffer, opts?: ICallOpts): Promise<IDriveItem> {
+    return this.uploadIn(driveId, folderId, rel, data, 'replace', opts);
   }
 
   /** 폴더 안 상대 경로에 파일 올리기(4MB가 넘으면 나눠 올림, 중간 폴더는 자동 생성) */
@@ -714,35 +867,48 @@ export class Graph {
     folderId: string,
     rel: string,
     data: ArrayBuffer,
-    conflict: 'rename' | 'replace' | 'fail' = 'rename'
+    conflict: 'rename' | 'replace' | 'fail' = 'rename',
+    opts?: ICallOpts
   ): Promise<IDriveItem> {
     const p = `/drives/${driveId}/items/${folderId}:${encodePath('/' + rel)}`;
-    if (data.byteLength <= SIMPLE_UPLOAD_LIMIT) return this.call<IDriveItem>('PUT', `${p}:/content?@microsoft.graph.conflictBehavior=${conflict}`, data);
-    const session = await this.call<{ uploadUrl: string }>('POST', `${p}:/createUploadSession`, {
-      item: { '@microsoft.graph.conflictBehavior': conflict }
-    });
-    return this.uploadChunks(session.uploadUrl, data);
+    if (data.byteLength <= SIMPLE_UPLOAD_LIMIT)
+      return this.call<IDriveItem>('PUT', `${p}:/content?@microsoft.graph.conflictBehavior=${conflict}`, data, undefined, undefined, undefined, opts);
+    const session = await this.call<{ uploadUrl: string }>(
+      'POST',
+      `${p}:/createUploadSession`,
+      {
+        item: { '@microsoft.graph.conflictBehavior': conflict }
+      },
+      undefined,
+      undefined,
+      undefined,
+      opts
+    );
+    return this.uploadChunks(session.uploadUrl, data, opts);
   }
 
   /**
    * 있는 파일의 내용만 바꾼다(주소·공유·버전 기록은 그대로, 4MB가 넘으면 나눠 올림).
    * ifMatch: 이 판(eTag)일 때만 바꾼다(그사이 누가 고쳤으면 412). 그 파일의 엑셀 세션을 닫는 중이면 닫힌 뒤에 쓴다
    */
-  public async replaceContent(driveId: string, itemId: string, data: ArrayBuffer, ifMatch?: string): Promise<IDriveItem> {
+  public async replaceContent(driveId: string, itemId: string, data: ArrayBuffer, ifMatch?: string, opts?: ICallOpts): Promise<IDriveItem> {
     const closing = this.wbClosing[itemId];
     if (closing) await closing;
     const p = `/drives/${driveId}/items/${itemId}`;
     const headers = ifMatch ? { 'If-Match': ifMatch } : undefined;
-    if (data.byteLength <= SIMPLE_UPLOAD_LIMIT) return this.call<IDriveItem>('PUT', `${p}/content`, data, headers);
+    if (data.byteLength <= SIMPLE_UPLOAD_LIMIT) return this.call<IDriveItem>('PUT', `${p}/content`, data, headers, undefined, undefined, opts);
     const session = await this.call<{ uploadUrl: string }>(
       'POST',
       `${p}/createUploadSession`,
       {
         item: { '@microsoft.graph.conflictBehavior': 'replace' }
       },
-      headers
+      headers,
+      undefined,
+      undefined,
+      opts
     );
-    return this.uploadChunks(session.uploadUrl, data);
+    return this.uploadChunks(session.uploadUrl, data, opts);
   }
 
   public async createFolderIn(driveId: string, parentId: string, name: string): Promise<IDriveItem> {
@@ -927,8 +1093,9 @@ export function friendlyError(e: unknown): string {
   const err = e as { status?: number; message?: string; code?: string };
   const raw = (err && err.message) || String(e);
   const st = err && err.status;
+  if (err && err.code === 'timeout') return TIMEOUT_MSG;
   if (st === 0 || (err && err.code === 'network') || /Failed to fetch|NetworkError|Load failed/i.test(raw)) return NETWORK_MSG;
-  if (st === 401) return '로그인이 만료되었습니다. 앱을 새로 고치거나 다시 로그인해 주세요.';
+  if (st === 401) return '로그인이 만료되었습니다. 앱을 닫았다 다시 열거나 다시 로그인해 주세요.';
   // 앱이 상태 번호와 함께 다 적어 둔 한국어 안내(통합 자료 404 등)는 그대로 보인다
   if ((err as { plain?: boolean }).plain && /[가-힣]/.test(raw)) return raw;
   // 영어 원문(Access denied 등)은 선생님께 보이지 않고, 앱이 만든 한국어 설명만 덧붙인다

@@ -16,6 +16,10 @@ import {
   missingFields,
   parseInputSheet,
   postToChannel,
+  bannerRejected,
+  listChannels,
+  listMyTeams,
+  refillAfterRecheck,
   studentsByName,
   toIso,
   tooLongFields,
@@ -76,7 +80,8 @@ class FakeBook {
 
   private sheetOf(path: string): string {
     const m = /worksheets\/([^/?]+)/.exec(path);
-    return m ? decodeURIComponent(m[1]).replace(/''/g, "'") : '';
+    // 경로 조각의 시트 이름은 그대로(작은따옴표를 겹쳐 쓰지 않음, E-37)
+    return m ? decodeURIComponent(m[1]) : '';
   }
 
   public async resolveShare(): Promise<{
@@ -538,11 +543,12 @@ describe('학적변동 오류 상황: 시트·날짜·열', () => {
     expect((await mk(b).load()).sheet).toBe('2027학년도 학적변동');
   });
 
-  it('21 입력표가 가득 찬 경우 안내', async () => {
+  it('21 입력표 끝까지 차면 안내(E-36 뒤로는 쓴 끝에서 100줄 더 늘어나므로 끝을 줄여 시험)', async () => {
     const b = new FakeBook();
     for (let r = 3; r <= 300; r++) b.put(SHEET, r, ['전입', 10101, 'x' + r, null, null, null, null, 46084]);
     const s = mk(b);
-    await s.load();
+    const book = await s.load();
+    book.lastRow = 300;
     await expect(s.add(ent({}))).rejects.toThrow(/가득 찼습니다/);
   });
 
@@ -953,11 +959,18 @@ describe('1.62 검토 1회차 학적변동 공개 범위(I3·D)', () => {
     expect(hiddenFieldsNote(['reason'])).toBe('세부사유는 담당자만 볼 수 있게 설정되어 있습니다.');
     expect(hiddenFieldsNote([])).toBe('');
   });
-  it('화면: 숨기는 칸은 store.hide로 읽을 때부터 비우고, 공개 범위가 바뀌면 다시 읽는다', () => {
-    const view = fs.readFileSync(path.join(__dirname, '../../../../src/webparts/reportSorter/components/EnrollmentView.tsx'), 'utf8');
-    expect(view).toMatch(/store\.hide = hidden;/);
-    expect(view).toMatch(/\[store, hiddenKey\]/);
-    expect(view).toMatch(/hiddenFieldsNote\(props\.hidden\)/);
+  it('같은 저장소에서 공개 범위가 바뀌어 다시 읽으면 그때부터 비우고, 풀리면 다시 보인다', async () => {
+    const b = new FakeBook();
+    const s = mk(b);
+    await s.load();
+    await s.add(ent({ birth: '2010-05-06', reason: '이사' }));
+    expect((await s.load()).rows.find((x) => x.id === '10307')!.reason).toBe('이사');
+    s.hide = ['reason'];
+    const hidden = (await s.load()).rows.find((x) => x.id === '10307')!;
+    expect(hidden.reason).toBe('');
+    expect(hidden.birth).toBe('2010-05-06');
+    s.hide = [];
+    expect((await s.load()).rows.find((x) => x.id === '10307')!.reason).toBe('이사');
   });
 });
 
@@ -1019,5 +1032,124 @@ describe('1.70.0 우리 반 자동 반영: 올해 학년도 시트만 읽기(사
     expect(src).toMatch(/\.load\(undefined, \{ year \}\)/);
     expect(src).toMatch(/setEnrollState\('noYear'\)/);
     expect(src).toMatch(/시트가 아직 없어 전입·전출을 반영하지 않습니다/);
+  });
+});
+
+// ---------------------------------------------------------------- 3회차 g6: E-34 다시 입력, E-35~E-39
+
+describe('3회차 E-34 다시 확인에서 기록되지 않았으면 적었던 내용을 다시 채운다', () => {
+  const blank = ent({ kind: '전입', id: '', name: '', birth: '', from: '', to: '대진고', outDate: '', inDate: '2026-12-14', reason: '', neis: '', teacher: '' });
+  it('빈 입력 칸이면 쓴 내용, 같은 학생을 적는 중이면 지금 칸을 살려 합침, 다른 학생이면 덮지 않음', () => {
+    const wrote = ent({ id: '10307', name: '신입생', reason: '이사' });
+    expect(refillAfterRecheck(blank, wrote, blank)).toEqual(wrote);
+    expect(refillAfterRecheck({ ...blank, kind: '전출', inDate: '2026-12-01' }, wrote, blank)).toEqual(wrote);
+    expect(refillAfterRecheck({ ...wrote, reason: '고친 사유' }, wrote, blank)!.reason).toBe('고친 사유');
+    expect(refillAfterRecheck({ ...blank, id: '20101', name: '다른학생' }, wrote, blank)).toBeUndefined();
+    expect(refillAfterRecheck(blank, undefined, blank)).toBeUndefined();
+  });
+  it('확인 못 한 줄의 내용을 꺼낼 수 있고, 다시 확인에서 빈 줄이면 그 줄을 다시 쓸 수 있다', async () => {
+    const b = new FakeBook();
+    b.staleWithoutSession = true;
+    b.noSession = true;
+    const s = mk(b);
+    s.readbackWait = 1;
+    await s.load();
+    const row = await s.add(ent({ id: '10430', name: '테스트3' }));
+    expect(s.isUnverified(row)).toBe(true);
+    const wrote = s.unverifiedEntry(row)!;
+    expect(wrote.id).toBe('10430');
+    // 꺼낸 것은 사본(고쳐도 저장소 쪽은 그대로)
+    wrote.name = '바뀜';
+    expect(s.unverifiedEntry(row)!.name).toBe('테스트3');
+    // 엑셀에서 그 줄이 사라졌다(다른 분이 지움)
+    b.put(SHEET, row, []);
+    b.staleWithoutSession = false;
+    expect(await s.recheck(row)).toBe('empty');
+    expect(s.unverifiedEntry(row)).toBeUndefined();
+    expect(s.book!.rows.some((r) => r.row === row)).toBe(false);
+  });
+});
+
+describe('3회차 E-35·E-36·E-37 엑셀 세션·끝 행·시트 이름', () => {
+  it('E-35 세션을 못 열면 세션 없이 쓰되 한 줄 알린다', async () => {
+    const b = new FakeBook();
+    b.noSession = true;
+    const s = mk(b);
+    await s.load();
+    await s.add(ent({}));
+    expect(s.takeWarnings().join()).toMatch(/세션을 열지 못해/);
+  });
+  it('E-35 세션이 열리면 알림 없음', async () => {
+    const b = new FakeBook();
+    const s = mk(b);
+    await s.load();
+    await s.add(ent({}));
+    expect(s.takeWarnings().join()).not.toMatch(/세션을 열지 못해/);
+  });
+  it('E-36 298건을 넘게 써 있어도 그 뒤 줄에 이어 쓴다', async () => {
+    const b = new FakeBook();
+    for (let r = 3; r <= 302; r++) b.put(SHEET, r, ['전입', 10000 + r, `학생${r}`, null, null, '대진고', null, 46084, null, null, null]);
+    const s = mk(b);
+    const book = await s.load();
+    expect(book.lastRow).toBeGreaterThan(302);
+    expect(await s.add(ent({ id: '20301', name: '늦은전입' }))).toBe(303);
+  });
+  it("E-37 이름에 작은따옴표가 있는 시트도 찾는다", async () => {
+    const name = "2026학년도 학적변동(교무's)";
+    const b = new FakeBook(name);
+    const s = mk(b);
+    const book = await s.load(name);
+    expect(book.sheet).toBe(name);
+    await s.add(ent({}));
+    expect(b.rowVals(name, 3)[2]).toBe('신입생');
+  });
+});
+
+describe('3회차 E-38·E-39 팀·채널 목록, 채널 글 400', () => {
+  type Pages = { [path: string]: { value: { id: string; displayName: string }[]; next?: string } };
+  const pager = (pages: Pages): { seen: string[]; call: <T>(m: string, p: string) => Promise<T> } => ({
+    seen: [] as string[],
+    call<T>(m: string, p: string): Promise<T> {
+      this.seen.push(p);
+      const pg = pages[p];
+      if (!pg) return Promise.reject(new GraphError(404, 'nf'));
+      return Promise.resolve({ value: pg.value, ...(pg.next ? { '@odata.nextLink': pg.next } : {}) } as unknown as T);
+    }
+  });
+  it('E-38 다음 쪽까지 모두 읽는다', async () => {
+    const g = pager({
+      '/me/joinedTeams?$select=id,displayName': { value: [{ id: 't2', displayName: '나팀' }], next: 'https://graph.microsoft.com/v1.0/me/joinedTeams?$skiptoken=2' },
+      'https://graph.microsoft.com/v1.0/me/joinedTeams?$skiptoken=2': { value: [{ id: 't1', displayName: '가팀' }] },
+      '/teams/t1/channels?$select=id,displayName': { value: [{ id: 'c1', displayName: '일반' }], next: 'p2' },
+      p2: { value: [{ id: 'c2', displayName: '공지' }] }
+    });
+    expect((await listMyTeams(g as never)).map((t) => t.id)).toEqual(['t1', 't2']);
+    expect((await listChannels(g as never, 't1')).map((t) => t.id)).toEqual(['c1', 'c2']);
+  });
+  it('E-39 권한·채널 문제 400은 서식을 바꿔 다시 올리지 않는다', async () => {
+    expect(bannerRejected(new GraphError(400, 'Invalid attachment content'))).toBe(true);
+    expect(bannerRejected(new GraphError(400, 'Forbidden: user does not have permission'))).toBe(false);
+    expect(bannerRejected(new GraphError(400, 'Channel not found', 'NotFound'))).toBe(false);
+    expect(bannerRejected(new GraphError(403, 'x'))).toBe(false);
+    const bodies: unknown[] = [];
+    const g = {
+      call: async (_m: string, _p: string, body: unknown): Promise<unknown> => {
+        bodies.push(body);
+        throw new GraphError(400, 'Thread is archived', 'BadRequest');
+      }
+    } as unknown as Graph;
+    await expect(postToChannel(g, { teamId: 't', channelId: 'c', teamName: '', channelName: '' }, '<p>x</p>', { title: '알림' })).rejects.toMatchObject({ status: 400 });
+    expect(bodies).toHaveLength(1);
+    // 서식 때문이면 단순한 형식으로 한 번 더
+    const bodies2: unknown[] = [];
+    const g2 = {
+      call: async (_m: string, _p: string, body: unknown): Promise<unknown> => {
+        bodies2.push(body);
+        if (bodies2.length === 1) throw new GraphError(400, 'Invalid attachment content');
+        return {};
+      }
+    } as unknown as Graph;
+    expect(await postToChannel(g2, { teamId: 't', channelId: 'c', teamName: '', channelName: '' }, '<p>x</p>', { title: '알림' })).toBe('plain');
+    expect(bodies2).toHaveLength(2);
   });
 });

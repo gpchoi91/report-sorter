@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { DefaultButton, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
-import { Graph } from '../services/graph';
+import { Graph, friendlyError } from '../services/graph';
 import { IAppData } from '../services/config';
 import { audit } from '../services/audit';
 import { isTestEnv } from '../services/env';
@@ -22,7 +22,7 @@ import {
   summarize,
   undoOps
 } from '../services/exoRunner';
-import { loadRunnerConfig, refreshRun, runMailOps } from '../services/exoRunnerStore';
+import { loadRunLog, loadRunnerConfig, refreshRun, runMailOps, unfinishedRuns } from '../services/exoRunnerStore';
 import { ConfirmRun, ScriptBox, Upn } from './M365Parts';
 import { useLeaveGuard } from './useLeaveGuard';
 
@@ -33,12 +33,41 @@ export function useRunnerConfig(graph: Graph, app: Pick<IAppData, 'settingsLoc'>
     let alive = true;
     loadRunnerConfig(graph, app.settingsLoc)
       .then((cfg) => alive && setState({ cfg, loading: false }))
-      .catch((e) => alive && setState({ loading: false, error: String((e as Error).message || e) }));
+      .catch((e) => alive && setState({ loading: false, error: friendlyError(e) }));
     return () => {
       alive = false;
     };
   }, [graph, app.settingsLoc]);
   return state;
+}
+
+/**
+ * 끝나지 않은 메일 그룹 실행 알림(E-17): 여러 묶음으로 나눈 실행에서 화면을 닫으면 남은 묶음이 시작되지 않아
+ * 반만 반영된 채 남는다. 관리센터를 열 때 한 줄로 알려 이어서 하게 한다(실행기 기록을 못 읽으면 아무것도 안 그림)
+ */
+export function UnfinishedMailRuns(p: { graph: Graph; app: Pick<IAppData, 'settingsLoc'> }): React.ReactElement {
+  const [list, setList] = React.useState<IMailRunRec[]>([]);
+  React.useEffect(() => {
+    let alive = true;
+    loadRunnerConfig(p.graph, p.app.settingsLoc)
+      .then((cfg) => (cfg ? loadRunLog(p.graph, p.app.settingsLoc) : undefined))
+      .then((log) => alive && log && setList(unfinishedRuns(log)))
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [p.graph, p.app.settingsLoc]);
+  if (!list.length) return <></>;
+  return (
+    <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { margin: '6px 0' }, text: { wordBreak: 'keep-all' } }}>
+      끝나지 않은 메일 그룹 실행이 {list.length}건 있습니다(남은 묶음을 시작하지 않아 일부만 반영됨):{' '}
+      {list
+        .slice(0, 3)
+        .map((r) => `${r.title}(${r.at.slice(0, 10)} ${r.by})`)
+        .join(', ')}
+      {list.length > 3 ? ` 외 ${list.length - 3}건` : ''}. ⚙️ 관리 › 실행기 자동 작업 › 실행 기록에서 &apos;남은 것 이어서 하기&apos;를 눌러 주세요.
+    </MessageBar>
+  );
 }
 
 /** 이 화면(웹 버전)에서 실행기를 쓸 수 있는지: Azure 권한 동의를 받을 수 있어야 함 */
@@ -154,7 +183,7 @@ interface IBoxProps {
   confirmLines?: string[];
 }
 
-const errText = (e: unknown): string => String((e as Error).message || e);
+const errText = (e: unknown): string => friendlyError(e);
 
 /**
  * 메일 그룹 회원 바꾸기 상자(1.91.0): 실행기가 설정돼 있으면 '앱에서 바로 바꾸기' 단추,

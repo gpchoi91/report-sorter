@@ -42,7 +42,8 @@ import {
   clampText,
   noEmailPeople,
   unresolvedAdmins, effectiveAdmins, m365Managers } from '../services/config';
-import { Graph, friendlyError } from '../services/graph';
+import { RolesPanel } from './AdminRoles';
+import { Graph, friendlyError, silentScopes } from '../services/graph';
 import { isTestEnv } from '../services/env';
 import { shortName } from '../services/classify';
 import { loadWorkbook, sheetToRows } from '../services/excelSplit';
@@ -53,6 +54,7 @@ import { EnrollmentStore } from '../services/enrollment';
 import { teacherSource } from '../services/teachers';
 import { IAuditEntry, audit, monthKey, readAuditMonth } from '../services/audit';
 import { userFileName } from '../services/store';
+import { UserVersionsClean } from './UserVersionsClean';
 import { REQUIRED_SCOPES, APP_VERSION } from '../services/version';
 import { CHANNEL_SCOPES } from '../services/enrollment';
 import { findRemindList } from '../services/remindList';
@@ -226,7 +228,7 @@ export function AdminView(props: IProps): React.ReactElement {
     <div>
       <FeatureTitle feature="admin" icon="⚙️" name="관리" />
       <p className={styles.muted} style={{ marginTop: 0 }}>
-        관리자에게만 보이는 화면입니다. 여기서 바꾼 설정은 앱 설정 폴더의 &apos;편의 기능 설정.json&apos;에 저장되어 모든 선생님께 바로 적용됩니다.
+        관리자에게만 보이는 화면입니다. 여기서 바꾼 설정은 앱 설정 폴더의 &apos;편의 기능 설정.json&apos;(관리자·담당자 명단은 &apos;권한 명단.json&apos;)에 저장되어 모든 선생님께 바로 적용됩니다.
       </p>
       {bareAdmins.length > 0 && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginBottom: 8 } }}>
@@ -322,8 +324,6 @@ function LastChange(p: { settings: IAppSettings; k: string }): React.ReactElemen
   );
 }
 
-// ---------------------------------------------------------------- 담당자·권한
-
 function PeopleTab(props: IProps): React.ReactElement {
   const { data, config } = props;
   const [edit, setEdit] = React.useState<string | undefined>();
@@ -332,6 +332,7 @@ function PeopleTab(props: IProps): React.ReactElement {
   const cur = rows.find((r) => r.key === edit);
   return (
     <div>
+      <RolesPanel {...props} />
       <h4 className={styles.mySetHead}>👥 역할별 담당자</h4>
       {note && (
         <MessageBar messageBarType={MessageBarType.info} onDismiss={() => setNote(undefined)}>
@@ -1315,6 +1316,7 @@ function FilesTab(props: IProps): React.ReactElement {
                   <span className={styles.badText}>공유 링크 폴더를 열지 못해 예전 위치({data.settingsLoc.path})를 쓰고 있습니다.</span>
                 )}{' '}
                 <span className={styles.muted}>편의 기능 설정.json, 사용자 설정, 사용 기록이 저장됩니다. 선생님들이 이 폴더를 편집할 수 있어야 합니다.</span>
+                <UserVersionsClean graph={graph} data={data} />
               </td>
             </tr>
           </tbody>
@@ -1529,7 +1531,7 @@ function SchoolCalBox(props: IProps): React.ReactElement {
       );
     } catch (e) {
       const fallback = !!(cur || (data.settings.schoolCal && data.settings.schoolCal.file));
-      setDirect({ ok: false, text: `바로 읽지 못했습니다. ${(e as Error).message} ${fallback ? '그동안은 아래 예비 자료로 보여 줍니다.' : '예비 자료도 없어 학사력 일정이 비어 보입니다.'}` });
+      setDirect({ ok: false, text: `바로 읽지 못했습니다. ${friendlyError(e)} ${fallback ? '그동안은 아래 예비 자료로 보여 줍니다.' : '예비 자료도 없어 학사력 일정이 비어 보입니다.'}` });
     }
   };
   return (
@@ -1836,12 +1838,15 @@ function CheckTab(props: IProps): React.ReactElement {
   const [confirm, confirmEl] = useConfirm();
 
   React.useEffect(() => {
-    Promise.all([graph.grantedScopes(), graph.grantedScopes(CHANNEL_SCOPES).catch(() => [] as string[])])
+    // 채널 권한은 동의 창 없이만 본다(R4C-8·R4F-5): 관리 화면을 열기만 했는데 동의 창·팝업 차단 안내가 뜨지 않게.
+    // 못 받으면 '아직 동의 없음'(채널 기능을 처음 쓸 때 묻거나 관리자가 미리 동의)
+    Promise.all([graph.grantedScopes(), graph.grantedScopes(silentScopes(CHANNEL_SCOPES)).catch(() => [] as string[])])
       .then(([a, b]) => setScopes(Array.from(new Set(a.concat(b)))))
       .catch(() => setScopes([]));
   }, [graph]);
 
   const has = (s: string): boolean => !!scopes && scopes.some((x) => x.toLowerCase() === s.toLowerCase());
+  const isChannelScope = (s: string): boolean => CHANNEL_SCOPES.some((x) => x.toLowerCase().split('/').pop() === s.toLowerCase());
 
   const reset = async (): Promise<void> => {
     const m = resetMail.trim().toLowerCase();
@@ -1889,7 +1894,15 @@ function CheckTab(props: IProps): React.ReactElement {
                     <code>{r.scope}</code>
                   </td>
                   <td>{r.why}</td>
-                  <td>{has(r.scope) ? <span className={styles.okText}>✅ 있음</span> : <span className={styles.badText}>❌ 없음</span>}</td>
+                  <td>
+                    {has(r.scope) ? (
+                      <span className={styles.okText}>✅ 있음</span>
+                    ) : isChannelScope(r.scope) && graph.canAskScopes ? (
+                      <span className={styles.muted}>⏳ 아직 동의 없음(채널 기능을 처음 쓸 때 묻습니다. 관리자 동의를 해 두면 묻지 않음)</span>
+                    ) : (
+                      <span className={styles.badText}>❌ 없음</span>
+                    )}
+                  </td>
                 </tr>
               ))}
             </tbody>

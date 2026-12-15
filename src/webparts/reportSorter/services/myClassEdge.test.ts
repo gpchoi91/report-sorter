@@ -1262,7 +1262,7 @@ describe('saveDetail 오류 상황', () => {
   });
   it('base에 eTag가 없다 → 덮어쓰지 않고 오류(보호가 조용히 풀리지 않게)', async () => {
     const f = fakeGraph();
-    await expect(saveDetail(f.g, loc, 2026, 2, 1, stu, [], { id: 'file-2-1', name: 'x', webUrl: '' })).rejects.toThrow(/판 정보/);
+    await expect(saveDetail(f.g, loc, 2026, 2, 1, stu, [], { id: 'file-2-1', name: 'x', webUrl: '' })).rejects.toThrow(/버전 정보/);
     expect(f.puts).toEqual([]);
   });
   it('base가 없다(관리자 올리기) → 경로에 쓴다', async () => {

@@ -5,6 +5,7 @@ import {
   DialogFooter,
   DialogType,
   Dropdown,
+  Link,
   MessageBar,
   MessageBarType,
   PrimaryButton,
@@ -28,7 +29,7 @@ import {
   enrollManagerAmbiguous, enrollManagerUnchecked, enrollManagers, fileLink, isAdmin, isEnrollManager, saveSettingsAs } from '../services/config';
 import { audit } from '../services/audit';
 import { ManagerPicker } from './ManagerPicker';
-import { Graph, friendlyError, isStatus } from '../services/graph';
+import { Graph, friendlyError, isStatus, silentScopes } from '../services/graph';
 import { shortName } from '../services/classify';
 import { enrollNotifyHtml, notifyTargets } from '../services/enrollAccounts';
 import { clearEnrollTodoCache } from './EnrollTodoBox';
@@ -61,11 +62,13 @@ import {
   prepareBannerImage,
   IBannerImage,
   CHANNEL_SCOPES,
+  askChannelConsent,
   CELL_MAX,
   dateWarnings,
   maskEnrollRow,
   sameEntry,
-  hiddenFieldsNote
+  hiddenFieldsNote,
+  refillAfterRecheck
 } from '../services/enrollment';
 import { Segment } from './LookupView';
 import { useLeaveGuard } from './useLeaveGuard';
@@ -234,7 +237,7 @@ export function EnrollmentView(props: IProps): React.ReactElement {
       {unchecked && (
         <MessageBar messageBarType={teacherErr ? MessageBarType.warning : MessageBarType.info} isMultiline>
           {teacherErr
-            ? '교사 명단을 못 읽어 학적변동 담당자인지 확인하지 못했습니다. 담당자 목록에 이름만 적혀 있어 같은 이름 선생님과 가려야 합니다. 잠시 뒤 새로 고쳐 주세요.'
+            ? '교사 명단을 못 읽어 학적변동 담당자인지 확인하지 못했습니다. 담당자 목록에 이름만 적혀 있어 같은 이름 선생님과 가려야 합니다. 잠시 뒤 앱을 닫았다 다시 열어 주세요.'
             : '담당자 확인 중입니다. 교사 명단을 읽고 있습니다.'}
         </MessageBar>
       )}
@@ -256,7 +259,7 @@ export function EnrollmentView(props: IProps): React.ReactElement {
           {/^학적변동/.test(loadErr) ? loadErr : `학적변동 엑셀을 읽지 못했습니다: ${loadErr}`}
           <br />
           {/시트|머리글/.test(loadErr) ? '' : '파일을 볼 수 있는 권한이 있는지 확인해 주세요. '}
-          <a onClick={load} style={{ cursor: 'pointer', textDecoration: 'underline' }}>다시 시도</a>
+          <Link onClick={() => load()}>다시 시도</Link>
         </MessageBar>
       )}
       {!book && !loadErr && <Spinner label="학적변동 엑셀을 읽는 중..." />}
@@ -621,6 +624,9 @@ function InputTab(
   const [e, setE] = React.useState<IEnrollEntry>(() => (editing ? { ...editing } : { ...EMPTY, inDate: today() }));
   const [saving, setSaving] = React.useState(false);
   const [msg, setMsg] = React.useState<{ type: MessageBarType; text: string } | undefined>();
+  /** 엑셀에 썼지만 저장됐는지 확인하지 못한 줄(행 번호): '다시 확인' 버튼을 보여 준다(E-34) */
+  const [checkRow, setCheckRow] = React.useState<number | undefined>();
+  const [checking, setChecking] = React.useState(false);
   const savedHead = (data.settings.enrollment && data.settings.enrollment.head) || '';
   // 머리말을 만든 날의 날짜(자정을 넘겨 올려도 이 날짜를 {날짜}로 바꿔 저장한다)
   const headDate = React.useRef(koDate(new Date()));
@@ -639,7 +645,7 @@ function InputTab(
       const im = await prepareBannerImage(f);
       setImage({ ...im, name: f.name });
     } catch (err) {
-      setPostMsg({ type: MessageBarType.error, text: (err as Error).message });
+      setPostMsg({ type: MessageBarType.error, text: friendlyError(err) });
     }
   };
   const dropProps = {
@@ -824,11 +830,13 @@ function InputTab(
           return;
         }
         await store.update(editing, e);
-        audit('enrollment', '학적변동 고침', 1, `${editing.row}행 ${e.id} ${e.name}`);
+        // 감사 기록에는 학번·이름을 남기지 않는다(감사 파일을 보는 사람이 넓을 수 있음, E-32): 엑셀 행 번호만
+        audit('enrollment', '학적변동 고침', 1, `${editing.row}행`);
         done(`${editing.row}행을 고쳤습니다.`);
       } else {
         const row = await store.add(e);
-        audit('enrollment', `학적변동 입력(${e.kind})`, 1, `${e.id} ${e.name}`);
+        setCheckRow(store.isUnverified(row) ? row : undefined);
+        audit('enrollment', `학적변동 입력(${e.kind})`, 1, `${row}행`);
         clearEnrollTodoCache();
         props.setPending([...pending, { ...e }]);
         done(`${e.name} 학생(${e.kind})을 엑셀 ${row}행에 기록했습니다.`);
@@ -844,6 +852,38 @@ function InputTab(
       setMsg({ type: MessageBarType.error, text: `엑셀에 쓰지 못했습니다: ${friendlyError(err)}${w.length ? `\n⚠️ ${w.join('\n⚠️ ')}` : ''}` });
     }
     setSaving(false);
+  };
+
+  const recheckRow = async (): Promise<void> => {
+    if (checkRow === undefined) return;
+    const row = checkRow;
+    // 기록되지 않은 것으로 나오면 입력 칸을 다시 채우려고 쓴 내용을 먼저 받아 둔다(E-34)
+    const wrote = store.unverifiedEntry(row);
+    setChecking(true);
+    try {
+      const r = await store.recheck(row);
+      if (r === 'unknown') {
+        setMsg({ type: MessageBarType.warning, text: `엑셀 ${row}행을 아직 읽지 못했습니다. 잠시 뒤 다시 눌러 주세요.` });
+        return;
+      }
+      setCheckRow(undefined);
+      if (r === 'ok') setMsg({ type: MessageBarType.success, text: `엑셀 ${row}행에 제대로 기록된 것을 확인했습니다.` });
+      else {
+        audit('enrollment', '학적변동 입력 확인 실패', 0, `${row}행`);
+        // 적었던 내용을 입력 칸에 다시 채운다(다른 학생을 적는 중이면 덮지 않음). 기록되지 않았으니 '방금 기록한 학생'에서도 뺀다
+        const refill = editing ? undefined : refillAfterRecheck(e, wrote, { ...EMPTY, inDate: today() });
+        if (refill) setE(refill);
+        if (wrote) props.setPending(pending.filter((x) => !(x.id === wrote.id && x.name === wrote.name && x.kind === wrote.kind)));
+        const again = refill ? " 적었던 내용을 입력 칸에 다시 채워 두었으니 확인한 뒤 '저장'을 눌러 주세요." : wrote ? ` 지금 다른 학생을 적는 중이라 입력 칸은 그대로 두었습니다. 그 뒤 ${wrote.id} ${wrote.name} 학생(${wrote.kind})을 다시 기록해 주세요.` : ' 다시 기록해 주세요.';
+        setMsg({
+          type: MessageBarType.error,
+          text: r === 'empty' ? `엑셀 ${row}행이 비어 있어 기록되지 않았습니다.${again}` : `엑셀 ${row}행에는 다른 분이 같은 때 쓴 내용이 있어 이 학생은 기록되지 않았습니다.${again}`
+        });
+        props.onChanged();
+      }
+    } finally {
+      setChecking(false);
+    }
   };
 
   const saveNow = async (): Promise<void> => {
@@ -881,7 +921,7 @@ function InputTab(
     setSaving(true);
     try {
       await store.update(editing, undefined);
-      audit('enrollment', '학적변동 지움', 1, `${editing.row}행 ${editing.id} ${editing.name}`);
+      audit('enrollment', '학적변동 지움', 1, `${editing.row}행`);
       done(`${editing.row}행을 지웠습니다.`);
       props.onChanged();
       reset();
@@ -902,6 +942,14 @@ function InputTab(
     if (!channel) return;
     setPosting(true);
     setPostMsg(undefined);
+    // 누른 바로 그때 채널 권한부터 받는다(주간 계획과 같게, R4C-8). 권한 창에서 멈추면 로그인 쪽이 만든 쉬운 글만 보인다
+    try {
+      await askChannelConsent(graph);
+    } catch (err) {
+      setPostMsg({ type: MessageBarType.warning, text: friendlyError(err) });
+      setPosting(false);
+      return;
+    }
     try {
       const r = await postToChannel(graph, channel, html, { title: subject.trim() || undefined, image });
       audit('enrollment', '채널 알림 올림', chosen.length, `${channel.teamName} › ${channel.channelName}`);
@@ -924,7 +972,8 @@ function InputTab(
       let hint = '';
       if (isStatus(err, 404)) hint = ' 채널이 지워졌거나 이름이 바뀌었을 수 있습니다. 관리자에게 채널을 다시 정해 달라고 해 주세요. (기록한 학생 목록은 그대로 있습니다.)';
       if (/403|Forbidden|denied|consent|Privilege/i.test(m)) {
-        const scp = await graph.grantedScopes(CHANNEL_SCOPES);
+        // 진단만: 동의 창은 띄우지 않는다(실패 뒤 누르지도 않은 권한 창이 뜨지 않게, R4F-5·R5U-7)
+        const scp = await graph.grantedScopes(silentScopes(CHANNEL_SCOPES)).catch(() => [] as string[]);
         const has = scp.some((x) => x.toLowerCase() === 'channelmessage.send');
         hint = has
           ? ' 앱 권한(ChannelMessage.Send)은 있습니다. 이 팀의 구성원인지, 채널이 관리(모더레이션) 중이거나 소유자만 글을 쓸 수 있게 되어 있지 않은지 확인해 주세요.'
@@ -1037,6 +1086,16 @@ function InputTab(
           {msg && (
             <MessageBar messageBarType={msg.type} isMultiline styles={{ root: { marginTop: 8 }, text: { whiteSpace: 'pre-line' } }}>
               {msg.text}
+            </MessageBar>
+          )}
+          {checkRow !== undefined && (
+            <MessageBar
+              messageBarType={MessageBarType.warning}
+              isMultiline
+              styles={{ root: { marginTop: 8 } }}
+              actions={<DefaultButton text={checking ? '확인하는 중...' : `${checkRow}행 다시 확인`} disabled={checking} onClick={recheckRow} />}
+            >
+              확인 필요: 엑셀 {checkRow}행에 썼지만 저장됐는지 아직 확인하지 못했습니다.
             </MessageBar>
           )}
           <div className={styles.composeSend} style={{ marginTop: 12 }}>
@@ -1225,7 +1284,7 @@ function EnrollChatNotify(props: IProps & { entries: IEnrollEntry[] }): React.Re
       }
     }
     setSent(nowSent);
-    audit('enrollment', '담임·교과 선생님께 알림', ok, entries.map((e) => `${e.id} ${e.name}`).join(', '));
+    audit('enrollment', '담임·교과 선생님께 알림', ok, `학적변동 ${entries.length}건(${Array.from(new Set(entries.map((e) => e.kind))).join(', ')})`);
     setResult(
       failed.length
         ? { type: MessageBarType.warning, text: `${ok}분께 보냈습니다. 보내지 못한 분: ${failed.join(', ')}` }

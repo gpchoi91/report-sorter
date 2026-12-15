@@ -46,11 +46,38 @@ export async function prepareImage(file: File, n: number): Promise<IChatImage> {
   ctx.drawImage(img, 0, 0, w, h);
   let out = c.toDataURL('image/png');
   let type = 'image/png';
-  if (out.length * 0.75 > MAX_BYTES) {
+  if (bytesOf(out) > MAX_BYTES) {
     out = c.toDataURL('image/jpeg', 0.85);
     type = 'image/jpeg';
   }
+  // 아주 복잡한 그림은 JPEG로도 넘을 수 있다(M-20): 화질과 변 길이를 더 낮춰 맞추고, 끝내 넘으면 알린다
+  for (const step of [
+    { side: 1, q: 0.7 },
+    { side: 0.75, q: 0.7 },
+    { side: 0.5, q: 0.65 },
+    { side: 0.35, q: 0.6 }
+  ]) {
+    if (bytesOf(out) <= MAX_BYTES) break;
+    const sw = Math.max(1, Math.round(w * step.side));
+    const sh = Math.max(1, Math.round(h * step.side));
+    c.width = sw;
+    c.height = sh;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, sw, sh);
+    ctx.drawImage(img, 0, 0, sw, sh);
+    out = c.toDataURL('image/jpeg', step.q);
+    type = 'image/jpeg';
+    w = sw;
+    h = sh;
+  }
+  if (bytesOf(out) > MAX_BYTES) throw new Error(`그림이 너무 커서 줄여도 ${Math.round(MAX_BYTES / 1024 / 1024 * 10) / 10}MB를 넘습니다. 파일(📎)로 붙여 주세요.`);
   return { key: `img${Date.now()}${n}`, name: file.name || `그림 ${n}`, type, base64: out.split(',')[1], url: out, width: w, height: h };
+}
+
+/** data: 주소가 담은 그림의 실제 바이트 수(대략, base64 기준) */
+export function bytesOf(dataUrl: string): number {
+  const b64 = dataUrl.slice(dataUrl.indexOf(',') + 1);
+  return Math.floor((b64.length * 3) / 4) - (b64.endsWith('==') ? 2 : b64.endsWith('=') ? 1 : 0);
 }
 
 /**

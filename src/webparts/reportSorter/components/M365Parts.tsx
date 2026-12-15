@@ -491,3 +491,49 @@ export function ScriptBox(p: { title: string; script: string }): React.ReactElem
     </div>
   );
 }
+
+/** 대표 비밀번호 저장 결과 막대(R3U-13, R3F-17): 잘 저장했으면 ok, 예전 파일이 휴지통에 남았으면 warn(저장 실패가 아님) */
+export interface IPwSavedBar {
+  level: 'ok' | 'warn' | 'err';
+  text: string;
+  /** 성공(ok) 뒤에 붙이는 권하는 말(흐린 둘째 줄, R4U-15) */
+  sub?: string;
+}
+
+/** 휴지통에 남은 예전 파일을 지우는 '남은 일' 한 줄 */
+export const PW_RECYCLE_TODO =
+  "한 가지 남은 일: 앱 설정 사이트의 '휴지통'과 그 아래 '두 번째 단계 휴지통'(사이트 모음 관리자만 보임) 두 곳에서 '학생 대표 비밀번호.json'을 찾아 완전히 지워 주세요. 되살리면 예전 글자를 볼 수 있습니다. 학교 대표 비밀번호를 바꾸는 것도 권합니다.";
+
+/**
+ * 저장 결과를 막대로. head = 앞 문장(예: '대표 비밀번호를 저장했습니다.'). r이 예전 모양을 바꾼 결과가 아니면 head만.
+ * 예전 파일이 휴지통에 남았으면 노랑(warn)으로 남은 일을 적고, 휴지통 없이 지웠으면 ok로 비밀번호 바꾸기를 권한다
+ */
+export function pwSavedBar(head: string, r: { converted?: boolean; inRecycleBin?: boolean } | undefined): IPwSavedBar {
+  if (!r || !r.converted) return { level: 'ok', text: head };
+  const conv = '예전에 글자 그대로 저장했던 파일을 파일에서 바로 읽히지 않는 모양으로 바꿨습니다.';
+  if (r.inRecycleBin) return { level: 'warn', text: `${head} ${conv} ${PW_RECYCLE_TODO}` };
+  return {
+    level: 'ok',
+    text: `${head} ${conv}`,
+    sub: '예전 파일은 버전 기록과 함께 휴지통을 거치지 않고 지웠습니다. 폴더를 잠그기 전에 다른 분이 보았을 수 있으니 학교 대표 비밀번호를 바꾸는 것을 권합니다.'
+  };
+}
+
+/**
+ * 화면을 열 때 예전 모양 대표 비밀번호를 고친 결과 막대(R5U-12 ④). 바꿨으면 pwSavedBar와 같고,
+ * 저장은 됐지만 이번에 예전 파일을 바꾼 것이 아니면(그사이 다른 기기가 먼저 고침) 성공 한 줄 + 권하는 말은 흐린 둘째 줄로
+ * (권하는 말이 초록 성공 글 속에 묻히지 않게)
+ */
+export function legacyPwBar(r: { converted?: boolean; inRecycleBin?: boolean } | undefined): IPwSavedBar {
+  if (r && r.converted) return pwSavedBar('대표 비밀번호 파일을 새 모양으로 다시 저장했습니다.', r);
+  return {
+    level: 'ok',
+    text: '대표 비밀번호를 새 모양으로 다시 저장했습니다.',
+    sub: '폴더를 잠그기 전에 다른 분이 예전 파일을 보았을 수 있으니 학교 대표 비밀번호를 바꾸는 것을 권합니다.'
+  };
+}
+
+/** 막대 글 색: ok 초록(성공), warn 노랑, err 빨강(R4U-15: 성공을 흐린 글로 보이지 않게) */
+export function pwBarClass(level: IPwSavedBar['level']): string {
+  return level === 'err' ? styles.mcErr : level === 'warn' ? styles.trWarnText : styles.okText;
+}

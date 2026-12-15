@@ -242,9 +242,21 @@ export function dutyState(r: IDutyRow): 'none' | 'noAccount' | 'todo' | 'ok' | '
  */
 export function syncDutyRows(rows: IDutyRow[], people: IPerson[]): IDutyRow[] {
   const out = rows.slice();
+  // 이메일 없는 분은 이름으로 맞추되, 같은 이름 줄 하나는 한 분에게만(U-34: 같은 이름 두 분을 한 줄로 합치지 않게)
+  const taken = new Set<string>();
   people.forEach((p) => {
-    const has = out.some((r) => (p.email ? lower(r.email) === lower(p.email) : !r.email && r.name === p.name));
-    if (!has) out.push({ id: newRowId(), name: p.name, email: p.email, work: '' });
+    const has = p.email
+      ? out.some((r) => lower(r.email) === lower(p.email))
+      : out.some((r) => {
+          if (r.email || r.name !== p.name || taken.has(r.id)) return false;
+          taken.add(r.id);
+          return true;
+        });
+    if (!has) {
+      const row: IDutyRow = { id: newRowId(), name: p.name, email: p.email, work: '' };
+      out.push(row);
+      if (!p.email) taken.add(row.id);
+    }
   });
   return out;
 }

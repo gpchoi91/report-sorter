@@ -14,6 +14,7 @@ import {
   dayCount,
   dayNames,
   freeTeachers,
+  slotError,
   IScheduleRow,
   parseClassName,
   parseClassSlot,
@@ -140,7 +141,7 @@ export function ScheduleView(props: IProps): React.ReactElement {
             {(sched.teacher || sched.cls)!.title.replace(/\s*—.*$/, '').replace(/교사시간표|학급시간표/, '시간표')}
             {' · '}
             <Link onClick={reload} title={`관리자가 ${FILE_LABEL.schedule}를 바꿨으면 눌러 새로 읽습니다`}>
-              다시 읽기
+              새로 고침
             </Link>
           </p>
         </div>
@@ -562,7 +563,8 @@ function CoverTab(props: { grid: IScheduleGrid; openTeacher: (n: string) => void
   const [day, setDay] = React.useState<number>(t >= 0 ? t : 0);
   const [period, setPeriod] = React.useState<number>(1);
   const [copied, setCopied] = React.useState(false);
-  const list = freeTeachers(grid, day, period);
+  // 시간표를 다시 읽어 교시 수가 줄었으면 빈 목록(화면이 깨지지 않게)
+  const list = slotError(grid, day, period) ? [] : freeTeachers(grid, day, period);
   return (
     <>
       <div className={styles.filterRow}>

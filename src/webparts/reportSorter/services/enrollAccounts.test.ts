@@ -6,6 +6,8 @@ import {
   actionable,
   aliasesOf,
   blockedAt,
+  blockedSeenChanges,
+  blockedSince,
   classGroup,
   classGroupsToCheck,
   enrollInIds,
@@ -183,8 +185,13 @@ describe('학적변동 계정: 할 일 만들기', () => {
     let r = enrollTodo(base({ rows: [row('전출', '20106', '박셋', { outDate: '2026-01-01' })], runs: [run(recent)] }));
     expect(r[0].action).toBe('wait');
     expect(r[0].deleteFrom).toBe(new Date(NOW + (DELETE_WAIT_DAYS - 5) * DAY).toISOString().slice(0, 10));
-    // 되돌린 기록은 막은 날이 아님 → 전출일자로
+    // 되돌린 기록은 막은 날이 아님 → 막은 날을 모르면 전출일로 앞당기지 않고 삭제를 미룬다(E-6)
     r = enrollTodo(base({ rows: [row('전출', '20106', '박셋', { outDate: '2026-01-01' })], runs: [run(recent, true)] }));
+    expect(r[0].action).toBe('wait');
+    expect(r[0].blockUnknown).toBe(true);
+    expect(r[0].deleteFrom).toBeUndefined();
+    // 표시 파일에 남긴 막은 날이 30일 넘었으면 삭제
+    r = enrollTodo(base({ rows: [row('전출', '20106', '박셋', { outDate: '2026-01-01' })], runs: [run(recent, true)], blockedSeen: { c: '2026-02-01T00:00:00.000Z' } }));
     expect(r[0].action).toBe('delete');
     expect(blockedAt([run(recent)], 'c')).toBe(recent);
     expect(actionable(enrollTodo(base({ rows: [row('전출', '20106', '박셋', { outDate: '2026-01-01' })], runs: [run(recent)] })))).toHaveLength(0);
@@ -309,7 +316,7 @@ describe('학적변동 계정: 이미 처리함 표시(1.90.0)', () => {
   });
   it('막기를 표시해도 다음 단계(30일 뒤 삭제)는 다시 뜸', () => {
     const out = row('전출', '20106', '박셋', { outDate: '2026-03-02', row: 5 });
-    const r = enrollTodo(base({ rows: [out], done: [`${markKey(out)}#block`] }));
+    const r = enrollTodo(base({ rows: [out], done: [`${markKey(out)}#block`], blockedSeen: { c: '2026-03-02T00:00:00.000Z' } }));
     expect(r.map((x) => x.action)).toEqual(['delete']);
   });
   it('목록 열쇠와 학생마다 가장 나중 줄', () => {
@@ -330,9 +337,59 @@ describe('학적변동 계정: 다른 주소로 만든 계정(2회차 검토)', 
     const inn = row('전입', '20130', '홍길동', { inDate: '2026-03-02', row: 2 });
     const out = row('전출', '20130', '홍길동', { outDate: '2026-05-02', row: 3 });
     expect(enrollTodo(base({ users: us, rows: [inn, out] }))).toHaveLength(0);
+    // 학생 계정 모양이 아닌 주소(선생님·관리자일 수 있음)는 별칭으로 믿지 않는다(E-5)
     const marks = { [`${markKey(inn)}#create`]: { upn: 'hong1@school.kr' } };
-    expect(aliasesOf(marks)).toEqual({ '20130|홍길동': 'hong1@school.kr' });
-    const r = enrollTodo(base({ users: us, rows: [inn, out], aliases: aliasesOf(marks) }));
+    expect(aliasesOf(marks)).toEqual({});
+    expect(enrollTodo(base({ users: us, rows: [inn, out], aliases: { '20130|홍길동': 'hong1@school.kr' } }))).toHaveLength(0);
+    // 학생 계정 모양 주소(지난 학년도 앞자리 등)는 그대로
+    const us2 = users.concat([u('h', '25_20130@school.kr', '홍길동')]);
+    const marks2 = { [`${markKey(inn)}#create`]: { upn: '25_20130@school.kr' } };
+    expect(aliasesOf(marks2)).toEqual({ '20130|홍길동': '25_20130@school.kr' });
+    const r = enrollTodo(base({ users: us2, rows: [inn, out], aliases: aliasesOf(marks2) }));
     expect(r.map((x) => [x.action, x.user && x.user.id])).toEqual([['block', 'h']]);
+  });
+  it('E-5: 표시 파일에 선생님 주소를 심어도 선생님 계정이 막기·삭제 대상이 되지 않는다', () => {
+    const out = row('전출', '20199', '최선생', { outDate: '2026-05-02', row: 3 });
+    const r = enrollTodo(base({ rows: [out], aliases: { '20199|최선생': 'teacher@school.kr' } }));
+    expect(r.filter((x) => x.user && x.user.id === 't')).toHaveLength(0);
+  });
+});
+
+describe('E-6 막은 날을 표시 파일에 따로 남긴다(관리센터 기록이 잘려도)', () => {
+  const blockRun = (at: string, after: string = '막힘'): ICRun => ({
+    at,
+    by: 'a',
+    byMail: 'a@s',
+    kind: 'change',
+    summary: '',
+    status: 'done',
+    rows: [{ userId: 'c', name: '박셋', upn: '26_20106@school.kr', steps: [{ kind: 'signIn', label: '로그인', after, result: 'ok' }] }]
+  });
+  const out = row('전출', '20106', '박셋', { outDate: '2026-01-01' });
+  it('기록도 남긴 날도 없으면 전출일로 앞당겨 지우지 않는다', () => {
+    const r = enrollTodo(base({ rows: [out] }));
+    expect(r[0].action).toBe('wait');
+    expect(r[0].blockUnknown).toBe(true);
+  });
+  it('기록과 남긴 날 중 늦은 날부터 30일', () => {
+    expect(blockedSince({ runs: [blockRun('2026-06-01T00:00:00.000Z')], blockedSeen: { c: '2026-05-01T00:00:00.000Z' } }, 'c')).toBe('2026-06-01T00:00:00.000Z');
+    expect(blockedSince({ runs: [blockRun('2026-04-01T00:00:00.000Z')], blockedSeen: { c: '2026-05-01T00:00:00.000Z' } }, 'c')).toBe('2026-05-01T00:00:00.000Z');
+    // 남긴 날 뒤에 앱으로 푼 기록이 있으면 옛 막기라 버림
+    expect(blockedSince({ runs: [blockRun('2026-05-10T00:00:00.000Z', '로그인 됨')], blockedSeen: { c: '2026-05-01T00:00:00.000Z' } }, 'c')).toBeUndefined();
+    const r = enrollTodo(base({ rows: [out], blockedSeen: { c: new Date(NOW - 10 * DAY).toISOString() } }));
+    expect(r[0].action).toBe('wait');
+    expect(r[0].deleteFrom).toBe(new Date(NOW + (DELETE_WAIT_DAYS - 10) * DAY).toISOString().slice(0, 10));
+  });
+  it('남길 것: 기록의 막은 날(잘리기 전에), 없으면 지금. 다시 로그인되는 계정은 지운다', () => {
+    const nowIso = new Date(NOW).toISOString();
+    const runs = [blockRun('2026-06-01T00:00:00.000Z')];
+    let items = enrollTodo(base({ rows: [out], runs }));
+    expect(blockedSeenChanges(items, { runs, users, blockedSeen: {} }, nowIso)).toEqual({ add: { c: '2026-06-01T00:00:00.000Z' }, remove: [] });
+    items = enrollTodo(base({ rows: [out] }));
+    expect(blockedSeenChanges(items, { runs: [], users, blockedSeen: {} }, nowIso)).toEqual({ add: { c: nowIso }, remove: [] });
+    // 이미 남긴 날은 그대로(앞당기거나 늦추지 않음)
+    expect(blockedSeenChanges(items, { runs: [], users, blockedSeen: { c: '2026-05-01T00:00:00.000Z' } }, nowIso)).toEqual({ add: {}, remove: [] });
+    // 다시 로그인되는 계정(a)의 남긴 날은 지움
+    expect(blockedSeenChanges([], { runs: [], users, blockedSeen: { a: '2026-05-01T00:00:00.000Z' } }, nowIso)).toEqual({ add: {}, remove: ['a'] });
   });
 });

@@ -2,6 +2,7 @@ import * as React from 'react';
 import { DefaultButton } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { IDutyCount, IDutyKind, IDutySlot, dutyCounts, planFromRows, schoolYearRange, sk } from '../services/duty';
+import { friendlyError } from '../services/graph';
 import { buildPlanSheet, readPlanRows } from '../services/dutyBook';
 import { saveBlob, XLSX_TYPE } from '../services/download';
 import { audit } from '../services/audit';
@@ -29,7 +30,7 @@ export function useNeisEvents(
     setSt({ ev: {}, msg: '학사일정 불러오는 중…' });
     loadCalendarEvents(neis, cal, from, to, stored)
       .then((r) => alive && setSt({ ev: r.ev, msg: r.warn.length ? `학사일정 일부를 불러오지 못했습니다: ${r.warn.join(' ')}` : undefined }))
-      .catch((e) => alive && setSt({ ev: {}, msg: `학사일정을 불러오지 못했습니다: ${(e as Error).message}` }));
+      .catch((e) => alive && setSt({ ev: {}, msg: `학사일정을 불러오지 못했습니다: ${friendlyError(e)}` }));
     return () => {
       alive = false;
     };
@@ -127,7 +128,7 @@ export function PlanExcelTools(p: IPlanProps): React.ReactElement {
       ].filter((x) => !!x);
       p.onMsg({ ok: !odd.length, text: `엑셀에서 바뀐 ${n}칸을 표에 넣었습니다. 확인하고 저장을 눌러 주세요.${notes.length ? ` · ${notes.join(' · ')}` : ''}` });
     } catch (e) {
-      p.onMsg({ ok: false, text: `엑셀을 읽지 못했습니다: ${(e as Error).message}` });
+      p.onMsg({ ok: false, text: `엑셀을 읽지 못했습니다: ${friendlyError(e)}` });
     }
   };
 
@@ -307,7 +308,7 @@ export function KindTeachersButton(p: {
       await p.onSave(list);
       setMsg({ ok: true, text: `${p.kind.short} 선생님 ${list.length}명을 저장했습니다(${p.kind.short} 당번표 엑셀 '선생님' 시트).` });
     } catch (e) {
-      setMsg({ ok: false, text: (e as Error).message });
+      setMsg({ ok: false, text: friendlyError(e) });
     } finally {
       setBusy(false);
     }

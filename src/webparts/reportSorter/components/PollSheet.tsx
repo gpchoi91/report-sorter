@@ -204,7 +204,13 @@ export function PollSheet(props: IProps): React.ReactElement {
           </div>
           <div className={styles.pollChecks}>
             <Checkbox label="여러 개 고를 수 있게" checked={d.multi} onChange={(_, v) => set({ multi: !!v })} disabled={phase !== 'edit'} />
-            <Checkbox label="익명 (누가 무엇을 골랐는지 앱에 보이지 않음)" checked={d.anonymous} onChange={(_, v) => set({ anonymous: !!v })} disabled={phase !== 'edit'} />
+            <Checkbox label="익명 (앱 화면에서만 이름 숨김)" checked={d.anonymous} onChange={(_, v) => set({ anonymous: !!v })} disabled={phase !== 'edit'} />
+            {d.anonymous && (
+              <div className={styles.muted}>
+                앱 화면에는 누가 골랐는지 보이지 않지만, 응답은 선생님마다 파일로 저장되어 앱 설정 폴더를 열 수 있는 분(관리자 등)은 누가 무엇을 골랐는지 알 수 있습니다. 비밀 투표가
+                꼭 필요하면 Forms를 써 주세요.
+              </div>
+            )}
             <Checkbox label="투표한 분께도 결과 보이기" checked={d.showResults} onChange={(_, v) => set({ showResults: !!v })} disabled={phase !== 'edit'} />
             <div>
               <Checkbox label="나도 투표하기" checked={d.includeMe} onChange={(_, v) => set({ includeMe: !!v })} disabled={phase !== 'edit'} />

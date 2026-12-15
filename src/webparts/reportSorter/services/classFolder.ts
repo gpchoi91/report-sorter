@@ -13,29 +13,46 @@ export function sameClassFolders(names: string[], hr: IHomeroom): string[] {
  * 학기 중 담임이 바뀌면 새 이름 폴더가 생겨 예전 보고서가 안 보이므로,
  * 지금 이름의 폴더가 없으면 같은 반 번호('104(' 또는 '104')로 시작하는 기존 폴더를 쓴다.
  */
-export function pickClassFolder(names: string[], hr: IHomeroom, allowOld: boolean = true): string {
+export function pickClassFolder(names: string[], hr: IHomeroom, allowOld: boolean = true, created?: { [name: string]: string }): string {
   const want = classFolderName(hr);
   if (names.indexOf(want) >= 0) return want;
+  // 여럿이면 가장 나중에 만든 폴더(만든 때를 모르면 이름순 마지막, U-14: 이름순 마지막이 예전 담임 폴더일 수 있음)
+  const newest = (list: string[]): string => {
+    if (!created || !list.every((n) => created[n])) return list[list.length - 1];
+    return list.slice().sort((a, b) => String(created[a] || '').localeCompare(String(created[b] || '')) || a.localeCompare(b))[list.length - 1];
+  };
   // 담임 명단에 괄호('김영수(국어)')를 넣어도 같은 담임의 폴더('103(김영수)')를 그대로 쓴다
   const mine = sameClassFolders(names, hr).filter((n) => sameFolderTeacher(n, hr));
-  if (mine.length) return mine[mine.length - 1];
+  if (mine.length) return newest(mine);
   if (!allowOld) return want;
   const same = sameClassFolders(names, hr);
-  return same.length ? same[same.length - 1] : want;
+  return same.length ? newest(same) : want;
 }
 
-const cache = new Map<string, Promise<string[]>>();
+const cache = new Map<string, Promise<{ names: string[]; created: { [name: string]: string } }>>();
 
-/** 학년도 폴더의 하위 폴더 이름(한 번 읽으면 잠시 기억) */
-async function yearChildren(graph: Graph, driveId: string, root: string, year: number): Promise<string[]> {
+/** 학년도 폴더의 하위 폴더 이름과 만든 때(한 번 읽으면 잠시 기억) */
+async function yearChildren(graph: Graph, driveId: string, root: string, year: number): Promise<{ names: string[]; created: { [name: string]: string } }> {
   const key = `${driveId}|${root}|${year}`;
   let p = cache.get(key);
   if (!p) {
     p = (async () => {
       const folder = await graph.getItemByPath(driveId, `${root}/${yearFolderName(year)}`);
-      if (!folder) return [];
-      const kids = await graph.listChildren(driveId, folder.id);
-      return kids.filter((k) => k.folder).map((k) => k.name);
+      if (!folder) return { names: [], created: {} };
+      const kids = (await graph.listChildren(driveId, folder.id)).filter((k) => k.folder);
+      // 만든 때는 따로 읽는다(못 읽으면 예전처럼 이름순)
+      const created: { [name: string]: string } = {};
+      try {
+        let next: string | undefined = `/drives/${driveId}/items/${folder.id}/children?$top=200&$select=name,folder,createdDateTime`;
+        while (next) {
+          const page: { value?: { name: string; folder?: unknown; createdDateTime?: string }[]; '@odata.nextLink'?: string } = await graph.call('GET', next);
+          ((page && page.value) || []).forEach((k) => k && k.folder && k.createdDateTime && (created[k.name] = k.createdDateTime));
+          next = page && page['@odata.nextLink'];
+        }
+      } catch {
+        // 이름순으로
+      }
+      return { names: kids.map((k) => k.name), created: Object.keys(created).length ? created : {} };
     })();
     cache.set(key, p);
     // 새 폴더가 생길 수 있으니 1분 뒤 잊는다
@@ -49,9 +66,9 @@ async function yearChildren(graph: Graph, driveId: string, root: string, year: n
 /** 이 반 보고서 폴더의 전체 경로(루트/학년도/학년반 폴더) */
 export async function classFolderPath(graph: Graph, driveId: string, root: string, year: number, hr: IHomeroom): Promise<string> {
   // 목록을 못 읽으면(일시 장애) 새 폴더를 만들지 않도록 오류를 그대로 낸다
-  const names = await yearChildren(graph, driveId, root, year);
+  const { names, created } = await yearChildren(graph, driveId, root, year);
   // 같은 반 번호의 다른 폴더로 이어 쓰는 것은 올해만(지난 학년도의 같은 반은 다른 학생들)
-  return `${root}/${yearFolderName(year)}/${pickClassFolder(names, hr, year === currentSchoolYear())}`;
+  return `${root}/${yearFolderName(year)}/${pickClassFolder(names, hr, year === currentSchoolYear(), created)}`;
 }
 
 /** 반 폴더 이름 '203(김옛날)'에서 담임 이름. 괄호가 없으면 '' */

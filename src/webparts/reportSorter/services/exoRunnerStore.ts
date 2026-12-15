@@ -1,5 +1,5 @@
 import { Graph } from './graph';
-import { IStoreLocation, readJson, writeJson } from './store';
+import { IStoreLocation, readJson, updateJson, writeJson } from './store';
 import { isTestEnv } from './env';
 import {
   IMailOp,
@@ -81,28 +81,34 @@ function serial<T>(fn: () => Promise<T>): Promise<T> {
   return p;
 }
 
-/** 최신 기록을 다시 읽어 이 기록만 넣고(다른 분 기록을 덮지 않게) 저장 */
+/**
+ * 최신 기록을 다시 읽어 이 기록만 넣고 판(ETag)을 보고 저장한다: 다른 관리자가 거의 같이 저장해도 서로 덮지 않는다
+ * (그사이 바뀌었으면 다시 읽어 다시 넣음)
+ */
 export function saveRun(graph: Graph, loc: IStoreLocation, rec: IMailRunRec, also?: (log: IMailRunLog) => IMailRunLog): Promise<void> {
   return serial(async () => {
-    const log = await loadRunLog(graph, loc);
-    let next = upsertRun(log, rec);
-    if (also) next = also(next);
-    await writeJson(graph, loc, RUNNER_LOG_FILE, next);
+    await updateJson<IMailRunLog>(graph, loc, RUNNER_LOG_FILE, (cur) => {
+      let next = upsertRun(cleanLog(cur), rec);
+      if (also) next = also(next);
+      return next;
+    });
   });
 }
 
 function removeRun(graph: Graph, loc: IStoreLocation, id: string): Promise<void> {
   return serial(async () => {
-    const log = await loadRunLog(graph, loc);
-    if (!log.runs.some((r) => r.id === id)) return;
-    await writeJson(graph, loc, RUNNER_LOG_FILE, { ...log, runs: log.runs.filter((r) => r.id !== id) });
+    await updateJson<IMailRunLog>(graph, loc, RUNNER_LOG_FILE, (cur) => {
+      const log = cleanLog(cur);
+      if (!log.runs.some((r) => r.id === id)) return undefined;
+      return { ...log, runs: log.runs.filter((r) => r.id !== id) };
+    });
   });
 }
 
 // ---------------------------------------------------------------- 파일 지키기
 
 export interface IFileMeta {
-  lastModifiedBy?: { user?: { email?: string; displayName?: string } };
+  lastModifiedBy?: { user?: { email?: string; displayName?: string }; application?: { displayName?: string } };
 }
 
 /**
@@ -110,9 +116,16 @@ export interface IFileMeta {
  * (설정은 어느 Azure 구독에 작업을 보낼지, 기록은 되돌릴 때 누구를 어느 그룹에 넣고 뺄지를 정하기 때문).
  */
 export function runnerTamper(meta: IFileMeta | undefined, allowed: string[] | undefined, what: string): string | undefined {
-  const u = meta && meta.lastModifiedBy && meta.lastModifiedBy.user;
-  if (!u || !u.email || !allowed || !allowed.length) return undefined;
-  const ok = allowed.map((x) => String(x || '').trim().toLowerCase()).filter((x) => !!x);
+  if (!meta || !meta.lastModifiedBy) return undefined;
+  const ok = (allowed || []).map((x) => String(x || '').trim().toLowerCase()).filter((x) => !!x);
+  // 관리자·담당자 명단이 비었으면 누가 고쳐도 확인할 수 없다: 통과시키지 않는다(E-19)
+  if (!ok.length) return `관리자·담당자 명단을 읽지 못해 ${what} 파일을 마지막으로 고친 분을 확인할 수 없어 실행을 멈췄습니다. 앱을 닫았다 다시 연 뒤 다시 해 주세요.`;
+  const u = meta.lastModifiedBy.user;
+  // 고친 분은 있는데 메일이 없으면(앱·시스템·지운 계정) 누구인지 확인할 수 없어 믿지 않는다
+  if (!u || !u.email) {
+    const who = (u && u.displayName) || (meta.lastModifiedBy.application && meta.lastModifiedBy.application.displayName) || '알 수 없음';
+    return `${what} 파일을 마지막으로 고친 분(${who})이 관리자·담당자인지 확인할 수 없어 실행을 멈췄습니다. 관리 › 실행기 자동 작업에서 확인해 주세요.`;
+  }
   if (ok.indexOf(u.email.trim().toLowerCase()) >= 0) return undefined;
   return `${what} 파일을 관리자·담당자가 아닌 분(${u.displayName || u.email})이 마지막으로 고쳐 실행을 멈췄습니다. 관리 › 실행기 자동 작업에서 확인해 주세요.`;
 }
@@ -125,9 +138,8 @@ function filePath(loc: IStoreLocation, rel: string): string {
   return loc.folderId ? `/drives/${loc.driveId}/items/${loc.folderId}:/${f}:` : `/drives/${loc.driveId}/root:/${encodeURI(loc.path || '')}/${f}:`;
 }
 
-/** 파일을 마지막으로 고친 분 확인(없는 파일은 통과). 문제가 있으면 까닭 */
+/** 파일을 마지막으로 고친 분 확인(없는 파일은 통과, 관리자·담당자 명단이 비면 확인 불가로 멈춤). 문제가 있으면 까닭 */
 export async function fileTamper(graph: Graph, loc: IStoreLocation, rel: string, allowed: string[] | undefined, what: string): Promise<string | undefined> {
-  if (!allowed || !allowed.length) return undefined;
   try {
     const meta = await graph.call<IFileMeta>('GET', `${filePath(loc, rel)}?$select=lastModifiedBy`);
     return runnerTamper(meta, allowed, what);
@@ -172,8 +184,13 @@ export function opsErrors(ops: IMailOp[]): string[] {
     const p = opProblem(o);
     if (p) e.push(`${o.name || o.m}: ${p}`);
   });
-  if (ops.some((o) => o.op === 'create' || o.op === 'delete') && ops.length > RUNNER_MAX_PER_JOB)
-    e.push(`그룹 만들기는 처음 회원을 한 번에 ${RUNNER_MAX_PER_JOB - 1}명까지 넣을 수 있습니다. 나머지는 만든 뒤 넣어 주세요.`);
+  // 만들기·지우기·그룹 지우기(drop)가 있으면 모두 한 작업에 들어가므로(chunkIndexes) 실행기 한도를 넘으면 시간 초과·'too many'로 멈춘다
+  if (ops.some((o) => o.op === 'create' || o.op === 'delete' || o.op === 'drop') && ops.length > RUNNER_MAX_PER_JOB)
+    e.push(
+      ops.some((o) => o.op === 'create')
+        ? `그룹 만들기는 처음 회원을 한 번에 ${RUNNER_MAX_PER_JOB - 1}명까지 넣을 수 있습니다. 나머지는 만든 뒤 넣어 주세요.`
+        : `그룹 지우기가 들어간 실행은 한 번에 ${RUNNER_MAX_PER_JOB}건까지입니다. 회원 넣기·빼기는 따로 실행해 주세요.`
+    );
   const c = conflictingOps(ops);
   if (c.length) e.push(`같은 그룹에 넣고 빼는 건이 함께 있습니다: ${c.slice(0, 5).join(', ')}`);
   return e;
@@ -181,6 +198,14 @@ export function opsErrors(ops: IMailOp[]): string[] {
 
 export function chunksOf(rec: Pick<IMailRunRec, 'ops' | 'chunks'>): number[][] {
   return rec.chunks && rec.chunks.length ? rec.chunks : chunkIndexes(rec.ops);
+}
+
+/**
+ * 끝나지 않은 여러 묶음 실행: 화면을 닫아 아직 시작하지 않은 묶음이 남은 기록(반만 반영된 상태).
+ * 막 시작한 것(5분 안)은 그 창에서 아직 하는 중일 수 있어 뺀다
+ */
+export function unfinishedRuns(log: IMailRunLog, now: number = Date.now()): IMailRunRec[] {
+  return log.runs.filter((r) => r.status === 'running' && !r.simulated && r.jobs.length < chunksOf(r).length && now - Date.parse(r.at) > 5 * 60 * 1000);
 }
 
 /** 결과가 다 모였을 때 기록 마무리 */
@@ -262,11 +287,31 @@ async function drive(
           id
         );
       } catch (e) {
-        if (i === 0 && !rec.jobs.length) throw new Error(armError(e));
-        const err = armError(e);
-        // eslint-disable-next-line require-atomic-updates
-        for (let k = i; k < idx.length; k++) outs[k] = { ok: false, stage: 'start', error: err };
-        break;
+        // 응답만 끊겼을 수 있다(네트워크·5xx): Azure에 작업이 만들어졌는지 같은 이름(id)으로 확인한다.
+        // 만들어졌으면 이어 가고, 확인하지 못하면 기록을 지우지 않고 '확인 필요'로 남긴다(지우면 되돌리기 기록이 사라짐)
+        const code = st(e);
+        const maybe = !code || code >= 500;
+        let made: boolean | undefined = false;
+        if (maybe) {
+          await (d.sleep || ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))))(3000);
+          made = await readJob(d, cfg, id).then(
+            () => true,
+            (e2) => (st(e2) === 404 ? false : undefined)
+          );
+        }
+        if (made === undefined) {
+          rec = { ...rec, jobs: rec.jobs.concat([id]), results: mergeResults(idx, outs), status: 'running' };
+          warnings.push(`작업을 만들었는지 확인하지 못했습니다(응답이 끊김). 잠시 뒤 '결과 다시 읽기'로 확인해 주세요. ${armError(e)}`);
+          await save('확인 필요');
+          return { rec, pending: true, warnings };
+        }
+        if (!made) {
+          if (i === 0 && !rec.jobs.length) throw new Error(armError(e));
+          const err = armError(e);
+          // eslint-disable-next-line require-atomic-updates
+          for (let k = i; k < idx.length; k++) outs[k] = { ok: false, stage: 'start', error: err };
+          break;
+        }
       }
       rec = { ...rec, jobs: rec.jobs.concat([id]) };
       await save("'하는 중'");

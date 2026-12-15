@@ -1,4 +1,5 @@
 import { CENTER_FOLDER } from './centerFolder';
+import { hasKorean, withDetail } from './errorDetail';
 import { ARM, AUTOMATION_API, IRunnerConfig, IRunnerDeps, armBase, bufText, newJobId } from './exoRunner';
 import { GRAPH_RUNBOOK_NAME, GRAPH_RUNBOOK_VERSION, graphRunbookScript } from './graphRunbook';
 
@@ -205,6 +206,8 @@ export interface ITaskConfig {
   admins: string[];
   /** 간편 관리센터 담당자(메일, 소문자) */
   managers: string[];
+  /** 기본 관리자(메일, 소문자): 앱이 배포된 구성(feedbackEmail)에서 적는다. 실행기가 권한 명단 판 사슬의 출발점으로 쓴다(R2C-12) */
+  defAdmin?: string;
   /** 실행기가 대신 바꾸지 않을 계정(메일, 관리자·담당자 말고 더: Azure 구독 소유자 등) */
   protect: string[];
   driveId: string;
@@ -348,6 +351,23 @@ export function rosterRunBlock(saved: { runbookVersion?: number } | undefined): 
   return (saved.runbookVersion || 0) < ROSTER_RUNBOOK_VERSION ? ROSTER_OLD_RUNNER_TEXT : undefined;
 }
 
+/** 권한 명단을 확인하기 전에는 관리자 기록 폴더에서 사람을 빼지 않는 첫 실행 프로그램 버전(R5F-1) */
+export const ROLE_SAFE_RUNBOOK_VERSION = 22;
+
+/**
+ * '켜기/끄기·요일·시각 저장'을 막는 까닭(R6F-2). 이 저장은 실행기 설정의 관리자·담당자 명단을 지금 화면 명단으로 덮는다.
+ * 권한 명단을 믿기 전에는 화면 명단이 기본 관리자 한 명뿐이고, 예전 실행 프로그램(v22 앞)은 그 명단대로 관리자 기록 폴더에서
+ * 다른 관리자·담당자를 뺀다. 그래서 명단을 확인하고 '자동 작업 다시 준비하기'(새 실행 프로그램을 올리며 저장)로 안내한다. 막지 않으면 undefined
+ */
+export function runnerSaveBlock(saved: { runbookVersion?: number } | undefined, rolesTrusted: boolean): string | undefined {
+  if (!saved) return undefined;
+  if (!rolesTrusted)
+    return "관리자·담당자 권한 명단을 아직 확인하지 않아(명단 옮기기 전이거나 권한 명단을 믿을 수 없음) 지금 저장하면 실행기에 관리자가 기본 관리자 한 분만 적혀, 다른 관리자·담당자가 관리자 기록 폴더에서 빠질 수 있습니다. 그래서 '켜기/끄기·요일·시각 저장'을 막았습니다. 먼저 기본 관리자가 ⚙️ 관리 › 담당자·권한에서 '명단 옮기기 확인'(또는 명단 확인 뒤 다시 만들기)을 누르고, 그다음 위 '자동 작업 다시 준비하기'를 눌러 주세요(누르면 저장까지 됩니다).";
+  if ((saved.runbookVersion || 0) < ROLE_SAFE_RUNBOOK_VERSION)
+    return `실행기가 예전 버전(${saved.runbookVersion ? `v${saved.runbookVersion}` : '버전 모름'})이라, 여기서 저장하면 실행기가 관리자 기록 폴더에서 관리자·담당자를 잘못 뺄 수 있어 '켜기/끄기·요일·시각 저장'을 막았습니다. Azure 구독 소유자이면서 전역 관리자인 계정으로 위 '자동 작업 다시 준비하기'를 눌러 주세요(누르면 저장까지 됩니다).`;
+  return undefined;
+}
+
 export function cleanTaskConfig(x: unknown): ITaskConfig {
   const o = (x && typeof x === 'object' ? x : {}) as Partial<ITaskConfig>;
   const f = (o.features || {}) as { [k: string]: unknown };
@@ -365,6 +385,7 @@ export function cleanTaskConfig(x: unknown): ITaskConfig {
     enrollFile: cleanFileRef(o.enrollFile, false),
     admins: cleanMails(o.admins),
     managers: cleanMails(o.managers),
+    defAdmin: cleanMails([o.defAdmin])[0],
     protect: cleanMails(o.protect),
     driveId: String(o.driveId || ''),
     adminFolderId: String(o.adminFolderId || ''),
@@ -814,6 +835,34 @@ export interface ICenterOp {
   m: string;
   p: string;
   b?: unknown;
+  /** 계정 만들기(POST /users): 관리자가 확인한 '아직 쓰는 계정이 없는 새 도메인'(실행기 Upn-Guard가 이 도메인만 허용, R2C-21) */
+  nd?: string;
+}
+
+/**
+ * 앱 안에서만 쓰는 머리글: 관리자가 확인한 새 도메인(아직 그 도메인을 쓰는 계정이 없음)으로 계정을 만든다.
+ * 실행기로 보낼 때는 요청의 nd로 옮기고, 내 로그인으로 Graph에 보낼 때는 빼고 보낸다(withoutAppHeaders)
+ */
+export const NEW_DOMAIN_HEADER = 'x-rs-new-domain';
+
+/** 머리글에서 앱 안에서만 쓰는 것을 뺀다(빈 머리글이면 undefined) */
+export function withoutAppHeaders(h?: Record<string, string>): Record<string, string> | undefined {
+  if (!h) return h;
+  const out: Record<string, string> = {};
+  let n = 0;
+  Object.keys(h).forEach((k) => {
+    if (k.toLowerCase() === NEW_DOMAIN_HEADER) return;
+    out[k] = h[k];
+    n++;
+  });
+  return n ? out : undefined;
+}
+
+/** 머리글의 새 도메인 확인 값 */
+function newDomainOf(h?: Record<string, string>): string {
+  if (!h) return '';
+  const k = Object.keys(h).filter((x) => x.toLowerCase() === NEW_DOMAIN_HEADER)[0];
+  return k ? String(h[k] || '').trim().toLowerCase() : '';
 }
 export interface ICenterOpResult {
   i: number;
@@ -900,12 +949,13 @@ export function runnerCenterCall(base: AnyCall, o: IRunnerCenterOpts): AnyCall {
   };
   return <T>(method: string, path: string, body?: unknown, headers?: Record<string, string>, scopes?: string[]): Promise<T> => {
     const m = String(method || 'GET').toUpperCase();
-    if (m === 'GET') return base<T>(method, path, body, headers, scopes);
+    if (m === 'GET') return base<T>(method, path, body, withoutAppHeaders(headers), scopes);
     const p = centerPath(path);
     if (!p) return Promise.reject(o.makeError(400, '실행기로 보낼 수 없는 요청입니다.'));
     const send = forceFirstChange(body);
+    const nd = m === 'POST' && p === '/users' ? newDomainOf(headers) : '';
     return new Promise<T>((resolve, reject) => {
-      queue.push({ op: { m, p, ...(send === undefined ? {} : { b: send }) }, ok: resolve as (v: unknown) => void, no: reject });
+      queue.push({ op: { m, p, ...(send === undefined ? {} : { b: send }), ...(nd ? { nd } : {}) }, ok: resolve as (v: unknown) => void, no: reject });
       if (!timer) {
         timer = true;
         setT(() => {
@@ -942,10 +992,14 @@ export function centerResults(out: ITaskOut | undefined, n: number): ICenterOpRe
 /** ARM 주소인지(시험용) */
 export const isArm = (u: string): boolean => String(u).indexOf(ARM) === 0;
 
-const armErrorText = (e: unknown): string => {
+export const armErrorText = (e: unknown): string => {
   const s = st(e);
   if (s === 403 || /AuthorizationFailed/i.test(String((e as Error).message || ''))) return "실행 권한이 없습니다. 관리자에게 '관리 › 실행기 자동 작업 › 실행 권한 맞추기'를 부탁해 주세요.";
-  return String((e as Error).message || e).slice(0, 200);
+  // 앱이 만든 한국어 글은 그대로, 영어 원문만 온 경우는 한국어 첫 줄 + 원문은 '관리자용 자세히'로(R5U-12)
+  const raw = String((e && (e as Error).message) || e || '');
+  if (hasKorean(raw)) return raw.slice(0, 200);
+  // 간편 관리센터 담당자(관리자가 아닐 수 있음)도 보는 글이라 열 수 없는 관리 화면을 직접 가리키지 않고 관리자에게 부탁하게(R6U-8)
+  return withDetail('Azure 실행기에서 예상하지 못한 오류가 났습니다. 잠시 뒤 다시 해 보고, 계속되면 관리자에게 ⚙️ 관리 › 실행기 자동 작업의 실행기 상태 확인을 부탁해 주세요.', raw, 200);
 };
 
 /** 간편 관리센터 바꾸기 묶음을 실행기 작업 하나로(끝날 때까지 기다림, 최대 15분) */

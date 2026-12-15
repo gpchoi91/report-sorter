@@ -1,6 +1,7 @@
 import { Graph, IDriveItem, isStatus } from './graph';
 import { IStoreLocation, writeJson } from './store';
 import { isoDate } from './dates';
+import { pool } from './pool';
 
 /**
  * 회람 확인.
@@ -91,7 +92,7 @@ export function randomTag(): string {
 }
 
 /** 지워진 회람에 쓰려 할 때 */
-export const GONE_MSG = '보낸 선생님이 지운 회람입니다. 새로 고쳐 주세요.';
+export const GONE_MSG = '보낸 선생님이 지운 회람입니다. 회람 목록을 다시 열어 주세요.';
 export function isGone(e: unknown): boolean {
   return !!e && (e as { gone?: boolean }).gone === true;
 }
@@ -248,18 +249,13 @@ function jsonBuf(obj: unknown): ArrayBuffer {
   return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer;
 }
 
-/** 여러 일을 동시에 n개씩만 */
-export async function pool<T, R>(items: T[], n: number, fn: (x: T) => Promise<R>): Promise<R[]> {
-  const out: R[] = new Array(items.length);
-  let i = 0;
-  const run = async (): Promise<void> => {
-    while (i < items.length) {
-      const k = i++;
-      out[k] = await fn(items[k]);
-    }
-  };
-  await Promise.all(new Array(Math.min(n, items.length)).fill(0).map(run));
-  return out;
+/** 여러 일을 동시에 n개씩만(services/pool.ts, 예전 자리에서도 쓸 수 있게) */
+export { pool };
+
+/** 첨부 파일 이름: 쓸 수 없는 글자와 '..'(위 폴더)·앞뒤 점을 바꾼다(M-35, API 쪽과 같게). 비면 '첨부' */
+export function attachName(name: string): string {
+  const n = safeName(String(name || '')).replace(/\.{2,}/g, '_').replace(/^[.\s]+/, '').trim();
+  return n || '첨부';
 }
 
 export class CircularStore {
@@ -295,17 +291,36 @@ export class CircularStore {
   }
 
   /** 최근 회람 limit개 읽기. failed: 읽다가 오류가 난 회람 수(조용히 빠지지 않게 화면에 알린다) */
-  public async list(limit: number): Promise<{ items: ICircularState[]; more: boolean; failed: number }> {
+  /**
+   * 최근 회람 limit개 읽기. failed: 읽다가 오류가 난 회람 수(조용히 빠지지 않게 화면에 알린다).
+   * keep을 주면 그 조건에 맞는 회람만 limit개가 될 때까지 더 오래된 폴더도 읽는다
+   * (M-10: 다른 회람이 많아도 나에게 온 회람·내가 보낸 회람이 빠지지 않게. 너무 많이 읽지 않게 maxScan까지만)
+   */
+  public async list(limit: number, keep?: (s: ICircularState) => boolean, maxScan?: number): Promise<{ items: ICircularState[]; more: boolean; failed: number }> {
     const fs = await this.folders();
-    const pick = fs.slice(0, limit);
+    const n = Math.max(1, Math.floor(limit) || 1);
     let failed = 0;
-    const read = await pool(pick, 6, (f) =>
-      this.read(f).catch(() => {
-        failed++;
-        return undefined;
-      })
-    );
-    return { items: read.filter((x): x is ICircularState => !!x), more: fs.length > limit, failed };
+    const readOne = (f: IDriveItem): Promise<ICircularState | undefined> =>
+      this.read(f)
+        .then((s) => (s && keep && !keep(s) ? undefined : s))
+        .catch(() => {
+          failed++;
+          return undefined;
+        });
+    if (!keep) {
+      const read = await pool(fs.slice(0, n), 6, readOne);
+      return { items: read.filter((x): x is ICircularState => !!x), more: fs.length > n, failed };
+    }
+    const cap = Math.max(n, maxScan || n * 6);
+    const items: ICircularState[] = [];
+    let i = 0;
+    while (i < fs.length && i < cap && items.length < n) {
+      const batch = fs.slice(i, Math.min(i + Math.max(12, n - items.length), cap));
+      i += batch.length;
+      const read = await pool(batch, 6, readOne);
+      read.forEach((x) => x && items.length < n && items.push(x));
+    }
+    return { items, more: i < fs.length, failed };
   }
 
   public async reload(id: string): Promise<ICircularState | undefined> {
@@ -365,7 +380,7 @@ export class CircularStore {
 
   /** 첨부 올리기(같은 이름이면 새 이름으로) */
   public async upload(id: string, name: string, data: ArrayBuffer): Promise<ICircularFile> {
-    const rel = `${CIRCULAR_DIR}/${id}/첨부/${safeName(name)}`;
+    const rel = `${CIRCULAR_DIR}/${id}/첨부/${attachName(name)}`;
     const it = this.loc.folderId
       ? await this.graph.uploadIn(this.loc.driveId, this.loc.folderId, rel, data, 'rename')
       : await this.graph.upload(this.loc.driveId, `${this.loc.path}/${rel}`, data, 'rename');

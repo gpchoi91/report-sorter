@@ -233,7 +233,7 @@ export function TemplateGroupPick(p: {
       {p.loading && <Spinner size={SpinnerSize.xSmall} label="그룹을 읽는 중…" labelPosition="right" />}
       {p.error && (
         <span className={styles.badText}>
-          {p.error} <DefaultButton text="다시 읽기" onClick={p.onOpen} styles={SMALL} />
+          {p.error} <DefaultButton text="다시 시도" onClick={p.onOpen} styles={SMALL} />
         </span>
       )}
     </span>

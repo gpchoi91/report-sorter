@@ -365,42 +365,21 @@ describe('특별실 예약 오류 상황', () => {
   });
 });
 
-describe('[2회차] 특별실 설정 화면(D 중간2)', () => {
-  const dir = path.join(__dirname, '../../../../src/webparts/reportSorter/components');
-  const view = fs.readFileSync(path.join(dir, 'RoomsView.tsx'), 'utf8');
-  const scss = fs.readFileSync(path.join(dir, 'ReportSorter.module.scss'), 'utf8');
+// 화면 동작(이름 칸 Enter·줄바꿈, 숨기기 등)은 components/roomsRound3.test.tsx에서 실제로 그려 확인한다(R2C-18).
+// 여기서는 jsdom이 계산하지 못하는 배치(스타일시트)만 본다.
+describe('특별실 설정 화면 배치(스타일시트, D2·D1)', () => {
+  const scss = fs.readFileSync(path.join(__dirname, '../../../../src/webparts/reportSorter/components/ReportSorter.module.scss'), 'utf8');
+  const block = scss.slice(scss.indexOf('.roomSetupTable {'));
 
-  it('D2 이름 입력 칸은 고정 폭(140px)이 아니라 남는 폭을 모두 쓰고, 좁은 화면에서는 줄바꿈 배치', () => {
-    expect(view).not.toMatch(/style=\{\{ width: 140 \}\} value=\{r\.name\}/);
-    expect(view).toMatch(/roomNameInput/);
-    expect(view).toMatch(/roomSetupTable/);
-    const block = scss.slice(scss.indexOf('.roomSetupTable {'));
+  it('D2 이름·설명 칸은 남는 폭을 모두 쓰고, 좁은 화면에서는 줄바꿈 배치', () => {
     expect(block).toMatch(/table-layout: fixed/);
     expect(block).toMatch(/\.roomNameInput, \.roomDescInput \{ width: 100%/);
     expect(block).toMatch(/@media \(max-width: 600px\)[\s\S]*display: grid/);
   });
-});
 
-describe('[3회차] 특별실 설정 모바일 이름 칸(D1)', () => {
-  const dir = path.join(__dirname, '../../../../src/webparts/reportSorter/components');
-  const view = fs.readFileSync(path.join(dir, 'RoomsView.tsx'), 'utf8');
-  const scss = fs.readFileSync(path.join(dir, 'ReportSorter.module.scss'), 'utf8');
-
-  it('이름은 여러 줄 칸(textarea, 내용 높이에 맞춰 늘어남)이고 줄바꿈 입력은 막는다', () => {
-    const comp = view.slice(view.indexOf('function RoomNameInput'));
-    expect(comp).toMatch(/<textarea/);
-    expect(comp).toMatch(/e\.key === 'Enter'\) e\.preventDefault\(\)/);
-    expect(comp).toMatch(/replace\(\/\[\\r\\n\]\+\/g, ' '\)/);
-    expect(comp).toMatch(/scrollHeight/);
-    expect(view).toMatch(/<RoomNameInput value=\{r\.name\}/);
-  });
-
-  it("휴대폰: 한 줄에 '손잡이 · 이름 · 지우기', 아래 줄에 설명(전체 폭), 칸 배경·테두리 없음", () => {
-    const block = scss.slice(scss.indexOf('.roomSetupTable {'));
+  it("D1 휴대폰: 한 줄에 '손잡이 · 이름 · 지우기', 아래 줄에 설명(전체 폭), 칸 배경·테두리 없음", () => {
     expect(block).toMatch(/grid-template-areas: 'handle name act' 'desc desc desc'/);
     expect(block).toMatch(/background: transparent/);
-    expect(view).toMatch(/className=\{styles\.roomActCell\}/);
-    expect(view).toMatch(/className=\{styles\.roomHandleCell\}/);
   });
 });
 
@@ -425,16 +404,6 @@ describe('1.62.0 특별실 숨김 보관', () => {
     expect(Object.keys(w.slots)).toEqual(['2026-12-10|1']);
     const c = await s.cancel('r2', '2026-12-10', 1, { byEmail: A.byEmail, at: A.at });
     expect(c.removed).toBe(true);
-  });
-  it('설정 화면: 저장된 특별실은 지우지 않고 숨기기, 숨긴 특별실 묶음에 다시 보이기', () => {
-    const view = fs.readFileSync(path.join(__dirname, '../../../../src/webparts/reportSorter/components/RoomsView.tsx'), 'utf8');
-    expect(view).toMatch(/'특별실 숨기기'/);
-    expect(view).not.toMatch(/'특별실 지우기'/);
-    expect(view).toMatch(/숨긴 특별실 \{hid\.length\}곳/);
-    expect(view).toMatch(/다시 보이기/);
-    // 내 예약 탭은 숨긴 특별실까지(이미 잡힌 예약 보이기·취소)
-    expect(view).toMatch(/<MineTab \{\.\.\.props\} store=\{store\} rooms=\{allRooms\}/);
-    expect(view).toMatch(/<BookTab \{\.\.\.props\} store=\{store\} rooms=\{rooms\}/);
   });
 });
 
@@ -478,13 +447,6 @@ describe('1.62.0 관리자가 남의 예약을 취소하면 채팅 알림', () =
     await sendCancelNotice(g, 'ME', A, adminCancelHtml({ room: '과학실', date: '2026-12-10', period: 1, admin: '박', appName: '앱' }));
     expect(urls).toEqual([`${G}/chats/${encodeURIComponent(SELF_CHAT)}/messages`]);
   });
-  it('화면: 관리자가 남의 예약을 취소할 때 사유(선택) 칸이 있는 확인창, 채팅 실패해도 취소는 유지하고 안내', () => {
-    const view = fs.readFileSync(path.join(__dirname, '../../../../src/webparts/reportSorter/components/RoomsView.tsx'), 'utf8');
-    expect(view).toMatch(/function AdminCancelDialog/);
-    expect(view).toMatch(/label="사유\(선택\)"/);
-    expect(view).toMatch(/예약은 취소했습니다\. 다만/);
-    expect(view).toMatch(/mine \? cancel\(d, per, b\) : setAdminAsk/);
-  });
 });
 
 describe('1.62 검토 1회차 특별실(Y팀: D3·I5·숨김)', () => {
@@ -494,7 +456,7 @@ describe('1.62 검토 1회차 특별실(Y팀: D3·I5·숨김)', () => {
     const s = mk(g);
     s.settings = { list };
     s.freshSettings = async () => ({ list: [list[0], { ...list[1], hidden: true }] });
-    await expect(s.book('r2', '2026-12-11', 1, A)).rejects.toThrow('관리자가 숨긴 특별실이라 새 예약을 받지 않습니다. 화면을 새로 고쳐');
+    await expect(s.book('r2', '2026-12-11', 1, A)).rejects.toThrow('관리자가 숨긴 특별실이라 새 예약을 받지 않습니다. 앱을 닫았다 다시 연 뒤');
     await expect(s.bookAll('r2', [{ date: '2026-12-11', period: 2 }], A)).rejects.toThrow('숨긴 특별실');
     expect(Object.keys((await s.week('r2', '2026-12-07')).slots)).toEqual([]);
     // 다시 읽기가 실패하면 가진 설정으로 판정(예약은 막지 않음)
@@ -534,40 +496,13 @@ describe('1.62 검토 1회차 특별실(Y팀: D3·I5·숨김)', () => {
     await sendCancelNotice(base, 'ME', { ...noMail('김영수'), byEmail: 'kim.k@s.kr' }, 'x', { homonyms: ['김영수'] });
     expect(sent).toEqual(['UK']);
   });
-  it('화면: 같은 이름이면 취소는 유지하고 보내지 못했다고 안내, 앱의 같은 이름 목록을 넘긴다', () => {
-    const view = fs.readFileSync(path.join(__dirname, '../../../../src/webparts/reportSorter/components/RoomsView.tsx'), 'utf8');
-    expect(view).toMatch(/sendCancelNotice\(p\.graph, p\.data\.me\.id, b, html, \{ homonyms: appHomonyms\(p\.data\), \.\.\.homonymKnown\(p\.data\) \}\)/);
-    expect(view).toMatch(/e instanceof HomonymNoticeError/);
-    expect(view).toMatch(/store\.freshSettings = async/);
-  });
-  it('D3: 내 예약 표는 480px 이하에서 카드형, 숨긴 특별실 꼬리표 줄바꿈, 다시 보이기 단추 크게, 확인창 4달(17주)', () => {
-    const view = fs.readFileSync(path.join(__dirname, '../../../../src/webparts/reportSorter/components/RoomsView.tsx'), 'utf8');
+  it('D3: 내 예약 표는 480px 이하에서 카드형, 숨긴 특별실 꼬리표 줄바꿈, 다시 보이기 단추 크게(스타일시트)', () => {
     const css = fs.readFileSync(path.join(__dirname, '../../../../src/webparts/reportSorter/components/ReportSorter.module.scss'), 'utf8');
-    expect(view).not.toMatch(/minWidth: 480/);
-    expect(view).toMatch(/styles\.roomMineTable/);
     const block = css.slice(css.indexOf('.roomMineTable {'), css.indexOf('.roomHiddenList'));
     expect(block).toMatch(/@media \(max-width: 480px\)/);
     expect(block).toMatch(/min-width: 0/);
     expect(block).toMatch(/thead \{ display: none; \}/);
     expect(block).toMatch(/\.roomHiddenTag \{ display: inline-block; margin-left: 6px; white-space: normal; \}/);
     expect(css).toMatch(/\.roomUnhideBtn \{[^}]*min-height: 32px/);
-    expect(view).toMatch(/className=\{styles\.roomUnhideBtn\}/);
-    expect(view).toMatch(/앞으로 \$\{aheadSpan\} 안에 잡힌 예약 \$\{n\}건/);
-    expect(view).toMatch(/Math\.round\(MINE_WEEKS \/ 4\.3\)/);
-  });
-  it('숨긴 특별실 묶음: 관리자가 남은 예약을 볼 수 있게 예약 N건 보기', () => {
-    const view = fs.readFileSync(path.join(__dirname, '../../../../src/webparts/reportSorter/components/RoomsView.tsx'), 'utf8');
-    expect(view).toMatch(/function HiddenRoomRow/);
-    expect(view).toMatch(/`예약 \$\{list\.length\}건 보기`/);
-    expect(view).toMatch(/<HiddenRoomRow/);
-  });
-});
-
-describe('[1.62 2회차] 숨긴 특별실과 같은 이름(C13)', () => {
-  const view = fs.readFileSync(path.join(__dirname, '../../../../src/webparts/reportSorter/components/RoomsView.tsx'), 'utf8');
-  it('이름이 겹치면 어느 이름인지와 숨긴 특별실 포함임을 알린다', () => {
-    expect(view).not.toContain("text: '같은 이름의 특별실이 있습니다.'");
-    expect(view).toContain('(숨긴 특별실 포함). 아래 숨긴 특별실을 다시 보이게 하거나 다른 이름을 적어 주세요.');
-    expect(view).toMatch(/hiddenList\.some\(\(r\) => r\.name === dup\)/);
   });
 });

@@ -43,12 +43,28 @@ export function period(t: ITraining): string {
 
 export const STATUS_ICON: Record<CertStatus, string> = { exempt: '➖', missing: '✖', submitted: '✔', ok: '✅', redo: '↩️' };
 
-/** 상태 칸 */
-export function StatusChip({ st, required, late }: { st: CertStatus; required: boolean; late?: boolean }): React.ReactElement {
-  const cls = st === 'missing' ? (required ? styles.trBad : styles.trMuted) : st === 'redo' ? styles.trWarn : st === 'exempt' ? styles.trMuted : styles.trOk;
+/** '확인 보류' 기호(현황표 칸·범례·꼬리표·선생님 화면이 같게, R3C-1·R4F-12) */
+export const HOLD_ICON = '⏸';
+
+/**
+ * 내 연수증에 담당자가 남긴 확인·다시 요청을 판정 보류(권한 명단 확인 전)해 '제출'로만 보이는가(R4F-12).
+ * 이때 선생님 화면에 '확인 완료'처럼 끝난 것으로 보이지 않게 '확인 보류'로 알린다
+ */
+export function heldForMe(s: Pick<ITrainState, 'reviewFlags'>, email: string, st: CertStatus): boolean {
+  return st === 'submitted' && !!s.reviewFlags && s.reviewFlags[lower(email)] === 'hold';
+}
+
+/** 선생님 화면 '확인 보류' 안내(R4F-12) */
+export const HELD_MINE_NOTE =
+  '담당자가 남긴 표시(확인 또는 다시 제출 요청)를 아직 반영하지 못해 잠시 미뤄 두었습니다. 관리자가 담당자 명단을 확인하면 반영되니 조금만 기다려 주세요. 급하면 연수 담당자에게 물어봐 주세요.';
+
+/** 상태 칸. held = 담당자 표시를 판정 보류함(제출만 된 것으로, 끝난 것처럼 보이지 않게, R4F-12) */
+export function StatusChip({ st, required, late, held }: { st: CertStatus; required: boolean; late?: boolean; held?: boolean }): React.ReactElement {
+  const hold = held && st === 'submitted';
+  const cls = st === 'missing' ? (required ? styles.trBad : styles.trMuted) : st === 'redo' ? styles.trWarn : st === 'exempt' || hold ? styles.trMuted : styles.trOk;
   return (
     <span className={`${styles.trStatus} ${cls}`}>
-      {STATUS_ICON[st]} {STATUS_LABEL[st]}
+      {hold ? `${HOLD_ICON} 제출 · 확인 보류` : `${STATUS_ICON[st]} ${STATUS_LABEL[st]}`}
       {late && (st === 'submitted' || st === 'ok') ? ' (늦게)' : ''}
     </span>
   );

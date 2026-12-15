@@ -11,6 +11,8 @@ export interface IChatEditorHandle {
   getHtml(): string;
   getText(): string;
   clear(): void;
+  /** 내용을 바꾼다(허용한 서식만 남긴다). 1:1 대화 상대를 바꿀 때 쓰던 글 되살리기 등 */
+  setHtml(html: string): void;
   insertText(t: string): void;
   focus(): void;
 }
@@ -35,6 +37,23 @@ interface IProps {
   /** 그림을 붙여 넣거나 끌어다 놓았을 때. 없으면 그림 붙여넣기를 막는다 */
   onImages?: (files: File[]) => void;
   onRemoveImage?: (key: string) => void;
+  /** 그림이 아닌 파일을 끌어다 놓았을 때(첨부로). 없으면 바깥 끌어 놓기 칸으로 넘긴다 */
+  onFiles?: (files: File[]) => void;
+  /** 처음 내용(편집기가 다시 만들어져도 쓰던 글이 남게, M-12) */
+  initialHtml?: string;
+}
+
+/** 한글 등 입력기로 글자를 조합하는 중인 키 입력인지(Safari는 isComposing이 늦게 바뀌어 keyCode 229도 본다, M-33) */
+export function isComposingKey(e: { isComposing?: boolean; keyCode?: number }): boolean {
+  return !!e.isComposing || e.keyCode === 229;
+}
+
+/** 이모지 창에서 화살표로 움직일 다음 칸(cols: 한 줄 칸 수) */
+export function emojiMove(key: string, i: number, n: number, cols: number): number | undefined {
+  const c = Math.max(1, cols);
+  const to = key === 'ArrowRight' ? i + 1 : key === 'ArrowLeft' ? i - 1 : key === 'ArrowDown' ? i + c : key === 'ArrowUp' ? i - c : key === 'Home' ? 0 : key === 'End' ? n - 1 : undefined;
+  if (to === undefined) return undefined;
+  return Math.min(n - 1, Math.max(0, to));
 }
 
 const EMOJIS = [
@@ -72,6 +91,13 @@ export const ChatEditor = React.forwardRef<IChatEditorHandle, IProps>(function C
   const [pop, setPop] = React.useState<'emoji' | 'link' | 'importance' | undefined>();
   const [link, setLink] = React.useState({ url: '', text: '' });
   const wrap = React.useRef<HTMLDivElement>(null);
+  const emojiBox = React.useRef<HTMLDivElement>(null);
+  // 이모지 창을 열면 첫 이모지로 초점(키보드로 고를 수 있게, M-34)
+  React.useEffect(() => {
+    if (pop !== 'emoji' || !emojiBox.current) return;
+    const first = emojiBox.current.querySelector('button');
+    if (first) (first as HTMLButtonElement).focus();
+  }, [pop]);
   // 바깥을 누르면 열린 창을 닫는다
   React.useEffect(() => {
     if (!pop) return undefined;
@@ -89,6 +115,13 @@ export const ChatEditor = React.forwardRef<IChatEditorHandle, IProps>(function C
     setEmpty(!text.trim());
     if (p.onChange) p.onChange({ html: editorHtml(el.innerHTML), text });
   };
+  // 처음 내용 되살리기(한 번만)
+  React.useEffect(() => {
+    if (p.initialHtml && box.current) {
+      box.current.innerHTML = editorHtml(p.initialHtml);
+      report();
+    }
+  }, []);
   /** 단추를 누르기 전 커서 자리를 기억해 둔다 */
   const keep = (): void => {
     const s = window.getSelection();
@@ -130,6 +163,11 @@ export const ChatEditor = React.forwardRef<IChatEditorHandle, IProps>(function C
     getText: () => (box.current ? box.current.innerText.replace(/ /g, ' ') : ''),
     clear: () => {
       if (box.current) box.current.innerHTML = '';
+      range.current = undefined;
+      report();
+    },
+    setHtml: (html: string) => {
+      if (box.current) box.current.innerHTML = editorHtml(html);
       range.current = undefined;
       report();
     },
@@ -247,6 +285,12 @@ export const ChatEditor = React.forwardRef<IChatEditorHandle, IProps>(function C
             if (imgs.length === files.length && p.onImages) {
               e.stopPropagation();
               p.onImages(imgs);
+            } else if (p.onFiles) {
+              // 그림이 아닌 파일이 섞이면 버리지 않고 첨부로(M-32)
+              e.stopPropagation();
+              const others = p.onImages ? files.filter((f) => imgs.indexOf(f) < 0) : files;
+              if (p.onImages && imgs.length) p.onImages(imgs);
+              if (others.length) p.onFiles(others);
             }
           }}
           onMouseUp={keep}
@@ -273,7 +317,7 @@ export const ChatEditor = React.forwardRef<IChatEditorHandle, IProps>(function C
           onKeyDown={(e) => {
             const native = e.nativeEvent as KeyboardEvent;
             if (pop && pop !== 'link') setPop(undefined);
-            if (p.enterToSend && e.key === 'Enter' && !e.shiftKey && !native.isComposing && !insideList()) {
+            if (p.enterToSend && e.key === 'Enter' && !e.shiftKey && !isComposingKey(native) && !insideList()) {
               e.preventDefault();
               if (p.onSend) p.onSend();
             }
@@ -307,7 +351,29 @@ export const ChatEditor = React.forwardRef<IChatEditorHandle, IProps>(function C
         </div>
       )}
       {pop === 'emoji' && (
-        <div className={`${styles.cePop} ${styles.ceEmoji}`} role="listbox" aria-label="이모지">
+        <div
+          ref={emojiBox}
+          className={`${styles.cePop} ${styles.ceEmoji}`}
+          role="listbox"
+          aria-label="이모지 (화살표로 움직이고 Enter로 넣기, Esc 닫기)"
+          onKeyDown={(e) => {
+            const el = emojiBox.current;
+            if (!el) return;
+            if (e.key === 'Escape') {
+              e.preventDefault();
+              setPop(undefined);
+              restore();
+              return;
+            }
+            const bs = Array.prototype.slice.call(el.querySelectorAll('button')) as HTMLButtonElement[];
+            const i = bs.indexOf(document.activeElement as HTMLButtonElement);
+            const cols = bs.filter((b) => b.offsetTop === bs[0].offsetTop).length;
+            const to = emojiMove(e.key, i < 0 ? 0 : i, bs.length, cols);
+            if (to === undefined) return;
+            e.preventDefault();
+            bs[to].focus();
+          }}
+        >
           {EMOJIS.map((em) => (
             <button
               key={em}

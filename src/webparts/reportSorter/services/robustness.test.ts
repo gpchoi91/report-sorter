@@ -282,10 +282,18 @@ describe('Graph.call 다시 시도', () => {
     await expect(g.call('POST', '/drives/d/items/i/workbook/tables/t/rows/add', {})).resolves.toEqual({});
   });
 
-  it('Retry-After가 커도 30초까지만 기다린다', () => {
-    expect(retryDelay(0, '3600')).toBe(30000);
+  it('Retry-After는 120초까지 따르고(E-13), 머리글이 없으면 2^n초(30초까지)', () => {
+    expect(retryDelay(0, '3600')).toBe(120000);
+    expect(retryDelay(0, '45')).toBe(45000);
+    expect(retryDelay(0, '3600', 60)).toBe(60000);
     expect(retryDelay(2)).toBe(4000);
+    expect(retryDelay(9)).toBe(30000);
     expect(retryDelay(1, 'abc')).toBe(2000);
+    // HTTP 날짜 꼴
+    const at = new Date(Date.now() + 50000).toUTCString();
+    const ms = retryDelay(0, at);
+    expect(ms).toBeGreaterThanOrEqual(48000);
+    expect(ms).toBeLessThanOrEqual(51000);
   });
 
   it('오류 문구를 선생님 말로', () => {

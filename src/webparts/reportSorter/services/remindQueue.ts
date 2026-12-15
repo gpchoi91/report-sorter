@@ -135,6 +135,9 @@ export class RemindQueue {
    * pastDays를 주면 그만큼 지난 날의 안 간 알림도 missed 표시로 함께 돌려준다.
    * keepSentOn 날짜는 이미 보낸 알림도 sent 표시로 돌려준다(7:20 뒤 오늘 항목 고치기).
    */
+  /** 마지막 pending이 날짜로 거르지 못해 목록 전체를 읽었는지('알림 날' 열 인덱스가 없을 때) */
+  public readAll = false;
+
   public async pending(from: string, pastDays = 0, keepSentOn?: string): Promise<IQueued[]> {
     const l = await this.list();
     if (!l) return [];
@@ -143,9 +146,11 @@ export class RemindQueue {
     let raw: IRaw[];
     try {
       raw = await this.all(`${base}&$filter=fields/NotifyDate ge '${since}'`);
+      this.readAll = false;
     } catch {
-      // 비교 거르기가 안 되는 목록이면 모두 읽어 앱에서 거른다(목록은 작다)
+      // 비교 거르기가 안 되는 목록이면 모두 읽어 앱에서 거른다. 해가 지나 목록이 커지면 느려지므로 화면에서 알린다(D-37)
       raw = await this.all(base);
+      this.readAll = true;
     }
     return toQueued(
       raw.filter((x) => dayOf(x.fields.NotifyDate) >= since),

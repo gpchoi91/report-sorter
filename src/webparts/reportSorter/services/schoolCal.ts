@@ -3,6 +3,7 @@
  * 학사력 주소는 링크만 알면 누구나 볼 수 있으므로 코드에 두지 않고 관리 › 파일·연결에서 넣는다(settings.schoolCal.url).
  */
 import { INeisEvent, INeisSettings, hasNeis, loadSchoolEvents } from './neis';
+import { friendlyError } from './graph';
 
 export interface ISchoolCalSettings {
   /** Outlook 게시 일정 ICS 주소 */
@@ -239,7 +240,7 @@ export async function loadCalendarEvents(
           put(list);
           fallbackOk = true;
         })
-        .catch((e) => fromFile((e as Error).message));
+        .catch((e) => fromFile(friendlyError(e)));
     else if (cal && cal.file) await fromFile('올린 학사력 파일을 읽지 못했습니다.');
     else if (directWhy) warn.push(directWhy);
   };
@@ -264,7 +265,7 @@ export async function loadCalendarEvents(
           neisEv = m;
         })
         .catch((e) => {
-          warn.push((e as Error).message);
+          warn.push(friendlyError(e));
         })
     );
   await Promise.all(jobs);

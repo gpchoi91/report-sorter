@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { loadPrimaryPassword, savePrimaryPassword } from '../services/primaryPassword';
+import { IPwSavedBar, pwSavedBar } from './M365Parts';
 import type * as ExcelJSType from 'exceljs';
 import { Checkbox, DefaultButton, Dropdown, MessageBar, MessageBarType, PrimaryButton, ProgressIndicator, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
@@ -251,6 +252,8 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
   const [busy, setBusy] = React.useState<string | undefined>();
   const [err, setErr] = React.useState<string | undefined>();
   const [msg, setMsg] = React.useState<string | undefined>();
+  /** 대표 비밀번호 저장 결과(바꾸기 결과 막대와 따로 두어 덮어써지지 않게) */
+  const [pwNote, setPwNote] = React.useState<IPwSavedBar | undefined>();
   const [src, setSrc] = React.useState<ISources | undefined>();
   const [domain, setDomain] = React.useState('');
   const [nameFormat, setNameFormat] = React.useState<NameFormat>('name');
@@ -568,10 +571,16 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
     }
     setErr(undefined);
     setMsg(undefined);
+    setPwNote(undefined);
     if (pwNeeded && keepPw && password !== savedPw) {
       await savePrimaryPassword(graph, data.settingsLoc, password, data.me.displayName, props.allowed || [], data.me.mail || data.me.userPrincipalName || '').then(
-        () => setSavedPw(password),
-        (e) => setMsg(e instanceof Error ? e.message : String(e))
+        (r) => {
+          setSavedPw(password);
+          // 예전 모양(글자 그대로) 파일을 새 모양으로 바꿨으면 알린다(휴지통에 남았으면 비우는 '남은 일'을 노랑으로, R2U-21·R3F-17)
+          if (r && r.converted) setPwNote(pwSavedBar('대표 비밀번호를 저장했습니다.', r));
+        },
+        // 저장 실패는 성공(초록) 막대가 아니라 노랑으로: 계정 바꾸기는 이어서 하므로 다음에 다시 저장하도록
+        (e) => setPwNote({ level: 'warn', text: `대표 비밀번호를 저장하지 못했습니다(${friendlyError(e)}). 계정 바꾸기는 이어서 합니다. 다음에 다시 저장해 주세요.` })
       );
     }
     setProgress({ done: 0, total: 1, text: '시작하는 중…' });
@@ -929,6 +938,17 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
       {err && (
         <MessageBar messageBarType={MessageBarType.error} isMultiline onDismiss={() => setErr(undefined)} styles={{ root: { marginTop: 8 }, text: { wordBreak: 'keep-all' } }}>
           {err}
+        </MessageBar>
+      )}
+      {pwNote && (
+        <MessageBar
+          messageBarType={pwNote.level === 'warn' ? MessageBarType.warning : pwNote.level === 'err' ? MessageBarType.error : MessageBarType.success}
+          isMultiline
+          onDismiss={() => setPwNote(undefined)}
+          styles={{ root: { marginTop: 8 }, text: { wordBreak: 'keep-all' } }}
+        >
+          {pwNote.text}
+          {pwNote.sub && <div className={styles.muted}>{pwNote.sub}</div>}
         </MessageBar>
       )}
       {msg && (
@@ -1353,7 +1373,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
             완료 {run.items.filter((x) => x.status === 'done').length} · 실패 {run.items.filter((x) => x.status === 'failed').length} · 덜 됨(라이선스·비밀번호) {run.items.filter((x) => x.warn).length} · 건너뜀{' '}
             {run.items.filter((x) => x.status === 'skipped').length}
             {run.test ? ` · 시험 ${run.items.filter((x) => x.status === 'simulated').length}` : ''}
-            {run.items.some((x) => x.status === 'failed') && <div>실패한 것은 원인을 고친 뒤 &apos;다시 읽기&apos;를 누르면 남은 것만 다시 할 수 있습니다.</div>}
+            {run.items.some((x) => x.status === 'failed') && <div>실패한 것은 원인을 고친 뒤 위 &apos;다시 읽기&apos;로 미리 보기를 새로 만들면 남은 것만 다시 할 수 있습니다.</div>}
           </MessageBar>
           {run.saveFailed && (
             <MessageBar messageBarType={MessageBarType.severeWarning} isMultiline styles={{ root: { marginTop: 6 } }}>

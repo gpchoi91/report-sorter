@@ -15,17 +15,22 @@ export function confirmLines(message: string): { text: string; bullet: boolean }
 export interface IConfirmOptions {
   /** 닫는 단추 이름(기본 '취소'). 취소하는 동작의 확인창은 '닫기' */
   cancelText?: string;
+  /**
+   * 닫는 단추(cancelText)를 기본 동작으로: 주 단추 모양·처음 포커스·앞자리에 두고, 확인 단추는 보통 단추로.
+   * Enter 한 번에 되돌릴 수 없는 일(지우기 등)이 일어나지 않게 할 때 쓴다
+   */
+  safe?: boolean;
 }
 
 /** Teams 안(iframe)에서는 window.confirm/prompt가 막혀 있어 앱 안 대화상자를 쓴다.
  *  문구의 줄바꿈(\n)은 그대로 보이고, '• '로 시작하는 줄은 글머리 목록으로 내어쓴다. */
 export function useConfirm(): [(message: string, okText?: string, opts?: IConfirmOptions) => Promise<boolean>, React.ReactElement] {
   const [state, setState] = React.useState<
-    { message: string; okText: string; cancelText: string; resolve: (b: boolean) => void } | undefined
+    { message: string; okText: string; cancelText: string; safe?: boolean; resolve: (b: boolean) => void } | undefined
   >();
   const ask = React.useCallback(
     (message: string, okText = '확인', opts?: IConfirmOptions) =>
-      new Promise<boolean>((resolve) => setState({ message, okText, cancelText: opts?.cancelText || '취소', resolve })),
+      new Promise<boolean>((resolve) => setState({ message, okText, cancelText: opts?.cancelText || '취소', safe: !!opts?.safe, resolve })),
     []
   );
   const close = (v: boolean): void => {
@@ -38,7 +43,7 @@ export function useConfirm(): [(message: string, okText?: string, opts?: IConfir
       hidden={!state}
       onDismiss={() => close(false)}
       dialogContentProps={{ type: DialogType.normal, title: '확인' }}
-      modalProps={{ isBlocking: true }}
+      modalProps={{ isBlocking: true, focusTrapZoneProps: state?.safe ? { firstFocusableSelector: 'rsConfirmSafe' } : undefined }}
     >
       <div style={{ whiteSpace: 'pre-line', wordBreak: 'keep-all', overflowWrap: 'anywhere', lineHeight: 1.55 }}>
         {lines.map((l, i) =>
@@ -53,8 +58,17 @@ export function useConfirm(): [(message: string, okText?: string, opts?: IConfir
         )}
       </div>
       <DialogFooter>
-        <PrimaryButton text={state?.okText || '확인'} onClick={() => close(true)} />
-        <DefaultButton text={state?.cancelText || '취소'} onClick={() => close(false)} />
+        {state?.safe ? (
+          <>
+            <PrimaryButton className="rsConfirmSafe" text={state.cancelText} onClick={() => close(false)} />
+            <DefaultButton text={state.okText} onClick={() => close(true)} />
+          </>
+        ) : (
+          <>
+            <PrimaryButton text={state?.okText || '확인'} onClick={() => close(true)} />
+            <DefaultButton text={state?.cancelText || '취소'} onClick={() => close(false)} />
+          </>
+        )}
       </DialogFooter>
     </Dialog>
   );

@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { Checkbox, DefaultButton, Dropdown, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, Toggle } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
-import { FILE_LABEL, IAppConfig, STUDENT_FILE_NAME, IAppData, IAppSettings, configSheet, effectiveAdmins, fileLink, m365Managers, missingSheetText, peekSettings, resolveConfiguredFile, saveSettingsAs, sheetOf } from '../services/config';
+import { FILE_LABEL, IAppConfig, STUDENT_FILE_NAME, IAppData, IAppSettings, configSheet, effectiveAdmins, fileLink, m365Managers, missingSheetText, peekSettings, resolveConfiguredFile, rolesTrusted, saveSettingsAs, sheetOf } from '../services/config';
 import { Graph, friendlyError } from '../services/graph';
 import { audit } from '../services/audit';
 import { isTestEnv } from '../services/env';
@@ -20,6 +20,7 @@ import {
   ROSTER_RUNBOOK_VERSION,
   ROSTER_OLD_TEXT,
   rosterRunBlock,
+  runnerSaveBlock,
   ROSTER_WAIT_TEXT,
   rosterPastLines,
   ITaskConfig,
@@ -58,6 +59,9 @@ import { useLeaveGuard } from './useLeaveGuard';
 import { useConfirm } from './Confirm';
 import { shortStamp } from '../services/dates';
 import { DUTY_KINDS } from '../services/duty';
+
+/** 연결 확인 결과에 적힌 실행기 원문(영어)을 접은 '자세히'에 둘 때 쓰는 구분(R3U-21) */
+const CHECK_DETAIL = '\n§자세히§';
 
 interface IProps {
   graph: Graph;
@@ -102,6 +106,10 @@ export function useAuWantAutoSync(graph: Graph, data: IAppData): void {
  * 관리 › 실행기 자동 작업: 메일 그룹 실행기(같은 Azure Automation 계정)에 자동 작업 runbook을 더 두고
  * 기능마다 켜기/끄기·요일·시각을 정한다. 켜기/끄기·요일·시각 저장은 Azure 구독 소유자만(실행기가 그 값을 믿음).
  */
+/** 학생 명단 맞추기 새 실행 프로그램에서 달라진 점(막대 글) */
+export const ROSTER_NEW_VERSION_CHANGES =
+  "'MS 계정' 머리글, 실행 기록 이름 깨짐 고침, 앱 설정을 못 읽거나 새 학년도 명단으로 바꾸기 전이면 맞추지 않음, 앱에서 명단을 바꾼 기록이 없으면 MS 계정 앞자리·수강 시트 학년도로 명단 학년도를 알아봄";
+
 export function AdminGraphRunner(props: IProps): React.ReactElement {
   const { graph, data, config } = props;
   const [askDuty, askDutyEl] = useConfirm();
@@ -308,6 +316,8 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
       enrollFile: files.enroll,
       admins,
       managers,
+      // 실행기가 권한 명단 판 사슬을 시작할 기본 관리자: 배포된 구성 값(R2C-12)
+      defAdmin: (config.feedbackEmail || '').trim().toLowerCase(),
       protect,
       icsUrl: url,
       calMailbox: sync && sync.mailbox ? sync.mailbox.trim().toLowerCase() : undefined,
@@ -391,6 +401,12 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
   /** 켜기/끄기·요일·시각 저장 */
   const save = async (): Promise<void> => {
     if (lock.current || !rc || !draft) return;
+    // 명단 확인 전·예전 실행기: 다른 관리자·담당자가 폴더에서 빠질 수 있어 저장하지 않는다(R6F-2)
+    const blocked = runnerSaveBlock(saved, rolesTrusted());
+    if (blocked) {
+      setMsg({ ok: false, text: blocked });
+      return;
+    }
     lock.current = true;
     setMsg(undefined);
     setBusy('저장하는 중…');
@@ -434,7 +450,9 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
         waitMs: JOB_WAIT_MS,
         onTick: (s, ms) => setRuns((r) => ({ ...r, [k]: `실행 중… ${s || '대기'} (${Math.round(ms / 1000)}초, 보통 1~3분)` }))
       });
-      setRuns((r) => ({ ...r, [k]: out ? ((k === 'duty' || k === 'roster') && !out.error ? resultText(k, out as IResult) : out.ok ? '✔ 끝났습니다.' : `✖ ${taskErrorText(out.error)}`) : '아직 끝나지 않았습니다. Azure에서 계속 돌고 있으니 잠시 뒤 새로 고쳐 결과를 보세요.' }));
+      // 결과 파일을 저장하지 못했으면(E-30) 다음 실행이 예전 상태를 믿을 수 있어 함께 알린다
+      const saveNote = out && out.saveError ? ' ⚠ 실행 결과를 기록 파일에 저장하지 못했습니다(다음 실행이 같은 일을 다시 확인할 수 있음). 기록 폴더 권한을 확인해 주세요.' : '';
+      setRuns((r) => ({ ...r, [k]: out ? ((k === 'duty' || k === 'roster') && !out.error ? resultText(k, out as IResult) : out.ok ? '✔ 끝났습니다.' : `✖ ${taskErrorText(out.error)}`) + saveNote : "아직 끝나지 않았습니다. Azure에서 계속 돌고 있으니 잠시 뒤 '새로 고치기'를 눌러 결과를 보세요." }));
       if (k === 'check' && out) setRuns((r) => ({ ...r, check: checkText(out) }));
       audit('admin', `실행기 자동 작업 지금 실행: ${k}`);
       await loadResults();
@@ -460,7 +478,8 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
     // 파일을 열지 못하면(잠깐의 실패일 수 있음) 견주지 않는다: '바뀜' 알림을 잘못 띄우지 않게 모름으로 둔다
     rosterRefs(curSettings, false)
       .then((f) => {
-        if (live && !f.failed) setLiveRoster({ roster: rosterSig(f.roster), enroll: rosterSig(undefined, f.enroll) });
+        const sig = liveRosterSig(f);
+        if (live && sig) setLiveRoster(sig);
       })
       .catch(() => undefined);
     return () => {
@@ -486,6 +505,8 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
     : [
         now.admins.join(',') !== (saved.admins || []).join(',') ? '앱 관리자 명단' : '',
         now.managers.join(',') !== (saved.managers || []).join(',') ? '담당자 명단' : '',
+        // 기본 관리자를 바꿔 배포했거나 기본 관리자를 적지 않은 예전 저장(R2F-9)
+        (config.feedbackEmail || '').trim().toLowerCase() !== (saved.defAdmin || '') ? '기본 관리자' : '',
         (icsNow || '') !== (saved.icsUrl || '') ? '학사력 공개 주소' : '',
         calNow !== (saved.calMailbox || '') || (now.calId || '') !== (saved.calId || '') ? '학사력 계정' : '',
         saved.features.duty && saved.features.duty.on && dutyLinkSig(curSettings.files && curSettings.files.duty) !== dutyLinkSig(saved.dutyFiles) ? '당번표 링크' : '',
@@ -511,10 +532,12 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
       ? `학생 명단 맞추기: 실행기에 저장된 학생 파일·시트${
           saved && saved.rosterFile && saved.rosterFile.sheet ? `('${saved.rosterFile.sheet}' 시트)` : ''
         }가 지금 '${STUDENT_FILE_NAME.replace(/\.xlsx$/, '')}' › '${config.studentSheet}' 시트와 다릅니다. ${rosterSaveText} 저장된 파일이 통합 자료로 바꾸기 전의 옛 파일이면 실행기(v${ROSTER_RUNBOOK_VERSION}부터)는 아무것도 고치지 않습니다.`
-      : `학생 명단 맞추기: 실행 프로그램이 새 버전(v${ROSTER_RUNBOOK_VERSION})입니다('MS 계정' 머리글, 실행 기록 이름 깨짐 고침, 앱 설정을 못 읽거나 새 학년도 명단으로 바꾸기 전이면 맞추지 않음, 앱에서 명단을 바꾼 기록이 없으면 MS 계정 앞자리·수강 시트 학년도로 명단 학년도를 알아봄). ${rosterSaveText}`
+      : `학생 명단 맞추기: 실행 프로그램이 새 버전(v${ROSTER_RUNBOOK_VERSION})입니다(${ROSTER_NEW_VERSION_CHANGES}). ${rosterSaveText}`
     : '';
   // 예전 실행기로는 학생 명단 맞추기를 손으로도 돌리지 않는다(예전 파일을 고칠 수 있음, 검토 9회차 J3)
   const rosterRunWhy = rosterRunBlock(saved);
+  // '켜기/끄기·요일·시각 저장'을 막는 까닭(R6F-2: 명단 확인 전·예전 실행기)
+  const saveBlock = runnerSaveBlock(saved, rolesTrusted());
   const dirty = !!draft && !!saved && (metaDirty || JSON.stringify(sigOf(draft)) !== JSON.stringify(sigOf(saved)));
   useLeaveGuard(!!busy || dirty);
   const featDirty = (k: TaskKey): boolean => !!draft && !!saved && JSON.stringify(sigOf({ ...saved, features: { ...saved.features, [k]: draft.features[k] } })) !== JSON.stringify(sigOf(saved));
@@ -604,7 +627,13 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
             )}
             {runs.check && (
               <div className={styles.muted} style={{ marginTop: 6 }} role="status">
-                {runs.check}
+                {runs.check.split(CHECK_DETAIL)[0]}
+                {runs.check.indexOf(CHECK_DETAIL) >= 0 && (
+                  <details>
+                    <summary>자세히(실행기 원문)</summary>
+                    <span style={{ wordBreak: 'break-all' }}>{runs.check.split(CHECK_DETAIL)[1]}</span>
+                  </details>
+                )}
               </div>
             )}
           </div>
@@ -615,7 +644,12 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
               {rosterMovedText && <div style={{ marginTop: 4 }}>{rosterMovedText}</div>}
             </MessageBar>
           )}
-          {metaDirty && saved && saved.runbookVersion === GRAPH_RUNBOOK_VERSION && (
+          {saveBlock && !(oldText && rolesTrusted()) && (
+            <MessageBar messageBarType={MessageBarType.severeWarning} isMultiline styles={{ root: { marginBottom: 8 }, text: { wordBreak: 'keep-all' } }}>
+              {saveBlock}
+            </MessageBar>
+          )}
+          {metaDirty && saved && saved.runbookVersion === GRAPH_RUNBOOK_VERSION && !saveBlock && (
             <MessageBar messageBarType={MessageBarType.severeWarning} isMultiline styles={{ root: { marginBottom: 8 }, text: { wordBreak: 'keep-all' } }}>
               {rosterMovedText && <div style={{ marginBottom: 4 }}>{rosterMovedText}</div>}
               {diffs.join('·')}이(가) 실행기에 저장된 것과 다릅니다. 실행기는 저장된 옛 값을 계속 믿습니다(폴더 권한·졸업생 명단 승인·보호 계정·학사력). Azure 구독 소유자 계정으로 아래 &apos;켜기/끄기·요일·시각 저장&apos;을 눌러 주세요.
@@ -808,10 +842,12 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
               </MessageBar>
             )}
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-              {saved && <PrimaryButton text="켜기/끄기·요일·시각 저장" disabled={!!busy || !dirty || isTestEnv()} onClick={save} />}
+              {saved && <PrimaryButton text="켜기/끄기·요일·시각 저장" disabled={!!busy || !dirty || isTestEnv() || !!saveBlock} onClick={save} />}
               {saved && dirty && (
                 <span className={styles.badText} style={{ wordBreak: 'keep-all' }} role="status">
-                  {metaDirty && !(draft && JSON.stringify(sigOf(draft)) !== JSON.stringify(sigOf(saved)))
+                  {saveBlock
+                    ? "지금은 이 단추로 저장할 수 없습니다(위 안내). 위 '자동 작업 다시 준비하기'를 눌러 주세요."
+                    : metaDirty && !(draft && JSON.stringify(sigOf(draft)) !== JSON.stringify(sigOf(saved)))
                     ? `${diffs.join('·')}이(가) 바뀌어 저장이 필요합니다(실행기는 저장한 값만 믿습니다).`
                     : '저장하지 않은 바뀐 내용이 있습니다.'}
                 </span>
@@ -832,6 +868,15 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
 
 
 /** 켠 기능의 마지막 결과가 예약 간격의 2배보다 오래되었는지(저장한 지 하루 넘었을 때만) */
+/**
+ * 지금 학생 파일·학적변동 엑셀의 견줄 값. 파일을 열지 못했으면(failed, 잠깐의 실패일 수 있음) 견주지 않게 undefined:
+ * '바뀜' 알림을 잘못 띄우지 않는다(검토 2회차 Y7)
+ */
+export function liveRosterSig(f: { roster?: IRosterFileRef; enroll?: IRosterFileRef; failed?: boolean }): { roster: string; enroll: string } | undefined {
+  if (!f || f.failed) return undefined;
+  return { roster: rosterSig(f.roster), enroll: rosterSig(undefined, f.enroll) };
+}
+
 export function staleRun(f: { days: number[] }, savedAt: string | undefined, lastAt: string | undefined, now: number = Date.now()): boolean {
   if (!f.days.length || !savedAt || now - Date.parse(savedAt) < 36 * 3600e3) return false;
   const sorted = f.days.slice().sort();
@@ -846,18 +891,47 @@ export function staleRun(f: { days: number[] }, savedAt: string | undefined, las
   return now - last > limit;
 }
 
+/** 실행기가 저장한 명단을 지금 권한 명단에 있는 분으로 좁혀 썼을 때 붙는 말(체크리스트도 같은 말을 쓴다) */
+export const PEOPLE_NARROWED = '지금 권한 명단 파일에도 있는 분만';
+
+/**
+ * 실행기가 믿은 명단의 출처(people)를 쉬운 말로(R3U-21). 실행기는 'record' 또는 'config (까닭)'을 돌려준다.
+ * 까닭 키만 한국어로 바꾸고, 실행기 원문은 detail로(화면이 접은 '자세히'에 둔다)
+ */
+export function peopleSourceText(people: string): { text: string; detail?: string } {
+  if (!people) return { text: '' };
+  if (people === 'record') return { text: '관리자·담당자 명단: 권한 명단 사용' };
+  // 실행기 v21부터: 권한 명단 파일이 없으면 앱처럼 기본 관리자만 믿는다(R4F-10)
+  if (/^default admin only/i.test(people)) return { text: "관리자·담당자 명단: 기본 관리자만(권한 명단 파일이 없음. 담당자·권한에서 '명단 옮기기 확인')" };
+  // 실행기 v20: 믿을 버전이 없거나 읽기 오류면 저장한 명단을 지금 권한 명단에 있는 분으로 좁히고 ' narrowed to the current role list'를 붙인다(R3C-8)
+  const narrowRe = / ?narrowed to the current role list\s*$/i;
+  const narrowed = narrowRe.test(people);
+  const why = people.replace(narrowRe, '').replace(/^config ?/, '').replace(/^\(|\)$/g, '').trim();
+  const head = '관리자·담당자 명단: 이 화면에 저장한 명단 사용';
+  const tail = narrowed ? `, ${PEOPLE_NARROWED}` : '';
+  if (!why) return { text: `${head}(권한 명단 없음${tail})` };
+  if (/^role list missing/i.test(why)) return { text: `${head}(권한 명단 파일이 없음${tail})` };
+  if (/^no version saved by the default admin/i.test(why)) return { text: `${head}(기본 관리자가 저장한 권한 명단 버전이 없음${tail})` };
+  if (/^role list unreadable/i.test(why)) return { text: `${head}(권한 명단 파일을 읽지 못함${tail})`, detail: why.slice(0, 300) };
+  return { text: `${head}(권한 명단을 쓰지 못함${tail})`, detail: why.slice(0, 300) };
+}
+
 function checkText(out: ITaskOut): string {
   const roles = Array.isArray(out.graphRoles) ? (out.graphRoles as string[]) : [];
   const site = String(out.site || '');
   const pim = String(out.pim || '');
   const folder = String(out.folder || '');
+  const people = String(out.people || '');
   const parts = [
     `실행기 Microsoft 365 권한 ${roles.length}개`,
+    // 실행기가 믿은 관리자·담당자 명단의 출처(R2F-9): 권한 명단(판 사슬) 또는 이 화면에 저장한 명단
+    peopleSourceText(people).text,
     site === 'ok' ? '앱 설정 사이트 읽기·쓰기 정상' : `앱 설정 사이트: ${site.slice(0, 160)}`,
     folder === 'ok' ? '관리자 기록 폴더 정상' : folder ? `관리자 기록 폴더: ${folder.slice(0, 160)}` : '',
     pim === 'ok' ? '관리자 역할 읽기 정상' : pim ? `관리자 역할 읽기 실패(위험한 일은 멈춤): ${pim.slice(0, 160)}` : ''
   ].filter(Boolean);
-  return `${out.ok ? '✔' : '✖'} ${parts.join(' · ')}`;
+  const detail = peopleSourceText(people).detail;
+  return `${out.ok ? '✔' : '✖'} ${parts.join(' · ')}${detail ? `${CHECK_DETAIL}${detail}` : ''}`;
 }
 
 
@@ -881,9 +955,52 @@ const dutyChangeText = (c: IDutyChange): string => {
   return `${dutyName(c.kind)} ${parts.join('·')}`;
 };
 
+/**
+ * 실행기가 권한 명단을 아직 믿지 못한 까닭·그동안 믿은 분·풀리는 길(R5F-1·R6F-5·R6U-3). people = 실행기 v23이 알린 명단 출처(Trusted-People.source).
+ *  - 파일 없음: 기본 관리자만 믿음 → '명단 옮기기 확인'
+ *  - 기본 관리자가 저장한 버전 없음: 이 화면에 저장한 명단 가운데 지금 권한 명단에도 있는 분 → '명단 다시 저장'(또는 다시 만들기)
+ *  - 읽기 실패: 같은 좁힌 명단 → 다음 실행 때 다시(계속되면 '연결 확인')
+ *  - 모름(예전 실행기): 까닭을 단정하지 않는다
+ */
+export function rolesPendingText(people?: unknown): { why: string; trusted?: string; fix: string } {
+  const p = String(people || '');
+  const narrowed = '이 화면에 저장한 명단 가운데 지금 권한 명단에도 있는 분';
+  if (/^default admin only|role list missing/i.test(p))
+    return {
+      why: '권한 명단 파일이 없어(명단 옮기기 전이거나 파일이 지워짐)',
+      trusted: '기본 관리자',
+      fix: "기본 관리자가 ⚙️ 관리 › 담당자·권한에서 '명단 옮기기 확인'을 누르면(파일이 지워졌으면 먼저 사이트 휴지통에서 복원) 다음 실행부터 그대로 됩니다."
+    };
+  if (/no version saved by the default admin/i.test(p))
+    return {
+      why: '권한 명단 파일에 기본 관리자가 저장한 버전이 없어(오래되어 버전 기록에서 지워졌거나 기본 관리자를 바꿔 배포함)',
+      trusted: narrowed,
+      fix: "기본 관리자가 ⚙️ 관리 › 담당자·권한 맨 위에서 명단을 확인하고 '명단 다시 저장'(믿을 수 없다고 나오면 '이 내용으로 다시 만들기')을 누르면 다음 실행부터 그대로 됩니다."
+    };
+  if (/unreadable|read role list|too many versions/i.test(p))
+    return {
+      why: '권한 명단 파일을 잠깐 읽지 못해',
+      trusted: narrowed,
+      fix: "다음 실행 때 다시 읽습니다. 계속되면 위 '연결 확인'으로 까닭을 봐 주세요."
+    };
+  return {
+    why: '권한 명단을 아직 확인하지 못해',
+    fix: "기본 관리자가 ⚙️ 관리 › 담당자·권한에서 명단을 확인('명단 옮기기 확인' 또는 '명단 다시 저장')하면 다음 실행부터 그대로 됩니다."
+  };
+}
+
+/** 명단을 믿지 못해 거절한 목표·명단 파일 결과(R6U-3: '관리자가 아닌 분'·'다시 저장해 주세요'라고 단정하지 않음) */
+function rolesPendingError(error: string, people?: unknown): string {
+  const t = rolesPendingText(people);
+  const file = /graduate/i.test(error) ? '졸업생 정리 명단' : '담임 비밀번호 권한 목표 파일';
+  const who = t.trusted ? `${t.why} ${t.trusted}만 믿었는데, ${file}을 마지막으로 저장한 분이 그 안에 없어` : `${t.why} ${file}을 마지막으로 저장한 분을 확인할 수 없어`;
+  return `✖ ${who} 실행하지 않았습니다. ${t.fix} 파일을 다시 저장할 필요는 없습니다.`;
+}
+
 /** 마지막 결과 한 줄 */
 export function resultText(k: TaskKey, r: IResult): string {
-  if (!r.ok && r.error) return `✖ ${taskErrorText(String(r.error))}`;
+  // 실행기 v22: 권한 명단을 아직 믿지 못해(옮기기 전·파일 없음) 기본 관리자만 믿은 탓이면 풀리는 길을 함께(R5F-1)
+  if (!r.ok && r.error) return r.rolesPending ? rolesPendingError(String(r.error), r.people) : `✖ ${taskErrorText(String(r.error))}`;
   const failed = Array.isArray(r.failed) ? r.failed.length : 0;
   if (k === 'au') {
     const big = num(r.bigMoveHeld);
@@ -894,9 +1011,16 @@ export function resultText(k: TaskKey, r: IResult): string {
     }${failed ? ` · 실패 ${failed}건` : ''}`;
   }
   if (k === 'folder') {
+    // 실행기 v23: 아직 사이트 권한을 물려받는 폴더는 명단을 믿기 전에는 상속을 끊지 않고 기다린다(R6C-2)
+    if (r.waitInherit) {
+      const t = rolesPendingText(r.people);
+      return `△ 관리자 기록 폴더가 아직 사이트 권한을 그대로 물려받고 있고, ${t.why} 폴더 권한을 바꾸지 않고 기다렸습니다(그동안은 사이트 구성원도 이 폴더를 열 수 있음). ${t.fix}`;
+    }
     const added = Array.isArray(r.added) ? r.added.length : 0;
     const removed = Array.isArray(r.removed) ? r.removed.length : 0;
-    return `${failed ? '✖' : '✔'} ${r.broke ? '권한 상속 해제 · ' : ''}${r.ownerMissing ? '사이트 소유자 그룹을 다시 넣지 못함(사이트 소유자가 확인 필요) · ' : ''}편집 권한 주기 ${added}명 · 빼기 ${removed}명${num(r.heldRemove) ? ' · 넣기 실패가 있어 빼기 미룸' : ''}${failed ? ` · 실패 ${failed}건` : ''}`;
+    return `${failed ? '✖' : '✔'} ${r.broke ? '권한 상속 해제 · ' : ''}${r.ownerMissing ? '사이트 소유자 그룹을 다시 넣지 못함(사이트 소유자가 확인 필요) · ' : ''}편집 권한 주기 ${added}명 · 빼기 ${removed}명${
+      num(r.heldRemove) ? (r.rolesPending ? ` · ${rolesPendingText(r.people).why} ${num(r.heldRemove)}명은 빼지 않음. ${rolesPendingText(r.people).fix}` : ' · 넣기 실패가 있어 빼기 미룸') : ''
+    }${failed ? ` · 실패 ${failed}건` : ''}`;
   }
   if (k === 'graduates') {
     const c = (r.counts || {}) as { [k: string]: number };

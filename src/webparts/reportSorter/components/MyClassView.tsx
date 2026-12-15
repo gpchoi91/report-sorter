@@ -12,7 +12,9 @@ import { ACCOUNTS_LOADING_MSG, appHomonyms, homonymLinks, permissionWho, appTeac
 import { homeroomNotes } from '../services/access';
 import { useSchoolAccounts } from './useSchoolAccounts';
 import { BlockBadge, Segment } from './LookupView';
-import { Graph, IDriveItem, friendlyError } from '../services/graph';
+import { Graph, friendlyError } from '../services/graph';
+import { pool } from '../services/circular';
+import { useLeaveGuard } from './useLeaveGuard';
 import { IHomeroom, classKey, shortName, toStudentId } from '../services/classify';
 import { HomeroomView } from './HomeroomView';
 import { ChatPreview } from './MyClassPreview';
@@ -51,7 +53,8 @@ import {
   textHtml,
   upcomingBirthdays
 } from '../services/myClass';
-import { DetailRead, readClubs, readDetail, saveDetail, textWorkbook } from '../services/myClassStore';
+import { DetailRead, readClubs, readDetail, readDetailForSave, saveDetail, textWorkbook } from '../services/myClassStore';
+import { safeUrl } from '../services/safeUrl';
 import { rosterYearFor, studentClubRoster } from '../services/clubRoster';
 import { RESOLVE_NOTE, resolveTeacher } from '../services/myClassSend';
 import { audit } from '../services/audit';
@@ -61,6 +64,7 @@ import { MyClassAsks } from './MyClassAsks';
 import { MyClassPassword } from './MyClassPassword';
 import { MyClassDirect } from './MyClassDirect';
 import { ISubOpen, ISubState, SubAdminNote, SubPaused } from './SubFeature';
+import { saveBlob } from '../services/download';
 
 export interface IMyClassProps {
   data: IAppData;
@@ -105,8 +109,11 @@ export interface IMyClassCtx extends IMyClassProps {
   /** 선생님 계정 목록을 읽지 못한 이유 */
   teacherErr?: string;
   needTeachers: () => void;
-  /** 저장(base = 방금 읽은 파일: 그사이 바뀌었으면 막음) */
-  saveStudents: (list: IStudentDetail[], counsels: ICounsel[], base?: IDriveItem) => Promise<void>;
+  /**
+   * 저장(latest = 저장 직전에 다시 읽은 파일: 그 판일 때만 덮어씀). 다른 시트는 그대로 두고,
+   * keepStudents면 학생 시트를 읽은 그대로 다시 쓴다(상담 기록만 저장할 때: 학생 시트에 읽지 못한 줄이 있어도 지우지 않게)
+   */
+  saveStudents: (list: IStudentDetail[], counsels: ICounsel[], latest: Exclude<DetailRead, { state: 'denied' }>, keepStudents?: boolean) => Promise<void>;
   myName: string;
   /** 학급 시간표의 우리 반 줄 */
   row?: IScheduleRow;
@@ -149,17 +156,6 @@ function counselOf(c: ICounsel, s: { id: string; name: string }): boolean {
 
 function escHtml(s: string): string {
   return (s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-}
-
-function saveBlob(blob: Blob, name: string): void {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = name;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
 
 export function MyClassView(props: IMyClassProps): React.ReactElement {
@@ -296,36 +292,41 @@ export function MyClassView(props: IMyClassProps): React.ReactElement {
   // 학생 통합 자료('학생' 시트)에 계정이 없는 학생(전입생 등)은 학교 계정에서 찾아 붙인다(찾으면 채팅·비밀번호·1:1 대화에서 고를 수 있음)
   const [found, setFound] = React.useState<{ [key: string]: string }>({});
   const [noAcct, setNoAcct] = React.useState<{ [key: string]: boolean }>({});
+  /** 계정 찾기가 오류로 끝난 학생(C-4: '계정 찾는 중'으로 멈춰 보이지 않게) */
+  const [acctErr, setAcctErr] = React.useState<{ [key: string]: boolean }>({});
   const lookFor = baseStudents.filter((s) => !s.email && !s.left && !s.staleOf && !s.mismatch);
   const lookKey = lookFor.map((s) => foundKey(s.id, s.name)).join(',');
   React.useEffect(() => {
     if (!lookFor.length) return;
     let alive = true;
-    const pool = data.students.filter((x) => !!x.email).map((x) => ({ id: toStudentId(x), email: x.email }));
-    Promise.all(
-      lookFor.map((s) =>
-        graph
-          .findStudentAccount(s.id, s.name, guessStudentUpn(pool, s.id))
-          .then((mail) => ({ k: foundKey(s.id, s.name), mail }))
-          .catch(() => ({ k: foundKey(s.id, s.name), mail: undefined as string | undefined, err: true }))
-      )
+    const known = data.students.filter((x) => !!x.email).map((x) => ({ id: toStudentId(x), email: x.email }));
+    // 한꺼번에 부르지 않고 3개씩(C-4: 전입생이 많은 반에서 429 제한에 걸리지 않게)
+    pool(lookFor, 3, (s) =>
+      graph
+        .findStudentAccount(s.id, s.name, guessStudentUpn(known, s.id))
+        .then((mail) => ({ k: foundKey(s.id, s.name), mail, err: false }))
+        .catch(() => ({ k: foundKey(s.id, s.name), mail: undefined as string | undefined, err: true }))
     ).then((rs) => {
       if (!alive) return;
       const f: { [key: string]: string } = {};
       const none: { [key: string]: boolean } = {};
+      const bad: { [key: string]: boolean } = {};
       rs.forEach((r) => {
         if (r.mail) f[r.k] = r.mail;
-        else if (!(r as { err?: boolean }).err) none[r.k] = true;
+        else if (r.err) bad[r.k] = true;
+        else none[r.k] = true;
       });
       setFound((o) => ({ ...o, ...f }));
       setNoAcct((o) => ({ ...o, ...none }));
+      setAcctErr((o) => ({ ...o, ...bad }));
     }, () => undefined);
     return () => {
       alive = false;
     };
   }, [lookKey, data.students]);
   const allStudents = React.useMemo(() => withFoundAccounts(baseStudents, found), [baseStudents, found]);
-  const acctNote = (st: IClassStudent): string => (st.email ? '' : noAcct[foundKey(st.id, st.name)] ? 'MS 계정 없음' : '계정 찾는 중');
+  const acctNote = (st: IClassStudent): string =>
+    st.email ? '' : noAcct[foundKey(st.id, st.name)] ? 'MS 계정 없음' : acctErr[foundKey(st.id, st.name)] ? '계정 확인 실패(다시 열면 다시 찾음)' : '계정 찾는 중';
   // 빠진 학생·들어올 학생·이름 다른 상세 줄은 학생 탭에서만 보여 주고 알림·채팅·선생님 목록에서는 뺌
   const students = React.useMemo(() => allStudents.filter(isActive), [allStudents]);
   const since = addDays(today, -14);
@@ -334,11 +335,19 @@ export function MyClassView(props: IMyClassProps): React.ReactElement {
     [allStudents, since]
   );
 
-  const saveStudents = async (list: IStudentDetail[], counsels: ICounsel[], base?: IDriveItem): Promise<void> => {
+  const saveStudents = async (list: IStudentDetail[], counsels: ICounsel[], latest: Exclude<DetailRead, { state: 'denied' }>, keepStudents?: boolean): Promise<void> => {
     if (!hr) return;
     const my = detailSeq.current;
-    const it = await saveDetail(graph, data.settingsLoc, year, hr.grade, hr.cls, list, counsels, base);
-    if (my === detailSeq.current) setDetail({ state: 'ok', students: list, counsels, item: it, warnings: [] });
+    const ok = latest.state === 'ok' ? latest : undefined;
+    const raw = keepStudents && ok ? ok.raw : undefined;
+    const it = await saveDetail(graph, data.settingsLoc, year, hr.grade, hr.cls, list, counsels, ok && ok.item, ok ? { others: ok.others, raw } : undefined);
+    // 저장 뒤에도 읽은 경고·읽지 못한 줄 안내는 그대로 둔다(C-19: 학생 시트를 그대로 다시 쓴 경우 그 줄은 아직 남아 있음)
+    if (my === detailSeq.current)
+      setDetail(
+        ok
+          ? { ...ok, students: list, counsels, item: it, ...(raw ? {} : { warnings: [], unread: ok.counselUnread || 0, studentUnread: 0, unreadWhere: undefined }) }
+          : { state: 'ok', students: list, counsels, item: it, warnings: [] }
+      );
   };
   const row = React.useMemo(() => (hr && sched ? classRow(sched.cls, hr.grade, hr.cls) : undefined), [sched, hr && hr.grade, hr && hr.cls]);
   const teacherNames = React.useMemo(() => (sched && sched.teacher ? sched.teacher.rows.map((r) => r.name) : []), [sched]);
@@ -564,6 +573,26 @@ export function EnrollPending({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
   return null;
 }
 
+const STUCK_SHORT = '학생 정보 파일에 앱이 읽지 못하는 줄이 있어 지금은 저장할 수 없습니다.';
+
+/**
+ * 학생 정보 파일에 앱이 읽지 못하는 줄이 있으면 무엇이 막히는지(R1U-8).
+ * students = 학생 넣기·정보 고치기, counsel = 상담 기록(상담 시트 문제일 때만: 학생 시트는 그대로 다시 쓰므로)
+ */
+export function detailStuck(d: DetailRead | undefined): { text: string; url?: string; students: boolean; counsel: boolean } | undefined {
+  if (!d || d.state !== 'ok' || !d.unread) return undefined;
+  const students = !!d.unread;
+  const counsel = d.counselUnread !== undefined ? d.counselUnread > 0 : true;
+  const what = counsel ? '학생 넣기·정보 고치기·상담 기록 저장' : '학생 넣기·정보 고치기(상담 기록은 저장할 수 있음)';
+  const where = d.unreadWhere && d.unreadWhere.length ? `: ${d.unreadWhere.join(', ')}` : '';
+  return {
+    text: `우리 반 학생 정보 파일(엑셀)에 앱이 읽지 못하는 줄이 ${d.unread}줄 있어, 그 줄이 지워지지 않도록 지금은 ${what}을 막았습니다${where}. 파일을 열어 그 줄을 고치거나 지운 뒤 다시 불러와 주세요.`,
+    url: safeUrl(d.item.webUrl),
+    students,
+    counsel
+  };
+}
+
 function StudentsTab({ ctx, reload }: { ctx: IMyClassCtx; reload: () => void }): React.ReactElement {
   const { detail, students, hr, clubs } = ctx;
   // 명단 학년도를 파일로 알 수 없어(수강 학년도 빈칸) 지난 명단으로 본 것인지
@@ -588,6 +617,8 @@ function StudentsTab({ ctx, reload }: { ctx: IMyClassCtx; reload: () => void }):
   const has = detail.state === 'ok';
   // 학생 정보 파일이 아직 없어도 담임이 빼기·넣기는 할 수 있게(저장할 때 파일을 새로 만듦)
   const canEdit = has || detail.state === 'none';
+  // 앱이 읽지 못하는 줄이 있으면 미리 알리고 막는다(R1U-8: 다 적고 저장을 눌러야 알던 것을 화면을 열 때)
+  const stuck = detailStuck(detail);
   const unmatched = unmatchedMoves(ctx.allStudents, ctx.moves, hr.grade, hr.cls);
   const leftN = ctx.allStudents.filter((s) => !!s.left).length;
   const base = ctx.allStudents.filter((s) => showLeft || !s.left);
@@ -657,12 +688,23 @@ function StudentsTab({ ctx, reload }: { ctx: IMyClassCtx; reload: () => void }):
       {detail.state === 'none' && (
         <MessageBar messageBarType={MessageBarType.info} isMultiline>
           학생 정보 파일이 아직 없어 번호·이름·MS 계정만 보입니다. 생년월일·전화는 관리자가 학생 정보를 올리면 나타납니다. 학생 빼기·넣기는 지금도 할 수 있습니다.{' '}
-          <Link onClick={reload}>다시 불러오기</Link>
+          <Link onClick={reload}>다시 시도</Link>
         </MessageBar>
       )}
       {detail.state === 'denied' && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline>
           우리 반 학생 정보 파일을 열 권한이 없습니다. 관리자에게 앱 설정 폴더 › 우리 반 › 학생 정보 폴더의 권한 확인을 부탁해 주세요.
+        </MessageBar>
+      )}
+      {stuck && (
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline>
+          {stuck.text}{' '}
+          {stuck.url && (
+            <a href={stuck.url} target="_blank" rel="noreferrer">
+              학생 정보 파일 열기
+            </a>
+          )}{' '}
+          <Link onClick={reload}>고친 뒤 다시 시도</Link>
         </MessageBar>
       )}
       {detail.state === 'ok' && detail.warnings.length > 0 && (
@@ -690,7 +732,7 @@ function StudentsTab({ ctx, reload }: { ctx: IMyClassCtx; reload: () => void }):
         )}
         <span className={styles.spacer} />
         {canEdit && (
-          <button type="button" className={styles.folderBtn} onClick={() => setAdding(true)}>
+          <button type="button" className={styles.folderBtn} onClick={() => setAdding(true)} disabled={!!stuck && stuck.students} title={stuck && stuck.students ? STUCK_SHORT : undefined}>
             ➕ 학생 넣기
           </button>
         )}
@@ -747,7 +789,7 @@ function StudentsTab({ ctx, reload }: { ctx: IMyClassCtx; reload: () => void }):
                   {has && <td className={`${styles.hideSm} ${styles.wrapCell}`}>{s.note}</td>}
                   {has && (
                     <td>
-                      <button type="button" className={styles.linkBtn} onClick={() => setCounsel(s)}>
+                      <button type="button" className={styles.linkBtn} onClick={() => setCounsel(s)} disabled={!n && !!stuck && stuck.counsel} title={stuck && stuck.counsel ? STUCK_SHORT : undefined}>
                         📝 {n ? `${n}건` : '쓰기'}
                       </button>
                     </td>
@@ -757,7 +799,7 @@ function StudentsTab({ ctx, reload }: { ctx: IMyClassCtx; reload: () => void }):
                       {s.mismatch ? (
                         <span className={styles.muted}>관리자 확인 필요</span>
                       ) : (
-                        <button type="button" className={styles.linkBtn} onClick={() => setEdit(s)}>
+                        <button type="button" className={styles.linkBtn} onClick={() => setEdit(s)} disabled={!!stuck && stuck.students} title={stuck && stuck.students ? STUCK_SHORT : undefined}>
                           ✏️ 고치기
                         </button>
                       )}
@@ -832,13 +874,13 @@ function AddStudent(props: { ctx: IMyClassCtx; onClose: () => void; onSaved: (ms
     setBusy(true);
     setErr(undefined);
     try {
-      const latest = await readDetail(ctx.graph, ctx.data.settingsLoc, ctx.year, ctx.hr.grade, ctx.hr.cls);
-      if (latest.state === 'denied') throw new Error('학생 정보 파일을 고칠 권한이 없습니다.');
+      // 권한이 없거나 앱이 읽지 못하는 줄이 있으면 저장하지 않음(그 줄이 지워지지 않게, C-2)
+      const latest = await readDetailForSave(ctx.graph, ctx.data.settingsLoc, ctx.year, ctx.hr.grade, ctx.hr.cls);
       const s: IClassStudent = { id, grade: ctx.hr.grade, cls: ctx.hr.cls, num: n, name: name.trim(), email: email.trim() || undefined };
       if (latest.state === 'ok' && latest.students.some((x) => x.id === id && x.name.replace(/\s+/g, '') === name.trim().replace(/\s+/g, ''))) throw new Error(`학생 정보 파일에 이미 ${id} ${name.trim()} 학생이 있습니다. 표에서 그 학생의 ✏️ 고치기를 써 주세요.`);
       const list = withStudent({ ...ctx, detail: latest }, s, {});
-      // 파일이 아직 없으면 새로 만든다(1.70.0부터 반별 권한이 없어 폴더 권한을 따름)
-      await ctx.saveStudents(list, latest.state === 'ok' ? latest.counsels : [], latest.state === 'ok' ? latest.item : undefined);
+      // 파일이 아직 없으면 새로 만든다
+      await ctx.saveStudents(list, latest.state === 'ok' ? latest.counsels : [], latest);
       audit('myclass', '학생 넣기', 1, `${ctx.hr.grade}-${ctx.hr.cls}`);
       props.onSaved(`${n}번 ${name.trim()} 학생을 우리 반 명단에 넣었습니다.`);
     } catch (e) {
@@ -914,12 +956,12 @@ function EditStudent(props: { ctx: IMyClassCtx; s: IClassStudent; onClose: () =>
     setErr(undefined);
     try {
       // 저장 직전 최신 파일을 다시 읽어 그사이 다른 기기에서 고친 것을 덮지 않게
-      const latest = await readDetail(ctx.graph, ctx.data.settingsLoc, ctx.year, ctx.hr.grade, ctx.hr.cls);
-      if (latest.state === 'denied') throw new Error('학생 정보 파일을 고칠 권한이 없습니다.');
+      // 권한이 없거나 앱이 읽지 못하는 줄이 있으면 저장하지 않음(C-2)
+      const latest = await readDetailForSave(ctx.graph, ctx.data.settingsLoc, ctx.year, ctx.hr.grade, ctx.hr.cls);
       // 파일이 아직 없으면 새로 만든다(1.70.0부터 반별 권한을 걸지 않음)
       const fresh: IMyClassCtx = { ...ctx, detail: latest };
       const list = withStudent(fresh, s, { phone: normPhone(phone), parentPhone: normPhone(parent), note: note.trim(), mark: (mark || undefined) as RosterMark | undefined });
-      await ctx.saveStudents(list, latest.state === 'ok' ? latest.counsels : [], latest.state === 'ok' ? latest.item : undefined);
+      await ctx.saveStudents(list, latest.state === 'ok' ? latest.counsels : [], latest);
       audit('myclass', '학생 정보 고치기', 1, `${ctx.hr.grade}-${ctx.hr.cls}`);
       props.onSaved(`${s.name} 학생 정보를 저장했습니다.`);
     } catch (e) {
@@ -977,6 +1019,8 @@ function CounselSheet(props: { ctx: IMyClassCtx; s: IClassStudent; onClose: () =
   const { ctx, s } = props;
   const all = ctx.detail && ctx.detail.state === 'ok' ? ctx.detail.counsels : [];
   const mine = all.filter((c) => counselOf(c, s));
+  const stuckNow = detailStuck(ctx.detail);
+  const counselStuck = !!stuckNow && stuckNow.counsel;
   const [date, setDate] = React.useState(isoDate());
   const [kind, setKind] = React.useState(COUNSEL_KINDS[0]);
   const [text, setText] = React.useState('');
@@ -987,9 +1031,10 @@ function CounselSheet(props: { ctx: IMyClassCtx; s: IClassStudent; onClose: () =
     setBusy(true);
     setErr(undefined);
     try {
-      const latest = await readDetail(ctx.graph, ctx.data.settingsLoc, ctx.year, ctx.hr.grade, ctx.hr.cls);
+      // 상담 시트에 앱이 읽지 못하는 줄이 있으면 저장하지 않음(C-2). 학생 시트는 읽은 그대로 다시 쓰므로 학생 줄 문제로는 막지 않는다(R1F-17)
+      const latest = await readDetailForSave(ctx.graph, ctx.data.settingsLoc, ctx.year, ctx.hr.grade, ctx.hr.cls, 'counsel');
       if (latest.state !== 'ok') throw new Error('학생 정보 파일을 열지 못해 상담 기록을 저장하지 못했습니다.');
-      await ctx.saveStudents(latest.students, fn(latest.counsels), latest.item);
+      await ctx.saveStudents(latest.students, fn(latest.counsels), latest, true);
       audit('myclass', what, 1, `${ctx.hr.grade}-${ctx.hr.cls}`);
     } catch (e) {
       setErr(friendlyError(e));
@@ -1024,7 +1069,8 @@ function CounselSheet(props: { ctx: IMyClassCtx; s: IClassStudent; onClose: () =
       </div>
       <TextField label="내용" multiline rows={4} value={text} onChange={(_, v) => setText((v || '').slice(0, 2000))} />
       <div style={{ marginTop: 8 }}>
-        <PrimaryButton text={busy ? '저장하는 중...' : '기록 더하기'} disabled={busy || !text.trim()} onClick={() => add()} />
+        <PrimaryButton text={busy ? '저장하는 중...' : '기록 더하기'} disabled={busy || !text.trim() || counselStuck} onClick={() => add()} />
+        {counselStuck && <p className={styles.badText}>{STUCK_SHORT} 위 안내의 줄을 고친 뒤 다시 불러와 주세요.</p>}
       </div>
       <h4 className={styles.mySetHead}>지난 기록 {mine.length}건</h4>
       {mine.length === 0 && <p className={styles.muted}>아직 기록이 없습니다.</p>}
@@ -1035,7 +1081,7 @@ function CounselSheet(props: { ctx: IMyClassCtx; s: IClassStudent; onClose: () =
             <span className={styles.tag}>{c.kind || '기타'}</span>
             <span className={styles.muted}>{c.by}</span>
             <span className={styles.spacer} />
-            <button type="button" className={`${styles.folderBtn} ${styles.dangerLink}`} onClick={() => remove(c)} disabled={busy}>
+            <button type="button" className={`${styles.folderBtn} ${styles.dangerLink}`} onClick={() => remove(c)} disabled={busy || counselStuck}>
               🗑 지우기
             </button>
           </div>
@@ -1210,6 +1256,8 @@ function ChatTab({ ctx }: { ctx: IMyClassCtx }): React.ReactElement {
   const [text, setText] = React.useState('');
   const [busy, setBusy] = React.useState<string | undefined>();
   const [result, setResult] = React.useState<{ type: MessageBarType; text: string } | undefined>();
+  // 보내는 동안 창을 닫으려 하면 한 번 묻는다(C-8)
+  useLeaveGuard(!!busy);
   const [ask, askEl] = useConfirm();
   React.useEffect(() => {
     ctx.needTeachers();

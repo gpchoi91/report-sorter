@@ -59,6 +59,29 @@ jobs:
           echo "${{ steps.prod.outputs.ver }} ${{ steps.prod.outputs.ref }}" > web-dist/version.txt
           echo "$(git -C "$GITHUB_WORKSPACE" rev-parse --short HEAD)" > web-dist/staging/version.txt
 
+      # W-47: 배포하면 사이트가 통째로 바뀌어 옛 조각(assets/*.js)이 사라진다. 오래 열어 둔 탭이 Word 만들기 같은
+      # 나중에 받는 조각을 못 찾지 않게, 지금 배포된 조각 중 새 빌드에 없는 것을 한 번(다음 배포까지) 더 남긴다.
+      # 조각 목록(assets-list.txt)은 이번 빌드 것만 적으므로 옛 조각은 한 배포 뒤에 빠진다. 못 받아도 배포는 계속한다
+      - name: 옛 조각(청크) 한 번 더 남기기
+        run: |
+          site="https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/"
+          keep() {
+            dir="$1"; url="$2"
+            [ -d "$dir/assets" ] || return 0
+            ls "$dir/assets" > "$RUNNER_TEMP/new-list.txt"
+            old=$(curl -fsS --max-time 20 "${url}assets-list.txt" 2>/dev/null || true)
+            n=0
+            for f in $old; do
+              case "$f" in *[!A-Za-z0-9._-]*|.*) continue ;; esac
+              [ -e "$dir/assets/$f" ] && continue
+              if curl -fsS --max-time 30 -o "$dir/assets/$f" "${url}assets/$f" 2>/dev/null; then n=$((n+1)); else rm -f "$dir/assets/$f"; fi
+            done
+            cp "$RUNNER_TEMP/new-list.txt" "$dir/assets-list.txt"
+            echo "$dir: 옛 조각 $n개 남김"
+          }
+          keep "$RUNNER_TEMP/prod/web-dist" "$site"
+          keep "$RUNNER_TEMP/prod/web-dist/staging" "${site}staging/"
+
       - uses: actions/upload-pages-artifact@v3
         with:
           path: ${{ runner.temp }}/prod/web-dist

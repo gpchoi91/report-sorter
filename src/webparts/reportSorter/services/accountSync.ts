@@ -716,6 +716,42 @@ export function upsertRun(list: IAcctRun[], r: IAcctRun): IAcctRun[] {
   return trimRuns([r].concat(list.filter((x) => x.at !== r.at)));
 }
 
+/**
+ * 지금 파일의 기록(latest)에 이 기록(r)만 넣거나 바꾼다(at이 같은 것, 있으면 그 자리에서). 긴 작업 중에 다른 관리자가
+ * 저장한 기록을 지우지 않게, 중간·끝 저장은 늘 최신 기록을 다시 읽어 이것으로 합친다.
+ */
+export function mergeRun(latest: IAcctRun[], r: IAcctRun): IAcctRun[] {
+  return latest.some((x) => x.at === r.at) ? latest.map((x) => (x.at === r.at ? r : x)) : upsertRun(latest, r);
+}
+
+/** 최신 기록을 다시 읽어 이 기록만 바꿔 넣고 저장한다. 다시 읽지 못하면 옛 목록으로 덮어쓰지 않고 실패로 둔다 */
+async function saveRunMerged(deps: IAcctDeps, run: IAcctRun): Promise<void> {
+  const snap: IAcctRun = JSON.parse(JSON.stringify(run));
+  await changeHistory(deps, (latest) => mergeRun(latest, snap));
+}
+
+/**
+ * 기록 파일 바꾸기: 최신 기록을 읽어 change로 바꾼 목록을 저장한다. updateHistory가 있으면 판(ETag)을 보고 써서
+ * 그사이 다른 관리자가 저장했으면 다시 읽어 다시 적용한다. change 안에서 던진 오류는 그대로 나간다
+ */
+async function changeHistory(deps: IAcctDeps, change: (latest: IAcctRun[]) => IAcctRun[] | undefined): Promise<void> {
+  const fn = (cur: IAcctHistory | undefined): IAcctHistory | undefined => {
+    const next = change(runsOf(cur));
+    return next ? { ...(cur || {}), runs: next } : undefined;
+  };
+  if (deps.updateHistory) {
+    await deps.updateHistory(fn);
+    return;
+  }
+  const next = fn(await deps.loadHistory());
+  if (next) await deps.saveHistory(next);
+}
+
+/** 진행 중 확인·되돌리기 확인이 막은 것(기록 저장 실패와 구별) */
+const stopError = (msg: string): Error => Object.assign(new Error(msg), { acctStop: true });
+const isStop = (e: unknown): boolean => !!e && (e as { acctStop?: boolean }).acctStop === true;
+const busyText = (o: IAcctRun): string => `${o.by} 선생님이 시작한 계정 정보 바꾸기가 아직 진행 중일 수 있습니다. 30분 뒤 다시 해 주세요.`;
+
 /** 상한을 넘으면 되돌린 기록·테스트 기록 → 모두 실패한 기록 → 그래도 넘치면 가장 오래된 기록 순으로 지운다(진행 중 기록은 남김) */
 export function trimRuns(list: IAcctRun[]): IAcctRun[] {
   const out = list.slice();
@@ -751,6 +787,8 @@ export interface IAcctDeps {
   call: <T>(method: string, path: string, body?: unknown, headers?: Record<string, string>, scopes?: string[]) => Promise<T>;
   loadHistory: () => Promise<IAcctHistory | undefined>;
   saveHistory: (h: IAcctHistory) => Promise<void>;
+  /** 기록 파일을 판(ETag)을 보고 바꾸기(store.updateJson). 있으면 모든 저장이 이것을 쓴다. 없으면(시험) 읽고-쓰기 */
+  updateHistory?: (mutate: (cur: IAcctHistory | undefined) => IAcctHistory | undefined) => Promise<unknown>;
   me: { id: string; name: string; mail: string };
   test: boolean;
   now?: () => Date;
@@ -770,7 +808,7 @@ export function patchError(e: unknown, othersOk?: boolean): string {
     return '바꿀 권한이 없습니다. 로그인한 계정에 Microsoft 365 사용자 관리자(또는 전역 관리자) 역할이 있는지 확인해 주세요. 관리자 역할이 있는 계정은 전역 관리자만 바꿀 수 있습니다.';
   }
   if (err && (err.status === 401 || /interaction_required|login_required|no_account|token_renewal|monitor_window_timeout/i.test(msg))) {
-    return '로그인이 만료되어 바꾸지 못했습니다. 앱을 새로 고친 뒤 같은 엑셀을 다시 올려 바꾸면 남은 분만 바뀝니다.';
+    return '로그인이 만료되어 바꾸지 못했습니다. 앱을 닫았다 다시 연 뒤 같은 엑셀을 다시 올려 바꾸면 남은 분만 바뀝니다.';
   }
   if (err && err.status === 404) return '계정을 찾지 못했습니다(그사이 지워졌을 수 있음).';
   if (err && err.status === 400) {
@@ -944,7 +982,7 @@ export async function applyAcctPlan(deps: IAcctDeps, changes: IAcctChange[]): Pr
   const hist = await deps.loadHistory();
   const runs = runsOf(hist);
   const other = othersRunning(runs, deps.me.mail, (deps.now ? deps.now() : new Date()).getTime());
-  if (other) throw new Error(`${other.by} 선생님이 시작한 계정 정보 바꾸기가 아직 진행 중일 수 있습니다. 30분 뒤 다시 해 주세요.`);
+  if (other) throw new Error(busyText(other));
   const run: IAcctRun = {
     at: nowIso(deps),
     by: deps.me.name,
@@ -962,21 +1000,27 @@ export async function applyAcctPlan(deps: IAcctDeps, changes: IAcctChange[]): Pr
       access: accessEmpty(c.access) ? undefined : cloneAccess(c.access)
     }))
   };
-  let list = upsertRun(runs, run);
+  // 최신 기록을 다시 읽어(판을 보고) 진행 중인 다른 작업이 없을 때만 넣는다: 두 관리자가 거의 같이 시작해도 한쪽만 통과
   try {
-    await deps.saveHistory({ runs: list });
+    await changeHistory(deps, (latest) => {
+      const o = othersRunning(latest, deps.me.mail, (deps.now ? deps.now() : new Date()).getTime());
+      if (o && o.at !== run.at) throw stopError(busyText(o));
+      return upsertRun(latest, JSON.parse(JSON.stringify(run)));
+    });
   } catch (e) {
+    if (isStop(e)) throw new Error((e as Error).message);
     throw new Error(`바꾸기 전 값을 기록하지 못해 아무것도 바꾸지 않았습니다. ${friendlyError(e)}`);
   }
   let done = 0;
   let rightsFails = 0;
   let stopped = false;
   const total = run.items.length;
-  // 중간 저장(창을 닫아도 어디까지 했는지 남게). 한 번에 하나만, 실패해도 계속
+  // 중간 저장(창을 닫아도 어디까지 했는지 남게). 한 번에 하나만, 실패해도 계속.
+  // 저장할 때마다 최신 기록을 다시 읽어 이 기록만 바꿔 넣는다(그사이 다른 관리자가 남긴 기록을 지우지 않게)
   let saving: Promise<void> = Promise.resolve();
   const midSave = (): void => {
     const snap: IAcctRun = JSON.parse(JSON.stringify(run));
-    saving = saving.then(() => deps.saveHistory({ runs: upsertRun(list, snap) }).catch(() => undefined));
+    saving = saving.then(() => saveRunMerged(deps, snap).catch(() => undefined));
   };
   if (deps.onProgress) deps.onProgress(0, total);
   const one = async (it: IAcctItem): Promise<void> => {
@@ -1071,9 +1115,8 @@ export async function applyAcctPlan(deps: IAcctDeps, changes: IAcctChange[]): Pr
   });
   const count = (r: AcctResult): number => run.items.filter((i) => i.result === r).length;
   run.status = count('fail') === total ? 'failed' : 'done';
-  list = upsertRun(list, run);
   try {
-    await deps.saveHistory({ runs: list });
+    await saveRunMerged(deps, run);
   } catch {
     // 끝 기록을 못 남겨도 '바꾸는 중' 기록(바꾸기 전 값)은 남아 있어 되돌릴 수 있다
   }
@@ -1102,18 +1145,28 @@ export interface IAcctRollbackResult {
  */
 export async function rollbackAcctRun(deps: IAcctDeps, at: string): Promise<IAcctRollbackResult> {
   const hist = await deps.loadHistory();
-  let list = runsOf(hist);
+  const list = runsOf(hist);
   const other = othersRunning(list, deps.me.mail, (deps.now ? deps.now() : new Date()).getTime());
-  if (other) throw new Error(`${other.by} 선생님이 시작한 계정 정보 바꾸기가 아직 진행 중일 수 있습니다. 30분 뒤 다시 해 주세요.`);
+  if (other) throw new Error(busyText(other));
   const found = list.find((r) => r.at === at);
-  if (!found) throw new Error('되돌릴 기록을 찾지 못했습니다. 화면을 새로 고쳐 주세요.');
+  if (!found) throw new Error('되돌릴 기록을 찾지 못했습니다. 앱을 닫았다 다시 열어 주세요.');
   if (found.rolledBackAt) throw new Error(`이미 ${found.rolledBackBy || ''} 선생님이 되돌린 기록입니다.`);
-  const run: IAcctRun = { ...found, items: found.items.map((i) => ({ ...i })), rollingBack: true, rollStartedAt: nowIso(deps), rollBy: deps.me.mail };
-  // 순서는 그대로 두고 그 기록만 바꿔 넣는다
-  list = list.map((r) => (r.at === at ? run : r));
+  const startedAt = nowIso(deps);
+  let run: IAcctRun = { ...found, items: found.items.map((i) => ({ ...i })), rollingBack: true, rollStartedAt: startedAt, rollBy: deps.me.mail };
+  // 되돌리기 시작 기록: 최신 기록을 다시 읽어(판을 보고) 그 기록만 '되돌리는 중'으로 바꾼다(순서는 그대로).
+  // 처음 읽은 목록을 쓰면 그사이 끝난 다른 실행의 끝 상태가 사라진다
   try {
-    await deps.saveHistory({ runs: list });
+    await changeHistory(deps, (latest) => {
+      const o = othersRunning(latest, deps.me.mail, (deps.now ? deps.now() : new Date()).getTime());
+      if (o) throw stopError(busyText(o));
+      const cur = latest.find((r) => r.at === at);
+      if (!cur) throw stopError('되돌릴 기록을 찾지 못했습니다(그사이 기록이 정리되었을 수 있음). 앱을 닫았다 다시 열어 주세요.');
+      if (cur.rolledBackAt) throw stopError(`이미 ${cur.rolledBackBy || ''} 선생님이 되돌린 기록입니다.`);
+      run = { ...cur, items: cur.items.map((i) => ({ ...i })), rollingBack: true, rollStartedAt: startedAt, rollBy: deps.me.mail };
+      return latest.map((r) => (r.at === at ? JSON.parse(JSON.stringify(run)) : r));
+    });
   } catch (e) {
+    if (isStop(e)) throw new Error((e as Error).message);
     throw new Error(`되돌리기 시작을 기록하지 못해 아무것도 바꾸지 않았습니다. ${friendlyError(e)}`);
   }
   const total = run.items.length;
@@ -1222,9 +1275,9 @@ export async function rollbackAcctRun(deps: IAcctDeps, at: string): Promise<IAcc
     run.rolledBackAt = nowIso(deps);
     run.rolledBackBy = deps.me.name;
   }
-  list = list.map((r) => (r.at === at ? run : r));
+  // 되돌리는 사이 다른 관리자가 남긴 기록을 지우지 않게 다시 읽어 이 기록만 바꾼다
   try {
-    await deps.saveHistory({ runs: list });
+    await saveRunMerged(deps, run);
   } catch {
     /* 되돌리기는 이미 끝남. 기록만 못 남김 */
   }

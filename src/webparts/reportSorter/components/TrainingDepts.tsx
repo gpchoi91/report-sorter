@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { DefaultButton, MessageBar, MessageBarType, PrimaryButton, TextField } from '@fluentui/react';
+import { safeUrl } from '../services/safeUrl';
 import styles from './ReportSorter.module.scss';
 import { IAppSettings, saveSettingsAs } from '../services/config';
 import { friendlyError } from '../services/graph';
@@ -136,8 +137,8 @@ export function DeptTab({ ctx }: { ctx: ICtx }): React.ReactElement {
                     <td className={styles.trNowrap}>
                       {folders[d.id] === undefined ? (
                         <span className={styles.muted}>확인 중…</span>
-                      ) : folders[d.id] ? (
-                        <a className={styles.pillBtn} href={folders[d.id]} target="_blank" rel="noopener noreferrer" title={`${ctx.year}학년도 ${d.name} 연수증 폴더(SharePoint) 열기`}>
+                      ) : safeUrl(folders[d.id]) ? (
+                        <a className={styles.pillBtn} href={safeUrl(folders[d.id])} target="_blank" rel="noopener noreferrer" title={`${ctx.year}학년도 ${d.name} 연수증 폴더(SharePoint) 열기`}>
                           📂 폴더 열기
                         </a>
                       ) : (

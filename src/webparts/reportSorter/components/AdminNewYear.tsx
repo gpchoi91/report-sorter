@@ -666,7 +666,7 @@ export function NewYearTab(props: IProps): React.ReactElement {
     : undefined;
   /** 보관본을 만들고 이 화면에서 되돌릴 수 있는 바꾸기인가(앱 설정 폴더 동아리 파일만 쓰면 아님) */
   const undoable = plan.sheets.length > 0 || !!model.scheduleFile || clubColumn;
-  const settingsWhy = settingsUnavailable() ? '앱 설정 파일을 읽지 못한 상태라 바꾸기 기록을 남길 수 없습니다. 앱을 새로 고친 뒤 다시 해 주세요.' : undefined;
+  const settingsWhy = settingsUnavailable() ? '앱 설정 파일을 읽지 못한 상태라 바꾸기 기록을 남길 수 없습니다. 앱을 닫았다 다시 연 뒤 다시 해 주세요.' : undefined;
   const stale = staleUnfinished(history);
   const runningWhy = runningOther
     ? runningText(runningOther)
@@ -867,7 +867,7 @@ export function NewYearTab(props: IProps): React.ReactElement {
       }
       const now = rollbackTarget(historyOf(fresh));
       if (!now || now.at !== h.at) {
-        setRbMsg({ ok: false, lines: ['그사이 다른 바꾸기·되돌리기가 있었습니다. 화면을 새로 고친 뒤 다시 확인해 주세요.'] });
+        setRbMsg({ ok: false, lines: ['그사이 다른 바꾸기·되돌리기가 있었습니다. 앱을 닫았다 다시 연 뒤 다시 확인해 주세요.'] });
         return;
       }
       const r = await rollback(graph, h, (t) => setBusy(t));
@@ -961,7 +961,7 @@ export function NewYearTab(props: IProps): React.ReactElement {
               {rbMsg.lines.map((l, i) => (
                 <div key={i}>{l}</div>
               ))}
-              {rbMsg.ok && <div>앱을 새로 고침하면 되돌린 명단이 보입니다.</div>}
+              {rbMsg.ok && <div>앱을 닫았다 다시 열면 되돌린 명단이 보입니다.</div>}
             </MessageBar>
           )}
         </div>

@@ -1,5 +1,5 @@
 import { IHomonymLink, homonymEmail, knownMailOf } from './names';
-import { Graph, IDriveItem, getAllPages, inWorkbookSession, isStatus } from './graph';
+import { Graph, IDriveItem, friendlyError, getAllPages, inWorkbookSession, isStatus } from './graph';
 import { classFolderPath } from './classFolder';
 import {
   IHomeroom,
@@ -10,6 +10,7 @@ import {
   classifyPath,
   cutText,
   findClassOnly,
+  findStudentByName,
   isUsableName,
   sanitizeName,
   shortName,
@@ -17,7 +18,7 @@ import {
   toStudentId,
   yearFolderName
 } from './classify';
-import { IInputFile, expandZip, isJunk } from './zip';
+import { IInputFile, expandZip, isJunk, isZipLimit } from './zip';
 import {
   IWorkbookAnalysis,
   LOG_COLUMNS,
@@ -29,6 +30,7 @@ import {
   missingResults,
   createLogWorkbook,
   LOG_LINK_COL,
+  excelTextValue,
   hyperlinkFormula,
   loadWorkbook,
   splitWorkbook
@@ -49,6 +51,73 @@ export interface IPlanItem {
   excelKey?: string;
   /** 참고 안내(반은 정했지만 한 번 보면 좋은 것) */
   note?: string;
+  /** 처음 파일에서 찾은 학생(반을 옮겼다 되돌릴 때 다시 씀). 없으면 students가 처음 그대로 */
+  origStudents?: (IStudent | IStudentRef)[];
+  /** 처음 안내(옮겼다 되돌리면 다시 보임) */
+  origNote?: string;
+}
+
+const sameClass = (s: IStudentRef, grade: number, cls: number): boolean => s.grade === grade && s.cls === cls;
+
+/**
+ * 미리 보기에서 항목을 다른 반으로 옮기기(U-1).
+ * 학생은 새 반 명단으로 다시 맞춘다: 처음 찾은 학생 가운데 새 반 학생만 남기고, 다른 반 학생은 새 반에 같은 이름이 한 명 있으면 그 학생으로,
+ * 없으면 뺀다. 그래서 다른 반 학생의 학번·이름이 새 반 참여기록·담임 채팅에 들어가지 않는다.
+ * 남은 학생이 없으면 파일 이름으로 새 반 명단에서 한 번 더 찾는다(확실한 이름일 때만).
+ * key가 없으면 '반 미정'(학생은 그대로 두지만 올리지 않음).
+ */
+export function moveItemToClass(item: IPlanItem, to: { grade: number; cls: number } | undefined, roster: IStudent[]): IPlanItem {
+  const orig = item.origStudents || item.students;
+  const origNote = item.origStudents ? item.origNote : item.note;
+  const base: IPlanItem = { ...item, origStudents: orig };
+  if (origNote) base.origNote = origNote;
+  else delete base.origNote;
+  if (!to) {
+    const out: IPlanItem = { ...base, grade: undefined, cls: undefined, students: orig };
+    if (origNote) out.note = origNote;
+    else delete out.note;
+    return out;
+  }
+  const { grade, cls } = to;
+  const classRoster = roster.filter((r) => sameClass(r, grade, cls));
+  const students: (IStudent | IStudentRef)[] = [];
+  const has = (x: IStudentRef): boolean => students.some((y) => toStudentId(y) === toStudentId(x));
+  let dropped = 0;
+  for (const s of orig) {
+    if (sameClass(s, grade, cls)) {
+      if (!has(s)) students.push(s);
+      continue;
+    }
+    const name = ((s as IStudent).name || '').replace(/\s/g, '');
+    const same = name ? classRoster.filter((r) => r.name.replace(/\s/g, '') === name) : [];
+    if (same.length === 1) {
+      if (!has(same[0])) students.push(same[0]);
+    } else dropped++;
+  }
+  if (!students.length) {
+    const byName = findStudentByName(`${item.source} ${item.fileName}`, classRoster);
+    if (byName) students.push(byName);
+  }
+  const out: IPlanItem = { ...base, grade, cls, students };
+  const back = orig.length > 0 && orig.every((s) => sameClass(s, grade, cls));
+  if (back && origNote) out.note = origNote;
+  else if (dropped)
+    out.note = `다른 반 학생 ${dropped}명은 이 반 명단에 없어 뺐습니다.${students.length ? '' : " 참여기록에는 '(학생 미확인)'으로 적힙니다."} 이 반 학생이 맞는지 확인해 주세요.`;
+  else delete out.note;
+  // 엑셀에서 반별로 떼어 낸 파일은 파일 안에 원래 반 학생 줄이 들어 있다(학생 칸만 바꿔서는 막지 못함)
+  if (item.reason === 'excel' && !back && orig.some((s) => !sameClass(s, grade, cls))) {
+    // 원래 반을 적는다(R1U-18: '그 반'이 원래 반인지 새 반인지 모호하지 않게)
+    const from: string[] = [];
+    orig
+      .filter((s) => !sameClass(s, grade, cls) && s.grade && s.cls)
+      .forEach((s) => {
+        const k = `${s.grade}학년 ${s.cls}반`;
+        if (from.indexOf(k) < 0) from.push(k);
+      });
+    const fromText = from.length ? from.join('·') : '다른 반';
+    out.note = `${out.note ? `${out.note} ` : ''}이 파일은 엑셀에서 ${fromText} 학생 줄을 떼어 낸 것이라 파일 안에 ${fromText} 학생 정보가 들어 있습니다. ${grade}학년 ${cls}반 폴더에 올려도 되는지 확인해 주세요.`;
+  }
+  return out;
 }
 
 export interface IExcelSource {
@@ -139,9 +208,13 @@ export async function buildPlan(files: File[], roster: IStudent[], onStatus?: (s
       let inner: IInputFile[];
       try {
         inner = await expandZip(f.name, data);
-      } catch {
-        // 깨졌거나 암호가 걸린 zip: 다른 파일은 그대로 진행하고, 이 zip은 파일 하나로 둔다
-        warnings.push(`${path}: 압축을 풀지 못했습니다(깨졌거나 암호가 걸린 zip). 파일 그대로 두었으니 반을 직접 골라 주세요.`);
+      } catch (e) {
+        // 깨졌거나 암호가 걸린 zip, 또는 너무 큰 zip(U-5): 다른 파일은 그대로 진행하고, 이 zip은 파일 하나로 둔다
+        warnings.push(
+          isZipLimit(e)
+            ? `${path}: ${e.message.replace(/^[^:]*: /, '')} 파일 그대로 두었으니 반을 직접 골라 주세요.`
+            : `${path}: 압축을 풀지 못했습니다(깨졌거나 암호가 걸린 zip). 파일 그대로 두었으니 반을 직접 골라 주세요.`
+        );
         inputs.push({ path, name: f.name, data });
         continue;
       }
@@ -395,6 +468,9 @@ export interface INotifyOptions {
 /** 같은 이름 선생님이라 누구인지 몰라 담임 알림을 보내지 않을 때 */
 export const NOTIFY_HOMONYM_MSG = '같은 이름 선생님이 있어 누구인지 몰라 보내지 않았습니다(관리 › 같은 이름 선생님에서 계정 연결)';
 
+/** 담임 명단에 없는 반이라 알림을 보내지 못함 */
+export const NOTIFY_NO_HOMEROOM_MSG = '알림 실패: 담임 명단에 없는 반이라 담임에게 알리지 못했습니다';
+
 /** 활동별 저장 결과를 반별로 모아 담임마다 채팅 한 통씩 보낸다. 결과의 notified를 채운다 */
 export async function notifyTeachers(
   o: INotifyOptions,
@@ -417,7 +493,12 @@ export async function notifyTeachers(
     const { grade, cls } = list[0].r;
     const label = `${grade}학년 ${cls}반`;
     const hr = o.homerooms.find((h) => h.grade === grade && h.cls === cls);
-    if (!hr) continue;
+    if (!hr) {
+      // 담임 명단에 없는 반: 말없이 넘기지 않고 결과에 남긴다(U-12)
+      list.forEach((x) => x.r.errors.indexOf(NOTIFY_NO_HOMEROOM_MSG) < 0 && x.r.errors.push(NOTIFY_NO_HOMEROOM_MSG));
+      o.onLog(`${label}: ${NOTIFY_NO_HOMEROOM_MSG}`, 'warn');
+      continue;
+    }
     const mine = (o.myClasses || []).some((h) => h.grade === grade && h.cls === cls);
     if ((hr.teacherEmail && hr.teacherEmail.toLowerCase() === myMail) || mine) {
       list.forEach((x) => (x.r.notified = 'self'));
@@ -461,8 +542,8 @@ export async function notifyTeachers(
       list.forEach((x) => (x.r.notified = true));
       o.onLog(`${label}: ${hr.teacherName} 선생님께 채팅 알림 보냄`, 'ok');
     } catch (e) {
-      list.forEach((x) => x.r.errors.push(`알림 실패: ${(e as Error).message}`));
-      o.onLog(`${label}: 채팅 알림 실패 (${(e as Error).message})`, 'warn');
+      list.forEach((x) => x.r.errors.push(`알림 실패: ${friendlyError(e)}`));
+      o.onLog(`${label}: 채팅 알림 실패 (${friendlyError(e)})`, 'warn');
     }
   }
 }
@@ -574,8 +655,13 @@ async function appendToLog(
       cols.map((c) => {
         const i = LOG_COLUMNS.indexOf(c);
         const v = i >= 0 && r[i] !== undefined ? r[i] : '';
-        // 표에 글자로 넣은 주소는 엑셀이 링크로 바꾸지 않으므로 HYPERLINK 수식으로 넣는다
-        return i === LOG_LINK_COL ? hyperlinkFormula(String(v)) || v : v;
+        // 표에 글자로 넣은 주소는 엑셀이 링크로 바꾸지 않으므로 HYPERLINK 수식으로 넣는다(앱이 만든 수식은 이것 하나뿐)
+        if (i === LOG_LINK_COL) {
+          const f = hyperlinkFormula(String(v));
+          if (f) return f;
+        }
+        // 그 밖의 값(학생이 정한 파일 이름·활동명·비고·이름 등)은 =·+·-·@로 시작해도 수식이 되지 않게 글자로(U-2)
+        return excelTextValue(v);
       })
     );
     await o.graph.addTableRows(o.driveId, existing.id, LOG_TABLE, mapped);
@@ -593,7 +679,7 @@ async function appendToLog(
       );
       if (ok) lateFixed++;
     } catch (e) {
-      o.onLog(`참여기록의 예전 미제출 줄을 고치지 못했습니다 (${(e as Error).message})`, 'warn');
+      o.onLog(`참여기록의 예전 미제출 줄을 고치지 못했습니다 (${friendlyError(e)})`, 'warn');
     }
   }
   return { added: rows, alreadySubmitted, canceled, alreadyMarked, lateFixed };
@@ -733,8 +819,8 @@ export async function backupOriginals(
     const folder = await o.graph.ensureFolder(o.driveId, base);
     out.folderUrl = folder.webUrl;
   } catch (e) {
-    out.errors.push(`백업 폴더를 만들지 못함: ${(e as Error).message}`);
-    o.onLog(`원본 백업 폴더를 만들지 못했습니다 (${(e as Error).message})`, 'warn');
+    out.errors.push(`백업 폴더를 만들지 못함: ${friendlyError(e)}`);
+    o.onLog(`원본 백업 폴더를 만들지 못했습니다 (${friendlyError(e)})`, 'warn');
     return out;
   }
   for (const f of files) {
@@ -747,8 +833,8 @@ export async function backupOriginals(
       await uploadOnce(o.graph, o.driveId, full, await f.data());
       out.saved++;
     } catch (e) {
-      out.errors.push(`${f.path}: ${(e as Error).message}`);
-      o.onLog(`원본 백업 실패: ${f.path} (${(e as Error).message})`, 'warn');
+      out.errors.push(`${f.path}: ${friendlyError(e)}`);
+      o.onLog(`원본 백업 실패: ${f.path} (${friendlyError(e)})`, 'warn');
     }
     if (onEach) onEach();
   }
@@ -767,8 +853,9 @@ export async function runPlan(items: IPlanItem[], o: IRunOptions): Promise<IClas
     groups.set(k, [...(groups.get(k) || []), i]);
   });
   // 미제출 학생: 이번에 파일이 있는 학생은 빼고, 반마다 모은다(파일이 없는 반도 기록한다)
+  // 그 반에 올라가는 파일의 그 반 학생만 '냄'으로 센다(다른 반 학생이 섞인 파일 때문에 그 학생 반의 미제출에서 빠지지 않게)
   const submitted = new Set<string>();
-  items.forEach((i) => i.grade && i.cls && i.students.forEach((s) => submitted.add(toStudentId(s))));
+  items.forEach((i) => i.grade && i.cls && i.students.forEach((s) => sameClass(s, i.grade!, i.cls!) && submitted.add(toStudentId(s))));
   const missByClass = new Map<string, (IStudent | IStudentRef)[]>();
   const missSeen = new Set<string>();
   (o.missing || []).forEach((s) => {
@@ -819,8 +906,8 @@ export async function runPlan(items: IPlanItem[], o: IRunOptions): Promise<IClas
         await o.graph.ensureFolder(o.driveId, classPath);
       }
     } catch (e) {
-      res.errors.push(`폴더 만들기 실패: ${(e as Error).message}`);
-      o.onLog(`${label}: 폴더를 만들지 못했습니다 (${(e as Error).message})`, 'error');
+      res.errors.push(`폴더 만들기 실패: ${friendlyError(e)}`);
+      o.onLog(`${label}: 폴더를 만들지 못했습니다 (${friendlyError(e)})`, 'error');
       tick(group.length);
       continue;
     }
@@ -836,7 +923,10 @@ export async function runPlan(items: IPlanItem[], o: IRunOptions): Promise<IClas
         // 이름이 늘 같게 정해지므로 다시 올려도 '이름 1', '이름 2'처럼 쌓이지 않는다
         const sid = item.students[0] ? toStudentId(item.students[0]) : '';
         const dupName = (nameCount.get(item.fileName.toLowerCase()) || 0) > 1;
-        let path = fitPath(actPath, item.fileName, MAX_PATH, dupName && sid ? `_${sid}` : '');
+        // 파일 이름에 학번·이름이 없으면 늘 학번을 붙인다(U-11: 함께 올린 파일에 따라 이름이 달라져 다시 올릴 때 같은 파일이 두 번 생기지 않게)
+        const sname = item.students[0] ? String((item.students[0] as IStudent).name || '').trim() : '';
+        const named = !!sid && (item.fileName.indexOf(sid) >= 0 || (!!sname && item.fileName.normalize('NFC').indexOf(sname.normalize('NFC')) >= 0));
+        let path = fitPath(actPath, item.fileName, MAX_PATH, sid && (dupName || !named) ? `_${sid}` : '');
         for (let k = 2; usedPaths.has(path.toLowerCase()); k++) {
           if (k > 200) throw new Error('같은 이름의 파일이 너무 많습니다. 파일 이름을 바꿔 다시 올려 주세요.');
           path = fitPath(actPath, item.fileName, MAX_PATH, `_${sid ? `${sid}_` : ''}${k}`);
@@ -851,7 +941,10 @@ export async function runPlan(items: IPlanItem[], o: IRunOptions): Promise<IClas
           res.uploaded++;
           o.onLog(`${label}: ${up.name} 저장`, 'ok');
         }
-        const studs = item.students.length ? item.students : [undefined];
+        // 이 반 학생만 적는다(다른 반으로 옮긴 항목에 원래 반 학생이 남아 있어도 새 반 기록·알림에 들어가지 않게, U-1)
+        const own = item.students.filter((s) => sameClass(s, grade, cls));
+        if (own.length < item.students.length) o.onLog(`${label}: ${item.fileName} 의 다른 반 학생 ${item.students.length - own.length}명은 이 반 기록에 적지 않음`, 'warn');
+        const studs = own.length ? own : [undefined];
         const seen = new Set<string>();
         studs.forEach((s) => {
           const id = s ? toStudentId(s) : '';
@@ -873,8 +966,8 @@ export async function runPlan(items: IPlanItem[], o: IRunOptions): Promise<IClas
           ]);
         });
       } catch (e) {
-        res.errors.push(`${item.fileName}: ${(e as Error).message}`);
-        o.onLog(`${label}: ${item.fileName} 저장 실패 (${(e as Error).message})`, 'error');
+        res.errors.push(`${item.fileName}: ${friendlyError(e)}`);
+        o.onLog(`${label}: ${item.fileName} 저장 실패 (${friendlyError(e)})`, 'error');
       }
       tick();
     }
@@ -912,9 +1005,9 @@ export async function runPlan(items: IPlanItem[], o: IRunOptions): Promise<IClas
         o.onLog(added ? `${label}: 참여기록 ${added}줄 추가` : `${label}: 참여기록은 이미 모두 있음`, 'ok');
       } catch (e) {
         res.errors.push(
-          `참여기록 실패: ${(e as Error).message}${missList.length ? ` (미제출 ${missList.length}명도 적지 못함, 다시 저장해 주세요)` : ''}`
+          `참여기록 실패: ${friendlyError(e)}${missList.length ? ` (미제출 ${missList.length}명도 적지 못함, 다시 저장해 주세요)` : ''}`
         );
-        o.onLog(`${label}: 참여기록에 쓰지 못했습니다 (${(e as Error).message})`, 'warn');
+        o.onLog(`${label}: 참여기록에 쓰지 못했습니다 (${friendlyError(e)})`, 'warn');
       }
     }
   }

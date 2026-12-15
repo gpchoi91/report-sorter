@@ -4,8 +4,40 @@ import { parseHomerooms, parseStudents, studentSheetWarnings } from './roster';
 import { loadWorkbook, sheetToRows } from './excelSplit';
 import { buildTimetable, enrollSheetYear, ITimetable } from './timetable';
 import { IAccount, IMyName, INamedMail, ISchoolAccounts, deniedByHomonym, isMeStrict, permissionCheck, permissionWho, resolveMyName, waitsForAccounts } from './names';
-import { IStoreLocation, initUserData, mergeChanged, readJson, readText, stopUserSave, writeJson } from './store';
+import { IJsonTag, IStoreLocation, StoreConflictError, initUserData, isStoreConflict, mergeChanged, readJson, readJsonTagged, readText, stopUserSave, writeJson, writeJsonIf } from './store';
 import { initAudit, stopAudit } from './audit';
+import {
+  IRoleChange,
+  IRoleGuard,
+  IRoleRecord,
+  IRoles,
+  ROLE_RECORD_FILE,
+  RoleRead,
+  applyRoles,
+  cleanPeople,
+  dismissNote,
+  getAt,
+  handoverFields,
+  handoverUnknown,
+  lastGoodRoles,
+  noteDismissed,
+  originVersionOf,
+  pickRoles,
+  readRoleRecord,
+  roleAtTime,
+  roleDiff,
+  roleLabel,
+  roleMails,
+  roleRecordPath,
+  salvageAdmins,
+  setAt,
+  stripRoles,
+  userIdOf,
+  writeRoleRecord
+} from './adminRecord';
+import { secureAdminRecord } from './centerFolder';
+import type { IRoleRequest } from './roleGuard';
+import { REQUESTS_MANY, adoptableGuard, applyGuard, cleanRequests, guardLinksMissing, guardPendingText, guardSnapshot, mergeGuard, mergePeople, recheckRequest, requestPathAllowed } from './roleGuard';
 import { ITexts } from './guides';
 import { INeisSettings } from './neis';
 import { ISchoolCalSettings } from './schoolCal';
@@ -286,7 +318,20 @@ export interface IAppSettings {
   };
   updatedBy?: string;
   updatedAt?: string;
+  /** 권한 명단(권한 명단.json)을 만든 때. 있으면 그 파일이 없어졌을 때 '없어짐'으로 알린다(안내 문구만 다름) */
+  rolesSince?: string;
+  /**
+   * 담당자 인수인계 요청(3회차, R2F-7): 권한 명단 파일은 관리자만 고칠 수 있어, 관리자가 아닌 담당자가 자기 명단을 바꾸면
+   * 여기에 남기고 관리자가 ⚙️ 관리 › 담당자·권한에서 확인해 반영한다. 누구나 고칠 수 있는 칸이라 요청일 뿐 권한은 아니다.
+   */
+  roleRequests?: IRoleRequest[];
 }
+
+/** 인수인계 요청·넓히는 칸 보호(R2F-6·7)는 roleGuard.ts에 있다(여기서도 내보냄) */
+export type { IRoleRequest } from './roleGuard';
+export { GUARD_FIELDS_TEXT, GUARD_LINKS_TEXT, adoptableGuard, applyGuard, cleanRequests, guardDiffLines, guardSnapshot, guardSummary, linkLabel, mergeGuard, mergePeople, requestAuthor, requestAuthorChecker, requestKey, requestResult } from './roleGuard';
+export type { RequestAuthor } from './roleGuard';
+export { roleLabel, salvageAdmins } from './adminRecord';
 
 /** all = 모두, managers = 관리자·담당자만(담당자가 있는 기능), admin = 관리자만(점검 중·숨김), off = 예전 값 */
 export type FeatureMode = 'all' | 'managers' | 'admin' | 'off';
@@ -316,12 +361,39 @@ let settingsBase: IAppSettings = {};
 let settingsReadFailed = false;
 /** 설정 폴더 공유 링크를 열지 못했는지 */
 let shareLinkFailed = false;
+/**
+ * 권한 명단('권한 명단.json', N-1·R1F-5) 상태. 관리자·담당자 명단은 이 파일의 판 사슬로만 믿는다(설정 파일의 명단 칸은 믿지 않음).
+ * loadAppData가 정하고, 명단을 저장할 때 다시 읽는다. 'unread'는 앱 자료를 읽기 전(시험)뿐이다.
+ */
+interface IRoleState {
+  read: RoleRead | { kind: 'unread' };
+  /** 지금 믿는 명단 */
+  roles: IRoles;
+  /** 파일을 믿을 수 없어 이 기기(서버)가 마지막으로 확인한 명단으로 버티는 중 */
+  fromCache: boolean;
+  /** 설정 파일에 적힌 명단(믿지 않음: 차이 안내·옮기기에만) */
+  fileRoles: IRoles;
+  /** 설정 파일에 '권한 명단을 만든 적 있음' 표시가 있었는지(안내 문구만 다름) */
+  since: boolean;
+  /** 권한을 넓히는 설정 칸의 믿을 수 있는 값(R2F-6). 없으면 설정 파일 값 그대로 */
+  guard?: IRoleGuard;
+  /** 설정 파일의 명단 밖 모양(설정에 없는 부서의 명단 찾기, R2C-17) */
+  fileShape: IAppSettings;
+  /** 설정 파일의 인수인계 요청(R2F-7) */
+  requests: IRoleRequest[];
+}
+const EMPTY_STATE: IRoleState = { read: { kind: 'unread' }, roles: {}, fromCache: false, fileRoles: {}, since: false, fileShape: {}, requests: [] };
+let roleState: IRoleState = EMPTY_STATE;
+/** 기본 관리자(앱 구성의 feedbackEmail): 권한 명단 믿음의 출발점 */
+let roleOrigin: IPerson[] = [];
+/** 권한 명단 파일 권한 맞추기 결과 안내(기다리지 않고 돌기 때문에 나중에 채워진다) */
+let lockNote: { text: string; who: 'default' | 'admins' } | undefined;
+const noteListeners: (() => void)[] = [];
 
 /** 학교 설정을 제대로 읽지 못해 저장을 막고 있으면 true(처음 화면에 안내를 띄운다) */
 export function settingsUnavailable(): boolean {
   return settingsReadFailed || shareLinkFailed;
 }
-
 
 /** 이 환경의 앱 설정 폴더 이름(테스트 환경은 '00. 앱 설정(테스트)') */
 export function settingsFolderName(): string {
@@ -380,13 +452,428 @@ async function findSettingsFolder(graph: Graph, cfg: IAppConfig, driveId: string
   return { driveId, path: oldPath };
 }
 
-/** 지금 저장된 학교 설정만 읽어 본다(저장 기준값은 건드리지 않음). 못 읽으면 undefined */
+/** 지금 저장된 학교 설정만 읽어 본다(저장 기준값은 건드리지 않음). 명단 칸은 믿을 수 있는 명단으로 바꿔 준다. 못 읽으면 undefined */
 export async function peekSettings(graph: Graph, loc: IStoreLocation): Promise<IAppSettings | undefined> {
   try {
-    return (await readJson<IAppSettings>(graph, loc, SETTINGS_FILE)) || {};
+    return withTrustedRoles((await readJson<IAppSettings>(graph, loc, SETTINGS_FILE)) || {});
   } catch {
     return undefined;
   }
+}
+
+const mailsOf = (list: IPerson[] | undefined): string[] =>
+  (Array.isArray(list) ? list : []).map((p) => String((p && p.email) || '').trim().toLowerCase()).filter((m) => !!m);
+const myMails = (me: Pick<IAppData['me'], 'mail' | 'userPrincipalName'>): string[] =>
+  [me.mail, me.userPrincipalName].map((x) => String(x || '').trim().toLowerCase()).filter((x, i, a) => !!x && a.indexOf(x) === i);
+
+/** 앱 자료를 읽을 때 쓴 앱 구성(trustedSettingsNow의 기본 관리자) */
+let loadedCfg: IAppConfig | undefined;
+
+/**
+ * 지금 믿을 수 있는 관리자 메일과 학교 설정(연수 확인 파일처럼 '누가 썼는지'를 확인할 때, U-3·R1C-1).
+ * 관리자·담당자 명단은 권한 명단 기준. 앱 자료를 아직 읽지 않았으면 undefined.
+ */
+export function trustedSettingsNow(): { admins: string[]; settings: IAppSettings } | undefined {
+  if (!loadedCfg) return undefined;
+  const settings = withTrustedRoles(settingsBase);
+  return { admins: mailsOf(effectiveAdmins(loadedCfg, settings)), settings };
+}
+
+/**
+ * 설정의 관리자·담당자 명단 칸을 권한 명단(믿을 수 있는 명단)으로 바꿔 끼우고(설정 파일에 적힌 명단은 믿지 않음),
+ * 권한을 넓히는 칸(기능 공개 범위·부서 인원·같은 이름 연결)은 믿을 수 있는 값보다 넓으면 그 값으로 좁힌다(R2F-6)
+ */
+function withTrustedRoles(s: IAppSettings): IAppSettings {
+  if (roleState.read.kind === 'unread') return s;
+  return applyGuard(applyRoles(s, roleState.roles), roleState.guard);
+}
+
+const personKey = (p: IPerson): string => ((p && p.email) || '').trim().toLowerCase() || `name:${((p && p.name) || '').trim()}`;
+
+/**
+ * 기본 관리자 + 마지막으로 확인한 명단(파일을 믿을 수 없을 때. 설정 파일로는 돌아가지 않는다: R1C-2·R1F-1).
+ * 기억한 명단이 없거나 수업 변경 담당자를 정한 적이 없으면 수업 변경 담당자는 비운다(소스 기본값의 이름만 적힌 분에게 열리지 않게, R2F-15).
+ * itemId: 지금 파일 id(있으면 다른 파일에서 확인한 기억은 버림, R2C-16)
+ */
+function fallbackRoles(loc: IStoreLocation, itemId?: string): { roles: IRoles; fromCache: boolean; guard?: IRoleGuard } {
+  const good = lastGoodRoles(loc, itemId);
+  const admins = roleOrigin.slice();
+  if (!good) return { roles: { admins, classChangeManagers: [] }, fromCache: false };
+  (good.roles.admins || []).forEach((p) => {
+    if (!admins.some((x) => personKey(x) === personKey(p))) admins.push(p);
+  });
+  return { roles: { ...good.roles, admins, classChangeManagers: good.roles.classChangeManagers || [] }, fromCache: true, ...(good.guard ? { guard: good.guard } : {}) };
+}
+
+const isPlainObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+
+const itemOf = (read: RoleRead): string | undefined => (read.kind === 'untrusted' ? read.tag.itemId : undefined);
+
+function setRoleState(read: RoleRead, loc: IStoreLocation, settings: IAppSettings): void {
+  const file = { fileRoles: pickRoles(settings), since: !!settings.rolesSince, fileShape: stripRoles(settings), requests: cleanRequests(settings.roleRequests) };
+  if (read.kind === 'record') roleState = { read, roles: read.rec.roles, fromCache: false, ...(read.rec.guard ? { guard: read.rec.guard } : {}), ...file };
+  else roleState = { read, ...fallbackRoles(loc, itemOf(read)), ...file };
+}
+
+const isDefaultAdmin = (me: Pick<IAppData['me'], 'mail' | 'userPrincipalName'>): boolean => {
+  const mine = myMails(me);
+  return mailsOf(roleOrigin).some((m) => mine.indexOf(m) >= 0);
+};
+const isTrustedAdmin = (me: Pick<IAppData['me'], 'mail' | 'userPrincipalName'>): boolean =>
+  !!loadedCfg && isAdmin(loadedCfg, { me, settings: applyRoles({}, roleState.roles) });
+
+/** 다음 기본 관리자가 이미 지금 기본 관리자인가(앱 구성을 그분으로 바꿔 배포함: 넘기기 끝, R4F-3) */
+const succIsOrigin = (rec: IRoleRecord | undefined): boolean => !!rec && !!rec.successor && mailsOf(roleOrigin).indexOf(personKey(rec.successor)) >= 0;
+
+/** 권한 명단 상태(관리 화면 안내·옮기기 판단용) */
+export interface IRoleStatus {
+  kind: 'unread' | 'record' | 'absent' | 'untrusted' | 'error';
+  /** 파일에 관리자가 아닌 분이 고친 흔적(그 부분은 무시함) */
+  tampered: boolean;
+  /** 마지막으로 확인한 명단으로 버티는 중 */
+  fromCache: boolean;
+  /** 권한 명단을 만든 적 있음(설정 파일 표시) */
+  since: boolean;
+  /** 설정 파일에 적힌 명단과 믿을 수 있는 명단이 다른 칸(설정에 없는 부서의 명단은 빼고) */
+  fileDiff: IRoleChange[];
+  /** 권한 명단에만 있고 설정 파일에는 그 부서가 없는 명단(화면에 안 보임, R2C-17) */
+  orphans: IRoleChange[];
+  /** 설정 파일에 적힌 명단(옮기기 확인 화면에 보여 줌) */
+  fileRoles: IRoles;
+  /** 믿고 있는 명단 */
+  roles: IRoles;
+  /** 기본 관리자 */
+  origin: IPerson[];
+  /** 담당자 인수인계 요청(R2F-7) */
+  requests: IRoleRequest[];
+  /** 넓히는 칸 보호를 시작했는지(R2F-6) */
+  guarded: boolean;
+  /** 지금 보호값(새로 보호할 칸 안내에 씀, R6U-4) */ guard?: IRoleGuard;
+  /** 판 기록이 꺼져 있음(R2F-14) */
+  versioningOff: boolean;
+  /** 다음 기본 관리자와 그분의 인수 확인(R2F-12) */
+  successor?: IPerson;
+  successorSaved: boolean;
+  /** 넘기기 기록(R5F-2·R5U-5). unknown = 앞 기본 관리자를 알 수 없음(예전 앱 버전에서 정함, R6C-3) */ handover?: Pick<IRoleRecord, 'successorBy' | 'pastOrigins'> & { unknown?: boolean };
+  /** 믿을 수 없는 파일의 지금 내용(기본 관리자가 보고 고를 때만, R2F-12) */
+  latest?: IRoleRecord;
+  /** 기본 관리자가 저장한 판이 오래되었거나 판 기록에서 밀려남: 기본 관리자가 '명단 다시 저장'(R3F-6) */
+  originStale?: boolean;
+  /** 인수인계 요청이 많아 오래된 것부터 빠질 수 있음(R3F-4) */
+  requestsMany?: boolean;
+  why?: string;
+}
+
+const isDeptPath = (p: string[]): boolean => p[0] === 'deptSpaces' || (p[0] === 'weeklyPlan' && p[1] === 'depts');
+/** 설정 파일에 그 부서가 없어 설정에 끼울 수 없는 명단 칸 */
+const orphanPath = (p: string[]): boolean => isDeptPath(p) && !isPlainObj(getAt(roleState.fileShape, p.slice(0, -1)));
+
+/** 권한 명단을 믿기 전에 평소 화면에서 명단을 바꾸려 할 때(R2C-1) */
+export const ROLES_ADOPT_FIRST_MSG =
+  "관리자·담당자 명단 보호를 시작하기 전이라(또는 권한 명단 파일을 믿을 수 없어) 명단을 바꾸지 않았습니다. 지금 바꾸면 설정 파일에 적힌 다른 관리자·담당자가 모두 빠질 수 있습니다. 먼저 기본 관리자가 ⚙️ 관리 › 담당자·권한에서 '명단 옮기기 확인'을 눌러 주세요.";
+/** 위와 같은 때 관리자가 아닌 담당자에게(R3U-6: 담당자는 관리 화면을 열 수 없고, 겁주는 말은 관리자 화면에만) */
+export const rolesAdoptFirstTeacherMsg = (who: string): string =>
+  `지금은 관리자·담당자 명단 보호를 시작하기 전이라 담당자를 바꿀 수 없습니다. 기본 관리자${who ? `(${who} 선생님)` : ''}에게 '명단 옮기기 확인'을 부탁해 주세요. 그 뒤 다시 열면 바꿀 수 있습니다.`;
+/** 판 기록이 꺼져 있을 때 기본 관리자가 아닌 분이 명단을 쓰려 할 때(R2F-14) */
+export const VERSIONING_OFF_MSG =
+  "앱 설정 폴더 문서 라이브러리의 버전 기록이 꺼져 있어 기본 관리자만 관리자·담당자 명단을 바꿀 수 있습니다(다른 분이 저장하면 누가 고쳤는지 확인할 수 없어 모든 권한이 멈춥니다). 사이트 소유자가 라이브러리 설정 › 버전 관리 설정에서 '주 버전 만들기'를 켜거나, 기본 관리자가 바꿔 주세요.";
+
+export function roleStatus(): IRoleStatus {
+  const r = roleState.read;
+  const diff = roleDiff(roleState.roles, roleState.fileRoles);
+  const rec = r.kind === 'record' ? r.rec : undefined;
+  return {
+    kind: r.kind,
+    tampered: r.kind === 'record' && !r.latestOk,
+    fromCache: roleState.fromCache,
+    since: roleState.since,
+    fileDiff: diff.filter((d) => !orphanPath(d.path)),
+    orphans: r.kind === 'record' ? diff.filter((d) => orphanPath(d.path) && d.a.length > 0) : [],
+    fileRoles: roleState.fileRoles,
+    roles: roleState.roles,
+    origin: roleOrigin.slice(),
+    requests: roleState.requests.slice(),
+    guarded: !!roleState.guard,
+    ...(roleState.guard ? { guard: roleState.guard } : {}),
+    versioningOff: (r.kind === 'record' || r.kind === 'untrusted') && !!r.versioningOff,
+    ...(rec && rec.successor ? { successor: rec.successor } : {}),
+    // 기본 관리자를 그분으로 바꿔 배포한 뒤(그분이 이미 기본 관리자)에는 넘기기가 끝난 것(R4F-3)
+    successorSaved: r.kind === 'record' && (!!r.successorSaved || succIsOrigin(rec)),
+    ...(r.kind === 'untrusted' && r.latest ? { latest: r.latest } : {}),
+    ...(rec ? { handover: { successorBy: rec.successorBy, pastOrigins: rec.pastOrigins, ...(handoverUnknown(rec, mailsOf(roleOrigin), r.kind === 'record' ? r.succSetBy : undefined) ? { unknown: true } : {}) } } : {}),
+    originStale: r.kind === 'record' && !!r.originStale,
+    requestsMany: roleState.requests.length >= REQUESTS_MANY,
+    ...(r.kind === 'error' ? { why: r.why } : {})
+  };
+}
+
+/** 권한 명단을 믿고 있는가(옮기기 전·파일 없음·믿을 수 없음·읽기 실패가 아님). 다른 기능이 '지금 담당자'를 확인할 때 */
+export function rolesTrusted(): boolean {
+  return roleState.read.kind === 'record';
+}
+
+/**
+ * 그때(at, ISO 시각) 이 메일이 이 명단 칸에 있었는가(R2C-2·R3C-6: '그때 담당자였나'를 보는 단 하나의 함수).
+ * 판정은 판 사슬(adminRecord.trustRoles)과 같다: at 이전의 가장 최근 판까지 사슬을 따라 믿은 명단.
+ * 앱을 열 때 따라간 사슬의 기록(history)으로 답하므로 그 사슬이 닿은 판만 안다(시험: adminRecord.test의 trustRoles 대조).
+ *  - 관리자 칸(['admins'])에는 기본 관리자도 늘 든다(사슬의 출발점, trustRoles와 같음).
+ *  - 모르면 undefined: 믿는 명단 없음(옮기기 전·믿지 못함·읽기 오류), 사슬이 닿기 전 시각(사슬 시작 판 앞), 시각이 이상함.
+ *    false는 '그때 확인된 명단에 없었음'이다.
+ */
+export function wasInRoleAt(path: string[], mail: string, at: string): boolean | undefined {
+  const r = roleState.read;
+  return r.kind === 'record' ? roleAtTime(r.history || [], r.since, mailsOf(roleOrigin), path, mail, at) : undefined;
+}
+
+/** 내가 권한 명단에 바로 쓸 수 있는가(믿는 명단의 관리자 또는 기본 관리자). 아니면 명단 바꾸기는 인수인계 요청이 된다(R2F-7) */
+export function canWriteRoles(me: Pick<IAppData['me'], 'mail' | 'userPrincipalName'>): boolean {
+  return roleState.read.kind === 'record' && (isDefaultAdmin(me) || isTrustedAdmin(me));
+}
+
+/**
+ * 지금 담당자·관리자 명단을 바꿀 수 있는 상태인가(R2C-1). 권한 명단을 믿기 전(옮기기 전·없어짐·믿을 수 없음·읽기 실패)에는
+ * 아무도 평소 화면에서 명단을 바꿀 수 없다(설정 파일의 다른 관리자·담당자가 빠진 명단이 굳지 않게). 바꿀 수 없으면 그 까닭.
+ */
+export function roleEditBlock(me?: Pick<IAppData['me'], 'mail' | 'userPrincipalName'>): string | undefined {
+  const k = roleState.read.kind;
+  if (k === 'record' || k === 'unread') return undefined;
+  if (k === 'error') return '권한 명단을 읽지 못해 지금은 관리자·담당자 명단을 바꿀 수 없습니다. 잠시 뒤 앱을 다시 열어 주세요.';
+  // 관리 화면을 열 수 있는 분(기본 관리자·관리자)에게는 할 일을, 담당자에게는 누구에게 부탁할지를
+  if (me && !isDefaultAdmin(me) && !(loadedCfg && isAdmin(loadedCfg, { me, settings: applyRoles({}, roleState.roles) })))
+    return rolesAdoptFirstTeacherMsg(roleOrigin.map((p) => p.name).join(', '));
+  return ROLES_ADOPT_FIRST_MSG;
+}
+
+/** 내가 이 상태에서 할 수 있는 명단 일(관리 화면 단추) */
+export function roleActions(me: Pick<IAppData['me'], 'mail' | 'userPrincipalName'>): {
+  adopt: boolean;
+  resave: boolean;
+  discard: boolean;
+  approve: boolean;
+  successor: boolean;
+  takeOver: boolean;
+  guard: boolean;
+} {
+  const r = roleState.read;
+  const k = r.kind;
+  const def = isDefaultAdmin(me);
+  const admin = k === 'record' && isTrustedAdmin(me);
+  const diff = roleDiff(roleState.roles, roleState.fileRoles).filter((d) => !orphanPath(d.path)).length > 0;
+  const succ = r.kind === 'record' ? r.rec.successor : undefined;
+  return {
+    // 옮기기(없음·믿지 못함: 기본 관리자만) / 설정 파일 명단 반영(관리자)
+    adopt: ((k === 'absent' || k === 'untrusted') && def) || (k === 'record' && (admin || def) && diff),
+    // 고친 흔적이 있을 때(관리자), 또는 기본 관리자 판이 오래되었을 때(기본 관리자: 그 판이 다시 출발점이 됨, R3F-6)
+    resave: r.kind === 'record' && (((admin || def) && !r.latestOk) || (def && !!r.originStale)),
+    discard: k === 'record' && (admin || def) && diff,
+    approve: k === 'record' && (admin || def),
+    successor: k === 'record' && def,
+    takeOver: r.kind === 'record' && !!succ && myMails(me).indexOf(String(succ.email || '').toLowerCase()) >= 0 && !r.successorSaved && !succIsOrigin(r.rec),
+    // 보호를 시작하지 않았거나, 예전 보호값이라 학교 자료·당번표 링크가 빠져 있음(R3F-1·R4F-9)
+    guard: k === 'record' && (admin || def) && (!roleState.guard || guardLinksMissing(roleState.guard))
+  };
+}
+
+/** 권한 명단 안내 한 줄(관리 화면 막대): key = 닫음 기억에 쓰는 안내 종류, days = 닫아 두는 날 수 */
+export interface IRoleNote {
+  key: string;
+  text: string;
+  days: number;
+}
+
+/**
+ * 권한 명단 안내(관리자·담당자·기본 관리자에게만, R1F-12·R1U-12).
+ * 닫으면 안내 종류(key)별로 기억한다(오류 원문처럼 매번 바뀌는 글 때문에 다시 뜨지 않게, R2U-4).
+ * 권한이 멈춘 상태(옮기기 전·없어짐·믿을 수 없음·읽기 실패)는 하루만, 나머지는 7일 동안 닫힌다.
+ */
+export function roleNoteInfo(me: Pick<IAppData['me'], 'mail' | 'userPrincipalName'>, opts: { all?: boolean } = {}): IRoleNote | undefined {
+  const r = roleState.read;
+  const k = r.kind;
+  if (k === 'unread') return undefined;
+  const mine = myMails(me);
+  const def = isDefaultAdmin(me);
+  const admin = isTrustedAdmin(me) || def;
+  const related =
+    def ||
+    roleMails(roleState.roles)
+      .concat(roleMails(roleState.fileRoles))
+      .some((m) => mine.indexOf(m) >= 0);
+  if (!related) return undefined;
+  const who = roleOrigin.map((p) => p.name).join(', ') || '기본 관리자';
+  const holding = roleState.fromCache ? '이 기기에서 마지막으로 확인한 명단과 기본 관리자로 엽니다.' : '기본 관리자만 관리자로 봅니다.';
+  let note: IRoleNote | undefined;
+  const stop = (key: string, text: string): IRoleNote => ({ key, text, days: 1 });
+  const info = (key: string, text: string): IRoleNote => ({ key, text, days: 7 });
+  const act = roleActions(me);
+  if (k === 'absent' && !roleState.since && !roleState.fromCache)
+    note = stop(
+      'absent-first',
+      def
+        ? "관리자·담당자 명단 보호를 아직 시작하지 않았습니다. 지금은 기본 관리자만 관리자이고 다른 관리자·담당자 권한은 멈춰 있습니다. ⚙️ 관리 › 담당자·권한 맨 위에서 명단을 확인하고 '명단 옮기기 확인'을 눌러 주세요."
+        : `관리자·담당자 명단 보호를 아직 시작하지 않아 관리자·담당자 권한이 잠시 멈춰 있습니다. 기본 관리자(${who})가 앱에서 '명단 옮기기 확인'을 누르면 돌아옵니다.`
+    );
+  else if (k === 'absent')
+    note = stop(
+      'absent',
+      `권한 명단 파일('${ROLE_RECORD_FILE}')이 없어졌습니다(지워졌거나 이름·위치가 바뀜). ${holding} 지워졌으면 새로 만들지 말고 SharePoint 사이트 휴지통에서 '${ROLE_RECORD_FILE}'을 복원해 주세요(버전 기록이 함께 돌아와 그대로 이어집니다). 복원할 수 없으면 기본 관리자(${who})가 ⚙️ 관리 › 담당자·권한에서 명단을 다시 만들어 주세요.`
+    );
+  else if (k === 'untrusted')
+    note = stop(
+      'untrusted',
+      `권한 명단 파일에 기본 관리자가 저장한 버전이 없어(관리자가 아닌 분이 새로 만들었거나 기본 관리자 계정이 바뀜) 이 파일은 믿지 않습니다. ${holding} 기본 관리자(${who})가 ⚙️ 관리 › 담당자·권한에서 명단을 확인하고 옮겨 주세요.`
+    );
+  else if (k === 'error')
+    note = stop(
+      'error',
+      `권한 명단을 읽지 못했습니다(잠깐의 연결 문제일 수 있음). ${
+        roleState.fromCache ? '이 기기에서 마지막으로 확인한 명단으로 엽니다.' : '기본 관리자만 관리자로 봅니다.'
+      } 그동안 관리자·담당자 명단은 바꿀 수 없습니다. 잠시 뒤 앱을 다시 열어 주세요. (${(r as { why: string }).why})`
+    );
+  else if (admin && r.kind === 'record' && !r.latestOk)
+    note = info(
+      'tampered',
+      "권한 명단 파일에 관리자가 아닌 분이 고친 흔적이 있어 그 부분은 무시했습니다. ⚙️ 관리 › 담당자·권한 맨 위에서 명단을 확인하고 '명단 다시 저장'을 눌러 주세요."
+    );
+  else if (def && r.kind === 'record' && r.originStale && !r.versioningOff)
+    note = info(
+      'stale',
+      "권한 명단을 기본 관리자가 저장한 지 오래되었습니다. 오래된 저장 기록이 지워지면 다른 관리자·담당자 권한이 멈출 수 있습니다. ⚙️ 관리 › 담당자·권한 맨 위에서 명단을 확인하고 '명단 다시 저장'을 눌러 주세요(학기마다 한 번)."
+    );
+  else if (admin && r.kind === 'record' && r.versioningOff)
+    note = info(
+      'versioning',
+      "앱 설정 폴더 문서 라이브러리의 버전 기록이 꺼져 있어, 지금은 기본 관리자만 관리자·담당자 명단을 바꿀 수 있습니다. 사이트 소유자가 라이브러리 설정 › 버전 관리 설정에서 '주 버전 만들기'를 켜 주세요."
+    );
+  else if (admin && roleState.requests.length)
+    // 닫은 뒤 새 요청이 오면 다시 보이게 마지막 요청으로 열쇠를 만든다(R3F-4)
+    note = info(
+      `requests|${roleState.requests[roleState.requests.length - 1].id}`,
+      `담당자 인수인계 요청이 ${roleState.requests.length}건 있습니다. ⚙️ 관리 › 담당자·권한 맨 위에서 확인하고 반영해 주세요.${
+        roleState.requests.length >= REQUESTS_MANY ? ' 요청이 많아 더 쌓이면 오래된 요청부터 지워집니다. 먼저 처리해 주세요.' : ''
+      }`
+    );
+  else if (act.takeOver)
+    note = info(
+      'successor',
+      "선생님이 다음 기본 관리자로 정해졌습니다. ⚙️ 관리 › 담당자·권한 맨 위에서 '기본 관리자 인수 확인'을 눌러 주세요. 그다음 앱을 관리하는 개발 담당에게 '기본 관리자를 내 계정으로 바꿔 다시 배포해 달라'고 알려 주세요(⚙️ 관리 › 새 학년도 체크리스트에 순서가 있습니다)."
+    );
+  else if (admin && roleStatus().fileDiff.length)
+    note = info(
+      'filediff',
+      '설정 파일에 적힌 관리자·담당자 명단이 권한 명단과 다릅니다(옛 버전 화면에서 바꿨거나 누가 파일을 직접 고침). 앱은 권한 명단만 씁니다. ⚙️ 관리 › 담당자·권한 맨 위에서 확인해 주세요.'
+    );
+  else if (admin && act.guard)
+    note = info(
+      roleState.guard ? 'guard-files' : 'guard',
+      `${guardPendingText(roleState.guard)} ⚙️ 관리 › 담당자·권한 맨 위에서 값을 확인하고 '지금 값으로 보호 시작'을 ${roleState.guard ? '한 번 더 ' : ''}눌러 주세요.`
+    );
+  else if (lockNote && (lockNote.who === 'admins' ? admin : def)) note = info('lock', lockNote.text);
+  if (!note) return undefined;
+  return opts.all || !noteDismissed(note.key, Date.now(), note.days) ? note : undefined;
+}
+
+/** 권한 명단 안내 글(roleNoteInfo의 글만) */
+export function roleNote(me: Pick<IAppData['me'], 'mail' | 'userPrincipalName'>, opts: { all?: boolean } = {}): string | undefined {
+  const n = roleNoteInfo(me, opts);
+  return n && n.text;
+}
+/** @deprecated 2.4.x 1회차 이름: roleNote */
+export const adminRecordNote = roleNote;
+
+/** 권한 명단 안내가 바뀌면(파일 권한 맞추기 결과가 나중에 옴) 알려 준다. 돌려준 함수로 그만 듣는다 */
+export function onRoleNote(fn: () => void): () => void {
+  noteListeners.push(fn);
+  return () => {
+    const i = noteListeners.indexOf(fn);
+    if (i >= 0) noteListeners.splice(i, 1);
+  };
+}
+function emitRoleNote(): void {
+  noteListeners.slice().forEach((f) => {
+    try {
+      f();
+    } catch {
+      /* 화면 오류는 무시 */
+    }
+  });
+}
+/** 안내 닫기(안내 종류 key별로 기억: roleNoteInfo의 days 동안 다시 띄우지 않음) */
+export function dismissRoleNote(key: string): void {
+  dismissNote(key);
+  emitRoleNote();
+}
+
+/** 권한 명단 파일을 편집할 분(메일): 관리자·기본 관리자·다음 기본 관리자. 담당자는 읽기만(R2F-7) */
+export function recordEditors(): string[] {
+  const r = roleState.read;
+  const succ = r.kind === 'record' && r.rec.successor ? [r.rec.successor] : [];
+  return mailsOf(roleState.roles.admins)
+    .concat(mailsOf(roleOrigin), mailsOf(succ))
+    .filter((m, i, a) => a.indexOf(m) === i);
+}
+
+/**
+ * 권한 명단 파일 권한을 관리자·기본 관리자(와 지정된 다음 기본 관리자)에게만 편집으로 맞춘다(사이트 소유자만 됨, 웹 버전만).
+ * 담당자는 읽기만(R2F-7·R2C-7): 편집이 있으면 파일을 지우거나(권한 멈춤) 판의 '고친 분'을 다른 분으로 바꿔 적을 수 있다.
+ * 담당자의 스스로 인수인계는 설정 파일의 인수인계 요청으로 관리자가 반영한다. 기본 관리자는 늘 편집(R1F-10).
+ */
+async function lockRoles(graph: Graph, loc: IStoreLocation, me: Pick<IAppData['me'], 'mail' | 'userPrincipalName'>): Promise<void> {
+  if (!graph.canAskScopes) return;
+  const editors = recordEditors();
+  const res = await secureAdminRecord({ call: (m, p, b) => graph.call(m, p, b), sp: (u, m, p, b) => graph.sp(u, m, p, b) }, roleRecordPath(loc), editors);
+  if (res.versioningOff) lockNote = { text: res.versioningOff, who: 'admins' };
+  // 사이트 소유자가 아닌 관리자는 바꿀 수 없다: 기본 관리자에게만 알린다(다른 관리자에게 매번 띄우지 않음)
+  else if (!res.ok && isDefaultAdmin(me))
+    lockNote = {
+      text: '권한 명단 파일을 관리자만 고칠 수 있게 잠그지 못했습니다. SharePoint 사이트 소유자인 관리자가 앱을 한 번 열면 저절로 잠깁니다. 그전까지는 설정 폴더를 고칠 수 있는 분이 파일을 지우거나 고친 사람 기록을 속일 수 있어 앱이 따로 확인합니다.',
+      who: 'default'
+    };
+  else lockNote = undefined;
+  emitRoleNote();
+}
+
+/**
+ * 앱을 열 때(loadAppData): 권한 명단 파일을 읽어 믿을 수 있는 명단을 정하고, 명단 칸을 그 명단으로 바꾼 설정을 돌려준다.
+ * 읽지 못해도 앱은 연다(R1F-9): 마지막으로 확인한 명단(없으면 기본 관리자만)으로 열고 관리자에게 안내한다.
+ * 옮기기(처음 만들기)는 저절로 하지 않는다: 기본 관리자가 관리 화면에서 명단을 보고 '명단 옮기기 확인'을 누른다(R1C-2).
+ */
+export async function loadRoles(
+  graph: Graph,
+  cfg: IAppConfig,
+  loc: IStoreLocation,
+  settings: IAppSettings,
+  me: Pick<IAppData['me'], 'mail' | 'userPrincipalName'>
+): Promise<IAppSettings> {
+  loadedCfg = cfg;
+  lockNote = undefined;
+  roleOrigin = adminList(cfg, {}).filter(hasMail);
+  let read: RoleRead;
+  try {
+    read = await readRoleRecord(graph, loc, { mails: mailsOf(roleOrigin) });
+  } catch (e) {
+    read = { kind: 'error', why: friendlyError(e) };
+  }
+  setRoleState(read, loc, settings);
+  // 사이트 소유자인 관리자(또는 기본 관리자)가 열면 파일 권한을 맞춘다(기다리지 않음)
+  if (read.kind === 'record' && (isTrustedAdmin(me) || isDefaultAdmin(me))) lockRoles(graph, loc, me).catch(() => undefined);
+  // 저장할 때 '내가 명단을 바꿨는지'를 믿을 수 있는 명단과 비교한다
+  settingsBase = withTrustedRoles(settingsBase);
+  return withTrustedRoles(settings);
+}
+
+/**
+ * 옮기기 확인 화면에서 견줄 '확인된 명단'(R2F-8): 기본 관리자가 마지막으로 저장한 설정 파일 판의 명단과 이 기기에서 마지막으로 확인한 명단.
+ * 이 둘에 없는 이름은 화면에서 '확인 필요'로 표시한다. 읽지 못하면 있는 것만.
+ */
+export async function migrationSources(graph: Graph, data: Pick<IAppData, 'settingsLoc'>): Promise<{ label: string; roles: IRoles; guard?: IRoleGuard }[]> {
+  const out: { label: string; roles: IRoles; guard?: IRoleGuard }[] = [];
+  const v = await originVersionOf(graph, data.settingsLoc, SETTINGS_FILE, { mails: mailsOf(roleOrigin) });
+  // 넓히는 칸도 그 판 값을 견줄 값으로 준다(R3F-5: 그 뒤 누가 넓힌 칸을 옮기기 확인에 보이게)
+  if (v && isPlainObj(v.body))
+    out.push({ label: `기본 관리자가 마지막으로 저장한 설정 파일${v.at ? `(${v.at.slice(0, 10)})` : ''}`, roles: pickRoles(v.body), guard: guardSnapshot(v.body as IAppSettings) });
+  const good = lastGoodRoles(data.settingsLoc);
+  if (good) out.push({ label: '이 기기에서 마지막으로 확인한 명단', roles: good.roles, ...(good.guard ? { guard: good.guard } : {}) });
+  return out;
 }
 
 async function loadSettings(graph: Graph, loc: IStoreLocation): Promise<IAppSettings> {
@@ -407,131 +894,383 @@ async function loadSettings(graph: Graph, loc: IStoreLocation): Promise<IAppSett
   }
 }
 
-/** 깨진 설정 파일 글에서 "admins": [ … ] 안의 이름·이메일만 건진다(못 찾으면 빈 목록) */
-export function salvageAdmins(raw: string): IPerson[] {
-  const at = raw.indexOf('"admins"');
-  if (at < 0) return [];
-  const open = raw.indexOf('[', at);
-  if (open < 0) return [];
-  const close = raw.indexOf(']', open);
-  const body = raw.slice(open, close < 0 ? undefined : close);
-  const out: IPerson[] = [];
-  (body.match(/\{[^{}]*\}?/g) || []).forEach((o) => {
-    const email = (o.match(/"email"\s*:\s*"([^"]+)"/) || [])[1];
-    const name = (o.match(/"name"\s*:\s*"([^"]+)"/) || [])[1];
-    if (email && email.indexOf('@') > 0) out.push({ name: name || email, email });
-  });
-  return out;
-}
-
 /** 저장 직전 다시 읽은 설정 파일이 깨져 있을 때 */
 export const SETTINGS_BROKEN_NOW_MSG =
   '학교 설정 파일이 그사이 손상되어(누군가 직접 고치다 깨졌을 수 있음) 저장하지 않았습니다. 다른 설정이 지워질 수 있어서입니다. 설정 파일을 확인한 뒤 다시 저장해 주세요.';
 export const NO_ADMIN_MSG = '관리자를 한 명 이상 남겨 주세요. 관리자가 없으면 저장하지 않습니다.';
 
-const personKey = (p: IPerson): string => ((p && p.email) || '').trim().toLowerCase() || `name:${((p && p.name) || '').trim()}`;
-
-/**
- * 사람 목록 3-way 병합: 내가 연 뒤 넣은 사람·뺀 사람만 최신 목록에 반영한다
- * (두 관리자가 동시에 서로 다른 사람을 넣어도 둘 다 남는다)
- */
-export function mergePeople(mine: IPerson[], start: IPerson[] | undefined, latest: IPerson[] | undefined): IPerson[] {
-  const base = (start || []).map(personKey);
-  const mineKeys = mine.map(personKey);
-  const removed = base.filter((k) => mineKeys.indexOf(k) < 0);
-  const out = (latest || []).filter((p) => removed.indexOf(personKey(p)) < 0);
-  mine.forEach((p) => {
-    const k = personKey(p);
-    const at = out.findIndex((x) => personKey(x) === k);
-    if (base.indexOf(k) < 0) {
-      if (at < 0) out.push(p);
-      return;
-    }
-    // 같은 사람(같은 이메일)인데 내가 이름 등을 고쳤으면 내 값으로 바꾼다(내가 안 고친 사람은 최신 값 그대로)
-    const was = (start || [])[base.indexOf(k)];
-    if (at >= 0 && JSON.stringify(was) !== JSON.stringify(p)) out[at] = p;
-  });
-  return out;
-}
-
-/** 사람 목록 칸(관리자·담당자): 칸 경로 */
-function peoplePaths(s: IAppSettings): string[][] {
-  const out: string[][] = [['admins'], ['classChangeManagers'], ['enrollment', 'managers'], ['m365', 'managers']];
-  const kinds = Object.keys((s.duty && s.duty.managers) || {});
-  kinds.forEach((k) => out.push(['duty', 'managers', k]));
-  Object.keys((s.training && s.training.managers) || {}).forEach((k) => out.push(['training', 'managers', k]));
-  // 부서 공간 부서 관리자(두 관리자가 동시에 고쳐도 넣고 뺀 것만 합쳐지게)
-  Object.keys(s.deptSpaces || {}).forEach((k) => out.push(['deptSpaces', k, 'managers']));
-  // 주간 업무 계획 부서 담당자
-  Object.keys((s.weeklyPlan && s.weeklyPlan.depts) || {}).forEach((k) => out.push(['weeklyPlan', 'depts', k, 'writers']));
-  out.push(['weeklyPlan', 'posters']);
-  return out;
-}
-function getAt(o: unknown, path: string[]): unknown {
-  let cur = o as Record<string, unknown> | undefined;
-  for (const k of path) {
-    if (!cur || typeof cur !== 'object') return undefined;
-    cur = cur[k] as Record<string, unknown> | undefined;
-  }
-  return cur;
-}
-function setAt(o: Record<string, unknown>, path: string[], v: unknown): void {
-  let cur = o;
-  path.slice(0, -1).forEach((k) => {
-    if (!cur[k] || typeof cur[k] !== 'object') cur[k] = {};
-    cur = cur[k] as Record<string, unknown>;
-  });
-  cur[path[path.length - 1]] = v;
-}
-
 export const SETTINGS_READ_FAILED_MSG =
   '학교 설정 파일이 손상됐거나 설정 폴더 링크가 바뀌어, 지금 저장하면 다른 설정이 지워질 수 있어 저장하지 않았습니다. 관리자가 ⚙️ 관리 › 파일·연결에서 설정 폴더를 확인해 주세요.';
 
+const ROLES_NOT_READY_MSG =
+  '관리자·담당자 명단 보호가 아직 준비되지 않아(권한 명단을 믿을 수 없음) 명단을 바꾸지 않았습니다. 기본 관리자가 ⚙️ 관리 › 담당자·권한에서 명단을 확인한 뒤 해 주세요.';
+
+interface ISaveRolesOpts {
+  /** 기본 관리자의 옮기기(파일이 없거나 믿을 수 없을 때 새 출발점 쓰기). 이 길 말고는 'record'일 때만 쓴다(R2C-1) */
+  adopt?: boolean;
+  /** 바뀐 칸이 없어도 쓴다(다시 저장) */
+  force?: boolean;
+  /** 넓히는 칸: set = 통째로(보호 시작·옮기기), base·mine = 관리자가 바꾼 칸만(보호를 시작한 뒤에만) */
+  guard?: { set: IRoleGuard } | { base: IRoleGuard; mine: IRoleGuard };
+  /** 다음 기본 관리자(기본 관리자만, 'none' = 지우기) */
+  successor?: IPerson | 'none';
+  /** 다음 기본 관리자 지정을 지울 때 그분을 관리자 명단에서도 뺀다(R3F-14) */
+  dropSuccessorAdmin?: boolean;
+}
+
 /**
- * 학교 설정 저장: 지금 파일을 다시 읽어, 이 화면에서 바꾼 칸만 얹어 저장한다.
- * (두 선생님이 서로 다른 칸을 동시에 바꿔도 둘 다 남는다)
+ * 권한 명단에 쓴다: 최신 믿을 수 있는 명단에 내가 넣고 뺀 차이만 얹고(mergePeople), 읽을 때의 판일 때만 쓴다(If-Match).
+ * 쓴 뒤 다시 읽어 바꾼 칸이 받아들여졌는지 확인한다.
+ *  - 파일을 읽지 못하면 쓰지 않는다(R1F-2: 다른 관리자가 모두 빠진 명단이 굳는 일 방지).
+ *  - 파일이 없거나 믿을 수 없으면 기본 관리자의 옮기기(adopt)만 쓴다(그 판이 새 출발점, R2C-1).
+ *  - 믿는 명단의 관리자·기본 관리자만 쓴다(담당자는 인수인계 요청, R2F-7). 판 기록이 꺼져 있으면 기본 관리자만(R2F-14).
  */
-export async function saveSettings(graph: Graph, data: Pick<IAppData, 'settingsLoc'>, settings: IAppSettings): Promise<IAppSettings> {
-  if (settingsUnavailable()) throw new Error(SETTINGS_READ_FAILED_MSG);
-  let latest: IAppSettings;
-  try {
-    const v = await readJson<IAppSettings>(graph, data.settingsLoc, SETTINGS_FILE);
-    latest = v && typeof v === 'object' && !Array.isArray(v) ? v : {};
-  } catch (e) {
-    if (e instanceof SyntaxError) throw new Error(SETTINGS_BROKEN_NOW_MSG);
-    throw Object.assign(new Error(`학교 설정을 읽지 못해 저장하지 않았습니다. ${friendlyError(e)}`), { status: (e as { status?: number }).status });
-  }
-  const next = mergeChanged(settings, settingsBase, latest);
-  // 관리자·담당자 목록: 통째로 바꾸지 않고 내가 넣고 뺀 차이만 최신 목록에 반영
-  peoplePaths(settings).forEach((path) => {
-    const m = getAt(settings, path);
-    const b = getAt(settingsBase, path);
-    const l = getAt(latest, path);
-    if (!Array.isArray(m) || JSON.stringify(m) === JSON.stringify(b)) return;
-    if (!Array.isArray(l)) return;
-    setAt(next as Record<string, unknown>, path, mergePeople(m as IPerson[], Array.isArray(b) ? (b as IPerson[]) : undefined, l as IPerson[]));
-  });
-  // 관리자 목록을 바꾸는 저장이 관리자 0명이 되면 거절(기본 관리자로 몰래 되돌아가는 일 방지)
-  if (JSON.stringify(settings.admins) !== JSON.stringify(settingsBase.admins) && Array.isArray(next.admins) && !next.admins.length) throw new Error(NO_ADMIN_MSG);
-  // 누가 언제 바꿨는지 기록은 칸별로 합친다
-  if (latest.changes || settings.changes) {
-    const mineCh = settings.changes || {};
-    const baseCh = settingsBase.changes || {};
-    const merged = { ...(latest.changes || {}) };
-    Object.keys(mineCh).forEach((k) => {
-      if (JSON.stringify(mineCh[k]) !== JSON.stringify(baseCh[k])) merged[k] = mineCh[k];
+async function saveRoles(
+  graph: Graph,
+  loc: IStoreLocation,
+  me: Partial<Pick<IAppData['me'], 'id' | 'mail' | 'userPrincipalName'>>,
+  mine: IRoles,
+  base: IRoles,
+  changed: string[][],
+  o: ISaveRolesOpts = {}
+): Promise<void> {
+  const who = { mail: me.mail, userPrincipalName: me.userPrincipalName || '' };
+  const origin = { mails: mailsOf(roleOrigin) };
+  const def = isDefaultAdmin(who);
+  for (let n = 0; n < 4; n++) {
+    const read = await readRoleRecord(graph, loc, origin);
+    if (read.kind === 'error') throw new Error(`권한 명단을 확인하지 못해 저장하지 않았습니다. ${read.why}`);
+    let cur: IRoleRecord;
+    let tag: IJsonTag | undefined;
+    if (read.kind === 'record') {
+      cur = read.rec;
+      tag = read.tag;
+    } else {
+      // 옮기기 말고는 믿는 명단이 없을 때 쓰지 않는다: 바탕이 기본 관리자(+ 기억한 명단)뿐이라 다른 관리자·담당자가 빠진 첫 판이 된다(R2C-1)
+      if (!o.adopt) throw new Error(ROLES_ADOPT_FIRST_MSG);
+      if (!def) throw new Error('명단 옮기기는 기본 관리자만 할 수 있습니다.');
+      // 지난 기본 관리자 기록(R5F-2)은 이 기기가 판 사슬로 확인해 기억한 명단에서만 이어 받는다(R6F-1, 파일 칸은 꾸밀 수 있음)
+      const good = lastGoodRoles(loc);
+      cur = { v: 2, roles: roleState.roles, ids: {}, ...(good && good.pastOrigins ? { pastOrigins: good.pastOrigins } : {}) };
+      tag = read.kind === 'untrusted' ? read.tag : undefined;
+    }
+    if (read.kind !== 'absent' && read.versioningOff && !def) throw new Error(VERSIONING_OFF_MSG);
+    const writerIsAdmin = def || isAdmin(loadedCfg || DEFAULT_CONFIG, { me: who, settings: applyRoles({}, cur.roles) });
+    if (!writerIsAdmin) throw new Error('관리자·담당자 명단은 관리자만 바로 바꿀 수 있습니다. 담당자 인수인계는 요청으로 남겨 관리자가 반영합니다.');
+    let roles = cur.roles;
+    let changedNow = changed;
+    changed.forEach((path) => {
+      const m = getAt(mine, path);
+      if (!Array.isArray(m)) {
+        roles = setAt(roles, path, undefined);
+        return;
+      }
+      const b = getAt(base, path);
+      const l = getAt(cur.roles, path);
+      roles = setAt(roles, path, mergePeople(m as IPerson[], Array.isArray(b) ? (b as IPerson[]) : undefined, Array.isArray(l) ? (l as IPerson[]) : undefined));
     });
-    next.changes = merged;
+    // 다음 기본 관리자(기본 관리자만). 지정하면 관리자 명단에도 넣는다(인수 확인 판을 관리자 판으로 믿게)
+    let successor = cur.successor;
+    if (o.successor !== undefined) {
+      if (!def) throw new Error('다음 기본 관리자는 기본 관리자만 정할 수 있습니다.');
+      const was = cur.successor;
+      successor = o.successor !== 'none' && hasMail(o.successor) ? { name: o.successor.name, email: o.successor.email!.trim().toLowerCase() } : undefined;
+      // 지정을 지우면서 관리자에서도 빼기(R3F-14). 기본 관리자 자신은 빼지 않는다
+      if (!successor && was && o.dropSuccessorAdmin && !mailsOf(roleOrigin).some((m) => m === personKey(was))) {
+        roles = { ...roles, admins: (roles.admins || []).filter((p) => personKey(p) !== personKey(was)) };
+        changedNow = changedNow.concat([['admins']]);
+      }
+    }
+    // 다음 기본 관리자가 있는 동안에는 그분과 지금 기본 관리자를 관리자 명단에 둔다(R3F-2).
+    // 앱 구성의 기본 관리자를 바꿔 배포하면 판 사슬은 새 기본 관리자의 판에서 다시 시작한다. 그때 앞 기본 관리자가 관리자 명단에
+    // 있어야 인수 확인 뒤에 앞 기본 관리자가 고친 판도 이어서 믿는다(없으면 명단이 인수 확인 때로 되돌아감). 필요 없으면 넘긴 뒤 관리자에서 빼면 된다
+    if (successor) {
+      const keep = [successor].concat(roleOrigin.filter(hasMail));
+      // 화면에서 그 두 분을 관리자에서 빼고 저장하면 다시 넣어져 '저장됨'인데 빠지지 않는다: 까닭을 알리고 거절(R4C-5)
+      const gone = changedNow.some((p) => p[0] === 'admins') ? keep.filter((p) => mailsOf(cleanPeople(getAt(base, ['admins']))).indexOf(personKey(p)) >= 0 && mailsOf(mine.admins).indexOf(personKey(p)) < 0) : [];
+      if (gone.length) throw new Error(`다음 기본 관리자를 정해 둔 동안에는 ${gone.map((p) => p.name).join(', ')} 선생님을 관리자에서 뺄 수 없습니다. 빼려면 담당자·권한 맨 위에서 다음 기본 관리자 지정을 먼저 지워 주세요.`);
+      keep.forEach((p) => {
+        if (!(roles.admins || []).some((x) => personKey(x) === personKey(p))) roles = { ...roles, admins: (roles.admins || []).concat({ name: p.name, email: p.email }) };
+      });
+    }
+    // 관리자 목록을 바꾸는 저장이 관리자 0명이 되면 거절(기본 관리자로 몰래 되돌아가는 일 방지)
+    if (changedNow.some((p) => p[0] === 'admins') && !(roles.admins || []).some(hasMail)) throw new Error(NO_ADMIN_MSG);
+    let guard = cur.guard;
+    if (o.guard) guard = 'set' in o.guard ? o.guard.set : cur.guard ? mergeGuard(cur.guard, o.guard.base, o.guard.mine) : undefined;
+    const sameAll = !roleDiff(cur.roles, roles).length && JSON.stringify(guard || {}) === JSON.stringify(cur.guard || {}) && JSON.stringify(successor || {}) === JSON.stringify(cur.successor || {});
+    if (!o.force && read.kind === 'record' && sameAll) {
+      roleState = { ...roleState, read, roles: read.rec.roles, fromCache: false, ...(read.rec.guard ? { guard: read.rec.guard } : {}) };
+      return;
+    }
+    // 고친 분 확인용 사용자 id(관리자·기본 관리자가 쓰므로 채운다)
+    const ids = { ...(cur.ids || {}) };
+    if (me.id) myMails(who).forEach((m) => (ids[m] = String(me.id).toLowerCase()));
+    const need = roleMails(roles)
+      .filter((m) => !ids[m])
+      .slice(0, 40);
+    const got = await Promise.all(need.map((m) => userIdOf(graph, m)));
+    need.forEach((m, i) => {
+      if (got[i]) ids[m] = got[i];
+    });
+    const rec: IRoleRecord = {
+      v: 2,
+      roles,
+      ids,
+      at: new Date().toISOString(),
+      by: myMails(who)[0] || '',
+      // 로그인 이름이 메일과 다르면 함께 적는다(판의 고친 분이 어느 쪽으로 적혀도 같은 분으로 보게, R3C-13)
+      ...(myMails(who)[1] ? { byAlt: myMails(who)[1] } : {}),
+      ...(me.id ? { byId: String(me.id).toLowerCase() } : {}),
+      ...(guard ? { guard } : {}),
+      ...(successor ? { successor } : {}),
+      // 넘기기 기록: 다음 기본 관리자를 정한 분, 넘기기를 마치면 지난 기본 관리자로(R5F-2)
+      ...handoverFields(cur, successor, { def, me: myMails(who)[0] || '', named: o.successor !== undefined, originMails: mailsOf(roleOrigin), setBy: read.kind === 'record' ? read.succSetBy : undefined })
+    };
+    try {
+      await writeRoleRecord(graph, loc, rec, tag);
+    } catch (e) {
+      if (isStoreConflict(e)) continue;
+      if (isStatus(e, 403) || isStatus(e, 401))
+        throw new Error(
+          `권한 명단 파일('${ROLE_RECORD_FILE}')에 쓸 권한이 없어 저장하지 않았습니다. 새로 관리자가 되었다면, 사이트 소유자인 관리자가 앱을 한 번 연 뒤 다시 해 주세요.`
+        );
+      throw new Error(`권한 명단을 저장하지 못했습니다. ${friendlyError(e)}`);
+    }
+    const after = await readRoleRecord(graph, loc, origin);
+    if (after.kind !== 'record') {
+      roleState = { ...roleState, read: after, ...fallbackRoles(loc, itemOf(after)) };
+      throw new Error('바꾼 명단이 적용되지 않았습니다. 관리자·담당자 명단은 지금 관리자만 바꿀 수 있습니다.');
+    }
+    // 저장한 판의 '고친 분'이 앱이 적은 쓴 분과 맞지 않아 받아들이지 않음(R3C-13): 까닭을 알린다
+    if (after.latestMismatch)
+      throw new Error(
+        "저장은 했지만 SharePoint 버전 기록의 '고친 분'이 선생님 계정과 맞지 않아 이 버전을 받아들이지 않았습니다(계정의 메일과 로그인 이름이 다르면 생길 수 있음). 기본 관리자에게 알려 주세요."
+      );
+    roleState = { ...roleState, read: after, roles: after.rec.roles, fromCache: false, guard: after.rec.guard };
+    const key = (p: string[]): string => p.join('\u0001');
+    const want = changedNow.map(key);
+    const bad = roleDiff(after.rec.roles, roles).filter((d) => want.indexOf(key(d.path)) >= 0);
+    if (bad.length)
+      throw new Error(
+        `바꾼 명단 가운데 ${bad
+          .map((d) => roleLabel(d.path))
+          .filter((x, i, a) => a.indexOf(x) === i)
+          .join(', ')}은(는) 적용되지 않았습니다. 이 명단은 관리자만 바꿀 수 있습니다.`
+      );
+    lockNote = undefined;
+    lockRoles(graph, loc, who).catch(() => undefined);
+    return;
   }
-  try {
-    await writeJson(graph, data.settingsLoc, SETTINGS_FILE, next);
-  } catch (e) {
-    throw Object.assign(new Error(friendlyError(e)), { status: (e as { status?: number }).status });
+  throw new StoreConflictError(ROLE_RECORD_FILE);
+}
+
+const newRequestId = (): string => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+
+/**
+ * 학교 설정 저장: 지금 파일을 다시 읽어, 이 화면에서 바꾼 칸만 얹어 저장한다(읽을 때의 판일 때만 쓰고, 그사이 누가 저장했으면 다시: N-3).
+ * (두 선생님이 서로 다른 칸을 동시에 바꿔도 둘 다 남는다)
+ * 관리자·담당자 명단 칸:
+ *  - 권한 명단을 믿기 전에는 바꾸지 않는다(R2C-1: 오류). 설정 파일의 명단 칸도 건드리지 않는다(R1F-13②).
+ *  - 관리자·기본 관리자는 권한 명단에 쓰고(saveRoles), 설정 파일에는 믿을 수 있는 명단의 사본만 적는다.
+ *  - 관리자가 아닌 담당자는 설정 파일에 인수인계 요청으로 남긴다(R2F-7). 명단은 관리자가 반영할 때 바뀐다.
+ * 넓히는 칸(기능 공개 범위·부서 인원·같은 이름 연결)을 관리자가 바꾸면 그 칸의 믿을 수 있는 값도 고친다(보호를 시작했을 때, R2F-6).
+ */
+export async function saveSettings(
+  graph: Graph,
+  data: Pick<IAppData, 'settingsLoc'> & { me?: Partial<Pick<IAppData['me'], 'id' | 'mail' | 'userPrincipalName'>> },
+  settings: IAppSettings
+): Promise<IAppSettings> {
+  if (settingsUnavailable()) throw new Error(SETTINGS_READ_FAILED_MSG);
+  const loaded = roleState.read.kind !== 'unread';
+  const me = data.me || {};
+  const who = { mail: me.mail, userPrincipalName: me.userPrincipalName || '' };
+  const baseRoles = pickRoles(settingsBase);
+  const mineRoles = pickRoles(settings);
+  const changed = roleDiff(baseRoles, mineRoles).map((d) => d.path);
+  const gBase = guardSnapshot(settingsBase);
+  const gMine = guardSnapshot(settings);
+  const guardChanged = JSON.stringify(gBase) !== JSON.stringify(gMine);
+  let add: IRoleRequest[] = [];
+  if (changed.length) {
+    if (!loaded) throw new Error(ROLES_NOT_READY_MSG);
+    const block = roleEditBlock(who);
+    if (block) throw new Error(block);
+    if (canWriteRoles(who)) {
+      await saveRoles(graph, data.settingsLoc, me, mineRoles, baseRoles, changed, guardChanged && roleState.guard ? { guard: { base: gBase, mine: gMine } } : {});
+    } else {
+      if (changed.some((p) => !requestPathAllowed(p))) throw new Error('관리자 명단은 관리자만 바꿀 수 있습니다.');
+      const at = new Date().toISOString();
+      add = changed.map((path) => ({
+        id: newRequestId(),
+        path,
+        base: cleanPeople(getAt(baseRoles, path)) || [],
+        want: cleanPeople(getAt(mineRoles, path)) || [],
+        by: String(settings.updatedBy || myMails(who)[0] || ''),
+        byMail: myMails(who)[0] || '',
+        at
+      }));
+    }
+  } else if (guardChanged && roleState.guard && canWriteRoles(who)) {
+    await saveRoles(graph, data.settingsLoc, me, {}, {}, [], { guard: { base: gBase, mine: gMine } });
   }
-  // 화면들은 돌려받은 병합본을 그대로 상태로 쓴다 → 기준도 병합본
-  // eslint-disable-next-line require-atomic-updates
-  settingsBase = next;
-  return next;
+  return writeSettingsFile(graph, data.settingsLoc, settings, add.length ? { add } : {});
+}
+
+/** 설정 파일 쓰기(바꾼 칸만 최신 파일에 얹고, 명단 칸은 사본으로). 인수인계 요청은 따로 더하고(add) 빼서(drop) 겹쳐 쓰지 않는다 */
+async function writeSettingsFile(graph: Graph, loc: IStoreLocation, settings: IAppSettings, req: { add?: IRoleRequest[]; drop?: string[] } = {}): Promise<IAppSettings> {
+  for (let n = 0; n < 4; n++) {
+    let latest: IAppSettings;
+    let tag: IJsonTag | undefined;
+    try {
+      const v = await readJsonTagged<IAppSettings>(graph, loc, SETTINGS_FILE);
+      latest = v.value && typeof v.value === 'object' && !Array.isArray(v.value) ? v.value : {};
+      tag = v.tag;
+    } catch (e) {
+      if (e instanceof SyntaxError) throw new Error(SETTINGS_BROKEN_NOW_MSG);
+      throw Object.assign(new Error(`학교 설정을 읽지 못해 저장하지 않았습니다. ${friendlyError(e)}`), { status: (e as { status?: number }).status });
+    }
+    // 인수인계 요청 칸은 화면 값으로 덮지 않는다(다른 분의 요청이 사라지지 않게)
+    let next = mergeChanged({ ...settings, roleRequests: settingsBase.roleRequests }, settingsBase, latest);
+    const read = roleState.read;
+    if (read.kind === 'record') {
+      // 설정 파일의 명단 칸은 권한 명단의 사본(옛 버전 화면·사람이 읽기 쉽게). 누가 직접 고쳐 둔 값도 지운다
+      next = applyRoles(next, roleState.roles);
+      if (!next.rolesSince) next.rolesSince = latest.rolesSince || new Date().toISOString();
+    } else if (read.kind !== 'unread') {
+      // 믿을 수 있는 명단이 없을 때는 설정 파일 명단 칸을 그대로 둔다(옮기기 전에 사본을 지우지 않음, R2C-1·R1F-13)
+      next = applyRoles(next, pickRoles(latest));
+    }
+    if (req.add || req.drop) {
+      const drop = req.drop || [];
+      const adds = req.add || [];
+      // 같은 분이 같은 칸에 낸 앞 요청은 새 요청으로 바꾼다
+      const reqs = cleanRequests(latest.roleRequests)
+        .filter((r) => drop.indexOf(r.id) < 0)
+        .filter((r) => !adds.some((x) => x.byMail && x.byMail === r.byMail && x.path.join('\u0001') === r.path.join('\u0001')))
+        .concat(adds);
+      next = { ...next, roleRequests: reqs.length ? reqs : undefined };
+      if (!reqs.length) delete next.roleRequests;
+    }
+    // 누가 언제 바꿨는지 기록은 칸별로 합친다
+    if (latest.changes || settings.changes) {
+      const mineCh = settings.changes || {};
+      const baseCh = settingsBase.changes || {};
+      const merged = { ...(latest.changes || {}) };
+      Object.keys(mineCh).forEach((k) => {
+        if (JSON.stringify(mineCh[k]) !== JSON.stringify(baseCh[k])) merged[k] = mineCh[k];
+      });
+      next = { ...next, changes: merged };
+    }
+    try {
+      await writeJsonIf(graph, loc, SETTINGS_FILE, next, tag);
+    } catch (e) {
+      if (isStoreConflict(e)) continue;
+      throw Object.assign(new Error(friendlyError(e)), { status: (e as { status?: number }).status });
+    }
+    roleState = { ...roleState, fileRoles: pickRoles(next), since: !!next.rolesSince, fileShape: stripRoles(next), requests: cleanRequests(next.roleRequests) };
+    // 화면들은 돌려받은 병합본을 그대로 상태로 쓴다 → 기준도 병합본(명단 칸은 믿을 수 있는 명단)
+    // eslint-disable-next-line require-atomic-updates
+    settingsBase = withTrustedRoles(next);
+    return settingsBase;
+  }
+  throw new StoreConflictError(SETTINGS_FILE);
+}
+
+/**
+ * 설정 파일에 적힌 명단을 권한 명단으로 옮긴다(관리 화면 '명단 옮기기 확인'·'설정 파일 명단 반영').
+ *  - 파일이 없거나 믿을 수 없으면 기본 관리자만: 보여 준 명단(설정 파일 것, 이 기기에 남은 명단, 파일의 지금 내용 가운데 고른 것)을 그대로 새 출발점으로.
+ *    이때 넓히는 칸(기능 공개 범위·부서 인원·같은 이름 연결)의 지금 값도 믿을 수 있는 값으로 적는다(R2F-6).
+ *  - 믿을 수 있으면 관리자만: 설정 파일과 다른 칸을 설정 파일 값으로.
+ * shown: 화면에 보여 준 명단(그사이 설정 파일이 바뀌었으면 보여 준 것만 옮긴다).
+ */
+export async function adoptRoles(
+  graph: Graph,
+  data: Pick<IAppData, 'settingsLoc' | 'me'>,
+  shown: IRoles,
+  byName: string,
+  opts: { fileGuard?: IRoleGuard; trusted?: IRoleGuard[] } = {}
+): Promise<IAppSettings> {
+  if (settingsUnavailable()) throw new Error(SETTINGS_READ_FAILED_MSG);
+  const k = roleState.read.kind;
+  if (k === 'unread' || k === 'error') throw new Error(ROLES_NOT_READY_MSG);
+  if (k !== 'record' && !isDefaultAdmin(data.me)) throw new Error('명단 옮기기는 기본 관리자만 할 수 있습니다.');
+  const base = roleState.roles;
+  const target = pickRoles(shown);
+  // 옮기기: 관리자 칸이 비면 기본 관리자를 남긴다(관리자 0명 방지). 반영(믿을 수 있는 명단이 있음): 관리자가 비면 저장을 거절한다
+  const mine: IRoles = k !== 'record' && !(target.admins || []).some(hasMail) ? { ...target, admins: roleOrigin.slice() } : target;
+  // 반영에서는 설정에 없는 부서의 명단(설정 파일에 끼울 수 없어 비어 보임)을 지우지 않는다(R2C-17)
+  const changed = roleDiff(base, mine)
+    .filter((d) => k !== 'record' || !orphanPath(d.path))
+    .map((d) => d.path);
+  // 넓히는 칸: 지금 설정 값. 믿지 못한 권한 명단 파일의 보호값은 설정 값보다 좁은 값·확인된 링크와 같은 링크만 받는다(R4F-1·R4C-3, 화면과 같은 계산)
+  const guardSet = adoptableGuard(settingsBase, opts.fileGuard, opts.trusted || []).guard;
+  await saveRoles(graph, data.settingsLoc, data.me, mine, base, changed, k !== 'record' ? { adopt: true, force: true, guard: { set: guardSet } } : {});
+  const at = new Date().toISOString();
+  return writeSettingsFile(graph, data.settingsLoc, {
+    ...withTrustedRoles(settingsBase),
+    changes: { ...(settingsBase.changes || {}), roles: { by: byName, at } },
+    updatedBy: byName,
+    updatedAt: at
+  });
+}
+
+/** 관리자가 지금 믿는 명단을 다시 저장한다(고친 흔적 지우기·다음 기본 관리자의 인수 확인: 그 판이 다시 출발점이 됨) */
+export async function resaveRoles(graph: Graph, data: Pick<IAppData, 'settingsLoc' | 'me'>): Promise<void> {
+  if (roleState.read.kind !== 'record') throw new Error(ROLES_NOT_READY_MSG);
+  await saveRoles(graph, data.settingsLoc, data.me, roleState.roles, roleState.roles, [], { force: true });
+}
+
+/** 설정 파일에 적힌 다른 명단을 버리고 권한 명단 사본으로 다시 적는다 */
+export async function discardFileRoles(graph: Graph, data: Pick<IAppData, 'settingsLoc'>): Promise<IAppSettings> {
+  if (roleState.read.kind !== 'record') throw new Error(ROLES_NOT_READY_MSG);
+  return writeSettingsFile(graph, data.settingsLoc, withTrustedRoles(settingsBase));
+}
+
+/** 담당자 인수인계 요청 반영(관리자, R2F-7): 요청한 분이 본 명단과 바꾼 명단의 차이만 지금 명단에 얹는다. shown이 있으면 반영 직전 다시 확인(R5C-1) */
+export async function approveRoleRequest(graph: Graph, data: Pick<IAppData, 'settingsLoc' | 'me'>, id: string, byName: string, shown?: Parameters<typeof recheckRequest>[3]): Promise<IAppSettings> {
+  if (settingsUnavailable()) throw new Error(SETTINGS_READ_FAILED_MSG);
+  if (roleState.read.kind !== 'record') throw new Error(ROLES_NOT_READY_MSG);
+  const r = roleState.requests.filter((x) => x.id === id)[0];
+  if (!r) throw new Error('이 요청을 찾지 못했습니다(이미 반영했거나 지웠을 수 있음).');
+  if (!requestPathAllowed(r.path)) throw new Error('관리자 명단은 요청으로 바꾸지 않습니다. 관리자 › 바꾸기에서 직접 바꿔 주세요.');
+  if (shown) await recheckRequest(graph, data, r, shown);
+  await saveRoles(graph, data.settingsLoc, data.me, setAt({}, r.path, r.want), setAt({}, r.path, r.base), [r.path]);
+  const at = new Date().toISOString();
+  return writeSettingsFile(
+    graph,
+    data.settingsLoc,
+    { ...withTrustedRoles(settingsBase), changes: { ...(settingsBase.changes || {}), [r.path.join('.')]: { by: byName, at } }, updatedBy: byName, updatedAt: at },
+    { drop: [id] }
+  );
+}
+
+/** 담당자 인수인계 요청 지우기(반영하지 않음) */
+export async function dropRoleRequest(graph: Graph, data: Pick<IAppData, 'settingsLoc' | 'me'>, id: string): Promise<IAppSettings> {
+  if (settingsUnavailable()) throw new Error(SETTINGS_READ_FAILED_MSG);
+  if (!canWriteRoles(data.me)) throw new Error('인수인계 요청은 관리자만 지울 수 있습니다.');
+  return writeSettingsFile(graph, data.settingsLoc, withTrustedRoles(settingsBase), { drop: [id] });
+}
+
+/** 넓히는 칸 보호 시작(관리자, R2F-6): 지금 값(화면에 보이는 값)을 믿을 수 있는 값으로 권한 명단에 적는다 */
+export async function startGuard(graph: Graph, data: Pick<IAppData, 'settingsLoc' | 'me'>): Promise<void> {
+  if (roleState.read.kind !== 'record') throw new Error(ROLES_NOT_READY_MSG);
+  await saveRoles(graph, data.settingsLoc, data.me, {}, {}, [], { force: true, guard: { set: guardSnapshot(settingsBase) } });
+}
+
+/**
+ * 다음 기본 관리자 정하기(기본 관리자, R2F-12). 정하면 관리자 명단에도 들어간다.
+ * 순서: ① 기본 관리자가 다음 분을 정함 ② 다음 분이 앱에서 '기본 관리자 인수 확인'(그분이 쓴 판이 생김) ③ 앱 구성의 기본 관리자를 바꿔 배포.
+ * ③ 뒤에는 그분이 쓴 판이 믿음의 출발점이 되어 명단이 그대로 이어진다. undefined면 지정을 지운다.
+ */
+export async function setSuccessor(
+  graph: Graph,
+  data: Pick<IAppData, 'settingsLoc' | 'me'>,
+  p: IPerson | undefined,
+  opts: { dropAdmin?: boolean } = {}
+): Promise<void> {
+  if (roleState.read.kind !== 'record') throw new Error(ROLES_NOT_READY_MSG);
+  if (p && !hasMail(p)) throw new Error('다음 기본 관리자는 이메일이 있는 계정으로 골라 주세요.');
+  await saveRoles(graph, data.settingsLoc, data.me, {}, {}, [], { successor: p || 'none', ...(!p && opts.dropAdmin ? { dropSuccessorAdmin: true } : {}) });
 }
 
 export type FileKind = 'roster' | 'schedule' | 'enroll';
@@ -546,6 +1285,12 @@ export function legacyLinkedText(kind: FileKind): string {
   const want = kind === 'schedule' ? TEACHER_FILE_NAME : STUDENT_FILE_NAME;
   return `${FILE_LABEL[kind]} 자리에 통합 자료로 바꾸기 전의 옛 파일이 연결되어 있습니다. 앱은 옛 파일을 읽지 않습니다. ⚙️ 관리 › 파일·연결에서 '${want}'를 연결하거나 링크를 지워 기본 위치로 되돌려 주세요.`;
 }
+
+/** 오류 글(friendlyError)에 한국어가 없으면(엑셀 도구·브라우저의 영어 원문) 대신 쓸 글 */
+const koreanError = (e: unknown, fallback: string): string => {
+  const t = friendlyError(e);
+  return /[가-힣]/.test(t) ? t : fallback;
+};
 
 export async function loadAppData(graph: Graph, cfg: IAppConfig): Promise<IAppData> {
   // 서로 기다릴 필요 없는 요청은 함께 보낸다
@@ -564,14 +1309,10 @@ export async function loadAppData(graph: Graph, cfg: IAppConfig): Promise<IAppDa
     loadSettings(graph, settingsLoc),
     initUserData(graph, settingsLoc, me.mail || me.userPrincipalName || me.id)
   ]);
-  if (settingsReadFailed) {
-    // 설정 파일이 깨졌을 때: 건진 관리자 + 기본 관리자(feedbackEmail)가 관리 타일과 복구 안내를 본다(저장은 막혀 있음)
-    const list = (settings.admins || []).slice();
-    adminList(cfg, {}).forEach((p) => {
-      if (!list.some((x) => personKey(x) === personKey(p))) list.push(p);
-    });
-    settings = { ...settings, admins: list };
-  }
+  // 관리자·담당자 명단은 권한 명단(권한 명단.json)에서 읽는다(N-1·R1F-5: 설정 파일의 명단 칸은 모든 선생님이 고칠 수 있어 믿지 않음).
+  // 설정 파일이 깨졌어도 권한 명단(또는 마지막으로 확인한 명단·기본 관리자)으로 관리 타일과 복구 안내를 본다(저장은 막혀 있음)
+  // eslint-disable-next-line require-atomic-updates
+  settings = await loadRoles(graph, cfg, settingsLoc, settings, me);
 
   if (settingsUnavailable()) {
     // 설정 위치가 확실하지 않으면 개인 설정·사용 기록도 쓰지 않는다(두 곳으로 갈리는 일 방지)
@@ -643,7 +1384,7 @@ export async function loadAppData(graph: Graph, cfg: IAppConfig): Promise<IAppDa
     const w = rosterWarningsOf(cfg, stRows, enrollRows0);
     if (w.length) rosterWarnings = w;
   } catch (e) {
-    rosterError = `${FILE_LABEL.roster} 파일을 읽지 못했습니다. ${(e as Error).message}`;
+    rosterError = `${FILE_LABEL.roster} 파일을 읽지 못했습니다. ${koreanError(e, '파일 내용을 읽을 수 없습니다(손상되었거나 엑셀 파일이 아닐 수 있음).')}`;
   }
 
   // 수업·분반 조회: 실패해도 보고서 기능은 그대로 쓰도록 따로 잡는다
@@ -658,7 +1399,7 @@ export async function loadAppData(graph: Graph, cfg: IAppConfig): Promise<IAppDa
     const ew = enrollSheetWarning(cfg, rosterBook.wb.worksheets.map((w) => w.name));
     if (ew) timetable.warnings = (timetable.warnings || []).concat([ew]);
   } catch (e) {
-    timetableError = (e as Error).message;
+    timetableError = koreanError(e, '수업 편성(담당 수업·수강)을 읽지 못했습니다. 잠시 뒤 앱을 다시 열어 주세요.');
   }
 
   // 내 반: 담임 명단 이메일 먼저, 이름만 적힌 줄은 같은 이름 규칙(권한이라 엄격: 연결표까지 보고, 누구인지 모르면 넣지 않음)
@@ -764,7 +1505,8 @@ export function sheetParse<T>(kind: FileKind, sheet: string, fn: () => T): T {
   } catch (e) {
     const m = (e as Error).message || '';
     if (m.indexOf(FILE_LABEL[kind]) >= 0) throw e;
-    throw new Error(`${FILE_LABEL[kind]} '${sheet}' 시트: ${m}`);
+    // 엑셀 도구의 영어 원문은 보이지 않는다(R4U-17)
+    throw new Error(`${FILE_LABEL[kind]} '${sheet}' 시트: ${koreanError(e, '시트 내용을 읽지 못했습니다. 머리글·칸 모양을 확인해 주세요.')}`);
   }
 }
 
@@ -1008,7 +1750,8 @@ export function scheduleFilePath(cfg: IAppConfig): string {
 
 /** 지금 관리자 */
 export function adminList(cfg: IAppConfig, settings: IAppSettings): IPerson[] {
-  if (settings.admins && settings.admins.length) return settings.admins;
+  // 손으로 고치다 배열이 아닌 값이 들어가도 깨지지 않게(N-6)
+  if (Array.isArray(settings.admins) && settings.admins.length) return settings.admins.filter((p) => !!p && typeof p === 'object');
   const email = cfg.feedbackEmail || DEFAULT_CONFIG.feedbackEmail;
   return email ? [{ name: cfg.feedbackName || DEFAULT_CONFIG.feedbackName || '관리자', email }] : [];
 }
@@ -1029,10 +1772,11 @@ export function effectiveAdmins(cfg: IAppConfig, settings: IAppSettings): IPerso
 }
 
 /** 관리자인지: 인정되는 관리자 항목(effectiveAdmins)의 이메일로만 비교한다 */
-export function isAdmin(cfg: IAppConfig, data: Pick<IAppData, 'me' | 'settings'>): boolean {
-  const mail = (data.me.mail || data.me.userPrincipalName || '').trim().toLowerCase();
-  if (!mail) return false;
-  return effectiveAdmins(cfg, data.settings).some((p) => p.email!.trim().toLowerCase() === mail);
+export function isAdmin(cfg: IAppConfig, data: { me: Pick<IAppData['me'], 'mail' | 'userPrincipalName'>; settings: IAppSettings }): boolean {
+  // 메일과 로그인 이름(UPN)이 다른 계정·메일함 없는 계정도 맞게 둘 다 본다(R1F-11)
+  const mine = [data.me.mail, data.me.userPrincipalName].map((x) => String(x || '').trim().toLowerCase()).filter((x) => !!x);
+  if (!mine.length) return false;
+  return effectiveAdmins(cfg, data.settings).some((p) => mine.indexOf(p.email!.trim().toLowerCase()) >= 0);
 }
 
 /** 관리 화면 경고용: 이메일 없이 이름만 적혀 적용되지 않는 관리자 항목 */
@@ -1073,7 +1817,7 @@ export function clampText(s: string, max: number): string {
 /** 지금 수업 변경 안내 담당자 */
 export function classChangeManagers(cfg: IAppConfig, settings: IAppSettings): IPerson[] {
   // 한 번이라도 앱에서 정했으면(빈 목록 포함) 그것을 쓴다
-  if (settings.classChangeManagers) return settings.classChangeManagers;
+  if (Array.isArray(settings.classChangeManagers)) return settings.classChangeManagers.filter((p) => !!p && typeof p === 'object');
   return (cfg.classChangeManagers || DEFAULT_CONFIG.classChangeManagers || []).map((x) => (x.indexOf('@') > 0 ? { name: x, email: x } : { name: x }));
 }
 
@@ -1134,7 +1878,8 @@ export function firstDenial(names: string[], who: IMyName): { check: ReturnType<
 
 /** 지금 학적변동 입력 담당자(지정 전이면 빈 목록 → 관리자만) */
 export function enrollManagers(settings: IAppSettings): IPerson[] {
-  return (settings.enrollment && settings.enrollment.managers) || [];
+  const l = settings.enrollment && settings.enrollment.managers;
+  return Array.isArray(l) ? l.filter((p) => !!p && typeof p === 'object') : [];
 }
 
 type EnrollManagerData = Pick<IAppData, 'me' | 'settings'> & {

@@ -2,7 +2,7 @@ import * as React from 'react';
 import { Checkbox, DefaultButton, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField, Toggle } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { DEFAULT_CONFIG, IAppConfig, IAppData, IAppSettings, IDeptSetting, IPerson, saveSettingsAs } from '../services/config';
-import { Graph } from '../services/graph';
+import { Graph, friendlyError } from '../services/graph';
 import { shortName } from '../services/classify';
 import { ITeacher, NO_DEPT, byDepartment, loadTeacherList, teacherSource } from '../services/teachers';
 import { DEPT_ICON, DEPT_ICONS, IDeptSpaceSetting, deptSpaces, idsByName, lower, withDeptIds } from '../services/deptSpace';
@@ -61,7 +61,7 @@ export function DeptSpacesTab(props: IProps): React.ReactElement {
         setGroups((g) => g || withDeptIds(fromAccounts(list), oldIds));
       })
       .catch((e) => {
-        setMsg({ ok: false, text: `선생님 명단을 읽지 못했습니다: ${(e as Error).message}` });
+        setMsg({ ok: false, text: `선생님 명단을 읽지 못했습니다: ${friendlyError(e)}` });
         setGroups((g) => g || []);
       });
   }, [graph]);
@@ -139,7 +139,7 @@ export function DeptSpacesTab(props: IProps): React.ReactElement {
       }
       setMsg({ ok: true, text: `저장했습니다. 켜진 부서: ${on.length ? on.join(', ') : '없음'}. 선생님들이 앱을 새로 열면 적용됩니다.${told}` });
     } catch (e) {
-      setMsg({ ok: false, text: `저장하지 못했습니다: ${(e as Error).message}` });
+      setMsg({ ok: false, text: `저장하지 못했습니다: ${friendlyError(e)}` });
     } finally {
       setBusy(false);
     }
@@ -156,7 +156,7 @@ export function DeptSpacesTab(props: IProps): React.ReactElement {
       <ul className={styles.muted} style={{ margin: '0 0 8px', paddingLeft: 20 }}>
         <li>부서 인원은 교과·부서 묶음 탭의 부서 명단과 같습니다(받는 선생님 고르기 › 부서별에도 함께 바뀜). 부서 이름은 그 탭에서 바꿉니다.</li>
         {!hasSaved && <li>지금은 계정에 적힌 부서로 채운 명단입니다. 저장하면 이 명단이 고정됩니다.</li>}
-        <li>부서 공지·업무 분장은 앱 설정 폴더에 저장됩니다. 민감한 개인정보는 올리지 않게 안내해 주세요.</li>
+        <li>부서 공지·업무 분장은 앱 설정 폴더에 저장되어, 앱 화면에서는 그 부서 선생님만 보지만 앱 설정 폴더를 열 수 있는 다른 선생님도 SharePoint에서 열어 볼 수 있습니다. 학생·선생님 개인정보는 올리지 않게 안내해 주세요.</li>
       </ul>
       {!groups && <Spinner size={SpinnerSize.small} label="선생님 명단을 읽는 중..." labelPosition="right" styles={{ root: { justifyContent: 'flex-start', margin: '8px 0' } }} />}
       {groups && !groups.length && <p className={styles.muted}>부서가 없습니다. 아래에서 부서를 더해 주세요.</p>}

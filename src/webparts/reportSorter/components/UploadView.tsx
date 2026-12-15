@@ -1,14 +1,16 @@
 import * as React from 'react';
 import { audit } from '../services/audit';
 import { Checkbox, DefaultButton, Dialog, DialogFooter, DialogType, Dropdown, IComboBoxOption, IDropdownOption, Link, MessageBar, MessageBarType, PrimaryButton, ProgressIndicator, Spinner, SpinnerSize, TextField } from '@fluentui/react';
+import { DetailText } from './ViewBoundary';
+import { hasKorean, withDetail } from '../services/errorDetail';
 import styles from './ReportSorter.module.scss';
 import { AppComboBox } from './Combo';
 import { IAppData, IAppConfig, myClasses } from '../services/config';
 import { appHomonyms, homonymLinks, permissionWho } from '../services/names';
 import { homeroomNotes } from '../services/access';
 import { useSchoolAccounts } from './useSchoolAccounts';
-import { Graph } from '../services/graph';
-import { IHomeroom, IStudent, IStudentRef, classKey, currentSchoolYear, isUsableName, sanitizeName, shortName, toStudentId } from '../services/classify';
+import { Graph, friendlyError } from '../services/graph';
+import { IHomeroom, IStudent, IStudentRef, classKey, currentSchoolYear, isUsableName, maskStudents, sanitizeName, shortName, toStudentId } from '../services/classify';
 import {
   IClassResult,
   IPlan,
@@ -17,6 +19,7 @@ import {
   backupOriginals,
   buildPlan,
   IActivityMeta,
+  moveItemToClass,
   notifyTeachers,
   nowStamp,
   RECORD_AREAS,
@@ -119,6 +122,16 @@ interface IActResult {
 let blockSeq = 0;
 const newBlock = (name = ''): IActBlock => ({ id: ++blockSeq, name, files: [] });
 
+/** 같은 파일을 두 번 넣었을 때 안내(R2U-17: 앱이 알아서 한 번만 넣음 → 오류가 아니라 안내) */
+export function dupFilesNotice(paths: string[]): string {
+  return `이미 넣은 파일과 같은 파일 ${paths.length}개는 한 번만 넣었습니다: ${paths.slice(0, 3).join(', ')}${paths.length > 3 ? ' 등' : ''}`;
+}
+
+/** 끌어 놓기에서 읽지 못한 파일·폴더를 빼고 넣었을 때 안내(R2U-17) */
+export function dropSkippedNotice(failed: string[]): string {
+  return `읽지 못한 파일·폴더 ${failed.length}개는 빼고 넣었습니다: ${failed.slice(0, 3).join(', ')}${failed.length > 3 ? ' 등' : ''}. 빠진 것은 '파일 고르기'로 다시 넣어 주세요.`;
+}
+
 export function UploadView(props: IProps): React.ReactElement {
   const user = props.data.me.mail || props.data.me.userPrincipalName || props.data.me.id;
   const sv: ISubState = props.survey || { state: 'hidden' };
@@ -217,6 +230,8 @@ function UploadFlow({
   const [log, setLog] = React.useState<LogLine[]>([]);
   const [results, setResults] = React.useState<IActResult[] | undefined>();
   const [error, setError] = React.useState<string | undefined>();
+  /** 앱이 알아서 정리했다는 안내(같은 파일 한 번만 넣음·못 읽은 폴더 뺌): 오류가 아니라 노란 막대(R2U-17) */
+  const [notice, setNotice] = React.useState<string | undefined>();
   const [selected, setSelected] = React.useState<Set<string>>(new Set());
   const [bulkTarget, setBulkTarget] = React.useState<string | undefined>();
   const [confirm, confirmEl] = useConfirm();
@@ -282,9 +297,20 @@ function UploadFlow({
 
   const addFiles = (id: number, list: File[]): void => {
     if (!list.length) return;
+    // 같은 경로·크기·고친 때면 같은 파일로 본다(U-9: 다른 폴더의 같은 이름·크기 파일이 말없이 빠지지 않게). 뺀 것은 알린다
+    const key = (f: File): string => `${pathOf(f)}|${f.size}|${f.lastModified || 0}`;
+    const cur = blocks.find((b) => b.id === id);
+    const had = new Set((cur ? cur.files : []).map(key));
+    const dups = list.filter((f, i) => had.has(key(f)) || list.findIndex((g) => key(g) === key(f)) !== i);
+    if (dups.length) setNotice(dupFilesNotice(dups.map(pathOf)));
     update(id, (b) => {
-      const seen = new Set(b.files.map((f) => `${pathOf(f)}|${f.size}`));
-      return { ...b, files: [...b.files, ...list.filter((f) => !seen.has(`${pathOf(f)}|${f.size}`))], plan: undefined };
+      const seen = new Set(b.files.map(key));
+      const add = list.filter((f) => {
+        if (seen.has(key(f))) return false;
+        seen.add(key(f));
+        return true;
+      });
+      return { ...b, files: [...b.files, ...add], plan: undefined };
     });
   };
 
@@ -304,7 +330,7 @@ function UploadFlow({
       }
       setBlocks(next);
     } catch (e) {
-      setError((e as Error).message);
+      setError(friendlyError(e));
     } finally {
       setBusy(undefined);
     }
@@ -322,9 +348,10 @@ function UploadFlow({
                 ...b.plan,
                 items: b.plan.items.map((i) => {
                   if (!set.has(i.id)) return i;
-                  if (key === UNASSIGNED) return { ...i, grade: undefined, cls: undefined };
+                  // 학생도 새 반 명단으로 다시 맞춘다(원래 반 학생이 새 반 기록·담임 채팅에 들어가지 않게, U-1)
+                  if (key === UNASSIGNED) return moveItemToClass(i, undefined, data.students);
                   const [g, c] = key.split('-').map(Number);
-                  return { ...i, grade: g, cls: c };
+                  return moveItemToClass(i, { grade: g, cls: c }, data.students);
                 })
               }
             }
@@ -390,6 +417,18 @@ function UploadFlow({
     const onLog = (t: string, l: string = 'info'): void => setLog((prev) => [...prev, { t, l }]);
     const out: IActResult[] = [];
     let offset = 0;
+    /** 저장을 마친 활동: 담임 알림·올림 기록·감사 기록 */
+    const finish = async (): Promise<void> => {
+      if (notify && out.length) {
+        setBusy('담임 선생님께 알림을 보내는 중...');
+        await notifyTeachers(
+          { graph, homerooms: data.homerooms, me: data.me, note, appLink: featureLink(appLink, 'homeroom'), onLog, ...notifyKnown },
+          out.map((x) => ({ activity: x.activity, meta: x.meta, results: x.results }))
+        );
+      }
+      out.forEach((x) => onSaved(year, x.activity, x.results));
+      out.forEach((x) => audit('upload', '보고서 올림', x.results.length, `${x.activity} (${x.results.length}개 반)`));
+    };
     try {
       for (let k = 0; k < ready.length; k++) {
         const { b, items, missing } = ready[k];
@@ -427,19 +466,20 @@ function UploadFlow({
         );
         out.push({ activity: act, color: ACT_COLORS[blocks.indexOf(b) % ACT_COLORS.length], results: r, backup, meta });
       }
-      if (notify) {
-        setBusy('담임 선생님께 알림을 보내는 중...');
-        await notifyTeachers(
-          { graph, homerooms: data.homerooms, me: data.me, note, appLink: featureLink(appLink, 'homeroom'), onLog, ...notifyKnown },
-          out.map((x) => ({ activity: x.activity, meta: x.meta, results: x.results }))
-        );
-      }
-      out.forEach((x) => onSaved(year, x.activity, x.results));
-      out.forEach((x) => audit('upload', '보고서 올림', x.results.length, `${x.activity} (${x.results.length}개 반)`));
+      await finish();
       setResults(out);
     } catch (e) {
-      setError((e as Error).message);
-      if (out.length) setResults(out);
+      // 중간 활동이 멈춰도 앞서 저장을 마친 활동은 담임 알림·기록을 마친다(U-8)
+      const done = out.length ? ` 앞서 저장을 마친 활동(${out.map((x) => x.activity).join(', ')})은 ${notify ? '담임 알림까지 ' : ''}마쳤습니다.` : '';
+      setError(`${friendlyError(e)}${done}`);
+      if (out.length) {
+        try {
+          await finish();
+        } catch (e2) {
+          onLog(`알림을 보내지 못했습니다: ${friendlyError(e2)}`, 'warn');
+        }
+        setResults(out);
+      }
     } finally {
       setBusy(undefined);
       setProgress(undefined);
@@ -480,7 +520,7 @@ function UploadFlow({
       r.missingCanceled = [...(r.missingCanceled || []), ...labels];
       r.missing = (r.missing || []).filter((m) => labels.indexOf(m) < 0);
     } catch (e) {
-      r.errors.push(`미제출 취소 실패: ${(e as Error).message}`);
+      r.errors.push(`미제출 취소 실패: ${friendlyError(e)}`);
     }
     setResults((prev) => (prev ? prev.slice() : prev));
   };
@@ -505,7 +545,7 @@ function UploadFlow({
       if (added.length && r.notified === true) r.missingNote = '담임 선생님께는 이미 알림이 갔으니, 다시 적은 학생은 따로 알려 주세요.';
       if (r.missingSkip) r.missingSkip = { ...r.missingSkip, canceled: [] };
     } catch (e) {
-      r.errors.push(`미제출 다시 적기 실패: ${(e as Error).message}`);
+      r.errors.push(`미제출 다시 적기 실패: ${friendlyError(e)}`);
     }
     setResults((prev) => (prev ? prev.slice() : prev));
   };
@@ -519,6 +559,7 @@ function UploadFlow({
     setResults(undefined);
     setLog([]);
     setError(undefined);
+    setNotice(undefined);
     setSelected(new Set());
     setNote('');
     backupStamps.current.clear();
@@ -605,6 +646,11 @@ function UploadFlow({
           {error}
         </MessageBar>
       )}
+      {notice && (
+        <MessageBar messageBarType={MessageBarType.warning} onDismiss={() => setNotice(undefined)} isMultiline>
+          {notice}
+        </MessageBar>
+      )}
 
       {/* ① 활동 정보 + ② 파일 선택 */}
       <div className={styles.section}>
@@ -653,6 +699,8 @@ function UploadFlow({
             onRemove={() => setBlocks((prev) => prev.filter((x) => x.id !== b.id))}
             onBusy={setBusy}
             onError={setError}
+            onNotice={setNotice}
+            roster={data.students}
           />
         ))}
         <div className={styles.row} style={{ alignItems: 'center' }}>
@@ -706,16 +754,17 @@ function UploadFlow({
                 selectedKey={bulkTarget}
                 onChange={(_, o) => o && setBulkTarget(String(o.key))}
                 styles={{ root: { width: 220 } }}
+                disabled={running}
               />
               <PrimaryButton
                 text="옮기기"
-                disabled={!bulkTarget}
+                disabled={!bulkTarget || running}
                 onClick={() => {
                   moveItems(Array.from(selected), bulkTarget as string);
                   setSelected(new Set());
                 }}
               />
-              <DefaultButton text="선택 해제" onClick={() => setSelected(new Set())} />
+              <DefaultButton text="선택 해제" onClick={() => setSelected(new Set())} disabled={running} />
             </div>
           )}
 
@@ -762,6 +811,7 @@ function UploadFlow({
                         selectedKey={sheet.chosenCol || undefined}
                         onChange={(_, o) => o && chooseColumn(b.id, excel.key, sheet.name, Number(o.key))}
                         styles={{ root: { maxWidth: 320, marginTop: 4 } }}
+                        disabled={running || !!busy}
                       />
                     )}
                   </MessageBar>
@@ -777,6 +827,7 @@ function UploadFlow({
                       classOptions={classOptions}
                       onMove={(id, key) => moveItems([id], key)}
                       onRemove={removeItem}
+                      locked={running}
                       isMine={!!g.hr && mine.some((h) => h.grade === g.hr!.grade && h.cls === g.hr!.cls)}
                     />
                   ))}
@@ -868,7 +919,9 @@ function ActivityBlock({
   onClear,
   onRemove,
   onBusy,
-  onError
+  onError,
+  onNotice,
+  roster
 }: {
   index: number;
   block: IActBlock;
@@ -886,6 +939,10 @@ function ActivityBlock({
   onRemove: () => void;
   onBusy: (s: string | undefined) => void;
   onError: (s: string) => void;
+  /** 오류가 아닌 안내(노란 막대, R2U-17). 없으면 onError로 */
+  onNotice?: (s: string) => void;
+  /** 학생 명단(Copilot에 보낼 파일 이름에서 학생 이름을 가릴 때) */
+  roster?: IStudent[];
 }): React.ReactElement {
   const [dragOver, setDragOver] = React.useState(false);
   const inputRef = React.useRef<HTMLInputElement>(null);
@@ -950,7 +1007,7 @@ function ActivityBlock({
         </MessageBar>
       )}
 
-      <ActivityMeta block={block} onMeta={onMeta} graph={graph} disabled={disabled} />
+      <ActivityMeta block={block} onMeta={onMeta} graph={graph} disabled={disabled} roster={roster} />
 
       <div
         className={`${styles.drop} ${dragOver ? styles.active : ''}`}
@@ -968,9 +1025,13 @@ function ActivityBlock({
           setDragOver(false);
           if (disabled) return;
           onBusy('폴더를 읽는 중...');
-          filesFromDrop(e.dataTransfer)
-            .then((list) => onFiles(list))
-            .catch((err: Error) => onError(`폴더를 읽지 못했습니다: ${err.message}`))
+          const failed: string[] = [];
+          filesFromDrop(e.dataTransfer, failed)
+            .then((list) => {
+              onFiles(list);
+              if (failed.length) (onNotice || onError)(dropSkippedNotice(failed));
+            })
+            .catch((err: unknown) => onError(`폴더를 읽지 못했습니다: ${friendlyError(err)}`))
             .finally(() => onBusy(undefined));
         }}
       >
@@ -1042,8 +1103,9 @@ function ActivityBlock({
 /** 자주 쓰는 요청 사항(누르면 요청 칸에 덧붙음) */
 const REQ_CHIPS = ['생기부 문체(~함, ~임)로', '3문장 이내로 짧게', '자세하게 5문장 정도', '개조식으로', '탐구 과정을 강조해서', '학생 역량(협업·창의성 등) 중심으로'];
 
-function copilotPrompt(b: IActBlock, request: string): string {
-  const names = b.files.slice(0, 40).map((f) => pathOf(f));
+function copilotPrompt(b: IActBlock, request: string, roster: IStudent[]): string {
+  // 파일 이름의 학생 이름·학번은 가리고 보낸다(U-18)
+  const names = b.files.slice(0, 40).map((f) => maskStudents(pathOf(f), roster));
   const draft = (b.description || '').trim();
   const req = request.trim();
   return [
@@ -1078,12 +1140,14 @@ function ActivityMeta({
   block,
   onMeta,
   graph,
-  disabled
+  disabled,
+  roster
 }: {
   block: IActBlock;
   onMeta: (m: IActivityMeta) => void;
   graph: Graph;
   disabled: boolean;
+  roster?: IStudent[];
 }): React.ReactElement {
   const has = !!(block.description || (block.areas && block.areas.length) || block.remark);
   const [open, setOpen] = React.useState(has);
@@ -1102,7 +1166,7 @@ function ActivityMeta({
     setErr(undefined);
     setAsking(true);
     try {
-      const a = cleanCopilot(await graph.askCopilot(copilotPrompt(block, request)));
+      const a = cleanCopilot(await graph.askCopilot(copilotPrompt(block, request, roster || [])));
       if (!a) throw new Error('Copilot이 빈 답을 보냈습니다.');
       onMeta({ description: a });
     } catch (e) {
@@ -1111,7 +1175,10 @@ function ActivityMeta({
       setErr(
         /403|Forbidden|licen/i.test(m)
           ? 'Copilot을 쓸 수 없습니다. Copilot으로 채우기 기능은 부장 선생님만 가능합니다(Microsoft 365 Copilot 라이선스가 있는 계정만 쓸 수 있습니다).'
-          : `Copilot 요청에 실패했습니다.${m && m.charAt(0) !== '{' && m.length < 120 ? ` (${m})` : ''} 잠시 뒤 다시 해 보세요.`
+          : hasKorean(m)
+            ? `Copilot 요청에 실패했습니다. ${m}`
+            : // 영어 원문은 첫 줄에 두지 않고 접은 '관리자용 자세히'로(R5U-12). 서버가 보낸 긴 응답(JSON)은 붙이지 않는다
+              withDetail('Copilot 요청에 실패했습니다. 잠시 뒤 다시 해 보세요.', m.charAt(0) !== '{' ? m : '', 200)
       );
     } finally {
       setAsking(false);
@@ -1150,7 +1217,7 @@ function ActivityMeta({
           className={styles.copilotBtn}
           text={asking ? 'Copilot이 쓰는 중...' : block.description && block.description.trim() ? '✨ Copilot으로 다듬기' : '✨ Copilot으로 채우기'}
           disabled={disabled || asking || (!block.name.trim() && !block.files.length)}
-          title="활동명과 파일 이름을 Copilot에 보내 설명 초안을 받습니다"
+          title="활동명과 파일 이름(학생 이름·학번은 가림)을 Copilot에 보내 설명 초안을 받습니다"
           onClick={() => setShowReq(true)}
         />
       </div>
@@ -1205,7 +1272,7 @@ function ActivityMeta({
       {asking && <Spinner size={SpinnerSize.small} label="Copilot에게 묻는 중..." labelPosition="right" />}
       {err && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline onDismiss={() => setErr(undefined)}>
-          {err}
+          <DetailText text={err} />
         </MessageBar>
       )}
       <div className={styles.metaRow}>
@@ -1447,6 +1514,7 @@ function ClassCard({
   classOptions,
   onMove,
   onRemove,
+  locked,
   isMine
 }: {
   group: IGroup;
@@ -1456,6 +1524,8 @@ function ClassCard({
   classOptions: IDropdownOption[];
   onMove: (id: string, key: string) => void;
   onRemove: (id: string) => void;
+  /** 올리는 중: 고치는 단추를 모두 막는다(U-6: 실행 중 목록이 바뀌어 결과와 화면이 어긋나지 않게) */
+  locked?: boolean;
   isMine: boolean;
 }): React.ReactElement {
   const unassigned = group.key === UNASSIGNED;
@@ -1468,7 +1538,7 @@ function ClassCard({
   return (
     <div className={`${styles.classCard} ${bad ? styles.cardBad : gradeCls}`}>
       <div className={styles.cardHead}>
-        <Checkbox checked={allOn} onChange={(_, c) => onToggleAll(!!c)} ariaLabel={`${group.title} 전체 선택`} />
+        <Checkbox checked={allOn} onChange={(_, c) => onToggleAll(!!c)} ariaLabel={`${group.title} 전체 선택`} disabled={locked} />
         <div style={{ flex: 1, minWidth: 0 }}>
           <strong>{bad ? '⚠️ ' : ''}{group.title}</strong> {group.hr && <span className={styles.muted}>{group.hr.teacherName}</span>}
           {isMine && <span className={styles.tag}>내 반</span>}
@@ -1483,7 +1553,7 @@ function ClassCard({
       {open &&
         group.items.map((i) => (
           <div key={i.id} className={styles.fileRow}>
-            <Checkbox checked={selected.has(i.id)} onChange={(_, c) => onToggle(i.id, !!c)} ariaLabel={i.fileName} />
+            <Checkbox checked={selected.has(i.id)} onChange={(_, c) => onToggle(i.id, !!c)} ariaLabel={i.fileName} disabled={locked} />
             <div className={styles.fileMain}>
               <div className={styles.fileName} title={i.source}>
                 {i.fileName}
@@ -1511,9 +1581,10 @@ function ClassCard({
                 selectedKey={unassigned ? UNASSIGNED : undefined}
                 onChange={(_, o) => o && onMove(i.id, String(o.key))}
                 styles={{ root: { width: 210, maxWidth: '100%' } }}
+                disabled={locked}
               />
             )}
-            <button type="button" className={styles.chipX} title="이번에 올리지 않기" aria-label={`${i.fileName} 빼기`} onClick={() => onRemove(i.id)}>
+            <button type="button" className={styles.chipX} title="이번에 올리지 않기" aria-label={`${i.fileName} 빼기`} disabled={locked} onClick={() => onRemove(i.id)}>
               ✕
             </button>
           </div>
@@ -1534,7 +1605,8 @@ interface IPreviewClass {
 /** 반을 정한 파일에 들어 있는 학생(= 제출) */
 function submittedIds(items: IPlanItem[]): Set<string> {
   const set = new Set<string>();
-  items.forEach((i) => i.grade && i.cls && i.students.forEach((s) => set.add(toStudentId(s))));
+  // 그 반으로 올라가는 파일의 그 반 학생만(저장할 때 runPlan과 같은 규칙)
+  items.forEach((i) => i.grade && i.cls && i.students.forEach((s) => s.grade === i.grade && s.cls === i.cls && set.add(toStudentId(s))));
   return set;
 }
 

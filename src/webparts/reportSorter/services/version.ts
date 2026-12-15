@@ -15,3 +15,18 @@ export const REQUIRED_SCOPES: { scope: string; why: string }[] = [
   { scope: 'Team.ReadBasic.All', why: '알림 팀 고르기' },
   { scope: 'Channel.ReadBasic.All', why: '알림 채널 고르기' }
 ];
+
+/**
+ * 앱이 새 버전으로 바뀌어 옛 화면이 필요한 조각(청크)을 못 받은 오류인가(W-47).
+ * 오래 열어 둔 탭에서 Word 만들기(jszip) 같은 동적 import가 실패할 때. 이때는 새로 고치라고 안내한다.
+ */
+export function isChunkLoadError(e: unknown): boolean {
+  const err = (e || {}) as { name?: string; message?: string };
+  return (
+    err.name === 'ChunkLoadError' ||
+    /Failed to fetch dynamically imported module|error loading dynamically imported module|Importing a module script failed|Loading chunk [\w-]+ failed|ChunkLoadError/i.test(err.message || '')
+  );
+}
+
+/** 새 버전 안내 문구(W-47) */
+export const NEW_VERSION_TEXT = '앱이 새 버전으로 바뀌었습니다. 앱을 닫았다 다시 연 뒤 다시 해 주세요(쓰던 내용은 먼저 복사해 두세요).';

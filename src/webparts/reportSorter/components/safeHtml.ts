@@ -11,6 +11,8 @@ const KEEP = [
 const DROP = ['SCRIPT', 'STYLE', 'IFRAME', 'OBJECT', 'EMBED', 'FORM', 'INPUT', 'BUTTON', 'TEXTAREA', 'SELECT', 'LINK', 'META', 'ATTACHMENT', 'SVG', 'MATH', 'TEMPLATE'];
 
 export const HOSTED_PREFIX = 'https://graph.microsoft.com/';
+/** 이 앱이 붙여 보낸 그림(data: png·jpeg·gif, base64)만 그대로 보인다(svg 등은 뺀다) */
+const SAFE_DATA_IMG = /^data:image\/(png|jpeg|gif);base64,[A-Za-z0-9+/=\s]+$/i;
 
 function clean(el: Element, doc: Document): void {
   for (const node of Array.prototype.slice.call(el.childNodes) as Node[]) {
@@ -53,7 +55,17 @@ function clean(el: Element, doc: Document): void {
     }
     if (tag === 'IMG') {
       if (src.indexOf(HOSTED_PREFIX) === 0) c.setAttribute('data-hosted', src);
-      else if (/^https:/i.test(src)) c.setAttribute('src', src);
+      else if (SAFE_DATA_IMG.test(src)) c.setAttribute('src', src);
+      else if (/^https:\/\//i.test(src)) {
+        // 다른 사이트 그림은 열자마자 불러오지 않는다(M-21: 읽음 여부·IP를 알아내는 추적 그림 막기). 누르면 새 창으로 연다
+        const a = doc.createElement('a');
+        a.setAttribute('href', src);
+        a.setAttribute('target', '_blank');
+        a.setAttribute('rel', 'noreferrer noopener');
+        a.textContent = `🖼 바깥 그림 열기${alt ? `(${alt})` : ''}`;
+        el.replaceChild(a, c);
+        continue;
+      }
       c.setAttribute('alt', alt || '그림');
     }
   }

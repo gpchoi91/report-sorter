@@ -229,7 +229,7 @@ export function AdminMidYear(props: {
                 try {
                   setEnroll({ m: mergeEnrollSheet(roster.rows, u.enroll!.rows, knownRoom, year), roster });
                 } catch (e) {
-                  setEnroll((e as Error).message);
+                  setEnroll(friendlyError(e));
                 }
               },
               (e) => {
@@ -335,7 +335,7 @@ export function AdminMidYear(props: {
   ): Promise<{ me: string; saveH: (h: INyHistory) => Promise<void>; saveFinal: (h: INyHistory, warnings: string[]) => Promise<void> } | undefined> => {
     const me = shortName(data.me.displayName);
     if (settingsUnavailable()) {
-      lines.push(`${label}: 앱 설정 파일을 읽지 못한 상태라 바꾸기 기록을 남길 수 없어 바꾸지 않았습니다. 앱을 새로 고친 뒤 다시 해 주세요.`);
+      lines.push(`${label}: 앱 설정 파일을 읽지 못한 상태라 바꾸기 기록을 남길 수 없어 바꾸지 않았습니다. 앱을 닫았다 다시 연 뒤 다시 해 주세요.`);
       return undefined;
     }
     const fresh = await peekSettings(graph, data.settingsLoc);

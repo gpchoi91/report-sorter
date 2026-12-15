@@ -7,7 +7,6 @@ import { dayLabel } from '../services/myClass';
 import { dday } from '../services/training';
 import { isoDate } from '../services/dates';
 import { audit } from '../services/audit';
-import { currentSchoolYear } from '../services/classify';
 import { useConfirm } from './Confirm';
 import type { IMyClassCtx } from './MyClassView';
 
@@ -26,7 +25,7 @@ export function MyClassAsks({ ctx }: { ctx: IMyClassCtx }): React.ReactElement {
     setItems(undefined);
     setErr(undefined);
     new SetukAskStore(graph, data.settingsLoc)
-      .ofClass(hr.grade, hr.cls, currentSchoolYear())
+      .ofClass(hr.grade, hr.cls, ctx.year)
       .then((r) => {
         if (!alive) return;
         setItems(r.items);
@@ -36,7 +35,7 @@ export function MyClassAsks({ ctx }: { ctx: IMyClassCtx }): React.ReactElement {
     return () => {
       alive = false;
     };
-  }, [graph, data.settingsLoc, hr.grade, hr.cls, n]);
+  }, [graph, data.settingsLoc, hr.grade, hr.cls, n, ctx.year]);
   const today = isoDate();
   const remove = async (st: IAskState): Promise<void> => {
     const p = askProgress(st);

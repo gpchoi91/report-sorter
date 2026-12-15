@@ -26,6 +26,9 @@ export function TrainingEditor(p: { ctx: ICtx; depts: ITrainDept[]; dept: string
   const { ctx } = p;
   // 등록 도중(첨부·독촉·채팅) 실패해도 이미 만든 연수는 '고치기'로 이어서 저장한다(같은 연수가 두 개 생기지 않게)
   const [made, setMade] = React.useState<ITraining | undefined>();
+  // 일부 실패 뒤 다시 누를 때: 이미 안내를 받은 분·이미 올린 첨부는 건너뛴다(U-31)
+  const noticed = React.useRef(new Set<string>());
+  const uploaded = React.useRef(new Map<File, { name: string; url: string; size: number }>());
   const orig = p.orig || made;
   const [deptId, setDeptId] = React.useState(orig ? orig.deptId : p.dept);
   const [title, setTitle] = React.useState(orig ? orig.title : '');
@@ -76,11 +79,11 @@ export function TrainingEditor(p: { ctx: ICtx; depts: ITrainDept[]; dept: string
   const save = async (): Promise<void> => {
     if (problem) return;
     if (!orig && !dept) {
-      setErr('부서를 찾지 못했습니다. 새로 고친 뒤 다시 해 주세요.');
+      setErr('부서를 찾지 못했습니다. 앱을 닫았다 다시 연 뒤 다시 해 주세요.');
       return;
     }
     if (noList && target === 'all') {
-      setErr('선생님 명단을 아직 읽지 못해 저장하지 않았습니다. 명단을 다시 읽은 뒤 해 주세요.');
+      setErr("선생님 명단을 아직 읽지 못해 저장하지 않았습니다. 명단을 다 읽은 뒤(못 읽었으면 위 '다시 시도'를 누른 뒤) 다시 저장해 주세요.");
       return;
     }
     setBusy(true);
@@ -152,7 +155,12 @@ export function TrainingEditor(p: { ctx: ICtx; depts: ITrainDept[]; dept: string
         const up: { name: string; url: string; size: number }[] = [];
         for (let i = 0; i < files.length; i++) {
           setStep({ text: `첨부 올리는 중 (${i + 1}/${files.length}) ${files[i].name}` });
-          up.push(await ctx.store.uploadAttachment(s.t, files[i].name, await files[i].arrayBuffer()));
+          let u = uploaded.current.get(files[i]);
+          if (!u) {
+            u = await ctx.store.uploadAttachment(s.t, files[i].name, await files[i].arrayBuffer());
+            uploaded.current.set(files[i], u);
+          }
+          up.push(u);
         }
         // eslint-disable-next-line require-atomic-updates
         s = await ctx.store.patch(s.t, (l) => ({ ...l, files: (l.files || []).concat(up) }));
@@ -196,7 +204,7 @@ export function TrainingEditor(p: { ctx: ICtx; depts: ITrainDept[]; dept: string
       let sent = 0;
       const failed: string[] = [];
       if (notify) {
-        const who = audience(s).filter((r) => statusOf(s, r.email) !== 'exempt');
+        const who = audience(s).filter((r) => statusOf(s, r.email) !== 'exempt' && !noticed.current.has(`${s.t.id}|${r.email.toLowerCase()}`));
         for (let i = 0; i < who.length; i++) {
           const r = who[i];
           setStep({ text: `안내 채팅 보내는 중 (${i + 1}/${who.length}) ${r.name} 선생님`, pct: (i + 1) / who.length });
@@ -204,6 +212,7 @@ export function TrainingEditor(p: { ctx: ICtx; depts: ITrainDept[]; dept: string
             const uid = r.id || (await userIdOf(ctx, r));
             if (!uid) throw new Error('계정 없음');
             await ctx.graph.sendOneOnOne(ctx.data.me.id, uid, trainingHtml({ t: s.t, kind: 'notice', name: r.name, from: ctx.myName, appName: ctx.appName, link: ctx.link(s.t.id) }));
+            noticed.current.add(`${s.t.id}|${r.email.toLowerCase()}`);
             sent++;
           } catch {
             failed.push(r.name);
@@ -260,7 +269,7 @@ export function TrainingEditor(p: { ctx: ICtx; depts: ITrainDept[]; dept: string
           {ctx.teachersErr ? `선생님 명단을 읽지 못했습니다(${ctx.teachersErr}). 명단이 있어야 대상·안내·독촉이 맞게 됩니다. ` : '선생님 명단을 읽는 중입니다. 잠시 기다려 주세요. '}
           {ctx.teachersErr && (
             <button type="button" className={styles.linkBtn} onClick={ctx.reloadTeachers}>
-              다시 읽기
+              다시 시도
             </button>
           )}
         </MessageBar>

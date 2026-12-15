@@ -7,7 +7,7 @@ import { shortName } from '../services/classify';
 import { loadWorkbook, sheetToRows } from '../services/excelSplit';
 import { HELP_SHEET } from '../services/newYearTemplate';
 import { saveBlob, XLSX_TYPE } from '../services/download';
-import { readJson, writeJson } from '../services/store';
+import { readJson, updateJson, writeJson } from '../services/store';
 import { audit } from '../services/audit';
 import { isTestEnv } from '../services/env';
 import { isoDate } from '../services/dates';
@@ -332,6 +332,7 @@ export function AdminAccounts(props: IProps): React.ReactElement {
     call,
     loadHistory: () => readJson<IAcctHistory>(graph, loc, ACCT_HISTORY_FILE),
     saveHistory: (h) => writeJson(graph, loc, ACCT_HISTORY_FILE, h),
+    updateHistory: (fn) => updateJson<IAcctHistory>(graph, loc, ACCT_HISTORY_FILE, fn),
     me,
     test,
     onProgress: (done, total) => setProgress({ done, total })
@@ -432,7 +433,7 @@ export function AdminAccounts(props: IProps): React.ReactElement {
       await Promise.all([loadRuns().catch(() => undefined), loadUsers().catch(() => undefined)]);
       setOpen(r.run.at);
     } catch (e) {
-      setNote({ ok: false, text: e instanceof Error ? e.message : friendlyError(e) });
+      setNote({ ok: false, text: friendlyError(e) });
       loadRuns().catch(() => undefined);
     } finally {
       setBusy(undefined);
@@ -465,7 +466,7 @@ export function AdminAccounts(props: IProps): React.ReactElement {
       await Promise.all([loadRuns().catch(() => undefined), loadUsers().catch(() => undefined)]);
       setOpen(run.at);
     } catch (e) {
-      setNote({ ok: false, text: e instanceof Error ? e.message : friendlyError(e) });
+      setNote({ ok: false, text: friendlyError(e) });
       loadRuns().catch(() => undefined);
     } finally {
       setBusy(undefined);
@@ -484,7 +485,7 @@ export function AdminAccounts(props: IProps): React.ReactElement {
       .then((a) => {
         if (!a.skuError && !a.groupError) setTplMsg({ ok: true, text: '그룹·라이선스를 읽을 수 있게 되었습니다. 지금 값을 채운 양식을 다시 받으면 그룹·라이선스 칸도 들어갑니다.' });
       })
-      .catch((e) => setNote({ ok: false, text: e instanceof Error ? e.message : friendlyError(e) }));
+      .catch((e) => setNote({ ok: false, text: friendlyError(e) }));
   };
 
   const downloadTemplate = async (filled: boolean): Promise<void> => {
@@ -514,7 +515,7 @@ export function AdminAccounts(props: IProps): React.ReactElement {
           : `'${acctTemplateName(false)}'을(를) 내려받았습니다. 적는 방법은 파일 안 '작성 방법' 시트에 있습니다.`
       });
     } catch (e) {
-      setTplMsg({ ok: false, text: `양식을 만들지 못했습니다. ${e instanceof Error ? e.message : friendlyError(e)}` });
+      setTplMsg({ ok: false, text: `양식을 만들지 못했습니다. ${friendlyError(e)}` });
     } finally {
       setTplBusy(undefined);
     }
@@ -601,7 +602,7 @@ export function AdminAccounts(props: IProps): React.ReactElement {
           messageBarType={MessageBarType.error}
           isMultiline
           styles={{ root: { marginBottom: 8 }, text: { wordBreak: 'keep-all' } }}
-          actions={<DefaultButton text="다시 읽기" onClick={() => loadUsers().catch(() => undefined)} />}
+          actions={<DefaultButton text="다시 시도" onClick={() => loadUsers().catch(() => undefined)} />}
         >
           {usersErr}
         </MessageBar>
@@ -858,7 +859,7 @@ export function AdminAccounts(props: IProps): React.ReactElement {
 
       <StepTitle>바꾼 기록</StepTitle>
       {runsErr && (
-        <MessageBar messageBarType={MessageBarType.error} isMultiline styles={{ text: { wordBreak: 'keep-all' } }} actions={<DefaultButton text="다시 읽기" onClick={() => loadRuns().catch(() => undefined)} />}>
+        <MessageBar messageBarType={MessageBarType.error} isMultiline styles={{ text: { wordBreak: 'keep-all' } }} actions={<DefaultButton text="다시 시도" onClick={() => loadRuns().catch(() => undefined)} />}>
           {runsErr}
         </MessageBar>
       )}

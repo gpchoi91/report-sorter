@@ -3,13 +3,16 @@ import { DefaultButton, Link, MessageBar, MessageBarType } from '@fluentui/react
 import { REMIND_LIST } from '../services/classChange';
 import { findRemindList, openRemindList } from '../services/remindList';
 import { ensureRemindColumns } from '../services/dutyRemind';
-import { isStatus } from '../services/graph';
+import { friendlyError, isStatus } from '../services/graph';
 import styles from './ReportSorter.module.scss';
 import { DATA_FOLDER, FILE_LABEL, IAppConfig, IAppData, configSheet, configuredFileUrl } from '../services/config';
 import { Graph } from '../services/graph';
 import { BACKUP_FOLDER } from '../services/processor';
 import { HOMONYM_GUIDE } from '../services/names';
 import { GRAPH_RUNBOOK_VERSION } from '../services/graphRunbook';
+import { ORIGIN_STALE_DAYS, ROLE_RECORD_FILE } from '../services/adminRecord';
+import { GUARD_FIELDS_TEXT } from '../services/roleGuard';
+import { GRANT_FILE } from '../services/classFileLock';
 import { PHOTO_FOLDER } from '../services/studentPhotos';
 
 interface IProps {
@@ -76,7 +79,7 @@ export function AdminFilesHelp({ data, graph, config }: IProps): React.ReactElem
           <li>
             {HOMONYM_GUIDE} 괄호 이름마다 반·담임 시트의 담임 이메일이 없으면 &apos;같은 이름 선생님&apos; 탭에서 계정을 연결합니다.
           </li>
-          <li>열 이름(첫 줄)은 바꾸지 마세요. 줄 순서나 다른 열은 자유롭게 바꿔도 됩니다. 고치면 앱을 새로 고침할 때 바로 반영됩니다.</li>
+          <li>열 이름(첫 줄)은 바꾸지 마세요. 줄 순서나 다른 열은 자유롭게 바꿔도 됩니다. 고치면 앱을 다시 열 때 바로 반영됩니다.</li>
         </ul>
         <p className={styles.muted}>
           지금 읽은 명단: 담임 {data.homerooms.length}명, 학생 {data.students.length}명
@@ -112,7 +115,7 @@ export function AdminFilesHelp({ data, graph, config }: IProps): React.ReactElem
             학생 사진을 쓰는 학교는 새 학년도 명단으로 바꾼 뒤 앱 설정 폴더의 &apos;{PHOTO_FOLDER}&apos; 안에 새 학년도 폴더(예: 2027)를 만들고 사진을 &apos;학번_이름.jpg&apos; 또는 &apos;학번.jpg&apos; 이름(새 학년도 학번, 예: 10101_홍길동.jpg 또는 10101.jpg)으로 끌어다 놓아 올립니다(테스트 주소는 &apos;{PHOTO_FOLDER}(테스트)&apos;). 학번과 이름 사이는 밑줄(_)로 잇습니다(띄어쓰기나 &apos;-&apos;로 이은 파일은 읽지 않음). 사진이 다른 학생에게 붙지 않도록 &apos;학번_이름.jpg&apos;로 올리기를 권합니다. 이름을 붙인 사진은 학생 시트의 이름과 같을 때만 보이고(이름 속 띄어쓰기는 상관없음), 같은 학번에 &apos;학번_이름.jpg&apos;가 하나라도 있으면 그 학번의 &apos;학번.jpg&apos;는 쓰지 않습니다. 그래서 파일 속 이름이 학생 시트와 다르면(오타·개명) 그 학생은 빈 칸으로 보이니 파일 이름을 고칩니다. 학기 중에는 전출생 사진은 바로 지우고, 반·학번이 바뀐 학생 사진은 새 학번으로 이름을 바꾸고, 전입생 사진은 &apos;학번_이름.jpg&apos;로 새로 올립니다. 학생이 개명하면 학생 시트 이름이 바뀔 때 사진 파일 이름도 같은 새 이름으로 바꿉니다. 앱은 읽기만 합니다. 폴더 권한은 선생님 그룹(지금은 &apos;01. 교직원 라이선스&apos;) 읽기, 관리자와 M365 간편 관리센터 담당자 편집입니다. 새 학년도 사진을 다 올린 뒤에는 지난 학년도 폴더를 졸업생 사진까지 통째로 지웁니다. 잠시 사진을 보이지 않게 하려면 학년도 폴더 이름을 바꿉니다(예: 2027 → 2027 쉼). 앱은 이름이 학년도 숫자와 똑같은 폴더만 읽으므로 10분쯤 뒤 사진이 보이지 않고, 이름을 되돌리면 다시 보입니다. 학교가 사진을 더 쓰지 않기로 하면 &apos;{PHOTO_FOLDER}&apos; 폴더를 안의 학년도 폴더째 모두 지우고, 사이트 휴지통과 두 번째 단계 휴지통(사이트 관리자에게 부탁)도 비웁니다. 앱은 사진을 지우지 않으니 사람이 SharePoint에서 지웁니다.
           </li>
           <li>
-            통합 자료로 바꿀 때는 운영 파일을 올리거나 바꾸기 전에 지금 운영 앱의 관리 › 실행기 자동 작업에서 &apos;학생 명단 맞추기&apos;를 끄고 저장합니다. 앱을 새 버전으로 올린 뒤 Azure 구독 소유자이면서 전역 관리자인 분이 &apos;자동 작업 다시 준비하기&apos;(v{GRAPH_RUNBOOK_VERSION})를 누르고 저장한 다음에야 학생 명단 맞추기를 다시 켭니다. 실행기가 예전 버전이면 관리 첫 화면 맨 위에 &apos;실행기가 예전 버전입니다&apos; 막대가 보입니다. 실행기에 옛 학생 파일이 저장되어 있으면 학생 명단 맞추기는 아무것도 고치지 않고 다시 저장하라고 알립니다.
+            통합 자료로 바꿀 때는 운영 파일을 올리거나 바꾸기 전에 지금 운영 앱의 관리 › 실행기 자동 작업에서 &apos;학생 명단 맞추기&apos;를 끄고 저장합니다. 앱을 새 버전으로 올린 뒤 Azure 구독 소유자이면서 전역 관리자인 분이 &apos;자동 작업 다시 준비하기&apos;(v{GRAPH_RUNBOOK_VERSION})를 누르고 저장한 다음에야 학생 명단 맞추기를 다시 켭니다. 실행기가 예전 버전이면 관리 첫 화면 맨 위에 &apos;실행기가 예전 버전입니다&apos; 막대가 보입니다. 실행기에 옛 학생 파일이 저장되어 있으면 학생 명단 맞추기는 아무것도 고치지 않고 다시 저장하라고 알립니다. v{GRAPH_RUNBOOK_VERSION} 실행기는 앱처럼 권한 명단 파일이 없으면 기본 관리자만 믿고, 지도 당번 선생님 명단 맞추기는 권한 명단 파일로 보호한 당번표 링크를 씁니다. 그래서 새 버전을 올린 뒤에는 담당자·권한에서 &apos;명단 옮기기 확인&apos;(이미 옮겼으면 &apos;지금 값으로 보호 시작&apos;, 당번표 링크·지도 당번 선생님을 새로 보호)을 먼저 누르고 그다음 &apos;자동 작업 다시 준비하기&apos;를 누릅니다. 권한 명단을 확인하기 전에는 실행기의 폴더 권한 맞추기가 사람을 더하기만 하고 빼지 않습니다.
           </li>
           <li>
             두 통합 자료는 &apos;{DATA_FOLDER}&apos; 폴더에 두고, 테스트 주소는 이름 뒤에 (테스트)가 붙은 폴더의 복사본을 씁니다. 예전 명단·시간표 파일은 그 자리에 그대로 두고, 앱은 그 파일과 연결되어 있지 않습니다(읽지도 쓰지도 않음). 그래서 통합 자료 하나가 깨지면 모든 선생님 앱의 명단·시간표가 멈춥니다. 고친 뒤에는 꼭 &apos;연결 확인&apos;을 누릅니다. 지도별 당번표 세 파일은 앱 설정 폴더 바로 아래 지금 자리에 그대로 둡니다.
@@ -121,14 +124,35 @@ export function AdminFilesHelp({ data, graph, config }: IProps): React.ReactElem
           <li>학년도 폴더와 반 폴더는 첫 보고서를 올릴 때 자동으로 생깁니다.</li>
         </ol>
 
-        <h4>5. 설정과 소스</h4>
+        <h4>4. 설정과 소스</h4>
         <ul>
           <li>
-            사이트 주소와 보고서 최상위 폴더는 소스의 <code>src/webparts/reportSorter/services/config.ts</code>(DEFAULT_CONFIG)에 있습니다. 파일 위치·관리자·담당자·기능 켜기/끄기는 이 관리 화면에서 바꾸며 앱 설정 폴더의 &apos;편의 기능 설정.json&apos;에 저장됩니다. 이 파일을 지우면 config.ts의 feedbackEmail({config.feedbackEmail})이 다시 관리자가 됩니다(잠김 대비).
+            사이트 주소와 보고서 최상위 폴더는 소스의 <code>src/webparts/reportSorter/services/config.ts</code>(DEFAULT_CONFIG)에 있습니다. 파일 위치·기능 켜기/끄기는 이 관리 화면에서 바꾸며 앱 설정 폴더의 &apos;편의 기능 설정.json&apos;에 저장됩니다.
             SharePoint 앱(sppkg) 버전은 테넌트 속성 <code>ReportSorterConfig</code>로 덮어쓸 수 있습니다.
           </li>
           <li>
+            관리자·담당자 명단은 같은 폴더의 &apos;{ROLE_RECORD_FILE}&apos;에 따로 저장됩니다. &apos;편의 기능 설정.json&apos;에 남은 명단은 사본일 뿐 권한을 주지 않습니다. 앱은 기본 관리자(config.ts의 feedbackEmail, 지금{' '}
+            {config.feedbackEmail || '없음'})가 저장한 버전부터 시작해 이미 믿은 관리자가 저장한 버전만 믿습니다. 담당자는 이 파일을 고칠 수 없어, 자기 명단을 넘기면 &apos;인수인계 요청&apos;으로 남고 관리자가
+            담당자·권한 맨 위에서 &apos;반영&apos;합니다(관리자 명단 바꾸기는 요청으로 받지 않음). 요청한 분 이름 옆에는 설정 파일 버전 기록의 &apos;고친 사람&apos;과 견준 결과가 붙고, 견주기 전이거나 다른 분이 고친 요청이면 &apos;반영&apos;이 꺼집니다. 이 기록도 틀릴 수 있으니 반영 전에 요청한 분께 한 번 확인합니다(반영 직전에 앱이 한 번 더 보고, 그사이 요청 내용이 바뀌었거나 다른 분이 마지막으로 바꿨거나 다시 확인하지 못했으면 반영하지 않고 까닭을 알림. 그때는 앱을 다시 열거나 잠시 뒤 다시 누름). {GUARD_FIELDS_TEXT}도 이 파일로 보호됩니다(&apos;지금 값으로 보호 시작&apos;, 보호할 칸이 새로 생긴 버전(예: 지도 당번 선생님)을 올린 뒤에는 한 번 더 누름). &apos;명단 옮기기 확인&apos;으로 이 파일의 값을 받을 때 지금 설정보다 넓은 값과 확인되지 않은 링크는 받지 않고 &apos;⚠ 권한 명단 파일에 적혀 있었지만 받지 않은 값&apos;으로 보여 줍니다. 그래서 이 파일을 지우거나 이름·자리를 바꾸지 말고, 앱
+            설정 문서 라이브러리의 버전 관리를 끄지 않습니다. 파일이 없거나 믿을 수 없으면 기본 관리자만 관리자가 되고, 기본 관리자가 담당자·권한에서 명단을 다시 저장합니다. 기본 관리자를 넘길 때는 ① 지금 기본 관리자가
+            &apos;다음 기본 관리자 정하기&apos; ② 새 분이 &apos;기본 관리자 인수 확인&apos; ③ 소스를 고쳐 다시 배포하고 실행기 자동 작업을 다시 저장 ④ 새 기본 관리자가 &apos;기본 관리자 넘기기가 끝났습니다&apos; 옆 &apos;명단 다시 저장&apos;을 누르는 순서를 지킵니다(그 뒤 &apos;넘기기 기록 지우기&apos;로 안내를 지움). ④를 누르면 앞 기본 관리자와 넘긴 날, 다음 기본 관리자를 정한 분이 권한 명단에 남아 다음 넘기기 뒤에도 끝난 날과 함께 유지되고, 넘기기 전에 남긴 연수증 &apos;확인&apos; 표시는 판정이 그대로입니다. 기본 관리자는 적어도 {ORIGIN_STALE_DAYS}일(약 4개월)마다, 늦어도 새 학년도 준비 때
+            담당자·권한에서 명단을 한 번 다시 저장합니다(오래되면 &apos;명단 다시 저장&apos; 단추가 보임).
+          </li>
+          <li>
+            관리자 기록 폴더의 &apos;{GRANT_FILE}&apos;은 앱이 파일 권한에 넣은 사람을 적어 두는 파일입니다. 지우지 마세요(지우면 연수증 파일에서는 손으로 넣은 권한도 앱이 넣은 것으로 보아 뺄 수 있고, 반별 학생 정보 파일에서는 처음 맞출 때처럼 이미 있던 분을 빼지 않고 &apos;반별로 남은 분&apos;으로 알려 옛 담임이 남을 수 있습니다. 지웠으면 사이트 휴지통에서 되살립니다). 관리자·간편 관리센터
+            담당자가 아닌 분이 적은 기록이면 그 파일들은 &apos;보류&apos;로 두고 아무도 빼지 않습니다(화면에 &apos;앱이 전에 넣었을 수 있는 분&apos;이 아직 열 수 있다는 안내가 뜨고, 관리자가 그 화면을 한 번 더 열면 지금 열어야 할 분이 아닌 분은 빠집니다. 일부러 넣은 분이면 그 뒤 &apos;액세스 관리&apos;에서 다시 넣습니다). 권한 명단을 믿을 수 없는 동안에는 파일 권한을 맞추지 않고 기다립니다. 반별 학생 정보 파일을 이 기록으로 처음 맞출 때(기록 파일이 아직 없을 때)만 기록에 줄이 없는 파일에 이미 열 수 있던 사람을 손으로 공유한 분으로 보아 빼지 않고, 결과를 정상으로 보이지 않으며 &apos;반별로 남은 분&apos;에 반마다 메일을 보여 주니, 담임과 확인해 필요 없는 분은 &apos;액세스 관리&apos;에서 뺍니다. 그 뒤에는 줄이 없는 반 파일의 사람을 앱이 넣은 분으로 보아 지금 담임·관리자가 아니면 빼고, 믿지 못하는 기록에 줄이 없으면 보류합니다. 기록을 저장하지 못하면 화면에 알립니다. 반별 학생 정보·연수증
+            파일에 남은 이 사이트에 붙은 팀의 구성원 그룹·사이트 구성원·방문자 그룹·&apos;모든 사람&apos;은 앱이 늘 빼고(다른 팀(Microsoft 365 그룹)은 두고 알림), 그 밖의 공유 링크·그룹이 남으면 결과가 정상으로 보이지 않으니 SharePoint &apos;액세스 관리&apos;에서 지웁니다.
+          </li>
+          <li>
             웹 버전의 로그인 앱(Entra) ID는 <code>web/public/app-config.json</code>에 있습니다. 소스: GitHub 저장소 <code>gpchoi91/report-sorter</code>.
+          </li>
+          <li>
+            웹 버전의 채널 기능(주간 계획·학적변동·시험 감독 채널 올리기, 알림 채널 고르기)은 처음 쓸 때 ChannelMessage.Send·Team.ReadBasic.All·Channel.ReadBasic.All 확인 창을 띄웁니다. 선생님이 두 번 거절하거나 창을 닫으면 앱은 까닭을 단정하지 않고 멈추며, 앱을
+            닫았다 다시 열기 전까지 창을 다시 띄우지 않습니다. &apos;채널 기능에 필요한 권한을 학교 관리자가 승인해야 합니다&apos;는 관리자 승인 필요 오류가 실제로 왔을 때만 나옵니다. 그때 Entra 관리 센터 › 앱 등록 › 모든 애플리케이션에서 위 클라이언트 ID로 찾은 앱
+            › API 사용 권한에서 세 권한에 &apos;관리자 동의 허용&apos;을 누릅니다(미리 해 두면 창이 뜨지 않음). 채널이 아닌 추가 권한 창을 닫았으면 같은 단추를 다시 누르면 됩니다.
+          </li>
+          <li>
+            한 기능 화면에서 예상하지 못한 오류가 나면 그 화면에 한국어 안내와 &apos;🔄 다시 열기&apos; 카드가 뜨고, 오류 원문은 접힌 &apos;관리자용 자세히&apos; 안에 있습니다. 선생님이 알려 오면 그 안의 글도 함께 받아 봅니다.
           </li>
           <li>
             ✨ Copilot 버튼은 Microsoft 365 Copilot 라이선스가 있는 교사만 쓸 수 있고, Entra 앱에 Copilot 권한 7가지(Sites.Read.All, Mail.Read,
@@ -136,7 +160,7 @@ export function AdminFilesHelp({ data, graph, config }: IProps): React.ReactElem
           </li>
           <li>
             채팅 보내기의 1:1 대화는 위임 권한 Chat.Read, 📅 모임 예약(모임 만들기·Outlook 바쁜 시간 보기)은 위임 권한 Calendars.ReadWrite, 학교 학사력 바로 읽기(모든 선생님의 이번 주 학사일정·당번 비고·아침 채팅)와 ⚙️ 관리 › 학사력 일정 넣기·되돌리기는 위임 권한 Calendars.ReadWrite.Shared(관리자 동의 필요. 학사력 계정이 전 교직원에게 일정을 공유해 두어야 하고, 읽는 분은 보기·넣는 분은 편집 권한), 1:1 대화의 내 메시지 삭제와 Teams 안 읽음 숫자 지우기(앱에서 읽으면 Teams에서도 읽음 처리)는 위임 권한 Chat.ReadWrite가 필요합니다. Entra 관리 센터 › 앱 등록 ›
-            이 앱 › API 권한 › 권한 추가 › Microsoft Graph › 위임된 권한에서 추가하고 &apos;관리자 동의 허용&apos;을 한 번 누르면 선생님들은 따로 할 일이 없습니다.
+            모든 애플리케이션에서 위 클라이언트 ID로 찾은 앱 › API 사용 권한 › 권한 추가 › Microsoft Graph › 위임된 권한에서 추가하고 &apos;관리자 동의 허용&apos;을 한 번 누르면 선생님들은 따로 할 일이 없습니다.
           </li>
         </ul>
       </div>
@@ -170,6 +194,9 @@ const FLOW_EXPR: { k: string; where: string; v: string }[] = [
 const FLOW_TREE = `예약 알림 보내기
 ├ ① 반복: 1주, 월~금, 서울, 6~18시, 0·10·20·30·40·50분  (설정: 동시성 1)
 ├ ② SharePoint 항목 가져오기: '예약 알림' 목록, 필터 = 오늘·안 보냄
+│    · 고급 옵션 › 상위 개수(Top Count) = 5000
+│    · 설정 › 페이지 매김 켜기, 임계값 = 5000  ← 안 켜면 100건만 읽어 나머지는 그날 안 감
+│    · 목록 설정 › 인덱싱된 열에 '알림 날'(NotifyDate) 더하기(목록이 커져도 빨리 읽게)
 └ ③ 각각에 적용
    └ 조건 A: 보낼 시간이 됐나?
       └ 예
@@ -196,7 +223,7 @@ export function AdminAutomation({ graph, config }: IProps): React.ReactElement {
       setListState({ url: l.webUrl, made: !found, name: l.name, id: l.id });
     } catch (e) {
       setListState({
-        error: isStatus(e, 403) ? '목록을 만들 권한이 없습니다. 사이트 소유자 계정으로 시도해 주세요.' : (e as Error).message
+        error: isStatus(e, 403) ? '목록을 만들 권한이 없습니다. 사이트 소유자 계정으로 시도해 주세요.' : friendlyError(e)
       });
     }
   };
@@ -211,7 +238,7 @@ export function AdminAutomation({ graph, config }: IProps): React.ReactElement {
       await graph.sp(config.siteUrl, 'POST', `web/lists(guid'${st.id}')`, { Title: REMIND_LIST }, { 'IF-MATCH': '*', 'X-HTTP-Method': 'MERGE' });
       setListState({ ...st, busy: false, name: REMIND_LIST, renamed: true });
     } catch (e) {
-      setListState({ ...st, busy: false, error: `이름을 바꾸지 못했습니다(${(e as Error).message}). 목록 열기 › ⚙ › 목록 설정 › 목록 이름, 설명 및 탐색에서 바꿔 주세요.` });
+      setListState({ ...st, busy: false, error: `이름을 바꾸지 못했습니다(${friendlyError(e)}). 목록 열기 › ⚙ › 목록 설정 › 목록 이름, 설명 및 탐색에서 바꿔 주세요.` });
     }
   };
   const copy = (k: string, v: string): void => {
@@ -227,6 +254,9 @@ export function AdminAutomation({ graph, config }: IProps): React.ReactElement {
       <p>
         수업 변경 당일 알림, 지도 당번 알림, 오늘 한눈에 아침 채팅, 시험 감독 알림은 모두 사이트의 <b>&apos;{REMIND_LIST}&apos; 목록</b>에 보낼 날짜·시간·받는 곳·메시지를 적어 둡니다. 흐름{' '}
         <b>&apos;예약 알림 보내기&apos;</b> 하나가 평일 10분마다 보낼 시간이 된 줄을 1:1 채팅이나 채널로 보냅니다.
+      </p>
+      <p className={styles.muted}>
+        흐름은 평일 6시부터 18시 50분까지만 돕니다. 그래서 오늘 알림은 18시 40분까지 건 것만 그날 가고, 토요 등교 같은 주말 당번의 당일 아침 알림은 앞 평일에 갑니다.
       </p>
       <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', margin: '6px 0' }}>
         <span>
@@ -301,7 +331,8 @@ export function AdminAutomation({ graph, config }: IProps): React.ReactElement {
             <b>반복</b>: 간격 1주, 요일 월~금, 표준 시간대 <b>(UTC+09:00) 서울</b>, 시간 <b>6~18</b> 모두, 분 <b>0, 10, 20, 30, 40, 50</b>. ⋯ › 설정 › <b>동시성 제어 켜기, 1</b>.
           </li>
           <li>
-            <b>SharePoint › 항목 가져오기</b>: 사이트 {config.siteUrl}, 목록 &apos;{listState.name || REMIND_LIST}&apos;, 필터 쿼리 = 위 표의 필터 쿼리.
+            <b>SharePoint › 항목 가져오기</b>: 사이트 {config.siteUrl}, 목록 &apos;{listState.name || REMIND_LIST}&apos;, 필터 쿼리 = 위 표의 필터 쿼리. 고급 옵션 › <b>상위 개수 5000</b>, ⋯ › 설정 ›{' '}
+            <b>페이지 매김 켜기, 임계값 5000</b>(안 켜면 100건까지만 읽어 나머지 알림이 그날 가지 않음). 목록 설정 › 인덱싱된 열에 <b>NotifyDate</b>를 더합니다.
           </li>
           <li>
             <b>각각에 적용</b>(value) 안에 <b>조건 A</b>(시간 조건 = true). 아래는 모두 조건 A의 <b>예</b> 쪽에 넣고, 아니요 쪽은 비워 둡니다.

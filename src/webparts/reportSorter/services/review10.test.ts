@@ -1,7 +1,5 @@
 // 검토 10회차 고침(K1~K6) 되풀이 시험. 이름·계정·학번은 모두 지어낸 것이다
 jest.mock('uuid', () => ({ v4: () => `u${Math.random().toString(16).slice(2)}` }));
-import * as fs from 'fs';
-import * as path from 'path';
 import { GRAPH_RUNBOOK_VERSION, graphRunbookScript } from './graphRunbook';
 import { ROSTER_OLD_RUNNER_TEXT, ROSTER_OLD_TEXT, ROSTER_RUNBOOK_VERSION } from './graphRunner';
 import { mergeEnrollSheet, midEnrollBlock, uploadEnrollYears } from './midYear';
@@ -9,6 +7,7 @@ import { rosterYearOf } from './myClass';
 import { senCarryText } from './newYear';
 import { enrollSheetYear } from './timetable';
 import { YEAR_STEPS } from './yearChecklist';
+import { resultText } from '../components/AdminGraphRunner';
 
 const ps = graphRunbookScript();
 const fn = (name: string): string => {
@@ -38,8 +37,10 @@ describe('K1 실행기: 명단 학년도 표시가 없으면 파일로 명단 �
     expect(at).toBeLessThan(tr.indexOf("'insert row'"));
     // 멈출 때 무엇으로 정했는지 남기고 화면이 보인다
     expect(tr).toContain('rosterYear = $ry; rosterYearFrom = $ryFrom; waitOldRoster = $true');
-    const ui = fs.readFileSync(path.join(__dirname, '../../../..', 'src/webparts/reportSorter/components/AdminGraphRunner.tsx'), 'utf8');
-    expect(ui).toContain("r.rosterYearFrom === 'msAccount' ? '(MS 계정 앞자리로 봄)'");
+    // 실행 기록 글에 무엇으로 정했는지 보인다(화면 글을 만드는 함수로 확인)
+    expect(resultText('roster', { ok: true, waitOldRoster: true, rosterYear: 2026, year: 2027, rosterYearFrom: 'msAccount' } as never)).toContain('(MS 계정 앞자리로 봄)');
+    expect(resultText('roster', { ok: true, waitOldRoster: true, rosterYear: 2026, year: 2027, rosterYearFrom: 'enrollSheet' } as never)).toContain('(수강 시트 학년도로 봄)');
+    expect(resultText('roster', { ok: true, waitOldRoster: true, rosterYear: 2026, year: 2027 } as never)).not.toContain('로 봄)');
   });
   it('학생 시트는 한 번만 읽는다', () => {
     expect(tr.split("Wb-Used $rf ([string]$rf.sheet) 'roster'").length - 1).toBe(2);
@@ -66,12 +67,15 @@ describe('K1 실행기: 명단 학년도 표시가 없으면 파일로 명단 �
     expect(/[^ -~\r\n\t]/.test(ps)).toBe(false);
   });
   it('버전 17과 체크리스트', () => {
-    expect(GRAPH_RUNBOOK_VERSION).toBe(17);
+    expect(GRAPH_RUNBOOK_VERSION).toBe(23);
     expect(ROSTER_RUNBOOK_VERSION).toBe(17);
-    expect(ps).toContain('RS_RUNBOOK_VERSION=17');
+    expect(ps).toContain('RS_RUNBOOK_VERSION=23');
     const all = JSON.stringify(YEAR_STEPS);
     expect(all).not.toContain('v16');
-    expect(all).toContain('(v17)');
+    // 2회차 인수인계: 낡은 '(v17)' 대신 지금 실행 프로그램 버전(v18), 명단 맞추기 동작은 'v17부터'
+    expect(all).not.toContain('(v17)');
+    expect(all).toContain(`(v${GRAPH_RUNBOOK_VERSION})`);
+    expect(all).toContain('실행 프로그램 v17부터는');
     expect(all).toContain('학생 시트 MS 계정 앞자리');
     expect(all).toContain("3월이 되어도 명단이 아직 지난 학년도이면 켜 두어도 맞추지 않습니다");
   });

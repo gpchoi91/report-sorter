@@ -17,6 +17,7 @@ import {
   recvFile
 } from './setukAsk';
 import { attendHtml } from './myClass';
+import { featureTabs } from './guides';
 import * as util from 'util';
 
 // jest 환경에 없을 수 있어 Node 것을 씀
@@ -85,7 +86,26 @@ function fake(o: { failUpload?: (rel: string) => Error | undefined; failList?: E
         log.push(`delete:${k.slice(k.lastIndexOf('/') + 1)}`);
         return undefined;
       }
+      // 판과 함께 읽기(readJsonTagged): 내용 받기
+      const c = /\/items\/([^/?]+)\/content$/.exec(p);
+      if (method === 'GET' && c) {
+        const k = Object.keys(files).find((x) => files[x].item.id === c[1]);
+        if (!k) throw new GraphError(404, 'gone');
+        const e = o.failDownload && o.failDownload(files[k].item.name);
+        if (e) throw e;
+        return files[k].buf;
+      }
       throw new Error('모르는 요청 ' + method + ' ' + p);
+    },
+    // 판을 보고 쓰기(writeJsonIf): 이 가짜에는 판이 없어 그대로 바꿔 쓴다
+    replaceContent: async (_d: string, id: string, data: ArrayBuffer): Promise<IDriveItem> => {
+      const k = Object.keys(files).find((x) => files[x].item.id === id);
+      if (!k) throw new GraphError(404, 'gone');
+      const e = o.failUpload && o.failUpload(k);
+      if (e) throw e;
+      files[k] = { item: files[k].item, buf: data };
+      log.push(`upload:${files[k].item.name}`);
+      return files[k].item;
     },
     getItemByPath: async (): Promise<IDriveItem | undefined> => undefined
   };
@@ -486,8 +506,10 @@ describe('세특 부탁 채팅 글·화면', () => {
   const read = (p: string): string => fs.readFileSync(path.join(__dirname, '../../../../src/webparts/reportSorter', p), 'utf8');
   it('알림 보내기는 실제로 보낸 분만 기록에 넣고, 다시 보내면 받는 분만 더함', () => {
     const src = read('components/MyClassNotify.tsx');
-    expect(src).toMatch(/sentNow\.push\(t\)/);
-    expect(src).toMatch(/saveAsks\(sentNow, mySig\)/);
+    expect(src).toMatch(/sentNow\.push\(f\.t\)/);
+    // 기록은 보낸 때 내용(사본)으로만(C-3: 보낸 뒤 화면을 바꿔도 다른 내용이 기록되지 않게)
+    expect(src).toMatch(/const r = await saveAsks\(snap\)/);
+    expect(src).toMatch(/joinAskSnapshot\(cur, snap\)/);
     expect(src).toMatch(/mergeAsk\(old, a\)/);
   });
   it('처음 화면 맨 위 세특 부탁 칸(오늘 한눈에를 접거나 꺼도 보임, 받았을 때만)', () => {
@@ -497,7 +519,8 @@ describe('세특 부탁 채팅 글·화면', () => {
   });
   it('우리 반에 세특 부탁 현황 탭', () => {
     expect(read('components/MyClassView.tsx')).toMatch(/tab === 'asks' && <MyClassAsks/);
-    expect(read('services/guides.ts')).toMatch(/key: 'asks', name: '세특 부탁 현황'/);
+    // 탭 이름은 기본 탭 목록에서(관리자가 이름을 안 바꿨을 때) 그대로 보인다(R2C-18: 소스 글자 대신 동작)
+    expect(featureTabs('myclass').find((t) => t.key === 'asks')).toEqual({ key: 'asks', name: '세특 부탁 현황' });
   });
 });
 
@@ -557,12 +580,14 @@ describe('검토 1회차 보강: 학년도·주소 둘·반 확인·다시 보�
   });
   it('알림 화면은 같은 이름 선생님을 기록에서 빼고, 다시 열어도 같은 학생 부탁을 찾아 이어 씀', () => {
     const src = fs.readFileSync(path.join(__dirname, '../../../../src/webparts/reportSorter/components/MyClassNotify.tsx'), 'utf8');
-    expect(src).toMatch(/sentNow\.filter\(\(t\) => !\(t\.shared > 0\)\)/);
+    expect(src).toMatch(/shared: t\.shared/);
+    expect(src).toMatch(/asksFromSnapshot\(snap, new Date\(\)\)/);
     expect(src).toMatch(/asksRef\.current\[k\] \|\| findOld\(a\)/);
   });
-  it('처음 화면 칸은 읽기 실패 때 숨기고 두 주소로 찾음', () => {
+  it('처음 화면 칸은 읽기 실패 때 숨기지 않고 다시 시도 줄을 보이며(2회차 C-16) 두 주소로 찾음', () => {
     const src = fs.readFileSync(path.join(__dirname, '../../../../src/webparts/reportSorter/components/SetukAskBox.tsx'), 'utf8');
-    expect(src).toMatch(/if \(err\) return null/);
+    expect(src).not.toMatch(/if \(err\) return null/);
+    expect(src).toMatch(/불러오지 못했습니다[\s\S]*다시 시도/);
     expect(src).toMatch(/\.mine\(\[email, alt\], currentSchoolYear\(\)\)/);
   });
 });

@@ -2244,6 +2244,10 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
   .arrangeBtns { flex-wrap: nowrap; }
 }
 .arrangeWarn { color: var(--rs-warn, #8a5300); font-weight: 600; }
+// 설정 파일 고치기 결과(R3U-2): 성공 초록·실패 빨강, 한 줄을 다 쓴다
+.fixOk, .fixBad { flex: 1 1 100%; font-weight: 600; word-break: keep-all; overflow-wrap: anywhere; }
+.fixOk { color: var(--rs-ok); }
+.fixBad { color: var(--rs-bad); }
 .arrangeBtns { display: inline-flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }
 .arrangeDone { white-space: nowrap; flex: none; background: var(--rs-accent); color: #fff; border-color: var(--rs-accent); font-weight: 600; }
 .dark .arrangeDone { background: #5b5fc7; border-color: #5b5fc7; color: #fff; }

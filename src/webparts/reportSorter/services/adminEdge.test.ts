@@ -6,6 +6,7 @@ import { adminList, clampText, effectiveAdmins, featureState, isAdmin, nameOnlyA
 import * as fs from 'fs';
 import * as path from 'path';
 import { mergeChanged } from './store';
+import { stripRoles } from './adminRecord';
 import { featureName } from './guides';
 import { targetDay } from './today';
 import { digestDates, digestHtml } from './todayDigest';
@@ -53,10 +54,41 @@ class FakeGraph {
     this.writes.push(rel);
     this.files.set(rel, new TextDecoder().decode(buf));
   }
-  async childAt(_d: string, _f: string, rel: string): Promise<{ id: string; name: string; webUrl: string } | undefined> {
+  /** 파일 판(eTag): 저장할 때마다 바뀐다(If-Match 확인, N-3) */
+  public tags = new Map<string, number>();
+  /** 다음 쓰기 바로 앞에 한 번 부르는 함수(그사이 다른 분이 저장한 상황) */
+  public beforeWrite: (() => void) | undefined;
+  private put(rel: string, text: string): { id: string; eTag: string } {
+    this.writes.push(rel);
+    this.files.set(rel, text);
+    this.tags.set(rel, (this.tags.get(rel) || 0) + 1);
+    return { id: rel, eTag: `"${this.tags.get(rel)}"` };
+  }
+  async childAt(_d: string, _f: string, rel: string): Promise<{ id: string; name: string; webUrl: string; eTag?: string } | undefined> {
     await tick();
     const has = Array.from(this.files.keys()).some((k) => k.indexOf(`${rel}/`) === 0 || k === rel);
-    return has ? { id: rel, name: rel, webUrl: '' } : undefined;
+    return has ? { id: rel, name: rel, webUrl: '', eTag: `"${this.tags.get(rel) || 0}"` } : undefined;
+  }
+  async replaceContent(_d: string, itemId: string, buf: ArrayBuffer, ifMatch?: string): Promise<{ id: string; eTag: string }> {
+    await tick();
+    const e = this.fail('write', itemId);
+    if (e) throw e;
+    const hook = this.beforeWrite;
+    this.beforeWrite = undefined;
+    if (hook) hook();
+    if (!this.files.has(itemId)) throw status(404, 'itemNotFound');
+    if (ifMatch && ifMatch !== `"${this.tags.get(itemId) || 0}"`) throw status(412, 'preconditionFailed');
+    return this.put(itemId, new TextDecoder().decode(buf));
+  }
+  async uploadIn(_d: string, _f: string, rel: string, buf: ArrayBuffer, conflict: string): Promise<{ id: string; eTag: string }> {
+    await tick();
+    const e = this.fail('write', rel);
+    if (e) throw e;
+    const hook = this.beforeWrite;
+    this.beforeWrite = undefined;
+    if (hook) hook();
+    if (conflict === 'fail' && this.files.has(rel)) throw status(409, 'nameAlreadyExists');
+    return this.put(rel, new TextDecoder().decode(buf));
   }
   async listChildren(_d: string, id: string): Promise<{ id: string; name: string; webUrl: string }[]> {
     await tick();
@@ -77,6 +109,14 @@ class FakeGraph {
   }
   async call<T>(method: string, path: string, body?: unknown): Promise<T> {
     await tick();
+    const content = /^\/drives\/D\/items\/(.+)\/content$/.exec(path);
+    if (method === 'GET' && content) {
+      const e = this.fail('read', content[1]);
+      if (e) throw e;
+      const v = this.files.get(content[1]);
+      if (v === undefined) throw status(404, 'itemNotFound');
+      return enc(v) as unknown as T;
+    }
     if (method === 'GET' && path.indexOf('/items?') > 0) {
       const m = path.match(/NotifyDate eq '([^']+)'/);
       return { value: this.items.filter((i) => !m || i.fields.NotifyDate === m[1]) } as unknown as T;
@@ -113,7 +153,8 @@ function adminSession(g: FakeGraph): CfgMod {
 async function openAs(g: FakeGraph): Promise<{ mod: CfgMod; settings: IAppSettings }> {
   const mod = adminSession(g);
   const cur = JSON.parse(g.files.get(FILE) || '{}') as IAppSettings;
-  await mod.saveSettings(asGraph(g), { settingsLoc: LOC }, cur); // 기준값 맞추기(내용 변화 없음)
+  // 기준값 맞추기(내용 변화 없음). 명단 칸은 권한 명단을 읽기 전이라 저장 대상이 아니므로 빼고 맞춘다
+  await mod.saveSettings(asGraph(g), { settingsLoc: LOC }, stripRoles(cur));
   return { mod, settings: JSON.parse(g.files.get(FILE) || '{}') as IAppSettings };
 }
 const read = (g: FakeGraph): IAppSettings => JSON.parse(g.files.get(FILE) || '{}') as IAppSettings;
@@ -126,10 +167,35 @@ describe('admin 회귀: 설정 동시 저장(덮어쓰기)', () => {
     const A = await openAs(g);
     const B = await openAs(g);
     await A.mod.saveSettingsAs(asGraph(g), { settingsLoc: LOC, ...me('a@x') }, { ...A.settings, notice: { text: '공지' } }, 'notice', 'A');
-    await B.mod.saveSettingsAs(asGraph(g), { settingsLoc: LOC, ...me('b@x') }, { ...B.settings, enrollment: { managers: [{ name: 'm' }] } }, 'enrollment.managers', 'B');
+    await B.mod.saveSettingsAs(asGraph(g), { settingsLoc: LOC, ...me('b@x') }, { ...B.settings, enrollment: { channel: { teamId: 't', channelId: 'c' } } } as IAppSettings, 'enrollment.channel', 'B');
     const f = read(g);
     expect(f.notice && f.notice.text).toBe('공지');
-    expect(f.enrollment && f.enrollment.managers).toHaveLength(1);
+    expect(f.enrollment && (f.enrollment as { channel?: unknown }).channel).toBeDefined();
+  });
+
+  it('그사이 다른 분이 저장해 판이 바뀌면(412) 다시 읽어 합친 뒤 저장한다(N-3)', async () => {
+    const g = new FakeGraph();
+    g.files.set(FILE, JSON.stringify({ notice: { text: '원래' } }));
+    const A = await openAs(g);
+    // A가 읽은 뒤 쓰기 직전에 다른 분이 texts를 저장
+    g.beforeWrite = () => {
+      g.files.set(FILE, JSON.stringify({ notice: { text: '원래' }, texts: { names: { duty: '다른 분' } } }));
+      g.tags.set(FILE, (g.tags.get(FILE) || 0) + 1);
+    };
+    await A.mod.saveSettingsAs(asGraph(g), { settingsLoc: LOC, ...me('a@x') }, { ...A.settings, notice: { text: 'A 공지' } }, 'notice', 'A');
+    const f = read(g);
+    expect(f.notice!.text).toBe('A 공지');
+    expect(f.texts && f.texts.names && f.texts.names.duty).toBe('다른 분');
+  });
+
+  it('권한 명단을 읽기 전(앱 자료를 읽지 않음)에는 관리자·담당자 명단을 설정 파일에 쓰지 않는다', async () => {
+    const g = new FakeGraph();
+    g.files.set(FILE, JSON.stringify({ admins: [{ name: 'a', email: 'a@x' }] }));
+    const A = await openAs(g);
+    await expect(
+      A.mod.saveSettingsAs(asGraph(g), { settingsLoc: LOC, ...me('a@x') }, { ...A.settings, enrollment: { managers: [{ name: 'm', email: 'm@x' }] } }, 'enrollment.managers', 'A')
+    ).rejects.toThrow(/명단/);
+    expect(read(g).enrollment).toBeUndefined();
   });
 
   it('기능 켜기·끄기: 관리자 A가 duty를, B가 rooms를 바꿔 저장해도 둘 다 남는다(바꾼 기능만 적고 키 단위로 합침)', async () => {
@@ -144,24 +210,6 @@ describe('admin 회귀: 설정 동시 저장(덮어쓰기)', () => {
     expect(f.duty.mode).toBe('all');
     expect(f.rooms.mode).toBe('all');
     expect(f.upload.mode).toBe('all');
-  });
-
-  it('관리자 목록: 한 사람은 빼고 다른 사람은 넣으면 각자 차이만 반영', async () => {
-    const g = new FakeGraph();
-    g.files.set(FILE, JSON.stringify({ admins: [{ name: 'a', email: 'a@x' }, { name: 'z', email: 'z@x' }] }));
-    const A = await openAs(g);
-    const B = await openAs(g);
-    await A.mod.saveSettingsAs(asGraph(g), { settingsLoc: LOC, ...me('a@x') }, { ...A.settings, admins: [{ name: 'a', email: 'a@x' }] }, 'admins', 'A');
-    await B.mod.saveSettingsAs(asGraph(g), { settingsLoc: LOC, ...me('b@x') }, { ...B.settings, admins: [{ name: 'a', email: 'a@x' }, { name: 'z', email: 'z@x' }, { name: 'Y', email: 'y@x' }] }, 'admins', 'B');
-    expect((read(g).admins || []).map((p) => p.email)).toEqual(['a@x', 'y@x']);
-  });
-
-  it('관리자를 0명으로 저장하려 하면 거절한다', async () => {
-    const g = new FakeGraph();
-    g.files.set(FILE, JSON.stringify({ admins: [{ name: 'a', email: 'a@x' }] }));
-    const A = await openAs(g);
-    await expect(A.mod.saveSettingsAs(asGraph(g), { settingsLoc: LOC, ...me('a@x') }, { ...A.settings, admins: [] }, 'admins', 'A')).rejects.toThrow(/한 명 이상/);
-    expect(read(g).admins).toHaveLength(1);
   });
 
   it('mergeChanged: 객체는 키 단위로 합치고 배열은 통째로 바꾼다', () => {
@@ -206,18 +254,6 @@ describe('admin 회귀: 설정 동시 저장(덮어쓰기)', () => {
       { name: '다', email: 'd@x' },
       { name: '나' }
     ]);
-  });
-
-  it('관리자 목록: A가 X를 넣고 B가 Y를 넣어 동시에 저장하면 둘 다 남는다', async () => {
-    const g = new FakeGraph();
-    g.files.set(FILE, JSON.stringify({ admins: [{ name: 'a', email: 'a@x' }] }));
-    const A = await openAs(g);
-    const B = await openAs(g);
-    const base = [{ name: 'a', email: 'a@x' }];
-    await A.mod.saveSettingsAs(asGraph(g), { settingsLoc: LOC, ...me('a@x') }, { ...A.settings, admins: base.concat({ name: 'X', email: 'x@x' }) }, 'admins', 'A');
-    await B.mod.saveSettingsAs(asGraph(g), { settingsLoc: LOC, ...me('b@x') }, { ...B.settings, admins: base.concat({ name: 'Y', email: 'y@x' }) }, 'admins', 'B');
-    const emails = (read(g).admins || []).map((p) => p.email);
-    expect(emails).toEqual(expect.arrayContaining(['x@x', 'y@x']));
   });
 
   it('texts(타일 이름 vs 설명 고치기) 동시 저장: 둘 다 남는다', async () => {
@@ -921,12 +957,7 @@ describe('admin 회귀: 2회차 화면 문구(C7·I2·C6·C14)', () => {
     expect(home).toContain('관리자 목록에 이름만 적혀 있어 관리 권한을 확인하지 못했습니다. 다른 관리자에게 이메일로 다시 지정해 달라고 해 주세요.');
     expect(home).toContain('effectiveAdmins(props.config, data.settings)');
   });
-  it('관리자 바꾸기: 저장 뒤 실제 권한으로 자기 제외 경고, 이름만 항목은 "적용되지 않습니다"', () => {
-    const mp = comp('ManagerPicker.tsx');
-    expect(mp).toContain('isAdmin(config, { me: data.me, settings: props.apply(data.settings, list) })');
-    expect(mp).toContain('이메일이 없어 관리자로 적용되지 않습니다');
-    expect(mp).not.toContain('같은 이름 선생님이 없을 때만');
-  });
+  // 관리자 바꾸기 경고 문구는 roles.pickerWarning의 동작 시험으로 옮김(adminRecord.test.ts '3회차', R2C-18)
   it('C14 README의 testGuard 설명은 "(테스트)로 끝나는 폴더 안"', () => {
     const readme = fs.readFileSync(path.join(__dirname, '../../../../README.md'), 'utf8');
     expect(readme).toContain('폴더 이름이 `(테스트)`로 끝나는 폴더 안');

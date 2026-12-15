@@ -182,14 +182,17 @@ describe('I9 실행기: 설정 못 읽음 기록은 한 번만, 설정 폴더 �
   });
 });
 
-describe('I10 실행기 버전(10회차 K1부터 v17)', () => {
-  it('두 버전이 17이고 체크리스트가 지금 버전을 말한다', () => {
-    expect(GRAPH_RUNBOOK_VERSION).toBe(17);
+describe('I10 실행기 버전(10회차 K1부터 v17, 2.4.x 권한 명단 v19~v23)', () => {
+  it('학생 명단 맞추기는 17부터, 실행 프로그램은 20이고 체크리스트가 명단 맞추기 버전을 말한다', () => {
+    expect(GRAPH_RUNBOOK_VERSION).toBe(23);
     expect(ROSTER_RUNBOOK_VERSION).toBe(17);
     const all = JSON.stringify(YEAR_STEPS);
     expect(all).not.toContain('v14');
     expect(all).not.toContain('v15');
+    // 2회차 인수인계: '자동 작업 다시 준비하기'는 지금 실행 프로그램 버전을 말하고, 명단 맞추기는 'v17부터'로 말한다
     expect(all).toContain(`(v${GRAPH_RUNBOOK_VERSION})`);
+    expect(all).not.toContain(`(v${ROSTER_RUNBOOK_VERSION})`);
+    expect(all).toContain(`v${ROSTER_RUNBOOK_VERSION}부터`);
     expect(graphRunbookScript()).toContain(`RS_RUNBOOK_VERSION=${GRAPH_RUNBOOK_VERSION}`);
   });
 });

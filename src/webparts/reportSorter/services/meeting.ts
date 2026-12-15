@@ -112,8 +112,9 @@ export function draftProblem(d: IMeetingDraft, now: Date = new Date()): string |
   if (isNaN(s)) return '시작 시각을 골라 주세요.';
   if (!(d.minutes > 0)) return '모임 시간을 골라 주세요.';
   if (d.minutes > 24 * 60) return '모임 시간은 하루(24시간)까지입니다.';
+  // 일정은 한국 시각(KST)으로 만들므로 '지난 시각'도 한국 시각으로 따진다(M-43: 기기 시간대가 달라도 같게)
   const [y, m, day] = d.date.split('-').map(Number);
-  if (new Date(y, m - 1, day, 0, s).getTime() < now.getTime() - 60000) return '이미 지난 시각입니다.';
+  if (Date.UTC(y, m - 1, day, 0, s) - 9 * 3600 * 1000 < now.getTime() - 60000) return '이미 지난 시각입니다.';
   return undefined;
 }
 
@@ -203,7 +204,7 @@ export function calendarErr(e: unknown): string {
   if (/MailboxNotEnabled|ErrorNonExistentMailbox|mailbox is either inactive/i.test(`${code} ${m}`))
     return `지금 로그인한 계정에 Outlook 메일함이 없어 일정을 쓸 수 없습니다. 평소 쓰는 계정(메일함이 있는 계정)으로 로그인해 주세요. (${m})`;
   if (isStatus(e, 403) || isStatus(e, 401) || /consent|AADSTS65001|AADSTS90094|interaction_required|Forbidden|InsufficientPrivileges|ErrorAccessDenied/i.test(m))
-    return `일정을 다룰 권한이 없습니다. 관리자가 Entra 관리 센터 › 앱 등록 › '대진고 편의 기능' › API 권한에 Microsoft Graph 위임 권한 Calendars.ReadWrite를 추가하고 '관리자 동의'를 눌러 주세요. 그 뒤 앱을 완전히 닫았다 다시 열어 주세요. (${m})`;
+    return `일정을 다룰 권한이 없습니다. 관리자가 Entra 관리 센터 › 앱 등록 › 모든 애플리케이션에서 웹 버전이 로그인하는 앱 › API 권한에 Microsoft Graph 위임 권한 Calendars.ReadWrite를 추가하고 '관리자 동의'를 눌러 주세요. 그 뒤 앱을 완전히 닫았다 다시 열어 주세요. (${m})`;
   if (/user_cancelled|popup_window_error|BrowserAuthError/i.test(m)) return `권한 확인 창이 닫혀 진행하지 못했습니다. 다시 눌러 주세요. (${m})`;
   return m;
 }

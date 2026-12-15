@@ -1,8 +1,8 @@
 import * as React from 'react';
-import { Checkbox, Spinner, SpinnerSize, TextField } from '@fluentui/react';
+import { Checkbox, Link, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { DEFAULT_CONFIG, IAppConfig, IAppData } from '../services/config';
-import { Graph } from '../services/graph';
+import { Graph, friendlyError } from '../services/graph';
 import { ITeacher, loadSavedGroups, loadTeacherList, teacherSource } from '../services/teachers';
 import { RecipientPicker } from './RecipientPicker';
 import { useSubjects } from './useSubjects';
@@ -28,16 +28,19 @@ export function RoomNotify(p: {
   const { graph, config, data, value } = p;
   const [teachers, setTeachers] = React.useState<ITeacher[] | undefined>();
   const [err, setErr] = React.useState<string | undefined>();
+  /** '다시 시도'를 누른 횟수 */
+  const [tries, setTries] = React.useState(0);
   const subjects = useSubjects(graph, config, data, teachers, value.on);
   React.useEffect(() => {
     if (!value.on || teachers) return;
+    setErr(undefined);
     loadTeacherList(graph, teacherSource(config, data.settings, DEFAULT_CONFIG.teacherGroupMail), data.me.userPrincipalName)
       .then((t) => {
         setTeachers(t);
         p.onTeachers(t);
       })
-      .catch((e: Error) => setErr(e.message));
-  }, [value.on]);
+      .catch((e: Error) => setErr(friendlyError(e)));
+  }, [value.on, tries]);
   return (
     <div style={{ marginTop: 12 }}>
       <Checkbox label="선생님들께 예약 안내 채팅 보내기" checked={value.on} disabled={p.busy} onChange={(_, c) => p.onChange({ ...value, on: !!c })} />
@@ -57,7 +60,11 @@ export function RoomNotify(p: {
           </div>
           <div className={styles.roomPreview} dangerouslySetInnerHTML={{ __html: p.preview }} />
           <div style={{ marginTop: 12 }} />
-          {err && <p className={styles.badText}>선생님 명단을 읽지 못했습니다: {err}</p>}
+          {err && (
+            <p className={styles.badText}>
+              선생님 명단을 읽지 못했습니다: {err} <Link onClick={() => setTries((n) => n + 1)}>다시 시도</Link>
+            </p>
+          )}
           {!teachers && !err && <Spinner size={SpinnerSize.small} label="선생님 명단 읽는 중..." />}
           {teachers && (
             <RecipientPicker
