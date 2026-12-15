@@ -10,6 +10,8 @@ import {
   IRoles,
   ROLE_RECORD_FILE,
   acceptVersion,
+  authorMismatch,
+  lastGoodRoles,
   applyRoles,
   parseRoleRecord,
   pickRoles,
@@ -23,7 +25,7 @@ import {
 import { DEFAULT_CONFIG, IAppConfig, IAppSettings, IPerson, adminList, isAdmin } from './config';
 import { ICenterFolderDeps, secureAdminRecord } from './centerFolder';
 import { Graph } from './graph';
-import { roleRows } from './roles';
+import { adoptConfirmText, pickerWarning, roleRows, unconfirmedKey, unconfirmedPeople } from './roles';
 
 const g0 = global as unknown as { TextEncoder?: unknown; TextDecoder?: unknown };
 if (!g0.TextEncoder) g0.TextEncoder = NodeTextEncoder;
@@ -227,6 +229,8 @@ describe('명단 칸: 설정 파일에서 빼고 끼우기', () => {
 // ------------------------------------------------------------------ 가짜 드라이브(권한 명단 판 기록 + 설정 파일 eTag)
 
 const SETTINGS = '편의 기능 설정.json';
+/** 판 번호로 만든 저장 시각(1.0 = 2026-01-01 01:00Z, 한 판에 한 시간씩) */
+const atOf = (id: string): string => new Date(Date.UTC(2026, 0, 1) + parseFloat(id) * 3600e3).toISOString();
 interface IVer {
   id: string;
   by: string;
@@ -272,7 +276,7 @@ class FakeDrive {
     if (method === 'GET' && vm) {
       if (this.failVersions) throw status(503);
       if (this.noVersionList) return { value: [] } as unknown as T;
-      const rows = this.versions.map((v) => ({ id: v.id, lastModifiedBy: { user: { email: v.by, id: v.byId } }, lastModifiedDateTime: `t${v.id}` }));
+      const rows = this.versions.map((v) => ({ id: v.id, lastModifiedBy: { user: { email: v.by, id: v.byId } }, lastModifiedDateTime: atOf(v.id) }));
       if (!this.pageSize) return { value: rows } as unknown as T;
       const page = Number(vm[1] || 0);
       const out: { value: unknown[]; '@odata.nextLink'?: string } = { value: rows.slice(page * this.pageSize, (page + 1) * this.pageSize) };
@@ -363,12 +367,12 @@ interface IOpened {
   data: { settings: IAppSettings; settingsLoc: typeof LOC; me: ReturnType<typeof me> };
 }
 /** who가 앱을 연다(설정 파일 + 권한 명단 읽기, loadAppData의 해당 부분) */
-async function open(g: FakeDrive, who: string): Promise<IOpened> {
+async function open(g: FakeDrive, who: string, cfg: IAppConfig = CFG): Promise<IOpened> {
   const mod = app();
   // 저장 기준(settingsBase)을 지금 파일로 맞춘다(명단 칸은 권한 명단을 읽기 전이라 빼고)
   await mod.saveSettings(asGraph(g), { settingsLoc: LOC }, stripRoles(g.settings()));
   as(g, who);
-  const settings = await mod.loadRoles(asGraph(g), CFG, LOC, g.settings(), me(who));
+  const settings = await mod.loadRoles(asGraph(g), cfg, LOC, g.settings(), me(who));
   return { mod, data: { settings, settingsLoc: LOC, me: me(who) } };
 }
 const adminOf = (mod: CfgMod, s: IAppSettings, who: string): boolean => mod.isAdmin(CFG, { me: me(who), settings: s });
@@ -526,20 +530,55 @@ describe('앱에서: 설정 파일 명단은 믿지 않는다', () => {
     await expect(A.mod.saveSettingsAs(asGraph(g), A.data, { ...A.data.settings, admins: [] }, 'admins', 'a')).rejects.toThrow(/한 명 이상/);
   });
 
-  it('담당자는 자기 명단을 넘길 수 있지만, 자기를 다른 명단에 넣으면 적용되지 않고 관리자에게 흔적 안내가 보인다', async () => {
+  it('담당자가 자기 명단을 넘기면 권한 명단은 그대로이고 인수인계 요청으로 남아, 관리자가 반영한다(R2F-7)', async () => {
     const g = new FakeDrive();
     g.files.set(SETTINGS, JSON.stringify({ admins: [P('a@x')], duty: { managers: { lunch: [P('d@x')] } } }));
     await migrate(g);
     const D = await open(g, 'd@x');
-    await D.mod.saveSettingsAs(asGraph(g), D.data, { ...D.data.settings, duty: { managers: { lunch: [P('e@x')] } } } as IAppSettings, 'duty.managers.lunch', 'd');
+    expect(D.mod.canWriteRoles(D.data.me)).toBe(false);
+    const n = g.versions.length;
+    const back = await D.mod.saveSettingsAs(asGraph(g), D.data, { ...D.data.settings, duty: { managers: { lunch: [P('e@x')] } } } as IAppSettings, 'duty.managers.lunch', 'd');
+    // 권한 명단에는 쓰지 않는다(담당자는 파일을 읽기만)
+    expect(g.versions).toHaveLength(n);
+    expect(mails(back.duty!.managers!.lunch)).toEqual(['d@x']);
+    expect(g.settings().roleRequests).toHaveLength(1);
     const E = await open(g, 'e@x');
-    expect(mails(E.data.settings.duty!.managers!.lunch)).toEqual(['e@x']);
-    // e가 자기를 M365 담당자로 넣으려 함(화면이 막아도 파일을 직접 고칠 수 있는 경우)
-    await expect(E.mod.saveSettingsAs(asGraph(g), E.data, { ...E.data.settings, m365: { managers: [P('e@x')] } }, 'm365.managers', 'e')).rejects.toThrow(
-      /적용되지 않았습니다/
-    );
+    expect(mails(E.data.settings.duty!.managers!.lunch)).toEqual(['d@x']);
+    // 관리자에게 안내 막대와 요청이 보인다
     const A = await open(g, 'a@x');
-    expect(A.mod.isM365Manager(A.data.settings, 'e@x')).toBe(false);
+    expect(A.mod.roleNoteInfo(A.data.me)).toEqual(expect.objectContaining({ key: 'requests', days: 7 }));
+    const [req] = A.mod.roleStatus().requests;
+    expect(req).toEqual(expect.objectContaining({ path: ['duty', 'managers', 'lunch'], byMail: 'd@x' }));
+    expect(mails(req.want)).toEqual(['e@x']);
+    await A.mod.approveRoleRequest(asGraph(g), A.data, req.id, 'a');
+    expect(g.versions[0].by).toBe('a@x');
+    expect(g.settings().roleRequests).toBeUndefined();
+    const E2 = await open(g, 'e@x');
+    expect(mails(E2.data.settings.duty!.managers!.lunch)).toEqual(['e@x']);
+  });
+
+  it('담당자가 자기를 다른 명단에 넣어도 요청일 뿐 권한이 없고, 관리자가 지울 수 있다', async () => {
+    const g = new FakeDrive();
+    g.files.set(SETTINGS, JSON.stringify({ admins: [P('a@x')], duty: { managers: { lunch: [P('d@x')] } } }));
+    await migrate(g);
+    const D = await open(g, 'd@x');
+    await D.mod.saveSettingsAs(asGraph(g), D.data, { ...D.data.settings, m365: { managers: [P('d@x')] } }, 'm365.managers', 'd');
+    const A = await open(g, 'a@x');
+    expect(A.mod.isM365Manager(A.data.settings, 'd@x')).toBe(false);
+    const [req] = A.mod.roleStatus().requests;
+    await A.mod.dropRoleRequest(asGraph(g), A.data, req.id);
+    expect(g.settings().roleRequests).toBeUndefined();
+    // 담당자는 요청을 지울 수 없다
+    await expect(D.mod.dropRoleRequest(asGraph(g), D.data, 'x')).rejects.toThrow(/관리자만/);
+  });
+
+  it('예전 판(파일을 잠그기 전)에 담당자가 자기를 다른 명단에 넣은 흔적은 무시하고 관리자에게 알린다', async () => {
+    const g = new FakeDrive();
+    g.files.set(SETTINGS, JSON.stringify({ admins: [P('a@x')], duty: { managers: { lunch: [P('d@x')] } } }));
+    await migrate(g);
+    g.tamper('d@x', { admins: [P('a@x')], duty: { managers: { lunch: [P('d@x')] } }, m365: { managers: [P('d@x')] } }, ID('d@x'));
+    const A = await open(g, 'a@x');
+    expect(A.mod.isM365Manager(A.data.settings, 'd@x')).toBe(false);
     expect(A.mod.roleStatus().tampered).toBe(true);
     expect(A.mod.roleNote(A.data.me)).toMatch(/흔적/);
     // 관리자가 '명단 다시 저장'을 누르면 흔적 안내가 사라진다
@@ -589,7 +628,7 @@ describe('앱에서: 설정 파일 명단은 믿지 않는다', () => {
     expect(A.mod.roleStatus().kind).toBe('error');
     expect(adminOf(A.mod, A.data.settings, 'a@x')).toBe(true);
     expect(A.mod.roleNote(A.data.me)).toMatch(/읽지 못했습니다/);
-    await expect(A.mod.saveSettingsAs(asGraph(g), A.data, { ...A.data.settings, admins: [P('a@x'), P('n@x')] }, 'admins', 'a')).rejects.toThrow(/확인하지 못해/);
+    await expect(A.mod.saveSettingsAs(asGraph(g), A.data, { ...A.data.settings, admins: [P('a@x'), P('n@x')] }, 'admins', 'a')).rejects.toThrow(/읽지 못해/);
     // 명단이 아닌 설정은 저장된다(설정 파일 명단 칸은 건드리지 않음)
     await A.mod.saveSettingsAs(asGraph(g), A.data, { ...A.data.settings, notice: { text: '공지' } }, 'notice', 'a');
     expect(g.settings().notice!.text).toBe('공지');
@@ -615,7 +654,7 @@ describe('앱에서: 설정 파일 명단은 믿지 않는다', () => {
     const A = await open(g, 'a@x');
     expect(adminOf(A.mod, A.data.settings, 'b@x')).toBe(false);
     expect(A.mod.roleStatus().fileDiff.map((d) => d.path)).toEqual([['admins']]);
-    expect(A.mod.roleActions(A.data.me)).toEqual({ adopt: true, resave: false, discard: true });
+    expect(A.mod.roleActions(A.data.me)).toEqual(expect.objectContaining({ adopt: true, resave: false, discard: true }));
     expect(A.mod.roleNote(A.data.me)).toMatch(/다릅니다/);
     // 관리자·담당자가 아닌 분에게는 안내가 보이지 않는다
     const T = await open(g, 't@x');
@@ -638,21 +677,43 @@ describe('앱에서: 설정 파일 명단은 믿지 않는다', () => {
     expect(isAdmin(CFG, { me: { mail: '', userPrincipalName: 'a@x' }, settings: { admins: [P('a@x')] } })).toBe(true);
   });
 
-  it('안내 막대는 닫으면 7일 동안 다시 띄우지 않고, 닫으면 듣는 화면에 알린다(R1U-12)', async () => {
+  it('안내 막대는 종류별로 닫힌다: 권한이 멈춘 안내는 하루, 나머지는 7일. 닫으면 듣는 화면에 알린다(R1U-12·R2U-4)', async () => {
     const g = new FakeDrive();
     g.files.set(SETTINGS, JSON.stringify({ admins: [P('a@x')] }));
     const A = await open(g, 'a@x');
-    const text = A.mod.roleNote(A.data.me)!;
-    expect(text).toBeTruthy();
+    const note = A.mod.roleNoteInfo(A.data.me)!;
+    expect(note).toEqual(expect.objectContaining({ key: 'absent-first', days: 1 }));
     let heard = 0;
     const stop = A.mod.onRoleNote(() => heard++);
-    A.mod.dismissRoleNote(text);
+    A.mod.dismissRoleNote(note.key);
     expect(heard).toBe(1);
     stop();
-    A.mod.dismissRoleNote(text);
+    A.mod.dismissRoleNote(note.key);
     expect(heard).toBe(1);
     expect(A.mod.roleNote(A.data.me)).toBeUndefined();
-    expect(A.mod.roleNote(A.data.me, { all: true })).toBe(text);
+    expect(A.mod.roleNote(A.data.me, { all: true })).toBe(note.text);
+    // 하루가 지나면 다시 뜬다
+    const now = Date.now();
+    const spy = jest.spyOn(Date, 'now').mockReturnValue(now + 25 * 3600e3);
+    try {
+      expect(A.mod.roleNote(A.data.me)).toBe(note.text);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('읽기 실패 안내는 오류 글이 바뀌어도 종류(key)로 닫힌다(R2U-4)', async () => {
+    const g = new FakeDrive();
+    g.files.set(SETTINGS, JSON.stringify({ admins: [P('a@x')] }));
+    await migrate(g);
+    await open(g, 'a@x');
+    g.failVersions = true;
+    const A = await open(g, 'a@x');
+    const note = A.mod.roleNoteInfo(A.data.me)!;
+    expect(note.key).toBe('error');
+    A.mod.dismissRoleNote(note.key);
+    const A2 = await open(g, 'a@x');
+    expect(A2.mod.roleNoteInfo(A2.data.me)).toBeUndefined();
   });
 });
 
@@ -681,11 +742,259 @@ describe('secureAdminRecord: 권한 명단 파일 잠그기', () => {
     expect((await secureAdminRecord(deps(false).d, '/p:', ['a@x'])).versioningOff).toMatch(/판\(버전\) 기록/);
     expect((await secureAdminRecord(deps(true).d, '/p:', ['a@x'])).versioningOff).toBeUndefined();
   });
-  it('관리자·담당자·기본 관리자 모두에게 편집을 준다(R1F-10)', async () => {
+  it('넘겨준 분(관리자·기본 관리자) 모두에게 편집을 준다(R1F-10)', async () => {
     const { d, posts } = deps(true);
     const r = await secureAdminRecord(d, '/p:', ['a@x', 'D@x', DEF]);
     expect(r.ok).toBe(true);
     expect(r.added).toEqual(['a@x', 'd@x', DEF]);
     expect(posts.filter((p) => p === 'web/ensureuser')).toHaveLength(3);
+  });
+});
+
+// ------------------------------------------------------------------ 3회차(R2C·R2F·R2U)
+
+describe('3회차: 권한 명단 지키기 더하기', () => {
+  it('옮기기 전에는 기본 관리자도 평소 화면에서 명단을 바꿀 수 없고, 설정 파일의 다른 관리자·담당자 사본은 남는다(R2C-1)', async () => {
+    const g = new FakeDrive();
+    g.files.set(SETTINGS, JSON.stringify({ admins: [P('a@x'), P('b@x')], m365: { managers: [P('m@x')] } }));
+    const boss = await open(g, DEF);
+    expect(boss.mod.roleEditBlock()).toMatch(/명단 옮기기 확인/);
+    await expect(boss.mod.saveSettingsAs(asGraph(g), boss.data, { ...boss.data.settings, admins: [P(DEF), P('n@x')] }, 'admins', '기본')).rejects.toThrow(/명단 옮기기 확인/);
+    expect(g.versions).toHaveLength(0);
+    expect(mails(g.settings().admins)).toEqual(['a@x', 'b@x']);
+    expect(mails(g.settings().m365!.managers)).toEqual(['m@x']);
+    // 옮기기만 첫 판을 쓴다
+    await boss.mod.adoptRoles(asGraph(g), boss.data, boss.mod.roleStatus().fileRoles, '기본');
+    expect(g.versions).toHaveLength(1);
+    const after = await open(g, 'b@x');
+    expect(after.mod.roleEditBlock()).toBeUndefined();
+    expect(adminOf(after.mod, after.data.settings, 'b@x')).toBe(true);
+  });
+
+  it('판 내용에 적힌 쓴 분과 판 기록의 고친 분이 다르면 그 판은 믿지 않는다(R2C-7)', async () => {
+    expect(authorMismatch({ by: 'x@x' }, { id: '1', by: 'a@x' })).toBe(true);
+    expect(authorMismatch({ by: 'a@x', byId: ID('a@x') }, { id: '1', by: 'a@x', byId: ID('a@x') })).toBe(false);
+    // 메일이 비어도 id가 맞으면 같은 분
+    expect(authorMismatch({ by: 'a@x', byId: ID('a@x') }, { id: '1', by: '', byId: ID('a@x') })).toBe(false);
+    // 견줄 값이 없으면(예전 판) 다르다고 하지 않는다
+    expect(authorMismatch({}, { id: '1', by: 'a@x' })).toBe(false);
+    const g = new FakeDrive();
+    g.files.set(SETTINGS, JSON.stringify({ admins: [P('a@x')] }));
+    await migrate(g);
+    // x가 판의 '고친 분'을 관리자 a로 꾸몄지만 내용은 앱 밖에서 쓴 것(쓴 분 x)
+    g.versions.unshift({ id: `${g.versions.length + 1}.0`, by: 'a@x', byId: ID('a@x'), body: JSON.stringify({ v: 2, roles: { admins: [P('a@x'), P('x@x')] }, by: 'x@x' }) });
+    const X = await open(g, 'x@x');
+    expect(adminOf(X.mod, X.data.settings, 'x@x')).toBe(false);
+    expect(X.mod.roleStatus().tampered).toBe(true);
+    // 앱이 쓰는 판에는 쓴 분 메일·id가 함께 적힌다
+    const A = await open(g, 'a@x');
+    await A.mod.resaveRoles(asGraph(g), A.data);
+    expect(JSON.parse(g.versions[0].body)).toEqual(expect.objectContaining({ by: 'a@x', byId: ID('a@x') }));
+  });
+
+  it('마지막으로 확인한 명단은 그 파일에만 쓴다(다른 파일로 바뀌면 버림, R2C-16)', async () => {
+    const g = new FakeDrive();
+    g.files.set(SETTINGS, JSON.stringify({ admins: [P('a@x')] }));
+    await migrate(g);
+    await open(g, 'a@x');
+    // 앱(따로 읽은 모듈)과 같은 기기 기억(localStorage)을 본다
+    setRoleStore({ get: (k) => window.localStorage.getItem(k) || undefined, set: (k, v) => window.localStorage.setItem(k, v) });
+    expect(lastGoodRoles(LOC, 'R')).toBeDefined();
+    expect(lastGoodRoles(LOC)).toBeDefined();
+    expect(lastGoodRoles(LOC, 'other')).toBeUndefined();
+  });
+
+  it('설정에 없는 부서의 명단은 차이로 보이지 않고 따로 알린다(R2C-17)', async () => {
+    const g = new FakeDrive();
+    g.files.set(SETTINGS, JSON.stringify({ admins: [P('a@x')], deptGroups: [{ id: 'd1', name: '교무부', people: [] }], deptSpaces: { d1: { on: true, managers: [P('h@x')] } } }));
+    await migrate(g);
+    // 누가 설정 파일에서 부서를 지움
+    const s = g.settings();
+    delete s.deptSpaces;
+    g.files.set(SETTINGS, JSON.stringify({ ...s, deptGroups: [] }));
+    const A = await open(g, 'a@x');
+    const st = A.mod.roleStatus();
+    expect(st.fileDiff).toEqual([]);
+    expect(st.orphans.map((d) => d.path)).toEqual([['deptSpaces', 'd1', 'managers']]);
+    expect(A.mod.roleActions(A.data.me).discard).toBe(false);
+  });
+
+  it('권한을 넓히는 설정 칸(기능 공개 범위·부서 인원·같은 이름 연결)은 옮길 때의 값으로 보호한다(R2F-6)', async () => {
+    const g = new FakeDrive();
+    g.files.set(
+      SETTINGS,
+      JSON.stringify({
+        admins: [P('a@x')],
+        features: { zfeat: { mode: 'admin' } },
+        deptGroups: [{ id: 'd1', name: '교무부', people: [P('t@x')] }],
+        homonyms: [{ name: '같은이름', email: 'h1@x' }]
+      })
+    );
+    await migrate(g);
+    // 아무나 설정 파일을 고쳐 넓힘
+    g.files.set(
+      SETTINGS,
+      JSON.stringify({
+        ...g.settings(),
+        features: { zfeat: { mode: 'all' } },
+        deptGroups: [{ id: 'd1', name: '교무부', people: [P('t@x'), P('x@x')] }],
+        homonyms: [{ name: '같은이름', email: 'h1@x' }, { name: '같은이름', email: 'x@x' }]
+      })
+    );
+    const X = await open(g, 'x@x');
+    expect(X.mod.featureState(X.data.settings, 'zfeat').mode).toBe('admin');
+    expect(mails(X.data.settings.deptGroups![0].people)).toEqual(['t@x']);
+    expect((X.data.settings.homonyms || []).map((h) => h.email)).toEqual(['h1@x']);
+    // 칸을 지워 기본값(모두)으로 넓히는 것도 막는다
+    const s = g.settings();
+    delete s.features;
+    g.files.set(SETTINGS, JSON.stringify(s));
+    const X2 = await open(g, 'x@x');
+    expect(X2.mod.featureState(X2.data.settings, 'zfeat').mode).toBe('admin');
+    // 좁히는 것은 그대로 쓴다
+    g.files.set(SETTINGS, JSON.stringify({ ...g.settings(), deptGroups: [{ id: 'd1', name: '교무부', people: [] }] }));
+    const X3 = await open(g, 'x@x');
+    expect(X3.data.settings.deptGroups![0].people).toEqual([]);
+    // 관리자가 앱에서 넓히면 믿는 값도 바뀐다
+    const A = await open(g, 'a@x');
+    await A.mod.saveSettingsAs(asGraph(g), A.data, { ...A.data.settings, features: { zfeat: { mode: 'all' } } }, 'features', 'a');
+    const T = await open(g, 't@x');
+    expect(T.mod.featureState(T.data.settings, 'zfeat').mode).toBe('all');
+  });
+
+  it('보호를 시작하지 않은 예전 명단은 관리자가 \'지금 값으로 보호 시작\'을 누를 수 있다(R2F-6)', async () => {
+    const g = new FakeDrive();
+    g.files.set(SETTINGS, JSON.stringify({ admins: [P('a@x')], features: { zfeat: { mode: 'admin' } } }));
+    // 2회차에 만든 명단(보호 칸 없음)
+    g.versions = [{ id: '1.0', by: DEF, byId: ID(DEF), body: body({ v: 2, roles: { admins: [P('a@x')] } }) }];
+    const A = await open(g, 'a@x');
+    expect(A.mod.roleStatus().guarded).toBe(false);
+    expect(A.mod.roleActions(A.data.me).guard).toBe(true);
+    expect(A.mod.roleNoteInfo(A.data.me)!.key).toBe('guard');
+    expect(A.mod.guardSummary(A.data.settings)[0]).toMatch(/따로 연 기능 없음/);
+    await A.mod.startGuard(asGraph(g), A.data);
+    g.files.set(SETTINGS, JSON.stringify({ ...g.settings(), features: { zfeat: { mode: 'all' } } }));
+    const X = await open(g, 'x@x');
+    expect(X.mod.roleStatus().guarded).toBe(true);
+    expect(X.mod.featureState(X.data.settings, 'zfeat').mode).toBe('admin');
+  });
+
+  it('권한 명단 파일은 관리자·기본 관리자만 편집하고 담당자는 읽기만 한다(R2F-7)', async () => {
+    const g = new FakeDrive();
+    g.files.set(SETTINGS, JSON.stringify({ admins: [P('a@x')], m365: { managers: [P('m@x')] } }));
+    await migrate(g);
+    const A = await open(g, 'a@x');
+    expect(A.mod.recordEditors().sort()).toEqual(['a@x', DEF].sort());
+  });
+
+  it('옮기기 확인 화면은 확인된 명단에 없던 이름을 \'확인 필요\'로 고른다(R2F-8)', async () => {
+    const file: IRoles = { admins: [P('a@x'), P('x@x')], m365: { managers: [P('m@x')] } };
+    const confirmed: IRoles = { admins: [P('a@x')], m365: { managers: [P('m@x')] } };
+    expect(unconfirmedPeople(file, [confirmed])).toEqual([unconfirmedKey(['admins'], P('x@x'))]);
+    // 견줄 명단이 없으면 모두 확인 필요
+    expect(unconfirmedPeople(file, [])).toHaveLength(3);
+    // 이 기기에서 확인한 명단이 견줄 명단으로 나온다
+    const g = new FakeDrive();
+    g.files.set(SETTINGS, JSON.stringify({ admins: [P('a@x')] }));
+    await migrate(g);
+    await open(g, 'a@x');
+    g.versions = [];
+    const boss = await open(g, DEF);
+    const src = await boss.mod.migrationSources(asGraph(g), boss.data);
+    expect(src.map((x) => mails(x.roles.admins))).toContainEqual(['a@x']);
+  });
+
+  it('기본 관리자 넘기기: 다음 분을 정하고 그분이 인수 확인을 하면 기본 관리자를 바꿔도 명단이 이어진다(R2F-12)', async () => {
+    const g = new FakeDrive();
+    g.files.set(SETTINGS, JSON.stringify({ admins: [P('a@x')], m365: { managers: [P('m@x')] } }));
+    await migrate(g);
+    // 다른 관리자는 다음 기본 관리자를 정할 수 없다
+    const A = await open(g, 'a@x');
+    expect(A.mod.roleActions(A.data.me).successor).toBe(false);
+    await expect(A.mod.setSuccessor(asGraph(g), A.data, P('a@x'))).rejects.toThrow(/기본 관리자만/);
+    const boss = await open(g, DEF);
+    await boss.mod.setSuccessor(asGraph(g), boss.data, P('n@x'));
+    const N = await open(g, 'n@x');
+    expect(N.mod.roleStatus().successor!.email).toBe('n@x');
+    expect(adminOf(N.mod, N.data.settings, 'n@x')).toBe(true);
+    expect(N.mod.roleActions(N.data.me).takeOver).toBe(true);
+    expect(N.mod.roleNoteInfo(N.data.me)!.key).toBe('successor');
+    // 인수 확인 전에 기본 관리자를 바꾸면 믿을 판이 없다
+    const CFG_N: IAppConfig = { ...CFG, feedbackEmail: 'n@x' };
+    expect((await open(g, 'n@x', CFG_N)).mod.roleStatus().kind).toBe('untrusted');
+    await N.mod.resaveRoles(asGraph(g), N.data);
+    const N2 = await open(g, 'n@x');
+    expect(N2.mod.roleStatus().successorSaved).toBe(true);
+    expect(N2.mod.roleActions(N2.data.me).takeOver).toBe(false);
+    // 배포 뒤(기본 관리자 = n): 명단이 그대로 이어진다
+    const after = await open(g, 'm@x', CFG_N);
+    expect(after.mod.roleStatus().kind).toBe('record');
+    expect(adminOf(after.mod, after.data.settings, 'a@x')).toBe(true);
+    expect(after.mod.isM365Manager(after.data.settings, 'm@x')).toBe(true);
+  });
+
+  it('관리자가 아닌 분이 쓴 판으로는 다음 기본 관리자를 바꿀 수 없다(R2F-12)', async () => {
+    const g = new FakeDrive();
+    g.files.set(SETTINGS, JSON.stringify({ admins: [P('a@x')], enrollment: { managers: [P('e@x')] } }));
+    await migrate(g);
+    const cur = JSON.parse(g.versions[0].body) as IRoleRecord;
+    g.tamper('e@x', cur.roles, ID('e@x'));
+    g.versions[0].body = JSON.stringify({ ...cur, successor: P('e@x') });
+    const E = await open(g, 'e@x');
+    expect(E.mod.roleStatus().successor).toBeUndefined();
+    expect(E.mod.roleActions(E.data.me).takeOver).toBe(false);
+  });
+
+  it('판 기록이 꺼져 있으면 기본 관리자만 명단을 바꿀 수 있다(R2F-14)', async () => {
+    const g = new FakeDrive();
+    g.files.set(SETTINGS, JSON.stringify({ admins: [P('a@x')] }));
+    await migrate(g);
+    g.noVersionList = true;
+    const A = await open(g, 'a@x');
+    expect(A.mod.roleStatus()).toEqual(expect.objectContaining({ kind: 'record', versioningOff: true }));
+    expect(A.mod.roleNoteInfo(A.data.me)!.key).toBe('versioning');
+    await expect(A.mod.saveSettingsAs(asGraph(g), A.data, { ...A.data.settings, admins: [P('a@x'), P('b@x')] }, 'admins', 'a')).rejects.toThrow(/판\(버전\) 기록/);
+    const boss = await open(g, DEF);
+    await boss.mod.saveSettingsAs(asGraph(g), boss.data, { ...boss.data.settings, admins: [P('a@x'), P('b@x')] }, 'admins', '기본');
+    expect(mails((JSON.parse(g.versions[0].body) as IRoleRecord).roles.admins)).toEqual(['a@x', 'b@x']);
+  });
+
+  it('믿을 명단이 없고 기기 기억도 없으면 수업 변경 담당자는 비운다(소스 기본 이름에 열리지 않게, R2F-15)', async () => {
+    const g = new FakeDrive();
+    g.files.set(SETTINGS, JSON.stringify({ admins: [P('a@x')], classChangeManagers: [P('c@x')] }));
+    const A = await open(g, 'a@x');
+    expect(A.mod.roleStatus().roles.classChangeManagers).toEqual([]);
+    expect(A.data.settings.classChangeManagers).toEqual([]);
+  });
+
+  it('그때 담당자였는지(wasInRoleAt): 판 사슬로 믿은 명단의 바뀐 시각으로 본다(R2C-2 도움)', async () => {
+    const g = new FakeDrive();
+    g.files.set(SETTINGS, JSON.stringify({ admins: [P('a@x')], enrollment: { managers: [P('e@x')] } }));
+    await migrate(g); // 1.0
+    const A = await open(g, 'a@x');
+    await A.mod.saveSettingsAs(asGraph(g), A.data, { ...A.data.settings, enrollment: { managers: [P('f@x')] } }, 'enrollment.managers', 'a'); // 2.0
+    const T = await open(g, 't@x');
+    expect(T.mod.rolesTrusted()).toBe(true);
+    const path = ['enrollment', 'managers'];
+    expect(T.mod.wasInRoleAt(path, 'e@x', atOf('1.5'))).toBe(true);
+    expect(T.mod.wasInRoleAt(path, 'f@x', atOf('1.5'))).toBe(false);
+    expect(T.mod.wasInRoleAt(path, 'f@x', atOf('2.5'))).toBe(true);
+    expect(T.mod.wasInRoleAt(path, 'e@x', atOf('2.5'))).toBe(false);
+    // 사슬이 시작되기 전·이상한 시각은 모름
+    expect(T.mod.wasInRoleAt(path, 'e@x', atOf('0.5'))).toBeUndefined();
+    expect(T.mod.wasInRoleAt(path, 'e@x', 'x')).toBeUndefined();
+  });
+
+  it('설정 파일 명단 반영 확인 글은 새로 권한을 얻는 분과 빠지는 분을 적는다(R2U-1)', () => {
+    const t = adoptConfirmText({ admins: [P('a@x')] }, { admins: [P('b@x')] }, {});
+    expect(t).toMatch(/새로 권한을 얻는 분: b/);
+    expect(t).toMatch(/권한이 빠지는 분: a/);
+  });
+
+  it('담당자·관리자 바꾸기 경고: 이메일 없는 관리자 항목과 자기가 빠지는 경우(R2C-18)', () => {
+    expect(pickerWarning({ adminRole: true, admin: true, adminAfter: true, meBefore: true, meAfter: true, noMail: ['이름만'] })).toMatch(/이메일이 없어 관리자로 적용되지 않습니다/);
+    expect(pickerWarning({ adminRole: true, admin: true, adminAfter: false, meBefore: true, meAfter: false, noMail: [] })).toMatch(/관리 화면을/);
+    expect(pickerWarning({ adminRole: false, admin: false, adminAfter: false, meBefore: true, meAfter: false, noMail: [] })).toMatch(/이 기능을/);
+    expect(pickerWarning({ adminRole: false, admin: true, adminAfter: true, meBefore: true, meAfter: false, noMail: [] })).toBeUndefined();
   });
 });

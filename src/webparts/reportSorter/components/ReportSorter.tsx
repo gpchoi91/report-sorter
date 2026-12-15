@@ -10,7 +10,7 @@ import { dailyDigestRefresh } from '../services/todayDigest';
 import { MessageBar, MessageBarType, Spinner, SpinnerSize, Link, ThemeProvider, createTheme, Theme } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { IReportSorterProps } from './IReportSorterProps';
-import { DEFAULT_CONFIG, IAppData, REQUEST_AUTO_OFF, dismissRoleNote, effectiveAdmins, onRoleNote, roleNote, fileLink, FEATURE_NO_ALL, m365Managers, featureState, isM365Manager, loadAppData, nameOnlyAdminMatch, needsRequestAutoOff, orderFeatures, saveSettingsAs, settingsUnavailable } from '../services/config';
+import { DEFAULT_CONFIG, IAppData, REQUEST_AUTO_OFF, dismissRoleNote, effectiveAdmins, onRoleNote, roleNoteInfo, fileLink, FEATURE_NO_ALL, m365Managers, featureState, isM365Manager, loadAppData, nameOnlyAdminMatch, needsRequestAutoOff, orderFeatures, saveSettingsAs, settingsUnavailable } from '../services/config';
 import { friendlyError } from '../services/graph';
 import { AdminView, DEFAULT_SOON } from './AdminView';
 import { shortName } from '../services/classify';
@@ -290,16 +290,21 @@ class ViewBoundary extends React.Component<{ onHome?: () => void; children?: Rea
 
 /**
  * 권한 명단 안내 막대(관리자·담당자·기본 관리자에게만, R1U-12). 파일 권한 맞추기 결과가 나중에 와도 다시 그린다.
- * 닫으면 같은 글은 이 기기에서 7일 동안 다시 띄우지 않는다.
+ * 닫으면 같은 종류의 안내는 이 기기에서 다시 띄우지 않는다: 권한이 멈춘 상태는 하루, 나머지는 7일(R2U-4).
  */
 function RoleNoteBar(props: { me: IAppData['me'] }): React.ReactElement {
   const [, setTick] = React.useState(0);
   React.useEffect(() => onRoleNote(() => setTick((n) => n + 1)), []);
-  const text = roleNote(props.me);
-  if (!text) return <></>;
+  const note = roleNoteInfo(props.me);
+  if (!note) return <></>;
   return (
-    <MessageBar messageBarType={MessageBarType.warning} isMultiline onDismiss={() => dismissRoleNote(text)} dismissButtonAriaLabel="7일 동안 닫기">
-      (관리자·담당자에게만 보임) {text}
+    <MessageBar
+      messageBarType={MessageBarType.warning}
+      isMultiline
+      onDismiss={() => dismissRoleNote(note.key)}
+      dismissButtonAriaLabel={note.days <= 1 ? '하루 동안 닫기' : `${note.days}일 동안 닫기`}
+    >
+      (관리자·담당자에게만 보임) {note.text}
     </MessageBar>
   );
 }

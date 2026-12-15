@@ -205,6 +205,8 @@ export interface ITaskConfig {
   admins: string[];
   /** 간편 관리센터 담당자(메일, 소문자) */
   managers: string[];
+  /** 기본 관리자(메일, 소문자): 앱이 배포된 구성(feedbackEmail)에서 적는다. 실행기가 권한 명단 판 사슬의 출발점으로 쓴다(R2C-12) */
+  defAdmin?: string;
   /** 실행기가 대신 바꾸지 않을 계정(메일, 관리자·담당자 말고 더: Azure 구독 소유자 등) */
   protect: string[];
   driveId: string;
@@ -365,6 +367,7 @@ export function cleanTaskConfig(x: unknown): ITaskConfig {
     enrollFile: cleanFileRef(o.enrollFile, false),
     admins: cleanMails(o.admins),
     managers: cleanMails(o.managers),
+    defAdmin: cleanMails([o.defAdmin])[0],
     protect: cleanMails(o.protect),
     driveId: String(o.driveId || ''),
     adminFolderId: String(o.adminFolderId || ''),

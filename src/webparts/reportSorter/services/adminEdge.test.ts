@@ -957,12 +957,7 @@ describe('admin 회귀: 2회차 화면 문구(C7·I2·C6·C14)', () => {
     expect(home).toContain('관리자 목록에 이름만 적혀 있어 관리 권한을 확인하지 못했습니다. 다른 관리자에게 이메일로 다시 지정해 달라고 해 주세요.');
     expect(home).toContain('effectiveAdmins(props.config, data.settings)');
   });
-  it('관리자 바꾸기: 저장 뒤 실제 권한으로 자기 제외 경고, 이름만 항목은 "적용되지 않습니다"', () => {
-    const mp = comp('ManagerPicker.tsx');
-    expect(mp).toContain('isAdmin(config, { me: data.me, settings: props.apply(data.settings, list) })');
-    expect(mp).toContain('이메일이 없어 관리자로 적용되지 않습니다');
-    expect(mp).not.toContain('같은 이름 선생님이 없을 때만');
-  });
+  // 관리자 바꾸기 경고 문구는 roles.pickerWarning의 동작 시험으로 옮김(adminRecord.test.ts '3회차', R2C-18)
   it('C14 README의 testGuard 설명은 "(테스트)로 끝나는 폴더 안"', () => {
     const readme = fs.readFileSync(path.join(__dirname, '../../../../README.md'), 'utf8');
     expect(readme).toContain('폴더 이름이 `(테스트)`로 끝나는 폴더 안');

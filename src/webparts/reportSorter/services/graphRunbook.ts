@@ -25,7 +25,7 @@ export const GRAD_FILE = '졸업생 계정 정리.json';
 
 export const GRAPH_RUNBOOK_NAME = 'rs-graph-tasks';
 /** 메일 그룹 runbook(1~5)과 겹치지 않게 6부터 */
-export const GRAPH_RUNBOOK_VERSION = 18;
+export const GRAPH_RUNBOOK_VERSION = 19;
 
 const SCRIPT = String.raw`<#
   __NAME__  RS_RUNBOOK_VERSION=__VERSION__
@@ -231,28 +231,117 @@ function Same-Person([string]$mail, $mails) {
   return ((Ids-Of $list) -contains $one[0])
 }
 
-# Admin and M365 manager lists the runner trusts.
-# The role record (the app's role list file in the settings folder) is used only when its current version was saved by an
-# admin in the runner config or by the default admin; anything else (a manager's own handover, a teacher, missing file,
-# read error) falls back to the lists in the runner config, which an admin saved from the app.
+# Admin and M365 manager lists the runner trusts (same rule as the app, services/adminRecord.ts trustRoles).
+# The role record (the app's role list file in the settings folder) keeps a version history. Trust starts at the newest
+# version saved by the default admin (runner config defAdmin, written by the app from its deployed config; the baked-in
+# value only when an old config has none). Later versions saved by an admin of the list at that point are taken whole;
+# versions by anyone else may only change the M365 manager list they are on (never the admins). A version whose content
+# names a different writer than the version history is skipped (forged). No default admin version, a missing file or a
+# read error falls back to the lists in the runner config, which an admin saved from the app.
 $script:trusted = $null
+function Def-Admin() {
+  $d = ''
+  try { $d = Low ([string]$script:cfg.defAdmin) } catch { }
+  if (-not $d) { $d = $DEF_ADMIN }
+  return $d
+}
+function Role-Mails($list) {
+  $out = @()
+  foreach ($p in @($list)) { if ($p) { $m = Low ([string]$p.email); if ($m) { $out += $m } } }
+  return ,$out
+}
+function Role-Managers($rec) {
+  if ($rec -and $rec.roles -and $rec.roles.m365) { return ,(Role-Mails $rec.roles.m365.managers) }
+  return ,@()
+}
+# version author: @{ by; byId }
+function Ver-Who($v) {
+  $w = @{ by = ''; byId = '' }
+  try { if ($v.lastModifiedBy.user) { $w.by = Low ([string]$v.lastModifiedBy.user.email); $w.byId = Low ([string]$v.lastModifiedBy.user.id) } } catch { }
+  return $w
+}
+# the writer the app put in the content differs from the version history (both known, none matching)
+function Ver-Forged($rec, $w) {
+  $pairs = 0; $hit = 0
+  $cb = ''; $ci = ''
+  try { $cb = Low ([string]$rec.by); $ci = Low ([string]$rec.byId) } catch { }
+  if ($cb -and $w.by) { $pairs++; if ($cb -eq $w.by) { $hit++ } }
+  if ($ci -and $w.byId) { $pairs++; if ($ci -eq $w.byId) { $hit++ } }
+  return ($pairs -gt 0 -and $hit -eq 0)
+}
+# the version was saved by one of these mails (the record's ids table or a directory lookup for the user id)
+function Ver-By($w, $mails, $rec) {
+  $list = @($mails)
+  if ($list.Count -eq 0) { return $false }
+  if ($w.by -and $list -contains $w.by) { return $true }
+  if (-not $w.byId) { return $false }
+  try { foreach ($m in $list) { $i = Low ([string]$rec.ids.$m); if ($i -and $i -eq $w.byId) { return $true } } } catch { }
+  return ((Ids-Of $list) -contains $w.byId)
+}
+function Role-Chain([string]$def) {
+  $base = Item-Path $script:cfg.settingsFolderId $FILE_ROLES
+  $m = G 'GET' ($base + '?$select=id,lastModifiedBy,lastModifiedDateTime') $null
+  if ($m.s -eq 404) { return @{ why = 'role list missing' } }
+  if ($m.s -ge 400 -or $m.s -eq 0) { throw ('read role list: ' + $m.s + ' ' + $m.e) }
+  $id = [string]$m.b.id
+  $vers = @(G-All ('/drives/' + $script:cfg.driveId + '/items/' + $id + '/versions?$select=id,lastModifiedBy,lastModifiedDateTime'))
+  if ($vers.Count -eq 0) { $vers = @(@{ id = ''; lastModifiedBy = $m.b.lastModifiedBy }) }
+  $load = {
+    param([int]$i)
+    if ($i -eq 0) { $c = G 'GET' ('/drives/' + $script:cfg.driveId + '/items/' + $id + '/content') $null }
+    else { $c = G 'GET' ('/drives/' + $script:cfg.driveId + '/items/' + $id + '/versions/' + [uri]::EscapeDataString([string]$vers[$i].id) + '/content') $null }
+    if ($c.s -ge 400 -or $c.s -eq 0) { throw ('read role list version: ' + $c.s + ' ' + $c.e) }
+    $o = $c.b
+    if ($null -eq $o -and $c.raw) { try { $o = ConvertFrom-Json -InputObject $c.raw } catch { $o = $null } }
+    # very old shape { admins: [...] }
+    if ($o -and -not $o.roles -and $o.admins) { $o = @{ roles = @{ admins = @($o.admins) } } }
+    if ($o -and $o.roles) { return $o }
+    return $null
+  }
+  $start = -1; $cur = $null
+  for ($i = 0; $i -lt $vers.Count -and $i -lt 200; $i++) {
+    $w = Ver-Who $vers[$i]
+    if (-not (Ver-By $w @($def) $null)) { continue }
+    $r = & $load $i
+    if ($r -and -not (Ver-Forged $r $w)) { $start = $i; $cur = $r; break }
+  }
+  if ($start -lt 0) { return @{ why = 'no version saved by the default admin' } }
+  $admins = @(Role-Mails $cur.roles.admins)
+  $mgrs = @(Role-Managers $cur)
+  $loaded = 0
+  for ($i = $start - 1; $i -ge 0; $i--) {
+    $w = Ver-Who $vers[$i]
+    $isDef = Ver-By $w @($def) $cur
+    $isAdmin = (-not $isDef) -and (Ver-By $w $admins $cur)
+    $isMgr = (-not $isDef) -and (-not $isAdmin) -and (Ver-By $w $mgrs $cur)
+    if (-not ($isDef -or $isAdmin -or $isMgr)) { continue }
+    $loaded++
+    if ($loaded -gt 80) { throw 'role list has too many versions to check' }
+    $r = & $load $i
+    if (-not $r -or (Ver-Forged $r $w)) { continue }
+    if ($isDef -or $isAdmin) {
+      $cur = $r
+      $admins = @(Role-Mails $r.roles.admins)
+      $mgrs = @(Role-Managers $r)
+    } else {
+      # a manager may change only the manager list they are on
+      $mgrs = @(Role-Managers $r)
+    }
+  }
+  if ($admins.Count -eq 0) { $admins = @($def) }
+  return @{ admins = $admins; managers = $mgrs }
+}
 function Trusted-People() {
   if ($null -ne $script:trusted) { return $script:trusted }
   $t = @{ admins = @(People 'admins'); managers = @(People 'managers'); source = 'config' }
   try {
-    if ($script:cfg.settingsFolderId -and $FILE_ROLES) {
-      $f = Read-JsonFile $script:cfg.settingsFolderId $FILE_ROLES
-      if (-not $f.missing -and $f.body -and $f.body.roles) {
-        $known = @(People 'admins')
-        if ($DEF_ADMIN) { $known += $DEF_ADMIN }
-        if (Who-Ok $f $known) {
-          $a = @(); foreach ($p in @($f.body.roles.admins)) { if ($p) { $m = Low ([string]$p.email); if ($m) { $a += $m } } }
-          $mg = @(); if ($f.body.roles.m365) { foreach ($p in @($f.body.roles.m365.managers)) { if ($p) { $m = Low ([string]$p.email); if ($m) { $mg += $m } } } }
-          if ($a.Count -gt 0) { $t = @{ admins = $a; managers = $mg; source = 'record' } }
-        } else { $t.source = 'config (role list not saved by an admin)' }
-      }
+    $def = Def-Admin
+    if ($script:cfg.settingsFolderId -and $FILE_ROLES -and $def) {
+      $c = Role-Chain $def
+      if ($c.admins) { $t = @{ admins = @($c.admins); managers = @($c.managers); source = 'record' } }
+      else { $t.source = 'config (' + [string]$c.why + ')' }
     }
-  } catch { $t.source = 'config (role list unreadable)' }
+  } catch { $t.source = 'config (role list unreadable: ' + [string]$_.Exception.Message + ')' }
   $script:trusted = $t
   return $t
 }
@@ -1745,7 +1834,8 @@ export const RUNBOOK_TEXT: { [k: string]: string } = {
   GRADE: '학년 ',
   CLASS: '반',
   FILESETTINGS: SETTINGS_FILE,
-  // 권한 명단(2.4.x): 마지막 판을 관리자(실행기 설정의 관리자 또는 기본 관리자)가 저장했을 때만 그 관리자·M365 담당자 명단을 쓴다
+  // 권한 명단(2.4.x, v19): 앱과 같은 판 사슬(기본 관리자 판에서 시작, 그 뒤 관리자 판)로 관리자·M365 담당자 명단을 정한다.
+  // 기본 관리자는 실행기 설정의 defAdmin(앱이 배포된 구성에서 적음)을 먼저 쓰고, 없을 때만 이 값(R2C-12)
   FILEROLES: ROLE_RECORD_FILE,
   DEFADMIN: DEFAULT_CONFIG.feedbackEmail || '',
   TEACHER: TEACHER_SHEET,
