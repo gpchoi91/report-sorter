@@ -1656,7 +1656,7 @@ function AutoTab(props: IProps): React.ReactElement {
         {today === undefined ? '확인 중…' : today}
       </p>
       {/* 10회차: 모든 종류의 예약 확인·보낸 기록(화면이 따로 없는 오늘 한눈에 아침 채팅도 여기서 봄) */}
-      <RemindLog graph={graph} config={config} what="예약 알림" feature="admin" title="예약 확인·보낸 기록(모든 종류)" level={5} match={anyRow} showKind canEdit teachers={teachers}
+      <RemindLog graph={graph} config={config} what="예약 알림" feature="admin" subtitle="모든 종류(오늘 한눈에 아침 채팅 포함)" level={5} match={anyRow} showKind canEdit teachers={teachers}
         cancelNote="각 화면에서 표를 다시 저장하거나 다시 예약하면(지도 당번·수업 변경·연수 독촉) 다시 걸릴 수 있습니다." />
       <AdminAutomation data={data} graph={graph} config={config} />
       {chEdit && (

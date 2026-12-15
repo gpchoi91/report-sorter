@@ -430,6 +430,7 @@ export function ClassChangeView(props: IProps): React.ReactElement {
       const plan = remindPlan(items, at, queued, prune);
       const stale = prune ? staleReminders(queued, changes) : [];
       const quiet = quietDates(at);
+      const etagOf = (id: string): string | undefined => (queued.find((q) => q.id === id) || { etag: undefined }).etag;
       if (!plan.add.length && !plan.update.length && !plan.remove.length && !plan.same) {
         setStepText('');
         if (stale.length) {
@@ -458,7 +459,11 @@ export function ClassChangeView(props: IProps): React.ReactElement {
         try {
           await graph.addListItem(siteId, l.id, a.fields).catch((e) => {
             if (!a.quiet || !isStatus(e, 400)) throw e;
-            return graph.addListItem(siteId, l.id, quietWithoutSentAt(a.fields));
+            // 실패 횟수(Tries) 열도 없는 아주 옛 목록이면 그 칸도 빼고 한 번 더
+            return graph.addListItem(siteId, l.id, quietWithoutSentAt(a.fields)).catch((e2) => {
+              if (!isStatus(e2, 400)) throw e2;
+              return graph.addListItem(siteId, l.id, quietWithoutSentAt(a.fields, false));
+            });
           });
           if (a.quiet) todayFixed++;
           else ok++;
@@ -468,7 +473,8 @@ export function ClassChangeView(props: IProps): React.ReactElement {
       }
       for (const u of plan.update) {
         try {
-          await queue.update(u.id, u.fields);
+          // 읽은 판(If-Match)으로: 그사이 흐름이 보낸 줄에 새 내용을 덮어쓰지 않게(12회차)
+          await queue.update(u.id, u.fields, etagOf(u.id));
           if (quiet.indexOf(u.date) >= 0) todayFixed++;
           else updated++;
         } catch (e) {
@@ -477,7 +483,7 @@ export function ClassChangeView(props: IProps): React.ReactElement {
       }
       for (const x of plan.remove) {
         try {
-          await queue.remove(x.id);
+          await queue.remove(x.id, etagOf(x.id));
           removed++;
         } catch (e) {
           note(x.name, x.email, x.date, e);

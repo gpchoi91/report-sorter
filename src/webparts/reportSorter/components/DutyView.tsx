@@ -2064,10 +2064,8 @@ function PlanTab(ctx: ICtx): React.ReactElement {
         ) {
           let n = 0;
           try {
-            for (const x of waiting) {
-              await ctx.reminders.remove(x.id);
-              n++;
-            }
+            // 읽은 판(If-Match)으로: 확인 창을 보는 사이 흐름이 보낸 알림은 지우지 않는다(보낸 기록이 사라지면 다시 걸림, R12C-10)
+            for (const x of waiting) if ((await ctx.reminders.remove(x.id, x.etag)) !== false) n++;
             remindNote = ` 이 날 예약 알림 ${n}건도 취소했습니다.`;
           } catch (e) {
             remindNote = ` 예약 알림 ${waiting.length}건 중 ${n}건만 취소하고 멈췄습니다(${friendlyError(e)}). 안내 보내기 탭의 예약 현황에서 남은 것을 취소해 주세요.`;
@@ -2405,7 +2403,7 @@ function RotatePanel(p: {
 const RECANCEL_NOTE = "당번표를 다시 저장하거나 '예약하기'를 누르면 다시 걸립니다. 계속 빼려면 '받는 선생님'에서 그 선생님 체크를 끄고 예약해 주세요.";
 
 /** 취소 사이에 흐름이 보내 건드리지 않은 알림 안내 */
-const sentMeanwhile = (n: number): string => (n > 0 ? ` 그사이 흐름이 보냈거나 이미 없어진 ${n}건은 건드리지 않았습니다.` : '');
+const sentMeanwhile = (n: number): string => (n > 0 ? ` 그사이 자동 보내기가 보냈거나 이미 없어진 ${n}건은 건드리지 않았습니다.` : '');
 
 function NoticeTab(ctx: ICtx): React.ReactElement {
   const { book, myKinds, data, graph } = ctx;
@@ -2798,7 +2796,14 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
   const stillOpen = async (list: IRemindItem[]): Promise<IRemindItem[]> => {
     const days = list.map((x) => (x.notifyDate || '').slice(0, 10)).filter((d, i, a) => !!d && a.indexOf(d) === i);
     const fresh = await ctx.reminders.itemsOn(days);
-    return list.filter((x) => fresh.some((f) => f.id === x.id && !f.sent));
+    // 다시 읽은 줄(그 판 eTag)로 지운다
+    return fresh.filter((f) => !f.sent && list.some((x) => x.id === f.id));
+  };
+  /** 다시 읽은 판(If-Match)을 걸어 지운다. 그 짧은 사이 흐름이 보낸 줄(412)은 지우지 않는다(R12C-10). 지운 수 */
+  const removeOpen = async (open: IRemindItem[]): Promise<number> => {
+    let n = 0;
+    for (const x of open) if ((await ctx.reminders.remove(x.id, x.etag)) !== false) n++;
+    return n;
   };
   const cancelAll = async (): Promise<void> => {
     if (!Array.isArray(items)) return;
@@ -2807,10 +2812,9 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
     if (!(await ask(`이 기간 ${kind.name} 예약 알림 ${waiting.length}건(보내기 전)을 모두 취소할까요?\n• ${RECANCEL_NOTE}`, '예약 알림 취소하기', { cancelText: '닫기' }))) return;
     setBusy(true);
     try {
-      const open = await stillOpen(waiting);
-      for (const x of open) await ctx.reminders.remove(x.id);
-      audit('duty', '예약 알림 취소', open.length);
-      setResult({ ok: true, text: `예약 알림 ${open.length}건을 취소했습니다.${sentMeanwhile(waiting.length - open.length)}` });
+      const n = await removeOpen(await stillOpen(waiting));
+      audit('duty', '예약 알림 취소', n);
+      setResult({ ok: true, text: `예약 알림 ${n}건을 취소했습니다.${sentMeanwhile(waiting.length - n)}` });
       loadItems();
     } catch (e) {
       setResult({ ok: false, text: `취소하다 멈췄습니다(${friendlyError(e)}). 목록을 다시 읽었으니 남은 것을 확인해 주세요.` });
@@ -2843,10 +2847,9 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
     if (!(await ask(`고른 ${pickedNow.length}줄의 ${kind.name} 예약 알림 ${list.length}건(보내기 전)을 취소할까요?\n• ${RECANCEL_NOTE}`, '고른 알림 취소하기', { cancelText: '닫기' }))) return;
     setBusy(true);
     try {
-      const open = await stillOpen(list);
-      for (const x of open) await ctx.reminders.remove(x.id);
-      audit('duty', '예약 알림 골라 취소', open.length);
-      setResult({ ok: true, text: `예약 알림 ${open.length}건을 취소했습니다.${sentMeanwhile(list.length - open.length)}` });
+      const n = await removeOpen(await stillOpen(list));
+      audit('duty', '예약 알림 골라 취소', n);
+      setResult({ ok: true, text: `예약 알림 ${n}건을 취소했습니다.${sentMeanwhile(list.length - n)}` });
       setPickedRows([]);
       loadItems();
     } catch (e) {
@@ -3121,7 +3124,7 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
         config={ctx.config}
         what={`${kind.name} 당번 알림`}
         feature="duty"
-        title="📋 예약 확인·보낸 기록(알림 날로 보기)"
+        subtitle="알림 날로 봅니다(당번 날이 아니라 알림이 가는 날)."
         cancelNote={RECANCEL_NOTE}
         match={dutyRowMatch(kind.key)}
         matchKey={kind.key}

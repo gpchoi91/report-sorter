@@ -35,8 +35,10 @@ export interface IRemindLogProps {
   what: string;
   /** 이 화면이 볼 줄(자기 종류만) */
   match: (r: IRemindLogRow) => boolean;
-  /** 머리(기본 '⏰ 예약 확인·보낸 기록') */
+  /** 머리(기본 '📋 예약 확인·보낸 기록'. ⏰는 예약을 거는 곳에만, R12U-13) */
   title?: string;
+  /** 머리 아래 작은 글 한 줄(지도 당번 '알림 날로 보기', 관리 '모든 종류' 등) */
+  subtitle?: string;
   /** 머리글 단계(기본 3). 관리 화면처럼 작은 머리글(h4) 아래에 둘 때 5(R11U-13) */
   level?: 3 | 4 | 5;
   /**
@@ -136,7 +138,7 @@ export function RemindLog(p: IRemindLogProps): React.ReactElement {
   /** 지금 목록을 다시 읽는다(이 화면의 종류만) */
   const fresh = async (): Promise<IRemindLogRow[]> => (await own.rowsOn(date)).filter((r) => matchRef.current(r));
   /** 그사이 바뀐 줄 안내 */
-  const changedText = (n: number, what: string): string => (n ? ` 그사이 흐름이 보냈거나 다른 화면에서 바뀐 ${n}건은 ${what}(두 번 가거나 보낸 기록이 사라지지 않게).` : '');
+  const changedText = (n: number, what: string): string => (n ? ` 그사이 자동 보내기가 보냈거나 다른 화면에서 바뀐 ${n}건은 ${what}(두 번 가거나 보낸 기록이 사라지지 않게).` : '');
 
   /**
    * 고른 것 취소(보내기 전)·지우기(보낸 기록). 확인 창에서 '예'를 누른 뒤 목록을 다시 읽어, 그사이 흐름이 보낸 줄은 지우지 않는다.
@@ -200,7 +202,7 @@ export function RemindLog(p: IRemindLogProps): React.ReactElement {
         (moved.length ? `\n• 예약 시각이 지난 ${moved.length}건은 가까운 다음 10분(${when})에 갑니다.` : '') +
         resendSkipText(plan.skipped) +
         '\n• 새 줄을 더하지 않고 같은 줄을 다시 예약하며, 그 줄의 실패 표시는 지워집니다.' +
-        '\n• 흐름이 왜 못 보냈는지(계정·채널 문제, 흐름 꺼짐 등) 먼저 확인하지 않으면 다시 못 갈 수 있습니다.',
+        '\n• 자동 보내기가 왜 못 보냈는지(계정·채널 문제, 자동 보내기 꺼짐 등) 먼저 확인하지 않으면 다시 못 갈 수 있습니다.',
       '다시 보내기',
       { cancelText: '닫기' }
     );
@@ -256,9 +258,11 @@ export function RemindLog(p: IRemindLogProps): React.ReactElement {
   /** 상태 칸 아래 작은 글: 마우스를 올리지 않아도(터치 화면) 보이게(R11U-12) */
   const why = (r: IRemindLogRow): string => {
     const s = logStatus(r, at0);
-    if (s.state === 'failed') return 'Power Automate 실행 기록에서 까닭을 볼 수 있습니다.';
-    if (s.state === 'missed') return '흐름이 보낸 기록이 없습니다.';
-    if (s.failures) return `흐름이 한 번 못 보냈습니다(${failReason(r.failed) || '실패'}). 곧 다시 보냅니다.`;
+    if (s.unsure) return '앱이 이 예약을 새 예약·지금 보내기로 바꾸다 멈춰 갔는지 알 수 없습니다. 받는 분께 확인해 주세요(다시 보내기에서 뺌).';
+    if (s.state === 'failed') return '관리자가 Power Automate 실행 기록에서 까닭을 볼 수 있습니다.';
+    if (s.state === 'missed') return '자동 보내기가 보낸 기록이 없습니다.';
+    if (s.failures) return `자동 보내기가 한 번 못 보냈습니다(${failReason(r.failed) || '실패'}). 곧 다시 보냅니다.`;
+    if (s.due) return '예약 시각이 지나 걸었거나 다시 걸어 다음 자동 보내기에 갑니다.';
     return '';
   };
   const Head = `h${p.level || 3}` as 'h3' | 'h4' | 'h5';
@@ -267,7 +271,12 @@ export function RemindLog(p: IRemindLogProps): React.ReactElement {
   return (
     <div className={styles.section}>
       {askEl}
-      <Head className={styles.h3}>{p.title || '⏰ 예약 확인·보낸 기록'}</Head>
+      <Head className={styles.h3}>{p.title || '📋 예약 확인·보낸 기록'}</Head>
+      {p.subtitle && (
+        <p className={styles.muted} style={{ margin: '0 0 4px' }}>
+          {p.subtitle}
+        </p>
+      )}
       {msg && (
         <MessageBar messageBarType={msg.ok ? MessageBarType.success : MessageBarType.warning} isMultiline onDismiss={() => setMsg(undefined)}>
           {msg.text}
@@ -317,8 +326,9 @@ export function RemindLog(p: IRemindLogProps): React.ReactElement {
       </div>
       {counts.missed > 0 && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline>
-          예약 시각이 지났는데 흐름이 보낸 기록이 없는 {p.what} {counts.missed}건이 있습니다(&apos;안 감(흐름 확인)&apos;). 흐름 &apos;예약 알림 보내기&apos;가 꺼졌거나 연결이 끊겼을 수 있으니 관리자에게
-          알려 주세요. 오늘 줄은 흐름이 다시 돈 뒤 &apos;못 보낸 분께 다시 보내기&apos;로 다시 걸 수 있고, 알림 날이 지난 줄은 다시 보내지 않습니다.
+          예약 시각이 지났는데 자동 보내기가 보낸 기록이 없는 {p.what} {counts.missed}건이 있습니다(&apos;안 감&apos;). 자동 보내기(Power Automate 흐름 &apos;예약 알림
+          보내기&apos;)가 꺼졌거나 연결이 끊겼을 수 있으니 관리자에게 알려 주세요. 오늘 줄은 자동 보내기가 다시 돈 뒤 &apos;못 보낸 분께 다시 보내기&apos;로 다시 걸 수 있고, 알림 날이
+          지난 줄은 다시 보내지 않습니다.
         </MessageBar>
       )}
       {noSentAt && (
@@ -362,6 +372,7 @@ export function RemindLog(p: IRemindLogProps): React.ReactElement {
                       <td className={styles.logPick}>
                         <Checkbox
                           ariaLabel={`${name(r)} 고르기`}
+                          title={pickable(r) ? undefined : '보낸 기록이라 여기서 지우지 않습니다'}
                           disabled={!pickable(r)}
                           checked={pickedNow.indexOf(r.id) >= 0}
                           onChange={(_, c) => setPicked((v) => (c ? v.filter((y) => y !== r.id).concat(r.id) : v.filter((y) => y !== r.id)))}
@@ -377,11 +388,6 @@ export function RemindLog(p: IRemindLogProps): React.ReactElement {
                     <td data-label="상태">
                       {tag(r)}
                       {why(r) && <div className={styles.muted} style={{ fontSize: 12 }}>{why(r)}</div>}
-                      {p.canEdit && !pickable(r) && (
-                        <div className={styles.muted} style={{ fontSize: 12 }}>
-                          보낸 기록이라 여기서 지우지 않습니다
-                        </div>
-                      )}
                     </td>
                     <td data-label="내용">
                       <button type="button" className={styles.dutyBtn} onClick={() => setOpen(open === r.id ? undefined : r.id)}>
@@ -406,9 +412,9 @@ export function RemindLog(p: IRemindLogProps): React.ReactElement {
       )}
       {p.canEdit && skippedN > 0 && <p className={styles.muted}>{`못 보냄·안 감 가운데 ${skippedN}건은 다시 보내지 않습니다:${resendSkipText(rp.skipped).replace(/\n• /g, ' ')}`}</p>}
       <p className={styles.muted} style={{ marginTop: 6 }}>
-        &apos;실제 보낸 시각&apos;은 흐름이 보낸 시각을 적어 둔 줄만 보입니다(비면 —). 못 보냄은 흐름이 3번 실패해 멈춘 줄입니다.
+        &apos;실제 보낸 시각&apos;은 자동 보내기가 보낸 시각을 적어 둔 줄만 보입니다(비면 —). 못 보냄은 자동 보내기가 3번 실패해 멈춘 줄입니다.
         {counts.quiet > 0 && " '보내지 않음'은 아침 알림 시각이 지난 뒤 올린 오늘 수업 변경이라 채팅은 보내지 않고 '오늘 한눈에'에만 보이게 적어 둔 줄입니다."}
-        {p.canEdit && !p.bulk && ' 보낸 기록은 여기서 지우지 않습니다(지우면 같은 알림이 다시 걸릴 수 있음).'}
+        {p.canEdit && !p.bulk && ' 보낸 기록은 여기서 지우지 않습니다(지우면 같은 알림이 다시 걸릴 수 있어 고르는 칸이 꺼져 있음).'}
       </p>
     </div>
   );
@@ -416,7 +422,7 @@ export function RemindLog(p: IRemindLogProps): React.ReactElement {
 
 /** 빼는 줄 모두 */
 function skipTotal(k: ResendSkipCounts): number {
-  return k.past + k.pastAhead + k.late + k.night + k.dup;
+  return k.past + k.pastAhead + k.late + k.night + k.dup + k.unsure;
 }
 
 /** 다시 보내지 않는 줄 수를 확인 창 줄로(R10X-2·R10X-7·R10X-11·R11C-3·R11F-6) */
@@ -426,8 +432,9 @@ export function resendSkipText(k: Partial<ResendSkipCounts>): string {
     (k.pastAhead
       ? `\n• 알림 날이 지난 ${k.pastAhead}건은 다시 보내지 않습니다(날을 옮기면 '내일·모레' 글이 어긋남). 당번 날은 아직이니 필요하면 안내 보내기의 '지금 보내기'로 알려 주세요.`
       : '') +
-    (k.late ? `\n• 오늘 마지막 흐름(밤 11시 50분)이 지나 ${k.late}건은 다시 보내지 않습니다(날을 옮기면 '오늘' 글이 내일 감).` : '') +
-    (k.night ? `\n• 저녁 9시가 지나 '오늘 당번입니다' 알림 ${k.night}건은 다시 보내지 않습니다(밤늦게 가지 않게).` : '') +
-    (k.dup ? `\n• 같은 분께 같은 알림이 따로 걸려 있거나 이미 간 ${k.dup}건은 두 번 가지 않게 다시 보내지 않습니다.` : '')
+    (k.late ? `\n• 오늘 마지막 자동 보내기(밤 11시 50분)가 지나 ${k.late}건은 다시 보내지 않습니다(날을 옮기면 '오늘' 글이 내일 감).` : '') +
+    (k.night ? `\n• 저녁 9시가 지나 오늘 아침·낮에 갈 알림 ${k.night}건은 다시 보내지 않습니다(밤늦게 가지 않게).` : '') +
+    (k.dup ? `\n• 같은 분께 같은 알림이 따로 걸려 있거나 이미 간 ${k.dup}건은 두 번 가지 않게 다시 보내지 않습니다.` : '') +
+    (k.unsure ? `\n• 앱이 바꾸다 멈춰 갔는지 알 수 없는 ${k.unsure}건은 다시 보내지 않습니다(받는 분께 확인한 뒤 필요하면 '지금 바로 보내기'로).` : '')
   );
 }

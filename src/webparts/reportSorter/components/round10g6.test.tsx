@@ -83,7 +83,8 @@ describe('R10X-2·7·11 다시 보내기에서 빼는 줄', () => {
     expect(resendFields(past, at9).fields.NotifyDate).toBe('2026-12-12');
   });
   it('밤 11시 50분이 지나 다음 10분이 내일이면 오늘 줄은 late로 뺀다(오늘 글이 내일 가지 않게)', () => {
-    const r = failedRow({ Title: '연수|t7|a@x', NotifyTime: '07:30' });
+    // 12회차(R12C-6): 저녁 9시 전 예약 시각의 오늘 줄은 밤에 night로 빠지므로, 밤 시각(22:00)으로 건 줄로 late를 본다
+    const r = failedRow({ Title: '연수|t7|a@x', NotifyTime: '22:00' });
     expect(resendSkip(r, [r], new Date(2026, 11, 15, 23, 55))).toBe('late');
     expect(resendSkip(r, [r], new Date(2026, 11, 15, 23, 45))).toBeUndefined();
     const x = resendFields(r, new Date(2026, 11, 15, 23, 45));
@@ -105,12 +106,12 @@ describe('R10X-2·7·11 다시 보내기에서 빼는 줄', () => {
     const b = failedRow({ Title: '감독|2026-12-15|a@x' }, '21');
     const plan = resendPlan([a, b], at9);
     expect(plan.targets.map((r) => r.id)).toEqual(['21']);
-    expect(plan.skipped).toEqual({ past: 0, pastAhead: 0, late: 0, night: 0, dup: 1 });
+    expect(plan.skipped).toEqual({ past: 0, pastAhead: 0, late: 0, night: 0, dup: 1, unsure: 0 });
   });
   it('빼는 수를 확인 창 줄로 알린다', () => {
     const t = resendSkipText({ past: 1, late: 2, dup: 3 });
     expect(t).toContain('알림 날이 지난 1건은 지난 일이라 다시 보내지 않습니다');
-    expect(t).toContain('오늘 마지막 흐름(밤 11시 50분)이 지나 2건은');
+    expect(t).toContain('오늘 마지막 자동 보내기(밤 11시 50분)가 지나 2건은');
     expect(t).toContain('이미 간 3건은 두 번 가지 않게');
     expect(resendSkipText({ past: 0, late: 0, dup: 0 })).toBe('');
   });

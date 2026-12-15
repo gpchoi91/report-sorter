@@ -702,8 +702,10 @@ export const QUIET_SENT_AT = '보내지 않음';
  * 목록에 보낸 시각(SentAt) 열이 없어 조용히 적는 줄을 그 칸 없이 적을 때(R11F-8): 못 보냄(SendError) 칸에 '보내지 않음'을 남긴다.
  * 흐름은 보냄 = 예인 줄을 건드리지 않고, 예약 확인·보낸 기록(remindLog.logStatus)과 관리 대기열(remindQueue)은 이 표시를 '보내지 않음'으로 읽는다
  */
-export function quietWithoutSentAt(fields: Record<string, unknown>): Record<string, unknown> {
-  const rest: Record<string, unknown> = { ...fields, SendError: QUIET_SENT_AT };
+export function quietWithoutSentAt(fields: Record<string, unknown>, withTries: boolean = true): Record<string, unknown> {
+  // 실패 횟수 1: 2.4.1로 되돌려도 그 버전 기록 화면이 '못 보냄'(다시 보내기 대상)이 아니라 '보냄'으로 읽어
+  // 일부러 채팅 없이 둔 오늘 수업 변경이 다시 보내기로 나가지 않는다(R12F-11). 이 버전은 '보내지 않음'으로 먼저 읽는다
+  const rest: Record<string, unknown> = { ...fields, SendError: QUIET_SENT_AT, ...(withTries ? { Tries: 1 } : {}) };
   delete rest.SentAt;
   return rest;
 }
