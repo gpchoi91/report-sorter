@@ -7,6 +7,8 @@ import { loadJSZip } from './zip';
 import { IStepRecord, IYearStep, YEAR_GROUPS, YEAR_STEPS } from './yearChecklist';
 import { ROLE_RECORD_FILE } from './adminRecord';
 import { SAVED_DIR, SAVED_NAME } from './savedMsgs';
+import { CENTER_FOLDER } from './centerFolder';
+import { GRANT_FILE } from './classFileLock';
 
 export interface IHandoverRole {
   /** 설정 키(표 줄 열쇠) */
@@ -71,7 +73,7 @@ export function handoverFacts(o: IHandoverFactsInput): { label: string; value: s
     },
     {
       label: '권한 명단(지우지 말 것)',
-      value: `‘00. 앱 설정’ 폴더의 ‘${ROLE_RECORD_FILE}’. 앱은 기본 관리자가 저장한 판부터 시작해 믿을 수 있는 관리자·담당자가 저장한 판만 믿습니다(담당자는 자기 명단만). 그래서 이 파일을 지우거나 이름·자리를 바꾸지 말고, 앱 설정 문서 라이브러리의 버전 관리(라이브러리 설정 › 버전 관리 설정 › 주 버전 만들기)를 끄지 않습니다. 파일을 잃거나 믿을 수 없게 되면 기본 관리자만 관리 › 담당자·권한에서 다시 저장할 수 있습니다. 새 버전으로 올린 뒤 처음에는 기본 관리자가 ‘명단 옮기기 확인’을 눌러야 다른 관리자·담당자 권한이 살아납니다`
+      value: `‘00. 앱 설정’ 폴더의 ‘${ROLE_RECORD_FILE}’. 앱은 기본 관리자가 저장한 판부터 시작해 이미 믿은 관리자가 저장한 판만 믿습니다. 담당자는 이 파일을 고칠 수 없어, 자기 명단을 넘기면 ‘인수인계 요청’으로 남고 관리자가 담당자·권한 맨 위에서 ‘반영’합니다. 기능 공개 범위·부서 인원·같은 이름 연결도 이 파일로 보호됩니다(‘지금 값으로 보호 시작’ 뒤로는 설정 파일을 직접 고쳐 넓힌 값을 무시). 그래서 이 파일을 지우거나 이름·자리를 바꾸지 말고, 앱 설정 문서 라이브러리의 버전 관리(라이브러리 설정 › 버전 관리 설정 › 주 버전 만들기)를 끄지 않습니다. 파일을 잃거나 믿을 수 없게 되면 기본 관리자만 관리 › 담당자·권한에서 다시 저장할 수 있습니다. 새 버전으로 올린 뒤 처음에는 기본 관리자가 ‘명단 옮기기 확인’을 눌러야 다른 관리자·담당자 권한이 살아납니다`
     },
     { label: '앱 설정 폴더', value: o.settingsUrl || '⚙️ 관리 › 파일·연결에서 확인' },
     { label: '보고서 저장 위치', value: `SharePoint 문서 › ${o.rootFolder} › {학년도} › {학년반(담임)} › {활동명} (학년도 폴더는 3월에 저절로 바뀜)` },
@@ -82,19 +84,19 @@ export function handoverFacts(o: IHandoverFactsInput): { label: string; value: s
     { label: '학생 시트 열', value: '학번·학년·반·번호·이름·MS 계정(학년도 뒤 두 자리_지금 학번@daejin.sen.hs.kr 형식, 학년 전환 때 바뀝니다)·센스쿨 계정(학기 초에 받은 센스쿨 아이디, 없으면 빈칸, 비밀번호는 적지 않음)·동아리·비고' },
     {
       label: '폴더 권한',
-      value: '01. 학교 자료·01. 학교 자료(테스트): 상속을 끊고 선생님 그룹(지금은 ‘01. 교직원 라이선스’) 읽기, 관리자와 M365 간편 관리센터 담당자 편집. 지도 당번표 파일은 지금 권한 그대로. 앱이 따로 잠그는 파일: 권한 명단, 관리자 기록 폴더(관리자·담당자만), 반별 학생 상세 정보(그 반 담임과 관리자만), 연수증 파일(관리자·그 연수 담당자와 낸 선생님만). 잠금은 SharePoint 사이트 소유자인 관리자·담당자가 Teams나 웹에서 그 화면을 열 때 맞춰집니다'
+      value: `01. 학교 자료·01. 학교 자료(테스트): 상속을 끊고 선생님 그룹(지금은 ‘01. 교직원 라이선스’) 읽기, 관리자와 M365 간편 관리센터 담당자 편집. 지도 당번표 파일은 지금 권한 그대로. 앱이 따로 잠그는 파일: 권한 명단, 관리자 기록 폴더(관리자·담당자만), 반별 학생 상세 정보(그 반 담임과 관리자만), 연수증 파일(관리자·그 연수 담당자와 낸 선생님만). 잠금은 SharePoint 사이트 소유자인 관리자·담당자가 Teams나 웹에서 그 화면을 열 때 맞춰지고, 권한 명단을 믿을 수 없는 동안에는 맞추지 않고 기다립니다. 앱이 넣은 사람은 ‘00. 앱 설정/${CENTER_FOLDER}/${GRANT_FILE}’에 적어 그 사람만 빼고 손으로 넣은 권한은 둡니다(이 파일은 지우지 않음)`
     },
     {
       label: '소스와 배포',
-      value: 'GitHub 저장소 gpchoi91/report-sorter. main에 올리면 테스트 주소에 반영, 운영은 GitHub › Actions › ‘운영 배포 / 되돌리기’로 올리고 되돌림(API도 기본으로 같은 커밋으로 함께 올라감. ‘API 서버는 그대로 두기’는 켜지 않음). API(피클·Claude 연결) 운영 배포는 main에서만, rs-api 환경 승인자가 승인해야 올라감. API 시험은 테스트 함수 앱(저장소 변수 AZURE_FUNCTIONAPP_NAME_TEST·AZURE_API_URL_TEST, 시험 키 비밀값 RS_SMOKE_KEY_TEST)에 test로 올려서 하고, 없으면 내 컴퓨터에서 RS_APP_ENV=test로 함. 배포 앱 daejin-rs-api-deploy(비밀번호 없는 페더레이션 로그인, 비밀값 AZURE_CLIENT_ID·AZURE_TENANT_ID·AZURE_SUBSCRIPTION_ID)'
+      value: 'GitHub 저장소 gpchoi91/report-sorter. main에 올리면 테스트 주소에 반영, 운영은 GitHub › Actions › ‘운영 배포 / 되돌리기’로 올리고 되돌림(API도 기본으로 같은 커밋으로 함께 올라감. ‘API 서버(피클·Claude 연결)는 그대로 두기’는 켜지 않음). SharePoint 앱(sppkg)은 운영 배포한 날 같은 버전을 앱 카탈로그에 손으로 올림. 웹 배포는 바로 앞 배포의 화면 조각(assets)을 한 번 더 남겨 열어 둔 창이 깨지지 않게 함. API(피클·Claude 연결) 운영 배포는 main에서만, rs-api 환경 승인자가 승인해야 올라감. API 시험은 테스트 함수 앱(저장소 변수 AZURE_FUNCTIONAPP_NAME_TEST·AZURE_API_URL_TEST, 시험 키 비밀값 RS_SMOKE_KEY_TEST)에 test로 올려서 하고, 없으면 내 컴퓨터에서 RS_APP_ENV=test로 함. 배포 앱 daejin-rs-api-deploy(비밀번호 없는 페더레이션 로그인, 비밀값 AZURE_CLIENT_ID·AZURE_TENANT_ID·AZURE_SUBSCRIPTION_ID)'
     },
     {
       label: 'API 서버(피클·Claude 연결)',
-      value: 'Azure 함수 앱 daejin-rs-api(리소스 그룹 rs-report-sorter, 키 기록은 Blob ‘rs-api’ 컨테이너). 함수 앱 설정 RS_TOKEN_KEY는 바꾸지 않음(바꾸면 모든 키가 못 쓰게 됨), TZ=Asia/Seoul, RS_APP_ENV=production. 떠나는 분의 키는 /setup ‘내 키 보기·지우기’나 관리자용 키 admin-key-revoke로 지움. 소유자(IAM): (인계할 때 손으로 적기)'
+      value: 'Azure 함수 앱 daejin-rs-api(리소스 그룹 rs-report-sorter, 키 기록은 Blob ‘rs-api’ 컨테이너). 함수 앱 설정 RS_TOKEN_KEY는 바꾸지 않음(바꾸면 모든 키가 못 쓰게 됨), TZ=Asia/Seoul, RS_APP_ENV=production. 떠나는 분의 키는 /setup ‘내 키 보기·지우기’나 관리자용 키 admin-key-revoke로 지움. 최근 쓴 선생님 몇 분(기본 16명, 함수 앱 설정 RS_DATA_CACHE_PEOPLE)의 앱 자료를 10분 동안 들고 쓰고, 기능 켜기·끄기·특별실 설정은 1분마다 다시 봄. 남의 특별실 예약 취소는 관리자용 키+앱 관리자만(예약한 분께 채팅 알림). 소유자(IAM): (인계할 때 손으로 적기)'
     },
     {
       label: '기본 관리자(잠김 대비)',
-      value: `소스 config.ts의 feedbackEmail(${o.feedbackEmail || '없음'}). 권한 명단 파일이 없거나 믿을 수 없을 때도 이 계정은 관리자이고, 명단을 다시 저장할 수 있는 사람도 이 계정뿐입니다. 바꾸려면 소스를 고쳐 다시 배포한 뒤 새 기본 관리자가 담당자·권한에서 ‘명단 옮기기 확인’이나 ‘명단 다시 저장’을 누릅니다`
+      value: `소스 config.ts의 feedbackEmail(${o.feedbackEmail || '없음'}). 권한 명단 파일이 없거나 믿을 수 없을 때도 이 계정은 관리자이고, 명단을 다시 저장할 수 있는 사람도 이 계정뿐입니다. 넘기는 순서: ① 지금 기본 관리자가 담당자·권한 맨 위 ‘다음 기본 관리자 정하기’ ② 새 분이 ‘기본 관리자 인수 확인’ ③ 소스를 새 메일로 고쳐 다시 배포(웹·SharePoint 앱·API)하고 실행기 자동 작업을 다시 저장. 지금 기본 관리자 계정을 이미 쓸 수 없으면 ③ 뒤 새 기본 관리자가 담당자·권한에서 명단을 확인하고 ‘명단 옮기기 확인’(또는 다시 만들기)을 누름`
     },
     {
       label: '예약 알림 흐름(Power Automate)',
@@ -103,7 +105,7 @@ export function handoverFacts(o: IHandoverFactsInput): { label: string; value: s
     { label: 'NEIS 인증키', value: '발급받은 계정: (인계할 때 손으로 적기, 키 자체는 적지 않음). 떠나는 분 계정의 키이면 새 관리자가 새로 받아 ⚙️ 관리 › 파일·연결에서 바꿈' },
     {
       label: '저장한 메시지',
-      value: `선생님마다 본인 OneDrive의 ‘${SAVED_DIR}/${SAVED_NAME}’. 예전 공유 파일(00. 앱 설정 › 사용자 설정)의 옛 판에 남은 내용은 관리자가 버전 기록 › 모든 버전 삭제로 지움`
+      value: `선생님마다 본인 OneDrive의 ‘${SAVED_DIR}/${SAVED_NAME}’. 예전 공유 파일(00. 앱 설정 › 사용자 설정)의 옛 판은 앱이 지움(웹은 AllSites.FullControl 관리자 동의 필요). 못 지운 파일은 관리자가 버전 기록 › 모든 버전 삭제 뒤 사이트 휴지통(1·2단계)에서 그 판들만 지움`
     },
     { label: '오류·개선 요청', value: '앱의 📮 오류·개선 요청은 관리자에게 갑니다' }
   ];

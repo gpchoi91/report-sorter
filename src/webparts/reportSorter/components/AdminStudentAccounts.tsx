@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { loadPrimaryPassword, savePrimaryPassword } from '../services/primaryPassword';
+import { legacyPwNote, loadPrimaryPassword, savePrimaryPassword } from '../services/primaryPassword';
 import type * as ExcelJSType from 'exceljs';
 import { Checkbox, DefaultButton, Dropdown, MessageBar, MessageBarType, PrimaryButton, ProgressIndicator, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
@@ -570,7 +570,12 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
     setMsg(undefined);
     if (pwNeeded && keepPw && password !== savedPw) {
       await savePrimaryPassword(graph, data.settingsLoc, password, data.me.displayName, props.allowed || [], data.me.mail || data.me.userPrincipalName || '').then(
-        () => setSavedPw(password),
+        (r) => {
+          setSavedPw(password);
+          // 예전 모양(글자 그대로) 파일을 새 모양으로 바꿨으면 알린다(휴지통에 남았으면 비우는 방법까지, R2U-21)
+          const note = legacyPwNote(r);
+          if (note) setMsg(note);
+        },
         (e) => setMsg(e instanceof Error ? e.message : String(e))
       );
     }

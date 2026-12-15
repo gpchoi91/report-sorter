@@ -11,6 +11,7 @@ import { BACKUP_FOLDER } from '../services/processor';
 import { HOMONYM_GUIDE } from '../services/names';
 import { GRAPH_RUNBOOK_VERSION } from '../services/graphRunbook';
 import { ROLE_RECORD_FILE } from '../services/adminRecord';
+import { GRANT_FILE } from '../services/classFileLock';
 import { PHOTO_FOLDER } from '../services/studentPhotos';
 
 interface IProps {
@@ -130,9 +131,14 @@ export function AdminFilesHelp({ data, graph, config }: IProps): React.ReactElem
           </li>
           <li>
             관리자·담당자 명단은 같은 폴더의 &apos;{ROLE_RECORD_FILE}&apos;에 따로 저장됩니다. &apos;편의 기능 설정.json&apos;에 남은 명단은 사본일 뿐 권한을 주지 않습니다. 앱은 기본 관리자(config.ts의 feedbackEmail, 지금{' '}
-            {config.feedbackEmail || '없음'})가 저장한 판부터 시작해 믿을 수 있는 관리자·담당자가 저장한 판만 믿습니다. 그래서 이 파일을 지우거나 이름·자리를 바꾸지 말고, 앱 설정 문서 라이브러리의 버전 관리를 끄지
-            않습니다. 파일이 없거나 믿을 수 없으면 기본 관리자만 관리자가 되고, 기본 관리자가 담당자·권한에서 명단을 다시 저장합니다. 기본 관리자를 바꾸려면 소스를 고쳐 다시 배포한 뒤 새 기본 관리자가 &apos;명단 옮기기
-            확인&apos;이나 &apos;명단 다시 저장&apos;을 누릅니다.
+            {config.feedbackEmail || '없음'})가 저장한 판부터 시작해 이미 믿은 관리자가 저장한 판만 믿습니다. 담당자는 이 파일을 고칠 수 없어, 자기 명단을 넘기면 &apos;인수인계 요청&apos;으로 남고 관리자가
+            담당자·권한 맨 위에서 &apos;반영&apos;합니다. 기능 공개 범위·부서 인원·같은 이름 연결도 이 파일로 보호됩니다(&apos;지금 값으로 보호 시작&apos;). 그래서 이 파일을 지우거나 이름·자리를 바꾸지 말고, 앱
+            설정 문서 라이브러리의 버전 관리를 끄지 않습니다. 파일이 없거나 믿을 수 없으면 기본 관리자만 관리자가 되고, 기본 관리자가 담당자·권한에서 명단을 다시 저장합니다. 기본 관리자를 넘길 때는 ① 지금 기본 관리자가
+            &apos;다음 기본 관리자 정하기&apos; ② 새 분이 &apos;기본 관리자 인수 확인&apos; ③ 소스를 고쳐 다시 배포하고 실행기 자동 작업을 다시 저장하는 순서를 지킵니다.
+          </li>
+          <li>
+            관리자 기록 폴더의 &apos;{GRANT_FILE}&apos;은 앱이 파일 권한에 넣은 사람을 적어 두는 파일입니다. 지우지 마세요(지우면 손으로 넣은 권한도 앱이 넣은 것으로 보아 뺄 수 있습니다). 권한 명단을 믿을 수 없는
+            동안에는 파일 권한을 맞추지 않고 기다립니다.
           </li>
           <li>
             웹 버전의 로그인 앱(Entra) ID는 <code>web/public/app-config.json</code>에 있습니다. 소스: GitHub 저장소 <code>gpchoi91/report-sorter</code>.
