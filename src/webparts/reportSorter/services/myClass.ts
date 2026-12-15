@@ -517,6 +517,40 @@ export function reopenStudent<T extends { id: string; name: string; formalName?:
   return kin.length === 1 ? { s: kin[0], renamed: true } : {};
 }
 
+/** 학생 정보 고치기 창이 고치는 칸(12회차 R12U-4) */
+export type StudentEditKey = 'phone' | 'parentPhone' | 'note' | 'mark';
+export type StudentEditValues = Record<StudentEditKey, string>;
+export const STUDENT_EDIT_KEYS: StudentEditKey[] = ['phone', 'parentPhone', 'note', 'mark'];
+export const STUDENT_EDIT_LABEL: Record<StudentEditKey, string> = { phone: '학생 전화', parentPhone: '보호자 전화', note: '비고', mark: '우리 반 명단' };
+
+/** 견주기 좋게 다듬은 칸 값(전화는 같은 모양, 비고는 앞뒤 빈칸 없이, 명단 표시는 '' = 학적변동 따르기) */
+export function studentEditOf(x: { phone?: string; parentPhone?: string; note?: string; mark?: string } | undefined): StudentEditValues {
+  const v = x || {};
+  return { phone: normPhone(v.phone || ''), parentPhone: normPhone(v.parentPhone || ''), note: (v.note || '').trim(), mark: v.mark || '' };
+}
+
+/**
+ * 학생 정보 고치기 저장 계획(12회차 R12U-4: 창을 연 때의 값으로 네 칸을 모두 덮어써 그사이 다른 분이 고친 칸이 사라지던 것).
+ * open = 창을 연 때(또는 마지막으로 맞춘 때)의 값, mine = 지금 창의 값, latest = 저장 직전에 다시 읽은 파일의 값(그 학생 줄이 없으면 undefined).
+ * 내가 바꾼 칸만 patch에 넣는다. 그 칸을 파일에서도 다른 값으로 바꿨으면(양쪽에서 고침) conflicts에 넣고, 이때는 아무것도 저장하지 않는다
+ */
+export function planStudentEdit(
+  open: StudentEditValues,
+  mine: StudentEditValues,
+  latest: StudentEditValues | undefined
+): { patch: Partial<IStudentDetail>; changed: StudentEditKey[]; conflicts: { key: StudentEditKey; theirs: string }[] } {
+  const now = latest || open;
+  const changed = STUDENT_EDIT_KEYS.filter((k) => mine[k] !== open[k]);
+  const conflicts = changed.filter((k) => now[k] !== open[k] && now[k] !== mine[k]).map((k) => ({ key: k, theirs: now[k] }));
+  const patch: Partial<IStudentDetail> = {};
+  if (!conflicts.length)
+    changed.forEach((k) => {
+      if (k === 'mark') patch.mark = (mine.mark || undefined) as RosterMark | undefined;
+      else patch[k] = mine[k];
+    });
+  return { patch, changed, conflicts };
+}
+
 export function mergeClassStudents(roster: IStudent[], details: IStudentDetail[] | undefined, grade: number, cls: number): IClassStudent[] {
   const mine = roster.filter((s) => s.grade === grade && s.cls === cls);
   const pool = (details || []).slice();

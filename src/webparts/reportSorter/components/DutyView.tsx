@@ -3022,9 +3022,12 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
           <DefaultButton text="이 기간 예약 모두 취소" disabled={busy || !Array.isArray(items) || !items.some((x) => !x.sent)} onClick={cancelAll} />
         </div>
         <h4 style={{ margin: '12px 0 6px' }}>이 기간 예약 현황</h4>
-        <p className={styles.muted} style={{ margin: '0 0 6px' }}>
-          실제 보낸 시각·못 보낸 줄·다시 보내기는 아래 &lsquo;예약 확인·보낸 기록&rsquo;에서 알림 날로 봅니다.
-        </p>
+        {/* 요약 한 줄 + 날마다 표는 펼쳐 보기(R11U-13·R12U-13). 실제 보낸 시각·다시 보내기는 아래 기록에서 */}
+        {Array.isArray(items) && items.length > 0 && (
+          <p className={styles.muted} style={{ margin: '0 0 6px' }} data-duty-remind-summary="">
+            {dutyRemindSummary(items)} 실제 보낸 시각·다시 보내기는 아래 &lsquo;📋 예약 확인·보낸 기록&rsquo;에서 알림 날로 봅니다.
+          </p>
+        )}
         {items === undefined && <Spinner size={SpinnerSize.small} label="예약 알림을 읽는 중..." />}
         {typeof items === 'string' && <MessageBar messageBarType={MessageBarType.warning}>예약 알림을 읽지 못했습니다: {items}</MessageBar>}
         {Array.isArray(items) && !items.length && <p className={styles.muted}>예약된 알림이 없습니다.</p>}
@@ -3035,6 +3038,8 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
           </MessageBar>
         )}
         {Array.isArray(items) && items.length > 0 && (
+          <details open={items.some((x) => !!x.failed || !!x.tries) || undefined}>
+          <summary className={styles.muted}>날마다 받는 분 보기·골라 취소하기</summary>
           <div className={styles.tableWrap}>
             <table className={styles.table}>
               <thead>
@@ -3113,6 +3118,7 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
               </tbody>
             </table>
           </div>
+          </details>
         )}
       </div>
       {/* 10회차: 이 지도 당번 알림의 예약 확인·보낸 기록(알림 날로 보기, 못 보낸 분께 다시 보내기) */}
@@ -3121,7 +3127,7 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
         config={ctx.config}
         what={`${kind.name} 당번 알림`}
         feature="duty"
-        title="📋 예약 확인·보낸 기록(알림 날로 보기)"
+        sub="알림 날로 봅니다(당번 날이 아니라 채팅이 가는 날)."
         cancelNote={RECANCEL_NOTE}
         match={dutyRowMatch(kind.key)}
         matchKey={kind.key}
@@ -3133,6 +3139,24 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
       </div>
     </div>
   );
+}
+
+/** '이 기간 예약 현황' 요약 한 줄(R11U-13): 모두·예약 중·보냄·다시 시도 중·못 보냄(예약 확인·보낸 기록과 같은 말) */
+export function dutyRemindSummary(items: IRemindItem[]): string {
+  let sent = 0;
+  let failed = 0;
+  let retry = 0;
+  items.forEach((x) => {
+    const st = logStatus(x).state;
+    if (st === 'sent' || st === 'quiet') sent++;
+    else if (st === 'failed') failed++;
+    else if (x.failed || x.tries) retry++;
+  });
+  const waiting = items.length - sent - failed - retry;
+  const parts = [`예약 중 ${waiting}건`, `보냄 ${sent}건`];
+  if (retry) parts.push(`⚠ 다시 시도 중 ${retry}건`);
+  if (failed) parts.push(`⚠ 못 보냄 ${failed}건`);
+  return `알림 ${items.length}건: ${parts.join(' · ')}.`;
 }
 
 /** 한두 번 실패한 뒤 간 알림(보냄) */

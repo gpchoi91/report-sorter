@@ -274,11 +274,7 @@ describe('R10X-3·R10X-13 예약 확인·보낸 기록 화면', () => {
     expect((store.resend.mock.calls as unknown as [IRemindLogRow][])[0][0].id).toBe('31');
   });
 
-  it('관리 › 알림·자동화 기록도 받는 분을 이름으로 보이게 선생님 명단을 넘긴다', () => {
-    const ui = read('components/AdminView.tsx');
-    expect(ui).toContain('match={anyRow} showKind canEdit teachers={teachers}');
-    expect(ui).toContain('loadTeacherList');
-  });
+  // '관리 › 알림·자동화 기록도 받는 분을 이름으로 보이게 선생님 명단을 넘긴다'는 소스 글자 비교 대신 그려 보는 시험으로 옮김(round12g5, R12C-13)
 });
 
 describe('R10X-6 앞 평일로 당겨 건 주말 당번 알림(두 통 방지)', () => {
