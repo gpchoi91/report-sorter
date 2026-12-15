@@ -358,7 +358,7 @@ describe('R8F-2 runnerDowngradeText', () => {
     expect(t).toContain(`v${OLD_PAGE_RUNBOOK_VERSION}로, 이 앱이 마지막으로 준비한 v${NEW}보다 낮습니다`);
     expect(t).toContain('관리자·담당자를 빼고');
     expect(t).toContain("'자동 작업 다시 준비하기'");
-    expect(t).toContain('예전 버전 화면의 실행기 화면은 쓰지 마세요');
+    expect(t).toContain('예전 화면에서는 실행기 화면을 열지 마세요');
     expect(t).toContain('관리자A');
   });
 

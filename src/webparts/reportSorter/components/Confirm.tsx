@@ -127,8 +127,9 @@ export function useSaveConfirm(): [(message: string, verb: string) => Promise<Sa
       dialogContentProps={{ type: DialogType.normal, title: '확인' }}
       modalProps={{ isBlocking: true }}
       minWidth={360}
-      // 넓은 화면에서 세 단추(≈430px)가 한 줄에 들어가게(기본 최대 폭 340px이면 1개+2개로 들쭉날쭉, R9U-2)
-      maxWidth={520}
+      // 넓은 화면에서 세 단추(≈430px)가 한 줄에 들어가게(기본 최대 폭 340px이면 1개+2개로 들쭉날쭉, R9U-2).
+      // 480~551px 폭에서도 화면 양 끝에 여백을 남기게(R10U-11: 숫자 520만 주면 Modal 기본 calc(100% - 32px)를 이겨 화면 끝에 붙음)
+      maxWidth="min(520px, calc(100% - 32px))"
     >
       <div style={{ whiteSpace: 'pre-line', wordBreak: 'keep-all', overflowWrap: 'anywhere', lineHeight: 1.55 }}>{state?.message || ''}</div>
       <DialogFooter styles={dialogFooterStyles}>

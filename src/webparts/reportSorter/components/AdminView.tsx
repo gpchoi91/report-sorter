@@ -129,7 +129,7 @@ import { AdminYearChecklist } from './AdminYearChecklist';
 import { NewYearTab } from './AdminNewYear';
 import { AdminAccounts } from './AdminAccounts';
 import { AdminGraphRunner, useAuWantAutoSync } from './AdminGraphRunner';
-import { IRunnerMark, ITaskConfig, RUNNER_MARK_FILE, TASK_FILE, cleanRunnerMark, cleanTaskConfig, oldRunnerText, runnerDowngradeText } from '../services/graphRunner';
+import { IRunnerMark, ITaskConfig, RUNNER_MARK_FILE, TASK_FILE, cleanRunnerMark, cleanTaskConfig, oldRunnerText, personWho, runnerDowngradeText } from '../services/graphRunner';
 import { AdminAcademic } from './AdminAcademic';
 import { AdminStudentAccounts } from './AdminStudentAccounts';
 import { clearScheduleCache } from '../services/scheduleSource';
@@ -196,7 +196,9 @@ function OldRunnerBar(props: IProps & { go: () => void; tab: string }): React.Re
     Promise.all([readJson<ITaskConfig>(props.graph, props.data.settingsLoc, TASK_FILE), mark])
       .then(([t, m]) => {
         const tc = t ? cleanTaskConfig(t) : undefined;
-        const ctx = { roles: roleStatus().kind, rosterOn: !!tc && !!tc.features.roster && tc.features.roster.on }; // 실행기 탭과 같은 할 일 순서(R9U-5)
+        const people = effectiveAdmins(props.config, props.data.settings).concat(m365Managers(props.data.settings));
+        // 실행기 탭과 같은 할 일 순서(R9U-5), 저장한 분은 이름(모르면 메일, R10U-3)
+        const ctx = { roles: roleStatus().kind, rosterOn: !!tc && !!tc.features.roster && tc.features.roster.on, whoOf: (x: string) => personWho(people, x) };
         const down = runnerDowngradeText(tc, cleanRunnerMark(m), undefined, (props.config.feedbackEmail || '').trim().toLowerCase(), undefined, ctx);
         const old = down || oldRunnerText(tc);
         if (live) setText(old ? { t: old, down: !!down } : undefined);

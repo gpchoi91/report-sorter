@@ -56,7 +56,7 @@ describe('R3U-20 내려받기 안내는 공용 saveBlob에서', () => {
     // 두 번 받아도 안내는 하나
     saveBlob(new Blob(['b']), 'b.xlsx');
     expect(document.querySelectorAll(`#${DOWNLOAD_NOTE_ID}`).length).toBe(1);
-    box.querySelector('button')!.click();
+    box.querySelector<HTMLButtonElement>('button[aria-label="내려받기 안내 닫기"]')!.click(); // 앞에 '주소 복사' 단추가 있음(R10U-2)
     expect(document.getElementById(DOWNLOAD_NOTE_ID)).toBeNull();
   });
   it('결과 막대에 직접 붙이는 화면(note: false)은 안내 상자를 띄우지 않는다', () => {

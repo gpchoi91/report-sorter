@@ -1302,6 +1302,8 @@ button.slotRoom, button.slotTeacher { color: var(--rs-accent); cursor: pointer; 
   .sheetFoot > :global(.ms-Button) { height: auto; min-height: 32px; }
   .sheetFoot :global(.ms-Button-label) { white-space: normal; word-break: keep-all; overflow-wrap: anywhere; line-height: 1.35; }
   .sheetFoot > :global(.ms-Button--primary), .sheetFoot > .wpPrimary, .sheetFoot > .sheetMain { order: -1; }
+  /* 쌓을 때 빈 칸(spacer)이 줄 하나를 차지해 그 자리만 간격이 두 배가 되지 않게(10회차 R10U-11) */
+  .sheetFoot > .spacer { display: none; }
 }
 @media (max-width: 600px) {
   .sheetBack { padding: 0; }
