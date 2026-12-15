@@ -1,6 +1,6 @@
 import { IHomeroom, IStudent, toStudentId } from './classify';
 import { homonymBases, sameName } from './names';
-import { sameStudentName, studentNameKey } from './studentName';
+import { FORMAL_NAME_FIX, sameStudentName, studentNameKey } from './studentName';
 
 /**
  * 수업·분반 조회용 데이터.
@@ -339,7 +339,7 @@ export function buildTimetable(courseRows: Cell[][], enrollRows: Cell[][], roste
     warnings.push(
       `수강 시트와 학생 시트에서 같은 학번인데 이름이 다른 학생이 ${nameDiff.length}명 있습니다(학번 ${nameDiff.slice(0, 5).join(', ')}${
         nameDiff.length > 5 ? ' 등' : ''
-      }). 다른 학생의 계정이 붙지 않도록 이 학생들은 계정 없이 보입니다. 두 시트의 번호·이름을 확인해 주세요.`
+      }). 다른 학생의 계정이 붙지 않도록 이 학생들은 계정 없이 보입니다. 두 시트의 번호·이름을 확인해 주세요. ${FORMAL_NAME_FIX}`
     );
   if (dupIds.length) {
     const sample = dupIds.slice(0, 5).map((id) => `${id}(${dupNames[id].join('·')})`);

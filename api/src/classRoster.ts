@@ -56,7 +56,7 @@ export async function classRoster(ctx: ICtx, grade: number, cls: number): Promis
     while (next < need.length) {
       const s = need[next++];
       try {
-        const mail = await ctx.graph.findStudentAccount(s.id, s.name, guessStudentUpn(pool, s.id));
+        const mail = await ctx.graph.findStudentAccount(s.id, s.name, guessStudentUpn(pool, s.id), s.formalName);
         if (mail) found[foundKey(s.id, s.name)] = mail;
       } catch {
         failed++;
@@ -66,7 +66,7 @@ export async function classRoster(ctx: ICtx, grade: number, cls: number): Promis
   await Promise.all(Array.from({ length: Math.min(LOOKUP_LANES, need.length) }, worker));
   if (failed) notes.push(`학교 계정 찾기가 ${failed}명에서 실패했습니다(잠시 뒤 다시 해 보세요). 이 학생들은 계정이 없는 것으로 나옵니다.`);
   const out = withFoundAccounts(list, found)
-    .map((s) => ({ grade: s.grade, cls: s.cls, num: s.num, name: s.name, id: s.id, ...(s.email ? { email: s.email } : {}), ...(s.senAccount ? { senAccount: s.senAccount } : {}), ...(s.acctFound ? { acctFound: true } : {}) }))
+    .map((s) => ({ grade: s.grade, cls: s.cls, num: s.num, name: s.name, ...(s.formalName ? { formalName: s.formalName } : {}), id: s.id, ...(s.email ? { email: s.email } : {}), ...(s.senAccount ? { senAccount: s.senAccount } : {}), ...(s.acctFound ? { acctFound: true } : {}) }))
     .sort((x, y) => x.num - y.num);
   const missing = out.filter((s) => !s.email).length;
   if (missing) notes.push(`학교 계정을 찾지 못한 학생 ${missing}명(email 없음): 관리자가 간편 관리센터 › 학적변동 계정에서 만들면 됩니다.`);

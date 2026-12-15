@@ -1,4 +1,5 @@
 import { IStudent } from './classify';
+import { INamedStudent } from './studentName';
 import { IN_KINDS, OUT_KINDS, parseId, studentId } from './enrollment';
 import { ICGroup, ICRun, ICUser, groupBlockReason, isMailOnlyGroup } from './m365Center';
 import { ISaSku, NameFormat, classKey, displayNameOf, idOfUpn, isStudentUpn, matchGroups } from './studentAccounts';
@@ -115,7 +116,15 @@ export const nameOf = (s?: unknown): string =>
     .replace(/\(.*?\)/g, '')
     .replace(/\s/g, '')
     .toLowerCase();
-export const sameName = (u: Pick<ICUser, 'displayName'>, name: string): boolean => !!nameOf(name) && nameOf(u.displayName) === nameOf(name);
+/**
+ * 계정 표시 이름이 이 학생 이름인지. 학생 명단 줄(INamedStudent)을 주면 비고의 정식 이름도 같은 학생 이름으로 본다(9회차 R9F-5).
+ * 학적변동 기록처럼 이름 하나만 있으면 그 이름만
+ */
+export const sameName = (u: Pick<ICUser, 'displayName'>, who: string | INamedStudent): boolean => {
+  const d = nameOf(u.displayName);
+  const names = typeof who === 'string' ? [who] : [who.name, who.formalName || ''];
+  return !!d && names.some((n) => !!nameOf(n) && nameOf(n) === d);
+};
 /** 줄의 날짜(전입류는 전입일자, 나머지는 전출일자) */
 const rowDay = (r: IEaRow): string => (IN_KINDS.indexOf(r.kind) >= 0 ? r.inDate || r.outDate : r.outDate || r.inDate) || '';
 const enabled = (u: ICUser): boolean => u.accountEnabled !== false;
@@ -297,7 +306,7 @@ function index(users: ICUser[]): IIndex {
 }
 
 /** 학번 계정 중 이름이 같은 것(주소 앞자리가 지금 것 → 로그인 되는 것 순) */
-function pickSame(list: ICUser[], name: string, want: string): ICUser | undefined {
+function pickSame(list: ICUser[], name: string | INamedStudent, want: string): ICUser | undefined {
   const same = list.filter((u) => sameName(u, name));
   same.sort((a, b) => (lower(b.userPrincipalName) === want ? 1 : 0) - (lower(a.userPrincipalName) === want ? 1 : 0) || (enabled(b) ? 1 : 0) - (enabled(a) ? 1 : 0));
   return same[0];
@@ -615,7 +624,8 @@ export function rosterCheck(students: IStudent[], inp: IEaInput, members: { [gro
       const s = roster[id];
       const local = inp.prefix ? `${inp.prefix}_${id}` : id;
       const want = `${local}@${lower(inp.domain)}`;
-      const same = pickSame(ix.byId[id] || [], s.name, want);
+      // 같은 학번 계정 가운데 표시 이름이 학생 시트 이름이나 비고의 정식 이름인 것
+      const same = pickSame(ix.byId[id] || [], s, want);
       const base = { key: `r:${id}`, id, name: s.name.trim(), kind: '명단', date: '', grade: s.grade, cls: s.cls, source: 'roster' as const };
       if (!same) {
         if (skip.indexOf(rosterKey(id, s.name)) < 0) res.missing.push(createItem(base, inp, ix));
@@ -636,9 +646,9 @@ export function rosterCheck(students: IStudent[], inp: IEaInput, members: { [gro
     const id = idOfUpn(upn);
     if (!id || !parseId(id)) return;
     const s = roster[id];
-    if (fresh.indexOf(id) >= 0 && (!s || !sameName(u, s.name))) return;
+    if (fresh.indexOf(id) >= 0 && (!s || !sameName(u, s))) return;
     if (!s) res.extra.push({ user: u, why: '학생 명단에 없는 학번입니다(전출·자퇴·졸업 학생 계정일 수 있음).' });
-    else if (!sameName(u, s.name)) res.extra.push({ user: u, nameOnly: true, why: `명단의 ${id}은(는) '${s.name}' 학생인데 계정 이름이 다릅니다(이름만 다르면 막지 말고 표시 이름을 고쳐 주세요).` });
+    else if (!sameName(u, s)) res.extra.push({ user: u, nameOnly: true, why: `명단의 ${id}은(는) '${s.name}' 학생인데 계정 이름이 다릅니다(이름만 다르면 막지 말고 표시 이름을 고쳐 주세요).` });
   });
   return res;
 }

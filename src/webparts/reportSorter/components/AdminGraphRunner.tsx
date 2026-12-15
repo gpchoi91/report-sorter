@@ -115,7 +115,7 @@ export function useAuWantAutoSync(graph: Graph, data: IAppData): void {
  */
 /** 학생 명단 맞추기 새 실행 프로그램에서 달라진 점(막대 글) */
 export const ROSTER_NEW_VERSION_CHANGES =
-  "'MS 계정' 머리글, 실행 기록 이름 깨짐 고침, 앱 설정을 못 읽거나 새 학년도 명단으로 바꾸기 전이면 맞추지 않음, 앱에서 명단을 바꾼 기록이 없으면 MS 계정 앞자리·수강 시트 학년도로 명단 학년도를 알아봄";
+  "'MS 계정' 머리글, 실행 기록 이름 깨짐 고침, 앱 설정을 못 읽거나 새 학년도 명단으로 바꾸기 전이면 맞추지 않음, 앱에서 명단을 바꾼 기록이 없으면 MS 계정 앞자리·수강 시트 학년도로 명단 학년도를 알아봄, 학생 시트 비고의 정식 이름도 앱처럼 같은 학생 이름으로 봄";
 
 export function AdminGraphRunner(props: IProps): React.ReactElement {
   const { graph, data, config } = props;

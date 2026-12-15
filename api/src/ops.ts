@@ -28,6 +28,7 @@ import { featureLabel } from '../../src/webparts/reportSorter/services/featureLa
 import { isoDate } from '../../src/webparts/reportSorter/services/dates';
 import { loadMeals, loadSchoolEvents } from '../../src/webparts/reportSorter/services/neis';
 import { ITeacher, clearTeacherCache, loadTeacherList, messageHtml, searchTeachers, teacherSource } from '../../src/webparts/reportSorter/services/teachers';
+import { sameStudentName, studentNameKey, studentNameKeys } from '../../src/webparts/reportSorter/services/studentName';
 import { clearScheduleCache, loadSchedule } from '../../src/webparts/reportSorter/services/scheduleSource';
 import { IScheduleGrid, dayNames, freeTeachers } from '../../src/webparts/reportSorter/services/schedule';
 import { DUTY_KINDS, DutyStore, dowOf, dutiesOf, kindOf, monthRange, rosterNames, slotsOf, sk } from '../../src/webparts/reportSorter/services/duty';
@@ -360,6 +361,13 @@ function subTabOpen(ctx: Pick<ICtx, 'access' | 'data'>, stateKey: string, label:
 }
 
 const studentOut = (s: IStudent): { num: number; name: string } => ({ num: s.num, name: s.name });
+/** 학생 시트 비고의 정식 이름(있을 때만 응답에 넣음, 9회차 R9F-4) */
+const formalOut = (s: { formalName?: string }): { formalName?: string } => (s.formalName ? { formalName: s.formalName } : {});
+/** 이름 일부 찾기: 학생 시트 이름이나 정식 이름에 q가 들어 있는지(띄어쓰기·영문 대소문자 무시) */
+const nameHas = (s: IStudent, q: string): boolean => {
+  const k = studentNameKey(q);
+  return !!k && studentNameKeys(s).some((n) => n.indexOf(k) >= 0);
+};
 
 /**
  * 지난 학년도 반 명단: 올해 명단과는 학번이 다르므로 그해 참여기록의 학번(5자리)·이름으로 만든다(C-13).
@@ -472,7 +480,9 @@ export function reportMatrix(
 }
 
 /**
- * 비밀번호 바꿀 학생 고르기: '전체', 번호(3), 학번(20103), 이름. 모르는 것·겹치는 것은 400.
+ * 비밀번호 바꿀 학생 고르기: '전체', 번호(3), 학번(20103), 이름. 모르는 것은 400, 겹치는 것은 409.
+ * 이름은 앱과 같은 규칙(studentName.ts): 학생 시트 이름이나 비고의 정식 이름과 같으면(띄어쓰기·영문 대소문자 무시) 그 학생.
+ * 같은 이름이 없으면 이름 일부로 찾고, 둘 이상이면 409로 번호를 묻는다(9회차 R9F-4)
  */
 export function pickStudents<T extends IStudent>(roster: T[], wants: string[]): T[] {
   if (!wants.length) throw new ApiError(400, "'students'에 학생(번호·학번·이름) 또는 '전체'를 적어 주세요.");
@@ -486,8 +496,9 @@ export function pickStudents<T extends IStudent>(roster: T[], wants: string[]): 
     if (/^\d{1,2}$/.test(w)) hits = roster.filter((s) => s.num === Number(w));
     else if (/^\d{5}$/.test(w)) hits = roster.filter((s) => toStudentId(s) === w);
     else {
-      hits = roster.filter((s) => s.name.replace(/\s/g, '') === w);
-      if (!hits.length) hits = roster.filter((s) => s.name.replace(/\s/g, '').indexOf(w) >= 0);
+      hits = roster.filter((s) => sameStudentName(s, w));
+      const k = studentNameKey(w);
+      if (!hits.length && k) hits = roster.filter((s) => studentNameKeys(s).some((n) => n.indexOf(k) >= 0));
     }
     if (!hits.length) bad.push(w0);
     else if (hits.length > 1) dup.push(`${w0}(${hits.map((s) => `${s.num}번 ${s.name}`).join(', ')})`);
@@ -570,7 +581,7 @@ export const OPS: IOp[] = [
   },
   {
     name: 'students',
-    summary: '학생 찾기(이름 일부 또는 학년·반). 학생 통합 자료 기준. email=MS 계정, senAccount=센스쿨 계정(있을 때만)',
+    summary: '학생 찾기(이름 일부 또는 학년·반, 이름은 비고의 정식 이름으로도 찾음). 학생 통합 자료 기준. email=MS 계정, senAccount=센스쿨 계정(있을 때만), formalName=비고의 정식 이름(있을 때만)',
     level: 'teacher',
     feature: 'lookup',
     params: {
@@ -585,9 +596,9 @@ export const OPS: IOp[] = [
       if (!q && grade === undefined) throw new ApiError(400, "'q'(이름) 또는 'grade'(학년)를 적어 주세요.");
       needRoster(ctx);
       return ctx.data.students
-        .filter((s) => (!q || s.name.indexOf(q) >= 0) && (grade === undefined || s.grade === grade) && (cls === undefined || s.cls === cls))
+        .filter((s) => (!q || nameHas(s, q)) && (grade === undefined || s.grade === grade) && (cls === undefined || s.cls === cls))
         .slice(0, 200)
-        .map((s) => ({ grade: s.grade, cls: s.cls, num: s.num, name: s.name, email: s.email, ...(s.senAccount ? { senAccount: s.senAccount } : {}) }));
+        .map((s) => ({ grade: s.grade, cls: s.cls, num: s.num, name: s.name, ...formalOut(s), email: s.email, ...(s.senAccount ? { senAccount: s.senAccount } : {}) }));
     }
   },
   {
@@ -1067,19 +1078,19 @@ export const OPS: IOp[] = [
   },
   {
     name: 'my-class',
-    summary: '내 담임 반 학생 명단. email=MS 계정, senAccount=센스쿨 계정(있을 때만)',
+    summary: '내 담임 반 학생 명단. email=MS 계정, senAccount=센스쿨 계정(있을 때만), formalName=비고의 정식 이름(있을 때만)',
     level: 'teacher',
     feature: 'myclass',
     run: async (ctx) => {
       needRoster(ctx, 'homerooms');
       if (!ctx.access.myClasses.length) throw new ApiError(404, '담임 반이 없습니다.');
       // 앱 우리 반과 같게: 학적변동(전입·전출)을 반영하고, 명단에 계정이 없는 학생은 학교 계정에서 찾는다
-      const out: { grade: number; cls: number; num: number; name: string; email?: string; senAccount?: string; acctFound?: boolean }[] = [];
+      const out: { grade: number; cls: number; num: number; name: string; formalName?: string; email?: string; senAccount?: string; acctFound?: boolean }[] = [];
       const notes: string[] = [];
       for (const k of ctx.access.myClasses) {
         const [g, c] = k.split('-').map(Number);
         const r = await classRoster(ctx, g, c);
-        r.list.forEach((s) => out.push({ grade: s.grade, cls: s.cls, num: s.num, name: s.name, email: s.email, ...(s.senAccount ? { senAccount: s.senAccount } : {}), ...(s.acctFound ? { acctFound: true } : {}) }));
+        r.list.forEach((s) => out.push({ grade: s.grade, cls: s.cls, num: s.num, name: s.name, ...formalOut(s), email: s.email, ...(s.senAccount ? { senAccount: s.senAccount } : {}), ...(s.acctFound ? { acctFound: true } : {}) }));
         r.notes.forEach((n) => notes.indexOf(n) < 0 && notes.push(n));
       }
       return notes.length ? { students: out, notes } : out;

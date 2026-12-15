@@ -195,7 +195,7 @@ export function AdminMidYear(props: {
       const jobs: Promise<void>[] = [];
       if (u.details.length)
         jobs.push(
-          mergeDetails({ graph, loc: data.settingsLoc, year, list: u.details, dryRun: true }).then((r) => {
+          mergeDetails({ graph, loc: data.settingsLoc, year, list: u.details, dryRun: true, roster: data.students }).then((r) => {
             if (live()) setDetails(r);
           })
         );
@@ -532,7 +532,7 @@ export function AdminMidYear(props: {
       }
       if (dWork && !stop) {
         setBusy('학생 정보 저장하는 중…');
-        const res = await mergeDetails({ graph, loc: data.settingsLoc, year, list: up.details, onStep: (i, n) => setBusy(`학생 정보 저장하는 중… (${i}/${n}반)`) });
+        const res = await mergeDetails({ graph, loc: data.settingsLoc, year, list: up.details, roster: data.students, onStep: (i, n) => setBusy(`학생 정보 저장하는 중… (${i}/${n}반)`) });
         const done = res.reduce((a, r) => a + (r.ok ? r.changes.filter((c) => work(c.kind)).length : 0), 0);
         const bad = res.filter((r) => !r.ok);
         if (done) lines.push(`학생 정보: ${done}명을 저장했습니다.`);

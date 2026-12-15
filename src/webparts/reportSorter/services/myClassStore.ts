@@ -1,6 +1,8 @@
 import { Graph, IDriveItem, friendlyError, isStatus } from './graph';
 import { IClubChange, IClubDirChange, IDetailChange, mergeClubDir, mergeClubList, mergeDetailList } from './midYear';
 import { IStoreLocation } from './store';
+import { IStudent } from './classify';
+import { sameStudentName } from './studentName';
 import { IClubEdit, IClubEditChange, IClubMember, applyClubEdits, badClubNames, canonicalClub, clubNameError } from './clubEdit';
 import { splitClubCell } from './roster';
 import { loadWorkbook, loadExcelJS, sheetToRows } from './excelSplit';
@@ -395,7 +397,8 @@ export function clubSaveText(r: IClubSave): string[] {
 }
 
 /** 학생 이름 같음(띄어쓰기 무시) */
-const sameStudentName = (a: string, b: string): boolean => String(a || '').replace(/\s/g, '') === String(b || '').replace(/\s/g, '');
+/** 앱이 쓴 동아리 기록끼리(둘 다 학생 시트 이름) 같은 학생인지: 띄어쓰기만 무시(studentName.ts의 sameStudentName과 다름) */
+const sameRecordName = (a: string, b: string): boolean => String(a || '').replace(/\s/g, '') === String(b || '').replace(/\s/g, '');
 
 const NO_SAVE: IClubSave = { pending: [], skipped: [], dupIds: [] };
 
@@ -491,7 +494,7 @@ async function applyClubPending(
   pendingItem: IDriveItem | undefined,
   quiet?: boolean
 ): Promise<{ pending: IClubMember[]; pendingItem: IDriveItem | undefined; r: IClubRosterRead; warnings: string[] }> {
-  const rowOf = (m: IClubMember): { club: string } | undefined => r.rows.find((x) => x.id === m.id && sameStudentName(x.name, m.name));
+  const rowOf = (m: IClubMember): { club: string } | undefined => r.rows.find((x) => x.id === m.id && sameStudentName(x, m.name));
   const ready = pending.filter((m) => !!rowOf(m));
   if (!ready.length) return { pending, pendingItem, r, warnings: [] };
   const fill = ready.filter((m) => !rowOf(m)!.club);
@@ -531,7 +534,7 @@ async function readClubsFromRoster(graph: Graph, loc: IStoreLocation, year: numb
   ]);
   const warnings = d.warnings.concat(r0.warnings);
   if (pend.error) warnings.push(`동아리 대기 파일을 읽지 못했습니다(${pend.error}). 학생 시트에 없는 학생의 동아리는 지금 저장할 수 없습니다.`);
-  const rowOf = (rows: IClubRosterRead['rows'], m: IClubMember): IClubRosterRead['rows'][number] | undefined => rows.find((x) => x.id === m.id && sameStudentName(x.name, m.name));
+  const rowOf = (rows: IClubRosterRead['rows'], m: IClubMember): IClubRosterRead['rows'][number] | undefined => rows.find((x) => x.id === m.id && sameStudentName(x, m.name));
   const readyIds = (rows: IClubRosterRead['rows']): string =>
     pend.members
       .filter((m) => !!rowOf(rows, m))
@@ -574,8 +577,8 @@ async function readClubsFromRoster(graph: Graph, loc: IStoreLocation, year: numb
       const only = done
         ? []
         : list
-            .filter((x) => x.id && x.club && !r.members.some((m) => m.id === x.id && sameStudentName(m.name, x.name)))
-            .filter((x) => !pending.some((m) => m.id === x.id && sameStudentName(m.name, x.name)));
+            .filter((x) => x.id && x.club && !r.members.some((m) => m.id === x.id && sameRecordName(m.name, x.name)))
+            .filter((x) => !pending.some((m) => m.id === x.id && sameRecordName(m.name, x.name)));
       fileOnly = only.filter((x) => !!rowOf(r.rows, x));
       // 칸이 찬 학생 가운데 파일 값과 다른 학생(동아리 묶음으로 견줌)
       if (!done) {
@@ -588,12 +591,12 @@ async function readClubsFromRoster(graph: Graph, loc: IStoreLocation, year: numb
         const ids: string[] = [];
         list.forEach((x) => {
           if (!x.id || !x.club || !rowOf(r.rows, x) || ids.some((k) => k === `${x.id}|${x.name.replace(/\s/g, '')}`)) return;
-          const col = r.members.filter((m) => m.id === x.id && sameStudentName(m.name, x.name)).map((m) => m.club);
+          const col = r.members.filter((m) => m.id === x.id && sameRecordName(m.name, x.name)).map((m) => m.club);
           if (!col.length) return;
-          const want = list.filter((y) => y.id === x.id && sameStudentName(y.name, x.name)).map((y) => y.club);
+          const want = list.filter((y) => y.id === x.id && sameRecordName(y.name, x.name)).map((y) => y.club);
           if (clubSet(col) !== clubSet(want)) {
             ids.push(`${x.id}|${x.name.replace(/\s/g, '')}`);
-            fileDiff = fileDiff.concat(list.filter((y) => y.id === x.id && sameStudentName(y.name, x.name) && !!y.club));
+            fileDiff = fileDiff.concat(list.filter((y) => y.id === x.id && sameRecordName(y.name, x.name) && !!y.club));
           }
         });
       }
@@ -851,6 +854,8 @@ export async function mergeDetails(o: {
   list: IStudentDetail[];
   dryRun?: boolean;
   onStep?: (done: number, total: number) => void;
+  /** 학생 통합 자료 '학생' 시트 명단: 비고의 정식 이름으로 적은 학생도 같은 학생으로 합친다(9회차 R9F-6) */
+  roster?: IStudent[];
 }): Promise<IMergeDetailResult[]> {
   const { graph, loc, year } = o;
   const groups = splitByClass(o.list);
@@ -881,7 +886,7 @@ export async function mergeDetails(o: {
       });
       continue;
     }
-    const m = mergeDetailList(prev.state === 'ok' ? prev.students : [], g.list);
+    const m = mergeDetailList(prev.state === 'ok' ? prev.students : [], g.list, o.roster);
     const work = m.changes.some((c) => c.kind === 'add' || c.kind === 'update');
     if (o.dryRun || !work) {
       out.push({ grade: g.grade, cls: g.cls, ok: true, changes: m.changes });
@@ -943,7 +948,7 @@ export async function writeClubFiles(
     const prevPending = cur.pending || [];
     // 대기에 있던 학생은 넣었거나(학생 줄이 생김) 고치는 화면에서 뺐을 때만 대기에서 뺀다. 이름이 달라 넣지 못한 학생은 대기에 그대로 둔다
     const keepWaiting = (mismatch: IClubMember[]): IClubMember[] =>
-      mismatch.filter((m) => prevPending.some((p) => p.id === m.id && sameStudentName(p.name, m.name) && p.club === m.club));
+      mismatch.filter((m) => prevPending.some((p) => p.id === m.id && sameRecordName(p.name, m.name) && p.club === m.club));
     const pendingChanged = memberSig(plan.missing.concat(keepWaiting(plan.mismatch))) !== memberSig(prevPending);
     if (pendingChanged && cur.pendingError) throw new Error(`동아리 대기 파일을 읽지 못해 학생 시트에 없는 학생의 동아리를 저장하지 않았습니다(${cur.pendingError}). 다시 해 주세요.`);
     // 동아리 열이 없으면 목록도 쓰지 않고 멈춘다(write가 알기 쉬운 오류를 냄)
@@ -1079,8 +1084,8 @@ export async function importClubFile(
   const diff = takeDiff ? cur.fileDiff || [] : [];
   if (!fileOnly.length && !absent && !diff.length) return { added: 0, replaced: 0, skipped: [], dupIds: [], absent: 0 };
   // 칸이 빈 학생은 가져오고, 고르면 칸과 파일이 다른 학생도 파일 값으로(그 학생의 칸 값은 뺌)
-  const add = fileOnly.filter((m) => !cur.members.some((x) => x.id === m.id && sameStudentName(x.name, m.name)));
-  const diffKey = (m: IClubMember): boolean => diff.some((d) => d.id === m.id && sameStudentName(d.name, m.name));
+  const add = fileOnly.filter((m) => !cur.members.some((x) => x.id === m.id && sameRecordName(x.name, m.name)));
+  const diffKey = (m: IClubMember): boolean => diff.some((d) => d.id === m.id && sameRecordName(d.name, m.name));
   const base = cur.members.filter((m) => !diffKey(m));
   const none: { missing: IClubMember[]; mismatch: IClubMember[]; dupIds: string[] } = { missing: [], mismatch: [], dupIds: [] };
   const w = add.length || diff.length ? await cur.roster.write(cur.rosterBase, base.concat(add, diff), { skipMissing: true }) : none;
@@ -1139,8 +1144,8 @@ export async function clubSnapshotMembers(
     (x) =>
       x.id &&
       x.club &&
-      !col.some((m) => m.id === x.id && sameStudentName(m.name, x.name)) &&
-      rows.some((r) => r.id === x.id && sameStudentName(r.name, x.name))
+      !col.some((m) => m.id === x.id && sameRecordName(m.name, x.name)) &&
+      rows.some((r) => r.id === x.id && sameRecordName(r.name, x.name))
   );
   return { members: col.concat(only), fileOnly: only.map((m) => m.id).filter((x, i, a) => a.indexOf(x) === i).length };
 }
@@ -1177,7 +1182,7 @@ export interface IClubPendingBackup {
  * 대기에 있던 것만 남긴다. 바뀌면 쓰기 전에 지금 대기 파일을 '동아리 대기(라벨).json'으로 복사해 두고 그 정보를 돌려준다
  */
 export function nextClubPending(prev: IClubMember[], missing: IClubMember[], mismatch: IClubMember[]): IClubMember[] {
-  const keep = mismatch.filter((m) => prev.some((p) => p.id === m.id && sameStudentName(p.name, m.name) && p.club === m.club));
+  const keep = mismatch.filter((m) => prev.some((p) => p.id === m.id && sameRecordName(p.name, m.name) && p.club === m.club));
   return missing.concat(keep).map((m) => ({ id: m.id, name: m.name, club: m.club }));
 }
 

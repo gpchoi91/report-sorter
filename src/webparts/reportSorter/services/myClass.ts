@@ -3,7 +3,7 @@ import { parseId } from './enrollment';
 import { COMMON_BLOCK, ICourse, ITimetable, ITTStudent, courseLabel } from './timetable';
 import { IScheduleGrid, IScheduleRow, blockList, parseClassName, parseClassSlot, slotTexts } from './schedule';
 import { homonymBases, sameName, splitNameCell } from './names';
-import { sameStudentName, sameStudentNames } from './studentName';
+import { sameStudentName, sameStudentNames, studentNameKey, studentNameKeys } from './studentName';
 import { splitClubCell } from './roster';
 
 /**
@@ -1207,11 +1207,13 @@ export function guessStudentUpn(list: { id: string; email?: string }[], id: stri
   return `${pre}${id}@${domain}`;
 }
 
-/** 찾은 계정의 표시 이름이 학생 이름과 맞는지(공백 무시, '10428 최학생'처럼 앞뒤 글자가 붙어도 됨) */
-export function accountNameFits(displayName: string | undefined, name: string): boolean {
-  const d = squash(displayName || '');
-  const n = squash(name || '');
-  return !!d && !!n && d.indexOf(n) >= 0;
+/**
+ * 찾은 계정의 표시 이름이 학생 이름과 맞는지(공백·영문 대소문자 무시, '10428 최학생'처럼 앞뒤 글자가 붙어도 됨).
+ * formalName(학생 시트 비고의 정식 이름)이 표시 이름에 들어 있어도 맞음(9회차 R9F-5)
+ */
+export function accountNameFits(displayName: string | undefined, name: string, formalName?: string): boolean {
+  const d = studentNameKey(displayName);
+  return !!d && studentNameKeys({ name: name || '', formalName }).some((n) => d.indexOf(n) >= 0);
 }
 
 /** 학교 계정에서 찾은 주소를 명단에 계정이 없는 학생에게 붙인다(key = 학번|이름). 붙인 학생은 acctFound */

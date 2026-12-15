@@ -304,7 +304,7 @@ export function MyClassView(props: IMyClassProps): React.ReactElement {
     // 한꺼번에 부르지 않고 3개씩(C-4: 전입생이 많은 반에서 429 제한에 걸리지 않게)
     pool(lookFor, 3, (s) =>
       graph
-        .findStudentAccount(s.id, s.name, guessStudentUpn(known, s.id))
+        .findStudentAccount(s.id, s.name, guessStudentUpn(known, s.id), s.formalName)
         .then((mail) => ({ k: foundKey(s.id, s.name), mail, err: false }))
         .catch(() => ({ k: foundKey(s.id, s.name), mail: undefined as string | undefined, err: true }))
     ).then((rs) => {

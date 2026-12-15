@@ -1,4 +1,4 @@
-import { maskName, studentNameKey } from './studentName';
+import { maskName } from './studentName';
 
 /**
  * 파일 이름·경로·셀 텍스트에서 학생(학년·반·번호)을 찾아내는 순수 함수 모음.
@@ -154,39 +154,71 @@ function nameMatch(t: string, name: string): 'strong' | 'weak' | undefined {
   return undefined;
 }
 
+/** 글을 영문(악센트 글자 포함)·숫자 낱말로 나눈다(한글·띄어쓰기·밑줄·하이픈·점 등은 모두 낱말 경계, 소문자) */
+function latinWords(t: string): string[] {
+  return t
+    .toLowerCase()
+    .split(/[^a-z0-9\u00c0-\u024f]+/)
+    .filter((w) => !!w);
+}
+
 /**
- * 학생 시트 비고의 정식 이름(외국 이름 등)이 글에 들어 있는지(8회차 A).
- * 한글 이름은 학생 시트 이름과 같은 규칙, 영문 이름은 대소문자·띄어쓰기·밑줄 차이를 무시하고 4글자 이상일 때만 본다
+ * 학생 시트 비고의 정식 이름(외국 이름 등)이 글에 들어 있는지(8회차 A, 9회차 R9C-1).
+ * 한글 이름은 학생 시트 이름과 같은 규칙. 영문 이름은 낱말 단위로만 본다: 정식 이름의 낱말들이 글에 연달아 나오거나
+ * ('MAPLE TESTNAME', 'maple_testname', 'Maple-Testname'), 붙여 쓴 한 낱말('MapleTestname')과 같을 때만.
+ * 다른 낱말 속에 든 글자('drama lines'의 'ma li', 'Carolina'의 'lina')는 일치로 보지 않는다. 영문은 4글자 이상일 때만
  */
 function formalMatch(t: string, formal: string | undefined): 'strong' | 'weak' | undefined {
   if (!formal) return undefined;
   if (HANGUL.test(formal)) return nameMatch(t, formal.replace(/\s/g, ''));
-  const key = studentNameKey(formal);
-  if (key.length < 4) return undefined;
-  return studentNameKey(t.replace(/[_\-.]/g, ' ')).indexOf(key) >= 0 ? 'strong' : undefined;
+  const parts = latinWords(formal);
+  const joined = parts.join('');
+  if (joined.length < 4) return undefined;
+  const words = latinWords(t);
+  for (let i = 0; i < words.length; i++) {
+    if (words[i] === joined) return 'strong';
+    if (parts.length > 1 && i + parts.length <= words.length && parts.every((p, j) => words[i + j] === p)) return 'strong';
+  }
+  return undefined;
 }
 
-/** 이 학생 이름(학생 시트 이름 또는 정식 이름)이 글에 있는지와 그 이름 길이 */
-function studentInText(t: string, s: IStudent): { k: 'strong' | 'weak'; len: number } | undefined {
-  const k = nameMatch(t, s.name);
-  if (k === 'strong') return { k, len: s.name.length };
-  const f = formalMatch(t, s.formalName);
-  if (f) return { k: f, len: studentNameKey(s.formalName).length };
-  return k ? { k, len: s.name.length } : undefined;
+/** 이 학생 이름(학생 시트 이름 또는 정식 이름)이 글에 있는지 */
+function studentInText(t: string, s: IStudent): boolean {
+  return !!nameMatch(t, s.name) || !!formalMatch(t, s.formalName);
 }
 
-/** 명단에서 이름이 텍스트에 들어 있는 학생을 찾는다(정확히 1명일 때만). weak: 2글자 이름이라 확인이 필요함. 정식 이름도 본다 */
+const sameRef = (a: IStudentRef, b: IStudentRef): boolean => a.grade === b.grade && a.cls === b.cls && a.num === b.num;
+
+/**
+ * 명단에서 이름이 텍스트에 들어 있는 학생을 찾는다(정확히 1명일 때만). weak: 2글자 이름이라 확인이 필요함. 정식 이름도 본다.
+ * - 학생 시트 이름끼리는 긴 이름이 이긴다('이진'이 '이진우'에 걸리는 문제).
+ * - 정식 이름으로만 걸린 학생은 길이로 이기지 않는다: 학생 시트 이름으로 걸린 다른 학생이 있으면 모호(undefined)로 두어 손으로 고르게 한다.
+ *   한글 정식 이름이 다른 학생의 학생 시트 이름과 같은 경우도 어느 학생인지 알 수 없으므로 모호(R9C-7, 학생 시트를 읽을 때 따로 알림).
+ * - 정식 이름으로만 걸린 학생이 둘 이상이어도 모호
+ */
 export function matchStudentByName(text: string, roster: IStudent[]): { student: IStudent; weak: boolean } | undefined {
   const t = normalize(text);
-  const hits: { s: IStudent; k: 'strong' | 'weak'; len: number }[] = [];
+  const byName: { s: IStudent; k: 'strong' | 'weak' }[] = [];
+  const byFormal: { s: IStudent; k: 'strong' | 'weak' }[] = [];
   roster.forEach((s) => {
-    const h = studentInText(t, s);
-    if (h) hits.push({ s, ...h });
+    const k = nameMatch(t, s.name);
+    if (k) {
+      byName.push({ s, k });
+      return;
+    }
+    const f = formalMatch(t, s.formalName);
+    if (f) byFormal.push({ s, k: f });
   });
-  if (hits.length === 0) return undefined;
-  // 긴 이름부터 비교해 '이진'이 '이진우'에 걸리는 문제를 줄인다
-  const maxLen = Math.max(...hits.map((h) => h.len));
-  const best = hits.filter((h) => h.len === maxLen);
+  const formalOnly = byFormal.filter((h) => !byName.some((n) => sameRef(n.s, h.s)));
+  let best: { s: IStudent; k: 'strong' | 'weak' }[] = [];
+  if (byName.length) {
+    const maxLen = Math.max(...byName.map((h) => h.s.name.length));
+    best = byName.filter((h) => h.s.name.length === maxLen);
+  }
+  if (formalOnly.length) {
+    if (best.length || formalOnly.length > 1) return undefined;
+    best = formalOnly;
+  }
   return best.length === 1 ? { student: best[0].s, weak: best[0].k === 'weak' } : undefined;
 }
 
@@ -244,7 +276,7 @@ export function classifyPath(path: string, roster: IStudent[]): IClassifyResult 
     // 학번 학생의 이름이 경로에 없고, 다른 학생 이름이 경로에 있으면 어느 쪽인지 알 수 없다
     const t = normalize(path);
     const named = students.filter((s) => (s as IStudent).name);
-    const anyIdName = named.some((s) => !!studentInText(t, s as IStudent));
+    const anyIdName = named.some((s) => studentInText(t, s as IStudent));
     let weakOther: IStudent | undefined;
     if (!anyIdName) {
       const other = matchStudentByName(path, roster);

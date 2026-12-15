@@ -90,10 +90,10 @@ describe('J2 실행기: 새 학년도 명단으로 바꾸기 전에는 학생 �
     expect(body).toContain('waitOldRoster = $true');
     expect(ps.indexOf('$sheet = Enroll-Sheet $ef $year')).toBeGreaterThan(ps.indexOf('waitOldRoster = $true'));
   });
-  it('버전 17(10회차 K1), 실행 프로그램은 23(권한 명단 판 사슬, 대체 경로 좁히기, 5회차 파일 없음·당번 보호값, 6회차 확인 전 폴더 권한은 더하기만, 7회차 상속 중 폴더 기다림)', () => {
-    expect(GRAPH_RUNBOOK_VERSION).toBe(23);
-    expect(ROSTER_RUNBOOK_VERSION).toBe(17);
-    expect(ps).toContain('RS_RUNBOOK_VERSION=23');
+  it('버전 24(10회차 K1 뒤 9회차 정식 이름), 실행 프로그램은 24(권한 명단 판 사슬, 대체 경로 좁히기, 5회차 파일 없음·당번 보호값, 6회차 확인 전 폴더 권한은 더하기만, 7회차 상속 중 폴더 기다림)', () => {
+    expect(GRAPH_RUNBOOK_VERSION).toBe(24);
+    expect(ROSTER_RUNBOOK_VERSION).toBe(24);
+    expect(ps).toContain('RS_RUNBOOK_VERSION=24');
   });
   it('결과·예전 기록을 한국어로 보인다', () => {
     expect(ROSTER_OLD_TEXT).toBe("새 학년도 명단으로 바꾸기 전이라 학생 명단을 맞추지 않았습니다. ⚙️ 관리 › 새 학년도·학생 자료 › '🗓️ 새 학년도 한 번에 바꾸기'에서 명단을 바꾸면 다음 실행부터 맞춥니다.");
@@ -120,7 +120,7 @@ describe('J3 예전 실행기로는 학생 명단 맞추기를 손으로도 돌�
     expect(rosterRunBlock({ runbookVersion: ROSTER_RUNBOOK_VERSION })).toBeUndefined();
     expect(rosterRunBlock(undefined)).toBeUndefined();
     expect(ROSTER_OLD_RUNNER_TEXT).toBe(
-      "실행기가 예전 버전이라 옛 학생 파일이나 지난 학년도 명단을 고칠 수 있어 막았습니다. Azure 구독 소유자이면서 전역 관리자인 분이 먼저 '자동 작업 다시 준비하기'를 눌러 주세요."
+      "실행기가 예전 버전이라 옛 학생 파일이나 지난 학년도 명단을 고치거나, 비고에 정식 이름을 적은 학생을 다른 학생으로 보고 줄을 더 넣을 수 있어 막았습니다. Azure 구독 소유자이면서 전역 관리자인 분이 먼저 '자동 작업 다시 준비하기'를 눌러 주세요."
     );
   });
   it("'지금 실행'·'많아도 반영하기'가 막는 글을 따른다", () => {

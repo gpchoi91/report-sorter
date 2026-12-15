@@ -60,7 +60,7 @@ export function AdminFilesHelp({ data, graph, config }: IProps): React.ReactElem
           <li>
             <b>{FILE_LABEL.roster} &apos;{configSheet(config, 'student')}&apos; 시트</b>: 열 이름 <code>학번 · 학년 · 반 · 번호 · 이름 · MS 계정 · 센스쿨 계정 · 동아리 · 비고</code>. 전체 학생
             명단입니다. 학번은 글자로 적고, MS 계정·센스쿨 계정·동아리는 비워 두어도 됩니다(계정이 아직 없는 전입생, 동아리를 정하기 전). 한 학생이 두 동아리면 쉼표로 잇습니다.
-            수강 시트에 외국 정식 이름으로 적히는 학생은 비고에 <code>{FORMAL_NAME_EXAMPLE}</code>처럼 적으면 두 이름 가운데 하나만 같아도 같은 학생으로 봅니다(화면에는 학생 시트 이름).
+            수강 시트에 외국 정식 이름으로 적히는 학생은 비고에 <code>{FORMAL_NAME_EXAMPLE}</code>처럼 적으면 두 이름 가운데 하나만 같아도 같은 학생으로 봅니다(화면에는 학생 시트 이름). 정식 이름은 콜론 뒤 같은 줄에, 쉼표 없이(성과 이름 사이는 띄어쓰기) 적습니다. 정식 이름이 다른 학생 이름과 같으면 그 이름만 적힌 곳에서는 어느 학생인지 묻습니다.
             {(data.rosterWarnings || []).length > 0 && <div className={styles.badText}>이 파일에 알릴 것이 있습니다(이 화면 맨 위 노란 막대).</div>}
           </li>
           <li>

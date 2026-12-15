@@ -4,6 +4,7 @@ import { SEN_CLEAR, SEN_PASSWORD_HEAD, colOf, detectKind, hasSenColumn, senColum
 import { splitClubCell } from './roster';
 import { friendlyError } from './graph';
 import { formalNameFromNote, sameStudentName } from './studentName';
+import { IStudent, toStudentId } from './classify';
 
 /**
  * ⚙️ 관리 › 새 학년도·학생 자료 › 학기 중 다시 올리기(1.77.0).
@@ -497,11 +498,18 @@ const DETAIL_FIELDS: { k: 'email' | 'birth' | 'phone' | 'parentPhone' | 'note'; 
  * 한 반 파일(prev)에 올린 학생(upload, 그 반 학생만)을 합친다. 올린 칸이 비어 있으면 지금 값을 그대로 둔다(지우지 않음).
  * 같은 학번에 다른 이름 학생이 있으면 건너뛴다(conflict). 단 그 학생을 담임이 '빠짐'으로 뺐으면 새 학생으로 더한다(번호 재사용).
  */
-export function mergeDetailList(prev: IStudentDetail[], upload: IStudentDetail[]): { students: IStudentDetail[]; changes: IDetailChange[] } {
+export function mergeDetailList(
+  prev: IStudentDetail[],
+  upload: IStudentDetail[],
+  roster?: IStudent[]
+): { students: IStudentDetail[]; changes: IDetailChange[] } {
   const students = prev.map((p) => ({ ...p }));
   const changes: IDetailChange[] = [];
+  // 학생 시트(roster) 같은 학번 학생의 이름·비고 정식 이름이면 두 이름이 달라도 같은 학생(9회차 R9F-6)
+  const byRoster = (id: string, a: string, b: string): boolean =>
+    !!roster && roster.some((r) => toStudentId(r) === id && sameStudentName(r, a) && sameStudentName(r, b));
   for (const u of upload) {
-    const same = students.find((p) => p.id === u.id && sq(p.name) === sq(u.name));
+    const same = students.find((p) => p.id === u.id && (sq(p.name) === sq(u.name) || byRoster(u.id, p.name, u.name)));
     if (same) {
       const fields: string[] = [];
       DETAIL_FIELDS.forEach((f) => {

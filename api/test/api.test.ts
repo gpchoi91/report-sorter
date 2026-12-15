@@ -2444,3 +2444,19 @@ test('키 목록·내 키 화면 글: 마지막 사용 설명, 로그인 끝나�
   assert.match(mine, /마지막 사용은 하루에 한 번만 적어, 오늘 쓴 키도 어제 날짜로 보일 수 있습니다/);
   assert.match(mine, /setAttribute\('aria-label',name\+' 지우기'\)/);
 });
+
+test('학생 고르기(pickStudents): 비고의 정식 이름·영문 대소문자로도 찾고, 겹치면 409로 묻는다(9회차 R9F-4, 가짜 이름)', () => {
+  const roster = [
+    { grade: 2, cls: 1, num: 1, name: '가상학생', formalName: 'MAPLE TESTNAME' },
+    { grade: 2, cls: 1, num: 2, name: '나가상' },
+    { grade: 2, cls: 1, num: 3, name: '라가', formalName: '나가상' }
+  ];
+  assert.equal(pickStudents(roster, ['MAPLE TESTNAME'])[0].num, 1);
+  assert.equal(pickStudents(roster, ['maple testname'])[0].num, 1);
+  assert.equal(pickStudents(roster, ['가상학생'])[0].num, 1);
+  // 이름 일부(정식 이름 일부도)
+  assert.equal(pickStudents(roster, ['testname'])[0].num, 1);
+  // 한 학생의 이름이면서 다른 학생의 정식 이름: 고르지 않고 409
+  assert.throws(() => pickStudents(roster, ['나가상']), (e: { status?: number }) => e.status === 409);
+  assert.throws(() => pickStudents(roster, ['OTHER NAME']), (e: { status?: number }) => e.status === 400);
+});

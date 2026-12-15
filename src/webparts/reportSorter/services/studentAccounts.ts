@@ -1,5 +1,6 @@
 import { IStudent } from './classify';
 import { INyStudent } from './newYear';
+import { formalNameFromNote, sameStudentName, sameStudentNames, studentNameKey } from './studentName';
 
 /**
  * 관리 › 새 학년도·학생 자료 › 학생 계정(M365): 새 학년도 학생 명단으로
@@ -650,13 +651,25 @@ export function buildPlan(input: ISaPlanInput): ISaPlan {
   const prevPrefix = `${String((year - 1) % 100).padStart(2, '0')}_`;
   const excluded: { [row: number]: boolean } = {};
   (input.excludeRows || []).forEach((r) => (excluded[r] = true));
-  /** 표시 이름(숫자 뺀 것)에 한글 이름이 있으면 그 이름과 맞는지. 한글이 없으면(학번만) 비교하지 않음 */
-  const nameOk = (d: IDirStudent, name: string): boolean => {
+  /**
+   * 학생의 다른 이름(9회차 R9F-5): 올린 줄 비고의 '정식 이름:', 없으면 지금 '학생' 시트 같은 학번 학생이 이름(또는 정식 이름)까지 같을 때
+   * 그 학생의 다른 이름(학생 시트 이름이나 정식 이름). 계정 표시 이름이 이 이름이어도 같은 학생으로 본다
+   */
+  const aliasOf: { [id: string]: string } = {};
+  list.forEach((s) => {
+    const own = formalNameFromNote((s.raw || {})['비고']);
+    const c = curById[s.id];
+    const other = c && c.formalName && sameStudentName(c, s.name) ? (studentNameKey(c.name) === studentNameKey(s.name) ? c.formalName : c.name) : '';
+    if (own || other) aliasOf[s.id] = own || other;
+  });
+  const namesOf = (name: string, id?: string): string[] => [name].concat(id && aliasOf[id] ? [aliasOf[id]] : []);
+  /** 표시 이름(숫자 뺀 것)에 한글 이름이 있으면 그 이름(또는 다른 이름)과 맞는지. 한글이 없으면(학번만) 비교하지 않음 */
+  const nameOk = (d: IDirStudent, name: string, id?: string): boolean => {
     const dn = dispName(d.displayName);
     // 한글 이름이 없으면(학번만) 비교할 수 없어 통과. 있으면 정확히 같아야 함('김민'≠'김카상')
-    return !/[가-힣]/.test(dn) || (!!nameKey(name) && dn === nameKey(name));
+    return !/[가-힣]/.test(dn) || namesOf(name, id).some((n) => !!nameKey(n) && dn === nameKey(n));
   };
-  const sameName = (d: IDirStudent, name: string): boolean => dispName(d.displayName) === nameKey(name);
+  const sameName = (d: IDirStudent, name: string, id?: string): boolean => namesOf(name, id).some((n) => !!nameKey(n) && dispName(d.displayName) === nameKey(n));
 
   const mk = (s: INyStudent): ISaStudent => ({
     grade: s.grade,
@@ -700,27 +713,27 @@ export function buildPlan(input: ISaPlanInput): ISaPlan {
     if (man && byIdKey[man]) return found(base, byIdKey[man], '직접 고름');
     if (excluded[s.row]) return { ...base, action: 'unmatched', why: '명단에 전출·자퇴·휴학 등으로 적혀 있어 하지 않습니다(계속하려면 직접 고르세요).' };
     const already = byUpn[base.toUpn];
-    const alreadyOk = (): ISaStudent | undefined => (already ? (nameOk(already, s.name) ? found(base, already, '이미 새 주소') : mismatch(base, already, '새 주소')) : undefined);
+    const alreadyOk = (): ISaStudent | undefined => (already ? (nameOk(already, s.name, s.id) ? found(base, already, '이미 새 주소') : mismatch(base, already, '새 주소')) : undefined);
     // '지난 계정' 열
     const pm = prevMailOf(s);
     if (pm) {
       const d = dirOfMail(pm);
-      if (d) return nameOk(d, s.name) ? found(base, d, "'지난 계정' 열") : mismatch(base, d, "'지난 계정' 열");
+      if (d) return nameOk(d, s.name, s.id) ? found(base, d, "'지난 계정' 열") : mismatch(base, d, "'지난 계정' 열");
       return alreadyOk() || { ...base, why: `'지난 계정' ${pm}을 학교 계정에서 찾지 못했습니다.` };
     }
     // '계정' 열이 지금 있는 다른 계정이면 그 계정(새 학년도 명단에 지금 계정을 적어 오는 경우)
     const em = lower(s.email);
     if (em && em !== base.toUpn && dirOfMail(em)) {
       const d = dirOfMail(em) as IDirStudent;
-      return nameOk(d, s.name) ? found(base, d, "'계정' 열") : mismatch(base, d, "'계정' 열");
+      return nameOk(d, s.name, s.id) ? found(base, d, "'계정' 열") : mismatch(base, d, "'계정' 열");
     }
     // '지난 학번' 열: 주소 규칙(지난 학년도 접두어)으로 바로, 없으면 앱 명단
     const pid = prevIdOf(s);
     if (pid) {
       const byRule = byUpn[targetUpn(year - 1, pid, domain)];
-      if (byRule) return nameOk(byRule, s.name) ? found(base, byRule, "'지난 학번' 열") : mismatch(base, byRule, "'지난 학번' 열");
+      if (byRule) return nameOk(byRule, s.name, s.id) ? found(base, byRule, "'지난 학번' 열") : mismatch(base, byRule, "'지난 학번' 열");
       const c = curById[pid];
-      if (c && !input.rosterIsNew && nameKey(c.name) !== nameKey(s.name)) return { ...base, action: 'conflict', why: `'지난 학번' ${pid}는 지금 명단에서 ${c.name} 학생입니다(이름이 다름).` };
+      if (c && !input.rosterIsNew && nameKey(c.name) !== nameKey(s.name) && !sameStudentNames(c, { name: s.name, formalName: aliasOf[s.id] })) return { ...base, action: 'conflict', why: `'지난 학번' ${pid}는 지금 명단에서 ${c.name} 학생입니다(이름이 다름).` };
       if (c && !input.rosterIsNew && c.email && dirOfMail(c.email)) return found(base, dirOfMail(c.email) as IDirStudent, "'지난 학번' 열");
       return alreadyOk() || { ...base, why: `'지난 학번' ${pid} 학생의 계정을 찾지 못했습니다.` };
     }
@@ -740,7 +753,7 @@ export function buildPlan(input: ISaPlanInput): ISaPlan {
     const free = (d: IDirStudent): boolean => !used[d.id];
     /** 지난 학년도 계정 중 그 학년(학번 첫 자리)·같은 이름 */
     const prevOf = (grade: number): IDirStudent[] =>
-      dir.filter((d) => free(d) && lower(d.userPrincipalName).indexOf(prevPrefix) === 0 && (idOfUpn(d.userPrincipalName) || '')[0] === String(grade) && sameName(d, s.name));
+      dir.filter((d) => free(d) && lower(d.userPrincipalName).indexOf(prevPrefix) === 0 && (idOfUpn(d.userPrincipalName) || '')[0] === String(grade) && sameName(d, s.name, s.id));
     if (s.grade === 1) {
       // 신입생. 다만 지난해 1학년에 같은 이름 계정이 남아 있으면(유급?) 확인
       const rep = prevOf(1);
@@ -767,7 +780,7 @@ export function buildPlan(input: ISaPlanInput): ISaPlan {
     }
     if (cand.length > 1) return { ...base, why: `지난해 ${s.grade - 1}학년에 같은 이름 계정이 ${cand.length}개라 고르지 못했습니다.`, candidates: cand };
     // 같은 학년(유급)·그 밖의 같은 이름 계정은 후보로만
-    const other = dir.filter((d) => free(d) && sameName(d, s.name)).slice(0, 10);
+    const other = dir.filter((d) => free(d) && sameName(d, s.name, s.id)).slice(0, 10);
     if (other.length) return { ...base, why: '지난해 한 학년 아래에서 찾지 못했습니다. 같은 이름 계정 중에 맞는 것이 있으면 고르세요(유급·복학생 등).', candidates: other };
     if (input.createUnmatched) return { ...base, action: 'create', how: '못 찾아 새로 만들기(전입생)', transfer: true };
     return { ...base, why: '지난해 계정을 찾지 못했습니다(전입생이면 새로 만들기를 고르세요).' };
@@ -828,7 +841,7 @@ export function buildPlan(input: ISaPlanInput): ISaPlan {
   /** 막힌 학생 화면에서 그 계정을 고를 수 있게(같은 학생일 수 있음) */
   const candidatesOf = (s: ISaStudent, d: IDirStudent): void => {
     if (!s.candidates) s.candidates = [];
-    if (s.candidates.indexOf(d) < 0 && nameOk(d, s.name)) s.candidates.push(d);
+    if (s.candidates.indexOf(d) < 0 && nameOk(d, s.name, s.id)) s.candidates.push(d);
   };
   const blockTaken = (): void => {
     students.forEach((s) => {

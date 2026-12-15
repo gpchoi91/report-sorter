@@ -11,7 +11,7 @@
  * 파일 이름·실행 프로그램 버전처럼 코드에 있는 값은 그 상수를 그대로 써서 글이 낡지 않게 한다(2.4.x 2회차 인수인계).
  */
 import { GRAPH_RUNBOOK_VERSION } from './graphRunbook';
-import { OLD_PAGE_RUNBOOK_VERSION, ROLE_SAFE_RUNBOOK_VERSION, RUNNER_MARK_FILE } from './graphRunner';
+import { OLD_PAGE_RUNBOOK_VERSION, ROLE_SAFE_RUNBOOK_VERSION, ROSTER_RUNBOOK_VERSION, RUNNER_MARK_FILE } from './graphRunner';
 import { ORIGIN_STALE_DAYS, ORIGIN_STALE_VERSIONS, ROLE_RECORD_FILE } from './adminRecord';
 import { GUARD_FIELDS_TEXT, GUARD_LINKS_TEXT, REQUEST_CHANGED_MSG, REQUESTS_MANY, REQUESTS_MAX } from './roleGuard';
 import { LEGACY_VERSIONS_ADMIN_STEPS, SAVED_DIR, SAVED_NAME, USER_VERSIONS_BUTTON } from './savedMsgs';
@@ -625,7 +625,7 @@ export const YEAR_STEPS: IYearStep[] = [
     go: { tab: 'newYear', part: 'year' },
     cautions: [
       '검사에서 학번·MS 계정·반 번호 중복이 나오면 고친 뒤 다시 올립니다.',
-      `비고에 정식 이름 적기: ${FORMAL_NAME_HOWTO}`,
+      `비고에 정식 이름 적기: ${FORMAL_NAME_HOWTO} 미리 보기에 '정식 이름을 이어받지 않습니다'가 보이면 바꾼 뒤 '학생' 시트 비고를 다시 적고, 관리 첫 화면 노란 막대에 정식 이름 알림(같은 줄에 값 없음·쉼표·다른 학생 이름과 같음)이 있으면 고칩니다. 실행기 '학생 명단 맞추기'는 실행 프로그램 v${ROSTER_RUNBOOK_VERSION}부터 같은 규칙으로 정식 이름을 봅니다(그 전 실행기는 정식 이름 학생의 전입을 줄 하나 더 넣을 수 있어 손으로 돌리기·켜기 저장을 막으니 '자동 작업 다시 준비하기'를 누릅니다).`,
       '바꾸기 전 파일은 보관 폴더에 남고 ‘되돌리기’로 돌아갈 수 있습니다.',
       "2월: 학생 명단을 바꾸기 전에 관리 › 실행기 자동 작업에서 '학생 명단 맞추기'를 끄고 저장합니다(구독 소유자). 실행기를 v17 이상으로 다시 준비하기 전이거나 명단을 손으로 고칠 때를 대비해서입니다(v17부터의 실행기는 끄지 않아도 새 학년도 명단을 3월 1일 전에는 맞추지 않고, 3월이 되어도 새 학년도 명단으로 바꾸기 전에는 맞추지 않습니다. 앱에서 명단을 바꾼 기록이 없으면 학생 시트 MS 계정 앞자리나 수강 시트 학년도로 알아봅니다). 3월 1일이 지나고 학적변동 엑셀에 새 학년도 학적변동 시트가 있으면 새 학년도 명단으로 바꾼 뒤에 다시 켜고 저장합니다.",
       '2월: 학생 통합 자료(반·담임·학생·수강)와 선생님 통합 자료(담당 수업·교사 시간표·학급 시간표)에 들어갈 자료를 새 학년도 바꾸기에 함께 올립니다(한 가지만 다시 올려도 됩니다). 학생 시트에는 MS 계정과 센스쿨 계정 두 칸이 있습니다. MS 계정은 학년도 뒤 두 자리_지금 학번@daejin.sen.hs.kr 형식이고 학년 전환 때 바뀝니다. 비밀번호는 어디에도 적지 않습니다.',

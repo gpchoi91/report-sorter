@@ -1,6 +1,7 @@
 import { IChatImage, hostedContents, imageTags } from './chatImage';
 import { isTestEnv } from './env';
 import { TestGuard } from './testGuard';
+import { studentNameKey, studentNameKeys } from './studentName';
 /** SPFx의 AadTokenProvider, 웹 버전의 MSAL 래퍼 모두 이 모양을 따른다 */
 export interface ITokenProvider {
   getToken(resource: string, forceRefresh?: boolean): Promise<string>;
@@ -733,11 +734,12 @@ export class Graph {
   /**
    * 명단에 계정이 없는 학생(전입생 등)의 학교 계정 찾기(읽기만).
    * guess(짐작한 주소)를 먼저 보고, 없으면 표시 이름이 학번·이름으로 시작하는 학생 계정 중 주소에 학번이 든 것.
-   * 이름이 맞는 학생 계정이 꼭 하나일 때만 그 주소(mail, 없으면 UPN)
+   * 이름이 맞는 학생 계정이 꼭 하나일 때만 그 주소(mail, 없으면 UPN).
+   * formalName(학생 시트 비고의 정식 이름)을 주면 표시 이름에 그 이름이 들어 있어도 이 학생으로 본다(9회차 R9F-5, 띄어쓰기·영문 대소문자 무시)
    */
-  public async findStudentAccount(id: string, name: string, guess?: string): Promise<string | undefined> {
-    const sq = (x: string): string => x.replace(/\s/g, '');
-    const fits = (d?: string): boolean => !!d && !!sq(name) && sq(d).indexOf(sq(name)) >= 0;
+  public async findStudentAccount(id: string, name: string, guess?: string, formalName?: string): Promise<string | undefined> {
+    const keys = studentNameKeys({ name, formalName });
+    const fits = (d?: string): boolean => !!studentNameKey(d) && keys.some((n) => studentNameKey(d).indexOf(n) >= 0);
     type U = { displayName?: string; mail?: string; userPrincipalName?: string };
     if (guess) {
       try {
@@ -748,9 +750,10 @@ export class Graph {
       }
     }
     const q = (v: string): string => `startswith(displayName,'${v.replace(/'/g, "''")}')`;
+    const formal = (formalName || '').trim();
     const r = await this.call<{ value: U[] }>(
       'GET',
-      `/users?$select=displayName,mail,userPrincipalName&$top=50&$filter=${encodeURIComponent(`${q(name.trim())} or ${q(id)}`)}`
+      `/users?$select=displayName,mail,userPrincipalName&$top=50&$filter=${encodeURIComponent(`${q(name.trim())} or ${q(id)}${formal ? ` or ${q(formal)}` : ''}`)}`
     );
     const hit = r.value.filter((u) => isStudentAccount(u.userPrincipalName) && (u.userPrincipalName || '').split('@')[0].indexOf(id) >= 0 && fits(u.displayName));
     return hit.length === 1 ? hit[0].mail || hit[0].userPrincipalName : undefined;

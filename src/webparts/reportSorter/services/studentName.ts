@@ -29,15 +29,59 @@ export function tidyName(v: string | undefined): string {
 }
 
 /**
- * 비고 칸에서 정식 이름 읽기: '정식 이름:' 뒤 값(쉼표·세미콜론·줄바꿈 앞까지).
- * '정식이름', 콜론 앞뒤 띄어쓰기, 전각 콜론(：)·전각 쉼표(，)·전각 세미콜론(；)도 읽는다. 없으면 undefined
+ * 정식 이름 읽기 규칙(정규식 글). 앱과 실행기 runbook(.NET 정규식)이 같은 규칙을 쓰도록 한 곳에 둔다(9회차 R9F-2).
+ * - re: '정식 이름:' 머리말과 같은 줄의 나머지(콜론 뒤 띄어쓰기는 같은 줄만: 콜론 뒤가 비면 다음 줄 글을 정식 이름으로 읽지 않는다)
+ * - end: 정식 이름 값이 끝나는 글자(쉼표·세미콜론·가운뎃점 쉼표·빗금·괄호, 전각 포함)
+ * - blank: 비어 있음을 뜻하는 값(이름 열쇠 꼴)
+ * - letter: 이름이면 하나는 있어야 하는 글자(한글·영문·악센트 영문·가나·한자)
+ */
+const FORMAL_RE = /정식\s*이름\s*[:：][ \t\u3000]*([^\r\n]*)/;
+const FORMAL_END = /[,;，；、/／(（]/;
+const FORMAL_LETTER = /[a-z가-힣\u00c0-\u024f\u3040-\u30ff\u3400-\u9fff]/;
+export const FORMAL_RULE = {
+  re: FORMAL_RE.source,
+  end: FORMAL_END.source,
+  blank: ['없음', '해당없음', '미정', 'x', 'na', 'none', 'null'],
+  letter: FORMAL_LETTER.source
+};
+
+/** 비어 있음을 뜻하는 값('-', '없음', '해당 없음', 'X' 등)은 정식 이름으로 보지 않는다 */
+function blankFormal(v: string): boolean {
+  const k = studentNameKey(v);
+  // 글자(한글·영문·한자 등)가 하나도 없으면('-', '—', '...', '?') 이름이 아니다
+  return !k || FORMAL_RULE.blank.indexOf(k) >= 0 || !FORMAL_LETTER.test(k);
+}
+
+/**
+ * 비고 칸에서 정식 이름 읽기: 같은 줄의 '정식 이름:' 뒤 값(쉼표·세미콜론·빗금·괄호·줄바꿈 앞까지).
+ * '정식이름', 콜론 앞뒤 띄어쓰기, 전각 콜론(：)·전각 쉼표(，)·전각 세미콜론(；)도 읽는다.
+ * 없거나, 값이 비었거나 '-'·'없음'처럼 비어 있음을 뜻하면 undefined(9회차 R9C-2)
  */
 export function formalNameFromNote(note: string | undefined): string | undefined {
-  const t = String(note || '');
-  const m = /정식\s*이름\s*[:：]\s*([^,;，；、\r\n]*)/.exec(t);
+  const m = FORMAL_RE.exec(String(note || ''));
   if (!m) return undefined;
-  const v = tidyName(m[1]);
-  return studentNameKey(v) ? v : undefined;
+  const v = tidyName(m[1].split(FORMAL_END)[0]);
+  return blankFormal(v) ? undefined : v;
+}
+
+/**
+ * 비고의 '정식 이름'에서 관리자에게 알릴 것(학생 시트를 읽을 때 노란 막대에 한 줄, 막지 않음):
+ * - 'empty': '정식 이름'이라고 적었지만 같은 줄에 읽을 값이 없음('정식 이름:' 뒤가 비었거나 '-'·'없음')
+ * - 'comma': 'LIAN, ZHIXUN'처럼 정식 이름 안에 쉼표를 넣은 것 같음(쉼표 앞 한 낱말만 읽힘)
+ * 문제가 없거나 '정식 이름'이 없으면 undefined
+ */
+export function formalNoteIssue(note: string | undefined): 'empty' | 'comma' | undefined {
+  const t = String(note || '');
+  const m = FORMAL_RE.exec(t);
+  if (!m) return undefined;
+  const parts = m[1].split(FORMAL_END);
+  const first = tidyName(parts[0]);
+  if (blankFormal(first)) return 'empty';
+  // 쉼표 앞이 영문 한 낱말이고 쉼표 뒤도 영문 낱말뿐이면 성·이름 사이에 쉼표를 찍은 것으로 본다
+  const sep = m[1].charAt(parts[0].length);
+  const next = tidyName(parts[1] || '');
+  if ((sep === ',' || sep === '，') && /^[A-Za-z\u00c0-\u024f'-]+$/.test(first) && /^[A-Za-z\u00c0-\u024f' -]+$/.test(next)) return 'comma';
+  return undefined;
 }
 
 /** 학생 시트 한 줄의 이름들(학생 시트 이름 + 비고의 정식 이름) */
@@ -107,9 +151,14 @@ export function sameStudentNames(a: INamedStudent | string | undefined, b: IName
   return studentNameKeys(b).some((k) => ka.indexOf(k) >= 0);
 }
 
+/** '이름 다름' 알림 끝에 붙이는 해결 방법(9회차 R9F-8·R9U-10) */
+export const FORMAL_NAME_FIX =
+  `외국 이름처럼 일부러 다르게 적은 학생이면 이름을 한쪽에 맞추지 말고 학생 통합 자료 '학생' 시트 비고에 '${FORMAL_NAME_EXAMPLE}'처럼 수강 시트 이름을 적어 주세요(관리자).`;
+
 /** 양식 '작성 방법'·새 학년도 체크리스트·인수인계 문서에 넣는 비고 적는 법(쉬운 말, 가짜 이름 예) */
 export const FORMAL_NAME_HOWTO =
   `외국 이름 학생처럼 나이스·수강 시트에는 정식 이름(예: MAPLE TESTNAME)으로, 학생 시트에는 부르는 이름(예: 가상학생)으로 적히는 학생은 ` +
-  `학생 시트 '비고' 칸에 '${FORMAL_NAME_EXAMPLE}'처럼 적습니다. 그러면 수강 시트 성명이 둘 중 하나와 같으면 같은 학생으로 보고 ` +
-  `계정을 붙이며 '이름 다름' 알림을 띄우지 않습니다. 화면에는 학생 시트 이름이 보입니다. 비고에 다른 글이 있으면 쉼표나 줄바꿈으로 나눠 적습니다. ` +
-  `영문 대소문자와 띄어쓰기 차이는 같게 봅니다.`;
+  `학생 시트 '비고' 칸에 '${FORMAL_NAME_EXAMPLE}'처럼 적습니다. 그러면 다른 곳에 적힌 이름이 둘 중 하나와 같으면 같은 학생으로 보고 ` +
+  `계정을 붙이며 '이름 다름' 알림을 띄우지 않습니다. 화면에는 학생 시트 이름이 보입니다. 정식 이름은 콜론 뒤 같은 줄에 적고, ` +
+  `정식 이름 안에는 쉼표를 넣지 않습니다(성과 이름 사이는 띄어쓰기). 비고에 다른 글이 있으면 쉼표나 줄바꿈으로 나눠 적습니다. ` +
+  `영문 대소문자와 띄어쓰기 차이는 같게 봅니다. 명단을 새로 올릴 때 올린 파일 비고에 정식 이름이 없으면 지금 학생 시트의 같은 학생 정식 이름을 이어받습니다.`;
