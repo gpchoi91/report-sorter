@@ -439,7 +439,6 @@ export async function initUserData(graph: Graph, loc: IStoreLocation, account: s
         const latest = await readJsonTagged<IUserData>(graph, loc, rel);
         const next = mergeChanged(d, base, isPlain(latest.value) ? (latest.value as IUserData) : {});
         try {
-          // eslint-disable-next-line require-atomic-updates
           fileTag = await writeJsonIf(graph, loc, rel, next, latest.tag);
         } catch (e) {
           // 읽고 쓰는 사이 다른 기기가 저장: 다시 읽어 얹는다(세 번까지)
