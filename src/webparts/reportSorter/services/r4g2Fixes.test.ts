@@ -97,7 +97,7 @@ describe('R3C-2 상속이 끊긴 반 파일에 남은 사이트 그룹', () => {
     // 공유 링크·팀 소유자 그룹이 남아 '정상'이 아님
     const note = classLockNote(r)!;
     expect(note.ok).toBe(false);
-    expect(note.text).toContain('공유 링크·그룹·사람');
+    expect(note.text).toContain('앱이 넣지 않은 공유 링크·그룹이 있어');
   });
   it('모든 선생님 그룹만 있었으면 빼고 결과는 정상', async () => {
     const f = fakeSp([{ PrincipalId: 1 }, person(7, 'boss@x'), person(8, 'ga@x'), group(21, '대진 구성원')], { ensure: { 'boss@x': 7, 'ga@x': 8 } });
@@ -175,7 +175,7 @@ describe('R3C-3 믿지 못한 권한 기록은 보류', () => {
     const { g } = grantGraph({ by: 'teacher@x', body: { v: 1, items: { 'l|1': [7, 9] }, hold: ['l|3'] } });
     const st = grantStore(g, LOC, ['boss@x']);
     // 옛 사람 목록은 '앱이 넣었을 수 있는 분'으로만(R4C-2)
-    expect(await st.read!()).toEqual({ items: {}, hold: ['l|1', 'l|3'], suspect: { 'l|1': [7, 9] } });
+    expect(await st.read!()).toEqual({ items: {}, hold: ['l|1', 'l|3'], suspect: { 'l|1': [7, 9] }, untrusted: true });
     expect(await st.load()).toEqual({});
   });
   it('보류된 반 파일에서는 아무도 빼지 않고, 손으로 넣은 분(옛 기록에 없음)은 남겨 알린다', async () => {
@@ -243,7 +243,8 @@ describe('R3C-3 믿지 못한 권한 기록은 보류', () => {
     await st.read!();
     await st.save({ 'l|1': [7, 11] });
     // 아직 다시 맞추지 않은 보류 파일의 옛 사람 목록은 suspect로 이어 감(R4C-2)
-    expect(written).toEqual({ v: 1, items: { 'l|1': [7, 11] }, hold: ['l|2'], suspect: { 'l|2': [8] } });
+    // 믿지 못한 기록을 다시 시작했으므로 학생 정보 파일 표시도 남김(그 뒤 줄 없는 반 파일을 '처음'으로 보지 않게, R6C-1)
+    expect(written).toEqual({ v: 1, items: { 'l|1': [7, 11] }, hold: ['l|2'], suspect: { 'l|2': [8] }, classes: true });
     // 믿는 분이 쓴 기록(보류 있음)을 이어서 쓸 때
     const t = grantGraph({ by: 'boss@x', body: { v: 1, items: { 'l|1': [7, 11] }, hold: ['l|2'], suspect: { 'l|2': [8] } } });
     const st2 = grantStore(t.g, LOC, ['boss@x']);
@@ -263,7 +264,7 @@ describe('R4C-2 권한 기록을 쓴 분을 사용자 id로도 확인', () => {
     const same = grantGraph({ by: 'boss.sp@x', byId: 'ID-BOSS', body, users: { 'idboss@x': 'id-boss' } });
     expect(await grantStore(same.g, LOC, ['idboss@x']).read!()).toEqual({ items: { 'l|1': [7] } });
     const other = grantGraph({ by: 'someone@x', byId: 'id-other', body, users: { 'idboss2@x': 'id-boss2' } });
-    expect(await grantStore(other.g, LOC, ['idboss2@x']).read!()).toEqual({ items: {}, hold: ['l|1'], suspect: { 'l|1': [7] } });
+    expect(await grantStore(other.g, LOC, ['idboss2@x']).read!()).toEqual({ items: {}, hold: ['l|1'], suspect: { 'l|1': [7] }, untrusted: true });
   });
 });
 

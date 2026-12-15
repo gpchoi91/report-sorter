@@ -57,9 +57,13 @@ export const CHANNEL_DECLINED_TEXT =
   "Microsoft 권한 확인 창에서 '동의'를 누르지 않아(또는 창이 닫혀) 채널에 올리지 않았습니다. 다른 기능은 그대로 쓸 수 있습니다. 다시 하려면 같은 단추를 누르고 창에서 '동의'(Accept)를 눌러 주세요. " +
   `창에 '동의' 단추 대신 '관리자 승인 필요'(Need admin approval)가 보였다면 선생님이 직접 동의할 수 없는 학교 설정입니다. 관리자에게 이 앱의 위임 권한 ${CHANNEL_PERM_NAMES}에 관리자 동의를 부탁해 주세요.`;
 
-/** 웹 버전이 로그인하는 Entra 앱의 자리(관리자에게 전할 위치, R5U-1). 클라이언트 ID가 있으면 함께 적어 어느 앱인지 헷갈리지 않게 */
+/**
+ * 웹 버전이 로그인하는 Entra 앱의 자리(관리자에게 전할 위치, R5U-1). Entra에 등록한 앱 이름은 저장소에 정해져 있지 않아(학교가 등록할 때 정함)
+ * 이름을 단정하지 않고 클라이언트 ID로 찾게 한다(R6U-5)
+ */
 export function entraAppWhere(clientId?: string): string {
-  return `Entra 관리 센터 › 앱 등록 › 모든 애플리케이션 › '대진고 편의 기능'(웹 버전이 로그인하는 앱${clientId ? `, 클라이언트 ID ${clientId}` : ''}. ⚙️ 관리 › 점검·정보의 '🔑 앱 권한' 표에 같은 권한이 보임) › API 사용 권한`;
+  const which = clientId ? `클라이언트 ID ${clientId}로 찾은 앱` : '웹 버전이 로그인하는 앱(클라이언트 ID는 웹 앱 설정 app-config.json에 있음)';
+  return `Entra 관리 센터 › 앱 등록 › 모든 애플리케이션에서 ${which}(이 앱의 이름은 학교가 등록할 때 정한 이름. ⚙️ 관리 › 점검·정보의 '🔑 앱 권한' 표에 같은 권한이 보임) › API 사용 권한`;
 }
 
 /**
@@ -82,7 +86,7 @@ export const CHANNEL_ADMIN_TEXT = channelAdminText();
  */
 export function channelStoppedText(clientId?: string): string {
   return (
-    "권한 확인 창에서 '동의'를 두 번 누르지 않아(또는 창이 닫혀) 채널 기능을 멈췄습니다. 앱을 닫았다 다시 열기 전까지는 같은 단추를 눌러도 권한 확인 창이 다시 뜨지 않습니다. " +
+    "권한 확인 창에서 두 번 모두 '동의'를 누르지 않아(또는 창이 닫혀) 채널 기능을 멈췄습니다. 앱을 닫았다 다시 열기 전까지는 같은 단추를 눌러도 권한 확인 창이 다시 뜨지 않습니다. " +
     "실수로 닫았다면 앱을 닫았다 다시 연 뒤 같은 단추를 누르고 창에서 '동의'(Accept)를 눌러 주세요. " +
     `창에 '동의' 단추 대신 '관리자 승인 필요'(Need admin approval)가 보였다면 관리자에게 ${entraAppWhere(clientId)}에서 위임 권한 ${CHANNEL_PERM_NAMES}에 '관리자 동의 허용'을 부탁해 주세요. 다른 기능은 그대로 쓸 수 있습니다.`
   );

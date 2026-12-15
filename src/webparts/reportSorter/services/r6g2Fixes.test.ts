@@ -77,7 +77,10 @@ describe('R5F-4 첫 반 파일 잠금: 기록 없이 손으로 공유한 분은 
     expect(m.saved).toEqual([{ 'l|1': [7, 8] }]);
     const note = classLockNote(r)!;
     expect(note.text).toContain('co-teacher@x, counsel@x');
-    expect(note.text).toContain('앱이 빼지 않습니다');
+    // 처음 맞춤(기록 파일 없음)으로 둔 분은 결과가 정상이 아니고 반별로 보인다(R6C-1·R6F-3)
+    expect(note.text).toContain('손으로 공유한 분으로 보고 빼지 않았습니다');
+    expect(note.ok).toBe(false);
+    expect(note.detail).toBe('1-1: co-teacher@x, counsel@x');
   });
 
   it('다른 파일(연수증)의 기록만 있고 이 반 파일 줄이 없어도 같다', async () => {

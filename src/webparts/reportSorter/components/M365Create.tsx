@@ -30,6 +30,7 @@ import {
 import { isStudentUpn } from '../services/studentAccounts';
 import { ConfirmRun, GroupMulti, PasswordDialog, ScriptBox, SkuChecks, TargetPicker, UserPick, when } from './M365Parts';
 import { ITabProps, ResultBox } from './M365CenterView';
+import { DetailText } from './ViewBoundary';
 import { MailRunBox } from './MailRun';
 import { CREATED_DELETE_DAYS, IMailOp, RUNNER_MAX_PER_JOB } from '../services/exoRunner';
 import { NewStudentBox } from './M365NewStudent';
@@ -408,7 +409,7 @@ function NewStaffBox(p: ITabProps): React.ReactElement {
       )}
       {note && (
         <MessageBar messageBarType={MessageBarType.error} isMultiline onDismiss={() => setNote(undefined)} styles={{ root: { marginTop: 8 } }}>
-          {note}
+          <DetailText text={note} />
         </MessageBar>
       )}
       {result && <ResultBox r={result} onShowPw={() => setPwShow(true)} />}
@@ -617,7 +618,7 @@ export function NewGroupTab(p: ITabProps): React.ReactElement {
       {busy && <Spinner size={SpinnerSize.small} label={busy} labelPosition="right" style={{ justifyContent: 'flex-start', marginTop: 8 }} />}
       {note && (
         <MessageBar messageBarType={MessageBarType.error} isMultiline onDismiss={() => setNote(undefined)} styles={{ root: { marginTop: 8 } }}>
-          {note}
+          <DetailText text={note} />
         </MessageBar>
       )}
       {result && <ResultBox r={result} />}
@@ -776,7 +777,11 @@ export function CenterLog(p: ITabProps & { runs?: ICRun[]; runsErr?: string; tam
                             <div key={j} className={styles.mcStep}>
                               {resultText(s)} {s.label}
                               {s.after && <span className={styles.muted}> {s.before ? `${s.before} → ` : ''}{s.after}</span>}
-                              {s.error && <div className={s.result === 'fail' ? styles.mcErr : styles.mcWarn}>{s.error}</div>}
+                              {s.error && (
+                                <div className={s.result === 'fail' ? styles.mcErr : styles.mcWarn}>
+                                  <DetailText text={s.error} />
+                                </div>
+                              )}
                               {s.undo && (
                                 <div className={styles.muted} style={{ fontSize: 12 }}>
                                   {undoText(s.undo)}

@@ -39,8 +39,8 @@ export function classLockViewers(
  * 명단 학년도는 그 반 담임·관리자, 다른 학년도(지난·미리 올린 새 학년도)는 관리자만(R2F-5).
  * 권한 명단을 믿을 수 없으면 돌지 않고 안내만(R2F-1). 학생 정보를 올린 뒤(again 바뀜)에도 다시 맞춘다(새로 생긴 반 파일)
  */
-function useClassFileLock(p: { data: IAppData; graph: Graph; config: IAppConfig }, year: number, rosterStale: boolean, again: number): { ok: boolean; text: string } | undefined {
-  const [note, setNote] = React.useState<{ ok: boolean; text: string } | undefined>();
+function useClassFileLock(p: { data: IAppData; graph: Graph; config: IAppConfig }, year: number, rosterStale: boolean, again: number): { ok: boolean; text: string; detail?: string } | undefined {
+  const [note, setNote] = React.useState<{ ok: boolean; text: string; detail?: string } | undefined>();
   React.useEffect(() => {
     const now = trustedSettingsNow();
     if (!p.graph.canAskScopes || !now) return undefined;
@@ -170,6 +170,15 @@ export function AdminMyClass(props: { data: IAppData; graph: Graph; config: IApp
       {lockNote && !lockHidden && (
         <MessageBar messageBarType={lockNote.ok ? MessageBarType.success : MessageBarType.warning} isMultiline onDismiss={() => setLockHidden(true)} styles={{ root: { marginBottom: 8 } }}>
           {lockNote.text}
+          {lockNote.detail && (
+            // 반 파일마다 남은 분(누가 어느 반 파일에 남았는지 관리자가 가릴 수 있게, R6F-3)
+            <details>
+              <summary>반별로 남은 분</summary>
+              <span className={styles.muted} style={{ whiteSpace: 'pre-line' }}>
+                {lockNote.detail}
+              </span>
+            </details>
+          )}
         </MessageBar>
       )}
       <fieldset disabled={midBusy} className={styles.filterRow} style={{ alignItems: 'center', border: 0, padding: 0, margin: 0 }}>

@@ -2127,6 +2127,7 @@ test('채널 권한: 관리자 승인이 필요한 학교는 한 번 알리고 �
     assert.equal(await tryCh(p), CHANNEL_STOPPED_TEXT, code);
     assert.doesNotMatch(CHANNEL_STOPPED_TEXT, /관리자가 승인해야 합니다/);
     assert.match(CHANNEL_STOPPED_TEXT, /앱을 닫았다 다시 열기 전까지는/);
+    assert.match(CHANNEL_STOPPED_TEXT, /두 번 모두 '동의'를 누르지 않아/);
     assert.match(CHANNEL_STOPPED_TEXT, /실수로 닫았다면 앱을 닫았다 다시 연 뒤/);
     assert.match(CHANNEL_STOPPED_TEXT, /Need admin approval/);
     const n = popups(calls);
@@ -2134,10 +2135,10 @@ test('채널 권한: 관리자 승인이 필요한 학교는 한 번 알리고 �
     assert.equal(popups(calls), n, '두 번 거절한 뒤에는 앱을 다시 열기 전까지 동의 창을 다시 띄우지 않음');
     assert.equal(await p.getToken(), 's', '다른 기능은 그대로');
   }
-  // 관리자 쪽 위치는 Entra에 보이는 앱 이름(과 있으면 클라이언트 ID)으로, '이 창에서는' 대신 '앱을 다시 열기 전까지는'(R5U-1)
+  // 관리자 쪽 위치는 클라이언트 ID로 찾게(Entra 앱 이름은 저장소에 정해져 있지 않아 단정하지 않음, R6U-5), '이 창에서는' 대신 '앱을 다시 열기 전까지는'(R5U-1)
   for (const t of [channelAdminText('00000000-0000-0000-0000-000000000001'), channelStoppedText('00000000-0000-0000-0000-000000000001')]) {
-    assert.match(t, /앱 등록 › 모든 애플리케이션 › '대진고 편의 기능'/);
-    assert.match(t, /클라이언트 ID 00000000-0000-0000-0000-000000000001/);
+    assert.match(t, /앱 등록 › 모든 애플리케이션에서 클라이언트 ID 00000000-0000-0000-0000-000000000001로 찾은 앱/);
+    assert.doesNotMatch(t, /'대진고 편의 기능'/);
     assert.doesNotMatch(t, /이 앱 ›|이 창에서/);
   }
   assert.match(CHANNEL_ADMIN_TEXT, /앱을 닫았다 다시 열기 전까지는/);

@@ -223,3 +223,16 @@ export function examTargets<T extends { email: string }>(
   }
   return { targets: mergeExamTargets(raw), lost, nShared };
 }
+
+/**
+ * 채널 '지금 바로 올리기'가 채널 권한 창에서 멈췄을 때 시험 감독 화면에 보일 글(R6U-6).
+ * 개인 채팅도 함께 멈췄으니 '다른 기능은 그대로'(로그인 쪽 글)는 빼고, 채널 없이 개인 채팅만 보내는 길을 알린다
+ */
+export function examChannelStopText(why: string, personalOn: boolean): string {
+  const base = String(why || '')
+    .replace(/\s*다른 기능은 그대로 쓸 수 있습니다\./g, '')
+    .trim();
+  return personalOn
+    ? `${base} 개인 채팅도 아직 보내거나 예약하지 않았습니다. 채널 없이 개인 채팅만 보내려면 '채널에 감독배정표 올리기'를 '올리지 않기'로 바꾼 뒤 다시 보내 주세요.`
+    : `${base} 아직 아무것도 올리지 않았습니다.`;
+}
