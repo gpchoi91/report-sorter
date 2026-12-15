@@ -882,7 +882,7 @@ function jsonBuf(obj: unknown): ArrayBuffer {
   return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer;
 }
 
-export const GONE_MSG = '담당자가 지운 연수입니다. 새로 고쳐 주세요.';
+export const GONE_MSG = "담당자가 지운 연수입니다. 연수 화면 위 '🔄 새로 고침'을 눌러 주세요.";
 export function isGone(e: unknown): boolean {
   return !!e && (e as { gone?: boolean }).gone === true;
 }

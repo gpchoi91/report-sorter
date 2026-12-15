@@ -17,7 +17,7 @@ import { Sheet } from './Sheet';
 import { BlockedLink } from './BlockedLink';
 import { FeatureIntro, FeaturePivot, FeatureTitle, Guide, useFirstTab } from './Guide';
 import { useConfirm } from './Confirm';
-import { IProps, ICtx, Tab, lower, when, fmtSize, period, StatusChip, Tag, deptNameOf, writable, manageable, armReminders } from './TrainingParts';
+import { IProps, ICtx, Tab, lower, when, fmtSize, period, StatusChip, Tag, deptNameOf, writable, manageable, armReminders, heldForMe, HELD_MINE_NOTE, HOLD_ICON } from './TrainingParts';
 import { DeptTab } from './TrainingDepts';
 import { ManageTab } from './TrainingManage';
 
@@ -166,7 +166,7 @@ export function TrainingView(props: IProps): React.ReactElement {
       )}
       {teachersErr && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginTop: 10 } }}>
-          선생님 명단을 읽지 못했습니다({teachersErr}). 대상·제출 현황이 맞지 않을 수 있습니다. <Link onClick={loadTeachers}>다시 읽기</Link>
+          선생님 명단을 읽지 못했습니다({teachersErr}). 대상·제출 현황이 맞지 않을 수 있습니다. <Link onClick={loadTeachers}>다시 시도</Link>
         </MessageBar>
       )}
       {failed > 0 && (
@@ -249,7 +249,7 @@ function MineTab({ ctx, openId, onOpened }: { ctx: ICtx; openId?: string; onOpen
                   )}
                 </td>
                 <td>
-                  <StatusChip st={st} required={s.t.required} late={isLate(s.t, at)} />
+                  <StatusChip st={st} required={s.t.required} late={isLate(s.t, at)} held={heldForMe(s, ctx.myEmail, st)} />
                   {at && <div className={styles.muted}>{when(at)} 냄</div>}
                 </td>
                 <td>
@@ -487,6 +487,11 @@ function SubmitSheet({ ctx, s, onClose }: { ctx: ICtx; s: ITrainState; onClose: 
       {st === 'ok' && (
         <MessageBar messageBarType={MessageBarType.success} styles={{ root: { marginTop: 10 } }}>
           담당자가 확인을 마쳤습니다.
+        </MessageBar>
+      )}
+      {heldForMe(s, ctx.myEmail, st) && (
+        <MessageBar messageBarType={MessageBarType.info} isMultiline styles={{ root: { marginTop: 10 } }}>
+          {HOLD_ICON} 확인 보류: {HELD_MINE_NOTE}
         </MessageBar>
       )}
 

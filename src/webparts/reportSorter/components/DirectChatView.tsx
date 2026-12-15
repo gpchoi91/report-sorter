@@ -22,7 +22,8 @@ import {
   legacyCleanResult,
   legacySaved,
   removeSaved as withoutSaved,
-  trimLegacySaved
+  trimLegacySaved,
+  USER_VERSIONS_BUTTON
 } from '../services/savedMsgs';
 import { pollIdFromUrl } from '../services/poll';
 import { IChatImage, prepareImage } from '../services/chatImage';
@@ -50,21 +51,42 @@ function fmtSize(n: number): string {
   return n < 1024 * 1024 ? `${Math.max(1, Math.round(n / 1024))}KB` : `${(n / 1024 / 1024).toFixed(1)}MB`;
 }
 
-/** 권한 문제면 관리자가 할 일을 알려 준다 */
-function errText(e: unknown): string {
-  const m = (e as Error).message || String(e);
-  if (isStatus(e, 403) || /consent|AADSTS65001|interaction_required|Forbidden|InsufficientPrivileges/i.test(m))
-    return `대화 내용을 읽을 권한이 없습니다. 관리자가 웹 버전 Entra 앱에 Microsoft Graph 위임 권한 Chat.Read를 추가하고 '관리자 동의'를 눌러 주세요. 그 뒤 앱을 완전히 닫았다 다시 열어 주세요. (${m})`;
+/** 오류 글 안에서 관리자용 설명을 나누는 표시(선생님에게는 한 줄만, 관리자 설명은 접어 둠, R4U-17) */
+const ADMIN_SPLIT = '\n관리자용: ';
+
+const permissionProblem = (e: unknown): boolean => {
+  const m = String((e as Error)?.message || e);
+  return isStatus(e, 403) || /consent|AADSTS65001|interaction_required|Forbidden|InsufficientPrivileges/i.test(m);
+};
+
+/** 권한 문제면 선생님용 한 줄 + 관리자가 할 일(접어 둠). 영어 원문은 붙이지 않는다(R4U-17) */
+export function errText(e: unknown): string {
+  if (permissionProblem(e))
+    return `대화 내용을 읽을 권한이 아직 없습니다. 관리자에게 알려 주세요.${ADMIN_SPLIT}웹 버전 Entra 앱에 Microsoft Graph 위임 권한 Chat.Read를 추가하고 '관리자 동의'를 누른 뒤, 앱을 완전히 닫았다 다시 열어 주세요.`;
   // 영어 원문 대신 쉬운 말로(M-31)
   return friendlyError(e);
 }
 
-/** 삭제 권한 문제면 관리자가 할 일을 알려 준다 */
-function deleteErr(e: unknown): string {
-  const m = (e as Error).message || String(e);
-  if (isStatus(e, 403) || /consent|AADSTS65001|interaction_required|Forbidden|InsufficientPrivileges/i.test(m))
-    return `삭제할 권한이 없습니다. 관리자가 웹 버전 Entra 앱에 Microsoft Graph 위임 권한 Chat.ReadWrite를 추가하고 '관리자 동의'를 눌러 주세요. (${m})`;
+/** 삭제 권한 문제면 선생님용 한 줄 + 관리자가 할 일(접어 둠, R4U-17) */
+export function deleteErr(e: unknown): string {
+  if (permissionProblem(e))
+    return `삭제할 권한이 아직 없습니다. 관리자에게 알려 주세요.${ADMIN_SPLIT}웹 버전 Entra 앱에 Microsoft Graph 위임 권한 Chat.ReadWrite를 추가하고 '관리자 동의'를 눌러 주세요.`;
   return `삭제하지 못했습니다: ${friendlyError(e)}`;
+}
+
+/** 오류 글 보이기: 관리자용 설명은 접은 '관리자용 자세히' 안에(R4U-17) */
+export function ErrLines({ text }: { text: string }): React.ReactElement {
+  const at = text.indexOf(ADMIN_SPLIT);
+  if (at < 0) return <>{text}</>;
+  return (
+    <>
+      {text.slice(0, at)}
+      <details>
+        <summary>관리자용 자세히</summary>
+        {text.slice(at + ADMIN_SPLIT.length)}
+      </details>
+    </>
+  );
 }
 
 const dayKey = (iso: string): string => new Date(iso).toDateString();
@@ -150,7 +172,7 @@ export function DirectChatView(props: IProps): React.ReactElement {
   const [saved, setSaved] = React.useState<ISavedMsg[]>(() => legacySaved());
   /** 본인 OneDrive에 저장하지 못할 때 안내(그래도 공용 폴더에는 저장하지 않는다) */
   const [savedErr, setSavedErr] = React.useState<string>();
-  /** 옛 공용 파일의 지난 판을 본인이 지우지 못함(관리자 정리 필요) */
+  /** 옛 공용 파일의 지난 버전을 본인이 지우지 못함(관리자 정리 필요) */
   const [cleanLeft, setCleanLeft] = React.useState(() => legacyCleanResult() === 'manual');
   /** 마지막 저장 요청 번호: 늦게 온 앞 요청의 응답이 뒤 화면 상태를 덮지 않게 */
   const saveSeq = React.useRef(0);
@@ -776,8 +798,8 @@ export function DirectChatView(props: IProps): React.ReactElement {
           )}
           {showSaved && cleanLeft && (
             <p className={styles.muted}>
-              ⚠️ 옛 저장 메시지는 공용 설정 파일에서 지웠지만, 그 파일의 예전 판(버전 기록)에는 남아 있습니다. 관리자에게 ⚙️ 관리 › 파일·연결의 ‘선생님 설정 파일 지난 판
-              지우기’를 부탁해 주세요. 정리되면 이 안내는 저절로 사라집니다.
+              ⚠️ 옛 저장 메시지는 공용 설정 파일에서 지웠지만, 그 파일의 지난 버전(버전 기록)에는 남아 있습니다. 관리자에게 ⚙️ 관리 › 파일·연결의 ‘{USER_VERSIONS_BUTTON}’를
+              부탁해 주세요. 정리되면 이 안내는 저절로 사라집니다.
             </p>
           )}
           {showSaved && (
@@ -839,7 +861,7 @@ export function DirectChatView(props: IProps): React.ReactElement {
             </div>
             {err && (
               <MessageBar messageBarType={MessageBarType.error} isMultiline onDismiss={() => setErr(undefined)}>
-                {err}
+                <ErrLines text={err} />
               </MessageBar>
             )}
             <div
@@ -1038,7 +1060,7 @@ export function DirectChatView(props: IProps): React.ReactElement {
               {step && <div className={styles.muted}>{step}</div>}
               {sendErr && (
                 <MessageBar messageBarType={MessageBarType.error} isMultiline onDismiss={() => setSendErr(undefined)}>
-                  {sendErr}
+                  <ErrLines text={sendErr} />
                 </MessageBar>
               )}
               <div className={styles.muted} style={{ marginTop: 4 }}>

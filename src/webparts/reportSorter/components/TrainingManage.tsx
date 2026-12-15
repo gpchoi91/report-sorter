@@ -14,7 +14,7 @@ import { CertStatus, ITrainDept, ITrainState, ITraining, ReviewFlag as TrainFlag
 import { Sheet } from './Sheet';
 import { useConfirm } from './Confirm';
 import { ManagerPicker } from './ManagerPicker';
-import { ICtx, IRow, lower, when, fmtSize, period, STATUS_ICON, StatusChip, registerable, Tag, userIdOf, rowsFor, counts, ReasonSheet, showName, deptNameOf, writable, manageable, armReminders, todoRows } from './TrainingParts';
+import { ICtx, IRow, lower, when, fmtSize, period, STATUS_ICON, StatusChip, registerable, Tag, userIdOf, rowsFor, HOLD_ICON, counts, ReasonSheet, showName, deptNameOf, writable, manageable, armReminders, todoRows } from './TrainingParts';
 import { TrainingEditor } from './TrainingEditor';
 import { certHeldNote } from '../services/classFileLock';
 
@@ -64,8 +64,8 @@ async function syncOpenCerts(ctx: ICtx, list: ITrainState[], alive: () => boolea
 
 /** '다시 확인 필요' 표시(현황표 칸·범례가 같은 기호, R2U-7) */
 export const RECHECK_ICON = '✔?';
-/** '확인 보류' 기호(현황표 칸·범례·꼬리표가 같게, R3C-1) */
-export const HOLD_ICON = '⏸';
+/** '확인 보류' 기호(현황표 칸·범례·꼬리표가 같게, R3C-1. 선생님 화면과 같이 TrainingParts에 둠) */
+export { HOLD_ICON };
 
 /** 선생님×연수 현황표 칸 색: 낸 칸은 초록, 필수 미제출은 빨강, 다시 요청은 노랑 */
 function cellClass(st: CertStatus, required: boolean): string {
@@ -304,7 +304,7 @@ export function holdNoteText(count: number, kind: IRoleStatus['kind']): string {
   const tail = '급하면 연수증을 보고 지금 다시 \'확인\'을 눌러도 됩니다.';
   if (kind === 'absent' || kind === 'untrusted')
     return `${head}관리자·담당자 명단(권한 명단) 보호를 시작하기 전이라 그때 담당자였는지 확인할 수 없기 때문입니다. 기본 관리자가 ⚙️ 관리 › 담당자·권한에서 '명단 옮기기 확인'을 누르면 다시 판정합니다. ${tail}`;
-  return `${head}관리자·담당자 명단(권한 명단)이나 그 판 기록을 잠깐 읽지 못했기 때문입니다. 잠시 뒤 이 화면을 다시 열어 주세요. ${tail}`;
+  return `${head}관리자·담당자 명단(권한 명단)이나 그 버전 기록을 잠깐 읽지 못했기 때문입니다. 잠시 뒤 이 화면을 다시 열어 주세요. ${tail}`;
 }
 
 /** 이름만 적힌 연수 담당자 안내(R3U-4: 연수 담당자는 이 화면의 '👥 담당자 변경'에서 바꿈) */

@@ -1,5 +1,6 @@
 import { IStoreLocation } from './store';
 import { roleStatus } from './config';
+import { friendlyError } from './graph';
 
 /**
  * M365 간편 관리센터 기록 폴더 지키기.
@@ -137,7 +138,7 @@ export async function secureCenterFolder(d: ICenterFolderDeps, loc: IStoreLocati
     const why =
       s === 401 || s === 403
         ? '기록 폴더 권한을 바꾸려면 이 SharePoint 사이트의 소유자여야 합니다. 사이트 소유자인 관리자가 한 번 이 기능을 열면 저절로 맞춰집니다.'
-        : `기록 폴더 권한을 맞추지 못했습니다. ${String((e as { message?: string })?.message || e)}`;
+        : `기록 폴더 권한을 맞추지 못했습니다. ${friendlyError(e)}`;
     return { ...out, error: why };
   }
 }
@@ -207,7 +208,7 @@ export async function secureAdminRecord(d: ICenterFolderDeps, filePath: string, 
     // 판 기록 설정(읽기만, 못 읽어도 권한 맞추기는 계속)
     const lib = await d.sp<{ EnableVersioning?: boolean; MajorVersionLimit?: number }>(siteUrl, 'GET', `web/lists(guid'${listId}')?$select=EnableVersioning,MajorVersionLimit`).catch(() => undefined);
     if (lib && lib.EnableVersioning === false)
-      out.versioningOff = "앱 설정 폴더가 있는 문서 라이브러리의 판(버전) 기록이 꺼져 있습니다. 판 기록이 없으면 권한 명단을 누가 고쳤는지 확인할 수 없어 기본 관리자만 믿게 됩니다. 사이트 소유자가 라이브러리 설정 › 버전 관리 설정에서 '주 버전 만들기'를 켜 주세요.";
+      out.versioningOff = "앱 설정 폴더가 있는 문서 라이브러리의 버전 기록이 꺼져 있습니다. 버전 기록이 없으면 권한 명단을 누가 고쳤는지 확인할 수 없어 기본 관리자만 믿게 됩니다. 사이트 소유자가 라이브러리 설정 › 버전 관리 설정에서 '주 버전 만들기'를 켜 주세요.";
     const owner = await d.sp<{ Id: number }>(siteUrl, 'GET', 'web/associatedownergroup?$select=Id');
     const full = await d.sp<{ Id: number }>(siteUrl, 'GET', 'web/roledefinitions/getbytype(5)?$select=Id');
     const edit = await d.sp<{ Id: number }>(siteUrl, 'GET', 'web/roledefinitions/getbytype(3)?$select=Id');
@@ -259,7 +260,7 @@ export async function secureAdminRecord(d: ICenterFolderDeps, filePath: string, 
     const why =
       s === 401 || s === 403
         ? '권한 명단 파일 권한을 바꾸려면 이 SharePoint 사이트의 소유자여야 합니다. 사이트 소유자인 관리자가 앱을 한 번 열면 저절로 맞춰집니다.'
-        : `권한 명단 파일 권한을 맞추지 못했습니다. ${String((e as { message?: string })?.message || e)}`;
+        : `권한 명단 파일 권한을 맞추지 못했습니다. ${friendlyError(e)}`;
     return { ...out, error: why };
   }
 }
@@ -338,7 +339,7 @@ export async function secureCertFiles(d: ICenterFolderDeps, driveId: string, fol
     const why =
       s === 401 || s === 403
         ? '연수증 파일 권한을 바꾸려면 이 SharePoint 사이트의 소유자여야 합니다. 사이트 소유자인 관리자가 이 연수를 열면 맞춰집니다.'
-        : `연수증 파일 권한을 맞추지 못했습니다. ${String((e as { message?: string })?.message || e)}`;
+        : `연수증 파일 권한을 맞추지 못했습니다. ${friendlyError(e)}`;
     return { ...out, error: why };
   }
 }
