@@ -65,6 +65,7 @@ import { MyClassPassword } from './MyClassPassword';
 import { MyClassDirect } from './MyClassDirect';
 import { ISubOpen, ISubState, SubAdminNote, SubPaused } from './SubFeature';
 import { saveBlob } from '../services/download';
+import { sameStudentName } from '../services/studentName';
 
 export interface IMyClassProps {
   data: IAppData;
@@ -150,8 +151,8 @@ export function useTeacherList(p: IMyClassProps): [ITeacher[] | undefined, () =>
 }
 
 /** 이 학생의 상담 기록인지(같은 학번이라도 이름이 다르면 예전 다른 학생 기록이라 보이지 않음) */
-function counselOf(c: ICounsel, s: { id: string; name: string }): boolean {
-  return c.id === s.id && (!c.name || c.name.replace(/\s/g, '') === s.name.replace(/\s/g, ''));
+function counselOf(c: ICounsel, s: { id: string; name: string; formalName?: string }): boolean {
+  return c.id === s.id && (!c.name || sameStudentName(s, c.name));
 }
 
 function escHtml(s: string): string {

@@ -4,7 +4,8 @@
  * 다음 관리자가 고쳐 쓰기 쉽게 Word로 만든다(라이브러리 없이 WordprocessingML을 직접 쓰고 jszip으로 묶음).
  */
 import { loadJSZip } from './zip';
-import { IStepRecord, IYearStep, YEAR_GROUPS, YEAR_STEPS } from './yearChecklist';
+import { DEPLOY_ORDER, IStepRecord, IYearStep, YEAR_GROUPS, YEAR_STEPS } from './yearChecklist';
+import { FORMAL_NAME_HOWTO } from './studentName';
 import { ORIGIN_STALE_DAYS, ROLE_RECORD_FILE } from './adminRecord';
 import { GUARD_FIELDS_TEXT } from './roleGuard';
 import { GRAPH_RUNBOOK_VERSION } from './graphRunbook';
@@ -90,7 +91,11 @@ export function handoverFacts(o: IHandoverFactsInput): { label: string; value: s
     },
     {
       label: '소스와 배포',
-      value: `GitHub 저장소 gpchoi91/report-sorter. main에 올리면 테스트 주소에 반영, 운영은 GitHub › Actions › ‘운영 배포 / 되돌리기’로 올리고 되돌림(API도 기본으로 같은 커밋으로 함께 올라감. ‘API 서버(피클·Claude 연결)는 그대로 두기’는 켜지 않음). SharePoint 앱(sppkg)은 운영 배포한 날 같은 버전을 앱 카탈로그에 손으로 올림(안 올리면 SharePoint 페이지는 옛 버전으로 남고 앱이 따로 알리지 않음: 운영 배포 실행 요약에 나온 sppkg 버전과 앱 카탈로그의 버전 칸이 같은지 확인). 웹 배포는 바로 앞 배포의 화면 조각(assets)을 한 번 더 남겨 열어 둔 창이 깨지지 않게 함. API(피클·Claude 연결) 운영 배포는 main에서만, rs-api 환경 승인자가 승인해야 올라감. API 시험은 테스트 함수 앱(저장소 변수 AZURE_FUNCTIONAPP_NAME_TEST·AZURE_API_URL_TEST, 시험 키 비밀값 RS_SMOKE_KEY_TEST)에 test로 올려서 하고, 없으면 내 컴퓨터에서 RS_APP_ENV=test로 함. 배포 앱 daejin-rs-api-deploy(비밀번호 없는 페더레이션 로그인, 비밀값 AZURE_CLIENT_ID·AZURE_TENANT_ID·AZURE_SUBSCRIPTION_ID). 실행 프로그램 버전이 바뀐 배포 뒤 순서: 기본 관리자가 담당자·권한에서 ‘명단 옮기기 확인’(이미 옮겼으면 ‘지금 값으로 보호 시작’)을 먼저 누르고, 그다음 Azure 구독 소유자이면서 전역 관리자인 분이 실행기 자동 작업의 ‘자동 작업 다시 준비하기’를 누름(실행 프로그램 v${GRAPH_RUNBOOK_VERSION}은 권한 명단을 확인하기 전에는 폴더 권한 맞추기에서 사람을 더하기만 하고 빼지 않음)`
+      value: `GitHub 저장소 gpchoi91/report-sorter. main에 올리면 테스트 주소에 반영, 운영은 GitHub › Actions › ‘운영 배포 / 되돌리기’로 올리고 되돌림(API도 기본으로 같은 커밋으로 함께 올라감. ‘API 서버(피클·Claude 연결)는 그대로 두기’는 켜지 않음). SharePoint 앱(sppkg)은 운영 배포한 날 같은 버전을 앱 카탈로그에 올리고 배포함(운영 배포 실행 요약에 나온 sppkg 버전과 앱 카탈로그의 버전 칸이 같은지 확인). ${DEPLOY_ORDER} 웹 배포는 바로 앞 배포의 화면 조각(assets)을 한 번 더 남겨 열어 둔 창이 깨지지 않게 함. API(피클·Claude 연결) 운영 배포는 main에서만, rs-api 환경 승인자가 승인해야 올라감. API 시험은 테스트 함수 앱(저장소 변수 AZURE_FUNCTIONAPP_NAME_TEST·AZURE_API_URL_TEST, 시험 키 비밀값 RS_SMOKE_KEY_TEST)에 test로 올려서 하고, 없으면 내 컴퓨터에서 RS_APP_ENV=test로 함. 배포 앱 daejin-rs-api-deploy(비밀번호 없는 페더레이션 로그인, 비밀값 AZURE_CLIENT_ID·AZURE_TENANT_ID·AZURE_SUBSCRIPTION_ID). 실행 프로그램 버전이 바뀐 배포 뒤 순서: 기본 관리자가 담당자·권한에서 ‘명단 옮기기 확인’(이미 옮겼으면 ‘지금 값으로 보호 시작’)을 먼저 누르고, 그다음 Azure 구독 소유자이면서 전역 관리자인 분이 실행기 자동 작업의 ‘자동 작업 다시 준비하기’를 누름(실행 프로그램 v${GRAPH_RUNBOOK_VERSION}은 권한 명단을 확인하기 전에는 폴더 권한 맞추기에서 사람을 더하기만 하고 빼지 않음)`
+    },
+    {
+      label: '학생 정식 이름(외국 이름)',
+      value: FORMAL_NAME_HOWTO
     },
     {
       label: 'API 서버(피클·Claude 연결)',

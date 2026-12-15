@@ -3,6 +3,7 @@ import { parseId } from './enrollment';
 import { COMMON_BLOCK, ICourse, ITimetable, ITTStudent, courseLabel } from './timetable';
 import { IScheduleGrid, IScheduleRow, blockList, parseClassName, parseClassSlot, slotTexts } from './schedule';
 import { homonymBases, sameName, splitNameCell } from './names';
+import { sameStudentName, sameStudentNames } from './studentName';
 import { splitClubCell } from './roster';
 
 /**
@@ -298,6 +299,8 @@ export interface IClassStudent extends IStudentDetail {
   acctFound?: boolean;
   /** 센스쿨 계정 아이디(학생 통합 자료 '학생' 시트, 받기 전이면 없음) */
   senAccount?: string;
+  /** 학생 시트 비고의 정식 이름(외국 이름 등). 이름 비교에만 쓴다(studentName.ts) */
+  formalName?: string;
 }
 
 export interface IRosterChange {
@@ -334,7 +337,7 @@ export function unmatchedMoves(list: IClassStudent[], moves: IEnrollMove[] | und
     if (!p || p.grade !== grade || p.cls !== cls) return;
     const same = list.filter((s) => s.id === id && !s.staleOf);
     const name = (m.name || '').trim();
-    const ok = name ? same.some((s) => squash(s.name) === squash(name)) : same.length === 1;
+    const ok = name ? same.some((s) => sameStudentName(s, name)) : same.length === 1;
     if (ok) return;
     // 이름이 다른 반 학생이 그 번호에 있을 때만(명단에서 이미 지운 전출생, 번호를 이어받은 전입생은 알리지 않음)
     if (!same.some((s) => !s.left && !s.joined && !s.coming)) return;
@@ -459,7 +462,7 @@ export function applyEnrollment(list: IClassStudent[], moves: IEnrollMove[] | un
     if (!prev || (date || '0000') > (prev.date || '0000') || ((date || '0000') === (prev.date || '0000') && i > prev.i)) latest[k] = { m: { ...m, id, kind, name }, dir, date, i };
   });
   const find = (id: string, name: string): IClassStudent | undefined =>
-    out.find((s) => s.id === id && !s.staleOf && (!name || squash(s.name) === squash(name)));
+    out.find((s) => s.id === id && !s.staleOf && (!name || sameStudentName(s, name)));
   Object.keys(latest).forEach((k) => {
     const { m, dir, date } = latest[k];
     const ch: IRosterChange = { kind: m.kind, date, src: '학적변동' };
@@ -494,9 +497,9 @@ export function applyEnrollment(list: IClassStudent[], moves: IEnrollMove[] | un
   return out.sort((a, b) => a.num - b.num || (a.staleOf ? 1 : 0) - (b.staleOf ? 1 : 0));
 }
 
-/** 상세 목록에서 이 학생 줄(학번+이름) */
-export function sameStudent(a: { id: string; name: string }, b: { id: string; name: string }): boolean {
-  return a.id === b.id && squash(a.name || '') === squash(b.name || '');
+/** 상세 목록에서 이 학생 줄(학번+이름. 이름은 학생 시트 이름이나 비고의 정식 이름 가운데 하나가 같으면 됨) */
+export function sameStudent(a: { id: string; name: string; formalName?: string }, b: { id: string; name: string; formalName?: string }): boolean {
+  return a.id === b.id && sameStudentNames(a, b);
 }
 
 export function mergeClassStudents(roster: IStudent[], details: IStudentDetail[] | undefined, grade: number, cls: number): IClassStudent[] {
@@ -512,12 +515,13 @@ export function mergeClassStudents(roster: IStudent[], details: IStudentDetail[]
   const stale: IClassStudent[] = [];
   const out: IClassStudent[] = mine.map((s) => {
     const id = toStudentId(s);
-    // 학번+이름이 같은 줄 먼저, 없으면 같은 학번 줄(이름 다름)
-    const d = take((x) => x.id === id && squash(x.name) === squash(s.name)) || take((x) => x.id === id);
+    // 학번+이름(학생 시트 이름 또는 비고의 정식 이름)이 같은 줄 먼저, 없으면 같은 학번 줄(이름 다름)
+    const d = take((x) => x.id === id && sameStudentName(s, x.name)) || take((x) => x.id === id);
     const base: IClassStudent = { id, grade, cls, num: s.num, name: s.name, email: s.email, ...(s.senAccount ? { senAccount: s.senAccount } : {}) };
+    if (s.formalName) base.formalName = s.formalName;
     if (!d) return details ? { ...base, noDetail: true } : base;
     // 이름이 다르면 다른 학생일 수 있으니 상세(생년월일·전화)를 붙이지 않고 상세 줄을 따로 보여 줌
-    if (squash(d.name) !== squash(s.name)) {
+    if (!sameStudentName(s, d.name)) {
       stale.push({ ...d, noRoster: true, staleOf: s.name });
       return { ...base, noDetail: true, mismatch: d.name };
     }

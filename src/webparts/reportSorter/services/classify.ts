@@ -1,3 +1,5 @@
+import { maskName, studentNameKey } from './studentName';
+
 /**
  * 파일 이름·경로·셀 텍스트에서 학생(학년·반·번호)을 찾아내는 순수 함수 모음.
  * 브라우저/SharePoint에 의존하지 않으므로 단위 테스트 대상이다.
@@ -17,6 +19,8 @@ export interface IStudent extends IStudentRef {
   senAccount?: string;
   /** 학생 통합 자료 '학생' 시트의 동아리 칸(여러 개면 ', '로 이음, 정하기 전이면 없음) */
   club?: string;
+  /** 학생 시트 비고 칸의 '정식 이름: …' 값(외국 이름 등, 없으면 비움). 이름 비교에만 쓰고 화면에는 name을 보인다(studentName.ts) */
+  formalName?: string;
 }
 
 export interface IHomeroom {
@@ -150,18 +154,39 @@ function nameMatch(t: string, name: string): 'strong' | 'weak' | undefined {
   return undefined;
 }
 
-/** 명단에서 이름이 텍스트에 들어 있는 학생을 찾는다(정확히 1명일 때만). weak: 2글자 이름이라 확인이 필요함 */
+/**
+ * 학생 시트 비고의 정식 이름(외국 이름 등)이 글에 들어 있는지(8회차 A).
+ * 한글 이름은 학생 시트 이름과 같은 규칙, 영문 이름은 대소문자·띄어쓰기·밑줄 차이를 무시하고 4글자 이상일 때만 본다
+ */
+function formalMatch(t: string, formal: string | undefined): 'strong' | 'weak' | undefined {
+  if (!formal) return undefined;
+  if (HANGUL.test(formal)) return nameMatch(t, formal.replace(/\s/g, ''));
+  const key = studentNameKey(formal);
+  if (key.length < 4) return undefined;
+  return studentNameKey(t.replace(/[_\-.]/g, ' ')).indexOf(key) >= 0 ? 'strong' : undefined;
+}
+
+/** 이 학생 이름(학생 시트 이름 또는 정식 이름)이 글에 있는지와 그 이름 길이 */
+function studentInText(t: string, s: IStudent): { k: 'strong' | 'weak'; len: number } | undefined {
+  const k = nameMatch(t, s.name);
+  if (k === 'strong') return { k, len: s.name.length };
+  const f = formalMatch(t, s.formalName);
+  if (f) return { k: f, len: studentNameKey(s.formalName).length };
+  return k ? { k, len: s.name.length } : undefined;
+}
+
+/** 명단에서 이름이 텍스트에 들어 있는 학생을 찾는다(정확히 1명일 때만). weak: 2글자 이름이라 확인이 필요함. 정식 이름도 본다 */
 export function matchStudentByName(text: string, roster: IStudent[]): { student: IStudent; weak: boolean } | undefined {
   const t = normalize(text);
-  const hits: { s: IStudent; k: 'strong' | 'weak' }[] = [];
+  const hits: { s: IStudent; k: 'strong' | 'weak'; len: number }[] = [];
   roster.forEach((s) => {
-    const k = nameMatch(t, s.name);
-    if (k) hits.push({ s, k });
+    const h = studentInText(t, s);
+    if (h) hits.push({ s, ...h });
   });
   if (hits.length === 0) return undefined;
   // 긴 이름부터 비교해 '이진'이 '이진우'에 걸리는 문제를 줄인다
-  const maxLen = Math.max(...hits.map((h) => h.s.name.length));
-  const best = hits.filter((h) => h.s.name.length === maxLen);
+  const maxLen = Math.max(...hits.map((h) => h.len));
+  const best = hits.filter((h) => h.len === maxLen);
   return best.length === 1 ? { student: best[0].s, weak: best[0].k === 'weak' } : undefined;
 }
 
@@ -219,7 +244,7 @@ export function classifyPath(path: string, roster: IStudent[]): IClassifyResult 
     // 학번 학생의 이름이 경로에 없고, 다른 학생 이름이 경로에 있으면 어느 쪽인지 알 수 없다
     const t = normalize(path);
     const named = students.filter((s) => (s as IStudent).name);
-    const anyIdName = named.some((s) => nameMatch(t, (s as IStudent).name));
+    const anyIdName = named.some((s) => !!studentInText(t, s as IStudent));
     let weakOther: IStudent | undefined;
     if (!anyIdName) {
       const other = matchStudentByName(path, roster);
@@ -312,7 +337,7 @@ export function shortName(displayName: string): string {
  * 밖(Copilot 등)으로 보낼 글에서 학생을 가린다(U-18): 명단에 있는 이름은 '○○', 학번 모양(10415, 1-4-15, 1학년 4반 15번)은 '#####'.
  * 2글자 이상 이름만 가린다(긴 이름부터)
  */
-export function maskStudents(text: string, roster: { name: string }[]): string {
+export function maskStudents(text: string, roster: { name: string; formalName?: string }[]): string {
   let out = normalize(text)
     .replace(/([1-3])\s*학년\s*(\d{1,2})\s*반\s*(\d{1,2})\s*번?/g, '#학년 #반 #번')
     .replace(/(?<!\d)[1-3][-_. ]\d{1,2}[-_. ]\d{1,2}(?!\d)/g, '#####')
@@ -320,6 +345,10 @@ export function maskStudents(text: string, roster: { name: string }[]): string {
   const names = Array.from(new Set(roster.map((s) => String(s.name || '').trim()).filter((n) => n.length >= 2))).sort((a, b) => b.length - a.length);
   names.forEach((n) => {
     out = out.split(n).join('○'.repeat(Math.min(n.length, 3)));
+  });
+  // 비고의 정식 이름(외국 이름 등)도 가린다: 대소문자·띄어쓰기·밑줄 차이 무시(8회차 A)
+  roster.forEach((s) => {
+    if (s.formalName) out = maskName(out, s.formalName, '○○○');
   });
   return out;
 }

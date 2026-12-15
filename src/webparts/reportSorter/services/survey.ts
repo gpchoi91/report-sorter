@@ -2,6 +2,7 @@ import type * as ExcelJSType from 'exceljs';
 import { IHomeroom, IStudent, IStudentRef, classKey, findStudentRefs, toClassCode, toStudentId } from './classify';
 import { loadExcelJS } from './dutyBook';
 import { toArrayBuffer } from './graph';
+import { studentNameKey, studentNameKeys } from './studentName';
 
 /**
  * 설문 결과 모으기: Microsoft Forms 응답 엑셀을 학생별로 확인해 반별로 나누고,
@@ -95,8 +96,8 @@ export function findTable(sheets: { name: string; rows: string[][] }[]): ISurvey
 
 const mailOf = (email: string): string => email.normalize('NFC').toLowerCase().trim();
 const domainOf = (email: string): string => mailOf(email).split('@')[1] || '';
-/** 이름 비교용: NFC(맥에서 저장한 한글)·대소문자·띄어쓰기 무시 */
-export const nameKey = (name: string): string => (name || '').normalize('NFC').toLowerCase().replace(/\s+/g, '');
+/** 이름 비교용: NFC(맥에서 저장한 한글)·대소문자·띄어쓰기 무시(앱 공통 규칙 studentName.ts와 같음) */
+export const nameKey = (name: string): string => studentNameKey(name);
 
 function findCols(header: string[]): ISurveyParse['cols'] {
   const at = (re: RegExp): number => header.findIndex((h) => re.test(h.replace(/\s+/g, ' ').trim()));
@@ -120,8 +121,8 @@ export function identify(row: string[], cols: ISurveyParse['cols'], roster: IStu
   /** 학번·메일 속 학번으로 찾은 명단 학생: 이름 칸이 다르면 확인 필요 */
   const byRef = (s: IStudent, how: IResponse['how']): Found => {
     const res: Found = { grade: s.grade, cls: s.cls, student: s, how };
-    // '이나래(10102)'처럼 이름이 들어 있으면 같은 학생으로 본다
-    if (name && nameKey(name).indexOf(nameKey(s.name)) < 0) res.mismatch = `학번 ${toStudentId(s)}(${s.name} 학생)인데 이름 칸은 '${name}'입니다.`;
+    // '이나래(10102)'처럼 이름이 들어 있으면 같은 학생으로 본다. 비고의 정식 이름(외국 이름 등)이어도 같다(8회차 A)
+    if (name && !studentNameKeys(s).some((k) => nameKey(name).indexOf(k) >= 0)) res.mismatch = `학번 ${toStudentId(s)}(${s.name} 학생)인데 이름 칸은 '${name}'입니다.`;
     return res;
   };
   if (email.indexOf('@') > 0) {
@@ -150,7 +151,7 @@ export function identify(row: string[], cols: ISurveyParse['cols'], roster: IStu
   }
   if (name) {
     const n = nameKey(name);
-    const same = roster.filter((x) => nameKey(x.name) === n);
+    const same = roster.filter((x) => studentNameKeys(x).indexOf(n) >= 0);
     if (same.length === 1) return { grade: same[0].grade, cls: same[0].cls, student: same[0], how: 'name' };
   }
   if (stray) return { grade: stray.grade, cls: stray.cls, student: stray, how: 'id', outside: true };

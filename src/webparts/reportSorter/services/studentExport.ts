@@ -7,6 +7,7 @@ import { IClubRow, IEnrollMove, IStudentDetail, applyEnrollment, isActive, merge
 import { readClubs, readDetail, textWorkbook } from './myClassStore';
 import { rosterYearFor, studentClubRoster } from './clubRoster';
 import { COMMON_BLOCK, ITimetable } from './timetable';
+import { sameStudentName } from './studentName';
 
 /**
  * 수업·분반 조회 › 전체 재학생 정보 엑셀(1.74.0 사용자 요청).
@@ -74,7 +75,7 @@ export function buildExportRows(o: IExportInput): string[][] {
     const list = applyEnrollment(mergeClassStudents(o.students, o.details[`${grade}-${cls}`], grade, cls), o.moves, grade, cls, o.today).filter(isActive);
     list.forEach((s) => {
       // 같은 학번의 동아리 줄은 이름까지 같을 때(번호를 이어 쓴 전입생에게 옛 학생 동아리가 붙지 않게)
-      const myClubs = clubs.filter((c) => c.id === s.id && (!c.name || !s.name || c.name.replace(/\s/g, '') === s.name.replace(/\s/g, '')));
+      const myClubs = clubs.filter((c) => c.id === s.id && (!c.name || !s.name || sameStudentName(s, c.name)));
       const lines = studentLines(o.tt, s.id).filter((l) => l.kind === 'subject' && (!l.course || l.course.block !== COMMON_BLOCK));
       const subjects = lines.map((l) => (l.teacher ? `${l.subject}(${l.teacher})` : l.subject)).join(', ');
       const change = s.joined ? `${s.joined.kind}${s.joined.date ? ` ${s.joined.date}` : ''}` : s.leaving ? `${s.leaving.kind} 예정${s.leaving.date ? ` ${s.leaving.date}` : ''}` : '';
