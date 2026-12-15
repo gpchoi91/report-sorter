@@ -108,6 +108,15 @@ export function mergeNoStudentTeams(mine: unknown, base: unknown, latest: unknow
   return out;
 }
 
+/**
+ * 설정 파일 저장(config.writeSettingsFile): 칸별로 합친 결과(next)에서 noStudentTeams만 mergeNoStudentTeams로 다시 정한다.
+ * 내가 이 칸을 바꾸지 않았으면 next 그대로(최신 파일 값)
+ */
+export function withNoStudentMerge<T extends Pick<IAppSettings, 'noStudentTeams'>>(next: T, mine: T, base: T, latest: T): T {
+  if (JSON.stringify(mine.noStudentTeams) === JSON.stringify(base.noStudentTeams)) return next;
+  return { ...next, noStudentTeams: mergeNoStudentTeams(mine.noStudentTeams, base.noStudentTeams, latest.noStudentTeams) };
+}
+
 // ---------------------------------------------------------------- 넣기 직전 최신 목록(R12F-7)
 
 type Reader = () => Promise<Pick<IAppSettings, 'noStudentTeams'> | undefined>;

@@ -8,7 +8,8 @@ import {
   noStudentGroupText,
   noStudentTeamIds,
   setNoStudentReader,
-  studentGroupBlock
+  studentGroupBlock,
+  withNoStudentMerge
 } from './noStudentGroups';
 import * as teamMembers from './teamMembers';
 import { IDirStudent, ISaGroup, ISaPlanInput, buildPlan } from './studentAccounts';
@@ -79,6 +80,10 @@ describe('공통 판정', () => {
     expect(mergeNoStudentTeams([c], [a], [a, b]).map((x) => x.id)).toEqual([b.id, c.id]);
     // 다른 분이 a를 이미 뺐어도 내가 더한 c는 남음
     expect(mergeNoStudentTeams([a, c], [a], []).map((x) => x.id)).toEqual([c.id]);
+    // 설정 저장: 이 칸을 바꾸지 않았으면 칸별로 합친 값(최신 파일 값) 그대로, 바꿨으면 더하고 뺀 팀만
+    const next: Pick<IAppSettings, 'noStudentTeams'> = { noStudentTeams: [a, b] };
+    expect(withNoStudentMerge(next, { noStudentTeams: [a] }, { noStudentTeams: [a] }, { noStudentTeams: [a, b] })).toBe(next);
+    expect(withNoStudentMerge(next, { noStudentTeams: [a, c] }, { noStudentTeams: [a] }, { noStudentTeams: [a, b] }).noStudentTeams!.map((x) => x.id)).toEqual([a.id, b.id, c.id]);
   });
 });
 

@@ -36,7 +36,7 @@ import {
   writeRoleRecord
 } from './adminRecord';
 import { secureAdminRecord } from './centerFolder';
-import { mergeNoStudentTeams, setNoStudentReader } from './noStudentGroups';
+import { setNoStudentReader, withNoStudentMerge } from './noStudentGroups';
 import type { IRoleRequest } from './roleGuard';
 import { REQUESTS_MANY, adoptableGuard, applyGuard, cleanRequests, guardLinksMissing, guardPendingText, guardSnapshot, mergeGuard, mergePeople, recheckRequest, requestPathAllowed } from './roleGuard';
 import { ITexts } from './guides';
@@ -1131,13 +1131,8 @@ async function writeSettingsFile(graph: Graph, loc: IStoreLocation, settings: IA
       if (e instanceof SyntaxError) throw new Error(SETTINGS_BROKEN_NOW_MSG);
       throw Object.assign(new Error(`학교 설정을 읽지 못해 저장하지 않았습니다. ${friendlyError(e)}`), { status: (e as { status?: number }).status });
     }
-    // 인수인계 요청 칸은 화면 값으로 덮지 않는다(다른 분의 요청이 사라지지 않게)
-    let next = mergeChanged({ ...settings, roleRequests: settingsBase.roleRequests }, settingsBase, latest);
-    // '학생을 넣을 수 없는 팀'은 칸 통째가 아니라 내가 더하거나 뺀 팀만 최신 목록에 얹는다(다른 관리자가 그사이 더한 팀이 사라지지 않게, R12C-12)
-    if (JSON.stringify(settings.noStudentTeams) !== JSON.stringify(settingsBase.noStudentTeams)) {
-      const list = mergeNoStudentTeams(settings.noStudentTeams, settingsBase.noStudentTeams, latest.noStudentTeams);
-      next = { ...next, noStudentTeams: list };
-    }
+    // 인수인계 요청 칸은 화면 값으로 덮지 않는다. 학생을 넣을 수 없는 팀은 내가 더하거나 뺀 팀만 최신 목록에 얹는다(R12C-12)
+    let next = withNoStudentMerge(mergeChanged({ ...settings, roleRequests: settingsBase.roleRequests }, settingsBase, latest), settings, settingsBase, latest);
     const read = roleState.read;
     if (read.kind === 'record') {
       // 설정 파일의 명단 칸은 권한 명단의 사본(옛 버전 화면·사람이 읽기 쉽게). 누가 직접 고쳐 둔 값도 지운다
@@ -1320,8 +1315,7 @@ export async function loadAppData(graph: Graph, cfg: IAppConfig): Promise<IAppDa
   // 설정 파일이 깨졌어도 권한 명단(또는 마지막으로 확인한 명단·기본 관리자)으로 관리 타일과 복구 안내를 본다(저장은 막혀 있음)
   // eslint-disable-next-line require-atomic-updates
   settings = await loadRoles(graph, cfg, settingsLoc, settings, me);
-  // 학생을 그룹·팀에 넣기 직전에 최신 '학생을 넣을 수 없는 팀' 목록을 다시 읽는 방법(보호값을 얹은 값, R12F-7)
-  setNoStudentReader(() => peekSettings(graph, settingsLoc));
+  setNoStudentReader(() => peekSettings(graph, settingsLoc)); // 학생을 그룹·팀에 넣기 직전에 최신 금지 팀 목록을 다시 읽음(보호값을 얹은 값, R12F-7)
 
   if (settingsUnavailable()) {
     // 설정 위치가 확실하지 않으면 개인 설정·사용 기록도 쓰지 않는다(두 곳으로 갈리는 일 방지)
