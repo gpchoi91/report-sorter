@@ -9,7 +9,7 @@ import { AddressInfo } from 'net';
 import { createHmac } from 'crypto';
 import { hashKey, newApiKey, newTokenKey, roleOfKey, seal, tokenKeyFrom, unseal } from '../src/secret';
 import { BlobStore, DirStore, parseConnectionString, sharedKeySignature, storeError } from '../src/blob';
-import { KeyBook, TOUCH_EVERY_MS } from '../src/keys';
+import { KeyBook, OLD_CONNECTOR_BEFORE, TOUCH_EVERY_MS, isOldConnectorKey } from '../src/keys';
 import { API_VERSION, Limiter, clientIp, createServer } from '../src/server';
 import { createHash } from 'crypto';
 import { OPS, TEACHER_KEY_OPS, choiceArgs, opAllowed, findOp, decodeFiles, parseClass, pickHomeroom, pickStudents, reportMatrix, gridRows, UPLOAD_BODY_MAX, rosterFromLog, writableYears, checkWritableYear, ITEM_ID_RE, LIST_LIMIT_MAX } from '../src/ops';
@@ -2352,4 +2352,75 @@ test('키 장부: 마지막 사용은 키 기록에 하루에 한 번, 예전 ke
   assert.equal(await st.get(`keys-used/${hash}.json`), undefined);
   assert.equal(await book.touch(hash, t0 + 3 * 24 * 60 * 60 * 1000), false);
   assert.equal(await st.get(`keys/${hash}.json`), undefined);
+});
+
+// ── 8회차(R8F-4): 2.3.6이 만든 예전 커넥터 키 ──
+
+/** 2.3.6처럼 via·clientId 없이 이름표만 '… 커넥터'인 키를 만들고 만든 때를 앞으로 돌림(시험 날짜와 관계없게) */
+async function oldStyleKey(st: IStore, book: KeyBook, o: { email: string; oid?: string; label: string; at?: string }): Promise<{ key: string; id: string }> {
+  const made = await book.create({ role: 'teacher', email: o.email, name: '가상선생', oid: o.oid, label: o.label, refreshToken: 'rt' });
+  const hash = hashKey(made.key);
+  const at = o.at || '2026-12-10T01:00:00.000Z';
+  const rec = JSON.parse(String(await st.get(`keys/${hash}.json`)));
+  await st.put(`keys/${hash}.json`, JSON.stringify({ ...rec, createdAt: at }));
+  const idx = JSON.parse(String(await st.get('keys/index.json'))) as { hash: string; createdAt: string; oid?: string }[];
+  // 2.3.6 목록 줄에는 oid가 없었음(기록에만)
+  await st.put('keys/index.json', JSON.stringify(idx.map((r) => (r.hash === hash ? (({ oid: _o, ...x }) => ({ ...x, createdAt: at }))(r) : r))));
+  return { key: made.key, id: made.info.id };
+}
+
+test('예전 커넥터 키 알아보기: via 없음 + 이름표 끝 커넥터 + 2.4.0 전에 만든 키만(R8F-4)', () => {
+  assert.equal(isOldConnectorKey({ label: 'Claude 커넥터', createdAt: '2026-12-10T01:00:00Z' }), true);
+  assert.equal(isOldConnectorKey({ label: 'Claude 커넥터', createdAt: '2026-12-10T01:00:00Z', via: 'connector' }), false, '새 커넥터 키는 따로 표시');
+  assert.equal(isOldConnectorKey({ label: '피클', createdAt: '2026-12-10T01:00:00Z' }), false);
+  assert.equal(isOldConnectorKey({ label: '내 커넥터', createdAt: '2026-12-20T01:00:00Z' }), false, '그 뒤에 만든 보통 키는 이름표가 같아도 아님');
+  assert.equal(isOldConnectorKey({ label: 'Claude 커넥터' }), false, '만든 때 모름');
+  assert.ok(Date.parse(OLD_CONNECTOR_BEFORE) > Date.parse('2026-12-15T23:00:00+09:00'));
+});
+
+test('예전 커넥터 키: 내 키·/keys 목록에 표시, 같은 분이 다시 연결하면 그 키만 지움(다른 분·다른 이름표·메일로만 찾은 키는 둠, R8F-4)', async () => {
+  const hooks = {
+    ...realPathHooks({ admin: true, roster: true }),
+    checkCreator: async () => ({ email: 'me@x', name: '가상선생', oid: 'oid-1', admin: true }),
+    identify: async () => ({ email: 'me@x', oid: 'oid-1' })
+  };
+  await serve(hooks, async (base, book, st) => {
+    const mineOld = await oldStyleKey(st, book, { email: 'me@x', oid: 'oid-1', label: 'Claude 커넥터' });
+    const otherName = await oldStyleKey(st, book, { email: 'me@x', oid: 'oid-1', label: '다른앱 커넥터' });
+    const otherPerson = await oldStyleKey(st, book, { email: 'other@x', oid: 'oid-2', label: 'Claude 커넥터' });
+    const noOid = await oldStyleKey(st, book, { email: 'me@x', label: 'Claude 커넥터' });
+    // 2.4.0 뒤에 선생님이 이름표를 'Claude 커넥터'로 적어 만든 보통 키
+    const plain = await oldStyleKey(st, book, { email: 'me@x', oid: 'oid-1', label: 'Claude 커넥터', at: '2026-12-20T01:00:00.000Z' });
+
+    // 내 키 목록: 예전 커넥터 키 표시
+    const s = await j(post(`${base}/setup/start`, { purpose: 'manage' }));
+    const html = await (await fetch(`${base}/setup/callback?code=CODE&state=${s.body.flowId}`)).text();
+    const sid = /M="([A-Za-z0-9_-]+)"/.exec(html)![1];
+    const l = await j(post(`${base}/setup/mykeys`, { session: sid }));
+    const keys = l.body.keys as { id: string; oldConnector?: boolean; connector?: boolean }[];
+    const flag = (id: string): boolean => !!(keys.find((k) => k.id === id) || {}).oldConnector;
+    assert.equal(flag(mineOld.id), true);
+    assert.equal(flag(otherName.id), true);
+    assert.equal(flag(noOid.id), true);
+    assert.equal(flag(plain.id), false, '2.4.0 뒤에 만든 보통 키는 이름표가 같아도 표시하지 않음');
+
+    // /keys 목록에도 표시
+    const ks = await j(post(`${base}/keys/start`, {}));
+    const kh = await (await fetch(`${base}/setup/callback?code=CODE&state=${new URL(String(ks.body.authorizeUrl)).searchParams.get('state')}`)).text();
+    const ksid = /var S="([A-Za-z0-9_-]+)"/.exec(kh)![1];
+    const kl = (await j(post(`${base}/keys/list`, { session: ksid }))).body.result as { id: string; oldConnector?: boolean }[];
+    assert.equal(!!kl.find((k) => k.id === otherPerson.id)!.oldConnector, true);
+    assert.equal('hash' in kl.find((k) => k.id === otherPerson.id)!, false);
+
+    // 같은 분이 Claude 커넥터를 다시 연결
+    const c = await connectFlow(base, 'admin');
+    assert.ok(c.token);
+    const alive = async (k: string): Promise<number> => (await fetch(`${base}/v1/key`, { headers: { Authorization: `Bearer ${k}` } })).status;
+    assert.equal(await alive(mineOld.key), 401, '같은 분·같은 이름표의 예전 커넥터 키는 지움');
+    assert.equal(await alive(otherName.key), 200, '이름표가 다르면 둠(표시만)');
+    assert.equal(await alive(otherPerson.key), 200, '다른 분 키는 둠');
+    assert.equal(await alive(noOid.key), 200, '메일로만 찾은 옛 키는 둠');
+    assert.equal(await alive(plain.key), 200, '2.4.0 뒤에 만든 보통 키는 둠');
+    assert.equal(await alive(c.token!), 200);
+  });
 });
