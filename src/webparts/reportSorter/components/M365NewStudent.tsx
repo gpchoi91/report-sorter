@@ -18,6 +18,7 @@ import { ConfirmRun, GroupMulti, PasswordDialog, SkuChecks, UserPick } from './M
 import { ITabProps, ResultBox } from './M365CenterView';
 import { MailAfterCreate } from './M365MailAfter';
 import { IMailAfterItem } from '../services/m365Center';
+import { isNoStudentGroup } from '../services/noStudentGroups';
 import { ClubInput, clubPlaceText, useClubDir } from './ClubInput';
 
 export interface IStudentRow {
@@ -124,12 +125,13 @@ export function NewStudentBox(p: ITabProps): React.ReactElement {
   const licKey = licNow.join(',');
   const licGroups = React.useMemo(() => {
     const out: ICGroup[] = [];
-    licNow.forEach((sku) => licenseGroupsFor(data.groups, sku).forEach((g) => out.indexOf(g) < 0 && out.push(g)));
+    licNow.forEach((sku) => licenseGroupsFor(data.groups, sku, data.noStudentTeams || []).forEach((g) => out.indexOf(g) < 0 && out.push(g)));
     return out;
-  }, [data.groups, licKey]);
+  }, [data.groups, licKey, data.noStudentTeams]);
   const grpNow = grp !== undefined ? grp : licGroups.map((g) => g.id);
   const [mgr, setMgr] = React.useState<ICUser | undefined>();
-  const editable = data.groups.filter((g) => !g.membershipRule);
+  // 학생 계정이라 학생을 넣을 수 없는 팀(학교 전체 팀 등)은 고를 수 없게 뺀다(메일 그룹 등 다른 그룹은 그대로, 12회차 g1)
+  const editable = data.groups.filter((g) => !g.membershipRule && !isNoStudentGroup(g.id, data.noStudentTeams));
   /** 메일 그룹은 앱(Graph)에서 못 넣어 만든 뒤 실행기로 넣는다(2.3.5) */
   const isMailId = (id: string): boolean => !!data.groupMap[id] && isMailOnlyGroup(data.groupMap[id]);
   const [mailAfter, setMailAfter] = React.useState<IMailAfterItem[] | undefined>();
@@ -198,7 +200,7 @@ export function NewStudentBox(p: ITabProps): React.ReactElement {
     password: { mode: pwMode, same: pwValue, force },
     student: true
   });
-  const probs = newUserProblems(list.map(asNew), opts(''), data.users, data.skus, data.groupMap);
+  const probs = newUserProblems(list.map(asNew), opts(''), data.users, data.skus, data.groupMap, data.noStudentTeams);
   const ownProbs = (r: IStudentRow): string[] => {
     const out: string[] = [];
     if (!parseId(r.id)) out.push('학번은 다섯 자리(예: 20103)로 적어 주세요.');

@@ -2,6 +2,7 @@ import { silentScopes } from './graph';
 import { IMailOp, isRunnerGroup } from './exoRunner';
 import { checkPassword } from './classPassword';
 import { ISaGroup, ISaSku, groupProblem, groupViaExchange, isStudentUpn, isTeamGroup, skuName } from './studentAccounts';
+import { isNoStudentNote, studentGroupBlock } from './noStudentGroups';
 
 /**
  * ⚙️ 관리 › 🧰 M365 간편 관리센터(1.86.0)
@@ -162,6 +163,8 @@ export interface ICContext {
   /** 관리자 역할 이름(userId → 역할). undefined면 아직 모름(실행 때 다시 확인) */
   roles?: { [userId: string]: string[] };
   usageLocation?: string;
+  /** 학생을 넣을 수 없는 팀(그룹) id(noStudentTeamIds(settings), 12회차 g1). 주지 않아도 학교 전체 팀은 늘 막는다 */
+  noStudentTeams?: readonly string[];
 }
 
 // ---------------------------------------------------------------- 꼬리표·보호
@@ -219,10 +222,13 @@ export function groupBlockReason(g: ICGroup | undefined): string | undefined {
  * 이 라이선스를 주는 그룹(그룹 기반 라이선스) 가운데 앱이 회원을 넣을 수 있는 그룹(2.3.4).
  * 학생 계정을 만들 때 '더 넣을 그룹'에 미리 골라 둔다. 메일 그룹은 만든 뒤 메일 그룹 실행기(또는 명령)로 넣는다.
  */
-export function licenseGroupsFor(groups: ICGroup[], skuId: string): ICGroup[] {
+export function licenseGroupsFor(groups: ICGroup[], skuId: string, noStudent?: readonly string[]): ICGroup[] {
   if (!skuId) return [];
-  // 메일 그룹도 고른다(만든 뒤 메일 그룹 실행기·명령으로 넣음). 동적 그룹·관리자 역할 그룹은 앱에서 넣지 않는다
-  return groups.filter((g) => (g.assignedLicenses || []).some((l) => l.skuId === skuId) && !g.membershipRule && (isMailOnlyGroup(g) || !groupBlockReason(g)));
+  // 메일 그룹도 고른다(만든 뒤 메일 그룹 실행기·명령으로 넣음). 동적 그룹·관리자 역할 그룹은 앱에서 넣지 않는다.
+  // 학생 계정을 만들 때(noStudent를 줌)는 학생을 넣을 수 없는 팀(그룹)을 미리 고르지 않는다(12회차 g1)
+  return groups.filter(
+    (g) => (g.assignedLicenses || []).some((l) => l.skuId === skuId) && !g.membershipRule && (isMailOnlyGroup(g) || !groupBlockReason(g)) && !(noStudent && studentGroupBlock(g, noStudent))
+  );
 }
 
 /** 메일 그룹(배포 목록·메일 사용 보안 그룹)인지: Exchange에서만 회원을 바꿀 수 있다 */
@@ -438,7 +444,8 @@ export function buildCenterPlan(targets: ICUser[], t: ICTasks, ctx: ICContext): 
     t.groupAdd.forEach((gid) => {
       const g = ctx.groups[gid];
       const s = { kind: 'groupAdd' as CStepKind, ref: gid, label: `그룹 넣기 · ${g ? g.displayName : '?'}` };
-      const why = groupBlockReason(g);
+      // 학생 계정은 학생을 넣을 수 없는 팀(학교 전체 팀 등)에 넣지 않는다(교직원 계정은 넣어도 됨, 12회차 g1)
+      const why = (isStudent(u) ? studentGroupBlock({ id: gid, displayName: g && g.displayName }, ctx.noStudentTeams) : undefined) || groupBlockReason(g);
       const isMember = (ctx.members[gid] || []).indexOf(u.id) >= 0;
       if (isMember) steps.push({ ...s, state: 'same', note: '이미 회원입니다.' });
       else if (why) block(s, why);
@@ -574,11 +581,14 @@ export const doSteps = (p: ICPlan, off?: { [userId: string]: boolean }): number 
 export const doRows = (p: ICPlan, off?: { [userId: string]: boolean }): ICRow[] =>
   p.rows.filter((r) => !(off && off[r.user.id]) && r.steps.some((s) => s.state === 'do'));
 
+/** 앱이 바꾸지 않아 메일 그룹 명령·실행기로 돌릴 단계. 학생을 넣을 수 없는 팀이라 막은 단계는 돌리지 않는다(12회차 g1) */
+const mailStep = (s: ICStep): boolean => s.state === 'blocked' && !isNoStudentNote(s.note);
+
 /** 메일 그룹 회원 바꾸기 명령(미리 보기에 붙여 보여 줌) */
 export function planScripts(p: ICPlan, t: ICTasks, groups: { [id: string]: ICGroup }, off?: { [userId: string]: boolean }): string[] {
   const out: string[] = [];
   const upns = (gid: string, kind: CStepKind): string[] =>
-    p.rows.filter((r) => !(off && off[r.user.id]) && r.steps.some((s) => s.kind === kind && s.ref === gid && s.state === 'blocked')).map((r) => r.user.userPrincipalName);
+    p.rows.filter((r) => !(off && off[r.user.id]) && r.steps.some((s) => s.kind === kind && s.ref === gid && mailStep(s))).map((r) => r.user.userPrincipalName);
   t.groupAdd.forEach((gid) => {
     const g = groups[gid];
     if (g && isMailOnlyGroup(g) && upns(gid, 'groupAdd').length) out.push(exchangeMemberScript(g, upns(gid, 'groupAdd'), true));
@@ -598,7 +608,7 @@ export function planMailOps(p: ICPlan, t: ICTasks, groups: { [id: string]: ICGro
   const ops: IMailOp[] = [];
   const leftover: string[] = [];
   // 선생님이 체크를 뺀 사람은 넣지 않는다
-  const rows = (gid: string, kind: CStepKind): ICRow[] => p.rows.filter((r) => !(off && off[r.user.id]) && r.steps.some((s) => s.kind === kind && s.ref === gid && s.state === 'blocked'));
+  const rows = (gid: string, kind: CStepKind): ICRow[] => p.rows.filter((r) => !(off && off[r.user.id]) && r.steps.some((s) => s.kind === kind && s.ref === gid && mailStep(s)));
   const each = (gid: string, kind: CStepKind, op: 'add' | 'remove'): void => {
     const g = groups[gid];
     if (!g || !isMailOnlyGroup(g)) return;

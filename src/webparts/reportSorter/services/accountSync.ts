@@ -1073,7 +1073,7 @@ export async function applyAcctPlan(deps: IAcctDeps, changes: IAcctChange[]): Pr
           l.err = '사용 위치(국가)를 정하지 못해 라이선스를 주지 않았습니다.';
         });
       }
-      const r = await runAccess({ call: deps.call, scopes: ACCESS_WRITE, test: deps.test }, it.userId, it.access);
+      const r = await runAccess({ call: deps.call, scopes: ACCESS_WRITE, test: deps.test, student: isStudentAccount(it.mail) }, it.userId, it.access);
       const a = it.access;
       [...a.groupsAdd, ...a.groupsRemove, ...a.licAdd, ...a.licRemove].forEach((x) => {
         parts.push(x.r === 'ok' ? 'ok' : x.r === 'simulated' ? 'simulated' : 'fail');
@@ -1236,7 +1236,7 @@ export async function rollbackAcctRun(deps: IAcctDeps, at: string): Promise<IAcc
             now = undefined;
           }
         }
-        acc = await undoAccess({ call: deps.call, scopes: ACCESS_WRITE, test: sim }, it.userId, it.access, now, sim, !it.result);
+        acc = await undoAccess({ call: deps.call, scopes: ACCESS_WRITE, test: sim, student: isStudentAccount(it.mail) }, it.userId, it.access, now, sim, !it.result);
         notes.push(...acc.notes);
         if ((it.access.mailAdd || []).length || (it.access.mailRemove || []).length) notes.push('메일 그룹은 여기서 되돌리지 않습니다(메일 그룹 실행 기록에서 되돌림).');
         if (it.access.usageLocation && acc.ok) notes.push(`사용 위치(${it.access.usageLocation})는 그대로 둡니다.`);

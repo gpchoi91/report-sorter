@@ -3,7 +3,8 @@ import { consentError } from './accountSync';
 import { NEW_DOMAIN_HEADER } from './graphRunner';
 import { IMailOp, RESERVED_ALIASES } from './exoRunner';
 import { checkPassword } from './classPassword';
-import { ISaSku, isTeamGroup, skuName, sortSkus } from './studentAccounts';
+import { ISaSku, isStudentUpn, isTeamGroup, skuName, sortSkus } from './studentAccounts';
+import { isNoStudentGroup, latestNoStudentTeamIds, noStudentGroupText, studentGroupBlock } from './noStudentGroups';
 import {
   CENTER_LOCK_MS,
   CENTER_MAX_TARGETS,
@@ -222,6 +223,19 @@ export interface ICDeps {
   checkHistory?: (op?: 'rollback') => Promise<string | undefined>;
   /** 한꺼번에 처리할 사람 수(실행기로 대신 바꿀 때는 크게: 요청을 모아 작업 하나로 보냄) */
   parallel?: number;
+  /** 앱을 열 때 읽은 '학생을 넣을 수 없는 팀' id(noStudentTeamIds). 학생 계정을 그룹에 넣기 직전에 설정을 다시 읽어 더한다(12회차 g1) */
+  noStudentTeams?: readonly string[];
+}
+
+/** 학생 계정을 그룹에 넣는 단계가 있으면 최신 금지 목록(없으면 빈 목록: 읽지 않음) */
+async function noStudentFor(d: ICDeps, rows: { upn: string; steps: { kind: CStepKind }[] }[], kind: CStepKind, student?: boolean): Promise<string[]> {
+  const need = rows.some((r) => (student || isStudentUpn(r.upn)) && r.steps.some((x) => x.kind === kind));
+  return need ? latestNoStudentTeamIds(d.noStudentTeams) : [];
+}
+/** 이 단계가 학생 계정을 학생을 넣을 수 없는 팀(그룹)에 넣는 것이면 그 까닭 */
+function studentAddBlocked(upn: string, s: ICRunStep, noStudent: string[], student?: boolean): string | undefined {
+  if (!(student || isStudentUpn(upn)) || !isNoStudentGroup(s.ref, noStudent)) return undefined;
+  return noStudentGroupText(s.label.replace(/^그룹 넣기 · /, '').replace(/^\?$/, ''));
 }
 
 const nowIso = (d: ICDeps): string => (d.now ? d.now() : new Date()).toISOString();
@@ -248,6 +262,8 @@ export function runnerRefusedText(m: string): string {
   if (/domain (use )?unreadable/.test(why)) return '실행기가 이 도메인을 확인하지 못해 만들지 않았습니다. 잠시 뒤 다시 해 주세요.';
   if (/bad userPrincipalName/.test(why)) return '실행기가 막았습니다: 계정 주소 모양이 맞지 않습니다(영문 소문자·숫자·._-만).';
   if (/app admin or manager/.test(why)) return '실행기가 막았습니다: 앱 관리자·담당자 계정은 대신 바꾸지 않습니다.';
+  if (/students may not join/.test(why)) return "실행기가 막았습니다: 학생을 넣을 수 없는 팀입니다(학교 전체 팀과 관리 › 파일·연결 '학생을 넣을 수 없는 팀'에 적은 팀).";
+  if (/member unreadable/.test(why)) return '실행기가 넣을 계정을 읽지 못해 넣지 않았습니다. 잠시 뒤 다시 해 주세요.';
   if (/not found/.test(why)) return '계정이나 그룹을 찾지 못했습니다(그사이 지워졌을 수 있음).';
   return `실행기가 막았습니다: ${why}`;
 }
@@ -439,10 +455,18 @@ export async function applyCenterPlan(d: ICDeps, plan: ICPlan, tasks: ICTasks, o
   const saver = coalescedSaver(d, run);
   const midSave = saver.save;
   const anyOk = (): boolean => run.rows.some((r) => r.steps.some((s) => s.result === 'ok'));
+  // 미리 본 뒤 관리자가 금지 팀을 더했을 수 있어 넣기 직전 최신 목록으로 다시 막는다(12회차 g1)
+  const noStudent = await noStudentFor(d, run.rows, 'groupAdd');
   if (d.onProgress) d.onProgress(0, total);
   await pool(run.rows, d.parallel || 3, async (row) => {
     let usageFailed = false;
     for (const s of row.steps) {
+      const nos = s.kind === 'groupAdd' ? studentAddBlocked(row.upn, s, noStudent) : undefined;
+      if (nos) {
+        s.result = 'fail';
+        s.error = nos;
+        continue;
+      }
       if (stopped) {
         s.result = 'fail';
         s.error = '권한 오류가 이어져 멈췄습니다(하지 않음).';
@@ -541,6 +565,8 @@ interface IUndoOpts {
   guard?: string;
   /** 지금 그룹(다시 넣을 그룹이 앱에서 바꾸면 안 되는 그룹인지) */
   groups?: { [id: string]: ICGroup };
+  /** 학생을 넣을 수 없는 팀 id(최신, 12회차 g1) */
+  noStudent?: string[];
 }
 
 async function hasLicense(d: ICDeps, id: string, sku: string): Promise<boolean | undefined> {
@@ -583,6 +609,11 @@ async function undoStep(d: ICDeps, row: ICRunRow, s: ICRunStep, opts: IUndoOpts)
       return done('ok');
     }
     case 'groupRemove': {
+      // 학생 계정은 학생을 넣을 수 없는 팀(그룹)에 다시 넣지 않는다(빠진 그대로가 맞는 상태, 12회차 g1)
+      if (opts.noStudent && isStudentUpn(row.upn) && isNoStudentGroup(s.ref, opts.noStudent)) {
+        const g = opts.groups && opts.groups[s.ref || ''];
+        return done('none', `다시 넣지 않음: ${noStudentGroupText(g ? g.displayName : '')}`);
+      }
       const gb = opts.groups ? groupBlockReason(opts.groups[s.ref || '']) : undefined;
       if (gb) return done('skipped', gb);
       try {
@@ -716,6 +747,7 @@ export async function rollbackCenterRun(
   const total = run.rows.length;
   let done = 0;
   const touched: ICRunStep[] = [];
+  const noStudent = await noStudentFor(d, run.rows, 'groupRemove');
   if (d.onProgress) d.onProgress(0, total);
   await pool(run.rows, d.parallel || 3, async (row) => {
     const created = row.steps.find((s) => s.kind === 'createUser' || s.kind === 'createGroup');
@@ -732,7 +764,7 @@ export async function rollbackCenterRun(
         continue;
       }
       try {
-        await undoStep(d, row, s, { deleteCreated: opts.deleteCreated, maybe, guard, groups: opts.groups });
+        await undoStep(d, row, s, { deleteCreated: opts.deleteCreated, maybe, guard, groups: opts.groups, noStudent });
       } catch (e) {
         s.undo = 'fail';
         s.undoNote = centerError(e, s.kind);
@@ -804,7 +836,9 @@ export function newUserProblems(
   o: INewUserOpts,
   users: ICUser[],
   skus: ISaSku[],
-  groups?: { [id: string]: ICGroup }
+  groups?: { [id: string]: ICGroup },
+  /** 학생을 넣을 수 없는 팀 id(noStudentTeamIds, 12회차 g1). 주지 않아도 학교 전체 팀은 늘 막는다 */
+  noStudent?: readonly string[]
 ): { [i: number]: string[] } & { all: string[] } {
   const out = { all: [] as string[] } as { [i: number]: string[] } & { all: string[] };
   const taken: { [k: string]: boolean } = {};
@@ -821,6 +855,11 @@ export function newUserProblems(
     if (p) out.all.push(p);
     if (!o.password.force && list.length > 1) out.all.push("여러 명에게 같은 비밀번호를 줄 때는 '첫 로그인 때 바꾸기'를 꼭 켜 주세요(서로의 계정에 들어갈 수 있음).");
   }
+  if (o.student)
+    o.groups.forEach((gid) => {
+      const why = studentGroupBlock({ id: gid, displayName: groups && groups[gid] ? groups[gid].displayName : '' }, noStudent);
+      if (why) out.all.push(why);
+    });
   if (groups)
     o.groups.forEach((gid) => {
       const g = groups[gid];
@@ -850,6 +889,12 @@ export function newUserProblems(
     if (String(n.department || '').length > CONTACT_MAX.department) p.push('부서가 너무 깁니다.');
     if (String(n.jobTitle || '').length > CONTACT_MAX.jobTitle) p.push('직책이 너무 깁니다.');
     if (o.password.mode === 'same' && local.length >= 3 && lower(o.password.same).indexOf(local) >= 0) p.push('비밀번호에 계정 이름이 들어 있습니다.');
+    // 학생 계정(학생 탭에서 만들거나 학번 모양 주소)은 학생을 넣을 수 없는 팀(그룹)에 넣지 않는다(12회차 g1)
+    if (!o.student && local && isStudentUpn(`${local}@${domain}`))
+      o.groups.forEach((gid) => {
+        const why = studentGroupBlock({ id: gid, displayName: groups && groups[gid] ? groups[gid].displayName : '' }, noStudent);
+        if (why && p.indexOf(why) < 0) p.push(why);
+      });
     if (local) seen[local] = i;
     if (p.length) out[i] = p;
   });
@@ -919,6 +964,7 @@ export async function createCenterUsers(
   let stopped = false;
   const started = nowMs(d);
   const saver = coalescedSaver(d, run);
+  const noStudent = await noStudentFor(d, run.rows, 'groupAdd', o.student);
   if (d.onProgress) d.onProgress(0, run.rows.length);
   // 만들기는 한 명씩(같은 주소 겹침·요청 과다 방지)
   for (let i = 0; i < run.rows.length; i++) {
@@ -926,6 +972,12 @@ export async function createCenterUsers(
     const n = list[i];
     const password = o.password.mode === 'same' ? o.password.same || '' : tempPassword();
     for (const s of row.steps) {
+      const nos = s.kind === 'groupAdd' ? studentAddBlocked(row.upn, s, noStudent, o.student) : undefined;
+      if (nos) {
+        s.result = 'fail';
+        s.error = nos;
+        continue;
+      }
       if (d.test) {
         s.result = 'simulated';
         continue;

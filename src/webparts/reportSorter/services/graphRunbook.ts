@@ -1,3 +1,4 @@
+/* eslint-disable max-lines */
 /**
  * 실행기 자동 작업 runbook(PowerShell 5.1, 모듈 없이 관리 ID 토큰으로 Graph·SharePoint REST를 부른다).
  * 메일 그룹 runbook(rs-mail-group-members, Exchange)과 섞지 않고 따로 둔다(권한 범위가 다름).
@@ -15,6 +16,7 @@ import { ROLE_RECORD_FILE } from './adminRecord';
 import { DUTY_KINDS, KIND_SHEET_ROWS, TEACHER_SHEET, dutyFileOf } from './duty';
 import { IN_KINDS, OUT_KINDS } from './enrollment';
 import { FORMAL_RULE } from './studentName';
+import { ALWAYS_BLOCKED_TEAMS } from './noStudentGroups';
 
 /** ⑦ 학생 명단 맞추기: 학적변동에 이 구분으로 빠진 학생은 명단에 그대로 둔다(돌아올 학생, 계정도 그대로) */
 export const ROSTER_KEEP_KINDS = ['휴학'];
@@ -1715,6 +1717,19 @@ function Member-Rule([string]$gid, [string]$uid) {
   return 'security group member must be a student'
 }
 
+# Students never join the school-wide team or a team on the trusted no-student list (the role list's protected copy). Adding only; removing stays allowed.
+$NO_STUDENT_TEAMS = @(__NO_STUDENT_TEAMS__)
+function No-Student-Rule([string]$gid, [string]$uid) {
+  $ids = @($NO_STUDENT_TEAMS); $gd = $null; try { $gd = Trusted-Guard } catch { }
+  if ($gd -and (Has-Key $gd 'noStudentTeams')) { foreach ($x in @($gd.noStudentTeams)) { $ids += (Low ([string]$x)) } }
+  if (-not ($ids -contains (Low $gid))) { return '' }
+  $u = G 'GET' ('/users/' + $uid + '?$select=userPrincipalName') $null
+  if ($u.s -ge 300 -or $u.s -eq 0) { return 'member unreadable' }
+  $re = [string]$script:cfg.studentPattern; if (-not $re) { $re = '^(?:\d{2}_)?\d{3,5}@' }
+  if ((Low ([string]$u.b.userPrincipalName)) -match $re) { return 'students may not join this team' }
+  return ''
+}
+
 # A new account's address must use a verified domain that the school already uses for accounts (not some other or unverified domain).
 # A verified domain that no account uses yet is allowed only when the admin confirmed that domain in the app (op field nd).
 $NEW_DOMAIN_WHY = 'no account uses this domain yet'
@@ -1828,6 +1843,7 @@ function Check-Op($o) {
     if (-not $mid) { return 'bad member' }
     $why = User-Guard $mid
     if ($why) { return $why }
+    $why = No-Student-Rule $x.Groups[1].Value $mid; if ($why) { return $why }
     return (Member-Rule $x.Groups[1].Value $mid)
   }
   $x = [regex]::Match($p, ('^/groups/' + $GUID + '/members/' + $GUID + '/\$ref\z'))
@@ -1991,7 +2007,9 @@ function b64Utf8(s: string): string {
 
 /** runbook 내용(버전 표시 포함, ASCII만) */
 export function graphRunbookScript(): string {
-  let out = SCRIPT.replace('__NAME__', GRAPH_RUNBOOK_NAME).replace('__VERSION__', String(GRAPH_RUNBOOK_VERSION)).replace('__DUTY_ROWS__', String(KIND_SHEET_ROWS));
+  let out = SCRIPT.replace('__NAME__', GRAPH_RUNBOOK_NAME).replace('__VERSION__', String(GRAPH_RUNBOOK_VERSION)).replace('__DUTY_ROWS__', String(KIND_SHEET_ROWS))
+    // 학생을 넣을 수 없는 팀(늘 막는 팀): 앱과 같은 목록(12회차 g1)
+    .replace('__NO_STUDENT_TEAMS__', ALWAYS_BLOCKED_TEAMS.map((id) => `'${id.replace(/[^0-9a-fA-F-]/g, '')}'`).join(', '));
   Object.keys(RUNBOOK_TEXT).forEach((k) => {
     out = out.split(`__K_${k}__`).join(b64Utf8(RUNBOOK_TEXT[k]));
   });

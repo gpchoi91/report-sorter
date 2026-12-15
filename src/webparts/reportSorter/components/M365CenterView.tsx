@@ -68,6 +68,7 @@ import { clearEnrollTodoCache } from './EnrollTodoBox';
 import { useCenterRunner } from './centerRunner';
 import { CENTER_OPS_PER_JOB, withoutAppHeaders } from '../services/graphRunner';
 import { DetailText } from './ViewBoundary';
+import { noStudentTeamIds } from '../services/noStudentGroups';
 
 type Tab = 'change' | 'enroll' | 'groupMembers' | 'newUser' | 'newGroup' | 'log';
 
@@ -208,7 +209,8 @@ export function M365CenterView(props: { data: IAppData; graph: Graph; manager: b
     test,
     onProgress,
     checkHistory,
-    parallel: runner ? CENTER_OPS_PER_JOB : undefined
+    parallel: runner ? CENTER_OPS_PER_JOB : undefined,
+    noStudentTeams: noStudentTeamIds(data.settings)
   });
   /** 믿을 수 없는 기록을 따로 남기고 새로 시작 */
   const resetHistory = async (): Promise<void> => {
@@ -229,7 +231,9 @@ export function M365CenterView(props: { data: IAppData; graph: Graph; manager: b
     setSkus(await loadCenterSkus(call, CENTER_SCOPES));
   };
   const cd: ICenterData | undefined =
-    users && groups ? { users, groups, groupMap, skus, me, call, test, canWrite: graph.canAskScopes, loadSkus: graph.canAskScopes ? loadSkus : undefined, viaRunner: !!runner } : undefined;
+    users && groups
+      ? { users, groups, groupMap, skus, me, call, test, canWrite: graph.canAskScopes, loadSkus: graph.canAskScopes ? loadSkus : undefined, viaRunner: !!runner, noStudentTeams: noStudentTeamIds(data.settings) }
+      : undefined;
   const runningOther = runs ? othersRunning(runs, me.mail) : undefined;
   const after = async (): Promise<void> => {
     clearEnrollTodoCache();
@@ -513,7 +517,7 @@ export function ChangeTab(p: ITabProps & { preset?: IChangePreset; embedded?: bo
       if (tk.groupRemove.indexOf(g) >= 0) owners[g] = await loadGroupOwnerIds(data.call, g);
     }
     const managers = tk.manager !== undefined ? await loadManagers(data.call, list.map((u) => u.id)) : undefined;
-    return { me: data.me, groups: data.groupMap, members, owners, skus: data.skus, managers, roles: withRoles || roles };
+    return { me: data.me, groups: data.groupMap, members, owners, skus: data.skus, managers, roles: withRoles || roles, noStudentTeams: data.noStudentTeams };
   };
 
   const preview = async (): Promise<void> => {

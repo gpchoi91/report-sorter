@@ -18,6 +18,7 @@ import { AppComboBox } from './Combo';
 import { AcctIntro, DropZone, More, StepTitle, SubTitle, TemplateBar, TemplateGroupPick } from './AccountShared';
 import { MailRunBox } from './MailRun';
 import { isRunnerGroup } from '../services/exoRunner';
+import { noStudentTeamIds } from '../services/noStudentGroups';
 import {
   IDirStudent,
   ISaGroup,
@@ -313,7 +314,8 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
     saveHistory: (h) => writeJson(graph, data.settingsLoc, SA_HISTORY_FILE, h),
     me: { mail: data.me.mail || data.me.userPrincipalName, name: data.me.displayName },
     test,
-    onProgress
+    onProgress,
+    noStudentTeams: noStudentTeamIds(data.settings)
   });
 
   React.useEffect(() => {
@@ -463,9 +465,10 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
       allGroups: src.groups,
       extraGroups: src.allGroups,
       skus: src.skus,
-      people: src.people
+      people: src.people,
+      noStudentTeams: noStudentTeamIds(data.settings)
     });
-  }, [file, src, domain, groupPick, year, nameFormat, manual, createUnmatched, acceptByName, rosterIsNew, data.students]);
+  }, [file, src, domain, groupPick, year, nameFormat, manual, createUnmatched, acceptByName, rosterIsNew, data.students, data.settings]);
   /** 바뀌는 학생(주소·새 계정, 또는 주소 그대로라도 계정 정보·반 그룹·라이선스가 바뀌는 학생) */
   const touched: { [id: string]: string } = {};
   if (plan) {

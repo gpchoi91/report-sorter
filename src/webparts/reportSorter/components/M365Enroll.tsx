@@ -69,6 +69,7 @@ import { ClubInput, clubPlaceText, useClubDir } from './ClubInput';
 import { cleanClubs } from '../services/clubEdit';
 import { clubSaveCountText, clubSaveCounts, clubSaveText, clubSaveTone, editClubs } from '../services/myClassStore';
 import { clubRosterOf } from '../services/clubRoster';
+import { isNoStudentGroup, studentGroupBlock } from '../services/noStudentGroups';
 
 type Prefill = Omit<IChangePreset, 'n'>;
 
@@ -411,10 +412,11 @@ export function EnrollTab(p: IProps): React.ReactElement {
   const skuNow = sku !== undefined ? sku : defSku || '';
   /** 반 그룹 말고 더 넣을 그룹(2.3.4): 고르기 전에는 학생 라이선스를 주는 그룹 */
   const [grp, setGrp] = React.useState<string[] | undefined>();
-  const licGroups = React.useMemo(() => licenseGroupsFor(data.groups, skuNow), [data.groups, skuNow]);
+  const licGroups = React.useMemo(() => licenseGroupsFor(data.groups, skuNow, data.noStudentTeams || []), [data.groups, skuNow, data.noStudentTeams]);
   const grpNow = grp !== undefined ? grp : licGroups.map((g) => g.id);
   // 계정 바꾸기의 '넣을 그룹'과 같은 목록(메일 그룹은 만든 뒤 메일 그룹 실행기·명령으로 넣음)
-  const extraGroups = React.useMemo(() => data.groups.filter((g) => !g.membershipRule), [data.groups]);
+  // 학생 계정이라 학생을 넣을 수 없는 팀(학교 전체 팀 등)은 고를 수 없게 뺀다(메일 그룹 등 다른 그룹은 그대로, 12회차 g1)
+  const extraGroups = React.useMemo(() => data.groups.filter((g) => !g.membershipRule && !isNoStudentGroup(g.id, data.noStudentTeams)), [data.groups, data.noStudentTeams]);
   const isMailId = (id: string): boolean => !!data.groupMap[id] && isMailOnlyGroup(data.groupMap[id]);
   /** 만든 뒤 넣을 메일 그룹(만든 계정·그룹) */
   const [mailAfter, setMailAfter] = React.useState<{ upn: string; name: string; groups: ICGroup[] } | undefined>();
@@ -483,10 +485,11 @@ export function EnrollTab(p: IProps): React.ReactElement {
     surname: val(x).surname,
     givenName: val(x).givenName
   });
-  const probs = newUserProblems(chosen.map(asNew), { ...opts(''), groups: grpNow.filter((x) => !isMailId(x)) }, data.users, data.skus, data.groupMap);
+  const probs = newUserProblems(chosen.map(asNew), { ...opts(''), groups: grpNow.filter((x) => !isMailId(x)) }, data.users, data.skus, data.groupMap, data.noStudentTeams);
   const groupErr = (x: IEaItem): string | undefined => {
     const g = val(x).groupId ? data.groupMap[val(x).groupId] : undefined;
-    return g && !isMailOnlyGroup(g) ? groupBlockReason(g) : undefined;
+    // 학생 계정이라 학생을 넣을 수 없는 팀(그룹)도 막는다(12회차 g1)
+    return g ? studentGroupBlock(g, data.noStudentTeams) || (!isMailOnlyGroup(g) ? groupBlockReason(g) : undefined) : undefined;
   };
   const pwEmpty = pwMode !== 'random' && !pwValue;
   const shownAll = probs.all.filter((m) => !(pwEmpty && m === checkPassword('')));

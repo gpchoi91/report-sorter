@@ -1,6 +1,7 @@
 import { IStudent } from './classify';
 import { INyStudent } from './newYear';
 import { formalNameFromNote, sameStudentName, sameStudentNames, studentNameKey } from './studentName';
+import { studentGroupBlock } from './noStudentGroups';
 
 /**
  * 관리 › 새 학년도·학생 자료 › 학생 계정(M365): 새 학년도 학생 명단으로
@@ -622,6 +623,11 @@ export interface ISaPlanInput {
   skus?: Pick<ISaSku, 'skuId' | 'skuPartNumber'>[];
   /** '관리자(매니저)' 칸 메일을 찾을 학교 계정 전체(없으면 관리자 칸은 바꾸지 않음) */
   people?: ISaPerson[];
+  /**
+   * 학생을 넣을 수 없는 팀(그룹) id(noStudentTeamIds(settings), 12회차 g1). 이 그룹에는 '추가 그룹'·'반 그룹' 칸이나 반 그룹으로 골라도 넣지 않는다.
+   * 주지 않아도 학교 전체 팀(ALWAYS_BLOCKED_TEAMS)은 늘 막는다
+   */
+  noStudentTeams?: readonly string[];
 }
 
 /** 학생 계정 모양: 학번(3~5자리) 또는 '학년도2자리_학번'으로 시작하는 주소(숫자로 시작하는 교직원 계정은 아님) */
@@ -1015,7 +1021,13 @@ export function buildPlan(input: ISaPlanInput): ISaPlan {
     if (extra.length && active(st)) {
       extra.forEach((t) => {
         const g = findGroupByText(input.extraGroups || allGroups, t);
-        const bad = !g ? `'추가 그룹' 칸의 '${t}' 그룹을 찾지 못해 이 그룹에는 넣지 않습니다(그룹 메일 주소나 정확한 이름으로 적어 주세요).` : groupProblem(g) ? `'추가 그룹' 칸: ${groupProblem(g)}` : '';
+        // 학생을 넣을 수 없는 팀(학교 전체 팀 등)은 그룹 문제처럼 넣지 않는다(12회차 g1). 다른 메일·보안 그룹은 그대로
+        const problem = g ? studentGroupBlock(g, input.noStudentTeams) || groupProblem(g) : undefined;
+        const bad = !g
+          ? `'추가 그룹' 칸의 '${t}' 그룹을 찾지 못해 이 그룹에는 넣지 않습니다(그룹 메일 주소나 정확한 이름으로 적어 주세요).`
+          : problem
+            ? `'추가 그룹' 칸: ${problem}`
+            : '';
         if (bad || !g) columnIssues.push({ id: st.id, name: st.name, text: bad, kind: 'extra' });
         else if (!(extraOf[st.id] || []).some((x) => x.id === g.id)) {
           (extraOf[st.id] = extraOf[st.id] || []).push(g);
@@ -1030,10 +1042,12 @@ export function buildPlan(input: ISaPlanInput): ISaPlan {
     const gtext = groupColOf(src);
     if (gtext && active(st)) {
       const g = findGroupByText(allGroups, gtext);
+      // 학생을 넣을 수 없는 팀(학교 전체 팀 등)은 그룹 문제처럼 막는다(12회차 g1)
+      const problem = g ? studentGroupBlock(g, input.noStudentTeams) || groupProblem(g) : undefined;
       const bad = !g
         ? `'반 그룹' 칸의 '${gtext}' 그룹을 찾지 못해 이 학생의 그룹은 바꾸지 않습니다(반 그룹 모양의 그룹 메일 주소·이름으로 적어 주세요).`
-        : groupProblem(g)
-          ? `'반 그룹' 칸: ${groupProblem(g)} 이 학생의 그룹은 바꾸지 않습니다.`
+        : problem
+          ? `'반 그룹' 칸: ${problem} 이 학생의 그룹은 바꾸지 않습니다.`
           : Object.keys(input.groupOf).filter((k) => input.groupOf[k] && (input.groupOf[k] as ISaGroup).id === g.id).length > 1
             ? `'반 그룹' 칸의 '${g.displayName}'을 여러 반에 골라 두어 이 학생의 그룹은 바꾸지 않습니다.`
             : '';
@@ -1172,7 +1186,8 @@ export function buildPlan(input: ISaPlanInput): ISaPlan {
   const wants = (s: ISaStudent, grp: ISaGroup): boolean =>
     groupFor(s) === grp || (!holdStudent[s.id] && !(s.userId && groupHold[s.userId]) && (extraOf[s.id] || []).some((x) => x.id === grp.id));
   todo.forEach(({ g, c, grp, addOnly }) => {
-    const problem = groupProblem(grp);
+    // 학생을 넣을 수 없는 팀을 반 그룹으로 고른 경우: 이 그룹은 넣지도 빼지도 않는다(12회차 g1)
+    const problem = studentGroupBlock(grp, input.noStudentTeams) || groupProblem(grp);
     if (problem) {
       groupIssues.push({ grade: g, cls: c, text: problem });
       return;

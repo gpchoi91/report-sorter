@@ -1,6 +1,6 @@
 import { Graph, friendlyError, isStatus } from './graph';
 import { entraAppWhere } from './env';
-import type { IAppSettings } from './config';
+import { isBlockedTeam, latestNoStudentTeamIds } from './noStudentGroups';
 
 /**
  * 분반 명단 '팀에 구성원 넣기'(11회차 g3): 내가 소유자인 Teams 팀에 분반 학생을 구성원으로 넣는다.
@@ -64,60 +64,14 @@ async function pool<T, R>(items: T[], n: number, fn: (x: T) => Promise<R>): Prom
  */
 export const CLASS_TEAM_SPEC = 'educationClass';
 
-/**
- * 관리자가 목록에서 빼도 코드에서 항상 막는 팀(팀 id, 이름이 바뀌어도 막힘).
- * 0382de37-…: 학교 전체 팀(specialization educationStandard, 관리자가 Graph로 확인한 값)
- */
-export const ALWAYS_BLOCKED_TEAMS: readonly string[] = ['0382de37-892d-40df-b144-0e0f3fb93966'];
-
 /** 창의 팀 고르기 칸 바로 위·고를 팀이 없을 때 빈 목록 자리에 보이는 안내 */
 export const CLASS_TEAM_NOTE = "학생은 팀즈 '팀 만들기'에서 '수업'으로 만든 팀에만 넣을 수 있어요.";
 
-/** 관리 › 파일·연결 '학생을 넣을 수 없는 팀' 한 줄(설정 파일 noStudentTeams) */
-export interface INoStudentTeam {
-  id: string;
-  /** 알아보기 쉬운 이름(메모, 막는 데는 쓰지 않음) */
-  name?: string;
-}
+// 금지 팀 판정은 학생 계정을 그룹에 넣는 모든 길이 함께 쓰도록 noStudentGroups.ts로 옮겼다(12회차 g1). 예전 이름 그대로 내보낸다
+export { ALWAYS_BLOCKED_TEAMS, cleanNoStudentTeams, isBlockedTeam, isTeamId, noStudentTeamIds } from './noStudentGroups';
+export type { INoStudentTeam } from './noStudentGroups';
 
 const idKey = (v: unknown): string => String(v || '').trim().toLowerCase();
-
-/** 팀 id 모양(GUID)인지 */
-export function isTeamId(v: string): boolean {
-  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test((v || '').trim());
-}
-
-/** 설정 파일의 목록(손으로 고치다 깨진 줄은 버리고, 겹친 id는 한 번) */
-export function cleanNoStudentTeams(v: unknown): INoStudentTeam[] {
-  if (!Array.isArray(v)) return [];
-  const seen: { [k: string]: boolean } = {};
-  const out: INoStudentTeam[] = [];
-  v.forEach((x) => {
-    const raw = x && typeof x === 'object' ? (x as INoStudentTeam).id : x;
-    const id = typeof raw === 'string' ? raw.trim() : '';
-    if (!id || seen[id.toLowerCase()]) return;
-    seen[id.toLowerCase()] = true;
-    const name = x && typeof x === 'object' && typeof (x as INoStudentTeam).name === 'string' ? (x as INoStudentTeam).name!.trim() : '';
-    out.push(name ? { id, name } : { id });
-  });
-  return out;
-}
-
-/** 실제로 막는 팀 id(소문자): 늘 막는 팀 + 관리자가 정한 팀 */
-export function noStudentTeamIds(settings?: Pick<IAppSettings, 'noStudentTeams'>): string[] {
-  const out = ALWAYS_BLOCKED_TEAMS.map(idKey);
-  cleanNoStudentTeams(settings && settings.noStudentTeams).forEach((t) => {
-    const k = idKey(t.id);
-    if (out.indexOf(k) < 0) out.push(k);
-  });
-  return out;
-}
-
-/** 이 팀이 막힌 팀인지(관리자 목록을 넘기지 않아도 늘 막는 팀은 막힘) */
-export function isBlockedTeam(id: string, blocked: readonly string[] | undefined): boolean {
-  const k = idKey(id);
-  return ALWAYS_BLOCKED_TEAMS.some((b) => idKey(b) === k) || (blocked || []).some((b) => idKey(b) === k);
-}
 
 export interface ITeamSpec {
   id: string;
@@ -316,8 +270,8 @@ function bind(upn: string, single?: boolean): Record<string, unknown> {
 
 /**
  * 학생을 팀에 넣는다(20명씩). onProgress(넣어 본 수).
- * blocked = 관리자가 정한 '학생을 넣을 수 없는 팀'(noStudentTeamIds). 넣기 직전에 팀을 다시 읽어 수업 팀(educationClass)이고
- * 막힌 팀이 아닌지 확인하고, 아니면 아무것도 넣지 않고 NotClassTeamError(화면을 거치지 않고 불러도 막힘)
+ * blocked = 관리자가 정한 '학생을 넣을 수 없는 팀'(noStudentTeamIds). 넣기 직전에 설정 파일을 다시 읽어 최신 금지 목록을 더하고(R12F-7),
+ * 팀을 다시 읽어 수업 팀(educationClass)이고 막힌 팀이 아닌지 확인하고, 아니면 아무것도 넣지 않고 NotClassTeamError(화면을 거치지 않고 불러도 막힘)
  */
 export async function addTeamMembers(
   graph: G,
@@ -326,7 +280,7 @@ export async function addTeamMembers(
   blocked: readonly string[],
   onProgress?: (done: number) => void
 ): Promise<IAddResult> {
-  await assertClassTeam(graph, teamId, blocked);
+  await assertClassTeam(graph, teamId, await latestNoStudentTeamIds(blocked));
   const tid = encodeURIComponent(teamId);
   const res: IAddResult = { ok: 0, failed: [], stopped: false };
   let done = 0;

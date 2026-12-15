@@ -2,6 +2,7 @@ import { GUARD_FILE_KINDS, GuardFileKind, GuardMode, IGuardPool, IRoleGuard, IRo
 import { DUTY_KINDS } from './dutyBase';
 import { IAppData, IAppSettings, IDeptSetting, IFeatureState, IPerson, SETTINGS_FILE, featureState } from './config';
 import type { Graph } from './graph';
+import { cleanNoStudentTeams } from './noStudentGroups';
 
 /**
  * 권한 명단 곁가지(R2F-6·R2F-7): 담당자 인수인계 요청과, 권한을 넓히는 설정 칸(기능 공개 범위·부서 인원·같은 이름 연결·자료 링크) 보호.
@@ -116,7 +117,15 @@ export function guardSnapshot(s: IAppSettings): IRoleGuard {
     depts[deptKey(d)] = (Array.isArray(d.people) ? d.people : []).filter((p) => !!p && typeof p === 'object').map(personKey).sort();
   });
   const homonyms = (Array.isArray(s.homonyms) ? s.homonyms : []).filter((h) => !!h && typeof h === 'object').map(homonymKey).sort();
-  return { features, depts, homonyms, files: fileLinks(s), dutyFiles: dutyLinks(s), dutyPool: dutyPools(s) };
+  return { features, depts, homonyms, files: fileLinks(s), dutyFiles: dutyLinks(s), dutyPool: dutyPools(s), noStudentTeams: noStudentList(s) };
+}
+
+/** 설정의 '학생을 넣을 수 없는 팀' id(소문자, 차례대로, R12C-12) */
+function noStudentList(s: IAppSettings): string[] {
+  return cleanNoStudentTeams(s.noStudentTeams)
+    .map((t) => t.id.toLowerCase())
+    .filter((x, i, a) => a.indexOf(x) === i)
+    .sort();
 }
 
 /** 설정의 지도 당번 선생님(지도 종류 → 다듬은 값, 그룹·더한 분이 모두 없는 지도는 뺌, R5F-3) */
@@ -192,6 +201,12 @@ export function applyGuard(s: IAppSettings, g: IRoleGuard | undefined): IAppSett
     filesChanged = true;
   }
   if (filesChanged) out = { ...out, files };
+  // 학생을 넣을 수 없는 팀(R12C-12): 막는 칸이라 믿는 값에 있는데 설정 파일에서 빠진 팀만 다시 넣는다(더 막는 팀은 그대로 둠)
+  if (g.noStudentTeams) {
+    const now = noStudentList(s);
+    const back = g.noStudentTeams.filter((id) => now.indexOf(id) < 0);
+    if (back.length) out = { ...out, noStudentTeams: cleanNoStudentTeams(s.noStudentTeams).concat(back.map((id) => ({ id }))) };
+  }
   // 지도 당번 선생님(R5F-3): 실행기가 앱 권한으로 이 값대로 당번표를 쓰므로 믿는 값과 다르면 믿는 값(자기 이름 빼기·아무 그룹 더하기 막음)
   if (g.dutyPool && poolSig(g.dutyPool) !== poolSig(dutyPools(s))) {
     const duty = { ...(isPlainObj(s.duty) ? s.duty : {}) };
@@ -310,6 +325,17 @@ export function mergeGuard(cur: IRoleGuard, base: IRoleGuard, mine: IRoleGuard):
       else delete d[k];
     });
     out.dutyPool = sortPools(d);
+  }
+  // 학생을 넣을 수 없는 팀(R12C-12): 예전 보호값(칸 없음)이면 관리자가 저장한 화면 값으로 보호를 시작하고, 아니면 더하고 뺀 팀만
+  const bn = base.noStudentTeams || [];
+  const mn = mine.noStudentTeams || [];
+  if (!cur.noStudentTeams) {
+    if (mine.noStudentTeams) out.noStudentTeams = mn.slice();
+  } else {
+    out.noStudentTeams = cur.noStudentTeams
+      .filter((id) => !(bn.indexOf(id) >= 0 && mn.indexOf(id) < 0))
+      .concat(mn.filter((id) => bn.indexOf(id) < 0 && cur.noStudentTeams!.indexOf(id) < 0))
+      .sort();
   }
   return out;
 }
@@ -525,6 +551,11 @@ function guardWider(g: IRoleGuard, ref: IRoleGuard, s: IAppSettings, name: (key:
       .filter((k, i, a) => a.indexOf(k) === i && JSON.stringify(gp[k] || null) !== JSON.stringify(rp[k] || null))
       .forEach((k) => out.push(`지도 당번 선생님: ${dutyName(k)} ${how === 'wide' ? '다름' : '확인된 값과 달라 받지 않음'}${how === 'wide' ? poolDiffText(gp[k], rp[k], who) : gp[k] ? poolText(gp[k], who) : '(정하지 않음)'}`));
   }
+  // 학생을 넣을 수 없는 팀: 견줄 값에 있는데 빠진 팀(막던 팀이 풀림)
+  if (how === 'wide' && g.noStudentTeams && ref.noStudentTeams) {
+    const gone = ref.noStudentTeams.filter((id) => g.noStudentTeams!.indexOf(id) < 0);
+    if (gone.length) out.push(`학생을 넣을 수 없는 팀: ${gone.length}개 빠짐(${fewNames(gone, 3)})`);
+  }
   return out;
 }
 
@@ -537,6 +568,7 @@ export function guardDiffLines(s: IAppSettings, ref: IRoleGuard, name: (key: str
   const g = guardSnapshot(s);
   if (!ref.dutyFiles) delete g.dutyFiles;
   if (!ref.dutyPool) delete g.dutyPool;
+  if (!ref.noStudentTeams) delete g.noStudentTeams;
   return guardWider(g, ref, s, name, 'wide', who);
 }
 
@@ -600,7 +632,12 @@ export function adoptableGuard(
       const v = take ? fp![k] : np[k];
       if (v) dutyPool[k] = v;
     });
-  const guard: IRoleGuard = { features, depts, homonyms, files, dutyFiles: sortObj(dutyFiles), dutyPool: sortPools(dutyPool) };
+  // 학생을 넣을 수 없는 팀: 막는 칸이라 지금 값과 파일 값을 합친다(파일 값으로 막던 팀이 풀리지 않게)
+  const noStudentTeams = (now.noStudentTeams || [])
+    .concat(file.noStudentTeams || [])
+    .filter((x, i, a) => a.indexOf(x) === i)
+    .sort();
+  const guard: IRoleGuard = { features, depts, homonyms, files, dutyFiles: sortObj(dutyFiles), dutyPool: sortPools(dutyPool), noStudentTeams };
   return { guard, dropped: guardWider(file, guard, s, name, 'drop', who) };
 }
 
