@@ -182,7 +182,7 @@ export class MsalTokenProvider implements ITokenProvider {
   private consent = new Set<(text: string | undefined) => void>();
   /**
    * 추가 권한 창을 더 띄우지 않을 까닭을 묶음(채널·팀 넣기)마다 따로 센다(앱을 다시 열기 전까지, R4F-8·R5U-1·R12C-1).
-   * 채널: 승인 필요 오류가 오면, 또는 두 번 거절·창 닫기면 멈춤. 팀 넣기(TeamMember.ReadWrite.All): 관리자 동의가 있어야 하는 권한이라 처음 한 번에 멈춤
+   * 채널·팀 넣기(TeamMember.ReadWrite.All) 모두: 승인 필요 오류가 오면 곧바로, 거절·창 닫기는 두 번째에 멈춤(처음 닫은 뒤 다시 누르면 한 번 더 묻는다, R13C-7)
    */
   private gate: ConsentGate;
 

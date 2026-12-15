@@ -193,7 +193,8 @@ describe('2 넣기 직전 다시 확인(서비스 층)', () => {
   it('팀을 읽지 못하거나 다른 팀이 돌아오면 넣지 않는다', async () => {
     for (const o of [{ specFail: true }, { wrongId: true }]) {
       const { g, calls } = fakeGraph(o);
-      await expect(assertClassTeam(g as never, T.cls, [])).rejects.toMatchObject({ notClassTeam: true });
+      // 13회차 R13C-11: 잠시 읽기 오류(500)는 '수업 팀 아님'이 아니라 '잠시 확인하지 못함'(teamRead)으로 알림. 넣지 않는 것은 같다
+      await expect(assertClassTeam(g as never, T.cls, [])).rejects.toMatchObject(o.specFail ? { teamRead: true } : { notClassTeam: true });
       await expect(addTeamMembers(g as never, T.cls, list, [])).rejects.toBeTruthy();
       expect(posts(calls)).toHaveLength(0);
     }
@@ -336,6 +337,14 @@ describe('2 관리 › 파일·연결 학생을 넣을 수 없는 팀', () => {
     expect(rows[0].querySelector('button')).toBeNull();
     await act(async () => {
       (rows[1].querySelector('button') as HTMLElement).click();
+    });
+    await flush();
+    // 13회차 g2(R12U-8): 빼기는 확인창을 거친다
+    expect(saveMock).not.toHaveBeenCalled();
+    const okBtn = Array.from(document.body.querySelectorAll('button')).filter((b) => b.textContent === '빼기' && !host.contains(b));
+    expect(okBtn).toHaveLength(1);
+    await act(async () => {
+      okBtn[0].click();
     });
     await flush();
     expect(saveMock).toHaveBeenCalledTimes(1);
