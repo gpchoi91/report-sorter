@@ -1,6 +1,7 @@
 import { Graph, getAllPages } from './graph';
 import { IStoreLocation, readJson, updateJson } from './store';
 import { isoMonth } from './dates';
+import { pool } from './pool';
 
 /**
  * 사용 기록: 앱 설정 폴더 '사용 기록/YYYY-MM/{계정}.json'에 한 줄씩 쌓는다.
@@ -98,7 +99,7 @@ export function auditTamperSigns(owner: string, versions: IAuditVersion[], entri
   for (let i = 1; i < vs.length; i++) {
     const a = vs[i - 1];
     const b = vs[i];
-    if (typeof a.size === 'number' && typeof b.size === 'number' && b.size < a.size) out.push(`판 ${b.id}에서 파일이 줄었습니다(기록 줄을 지운 흔적)`);
+    if (typeof a.size === 'number' && typeof b.size === 'number' && b.size < a.size) out.push(`${b.id} 버전(파일 버전 기록)에서 파일이 줄었습니다(기록 줄을 지운 흔적). 파일 ⋯ › 버전 기록에서 확인할 수 있습니다`);
   }
   const others: string[] = [];
   vs.forEach((v) => {
@@ -107,11 +108,14 @@ export function auditTamperSigns(owner: string, versions: IAuditVersion[], entri
     // 메일이 비어 있는 판은 판정하지 않는다(관리 전용 계정 등)
     if (mail && mail !== owner && others.indexOf(mail) < 0) others.push(mail);
   });
-  if (others.length) out.push(`다른 계정(${others.join(', ')})이 고친 판이 있습니다`);
+  if (others.length) out.push(`다른 계정(${others.join(', ')})이 고친 버전이 있습니다`);
   const strange = entries.filter((e) => e && e.email && fileKey(e.email) !== owner).length;
   if (strange) out.push(`파일 계정과 다른 계정의 줄이 ${strange}개 있습니다`);
   return out;
 }
+
+/** 사용 기록 파일을 동시에 몇 개씩 읽을지 */
+export const AUDIT_READ_POOL = 4;
 
 /** 한 달 기록 모두 읽기(관리자 화면). 기록 파일에 고친 흔적이 있으면 feature 'audit'의 ⚠️ 줄을 더한다(E-31) */
 export async function readAuditMonth(graph: Graph, loc: IStoreLocation, month: string): Promise<IAuditEntry[]> {
@@ -131,29 +135,28 @@ export async function readAuditMonth(graph: Graph, loc: IStoreLocation, month: s
     return [];
   }
   const files = items.filter((i) => /\.json$/i.test(i.name));
-  const all = await Promise.all(
-    files.map(async (i) => {
-      const list = await readJson<IAuditEntry[]>(graph, loc, `${folderRel}/${i.name}`).catch(() => undefined);
-      const entries = Array.isArray(list) ? list : [];
-      // 판 기록으로 고친 흔적 찾기(못 읽으면 건너뜀: 기록 보기는 그대로)
-      const versions = await getAllPages<IAuditVersion>(graph, `/drives/${loc.driveId}/items/${i.id}/versions?$select=id,size,lastModifiedDateTime,lastModifiedBy`).catch(
-        () => undefined
-      );
-      const signs = versions ? auditTamperSigns(i.name.replace(/\.json$/i, ''), versions.value, entries) : [];
-      const warn: IAuditEntry[] = signs.length
-        ? [
-            {
-              at: i.lastModifiedDateTime || (entries.length ? entries[entries.length - 1].at : new Date().toISOString()),
-              by: '기록 점검',
-              feature: 'audit',
-              action: '⚠️ 사용 기록 파일에 고친 흔적',
-              detail: `${i.name}: ${signs.join(' · ')}`
-            }
-          ]
-        : [];
-      return { entries, warn, ok: Array.isArray(list) };
-    })
-  );
+  // 선생님 파일마다 내용·판 목록을 읽는다: 한꺼번에 부르면 요청 과다(429)가 몰려 화면이 오래 멈추므로 4개씩만(R3C-9)
+  const all = await pool(files, AUDIT_READ_POOL, async (i) => {
+    const list = await readJson<IAuditEntry[]>(graph, loc, `${folderRel}/${i.name}`).catch(() => undefined);
+    const entries = Array.isArray(list) ? list : [];
+    // 판 기록으로 고친 흔적 찾기(못 읽으면 건너뜀: 기록 보기는 그대로)
+    const versions = await getAllPages<IAuditVersion>(graph, `/drives/${loc.driveId}/items/${i.id}/versions?$select=id,size,lastModifiedDateTime,lastModifiedBy`).catch(
+      () => undefined
+    );
+    const signs = versions ? auditTamperSigns(i.name.replace(/\.json$/i, ''), versions.value, entries) : [];
+    const warn: IAuditEntry[] = signs.length
+      ? [
+          {
+            at: i.lastModifiedDateTime || (entries.length ? entries[entries.length - 1].at : new Date().toISOString()),
+            by: '기록 점검',
+            feature: 'audit',
+            action: '⚠️ 사용 기록 파일에 고친 흔적',
+            detail: `${i.name}: ${signs.join(' · ')}`
+          }
+        ]
+      : [];
+    return { entries, warn, ok: Array.isArray(list) };
+  });
   const out: IAuditEntry[] = [];
   all.forEach((r) => {
     if (r.ok) out.push(...r.entries);

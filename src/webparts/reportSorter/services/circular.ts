@@ -1,6 +1,7 @@
 import { Graph, IDriveItem, isStatus } from './graph';
 import { IStoreLocation, writeJson } from './store';
 import { isoDate } from './dates';
+import { pool } from './pool';
 
 /**
  * 회람 확인.
@@ -91,7 +92,7 @@ export function randomTag(): string {
 }
 
 /** 지워진 회람에 쓰려 할 때 */
-export const GONE_MSG = '보낸 선생님이 지운 회람입니다. 새로 고쳐 주세요.';
+export const GONE_MSG = '보낸 선생님이 지운 회람입니다. 회람 목록을 다시 열어 주세요.';
 export function isGone(e: unknown): boolean {
   return !!e && (e as { gone?: boolean }).gone === true;
 }
@@ -248,19 +249,8 @@ function jsonBuf(obj: unknown): ArrayBuffer {
   return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer;
 }
 
-/** 여러 일을 동시에 n개씩만 */
-export async function pool<T, R>(items: T[], n: number, fn: (x: T) => Promise<R>): Promise<R[]> {
-  const out: R[] = new Array(items.length);
-  let i = 0;
-  const run = async (): Promise<void> => {
-    while (i < items.length) {
-      const k = i++;
-      out[k] = await fn(items[k]);
-    }
-  };
-  await Promise.all(new Array(Math.min(n, items.length)).fill(0).map(run));
-  return out;
-}
+/** 여러 일을 동시에 n개씩만(services/pool.ts, 예전 자리에서도 쓸 수 있게) */
+export { pool };
 
 /** 첨부 파일 이름: 쓸 수 없는 글자와 '..'(위 폴더)·앞뒤 점을 바꾼다(M-35, API 쪽과 같게). 비면 '첨부' */
 export function attachName(name: string): string {

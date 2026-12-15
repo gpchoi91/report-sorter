@@ -3,6 +3,7 @@ import styles from './ReportSorter.module.scss';
 import { imageToDataUrl, sanitizeWp } from './wpHtml';
 import { columnEdges, ensureCols, fixTableWidth } from './wpTable';
 import { lostImages } from '../services/weeklyHtml';
+import { friendlyError } from '../services/graph';
 import { WP_SYMBOLS_FREQ, WP_SYMBOL_GROUPS, recentSymbols, rememberSymbol } from './wpSymbols';
 
 /** 주간 업무 계획 칸 하나의 입력 칸(굵게·색·형광펜·크기·정렬·목록·링크·표·그림) */
@@ -220,7 +221,7 @@ export const WpEditor = React.forwardRef<IWpEditorHandle, IWpEditorProps>(functi
         const url = await imageToDataUrl(f);
         insertHtml(`<img src="${url}" alt="그림" style="width: ${Math.min(480, 480)}px">`);
       } catch (e) {
-        setErr((e as Error).message);
+        setErr(friendlyError(e));
       }
     }
   };

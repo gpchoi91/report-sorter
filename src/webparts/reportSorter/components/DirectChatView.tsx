@@ -125,7 +125,7 @@ export function DirectChatView(props: IProps): React.ReactElement {
   const addImages = (list: File[]): void => {
     Promise.all(list.map((f, i) => prepareImage(f, pasted.length + i + 1)))
       .then((x) => setPasted((cur) => cur.concat(x)))
-      .catch((e) => setSendErr(`그림을 붙이지 못했습니다: ${(e as Error).message}`));
+      .catch((e) => setSendErr(`그림을 붙이지 못했습니다: ${friendlyError(e)}`));
   };
   const [dragOver, setDragOver] = React.useState(false);
   const boxRef = React.useRef<HTMLDivElement>(null);
@@ -776,8 +776,8 @@ export function DirectChatView(props: IProps): React.ReactElement {
           )}
           {showSaved && cleanLeft && (
             <p className={styles.muted}>
-              ⚠️ 옛 저장 메시지는 공용 설정 파일에서 지웠지만, 그 파일의 예전 판(버전 기록)에는 남아 있습니다. 관리자에게 ‘사용자 설정’ 파일의 버전 기록 정리를
-              부탁해 주세요.
+              ⚠️ 옛 저장 메시지는 공용 설정 파일에서 지웠지만, 그 파일의 예전 판(버전 기록)에는 남아 있습니다. 관리자에게 ⚙️ 관리 › 파일·연결의 ‘선생님 설정 파일 지난 판
+              지우기’를 부탁해 주세요. 정리되면 이 안내는 저절로 사라집니다.
             </p>
           )}
           {showSaved && (

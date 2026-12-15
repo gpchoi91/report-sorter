@@ -456,7 +456,7 @@ describe('1.62 검토 1회차 특별실(Y팀: D3·I5·숨김)', () => {
     const s = mk(g);
     s.settings = { list };
     s.freshSettings = async () => ({ list: [list[0], { ...list[1], hidden: true }] });
-    await expect(s.book('r2', '2026-12-11', 1, A)).rejects.toThrow('관리자가 숨긴 특별실이라 새 예약을 받지 않습니다. 화면을 새로 고쳐');
+    await expect(s.book('r2', '2026-12-11', 1, A)).rejects.toThrow('관리자가 숨긴 특별실이라 새 예약을 받지 않습니다. 앱을 닫았다 다시 연 뒤');
     await expect(s.bookAll('r2', [{ date: '2026-12-11', period: 2 }], A)).rejects.toThrow('숨긴 특별실');
     expect(Object.keys((await s.week('r2', '2026-12-07')).slots)).toEqual([]);
     // 다시 읽기가 실패하면 가진 설정으로 판정(예약은 막지 않음)

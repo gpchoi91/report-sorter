@@ -2,7 +2,7 @@ import * as React from 'react';
 import styles from './ReportSorter.module.scss';
 import { DEFAULT_CONFIG, IAppConfig, IAppData } from '../services/config';
 import { ITeacher, loadTeacherList, teacherSource } from '../services/teachers';
-import { Graph } from '../services/graph';
+import { Graph, friendlyError } from '../services/graph';
 import { loadSchedule } from '../services/scheduleSource';
 import { ISlot } from '../services/schedule';
 import { dayName, myChangeNotices, myDutiesView, myRowView, slotsOn, targetDay } from '../services/today';
@@ -112,7 +112,7 @@ export function TodayCard(props: ITodayCardProps): React.ReactElement {
     if (showMeal && neis && shows('meal')) {
       loadMeals(neis, target.date)
         .then((v) => put(setMeals)({ st: 'ok', v: v.filter((m) => m.kind !== '조식') }))
-        .catch((e) => alive && setMeals({ st: 'error', msg: (e as Error).message }));
+        .catch((e) => alive && setMeals({ st: 'error', msg: friendlyError(e) }));
     }
     if (showWeek && shows('week')) {
       const w = weekOf(target.date);
@@ -121,7 +121,7 @@ export function TodayCard(props: ITodayCardProps): React.ReactElement {
           const v = Object.keys(r.ev).sort().map((d) => r.ev[d]);
           if (alive) setWeek(!v.length && r.warn.length ? { st: 'error', msg: r.warn.join(' ') } : { st: 'ok', v, msg: r.warn.join(' ') || undefined });
         })
-        .catch((e) => alive && setWeek({ st: 'error', msg: (e as Error).message }));
+        .catch((e) => alive && setWeek({ st: 'error', msg: friendlyError(e) }));
     }
     if (showTraining && shows('training')) {
       const me = (data.me.mail || data.me.userPrincipalName || '').toLowerCase();

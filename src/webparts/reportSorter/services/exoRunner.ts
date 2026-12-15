@@ -488,7 +488,7 @@ export function armError(e: unknown): string {
     return "이 권한은 관리자 승인이 필요합니다. 전역 관리자가 같은 단추를 눌러 동의 창에서 '조직을 대신하여 동의'에 체크하고 수락하면, 그 뒤로는 다른 선생님도 쓸 수 있습니다.";
   if (/AADSTS|consent|interaction_required|user_cancelled|popup/i.test(raw) && !st)
     return `Azure 권한 동의를 받지 못했습니다. 다시 눌러 뜨는 창에서 수락해 주세요. Teams 안에서 창이 뜨지 않으면 PC 브라우저에서 앱을 열어 주세요. (${raw.slice(0, 160)})`;
-  if (st === 401) return 'Azure 로그인이 만료되었습니다. 앱을 새로 고친 뒤 다시 해 주세요.';
+  if (st === 401) return 'Azure 로그인이 만료되었습니다. 앱을 닫았다 다시 연 뒤 다시 해 주세요.';
   if (st === 403 || /AuthorizationFailed/i.test(raw))
     return "이 계정에는 메일 그룹 자동 실행기를 쓸 Azure 권한이 없습니다. 관리자에게 '관리 › 실행기 자동 작업 › 실행 권한 맞추기'를 부탁해 주세요.";
   if (st === 404 || /ResourceNotFound|ResourceGroupNotFound|NotFound/i.test(raw)) return "메일 그룹 자동 실행기를 찾지 못했습니다(지워졌거나 이름이 바뀜). 관리자가 관리 › 실행기 자동 작업 › ① 실행기에서 '실행기 다시 설정하기'를 눌러야 합니다.";
@@ -519,7 +519,7 @@ export function friendlyExo(e: string): string {
   if (/too old to delete/i.test(s)) return `만든 지 ${CREATED_DELETE_DAYS}일이 지나 앱에서 지우지 않았습니다(Exchange 관리 센터에서 지워 주세요).`;
   if (/group exists/i.test(s)) return '같은 주소나 이름의 그룹·계정이 이미 있습니다. 다른 이름이나 주소로 만들어 주세요.';
   if (/synced group/i.test(s)) return '학교 서버(온-프레미스)에서 동기화된 그룹이라 지우지 않았습니다. 학교 서버에서 지워 주세요.';
-  if (/different group/i.test(s)) return '그 주소의 그룹이 고른 그룹과 달라 지우지 않았습니다. 화면을 새로 고쳐 다시 골라 주세요.';
+  if (/different group/i.test(s)) return '그 주소의 그룹이 고른 그룹과 달라 지우지 않았습니다. 앱을 닫았다 다시 연 뒤 다시 골라 주세요.';
   if (/not created by app/i.test(s)) return '앱이 만든 그룹이 아니라 지우지 않았습니다.';
   if (/bad group name|bad kind|domain not accepted/i.test(s)) return '그룹 이름·종류·주소 도메인이 맞지 않아 만들지 않았습니다.';
   if (/group not allowed/i.test(s)) return '실행기가 맡는 반 그룹 주소 모양이 아닙니다(PowerShell 명령으로 바꿔 주세요).';

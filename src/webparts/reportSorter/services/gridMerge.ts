@@ -1,6 +1,7 @@
 import type * as ExcelJSType from 'exceljs';
 import { copyWholeSheet, loadWorkbook, sheetToRows } from './excelSplit';
 import { IScheduleGrid, parseGrid, parseSchedule } from './schedule';
+import { friendlyError } from './graph';
 
 /**
  * 선생님 통합 자료에 올린 시간표 격자 넣기.
@@ -55,7 +56,7 @@ export async function mergeGridSheets(current: ArrayBuffer, upload: ArrayBuffer,
   try {
     wb = await loadWorkbook(currentName, current);
   } catch (e) {
-    throw new Error(`${currentName}을(를) 열지 못해 시간표를 넣지 못했습니다(아무것도 바꾸지 않음). ${(e as Error).message || ''}`.trim());
+    throw new Error(`${currentName}을(를) 열지 못해 시간표를 넣지 못했습니다(아무것도 바꾸지 않음). ${friendlyError(e)}`.trim());
   }
   const oldGrids = firstGrids(wb);
   const replaced: string[] = [];

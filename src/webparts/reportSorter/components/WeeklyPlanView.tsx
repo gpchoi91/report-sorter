@@ -763,7 +763,7 @@ function Archive(p: { graph: Graph; data: IAppData; onOpen: (monday: string) => 
         <MessageBar messageBarType={MessageBarType.error} isMultiline>
           {listErr}{' '}
           <button type="button" className={styles.linkBtn} onClick={() => setAgain((n) => n + 1)}>
-            다시 읽기
+            다시 시도
           </button>
         </MessageBar>
       )}
@@ -1185,7 +1185,7 @@ function Write(p: {
           text: `${kept}Word 파일이 열려 있어(누군가 Word로 편집 중) 바꾸지 못했습니다. 그 파일을 닫은 뒤 ‘Word만 다시 만들기’를 눌러 주세요.`,
           retry: true
         };
-      if (isChunkLoadError(x)) return { ok: false, text: `${kept}앱이 새 버전으로 바뀌어 Word를 만들지 못했습니다. 화면을 새로 고친 뒤 ‘Word만 다시 만들기’를 눌러 주세요.`, retry: true };
+      if (isChunkLoadError(x)) return { ok: false, text: `${kept}앱이 새 버전으로 바뀌어 Word를 만들지 못했습니다. 앱을 닫았다 다시 연 뒤 ‘Word만 다시 만들기’를 눌러 주세요.`, retry: true };
       return {
         ok: false,
         text: `${kept}Word 파일을 바꾸지 못했습니다(그 폴더에 쓸 권한이 없거나 파일이 열려 있을 수 있습니다). ‘Word만 다시 만들기’로 다시 해 보세요. (${friendlyError(x)})`,
@@ -1198,7 +1198,7 @@ function Write(p: {
     if (saving.current) return false;
     // 읽지 못했거나 읽는 중이면 저장하지 않는다(빈 칸·다른 부서 내용으로 덮어쓰기 방지)
     if (loadErr || entry === null) {
-      if (loadErr) setMsg({ level: 'err', text: '이 부서 계획을 읽지 못해 저장할 수 없습니다. 위의 ‘다시 읽기’를 눌러 주세요.' });
+      if (loadErr) setMsg({ level: 'err', text: '이 부서 계획을 읽지 못해 저장할 수 없습니다. 위의 ‘다시 시도’를 눌러 주세요.' });
       return false;
     }
     // 이 부서·주를 읽을 때의 판(다른 부서·주의 판은 쓰지 않는다)
@@ -1333,7 +1333,7 @@ function Write(p: {
         <MessageBar messageBarType={MessageBarType.error} isMultiline>
           {loadErr}{' '}
           <button type="button" className={styles.linkBtn} onClick={() => setReload((n) => n + 1)}>
-            다시 읽기
+            다시 시도
           </button>
         </MessageBar>
       ) : entry === null ? (

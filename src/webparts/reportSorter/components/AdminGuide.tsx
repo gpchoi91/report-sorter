@@ -3,7 +3,7 @@ import { DefaultButton, Link, MessageBar, MessageBarType } from '@fluentui/react
 import { REMIND_LIST } from '../services/classChange';
 import { findRemindList, openRemindList } from '../services/remindList';
 import { ensureRemindColumns } from '../services/dutyRemind';
-import { isStatus } from '../services/graph';
+import { friendlyError, isStatus } from '../services/graph';
 import styles from './ReportSorter.module.scss';
 import { DATA_FOLDER, FILE_LABEL, IAppConfig, IAppData, configSheet, configuredFileUrl } from '../services/config';
 import { Graph } from '../services/graph';
@@ -78,7 +78,7 @@ export function AdminFilesHelp({ data, graph, config }: IProps): React.ReactElem
           <li>
             {HOMONYM_GUIDE} 괄호 이름마다 반·담임 시트의 담임 이메일이 없으면 &apos;같은 이름 선생님&apos; 탭에서 계정을 연결합니다.
           </li>
-          <li>열 이름(첫 줄)은 바꾸지 마세요. 줄 순서나 다른 열은 자유롭게 바꿔도 됩니다. 고치면 앱을 새로 고침할 때 바로 반영됩니다.</li>
+          <li>열 이름(첫 줄)은 바꾸지 마세요. 줄 순서나 다른 열은 자유롭게 바꿔도 됩니다. 고치면 앱을 다시 열 때 바로 반영됩니다.</li>
         </ul>
         <p className={styles.muted}>
           지금 읽은 명단: 담임 {data.homerooms.length}명, 학생 {data.students.length}명
@@ -212,7 +212,7 @@ export function AdminAutomation({ graph, config }: IProps): React.ReactElement {
       setListState({ url: l.webUrl, made: !found, name: l.name, id: l.id });
     } catch (e) {
       setListState({
-        error: isStatus(e, 403) ? '목록을 만들 권한이 없습니다. 사이트 소유자 계정으로 시도해 주세요.' : (e as Error).message
+        error: isStatus(e, 403) ? '목록을 만들 권한이 없습니다. 사이트 소유자 계정으로 시도해 주세요.' : friendlyError(e)
       });
     }
   };
@@ -227,7 +227,7 @@ export function AdminAutomation({ graph, config }: IProps): React.ReactElement {
       await graph.sp(config.siteUrl, 'POST', `web/lists(guid'${st.id}')`, { Title: REMIND_LIST }, { 'IF-MATCH': '*', 'X-HTTP-Method': 'MERGE' });
       setListState({ ...st, busy: false, name: REMIND_LIST, renamed: true });
     } catch (e) {
-      setListState({ ...st, busy: false, error: `이름을 바꾸지 못했습니다(${(e as Error).message}). 목록 열기 › ⚙ › 목록 설정 › 목록 이름, 설명 및 탐색에서 바꿔 주세요.` });
+      setListState({ ...st, busy: false, error: `이름을 바꾸지 못했습니다(${friendlyError(e)}). 목록 열기 › ⚙ › 목록 설정 › 목록 이름, 설명 및 탐색에서 바꿔 주세요.` });
     }
   };
   const copy = (k: string, v: string): void => {

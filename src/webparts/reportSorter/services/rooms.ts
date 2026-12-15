@@ -1,4 +1,4 @@
-import { Graph, IDriveItem, isStatus, isStudentAccount } from './graph';
+import { Graph, IDriveItem, friendlyError, isStatus, isStudentAccount } from './graph';
 import { homonymEmail } from './names';
 import { IStoreLocation } from './store';
 import { addDays } from './duty';
@@ -302,9 +302,9 @@ export class RoomStore {
     const list = (this.settings && this.settings.list) || [];
     const r = list.find((x) => x.id === roomId);
     // 등록된 특별실이 있는데 그 목록에 없는 번호면 거부(M-8: 아무 번호로 예약 폴더가 생기지 않게)
-    if (!r && list.length) throw new Error('그런 특별실이 없습니다. 화면을 새로 고쳐 특별실을 다시 골라 주세요.');
+    if (!r && list.length) throw new Error('그런 특별실이 없습니다. 앱을 닫았다 다시 연 뒤 특별실을 다시 골라 주세요.');
     if (r && r.hidden)
-      throw new Error(`'${r.name}'은(는) 관리자가 숨긴 특별실이라 새 예약을 받지 않습니다. 화면을 새로 고쳐 다른 특별실을 골라 주세요. 이미 잡힌 예약은 내 예약 탭에서 취소할 수 있습니다.`);
+      throw new Error(`'${r.name}'은(는) 관리자가 숨긴 특별실이라 새 예약을 받지 않습니다. 앱을 닫았다 다시 연 뒤 다른 특별실을 골라 주세요. 이미 잡힌 예약은 내 예약 탭에서 취소할 수 있습니다.`);
   }
 
   private checkDates(dates: string[]): void {
@@ -431,7 +431,7 @@ export class RoomStore {
           return `${x.date} ${x.period}교시`;
         });
         throw new Error(
-          `예약하다 멈췄습니다(${(e as Error).message || '오류'}). 앞서 잡은 칸 일부를 되돌리지 못해 남아 있습니다: ${shown.join(', ')}. 내 예약 탭에서 확인해 필요 없으면 취소해 주세요.`
+          `예약하다 멈췄습니다(${friendlyError(e)}). 앞서 잡은 칸 일부를 되돌리지 못해 남아 있습니다: ${shown.join(', ')}. 내 예약 탭에서 확인해 필요 없으면 취소해 주세요.`
         );
       }
       if (bad.length) {

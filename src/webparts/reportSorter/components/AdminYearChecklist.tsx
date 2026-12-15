@@ -389,7 +389,7 @@ export function AdminYearChecklist(props: IProps): React.ReactElement {
           </MessageBar>
         )}
         {loadErr && (
-          <MessageBar messageBarType={MessageBarType.error} isMultiline actions={<DefaultButton text="다시 읽기" onClick={() => load().catch(() => undefined)} />}>
+          <MessageBar messageBarType={MessageBarType.error} isMultiline actions={<DefaultButton text="다시 시도" onClick={() => load().catch(() => undefined)} />}>
             체크 기록을 읽지 못했습니다. {loadErr} 표시는 다시 읽은 뒤에 할 수 있습니다. 문서는 기록 없이 받을 수 있습니다.
           </MessageBar>
         )}

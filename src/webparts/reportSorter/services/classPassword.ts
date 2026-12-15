@@ -1,3 +1,4 @@
+import { friendlyError } from './graph';
 /**
  * 담임 선생님이 우리 반 학생 비밀번호를 초기화(1.75.0, 2026-12-11 사용자 요청·'반별 관리 단위' 결정).
  *
@@ -366,7 +367,7 @@ export async function applyAu(graph: IGraphLike, plan: IAuPlan, onStep?: (d: num
       res.ok++;
       return true;
     } catch (e) {
-      res.failed.push({ what, error: String((e as Error).message || e) });
+      res.failed.push({ what, error: friendlyError(e) });
       return false;
     } finally {
       step();

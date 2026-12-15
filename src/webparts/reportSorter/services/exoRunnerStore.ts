@@ -119,7 +119,7 @@ export function runnerTamper(meta: IFileMeta | undefined, allowed: string[] | un
   if (!meta || !meta.lastModifiedBy) return undefined;
   const ok = (allowed || []).map((x) => String(x || '').trim().toLowerCase()).filter((x) => !!x);
   // 관리자·담당자 명단이 비었으면 누가 고쳐도 확인할 수 없다: 통과시키지 않는다(E-19)
-  if (!ok.length) return `관리자·담당자 명단을 읽지 못해 ${what} 파일을 마지막으로 고친 분을 확인할 수 없어 실행을 멈췄습니다. 앱을 새로 고친 뒤 다시 해 주세요.`;
+  if (!ok.length) return `관리자·담당자 명단을 읽지 못해 ${what} 파일을 마지막으로 고친 분을 확인할 수 없어 실행을 멈췄습니다. 앱을 닫았다 다시 연 뒤 다시 해 주세요.`;
   const u = meta.lastModifiedBy.user;
   // 고친 분은 있는데 메일이 없으면(앱·시스템·지운 계정) 누구인지 확인할 수 없어 믿지 않는다
   if (!u || !u.email) {

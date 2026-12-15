@@ -4,7 +4,7 @@ import { DefaultButton, MessageBar, MessageBarType, PrimaryButton, Spinner, Spin
 import styles from './ReportSorter.module.scss';
 import { reorder, useDragSort } from './DragSort';
 import { DEFAULT_CONFIG, IAppConfig, IAppData, IAppSettings, IDeptSetting, IPerson, ISubjectSetting, saveSettingsAs } from '../services/config';
-import { Graph } from '../services/graph';
+import { Graph, friendlyError } from '../services/graph';
 import { shortName } from '../services/classify';
 import { ITeacher, NO_DEPT, byDepartment, loadTeacherList, teacherSource } from '../services/teachers';
 import { loadSchedule } from '../services/scheduleSource';
@@ -99,7 +99,7 @@ function SubjectEditor(props: IProps): React.ReactElement {
       })
       .catch((e) => {
         setLoadMsg(undefined);
-        setMsg({ ok: false, text: `불러오지 못했습니다: ${(e as Error).message}` });
+        setMsg({ ok: false, text: `불러오지 못했습니다: ${friendlyError(e)}` });
         if (!draft) setDraft([]);
       });
   }, [graph]);
@@ -121,7 +121,7 @@ function SubjectEditor(props: IProps): React.ReactElement {
       setDirty(false);
       setMsg({ ok: true, text: `${what}을(를) 저장했습니다. 선생님들이 앱을 새로 열면 적용됩니다.` });
     } catch (e) {
-      setMsg({ ok: false, text: `저장하지 못했습니다: ${(e as Error).message}` });
+      setMsg({ ok: false, text: `저장하지 못했습니다: ${friendlyError(e)}` });
     } finally {
       setBusy(false);
     }
@@ -153,7 +153,7 @@ function SubjectEditor(props: IProps): React.ReactElement {
     try {
       change(await fromSchedule(teachers));
     } catch (e) {
-      setMsg({ ok: false, text: `시간표를 읽지 못했습니다: ${(e as Error).message}` });
+      setMsg({ ok: false, text: `시간표를 읽지 못했습니다: ${friendlyError(e)}` });
     } finally {
       setLoadMsg(undefined);
     }
@@ -307,7 +307,7 @@ function DeptEditor(props: IProps): React.ReactElement {
         setDraft((d) => d || fromAccounts(list));
       })
       .catch((e) => {
-        setMsg({ ok: false, text: `선생님 명단을 읽지 못했습니다: ${(e as Error).message}` });
+        setMsg({ ok: false, text: `선생님 명단을 읽지 못했습니다: ${friendlyError(e)}` });
         setDraft((d) => d || []);
       });
   }, [graph]);
@@ -328,7 +328,7 @@ function DeptEditor(props: IProps): React.ReactElement {
       setDirty(false);
       setMsg({ ok: true, text: `${what}을(를) 저장했습니다. 선생님들이 앱을 새로 열면 적용됩니다.` });
     } catch (e) {
-      setMsg({ ok: false, text: `저장하지 못했습니다: ${(e as Error).message}` });
+      setMsg({ ok: false, text: `저장하지 못했습니다: ${friendlyError(e)}` });
     } finally {
       setBusy(false);
     }

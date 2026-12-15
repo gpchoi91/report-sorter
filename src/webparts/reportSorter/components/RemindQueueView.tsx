@@ -132,7 +132,7 @@ export function RemindQueueView(props: {
               text={`고른 ${picked.length}건 지우기`}
               iconProps={{ iconName: 'Delete' }}
               disabled={!!busy || !picked.length}
-              onClick={() => remove().catch((e: Error) => setErr(e.message))}
+              onClick={() => remove().catch((e) => setErr(friendlyError(e)))}
               styles={{ root: { borderColor: 'var(--rs-bad)' }, label: { color: 'var(--rs-bad)' } }}
             />
           </div>
