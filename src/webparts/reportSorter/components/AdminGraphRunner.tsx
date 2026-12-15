@@ -18,7 +18,9 @@ import {
   IRosterFileRef,
   ISchedState,
   ROSTER_RUNBOOK_VERSION,
+  ROSTER_OFF_KEEP_BUTTON,
   ROSTER_OFF_NOTE,
+  rosterOffNoteShown,
   ROSTER_OLD_TEXT,
   rosterRunBlock,
   runnerSaveBlock,
@@ -366,6 +368,21 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
     setPublished(undefined);
     setSchedNonce((n) => n + 1);
     return ok ? '' : ` ${RUNNER_MARK_FAIL_LINE}`;
+  };
+
+  /** 학생 명단 맞추기를 일부러 끈 채로 쓴다고 학교 설정에 적기(꺼짐 안내 닫기, 11회차 R11F-11) */
+  const [keepBusy, setKeepBusy] = React.useState(false);
+  const keepRosterOff = async (savedAt: string): Promise<void> => {
+    setKeepBusy(true);
+    try {
+      const base = latestRef.current || data.settings;
+      const next = await saveSettingsAs(graph, data, { ...base, rosterOffKept: { savedAt, by: data.me.displayName, at: new Date().toISOString() } }, 'rosterOffKept', data.me.displayName);
+      props.onSettings(next);
+    } catch (e) {
+      setMsg({ ok: false, text: `학교 설정에 적지 못했습니다. ${friendlyError(e)}` });
+    } finally {
+      setKeepBusy(false);
+    }
   };
 
   /** 학사력 파일 만들기를 켜면 앱이 '학사력.json'을 예비로 읽게 표시 */
@@ -835,10 +852,15 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
                     {saved && (saved.runbookVersion || 0) < ROSTER_RUNBOOK_VERSION && !on ? " '자동 작업 다시 준비하기'를 누른 뒤부터 켤 수 있습니다." : ''}
                   </div>
                 )}
-                {m.key === 'roster' && saved && !on && !!fileLink(config, curSettings, 'enroll') && (
-                  // 배포 날 막대를 보고 잠시 껐다가 다시 켜지 않은 채 남지 않게(10회차 R10F-1)
+                {m.key === 'roster' && saved && rosterOffNoteShown({ saved, on: !!on, enrollLinked: !!fileLink(config, curSettings, 'enroll'), kept: curSettings.rosterOffKept }) && (
+                  // 배포 날 막대를 보고 잠시 껐다가 다시 켜지 않은 채 남지 않게(10회차 R10F-1). 일부러 끈 학교는 닫을 수 있음(11회차 R11F-11)
                   <div className={styles.muted} style={{ marginTop: 6, wordBreak: 'keep-all' }}>
                     {ROSTER_OFF_NOTE}
+                    {saved.savedAt && (
+                      <div style={{ marginTop: 4 }}>
+                        <DefaultButton text={keepBusy ? '적는 중...' : ROSTER_OFF_KEEP_BUTTON} disabled={!!busy || keepBusy} onClick={() => keepRosterOff(saved.savedAt as string).catch(() => undefined)} />
+                      </div>
+                    )}
                   </div>
                 )}
                 {m.key === 'roster' && on && res && res.held ? (

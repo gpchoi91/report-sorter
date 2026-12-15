@@ -170,7 +170,7 @@ const JOINED_SURE = 7;
  * 한글 이름은 학생 시트 이름과 같은 규칙. 영문 이름은 낱말 단위로만 본다: 글의 낱말 몇 개가 차례로 정식 이름 낱말을
  * 하나 이상씩 붙인 것과 같을 때만('MAPLE TESTNAME', 'maple_testname', 'MapleTestname', 'ZoeQuill Bramble', 'MAPLE TESTNAME2차').
  * 다른 낱말 속에 든 글자('drama lines'의 'ma li', 'Carolina'의 'lina')는 일치로 보지 않는다. 영문은 붙인 길이 4글자 이상일 때만.
- * 여러 낱말 정식 이름이 글의 한 낱말로만 맞았는데 붙인 길이가 7글자 미만이면 흔한 영어 낱말일 수 있어 'weak'(확인 필요)
+ * 여러 낱말 정식 이름이 글의 한 낱말로만 맞았거나 한 낱말 정식 이름인데, 그 길이가 7글자 미만이면 흔한 영어 낱말일 수 있어 'weak'(확인 필요)
  */
 function formalMatch(t: string, formal: string | undefined): 'strong' | 'weak' | undefined {
   if (!formal) return undefined;
@@ -193,7 +193,8 @@ function formalMatch(t: string, formal: string | undefined): 'strong' | 'weak' |
       j++;
     }
     if (p < parts.length) continue;
-    if (j - i > 1 || parts.length === 1 || joined.length >= JOINED_SURE) return 'strong';
+    // 한 낱말 정식 이름('ANNA')도 7글자 미만이면 흔한 낱말·책 이름('Anna Karenina')일 수 있어 확인을 묻는다(11회차 R11C-8)
+    if (j - i > 1 || joined.length >= JOINED_SURE) return 'strong';
     weak = true;
   }
   return weak ? 'weak' : undefined;
@@ -254,7 +255,7 @@ export interface IClassifyResult {
   students?: (IStudent | IStudentRef)[];
   /**
    * 어떤 근거로 판단했는지(미리보기 표시용)
-   * - name-weak: 2글자 이름이나 붙여 쓴 짧은 정식 이름으로만 찾음(낱말일 수 있어 확인 필요)
+   * - name-weak: 2글자 이름이나 짧은(7글자 미만) 영문 정식 이름으로만 찾음(낱말일 수 있어 확인 필요)
    * - id-unknown: 학번은 읽었지만 계정 명단에 없음(전학·오타)
    * - id-dup: 계정 명단에 같은 학번이 둘 이상(전학생 행이 남음 등)
    * - conflict: 학번과 이름이 서로 다른 학생을 가리킴(반을 정하지 않음)

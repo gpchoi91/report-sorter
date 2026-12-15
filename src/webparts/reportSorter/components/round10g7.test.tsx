@@ -58,12 +58,20 @@ describe('🤖 도우미에게 묻기 단추', () => {
     expect(a.getAttribute('rel')).toBe('noopener noreferrer');
     expect(a.getAttribute('title')).toBe(HELPER_AGENT_TITLE);
     expect(HELPER_AGENT_TITLE).toContain('Microsoft 365 Copilot의 학교 도우미를 엽니다');
-    expect(a.textContent).toBe('🤖 도우미에게 묻기');
+    // 11회차 R11U-11: 좁은 화면에서도 '도우미'와 바깥 링크 표시(↗)는 남는다
+    expect(a.textContent).toBe('🤖 도우미에게 묻기 ↗');
     expect(a.getAttribute('aria-label')).toContain('도우미에게 묻기');
     expect(a.className).toContain('navBtn');
-    const span = a.querySelector('span')!;
-    expect(span.className).toContain('navText');
-    expect(span.className).toContain('navWide');
+    const spans = Array.from(a.querySelectorAll('span'));
+    // 앞 '도우미'는 좁은 화면에도 남고(navWide 없음), 뒤 '에게 묻기'만 좁은 화면에서 숨김
+    expect(spans[0].textContent).toBe('도우미');
+    expect(spans[0].className).toContain('navText');
+    expect(spans[0].className).not.toContain('navWide');
+    expect(spans[1].textContent).toBe('에게 묻기');
+    expect(spans[1].className).toContain('navText');
+    expect(spans[1].className).toContain('navWide');
+    expect(spans[2].getAttribute('aria-hidden')).toBe('true');
+    expect(spans[2].textContent).toBe('↗');
     const scss = read('components/ReportSorter.module.scss');
     expect(scss).toMatch(/@media \(max-width: 600px\) \{\s*\.navWide \{ display: none; \}/);
     // 좁은 화면 navText를 다시 보이는 규칙보다 뒤에 있어야 이긴다

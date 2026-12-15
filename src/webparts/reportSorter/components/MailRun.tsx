@@ -429,7 +429,7 @@ export function MailRunBox(p: IBoxProps): React.ReactElement | null {
           {all.length > 0 && !usable && (
             <div className={styles.muted} style={{ marginTop: 6, wordBreak: 'keep-all' }}>
               {cfg
-                ? '이 화면(SharePoint 웹파트)에서는 자동 실행기를 쓸 수 없습니다. Teams 앱이나 웹 주소로 열면 단추 하나로 바뀝니다. 지금은 아래 명령으로 바꿔 주세요.'
+                ? '이 화면(SharePoint 페이지의 예전 웹 파트)에서는 자동 실행기를 쓸 수 없습니다. Teams 앱이나 앱 웹 주소로 열면 단추 하나로 바뀝니다. 지금은 아래 명령으로 바꿔 주세요.'
                 : "관리자가 '⚙️ 관리 › 실행기 자동 작업'을 한 번 설정하면 앱에서 단추 하나로 바뀝니다. 지금은 아래 명령으로 바꿔 주세요."}
             </div>
           )}

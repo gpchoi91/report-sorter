@@ -505,6 +505,18 @@ export function sameStudent(a: { id: string; name: string; formalName?: string }
   return a.id === b.id && sameStudentNames(a, b);
 }
 
+/**
+ * 열어 둔 창의 학생을 새 목록에서 다시 찾기(11회차 R11U-2: '파일 다시 읽기' 뒤 창의 학생이 예전 값으로 남아 저장하면 줄이 하나 더 생기지 않게).
+ * 학번·이름이 같은 학생이 있으면 그 학생, 없고 같은 학번(같은 종류: 상세 줄만 남은 학생인지)이 한 명뿐이면 이름이 바뀐 것으로 보고 그 학생(renamed),
+ * 그것도 아니면 못 찾음({})
+ */
+export function reopenStudent<T extends { id: string; name: string; formalName?: string; staleOf?: string }>(list: T[], s: T): { s?: T; renamed?: boolean } {
+  const kin = list.filter((x) => x.id === s.id && !!x.staleOf === !!s.staleOf);
+  const same = kin.find((x) => sameStudent(x, s));
+  if (same) return { s: same };
+  return kin.length === 1 ? { s: kin[0], renamed: true } : {};
+}
+
 export function mergeClassStudents(roster: IStudent[], details: IStudentDetail[] | undefined, grade: number, cls: number): IClassStudent[] {
   const mine = roster.filter((s) => s.grade === grade && s.cls === cls);
   const pool = (details || []).slice();
@@ -611,9 +623,30 @@ export function parseCounsels(rows: Cell[][], opts: { keepExtra?: boolean; trace
   return out.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
 }
 
-/** 상담 기록 하나를 가리키는 글자(날짜·학번·이름·구분·내용·적은 사람, 빈칸은 무시: 저장했다 다시 읽어도 같게) */
+/**
+ * 엑셀(xlsx) 칸에 넣을 수 없는 글자를 뺀 글(11회차 R11F-10).
+ * 다른 프로그램에서 붙여 넣은 제어 문자(탭·줄바꿈 말고 \u0000~\u001F, \u007F~\u009F)는 엑셀 라이브러리가 저장할 때 말없이 지워,
+ * 다시 읽은 기록이 화면과 달라 다음 저장이 '파일에 보이지 않아' 멈췄다. \uFFFE·\uFFFF는 저장하면 파일을 다시 읽지 못하게 만들고,
+ * 짝 없는 대리 글자(반쪽 이모지)는 '�'로 바뀐다. 저장 전에 같은 규칙으로 정리해 화면·파일·견주기가 늘 같게 한다
+ */
+export function cleanCellText(v: string): string {
+  // eslint-disable-next-line no-control-regex
+  const t = String(v || '').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\uFFFE\uFFFF]/g, '');
+  if (!/[\uD800-\uDFFF]/.test(t)) return t;
+  let out = '';
+  for (let i = 0; i < t.length; i++) {
+    const c = t.charCodeAt(i);
+    if (c >= 0xd800 && c <= 0xdbff && i + 1 < t.length && t.charCodeAt(i + 1) >= 0xdc00 && t.charCodeAt(i + 1) <= 0xdfff) {
+      out += t.charAt(i) + t.charAt(i + 1);
+      i++;
+    } else out += c >= 0xd800 && c <= 0xdfff ? '\ufffd' : t.charAt(i);
+  }
+  return out;
+}
+
+/** 상담 기록 하나를 가리키는 글자(날짜·학번·이름·구분·내용·적은 사람, 빈칸과 엑셀에 넣을 수 없는 글자는 무시: 저장했다 다시 읽어도 같게) */
 export function counselKey(c: ICounsel): string {
-  return [c.date, c.id, c.name, c.kind, c.text, c.by].map((v) => squash(String(v || ''))).join('|');
+  return [c.date, c.id, c.name, c.kind, c.text, c.by].map((v) => squash(cleanCellText(String(v || '')))).join('|');
 }
 
 /**

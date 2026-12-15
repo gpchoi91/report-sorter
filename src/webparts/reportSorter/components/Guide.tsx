@@ -4,7 +4,7 @@ import styles from './ReportSorter.module.scss';
 import { tileVars } from './tint';
 import { userGet, userSet } from '../services/store';
 import { tabAfterCheck } from '../services/access';
-import { HELPER_AGENT_LABEL, HELPER_AGENT_TITLE, HELPER_AGENT_URL } from '../services/helperAgent';
+import { HELPER_AGENT_LABEL, HELPER_AGENT_OUT, HELPER_AGENT_SHORT, HELPER_AGENT_TITLE, HELPER_AGENT_URL } from '../services/helperAgent';
 import { IGuideLine, ITexts, featureIntro, featureName, featureTabs, firstTab, resolveGuide, richParts, visibleLines } from '../services/guides';
 
 /** 안내 상자가 알아야 할 것: 관리자가 고친 설명, 관리자인지, 처음 화면에 보이는 기능 */
@@ -66,7 +66,9 @@ export function HelpToggle(): React.ReactElement {
 export function AskHelperLink(): React.ReactElement {
   return (
     <a className={styles.navBtn} href={HELPER_AGENT_URL} target="_blank" rel="noopener noreferrer" title={HELPER_AGENT_TITLE} aria-label={`${HELPER_AGENT_LABEL}(새 탭)`}>
-      🤖 <span className={`${styles.navText} ${styles.navWide}`}>{HELPER_AGENT_LABEL}</span>
+      {/* 좁은 화면에서도 '도우미'와 바깥 링크 표시(↗)는 남긴다(11회차 R11U-11) */}
+      🤖 <span className={styles.navText}>{HELPER_AGENT_SHORT}</span>
+      <span className={`${styles.navText} ${styles.navWide}`}>{HELPER_AGENT_LABEL.slice(HELPER_AGENT_SHORT.length)}</span> <span aria-hidden="true">{HELPER_AGENT_OUT}</span>
     </a>
   );
 }

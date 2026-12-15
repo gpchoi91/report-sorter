@@ -64,9 +64,16 @@ export function formalNameFromNote(note: string | undefined): string | undefined
   return blankFormal(v) ? undefined : v;
 }
 
-/** 비고에 '정식 이름' 머리말이 있는지(값이 비었거나 '없음'이어도, '정식 이름(여권):'처럼 콜론 앞에 다른 글이 있어도 true) */
+/** '정식 이름(여권):'처럼 머리말과 콜론 사이에 다른 글(같은 줄, 20글자까지)이 있는 칸 */
+const FORMAL_LABEL_RE = /정식\s*이름[^\r\n:：]{1,20}[:：]/;
+
+/**
+ * 비고에 '정식 이름' 칸(머리말과 콜론)이 있는지(값이 비었거나 '없음'이어도, '정식 이름(여권):'처럼 콜론 앞에 다른 글이 있어도 true).
+ * '정식 이름 확인 필요'처럼 콜론 없이 말로만 적은 것은 칸이 아니라 false(11회차 R11C-7: 정식 이름을 이어받게)
+ */
 export function hasFormalLabel(note: string | undefined): boolean {
-  return /정식\s*이름/.test(String(note || ''));
+  const t = String(note || '');
+  return FORMAL_RE.test(t) || FORMAL_LABEL_RE.test(t);
 }
 
 /**
@@ -95,7 +102,7 @@ export function dropBlankFormal(note: string | undefined): string {
 export function formalNoteIssue(note: string | undefined): 'empty' | 'comma' | 'label' | undefined {
   const t = String(note || '');
   const m = FORMAL_RE.exec(t);
-  if (!m) return hasFormalLabel(t) && /정식\s*이름[^\r\n:：]{1,20}[:：]/.test(t) ? 'label' : undefined;
+  if (!m) return FORMAL_LABEL_RE.test(t) ? 'label' : undefined;
   const parts = m[1].split(FORMAL_END);
   const first = tidyName(parts[0]);
   if (blankFormal(first)) return 'empty';

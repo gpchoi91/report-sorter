@@ -112,6 +112,15 @@ export function handoverFacts(o: IHandoverFactsInput): { label: string; value: s
       value: CHANGES_241_NOTE
     },
     {
+      // 11회차 R11F-3: 운영에 올린 뒤 손으로 한 일이 됐는지 다음 관리자가 알 수 있게(다시 설치할 때 할 일도 같이)
+      label: '운영 배포 기록(확인 줄)',
+      value:
+        '2.4.1 운영 반영: 2026-12-15(GitHub › Actions › ‘운영 배포 / 되돌리기’, 기록은 deploy/production-history). ' +
+        '흐름 ‘예약 알림 보내기’ 매일·0~23시와 성공 쪽 보낸 시각(SentAt) 넣음: (넣은 날을 손으로 적기). ' +
+        `실행기 ‘자동 작업 다시 준비하기’(v${GRAPH_RUNBOOK_VERSION}): (누른 날을 손으로 적기). ` +
+        '흐름이나 실행기를 새로 만들거나 다른 계정으로 옮기면 이 두 가지(운영 배포 순서 ⓪, 실행 프로그램 다시 준비)를 다시 하고 날짜를 고쳐 적습니다.'
+    },
+    {
       label: '학생 정식 이름(외국 이름)',
       value: `${FORMAL_NAME_HOWTO} ${FORMAL_NAME_RULES}`
     },

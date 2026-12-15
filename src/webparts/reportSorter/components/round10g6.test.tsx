@@ -448,11 +448,12 @@ describe('R10X-1 인수인계: 배포 순서 맨 앞 ⓪, 네 곳에 맞게', ()
   });
   it('README·관리 안내·release.yml에도 ⓪이 있다', () => {
     const readme = readRoot('README.md');
-    expect(readme).toContain('0. **(2.4.1을 처음 올릴 때, 올리기 전에 먼저) 예약 알림 흐름 고치기**');
-    expect(readme).toContain('### 2.4.1에서 바뀐 것(짧게)');
-    expect(readme.indexOf('예약 알림 흐름 고치기')).toBeLessThan(readme.indexOf('1. **버전 숫자 맞추기**'));
+    // 11회차 R11F-3: 운영 배포 뒤라 '처음 올릴 때'가 아니라 '2.4.1부터 필요한 확인'
+    expect(readme).toContain('0. **예약 알림 흐름 확인**(2.4.1부터 필요');
+    expect(readme).toContain('### 2.4.1에서 바뀐 것(짧게');
+    expect(readme.indexOf('예약 알림 흐름 확인')).toBeLessThan(readme.indexOf('1. **버전 숫자 맞추기**'));
     const yml = readRoot('.github/workflows/release.yml');
-    expect(yml).toContain("#  ⓪ (2.4.1을 처음 올릴 때, 올리기 전에) Power Automate 흐름 '예약 알림 보내기'");
+    expect(yml).toContain("#  ⓪ (흐름 확인: 2.4.1부터 필요, 2.4.1은 2026-12-15 운영 반영. 배포 전마다·흐름을 새로 만들었을 때) Power Automate 흐름 '예약 알림 보내기'");
     expect(yml).toContain('운영 배포 순서: ⓪');
     const guide = read('components/AdminGuide.tsx');
     expect(guide).toContain('운영 배포 순서 ⓪');

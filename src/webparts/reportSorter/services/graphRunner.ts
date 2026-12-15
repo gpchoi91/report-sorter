@@ -356,7 +356,27 @@ export function oldRunnerText(saved: ITaskConfig | undefined, current: number = 
 
 /** 실행기 탭 학생 명단 맞추기 칸: 꺼져 있는데 학적변동 엑셀이 연결되어 있을 때(10회차 R10F-1: 배포 날 잠시 끄고 다시 켜지 않은 채 남지 않게) */
 export const ROSTER_OFF_NOTE =
-  "⚠ 학생 명단 맞추기가 꺼져 있습니다(학적변동 엑셀은 연결되어 있음). 꺼져 있으면 학적변동의 전입·전출이 학생 시트에 저절로 들어가지 않습니다. 일부러 끈 것이 아니면(예: 실행기 안내를 보고 잠시 끔) 켜고 '켜기/끄기·요일·시각 저장'을 눌러 주세요.";
+  "⚠ 학생 명단 맞추기가 꺼져 있습니다(학적변동 엑셀은 연결되어 있음). 꺼져 있으면 학적변동의 전입·전출이 학생 시트에 저절로 들어가지 않습니다. 일부러 끈 것이 아니면(예: 실행기 안내를 보고 잠시 끔) 켜고 '켜기/끄기·요일·시각 저장'을 눌러 주세요. 명단을 손으로 맞추려고 일부러 끈 학교면 아래 '일부러 끈 채로 씀'을 누르면 이 안내가 닫힙니다(실행기 설정을 다시 저장하면 다시 보임).";
+
+/** ROSTER_OFF_NOTE를 닫는 단추 글(11회차 R11F-11) */
+export const ROSTER_OFF_KEEP_BUTTON = '일부러 끈 채로 씀';
+
+// 학교 설정(편의 기능 설정.json)에 '일부러 끈 채로 씀' 기록을 더한다. config.ts는 max-lines(2000)에 닿아 있어 여기서 넓힌다
+declare module './config' {
+  interface IAppSettings {
+    /** 실행기 학생 명단 맞추기를 일부러 끈 채로 쓴다고 관리자가 눌러 둔 기록(그때 실행기 설정의 savedAt. 실행기를 다시 저장하면 안내가 다시 보임, 11회차 R11F-11) */
+    rosterOffKept?: { savedAt: string; by: string; at: string };
+  }
+}
+
+/**
+ * ROSTER_OFF_NOTE를 보일지(11회차 R11F-11): 학생 명단 맞추기가 꺼져 있고 학적변동 엑셀이 연결되어 있을 때.
+ * 관리자가 '일부러 끈 채로 씀'을 눌러 학교 설정에 적어 둔 그 실행기 저장(savedAt)이면 닫아 둔다. 실행기 설정을 다시 저장하면(그때 꺼 둔 것일 수 있어) 다시 보인다
+ */
+export function rosterOffNoteShown(o: { saved?: { savedAt?: string }; on: boolean; enrollLinked: boolean; kept?: { savedAt?: string } }): boolean {
+  if (!o.saved || o.on || !o.enrollLinked) return false;
+  return !(o.kept && o.kept.savedAt && o.kept.savedAt === o.saved.savedAt);
+}
 
 /** 학생 명단 맞추기 '지금 실행'·'많아도 반영하기'를 막는 글(검토 9회차 J3) */
 export const ROSTER_OLD_RUNNER_TEXT =
@@ -688,11 +708,12 @@ export function runnerDowngrade(
   let low = 0;
   let kind: IRunnerDowngrade['kind'] = 'version';
   if (published && published < want && published < current) {
-    why = `Azure에 올라가 있는 실행 프로그램이 v${published}${roAfter(published)}, ${mark && mark.runbookVersion >= want ? '이 앱이 마지막으로 준비한' : '저장된 설정의'} v${want}보다 낮습니다`;
+    // 'v21로, … 보다 낮습니다'처럼 끊긴 글 대신 한 문장으로(11회차 R11U-17)
+    why = `Azure에 올라가 있는 실행 프로그램(v${published})이 ${mark && mark.runbookVersion >= want ? '이 앱이 마지막으로 준비한' : '저장된 설정의'} v${want}보다 낮습니다`;
     low = published;
   } else if (saved && mark && sv < mark.runbookVersion) {
     why = sv
-      ? `실행기 설정의 실행 프로그램이 v${sv}${roAfter(sv)}, 이 앱이 마지막으로 준비한 v${mark.runbookVersion}보다 낮습니다`
+      ? `실행기 설정의 실행 프로그램(v${sv})이 이 앱이 마지막으로 준비한 v${mark.runbookVersion}보다 낮습니다`
       : `실행기 설정에 실행 프로그램 버전이 적혀 있지 않습니다(이 앱이 마지막으로 준비한 것은 v${mark.runbookVersion})`;
     low = sv;
   } else if (saved && mark && mark.savedAt && saved.savedAt !== mark.savedAt) {

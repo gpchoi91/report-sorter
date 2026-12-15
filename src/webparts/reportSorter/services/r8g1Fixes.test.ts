@@ -355,7 +355,7 @@ describe('R8F-2 runnerDowngradeText', () => {
   it('예전 페이지가 다시 준비함(설정 v11, 기록 v23) → 빨간 막대: 빼기 위험과 이 앱에서 다시 준비하기', () => {
     const old = cfg({ runbookVersion: OLD_PAGE_RUNBOOK_VERSION, savedAt: '2026-12-16T02:00:00Z' });
     const t = runnerDowngradeText(old, mark, undefined, 'a@x') || '';
-    expect(t).toContain(`v${OLD_PAGE_RUNBOOK_VERSION}로, 이 앱이 마지막으로 준비한 v${NEW}보다 낮습니다`);
+    expect(t).toContain(`실행 프로그램(v${OLD_PAGE_RUNBOOK_VERSION})이 이 앱이 마지막으로 준비한 v${NEW}보다 낮습니다`);
     expect(t).toContain('관리자·담당자를 빼고');
     expect(t).toContain("'자동 작업 다시 준비하기'");
     expect(t).toContain('예전 화면에서는 실행기 화면을 열지 마세요');
@@ -364,7 +364,7 @@ describe('R8F-2 runnerDowngradeText', () => {
 
   it('올라가 있는 실행 프로그램만 내려감(예전 페이지 준비가 중간에 멈춤) → 실행기 탭에서 알림', () => {
     const t = runnerDowngradeText(ours, mark, OLD_PAGE_RUNBOOK_VERSION, 'a@x') || '';
-    expect(t).toContain(`Azure에 올라가 있는 실행 프로그램이 v${OLD_PAGE_RUNBOOK_VERSION}로, 이 앱이 마지막으로 준비한 v${NEW}보다 낮습니다`);
+    expect(t).toContain(`Azure에 올라가 있는 실행 프로그램(v${OLD_PAGE_RUNBOOK_VERSION})이 이 앱이 마지막으로 준비한 v${NEW}보다 낮습니다`);
     expect(t).toContain('관리자·담당자를 빼고');
     // 기록이 없어도 저장된 설정보다 낮으면
     expect(runnerDowngradeText(ours, undefined, OLD_PAGE_RUNBOOK_VERSION, 'a@x')).toContain(`저장된 설정의 v${NEW}보다 낮습니다`);

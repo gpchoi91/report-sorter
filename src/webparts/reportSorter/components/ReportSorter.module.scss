@@ -1915,7 +1915,7 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
   .roleCard .icon { width: 44px; height: 44px; font-size: 23px; border-radius: 12px; }
   .roleCard h2 { font-size: 16px; }
 }
-// '🤖 도우미에게 묻기'처럼 긴 상단 단추 글: 좁은 화면에서는 그림 글자만(10회차 g7)
+// '🤖 도우미에게 묻기'처럼 긴 상단 단추 글: 좁은 화면에서는 뒷부분을 숨김(10회차 g7, 11회차 R11U-11: '도우미'와 ↗는 남김)
 @media (max-width: 600px) {
   .navWide { display: none; }
 }
