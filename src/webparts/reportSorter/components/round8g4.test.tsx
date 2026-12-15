@@ -88,7 +88,7 @@ describe('대화상자 단추 글자가 끊기지 않는다(B)', () => {
     expect((cf.match(/<DialogFooter styles=\{dialogFooterStyles\}>/g) || []).length).toBe(3);
     expect(cf).not.toMatch(/<DialogFooter>/);
     const scss = read('components/ReportSorter.module.scss');
-    expect(scss).toMatch(/\.sheetFoot :global\(\.ms-Button\) \{ white-space: nowrap;/);
+    expect(scss).toMatch(/\.sheetFoot :global\(\.ms-Button\), \.sheetFoot > button \{ white-space: nowrap;/);
   });
 });
 

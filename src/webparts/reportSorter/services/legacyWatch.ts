@@ -4,7 +4,7 @@ import { Graph, IDriveItem } from './graph';
 
 /**
  * 예전 학생 파일이 통합 자료로 바꾼 뒤에 고쳐졌는지 알아보기(R8F-3, 알아보기 전용).
- * 앱 2.4.0을 운영에 올린 뒤에도 예전 SharePoint 페이지(앱 2.3.6)와 예전 실행기(v11)는 예전 학생 파일을 고칠 수 있다.
+ * 앱 2.4.0을 운영에 올린 뒤에도 예전 버전 앱(2.3.6, 그때 열어 둔 창 등)과 그때 준비한 예전 실행기(v11)는 예전 학생 파일을 고칠 수 있다.
  * 그 내용은 통합 자료에 들어가지 않으므로, 관리자에게 어느 파일이 언제 누구에게 고쳐졌는지만 알린다.
  * 파일 내용은 받지 않고(이름·고친 때·고친 분만), 고치거나 옮기거나 지우지 않는다.
  */
@@ -42,16 +42,32 @@ export function legacyEditsOf(items: (IDriveItem | undefined)[], since: string =
   return out.sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
 }
 
+/** 막대 머리 글(체크리스트·README가 이 글로 막대를 가리킴, R9U-7) */
+export const LEGACY_EDIT_HEAD = '학생 통합 자료로 바꾼 뒤';
+
+/** 파일 하나 글: 이름(고친 때, 고친 분 …) */
+export const legacyEditLine = (e: ILegacyEdit): string => `${e.name}(${shortStamp(new Date(e.at))}${e.by ? `, 고친 분 ${e.by}` : ''})`;
+
+/**
+ * 관리 첫 화면 막대 글을 머리·파일·꼬리로(화면은 파일 이름마다 링크를 건다, R9U-7). 없으면 undefined.
+ * 같은 파일을 '학생 통합 자료' 한 이름으로 부르고, 주어가 맞게('…로 바꾼 뒤에 예전 학생 파일이 고쳐졌습니다')
+ */
+export function legacyEditParts(edits: ILegacyEdit[], since: string = LEGACY_SWITCH_AT): { head: string; tail: string } | undefined {
+  if (!edits.length) return undefined;
+  return {
+    head: `${LEGACY_EDIT_HEAD}(${shortStamp(new Date(since))})에 예전 학생 파일이 고쳐졌습니다: `,
+    tail:
+      '. 예전 버전 앱(2.3.6)이나 그때 준비한 예전 실행기의 학생 명단 맞추기, 또는 누가 손으로 고친 것일 수 있습니다. ' +
+      '그 사이 바뀐 학생(전입·전출 등)은 학생 통합 자료에 들어가지 않았을 수 있으니, 예전 파일을 열어 바뀐 내용을 확인하고 학생 통합 자료에 다시 반영해 주세요' +
+      `(학생 통합 자료 = '${STUDENT_FILE_NAME.replace(/\.xlsx$/, '')}' 파일. 이 앱은 예전 파일의 이름·고친 때만 보고 내용은 읽거나 고치지 않습니다). ` +
+      '예전 파일은 옮기거나 지우지 않아도 됩니다.'
+  };
+}
+
 /** 관리 첫 화면 막대 글(없으면 undefined) */
 export function legacyEditText(edits: ILegacyEdit[], since: string = LEGACY_SWITCH_AT): string | undefined {
-  if (!edits.length) return undefined;
-  const list = edits.map((e) => `'${e.name}' ${shortStamp(new Date(e.at))}${e.by ? `(고친 분: ${e.by})` : ''}`).join(', ');
-  return (
-    `예전 학생 파일이 통합 자료로 바꾼 뒤(${shortStamp(new Date(since))})에 고쳐졌습니다: ${list}. ` +
-    '예전 SharePoint 페이지(앱 2.3.6)의 학적 화면이나 예전 실행기(v11)의 학생 명단 맞추기, 또는 누가 손으로 고친 것일 수 있습니다. ' +
-    `이 앱은 예전 파일을 읽거나 고치지 않으므로(이름과 고친 때만 확인), 그 사이 바뀐 학생(전입·전출 등)이 '${STUDENT_FILE_NAME.replace(/\.xlsx$/, '')}'에는 들어가지 않았을 수 있습니다. ` +
-    '예전 파일에서 바뀐 내용을 확인해 학생 통합 자료에 다시 반영해 주세요. 예전 파일은 옮기거나 지우지 않아도 됩니다.'
-  );
+  const p = legacyEditParts(edits, since);
+  return p ? p.head + edits.map(legacyEditLine).join(', ') + p.tail : undefined;
 }
 
 const ITEM_SELECT = '$select=id,name,webUrl,lastModifiedDateTime,lastModifiedBy,parentReference';

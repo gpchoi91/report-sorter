@@ -134,7 +134,7 @@ function showMine(sid){
     r.keys.forEach(function(k){
       var p=document.createElement('p');
       var day=String(k.createdAt||'').slice(0,10);
-      p.textContent=(k.label||'(이름표 없음)')+' · '+(k.role==='admin'?'관리자용':'선생님용')+(k.connector?' · Claude 커넥터':'')+(day?' · 만든 날 '+day:'')+' · 마지막 사용 '+(k.lastUsedAt?String(k.lastUsedAt).slice(0,10):'기록 없음')+(k.legacy?' · 예전 키(메일 주소로 찾음)':'')+(k.oldConnector?' · 예전 커넥터 키(앞 버전에서 Claude 커넥터를 연결할 때 생긴 키로 보임. 커넥터를 다시 연결했으면 지워도 됨)':'')+' ';
+      p.textContent=(k.label||'(이름표 없음)')+' · '+(k.role==='admin'?'관리자용':'선생님용')+(k.connector?' · Claude 커넥터':'')+(day?' · 만든 날 '+day:'')+' · 마지막 사용 '+(k.lastUsedAt?String(k.lastUsedAt).slice(0,10):'기록 없음')+(k.legacy?' · 메일 주소로 찾은 옛 키':'')+(k.oldConnector?' · 앱 2.3.6 때 만든 Claude 커넥터 키(이름표가 같은 Claude 커넥터를 다시 연결하면 저절로 지워집니다. 지금 이 키로 Claude를 쓰고 있으면 지우지 마세요)':'')+' ';
       var b=document.createElement('button');b.className='alt';b.textContent='지우기';
       var name=keyName(k.label,day);b.setAttribute('aria-label',name+' 지우기');
       b.onclick=function(){if(!confirm(name+'를 지울까요? 이 키로 연결한 피클·Claude는 다시 연결해야 합니다.'))return;b.disabled=true;$('done').textContent='';$('err').textContent='';
@@ -281,7 +281,7 @@ function draw(){
     var who=el('td');who.appendChild(el('div',k.name));who.appendChild(el('div',k.email,'muted'));
     if((k.email||'').toLowerCase()===ME)who.appendChild(el('span','내 키','mine'));
     tr.appendChild(who);
-    var kind=el('td');kind.appendChild(el('span',k.role==='admin'?'관리자용':'선생님용',k.role==='admin'?'tag adm':'tag'));if(k.via==='connector')kind.appendChild(el('div','Claude 커넥터','muted'));if(k.oldConnector)kind.appendChild(el('div','예전 커넥터 키(앞 버전에서 생김, 다시 연결했으면 지워도 됨)','muted'));tr.appendChild(kind);
+    var kind=el('td');kind.appendChild(el('span',k.role==='admin'?'관리자용':'선생님용',k.role==='admin'?'tag adm':'tag'));if(k.via==='connector')kind.appendChild(el('div','Claude 커넥터','muted'));if(k.oldConnector)kind.appendChild(el('div','앱 2.3.6 때 만든 커넥터 키(본인이 이름표가 같은 커넥터를 다시 연결하면 저절로 지워짐)','muted'));tr.appendChild(kind);
     tr.appendChild(el('td',k.label||''));tr.appendChild(el('td',when(k.createdAt)));tr.appendChild(el('td',k.lastUsedAt?when(k.lastUsedAt):'기록 없음'));
     var act=el('td'),b=el('button','지우기','del');
     b.setAttribute('aria-label',k.name+' 선생님의 '+keyName(k.label,String(k.createdAt||'').slice(0,10))+' 지우기');

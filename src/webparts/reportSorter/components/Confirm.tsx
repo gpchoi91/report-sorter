@@ -58,18 +58,13 @@ export function useConfirm(): [(message: string, okText?: string, opts?: IConfir
           )
         )}
       </div>
+      {/* 단추는 DialogFooter의 직접 자식으로 둔다(조각 <>…</>으로 묶으면 두 단추가 한 칸(.ms-Dialog-action)에 들어가
+          단추 사이 여백·좁은 화면 세로 쌓기가 단추마다 걸리지 않음, R9U-1) */}
       <DialogFooter styles={dialogFooterStyles}>
-        {state?.safe ? (
-          <>
-            <PrimaryButton className="rsConfirmSafe" text={state.cancelText} onClick={() => close(false)} />
-            <DefaultButton text={state.okText} onClick={() => close(true)} />
-          </>
-        ) : (
-          <>
-            <PrimaryButton text={state?.okText || '확인'} onClick={() => close(true)} />
-            <DefaultButton text={state?.cancelText || '취소'} onClick={() => close(false)} />
-          </>
-        )}
+        {state?.safe && <PrimaryButton key="safe-close" className="rsConfirmSafe" text={state.cancelText} onClick={() => close(false)} />}
+        {state?.safe && <DefaultButton key="safe-ok" text={state.okText} onClick={() => close(true)} />}
+        {!state?.safe && <PrimaryButton key="ok" text={state?.okText || '확인'} onClick={() => close(true)} />}
+        {!state?.safe && <DefaultButton key="close" text={state?.cancelText || '취소'} onClick={() => close(false)} />}
       </DialogFooter>
     </Dialog>
   );
@@ -126,7 +121,15 @@ export function useSaveConfirm(): [(message: string, verb: string) => Promise<Sa
     setState(undefined);
   };
   const el = (
-    <Dialog hidden={!state} onDismiss={() => close('cancel')} dialogContentProps={{ type: DialogType.normal, title: '확인' }} modalProps={{ isBlocking: true }} minWidth={360}>
+    <Dialog
+      hidden={!state}
+      onDismiss={() => close('cancel')}
+      dialogContentProps={{ type: DialogType.normal, title: '확인' }}
+      modalProps={{ isBlocking: true }}
+      minWidth={360}
+      // 넓은 화면에서 세 단추(≈430px)가 한 줄에 들어가게(기본 최대 폭 340px이면 1개+2개로 들쭉날쭉, R9U-2)
+      maxWidth={520}
+    >
       <div style={{ whiteSpace: 'pre-line', wordBreak: 'keep-all', overflowWrap: 'anywhere', lineHeight: 1.55 }}>{state?.message || ''}</div>
       <DialogFooter styles={dialogFooterStyles}>
         <PrimaryButton text={`저장하고 ${state?.verb || '계속'}`} onClick={() => close('save')} />

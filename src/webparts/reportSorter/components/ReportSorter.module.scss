@@ -1293,10 +1293,15 @@ button.slotRoom, button.slotTeacher { color: var(--rs-accent); cursor: pointer; 
 .sheetBody { padding: 12px 16px; overflow-y: auto; flex: 1; min-height: 0; }
 .sheetFoot { display: flex; gap: 8px; justify-content: flex-end; padding: 10px 16px; border-top: 1px solid var(--rs-line); flex-wrap: wrap; }
 /* 단추 글자는 한 줄로, 단추 폭은 글자에 맞춤(8회차 더하기 B). 좁은 화면에서는 단추를 한 줄에 하나씩 쌓는다 */
-.sheetFoot :global(.ms-Button) { white-space: nowrap; flex: 0 0 auto; max-width: 100%; }
+.sheetFoot :global(.ms-Button), .sheetFoot > button { white-space: nowrap; flex: 0 0 auto; max-width: 100%; }
 .sheetFoot :global(.ms-Button-label) { white-space: nowrap; }
+/* 좁은 화면(9회차 R9U-3·R9U-4): 앱 자체 단추(folderBtn)도 같은 폭으로 쌓고, 주 단추(PrimaryButton·wpPrimary·sheetMain)는
+   DOM 순서와 상관없이 맨 위로. 글이 단추보다 길면 띄어쓰기 자리에서만 줄을 바꾼다 */
 @media (max-width: 479px) {
-  .sheetFoot > :global(.ms-Button) { flex: 1 1 100%; }
+  .sheetFoot > :global(.ms-Button), .sheetFoot > button { flex: 1 1 100%; white-space: normal; word-break: keep-all; overflow-wrap: anywhere; }
+  .sheetFoot > :global(.ms-Button) { height: auto; min-height: 32px; }
+  .sheetFoot :global(.ms-Button-label) { white-space: normal; word-break: keep-all; overflow-wrap: anywhere; line-height: 1.35; }
+  .sheetFoot > :global(.ms-Button--primary), .sheetFoot > .wpPrimary, .sheetFoot > .sheetMain { order: -1; }
 }
 @media (max-width: 600px) {
   .sheetBack { padding: 0; }

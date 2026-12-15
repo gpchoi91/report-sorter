@@ -1054,11 +1054,20 @@ export function createServer(deps: IServerDeps): http.Server {
       );
       // 같은 계정이 같은 클라이언트(Claude 커넥터)로 다시 연결하면 예전 연결 키는 지운다(다시 연결할 때마다 키가 늘지 않게)
       const newHash = hashKey(made.key);
-      // 2.3.6이 만든 예전 커넥터 키(via 없음)도 같은 분(같은 oid, 메일로만 찾은 옛 키는 빼고)·같은 이름표면 함께 지운다(R8F-4)
+      // 지우는 것은 이번에 만든 키보다 먼저 만든 키만(R9C-6): 같은 분이 거의 동시에 두 번 연결해도 나중 요청이 만든 키를 앞 요청이 지우지 않게
+      const madeAt = Date.parse(made.info.createdAt);
+      const madeBefore = (k: { createdAt?: string }): boolean => {
+        const t = Date.parse(String(k.createdAt || ''));
+        return isFinite(t) && isFinite(madeAt) && t < madeAt;
+      };
+      // 2.3.6이 만든 예전 커넥터 키(via 없음)도 같은 분(같은 oid, 메일로만 찾은 옛 키는 빼고)·같은 이름표·기준일 전 키면 함께 지운다(R8F-4).
+      // 기록에 clientId가 있는 키는 같은 clientId일 때만(다른 Claude 연결의 키를 지우지 않게, R9C-6)
       const old = (await book.ownedBy({ email: c.email, oid: c.oid })).filter(
         (k) =>
           k.hash !== newHash &&
-          ((k.via === 'connector' && k.clientId === c.clientId) || (!!c.oid && !k.legacy && !!c.label && k.label === c.label && isOldConnectorKey(k)))
+          madeBefore(k) &&
+          ((k.via === 'connector' && k.clientId === c.clientId) ||
+            (!!c.oid && !k.legacy && !!c.label && k.label === c.label && isOldConnectorKey(k) && (!k.clientId || k.clientId === c.clientId)))
       );
       for (const k of old) {
         await serial(() => book.revokeHash(k.hash)).catch((e) => console.error('[rs-api] 예전 커넥터 키를 지우지 못함:', (e as Error).message));

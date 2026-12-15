@@ -3,6 +3,7 @@ import { Checkbox, DefaultButton, Dialog, DialogFooter, DialogType, Dropdown, IC
 import styles from './ReportSorter.module.scss';
 import { AppComboBox } from './Combo';
 import { DetailText } from './ViewBoundary';
+import { KEEP_ORDER_CLASS } from './dialogStyles';
 import { saveBlob, XLSX_TYPE } from '../services/download';
 import { writeTemplate } from '../services/newYearTemplate';
 import { isoDate } from '../services/dates';
@@ -462,9 +463,11 @@ export function ConfirmRun(p: {
           <input id="mc-type" className={styles.mcTypeBox} inputMode="numeric" value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" />
         </div>
       )}
+      {/* M365 실행 확인은 일부러 '취소'를 앞(좁은 화면에서는 위)에 둔다: 계정 지우기·막기처럼 되돌리기 어려운 일이라
+          손가락이 늘 닿는 자리에 실행 단추가 오지 않게(KEEP_ORDER_CLASS로 '주 단추 위로' 규칙에서 뺌, R9U-3) */}
       <DialogFooter>
         <DefaultButton text="취소" onClick={p.onDismiss} />
-        <PrimaryButton text={p.okText} disabled={!ok || !!p.okDisabled} onClick={p.onOk} styles={p.danger ? { root: { background: '#b3261e', borderColor: '#b3261e' }, rootHovered: { background: '#8c1d18', borderColor: '#8c1d18' } } : undefined} />
+        <PrimaryButton className={KEEP_ORDER_CLASS} text={p.okText} disabled={!ok || !!p.okDisabled} onClick={p.onOk} styles={p.danger ? { root: { background: '#b3261e', borderColor: '#b3261e' }, rootHovered: { background: '#8c1d18', borderColor: '#8c1d18' } } : undefined} />
       </DialogFooter>
     </Dialog>
   );

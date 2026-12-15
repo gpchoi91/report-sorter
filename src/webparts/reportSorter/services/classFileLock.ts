@@ -569,6 +569,8 @@ class GrantBook {
   private cleared: string[] = [];
   /** 이번에 본 모든 학년도(lockAllClassFiles만: 다 끝났는지 보려고) */
   private allYears: number[] | undefined;
+  /** 이번에 폴더에서 본 반 파일(맞춘 것·건너뛴 것 모두). 모든 학년도를 끝까지 돈 뒤 여기에 없는 남은 파일은 지워진 것(R9C-3) */
+  private seen: string[] = [];
   public changes: IGrantMap = {};
   constructor(
     private marks?: IGrantStore,
@@ -607,6 +609,7 @@ class GrantBook {
     // 기록을 읽지 못함 → 아무도 빼지 않음. 믿지 못해 보류한 파일 → 아무도 빼지 않되 옛 기록의 분을 알림(R4C-2)
     if (!this.map) return 'unreadable';
     const k = grantKey(ids);
+    this.seen.push(k);
     if (this.hold.indexOf(k) >= 0) return { hold: (this.suspect[k] || []).slice() };
     const v = this.map[k];
     if (v !== undefined || !this.unrecordedManual) return v;
@@ -629,6 +632,7 @@ class GrantBook {
   /** 이 반 파일은 이번에 맞추지 않음(담임 메일을 정하지 못한 반 등): 처음 맞춤을 마친 학년도여도 다음에 '처음'으로 봄(R8C-1) */
   public skip(ids: { listId: string; listItemId: string }): void {
     this.pendAdd.push(grantKey(ids));
+    this.seen.push(grantKey(ids));
   }
   /** 이 학년도의 반 파일을 끝까지 돌았음(건너뛴 파일은 skip으로 따로 남음, R8C-1) */
   public yearDone(year: number): void {
@@ -645,8 +649,13 @@ class GrantBook {
     // 처음 맞춤이 어디까지 됐는지는 믿는 기록(또는 기록 없음)이고 아직 '모두 맞춤'이 아닐 때만 적는다
     if (this.unrecordedManual && !this.untrusted && !this.classesDone) {
       const years = uniq(this.prevYears.concat(this.doneYears));
-      const pending = uniq(this.prevPending.concat(this.pendAdd)).filter((k) => this.cleared.indexOf(k) < 0 || this.pendAdd.indexOf(k) >= 0);
       const all = this.allYears;
+      // 모든 학년도 폴더를 이번에 끝까지 돌았으면, 이번에 보지 못한 남은 파일(지워졌거나 다시 만들어져 항목 id가 바뀜)은 남은 목록에서 뺀다.
+      // 그러지 않으면 그 키가 영영 남아 '모두 맞춤'이 끝내 적히지 않는다(R9C-3). 한 학년도라도 건너뛰었으면(진행 중·담임 명단 없음) 그대로 둔다
+      const swept = !!all && all.every((y) => this.doneYears.indexOf(y) >= 0);
+      const pending = uniq(this.prevPending.concat(this.pendAdd)).filter(
+        (k) => (this.cleared.indexOf(k) < 0 || this.pendAdd.indexOf(k) >= 0) && (!swept || this.seen.indexOf(k) >= 0)
+      );
       if (all && all.every((y) => years.indexOf(y) >= 0) && !pending.length) opts = { classes: true };
       else {
         const newYears = this.doneYears.filter((y) => this.prevYears.indexOf(y) < 0);
@@ -883,11 +892,11 @@ export function classLockNote(r: IClassLockResult, who: (mail: string) => string
   if (r.unknown.length) parts.push(`반을 알 수 없는 파일 ${r.unknown.length}개는 관리자만 보게 맞췄습니다.`);
   if (r.held && r.held.length)
     parts.push(
-      `파일 권한 기록을 마지막으로 고친 분을 확인하지 못해, 이번에는 학생 정보 파일 ${r.heldFiles || r.held.length}개에서 아무도 빼지 않았습니다. 앱이 전에 넣었을 수 있는 분(${shortList(r.held)})이 아직 열 수 있습니다. 이 화면을 한 번 더 열면 지금 담임·관리자가 아닌 분은 빠집니다. 일부러 넣은 분이면 빠진 뒤 SharePoint의 '액세스 관리'에서 다시 넣어 주세요.`
+      `파일 권한 기록을 마지막으로 고친 분을 확인하지 못해, 이번에는 학생 정보 파일 ${r.heldFiles || r.held.length}개에서 아무도 빼지 않았습니다. 앱이 전에 넣었을 수 있는 분(${shortList(r.held.map(who))})이 아직 열 수 있습니다. 이 화면을 한 번 더 열면 지금 담임·관리자가 아닌 분은 빠집니다. 일부러 넣은 분이면 빠진 뒤 SharePoint의 '액세스 관리'에서 다시 넣어 주세요.`
     );
   if (r.foreign) {
-    // 사람 메일이 '공유 링크·그룹' 목록처럼 읽히지 않게 따로 적는다(R6U-9)
-    const people = r.keptPeople && r.keptPeople.length ? `사람 ${r.keptPeople.length}명(${shortList(r.keptPeople)})` : '';
+    // 사람 메일이 '공유 링크·그룹' 목록처럼 읽히지 않게 따로 적는다(R6U-9). 본문도 '반별로 남은 분'처럼 이름으로(R9U-11)
+    const people = r.keptPeople && r.keptPeople.length ? `사람 ${r.keptPeople.length}명(${shortList(r.keptPeople.map(who))})` : '';
     const what = r.foreignGroups ? `앱이 넣지 않은 공유 링크·그룹이 있${people ? `고, 앱이 넣지 않은 ${people}도 있` : ''}어` : `앱이 넣지 않은 ${people || '사람'}이 있어`;
     parts.push(`학생 정보 파일 ${r.foreign}개에 ${what} 그대로 두었습니다(그분들은 계속 열 수 있음).`);
     if (r.firstKept)

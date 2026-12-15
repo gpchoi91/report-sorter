@@ -14,7 +14,7 @@ import { GRAPH_RUNBOOK_VERSION } from './graphRunbook';
 import { OLD_PAGE_RUNBOOK_VERSION, cleanRunnerMark, cleanTaskConfig, runnerDowngradeText, runnerMarkOf } from './graphRunner';
 import { DEFAULT_CONFIG, IAppSettings } from './config';
 import { LEGACY_STUDENT_PATH, LEGACY_SWITCH_AT, findLegacyEdits, legacyEditText, legacyEditsOf } from './legacyWatch';
-import { IRoleRecord, IRoleVersion, handoverFields, handoverGuessText, handoverState, successorSetter } from './adminRecord';
+import { IRoleRecord, IRoleVersion, handoverFields, handoverGuessText, handoverState, setRoleStore, successorSetter, successorSetterMemo } from './adminRecord';
 
 const status = (s: number): Error => Object.assign(new Error(`e${s}`), { status: s });
 const LOC = { driveId: 'D', path: 'S', folderId: 'F' };
@@ -358,7 +358,7 @@ describe('R8F-2 runnerDowngradeText', () => {
     expect(t).toContain(`v${OLD_PAGE_RUNBOOK_VERSION}로, 이 앱이 마지막으로 준비한 v${NEW}보다 낮습니다`);
     expect(t).toContain('관리자·담당자를 빼고');
     expect(t).toContain("'자동 작업 다시 준비하기'");
-    expect(t).toContain('예전 SharePoint 페이지의 실행기 화면은 쓰지 마세요');
+    expect(t).toContain('예전 버전 화면의 실행기 화면은 쓰지 마세요');
     expect(t).toContain('관리자A');
   });
 
@@ -421,11 +421,11 @@ describe('R8F-3 예전 학생 파일 고침 알아보기', () => {
   it('막대 글: 파일 이름·고친 분·통합 자료에 다시 반영, 없으면 없음', () => {
     expect(legacyEditText([])).toBeUndefined();
     const t = legacyEditText([{ name: OLD_NAME, at: '2026-12-16T00:00:00Z', by: '선생님B' }]) || '';
-    expect(t).toContain(`'${OLD_NAME}'`);
-    expect(t).toContain('(고친 분: 선생님B)');
+    // 파일 이름은 따옴표 없이(화면은 이름을 링크로 보임, R9U-7)
+    expect(t).toContain(`${OLD_NAME}(12/16 00:00, 고친 분 선생님B)`);
     expect(t).toContain("'대진고 학생 통합 자료'");
     expect(t).toContain('다시 반영해 주세요');
-    expect(t).toContain('읽거나 고치지 않으므로');
+    expect(t).toContain('내용은 읽거나 고치지 않습니다');
   });
 
   it('후보 셋(예전 기본 경로·남은 링크·실행기 설정)을 이름·고친 때만 읽고, GET만 보냄', async () => {
@@ -465,5 +465,116 @@ describe('R8F-3 예전 학생 파일 고침 알아보기', () => {
     } as unknown as Graph;
     const e = await findLegacyEdits(fake, DEFAULT_CONFIG, { files: { roster: 'https://l' } } as unknown as IAppSettings, 'D', { driveId: 'D3', itemId: 'R' });
     expect(e.map((x) => x.at)).toEqual(['2026-12-17T00:00:00Z']);
+  });
+});
+
+// ---------------------------------------------------------------- 9회차 g2(같은 가짜 SharePoint·가짜 기록 파일을 씀)
+
+describe('R9C-3 지워진 반 파일이 남은 파일 목록에 영영 남지 않음', () => {
+  afterEach(() => jest.restoreAllMocks());
+  const two = (): { [y: number]: [string, string, IRow[]][] } => ({
+    2026: [
+      ['학생 상세 1-1.xlsx', '1', file11()],
+      ['학생 상세 1-2.xlsx', '2', file12()]
+    ]
+  });
+
+  it('건너뛴 반 파일이 지워진 뒤 모든 학년도를 끝까지 돌면 남은 목록에서 빼고 모두 맞춤 표시', async () => {
+    const fs = fileStore();
+    await lockAllClassFiles(fakeSp(two(), ENS).d, LOC, 2026, ['boss@x'], (g, c) => (c === 2 ? undefined : homeroom(g, c)), fs.marks());
+    expect(fs.file()).toEqual({ v: 1, items: { 'l|1': [7, 8] }, classYears: [2026], classPending: ['l|2'] });
+    // 1-2 파일이 지워짐(폴더에 없음)
+    const f2 = fakeSp({ 2026: [['학생 상세 1-1.xlsx', '1', file11()]] }, ENS);
+    await lockAllClassFiles(f2.d, LOC, 2026, ['boss@x'], homeroom, fs.marks());
+    expect(fs.file()).toEqual({ v: 1, items: { 'l|1': [7, 8] }, classes: true });
+  });
+
+  it('학년도를 끝까지 돌지 못했으면(담임 명단 없음) 남은 파일을 그대로 둠', async () => {
+    const fs = fileStore();
+    await lockAllClassFiles(fakeSp(two(), ENS).d, LOC, 2026, ['boss@x'], (g, c) => (c === 2 ? undefined : homeroom(g, c)), fs.marks());
+    const f2 = fakeSp({ 2026: [['학생 상세 1-1.xlsx', '1', file11()]] }, ENS);
+    const r2 = await lockAllClassFiles(f2.d, LOC, 2026, ['boss@x'], undefined, fs.marks());
+    expect(r2.waitYears).toEqual([2026]);
+    expect(fs.file()).toMatchObject({ classPending: ['l|2'] });
+    expect(fs.file()!.classes).toBeUndefined();
+  });
+
+  it('지워지지 않고 아직 건너뛰는 파일은 남은 목록에 그대로', async () => {
+    const fs = fileStore();
+    const skip2 = (g: number, c: number): string[] | undefined => (c === 2 ? undefined : homeroom(g, c));
+    await lockAllClassFiles(fakeSp(two(), ENS).d, LOC, 2026, ['boss@x'], skip2, fs.marks());
+    await lockAllClassFiles(fakeSp(two(), ENS).d, LOC, 2026, ['boss@x'], skip2, fs.marks());
+    expect(fs.file()).toMatchObject({ classYears: [2026], classPending: ['l|2'] });
+  });
+});
+
+describe('R9C-5 앞 기본 관리자 찾기: 지난 버전을 덜 받기', () => {
+  const NEW = 'new-boss@x';
+  const C = 'admin-c@x';
+  const D = 'admin-d@x';
+  const who = (m: string): { name: string; email: string } => ({ name: m.split('@')[0], email: m });
+  const chain = (rows: [string, boolean][]): { versions: IRoleVersion[]; load: (i: number) => Promise<IRoleRecord | undefined>; loads: number[] } => {
+    const loads: number[] = [];
+    return {
+      loads,
+      versions: rows.map((r, i) => ({ id: String(rows.length - i), by: r[0], at: `2026-11-${String(10 + rows.length - i).padStart(2, '0')}T01:00:00Z` })),
+      load: async (i) => {
+        loads.push(i);
+        return { v: 2, roles: { admins: [who(C), who(D)] }, ids: {}, by: rows[i][0], ...(rows[i][1] ? { successor: who(NEW) } : {}) };
+      }
+    };
+  };
+  const trust = { rec: { v: 2, roles: { admins: [who(C), who(D), who(NEW)] }, ids: {}, successor: who(NEW) } as IRoleRecord, history: [] };
+  const O = { mails: [NEW] };
+  afterEach(() => setRoleStore());
+
+  it('지정 구간이 다시 시작되는 버전을 만나면 그 뒤 버전은 받지 않고 모름', async () => {
+    const c = chain([
+      [NEW, true],
+      [C, true],
+      [C, false],
+      [D, true],
+      [D, false],
+      [C, false],
+      [C, false]
+    ]);
+    expect(await successorSetter(c.versions, c.load, trust, O)).toBeUndefined();
+    expect(c.loads).toEqual([0, 1, 2, 3]);
+  });
+
+  it('같은 버전 목록이면 지난 결과를 기억해 다시 받지 않고, 새 버전이 생기면 다시 봄', async () => {
+    setRoleStore();
+    const rows: [string, boolean][] = [
+      [NEW, true],
+      [D, true],
+      [C, true],
+      [C, false]
+    ];
+    const c1 = chain(rows);
+    expect(await successorSetterMemo(c1.versions, c1.load, trust, O)).toEqual({ guess: C });
+    expect(c1.loads.length).toBe(4);
+    const c2 = chain(rows);
+    expect(await successorSetterMemo(c2.versions, c2.load, trust, O)).toEqual({ guess: C });
+    expect(c2.loads).toEqual([]);
+    const c3 = chain([[NEW, true] as [string, boolean]].concat(rows));
+    expect(await successorSetterMemo(c3.versions, c3.load, trust, O)).toEqual({ guess: C });
+    expect(c3.loads.length).toBe(5);
+  });
+
+  it('읽기 오류는 기억하지 않음', async () => {
+    setRoleStore();
+    const c = chain([
+      [NEW, true],
+      [C, true],
+      [C, false]
+    ]);
+    let fail = true;
+    const load = async (i: number): Promise<IRoleRecord | undefined> => {
+      if (fail) throw status(500);
+      return c.load(i);
+    };
+    expect(await successorSetterMemo(c.versions, load, trust, O)).toBeUndefined();
+    fail = false;
+    expect(await successorSetterMemo(c.versions, load, trust, O)).toEqual({ guess: C });
   });
 });

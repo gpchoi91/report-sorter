@@ -3,7 +3,7 @@ export function inTeamsDesktop(ua: string = typeof navigator !== 'undefined' ? n
   return /\bTeams\//i.test(ua) || (/Electron\//i.test(ua) && /Teams/i.test(ua));
 }
 
-export const DOWNLOAD_HINT = '내려받기가 시작되지 않으면 Teams 데스크톱 앱이 내려받기를 막았을 수 있습니다. 이 앱을 브라우저(웹 Teams나 SharePoint)에서 열어 다시 받아 주세요.';
+export const DOWNLOAD_HINT = '내려받기가 시작되지 않으면 Teams 데스크톱 앱이 내려받기를 막았을 수 있습니다. 이 앱을 브라우저에서 웹 Teams나 앱 주소(https://gpchoi91.github.io/report-sorter/)로 열어 다시 받아 주세요.';
 
 /** 내려받기 안내 상자 id(한 번에 하나만) */
 export const DOWNLOAD_NOTE_ID = 'rs-download-note';
