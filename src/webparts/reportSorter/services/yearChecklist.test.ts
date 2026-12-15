@@ -588,7 +588,7 @@ describe('2.4.x 2회차 인수인계: 1~2회차에 바뀐 내용이 체크리스
     const api = all('apiServer');
     ['daejin-rs-api', 'rs-report-sorter', '내 키 보기·지우기', 'lastUsedAt', 'admin-keys-reconcile', 'fix: true', 'RS_TOKEN_KEY', 'Asia/Seoul', '장치 코드'].forEach((w) => expect(api).toContain(w));
     const d = all('deploy');
-    ['AZURE_FUNCTIONAPP_NAME_TEST', 'AZURE_API_URL_TEST', 'RS_SMOKE_KEY_TEST', 'rs-api', 'main', 'Required reviewers', 'API 서버(피클·Claude 연결)도 같은 버전으로 다시 올리기'].forEach((w) => expect(d).toContain(w));
+    ['AZURE_FUNCTIONAPP_NAME_TEST', 'AZURE_API_URL_TEST', 'RS_SMOKE_KEY_TEST', 'rs-api', 'main', 'Required reviewers', 'API 서버는 그대로 두기'].forEach((w) => expect(d).toContain(w));
     const c = all('connector');
     ['/setup/callback', '공용 클라이언트 흐름 허용', 'RS_MCP_REDIRECTS'].forEach((w) => expect(c).toContain(w));
     // 통합 전환 ②: API 시험은 테스트 함수 앱(없으면 내 컴퓨터)

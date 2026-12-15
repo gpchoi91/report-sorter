@@ -8,16 +8,16 @@ import { join } from 'path';
 import { AddressInfo } from 'net';
 import { createHmac } from 'crypto';
 import { hashKey, newApiKey, newTokenKey, roleOfKey, seal, tokenKeyFrom, unseal } from '../src/secret';
-import { DirStore, parseConnectionString, sharedKeySignature } from '../src/blob';
+import { BlobStore, DirStore, parseConnectionString, sharedKeySignature, storeError } from '../src/blob';
 import { KeyBook } from '../src/keys';
 import { API_VERSION, Limiter, clientIp, createServer } from '../src/server';
 import { createHash } from 'crypto';
-import { OPS, TEACHER_KEY_OPS, choiceArgs, opAllowed, findOp, decodeFiles, parseClass, pickHomeroom, pickStudents, reportMatrix, gridRows, UPLOAD_BODY_MAX, rosterFromLog, writableYears, checkWritableYear, scanMine } from '../src/ops';
-import { guideText, setupHtml } from '../src/pages';
+import { OPS, TEACHER_KEY_OPS, choiceArgs, opAllowed, findOp, decodeFiles, parseClass, pickHomeroom, pickStudents, reportMatrix, gridRows, UPLOAD_BODY_MAX, rosterFromLog, writableYears, checkWritableYear, ITEM_ID_RE, LIST_LIMIT_MAX } from '../src/ops';
+import { guideText, setupDoneHtml, setupHtml } from '../src/pages';
 import { LOOKUP_LANES, classRoster } from '../src/classRoster';
 import type { ILogRow } from '../../src/webparts/reportSorter/services/activities';
 import { toolsOf } from '../src/mcp';
-import { DATA_ERROR_TTL_MS, buildCtx, dataTtl, featureOpen, forgetAppData, ICtx, needRoster } from '../src/context';
+import { DATA_ERROR_TTL_MS, GENERIC_ERROR, SETTINGS_CHECK_MS, buildCtx, dataTtl, featureOpen, forgetAppData, ICtx, needRoster, publicError } from '../src/context';
 import type { IAppConfig, IAppData } from '../../src/webparts/reportSorter/services/config';
 import { isoDate, isoMonth } from '../../src/webparts/reportSorter/services/dates';
 import { currentSchoolYear } from '../../src/webparts/reportSorter/services/classify';
@@ -624,10 +624,12 @@ test('통합 자료 오류가 든 결과는 30초만 쓰고, 503을 알린 뒤�
   const good = { settings: {}, students: [{ grade: 1, cls: 1, num: 1, name: '가' }], homerooms: [], me } as unknown as IAppData;
   let n = 0;
   let next = bad;
-  const load = async (): Promise<IAppData> => {
+  const load0 = async (): Promise<IAppData> => {
     n++;
     return next;
   };
+  // 설정 파일 다시 보기·사람별 상태 맞추기는 가짜로(진짜 Graph로 나가지 않게)
+  const load = { load: load0, peek: async () => undefined, reinit: async () => undefined };
   const tokens = { getToken: async () => 't' } as never;
   const cfg = {} as IAppConfig;
   const realNow = Date.now;
@@ -742,7 +744,7 @@ test('room-book: 한국 시각으로 지난 날·지난 교시를 거부하고, 
       graph,
       myName: '가상선생',
       myEmail: 't@x.kr',
-      data: { settingsLoc: { driveId: 'd', siteId: 's' }, settings: { rooms: { list: [{ id: 'r1', name: '과학실' }], periodEnds: ['09:40', '10:40'] } } }
+      data: { me: { id: 'u1' }, settingsLoc: { driveId: 'd', siteId: 's' }, settings: { rooms: { list: [{ id: 'r1', name: '과학실' }], periodEnds: ['09:40', '10:40'] } } }
     } as unknown as ICtx;
     const book = (args: Record<string, unknown>): Promise<unknown> => findOp('room-book')!.run(ctx, { room: 'r1', period: 1, what: '실험', ...args });
     // 한국 2026-12-14(월) 00:30
@@ -1102,14 +1104,17 @@ test('내 키 보기·지우기: 로그인한 본인 키만(A-11·R1U)', async (
   });
 });
 
-test('같은 쓰기를 거듭 보내면 한 번만(도는 중·Idempotency-Key, A-13)', async () => {
+test('같은 쓰기 다시 보내기: Idempotency-Key가 있을 때만 하나로, 다른 내용에 같은 키는 422, 504 뒤 다시 보내면 앞 결과(A-13·R2C-14)', async () => {
   let n = 0;
+  let slow = 80;
   await serve(
     {
       runOp: async (_r, _h, op) => {
         if (op === 'send-chat') {
           n++;
-          await new Promise((r) => setTimeout(r, 80));
+          const mine = n;
+          await new Promise((r) => setTimeout(r, slow));
+          return { n: mine };
         }
         return { n };
       }
@@ -1117,17 +1122,39 @@ test('같은 쓰기를 거듭 보내면 한 번만(도는 중·Idempotency-Key, 
     async (base, book) => {
       const { key } = await book.create({ role: 'teacher', email: 'me@x', name: '가상선생', refreshToken: 'rt' });
       const body = { to: ['a@x'], text: '안녕' };
-      const [a, b] = await Promise.all([j(post(`${base}/v1/ops/send-chat`, body, key)), j(post(`${base}/v1/ops/send-chat`, { text: '안녕', to: ['a@x'] }, key))]);
-      assert.equal(n, 1);
-      assert.deepEqual(a.body.result, b.body.result);
-      // 끝난 뒤 같은 요청은 새 작업(사람이 일부러 다시 보냄)
-      await j(post(`${base}/v1/ops/send-chat`, body, key));
+      // 키 없이 같은 값을 동시에 두 번: 일부러 두 번 보낸 것일 수 있어 두 번 한다
+      await Promise.all([j(post(`${base}/v1/ops/send-chat`, body, key)), j(post(`${base}/v1/ops/send-chat`, { text: '안녕', to: ['a@x'] }, key))]);
       assert.equal(n, 2);
-      const idem = (): Promise<Response> =>
-        fetch(`${base}/v1/ops/send-chat`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}`, 'Idempotency-Key': 'k-1' }, body: JSON.stringify(body) });
-      await idem();
-      await idem();
+      const idem = (k: string, b: unknown = body): Promise<{ status: number; body: Record<string, unknown> }> =>
+        j(fetch(`${base}/v1/ops/send-chat`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}`, 'Idempotency-Key': k }, body: JSON.stringify(b) }));
+      // 같은 Idempotency-Key: 도는 중이어도, 끝난 뒤에도 한 번만
+      const [a, b] = await Promise.all([idem('k-1'), idem('k-1')]);
       assert.equal(n, 3);
+      assert.deepEqual(a.body.result, b.body.result);
+      assert.deepEqual((await idem('k-1')).body.result, a.body.result);
+      assert.equal(n, 3);
+      // 같은 키를 다른 내용에: 앞 결과를 엉뚱하게 주지 않고 422
+      const other = await idem('k-1', { to: ['b@x'], text: '다른 글' });
+      assert.equal(other.status, 422);
+      assert.match(String(other.body.error), /Idempotency-Key/);
+      assert.equal(n, 3);
+      // 시간 한도(504)로 결과를 못 받은 요청은 같은 값으로 다시 보내면 새로 하지 않고 앞 결과
+      const saved = process.env.RS_OP_TIMEOUT_MS;
+      process.env.RS_OP_TIMEOUT_MS = '30';
+      slow = 120;
+      try {
+        const late = await j(post(`${base}/v1/ops/send-chat`, { to: ['c@x'], text: '늦음' }, key));
+        assert.equal(late.status, 504);
+        assert.equal(n, 4);
+        await new Promise((r) => setTimeout(r, 150));
+        const again = await j(post(`${base}/v1/ops/send-chat`, { to: ['c@x'], text: '늦음' }, key));
+        assert.equal(again.status, 200);
+        assert.deepEqual(again.body.result, { n: 4 });
+        assert.equal(n, 4);
+      } finally {
+        if (saved === undefined) delete process.env.RS_OP_TIMEOUT_MS;
+        else process.env.RS_OP_TIMEOUT_MS = saved;
+      }
     }
   );
 });
@@ -1174,25 +1201,6 @@ test('비밀번호 바꾸기 학생 고르기는 acctFound 표시를 잃지 않�
   assert.equal(p.filter((s) => s.acctFound).length, 1);
 });
 
-test('회람·투표 내 것 찾기: 10개씩 읽고, 찾을 만큼 찾으면 멈추고, 실패 수를 셈(M-10)', async () => {
-  const folders = Array.from({ length: 35 }, (_, i) => ({ id: String(i), name: `f${i}` })) as never[];
-  let reads = 0;
-  const r = await scanMine(
-    folders,
-    async (f: { id: string }) => {
-      reads++;
-      if (f.id === '3') throw new Error('x');
-      return Number(f.id);
-    },
-    (x: number) => x % 2 === 0,
-    5
-  );
-  assert.deepEqual(r.items.map((i) => i.x), [0, 2, 4, 6, 8]);
-  assert.equal(reads, 10);
-  assert.equal(r.failed, 1);
-  assert.equal(r.more, true);
-});
-
 test('반 명단 계정 찾기: 동시에 5건까지, 실패는 notes에 따로(C-5)', async () => {
   let now = 0;
   let peak = 0;
@@ -1218,4 +1226,466 @@ test('반 명단 계정 찾기: 동시에 5건까지, 실패는 notes에 따로(
   assert.equal(r.list.length, 12);
   assert.equal(r.list.find((s) => s.num === 2)!.acctFound, true);
   assert.ok(r.notes.some((n) => /1명에서 실패/.test(n)), r.notes.join(' / '));
+});
+
+// ── 3회차(API: A-16, R2C-9~20, M-18·19·37·44, R2U-18·23, R1U-19) ──
+
+type Status = Error & { status?: number };
+const failsWith = (code: number, re?: RegExp) => (e: Status): boolean => e.status === code && (!re || re.test(e.message));
+
+/** 메모리 속 가짜 드라이브(앱 설정 폴더 'S'). 앱 저장소(PollStore·CircularStore·RoomStore)를 진짜로 돌린다 */
+class FakeDrive {
+  public files = new Map<string, { id: string; text: string; etag: number }>();
+  public folders = new Set<string>();
+  public calls: string[] = [];
+  public sent: { to: string; html: string; importance?: string }[] = [];
+  /** 이미 있는 1:1 대화(recent: 최근 목록에도 보임) */
+  public chats: { id: string; userId: string; recent: boolean }[] = [];
+  private n = 0;
+  constructor(public users: { id: string; displayName: string; mail: string; userPrincipalName: string }[] = []) {}
+  public put(path: string, value: unknown): void {
+    const parts = path.split('/');
+    for (let i = 1; i < parts.length; i++) this.folders.add(parts.slice(0, i).join('/'));
+    const prev = this.files.get(path);
+    this.files.set(path, { id: prev ? prev.id : `i${++this.n}`, text: typeof value === 'string' ? value : JSON.stringify(value), etag: (prev ? prev.etag : 0) + 1 });
+  }
+  public json(path: string): Record<string, unknown> | undefined {
+    const f = this.files.get(path);
+    return f ? JSON.parse(f.text) : undefined;
+  }
+  private item(path: string): Record<string, unknown> | undefined {
+    const f = this.files.get(path);
+    const name = path.split('/').pop();
+    if (f) return { id: f.id, name, eTag: `"e${f.etag}"`, lastModifiedDateTime: '2026-12-01T00:00:00Z', file: {} };
+    if (this.folders.has(path)) return { id: `dir:${path}`, name, folder: {}, webUrl: `https://x/${encodeURI(path)}` };
+    return undefined;
+  }
+  private pathOfId(id: string): string | undefined {
+    if (id.startsWith('dir:')) return id.slice(4);
+    for (const [p, f] of this.files) if (f.id === id) return p;
+    return undefined;
+  }
+  public async getItemByPath(_d: string, path: string): Promise<unknown> {
+    return this.item(path);
+  }
+  public async listChildren(_d: string, id: string): Promise<unknown[]> {
+    const dir = this.pathOfId(id) as string;
+    this.calls.push(`list ${dir}`);
+    const kids = new Set<string>();
+    for (const p of [...this.files.keys(), ...this.folders]) if (p.startsWith(`${dir}/`) && p.slice(dir.length + 1).indexOf('/') < 0) kids.add(p);
+    return [...kids].map((p) => this.item(p));
+  }
+  public async downloadItem(it: { id: string }): Promise<ArrayBuffer> {
+    const p = this.pathOfId(it.id) as string;
+    this.calls.push(`read ${p}`);
+    return new TextEncoder().encode(this.files.get(p)!.text).buffer as ArrayBuffer;
+  }
+  public async download(_d: string, path: string): Promise<ArrayBuffer> {
+    const f = this.files.get(path);
+    if (!f) throw Object.assign(new Error('itemNotFound'), { status: 404 });
+    return new TextEncoder().encode(f.text).buffer as ArrayBuffer;
+  }
+  public async upload(_d: string, path: string, buf: ArrayBuffer, mode?: string): Promise<unknown> {
+    if (mode === 'fail' && this.files.has(path)) throw Object.assign(new Error('nameAlreadyExists'), { status: 409 });
+    this.calls.push(`write ${path}`);
+    this.put(path, new TextDecoder().decode(buf));
+    return this.item(path);
+  }
+  public async call<T>(method: string, url: string, body?: unknown, headers?: Record<string, string>): Promise<T> {
+    this.calls.push(`${method} ${url}`);
+    const m = /^\/drives\/[^/]+\/items\/([^/]+)\/content$/.exec(url);
+    if (method === 'PUT' && m) {
+      const p = this.pathOfId(m[1]) as string;
+      const f = this.files.get(p)!;
+      if (headers && headers['If-Match'] && headers['If-Match'] !== `"e${f.etag}"`) throw Object.assign(new Error('changed'), { status: 412 });
+      this.put(p, new TextDecoder().decode(body as ArrayBuffer));
+      return this.item(p) as T;
+    }
+    if (method === 'GET' && url.startsWith('/me/chats'))
+      return { value: this.chats.filter((c) => c.recent).map((c) => ({ id: c.id, chatType: 'oneOnOne', members: [{ userId: 'me-id' }, { userId: c.userId }] })) } as T;
+    if (method === 'GET' && url.startsWith('/chats/')) {
+      if (url.indexOf('/messages') >= 0) return { value: [] } as T;
+      const id = decodeURIComponent(url.slice('/chats/'.length));
+      if (this.chats.some((c) => c.id === id)) return { id, chatType: 'oneOnOne' } as T;
+      throw Object.assign(new Error('NotFound'), { status: 404 });
+    }
+    throw new Error(`흉내 내지 않은 요청: ${method} ${url}`);
+  }
+  public async listGroupUsers(): Promise<unknown[]> {
+    return this.users;
+  }
+  public async sendOneOnOne(_me: string, to: string, html: string, _a?: unknown, importance?: string): Promise<void> {
+    if (to === 'fail-id') throw Object.assign(new Error('Forbidden: chat blocked by policy'), { status: 403 });
+    this.sent.push({ to, html, importance });
+  }
+  public async findUser(email?: string): Promise<{ id: string } | undefined> {
+    const u = this.users.find((x) => x.mail === email);
+    return u ? { id: u.id } : undefined;
+  }
+}
+
+const person = (id: string, displayName: string, mail: string): { id: string; displayName: string; mail: string; userPrincipalName: string } => ({ id, displayName, mail, userPrincipalName: mail });
+let fakeGroup = 0;
+/** 가짜 드라이브 위의 작업 문맥(나: me@x.kr). 선생님 명단은 묶음마다 다른 그룹 주소로(명단 기억이 섞이지 않게) */
+function driveCtx(drive: FakeDrive, o: { admin?: boolean; keyRole?: 'admin' | 'teacher'; settings?: Record<string, unknown> } = {}): ICtx {
+  return {
+    keyRole: o.keyRole || 'teacher',
+    graph: drive,
+    cfg: {},
+    data: {
+      me: { id: 'me-id', displayName: '가상나', mail: 'me@x.kr', userPrincipalName: 'me@x.kr' },
+      settings: { teacherSource: { groups: [{ mail: `g${++fakeGroup}@x.kr` }] }, ...(o.settings || {}) },
+      settingsLoc: { driveId: 'd', path: 'S' },
+      students: [],
+      homerooms: []
+    },
+    myName: '가상나',
+    myEmail: 'me@x.kr',
+    access: { admin: !!o.admin, myClasses: [], myHomerooms: [], classChange: false, duty: false, m365: false, training: false }
+  } as unknown as ICtx;
+}
+const runOp = (name: string, ctx: ICtx, args: Record<string, unknown> = {}): Promise<unknown> => findOp(name)!.run(ctx, args);
+/** 오늘부터 8일 넘게 뒤의 평일(YYYY-MM-DD, 한국 시각) */
+function laterWeekday(): string {
+  const d = new Date(`${isoDate()}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + 8);
+  while (d.getUTCDay() === 0 || d.getUTCDay() === 6) d.setUTCDate(d.getUTCDate() + 1);
+  return d.toISOString().slice(0, 10);
+}
+const mondayIso = (day: string): string => {
+  const d = new Date(`${day}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7));
+  return d.toISOString().slice(0, 10);
+};
+
+test('오류 글: ApiError·앱 한국어는 그대로, 저장소 속사정·영어 원문·TypeError는 쉬운 말(R2U-18·R1U-19)', () => {
+  assert.equal(publicError(Object.assign(new Error('그 칸에 예약이 없습니다.'), { status: 404 })), '그 칸에 예약이 없습니다.');
+  assert.equal(publicError(storeError('저장소가 버전 표시(ETag)를 주지 않았습니다.')), GENERIC_ERROR);
+  assert.equal(publicError(new TypeError("Cannot read properties of undefined (reading 'id')")), GENERIC_ERROR);
+  assert.equal(publicError(new Error('boom'), '보내지 못했습니다.'), '보내지 못했습니다.');
+  const busy = publicError(Object.assign(new Error('Request failed with status 429'), { status: 429 }));
+  assert.doesNotMatch(busy, /Request failed/);
+  assert.match(busy, /[가-힣]/);
+});
+
+test('서버: 키 만들기 끝 화면·작업의 내부 오류는 원문 대신 쉬운 말, 명단 거절 같은 안내는 그대로(R1U-19·R2U-18)', async () => {
+  let boom: Error = storeError('저장소에 쓰지 못했습니다(503).');
+  await serve(
+    {
+      redeemCode: async () => ({ access_token: 'x.e30.y', refresh_token: 'rt', expires_in: 3600 }),
+      checkCreator: async () => {
+        throw boom;
+      },
+      runOp: async () => {
+        throw new TypeError('x is not a function');
+      }
+    },
+    async (base, book) => {
+      const p = await browserLogin(base);
+      assert.equal(p.key, undefined);
+      assert.match(p.html, /키를 만들지 못했습니다\. 잠시 뒤에 처음부터 다시 해 주세요\./);
+      assert.doesNotMatch(p.html, /503|저장소에 쓰지/);
+      boom = Object.assign(new Error('앱 선생님 명단에 있는 계정만 키를 만들 수 있습니다.'), { status: 403 });
+      const q = await browserLogin(base);
+      assert.match(q.html, /명단에 있는 계정만/);
+      const { key } = await book.create({ role: 'teacher', email: 'me@x', name: '가상선생', refreshToken: 'rt' });
+      const r = await getOp(base, key, 'meals');
+      assert.equal(r.status, 500);
+      assert.equal(r.body.error, GENERIC_ERROR);
+    }
+  );
+});
+
+test('앱 자료: 사람별로 기억해 번갈아 와도 다시 읽지 않고, 바뀐 분의 개인 상태만 맞추며, 기능 끄기는 1분 안에 반영(A-16)', async () => {
+  const realNow = Date.now;
+  let now = 5_000_000;
+  Date.now = () => now;
+  const loads: string[] = [];
+  const reinits: string[] = [];
+  let peeks = 0;
+  let current = 'a';
+  let features: Record<string, unknown> = { rooms: { mode: 'all' } };
+  const dataOf = (who: string): IAppData =>
+    ({ settings: { features }, students: [], homerooms: [], settingsLoc: {}, me: { id: who, displayName: who, userPrincipalName: `${who}@x`, mail: `${who}@x` } }) as unknown as IAppData;
+  const parts = {
+    load: async (): Promise<IAppData> => {
+      loads.push(current);
+      return dataOf(current);
+    },
+    peek: async (): Promise<IAppData['settings']> => {
+      peeks++;
+      return { features } as unknown as IAppData['settings'];
+    },
+    reinit: async (_g: unknown, d: IAppData): Promise<void> => {
+      reinits.push(d.me.id);
+    }
+  };
+  const ctxOf = (who: string): Promise<ICtx> => {
+    current = who;
+    return buildCtx('teacher', who, { getToken: async () => 't' } as never, {} as IAppConfig, parts);
+  };
+  try {
+    forgetAppData();
+    await ctxOf('a');
+    await ctxOf('b');
+    await ctxOf('a');
+    await ctxOf('b');
+    assert.deepEqual(loads, ['a', 'b'], '두 분이 번갈아 와도 한 번씩만 읽음');
+    assert.deepEqual(reinits, ['a', 'b'], '꺼낼 때 그분의 개인 설정·사용 기록 이름을 맞춤');
+    now += 30_000;
+    await ctxOf('b');
+    assert.equal(peeks, 0, '1분 안에는 설정 파일을 다시 보지 않음');
+    features = { rooms: { mode: 'admin' } };
+    now += SETTINGS_CHECK_MS;
+    const c = await ctxOf('b');
+    assert.equal(peeks, 1);
+    assert.deepEqual(loads, ['a', 'b', 'b'], '기능 설정이 바뀌어 다시 읽음');
+    assert.equal(featureOpen(c, 'rooms'), false);
+    now += SETTINGS_CHECK_MS + 1;
+    await ctxOf('b');
+    assert.equal(peeks, 2);
+    assert.equal(loads.length, 3, '설정이 그대로면 다시 읽지 않음');
+  } finally {
+    Date.now = realNow;
+    forgetAppData();
+  }
+});
+
+test('권한: 메일과 로그인 이름(UPN)이 다른 M365·연수 담당자도 API에서 담당자로(R2C-15)', async () => {
+  try {
+    forgetAppData();
+    const data = {
+      settings: { m365: { managers: [{ name: '가상', email: 'upn@x' }] }, training: { depts: { d1: { name: '교무' } }, managers: { d1: [{ name: '가상', email: 'upn@x' }] } } },
+      students: [],
+      homerooms: [],
+      settingsLoc: {},
+      me: { id: 'u', displayName: '가상', mail: 'mail@x', userPrincipalName: 'upn@x' }
+    } as unknown as IAppData;
+    const parts = { load: async (): Promise<IAppData> => data, peek: async () => undefined, reinit: async () => undefined };
+    const c = await buildCtx('teacher', 'r2c15', { getToken: async () => 't' } as never, {} as IAppConfig, parts);
+    assert.equal(c.myEmail, 'mail@x');
+    assert.equal(c.access.m365, true);
+    assert.equal(c.access.training, true);
+  } finally {
+    forgetAppData();
+  }
+});
+
+test('키 맞추기(fix): 파일 목록을 읽은 뒤 새로 만든 키를 빈 줄로 보고 빼지 않음(R2C-10)', async () => {
+  const st = store();
+  const tok = tk();
+  const plain = new KeyBook(st, tok);
+  await plain.create({ role: 'teacher', email: 'old@x', name: '예전선생', refreshToken: 'rt' });
+  let made: { key: string; info: { id: string } } | undefined;
+  const racing: IStore = {
+    get: (n) => st.get(n),
+    put: (n, t) => st.put(n, t),
+    remove: (n) => st.remove(n),
+    getTagged: (n) => st.getTagged(n),
+    putIf: (n, t, e) => st.putIf(n, t, e),
+    list: async (p) => {
+      const r = await st.list(p);
+      // 목록을 읽은 바로 뒤에 다른 요청이 키를 만듦(기록 → 목록 순서)
+      if (!made) made = await plain.create({ role: 'teacher', email: 'new@x', name: '새선생', refreshToken: 'rt' });
+      return r;
+    }
+  };
+  const r = await new KeyBook(racing, tok).reconcile(true);
+  assert.deepEqual(r.dangling, []);
+  assert.ok((await plain.list()).some((k) => k.id === made!.info.id), '새 키가 목록에 남음');
+  assert.ok(await plain.find(made!.key));
+});
+
+test('내 키 보기: 메일과 로그인 이름이 다른 분도 oid 없는 옛 키를 찾고, 찾으면 oid를 채움(R2C-11)', async () => {
+  const book = new KeyBook(store(), tk());
+  const old = await book.create({ role: 'teacher', email: 'mail@x', name: '가상', refreshToken: 'rt' });
+  await book.create({ role: 'teacher', email: 'other@x', name: '다른분', refreshToken: 'rt' });
+  assert.equal((await book.ownedBy({ email: 'upn@x', oid: 'oid-9' })).length, 0, '로그인 이름만으로는 옛 키를 못 찾음');
+  const mine = await book.ownedBy({ email: 'upn@x', oid: 'oid-9', aliases: ['upn@x', 'mail@x'] });
+  assert.deepEqual(mine.map((k) => k.id), [old.info.id]);
+  assert.equal((await book.list()).find((k) => k.id === old.info.id)!.oid, 'oid-9', '목록에 oid를 채움');
+  assert.equal((await book.find(old.key))!.record.oid, 'oid-9', '기록에도 oid를 채움');
+  assert.deepEqual((await book.ownedBy({ email: 'upn@x', oid: 'oid-9' })).map((k) => k.id), [old.info.id], '다음부터는 oid로');
+  assert.equal((await book.ownedBy({ email: 'mail@x', oid: 'oid-other' })).length, 0, '다른 분 oid로는 메일이 같아도 안 보임');
+});
+
+test('OAuth 코드: 쓴 표시는 지우지 않아, 코드 파일이 늦게 지워져도 같은 코드로 키를 하나 더 받지 못함(R2C-9)', async () => {
+  const st = store();
+  // 코드 파일 지우기가 늦는(또는 실패한) 저장소
+  const slow: IStore = {
+    get: (n) => st.get(n),
+    put: (n, t) => st.put(n, t),
+    remove: async (n) => (/^oauth-codes\/[^/]+(?<!\.used)\.json$/.test(n) ? undefined : st.remove(n)),
+    getTagged: (n) => st.getTagged(n),
+    putIf: (n, t, e) => st.putIf(n, t, e),
+    list: (p) => st.list(p)
+  };
+  const key = tk();
+  const srv = createServer({ store: slow, tokenKey: key, auth: { tenantId: 't', clientId: 'c' }, hooks: realPathHooks({ admin: false, roster: true }) });
+  await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+  try {
+    const base = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`;
+    // connectFlow 안에서 같은 코드를 두 번 바꾸고, 두 번째는 invalid_grant인지 확인한다
+    const f = await connectFlow(base, 'teacher');
+    assert.ok(f.token);
+    assert.ok(await st.get(`oauth-codes/${f.code}.json`), '코드 파일은 아직 남아 있음(지우기가 늦음)');
+    assert.ok(await st.get(`oauth-codes/${f.code}.used.json`), "'썼음' 표시가 남음");
+    assert.equal((await new KeyBook(st, key).list()).length, 1, '키는 하나만');
+  } finally {
+    srv.close();
+  }
+});
+
+test('Blob 조건부 쓰기: 다시 시도한 끝의 409라도 지금 내용이 내가 쓴 것이면 성공, 남의 것이면 실패(R2C-9)', async () => {
+  const realFetch = globalThis.fetch;
+  const fake = (other?: string): typeof fetch => {
+    let puts = 0;
+    let stored: string | undefined;
+    return (async (u: string, init: { method: string; body?: Uint8Array }) => {
+      if (init.method === 'PUT' && String(u).indexOf('restype=container') >= 0) return new Response('', { status: 201 });
+      if (init.method === 'PUT') {
+        puts++;
+        if (puts === 1) {
+          if (!other) stored = Buffer.from(init.body as Uint8Array).toString('utf8');
+          // 저장은 됐지만(또는 남이 먼저 씀) 응답이 끊김
+          throw new Error('socket hang up');
+        }
+        return new Response('', { status: 409 });
+      }
+      const text = other || stored;
+      return text === undefined ? new Response('', { status: 404 }) : new Response(text, { status: 200, headers: { etag: '"1"' } });
+    }) as unknown as typeof fetch;
+  };
+  try {
+    globalThis.fetch = fake();
+    assert.equal(await new BlobStore('acct', 'c', Buffer.from('k').toString('base64')).putIf('oauth-codes/a.used.json', 'mine-123', null), true);
+    globalThis.fetch = fake('someone-else');
+    assert.equal(await new BlobStore('acct', 'c', Buffer.from('k').toString('base64')).putIf('oauth-codes/b.used.json', 'mine-456', null), false);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('투표 보기가 없으면 이상한 범위 안내 대신 까닭(R2C-19)', () => {
+  assert.throws(() => choiceArgs({ c: [0] }, 'c', 0, false), failsWith(409, /보기가 없습니다/));
+});
+
+test('회람·투표 id 모양 확인과 목록 개수 한도(M-37)', async () => {
+  assert.ok(ITEM_ID_RE.test('20261214-093005-kim.a-x7k'));
+  for (const bad of ['../설정', '20261214-093005-a/../../b', 'x', '20261214-093005-..', '20261214-093005-a%2F'])
+    await assert.rejects(runOp('poll-vote', driveCtx(new FakeDrive()), { id: bad, choices: [0] }), failsWith(400, /id 모양이 아닙니다/), bad);
+  await assert.rejects(runOp('circular-confirm', driveCtx(new FakeDrive()), { id: '../../권한' }), failsWith(400));
+  const d = new FakeDrive();
+  for (let i = 0; i < 70; i++) {
+    const id = `20261${String(100 + i).slice(1)}-090000-kim`;
+    d.put(`S/회람/${id}/회람.json`, { id, title: `t${i}`, body: '', by: '김', byEmail: 'kim@x.kr', at: '', to: [{ name: '나', email: 'me@x.kr' }], files: [] });
+  }
+  assert.equal(((await runOp('circulars', driveCtx(d), { limit: 1000 })) as unknown[]).length, LIST_LIMIT_MAX);
+  assert.equal(((await runOp('circulars', driveCtx(d), {})) as unknown[]).length, 20);
+});
+
+test('회람 목록: 남의 회람이 많아도 나에게 온·내가 보낸 회람을 찾음(circulars, M-10)', async () => {
+  const d = new FakeDrive();
+  const circ = (id: string, to: string, byEmail = 'kim@x.kr'): void =>
+    d.put(`S/회람/${id}/회람.json`, { id, title: id, body: '', by: '김', byEmail, at: '', to: [{ name: to, email: to }], files: [] });
+  for (let i = 0; i < 30; i++) circ(`20261214-1000${String(i).padStart(2, '0')}-kim`, 'other@x.kr');
+  circ('20261201-090000-kim', 'me@x.kr');
+  circ('20261130-090000-me', 'other@x.kr', 'me@x.kr');
+  d.put('S/회람/20261201-090000-kim/확인 me@x.kr.json', { email: 'me@x.kr', at: '' });
+  const r = (await runOp('circulars', driveCtx(d), { limit: 5 })) as { id: string; sentByMe: boolean; confirmedByMe: boolean }[];
+  assert.deepEqual(r.map((x) => x.id), ['20261201-090000-kim', '20261130-090000-me']);
+  assert.equal(r[0].confirmedByMe, true);
+  assert.equal(r[1].sentByMe, true);
+});
+
+test('투표 목록: 남의 투표가 많아도 내 것을 찾고, 내 응답·결과(볼 수 있을 때만)를 채움(polls, M-6·M-10)', async () => {
+  const d = new FakeDrive();
+  const poll = (id: string, to: string[], extra: Record<string, unknown> = {}): void =>
+    d.put(`S/투표/${id}/투표.json`, { id, question: id, options: ['가', '나'], multi: false, anonymous: false, showResults: false, by: '김', byEmail: 'kim@x.kr', byId: 'k', at: '', to: to.map((e) => ({ name: e, email: e })), ...extra });
+  for (let i = 0; i < 30; i++) poll(`20261214-1000${String(i).padStart(2, '0')}-kim`, ['other@x.kr']);
+  poll('20261201-090000-kim', ['me@x.kr', 'other@x.kr'], { showResults: true });
+  poll('20261130-090000-kim', ['me@x.kr']);
+  d.put('S/투표/20261201-090000-kim/응답 me@x.kr.json', { email: 'me@x.kr', choices: [1], at: '' });
+  d.put('S/투표/20261201-090000-kim/응답 other@x.kr.json', { email: 'other@x.kr', choices: [1], at: '' });
+  d.put('S/투표/20261130-090000-kim/응답 me@x.kr.json', { email: 'me@x.kr', choices: [0], at: '' });
+  const r = (await runOp('polls', driveCtx(d), { limit: 5 })) as { id: string; voted: boolean; myChoices?: number[]; tally?: { counts: number[] } }[];
+  assert.deepEqual(r.map((x) => x.id), ['20261201-090000-kim', '20261130-090000-kim']);
+  assert.deepEqual(r[0].myChoices, [1], '내가 고른 보기');
+  assert.deepEqual(r[0].tally!.counts, [0, 2], '결과 공개 투표에 응답했으면 결과');
+  assert.deepEqual(r[1].myChoices, [0]);
+  assert.equal(r[1].tally, undefined, '결과를 공개하지 않은 투표는 결과 없음');
+  assert.equal(d.calls.indexOf('read S/투표/20261130-090000-kim/응답 me@x.kr.json') >= 0, true);
+});
+
+test('채팅 보내기: 같은 분 한 번만, 나 자신은 빼고, "true"도 중요 표시, 크기는 보내기 전에, 실패 까닭은 쉬운 말(M-18)', async () => {
+  const users = [person('me-id', '가상나', 'me@x.kr'), person('u-kim', '김가상', 'kim@x.kr'), person('fail-id', '박가상', 'park@x.kr')];
+  const d = new FakeDrive(users);
+  const r = (await runOp('send-chat', driveCtx(d), { to: ['kim@x.kr', '김가상', 'me@x.kr'], text: '안녕\n하세요', important: 'true' })) as { sent: string[]; failed: unknown[]; note?: string };
+  assert.equal(d.sent.length, 1);
+  assert.equal(d.sent[0].to, 'u-kim');
+  assert.equal(d.sent[0].importance, 'high');
+  assert.equal(d.sent[0].html, '안녕<br>하세요');
+  assert.match(String(r.note), /나 자신/);
+  await assert.rejects(runOp('send-chat', driveCtx(d), { to: ['me@x.kr'], text: '메모' }), failsWith(400, /나 자신에게는/));
+  await assert.rejects(runOp('send-chat', driveCtx(d), { to: ['kim@x.kr'], text: '가'.repeat(60000) }), failsWith(413, /너무 깁니다/));
+  assert.equal(d.sent.length, 1, '너무 긴 글은 아무에게도 보내지 않음');
+  const f = (await runOp('send-chat', driveCtx(d), { to: ['park@x.kr'], text: '안녕' })) as { failed: { to: string; error: string }[] };
+  assert.equal(f.failed.length, 1);
+  assert.doesNotMatch(f.failed[0].error, /Forbidden|policy/);
+  assert.match(f.failed[0].error, /[가-힣]/);
+});
+
+test('채팅 읽기: 대화방을 새로 만들지 않고, 없으면 빈 목록(chat-messages, M-19)', async () => {
+  const users = [person('me-id', '가상나', 'me@x.kr'), person('u-kim', '김가상', 'kim@x.kr'), person('u-lee', '이가상', 'lee@x.kr')];
+  const d = new FakeDrive(users);
+  assert.deepEqual(await runOp('chat-messages', driveCtx(d), { with: 'kim@x.kr' }), []);
+  assert.equal(d.calls.some((c) => c.startsWith('POST')), false, '대화방을 만들지 않음');
+  // 최근 목록에는 없지만 이미 있는 대화
+  d.chats.push({ id: '19:u-lee_me-id@unq.gbl.spaces', userId: 'u-lee', recent: false });
+  assert.deepEqual(await runOp('chat-messages', driveCtx(d), { with: 'lee@x.kr' }), []);
+  assert.ok(d.calls.some((c) => c.startsWith('GET /chats/19:u-lee_me-id@unq.gbl.spaces/messages')), '있는 대화의 글을 읽음');
+  assert.equal(d.calls.some((c) => c.startsWith('POST')), false);
+});
+
+test('특별실: 예약에 계정 id를 남기고, 내 예약은 폴더 목록 한 번으로, 남의 예약 취소는 관리자용 키+관리자만·예약한 분께 알림(R2C-20)', async () => {
+  const day = laterWeekday();
+  const week = mondayIso(day);
+  const rooms = { list: [{ id: 'r1', name: '과학실' }, { id: 'r2', name: '숨은방', hidden: true }] };
+  const users = [person('me-id', '가상나', 'me@x.kr'), person('u-kim', '김가상', 'kim@x.kr')];
+  const d = new FakeDrive(users);
+  const ctx = driveCtx(d, { settings: { rooms } });
+  await runOp('room-book', ctx, { room: 'r1', date: day, period: 2, what: '실험' });
+  const slot = (d.json(`S/특별실 예약/r1/${week}.json`) as { slots: Record<string, { byId?: string; byEmail: string }> }).slots;
+  assert.equal(Object.values(slot)[0].byId, 'me-id');
+  await assert.rejects(runOp('room-book', ctx, { room: 'r2', date: day, period: 2, what: '실험' }), /숨긴 특별실/);
+  await assert.rejects(runOp('room-book', ctx, { room: 'r1', date: day, period: 99, what: '실험' }), failsWith(400));
+  // 김가상 선생님 예약
+  const kimKey = Object.keys(slot)[0].replace(/2$/, '3');
+  d.put(`S/특별실 예약/r1/${week}.json`, { room: 'r1', week, slots: { ...slot, [kimKey]: { by: '김가상', byEmail: 'kim@x.kr', byId: 'u-kim', what: '수업', at: '2026-12-01T00:00:00Z' } } });
+  d.calls.length = 0;
+  const mine = (await runOp('room-mine', ctx)) as { bookings: { room: string; period: number }[] };
+  assert.deepEqual(mine.bookings.map((b) => `${b.room}-${b.period}`), ['r1-2'], '내 예약만');
+  assert.deepEqual(d.calls.filter((c) => c.startsWith('list ')), ['list S/특별실 예약/r1'], '예약 폴더가 있는 특별실마다 목록 한 번');
+  assert.deepEqual(d.calls.filter((c) => c.startsWith('read ')), [`read S/특별실 예약/r1/${week}.json`], '있는 주 파일만 읽음');
+  await assert.rejects(runOp('room-cancel', ctx, { room: 'r1', date: day, period: 3 }), failsWith(403, /내 예약만/));
+  await assert.rejects(runOp('room-cancel', driveCtx(d, { settings: { rooms }, admin: true }), { room: 'r1', date: day, period: 3 }), failsWith(403, /관리자용 키로만/));
+  const done = (await runOp('room-cancel', driveCtx(d, { settings: { rooms }, admin: true, keyRole: 'admin' }), { room: 'r1', date: day, period: 3, reason: '행사' })) as { removed: boolean; notified: boolean };
+  assert.equal(done.removed, true);
+  assert.equal(done.notified, true);
+  assert.equal(d.sent.length, 1);
+  assert.equal(d.sent[0].to, 'u-kim');
+  const mineCancel = (await runOp('room-cancel', ctx, { room: 'r1', date: day, period: 2 })) as { removed: boolean; notified: boolean };
+  assert.equal(mineCancel.removed, true);
+  assert.equal(mineCancel.notified, false);
+  assert.deepEqual((d.json(`S/특별실 예약/r1/${week}.json`) as { slots: object }).slots, {});
+});
+
+test('키 화면 글: 연결이 끊겼을 때 영어 원문 대신 쉬운 말, 지울 키를 이름표와 만든 날로(R2U-23)', () => {
+  const html = setupHtml(false);
+  assert.match(html, /서버에 연결하지 못했습니다/);
+  assert.doesNotMatch(html, /'[^']*: '\s*\+\s*e\b/);
+  const done = setupDoneHtml(false, { manage: 'm1' });
+  assert.match(done, /서버에 연결하지 못했습니다/);
+  assert.match(done, /만든 날/);
+  assert.doesNotMatch(done, /'[^']*: '\s*\+\s*e\b/);
 });

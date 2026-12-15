@@ -24,6 +24,11 @@ export interface IStore {
   list(prefix: string): Promise<{ name: string; modified: number }[]>;
 }
 
+/** 저장소 속사정 오류(상태 번호·ETag 등). 서버 기록에만 남기고 선생님께는 일반 안내를 보인다(publicError, R1U-19) */
+export function storeError(message: string): Error {
+  return Object.assign(new Error(message), { internal: true });
+}
+
 /** 저장소 요청 하나의 시간 한도: 느린 저장소가 모든 요청을 막지 않게 */
 export const STORE_TIMEOUT_MS = 20 * 1000;
 
@@ -33,7 +38,7 @@ const textTag = (t: string): string => `"${createHash('sha256').update(t, 'utf8'
 export class DirStore implements IStore {
   constructor(private dir: string) {}
   private file(name: string): string {
-    if (!/^[A-Za-z0-9._/-]+$/.test(name) || name.indexOf('..') >= 0) throw new Error('bad name');
+    if (!/^[A-Za-z0-9._/-]+$/.test(name) || name.indexOf('..') >= 0) throw storeError('bad name');
     return path.join(this.dir, name);
   }
   public async get(name: string): Promise<string | undefined> {
@@ -145,13 +150,13 @@ export function sharedKeySignature(
 export async function managedIdentityToken(resource: string, clientId?: string): Promise<string> {
   const ep = process.env.IDENTITY_ENDPOINT;
   const hdr = process.env.IDENTITY_HEADER;
-  if (!ep || !hdr) throw new Error('관리 ID를 쓸 수 없습니다(IDENTITY_ENDPOINT 없음).');
+  if (!ep || !hdr) throw storeError('관리 ID를 쓸 수 없습니다(IDENTITY_ENDPOINT 없음).');
   const u = new URL(ep);
   u.searchParams.set('resource', resource);
   u.searchParams.set('api-version', '2019-08-01');
   if (clientId) u.searchParams.set('client_id', clientId);
   const r = await fetch(u, { headers: { 'X-IDENTITY-HEADER': hdr }, signal: AbortSignal.timeout(STORE_TIMEOUT_MS) });
-  if (!r.ok) throw new Error(`관리 ID 토큰을 받지 못했습니다(${r.status}).`);
+  if (!r.ok) throw storeError(`관리 ID 토큰을 받지 못했습니다(${r.status}).`);
   return ((await r.json()) as { access_token: string }).access_token;
 }
 
@@ -180,7 +185,14 @@ export class BlobStore implements IStore {
     return h;
   }
 
-  private async req(method: string, name: string | undefined, body?: string, extra: Record<string, string> = {}, query: Record<string, string> = {}): Promise<Response> {
+  private async req(
+    method: string,
+    name: string | undefined,
+    body?: string,
+    extra: Record<string, string> = {},
+    query: Record<string, string> = {},
+    tries?: { n: number }
+  ): Promise<Response> {
     const pathname = `/${this.container}${name ? '/' + name.split('/').map(encodeURIComponent).join('/') : ''}`;
     const bytes = body === undefined ? undefined : Buffer.from(body, 'utf8');
     const len = bytes ? bytes.length : 0;
@@ -190,6 +202,7 @@ export class BlobStore implements IStore {
     const qs = keys.length ? `?${keys.map((k) => `${k}=${encodeURIComponent(query[k])}`).join('&')}` : '';
     // 잠깐의 429·5xx·연결 끊김은 짧게 다시(최대 3번). 요청마다 시간 한도
     for (let i = 0; ; i++) {
+      if (tries) tries.n = i + 1;
       const h = await this.headers(method, signPath, extra, len);
       if (bytes) h['content-length'] = String(len);
       try {
@@ -200,7 +213,7 @@ export class BlobStore implements IStore {
         }
         return r;
       } catch (e) {
-        if (i >= 2) throw new Error(`저장소에 닿지 못했습니다(${(e as Error).name === 'TimeoutError' ? '시간 초과' : '연결 오류'}).`);
+        if (i >= 2) throw storeError(`저장소에 닿지 못했습니다(${(e as Error).name === 'TimeoutError' ? '시간 초과' : '연결 오류'}).`);
         await new Promise((res) => setTimeout(res, 300 * (i + 1)));
       }
     }
@@ -209,7 +222,7 @@ export class BlobStore implements IStore {
   private async ensure(): Promise<void> {
     if (this.ready) return;
     const r = await this.req('PUT', undefined, undefined, {}, { restype: 'container' });
-    if (!r.ok && r.status !== 409) throw new Error(`저장소 컨테이너를 만들지 못했습니다(${r.status}).`);
+    if (!r.ok && r.status !== 409) throw storeError(`저장소 컨테이너를 만들지 못했습니다(${r.status}).`);
     this.ready = true;
   }
 
@@ -217,40 +230,45 @@ export class BlobStore implements IStore {
     await this.ensure();
     const r = await this.req('GET', name);
     if (r.status === 404) return undefined;
-    if (!r.ok) throw new Error(`저장소를 읽지 못했습니다(${r.status}).`);
+    if (!r.ok) throw storeError(`저장소를 읽지 못했습니다(${r.status}).`);
     return r.text();
   }
 
   public async put(name: string, text: string): Promise<void> {
     await this.ensure();
     const r = await this.req('PUT', name, text, { 'x-ms-blob-type': 'BlockBlob', 'content-type': 'application/json' });
-    if (!r.ok) throw new Error(`저장소에 쓰지 못했습니다(${r.status}).`);
+    if (!r.ok) throw storeError(`저장소에 쓰지 못했습니다(${r.status}).`);
   }
 
   public async getTagged(name: string): Promise<{ text: string; etag: string } | undefined> {
     await this.ensure();
     const r = await this.req('GET', name);
     if (r.status === 404) return undefined;
-    if (!r.ok) throw new Error(`저장소를 읽지 못했습니다(${r.status}).`);
+    if (!r.ok) throw storeError(`저장소를 읽지 못했습니다(${r.status}).`);
     const etag = r.headers.get('etag');
-    if (!etag) throw new Error('저장소가 버전 표시(ETag)를 주지 않았습니다.');
+    if (!etag) throw storeError('저장소가 버전 표시(ETag)를 주지 않았습니다.');
     return { text: await r.text(), etag };
   }
 
   public async putIf(name: string, text: string, etag: string | null): Promise<boolean> {
     await this.ensure();
     const cond: Record<string, string> = etag === null ? { 'if-none-match': '*' } : { 'if-match': etag };
-    const r = await this.req('PUT', name, text, { 'x-ms-blob-type': 'BlockBlob', 'content-type': 'application/json', ...cond });
+    const tries = { n: 0 };
+    const r = await this.req('PUT', name, text, { 'x-ms-blob-type': 'BlockBlob', 'content-type': 'application/json', ...cond }, {}, tries);
     // 412: 그새 바뀜, 409: 없을 때만 쓰려 했는데 이미 있음
-    if (r.status === 412 || r.status === 409) return false;
-    if (!r.ok) throw new Error(`저장소에 쓰지 못했습니다(${r.status}).`);
+    if (r.status === 412 || r.status === 409) {
+      // 다시 시도한 끝의 거절이면 앞 시도가 실제로 저장됐을 수 있다(응답만 끊김, R2C-9): 지금 내용이 내가 쓴 것이면 성공
+      if (tries.n > 1 && (await this.get(name).catch(() => undefined)) === text) return true;
+      return false;
+    }
+    if (!r.ok) throw storeError(`저장소에 쓰지 못했습니다(${r.status}).`);
     return true;
   }
 
   public async remove(name: string): Promise<void> {
     await this.ensure();
     const r = await this.req('DELETE', name);
-    if (!r.ok && r.status !== 404) throw new Error(`저장소에서 지우지 못했습니다(${r.status}).`);
+    if (!r.ok && r.status !== 404) throw storeError(`저장소에서 지우지 못했습니다(${r.status}).`);
   }
 
   public async list(prefix: string): Promise<{ name: string; modified: number }[]> {
@@ -261,7 +279,7 @@ export class BlobStore implements IStore {
       const q: Record<string, string> = { restype: 'container', comp: 'list', prefix };
       if (marker) q.marker = marker;
       const r = await this.req('GET', undefined, undefined, {}, q);
-      if (!r.ok) throw new Error(`저장소 목록을 읽지 못했습니다(${r.status}).`);
+      if (!r.ok) throw storeError(`저장소 목록을 읽지 못했습니다(${r.status}).`);
       const xml = await r.text();
       parseBlobList(xml).forEach((b) => out.push(b));
       marker = (/<NextMarker>([^<]*)<\/NextMarker>/.exec(xml) || ['', ''])[1];
@@ -292,5 +310,5 @@ export function storeFromEnv(env: NodeJS.ProcessEnv = process.env): IStore {
   if (cs && cs.key) return new BlobStore(cs.account, container, cs.key, cs.suffix);
   const acct = env.AzureWebJobsStorage__accountName || (cs && cs.account);
   if (acct) return new BlobStore(acct, container, undefined, 'core.windows.net', env.AzureWebJobsStorage__clientId);
-  throw new Error('저장소 설정이 없습니다(AzureWebJobsStorage 또는 RS_STORE_DIR).');
+  throw storeError('저장소 설정이 없습니다(AzureWebJobsStorage 또는 RS_STORE_DIR).');
 }

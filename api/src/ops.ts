@@ -8,8 +8,8 @@
  */
 // 날짜(오늘·요일·학년도)는 한국 시각으로: 서버가 UTC여도(tz.ts)
 import './tz';
-import { ApiError, ICtx, featureOpen, forgetAppData, needRoster } from './context';
-import type { IDriveItem } from '../../src/webparts/reportSorter/services/graph';
+import { ApiError, ICtx, featureOpen, forgetAppData, needRoster, publicError } from './context';
+import { chatSizeProblem } from '../../src/webparts/reportSorter/services/limits';
 import { isTestEnv } from '../../src/webparts/reportSorter/services/env';
 import { IHomeroom, IStudent, currentSchoolYear, isUsableName, toStudentId } from '../../src/webparts/reportSorter/services/classify';
 import { subTabState } from '../../src/webparts/reportSorter/services/subFeatures';
@@ -30,9 +30,9 @@ import { loadMeals, loadSchoolEvents } from '../../src/webparts/reportSorter/ser
 import { ITeacher, clearTeacherCache, loadTeacherList, messageHtml, searchTeachers, teacherSource } from '../../src/webparts/reportSorter/services/teachers';
 import { clearScheduleCache, loadSchedule } from '../../src/webparts/reportSorter/services/scheduleSource';
 import { IScheduleGrid, dayNames, freeTeachers } from '../../src/webparts/reportSorter/services/schedule';
-import { DUTY_KINDS, DutyStore, addDays, dowOf, dutiesOf, kindOf, monthRange, rosterNames, slotsOf, sk } from '../../src/webparts/reportSorter/services/duty';
+import { DUTY_KINDS, DutyStore, dowOf, dutiesOf, kindOf, monthRange, rosterNames, slotsOf, sk } from '../../src/webparts/reportSorter/services/duty';
 import { myDutiesView } from '../../src/webparts/reportSorter/services/today';
-import { CircularStore, hasConfirmed, isRecipient } from '../../src/webparts/reportSorter/services/circular';
+import { CircularStore, hasConfirmed, isRecipient, pool } from '../../src/webparts/reportSorter/services/circular';
 import { PollStore, canSeeResults, cleanChoices, isOpen, isOwner, isVoter, myVote, tally } from '../../src/webparts/reportSorter/services/poll';
 import { CERT_FILES_MAX, TrainingStore, certLabel, checkCertFile, isLate, isTarget, startedBy, statusOf, submittedAt, yearChoices } from '../../src/webparts/reportSorter/services/training';
 import {
@@ -41,6 +41,7 @@ import {
   IBooking,
   RoomStore,
   adminCancelHtml,
+  isBooker,
   mondayOf,
   periodsOf,
   sameEmail,
@@ -133,6 +134,7 @@ const list = (a: Args, k: string): string[] => {
  * 배열, '0,2' 같은 글, 숫자 하나 모두 받는다. 겹친 번호는 하나로
  */
 export function choiceArgs(a: Args, k: string, optionCount: number, multi: boolean): number[] {
+  if (!(optionCount > 0)) throw new ApiError(409, '이 투표에는 고를 보기가 없습니다. 투표를 만든 선생님께 알려 주세요.');
   const v = a[k];
   const raw: unknown[] = Array.isArray(v) ? v : typeof v === 'number' ? [v] : typeof v === 'string' ? v.split(/[,\n]/).filter((x) => x.trim() !== '') : [];
   const out: number[] = [];
@@ -147,6 +149,24 @@ export function choiceArgs(a: Args, k: string, optionCount: number, multi: boole
 }
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * 회람·투표 id: 앱이 만드는 모양(보낸 날-시각-계정 앞부분[-임의 글자])만 받는다(M-37: 아무 글자나 저장 경로에 넣지 않게).
+ * 예: 20261214-093005-kim.a-x7k
+ */
+export const ITEM_ID_RE = /^\d{8}-\d{6}-[A-Za-z0-9._+'!~-]{1,64}$/;
+export function itemId(a: Args, k: string, what: string): string {
+  const v = str(a, k, true);
+  if (!ITEM_ID_RE.test(v) || v.indexOf('..') >= 0) throw new ApiError(400, `'${k}'이(가) ${what} id 모양이 아닙니다. ${what} 목록 결과의 id를 그대로 써 주세요.`);
+  return v;
+}
+/** 목록 개수(1~최대, 기본 def). 너무 많이 읽지 않게 묶는다(M-37) */
+export const LIST_LIMIT_MAX = 50;
+export function listLimit(a: Args, def = 20, max = LIST_LIMIT_MAX): number {
+  return Math.max(1, Math.min(max, int(a, 'limit', def)));
+}
+/** 회람·투표에서 '내 것'을 찾느라 읽을 폴더 수 한도 */
+export const LIST_SCAN_MAX = 300;
 /** 특별실 예약 '무엇' 길이(앱 입력 칸과 같음) */
 export const ROOM_WHAT_MAX = 200;
 const date = (a: Args, k: string): string => {
@@ -181,6 +201,28 @@ async function trainingAllEmails(ctx: ICtx): Promise<string[] | undefined> {
 
 async function teachers(ctx: ICtx): Promise<ITeacher[]> {
   return loadTeacherList(ctx.graph, teacherSource(ctx.cfg, ctx.data.settings, DEFAULT_CONFIG.teacherGroupMail), ctx.data.me.userPrincipalName);
+}
+
+/**
+ * 이 선생님과 이미 있는 1:1 대화 id(없으면 undefined). 새로 만들지 않는다(M-19).
+ * 최근 대화 목록에서 찾고, 없으면 Teams 1:1 대화 id 모양(19:{두 계정 id}@unq.gbl.spaces)으로 있는지만 물어본다
+ */
+export async function existingChat(ctx: Pick<ICtx, 'graph' | 'data'>, userId: string): Promise<string | undefined> {
+  const me = ctx.data.me.id;
+  const recents = await new DirectChat(ctx.graph, me).recents().catch(() => []);
+  const hit = recents.find((r) => r.userId === userId);
+  if (hit) return hit.chatId;
+  for (const id of [`19:${me}_${userId}@unq.gbl.spaces`, `19:${userId}_${me}@unq.gbl.spaces`]) {
+    try {
+      const c = await ctx.graph.call<{ id?: string; chatType?: string }>('GET', `/chats/${encodeURIComponent(id)}`);
+      if (c && c.id) return c.id;
+    } catch (e) {
+      // 없거나(404) 볼 수 없는(403) 대화는 없는 것으로. 그 밖의 오류는 알린다
+      const st = (e as { status?: number }).status;
+      if (st !== 404 && st !== 403 && st !== 400) throw e;
+    }
+  }
+  return undefined;
 }
 
 /** 이메일 또는 이름으로 선생님 한 분. 여럿이면 후보를 알려 준다 */
@@ -472,39 +514,6 @@ function courseOut(c: ICourse, withStudents: boolean): Record<string, unknown> {
   };
 }
 
-/**
- * 최근 폴더부터 읽으며 '나에게 해당하는 것'을 limit개 채울 때까지 더 읽는다(최대 maxScan개 폴더).
- * 전에는 최근 n개를 먼저 자르고 나서 걸러, 다른 회람·투표가 많으면 나에게 온 것이 빠졌다.
- */
-export async function scanMine<T>(
-  folders: IDriveItem[],
-  read: (f: IDriveItem) => Promise<T | undefined>,
-  mine: (x: T) => boolean,
-  limit: number,
-  maxScan = 300
-): Promise<{ items: { folder: IDriveItem; x: T }[]; more: boolean; failed: number; scanned: number }> {
-  const items: { folder: IDriveItem; x: T }[] = [];
-  let failed = 0;
-  let i = 0;
-  const stop = Math.min(folders.length, maxScan);
-  while (i < stop && items.length < limit) {
-    const part = folders.slice(i, Math.min(stop, i + 10));
-    i += part.length;
-    const got = await Promise.all(
-      part.map((f) =>
-        read(f).catch(() => {
-          failed++;
-          return undefined;
-        })
-      )
-    );
-    got.forEach((x, k) => {
-      if (x !== undefined && mine(x) && items.length < limit) items.push({ folder: part[k], x });
-    });
-  }
-  return { items, more: i < folders.length, failed, scanned: i };
-}
-
 /** 피클이 보낸 파일을 앱의 '보고서 올리기'가 읽는 File 모양으로 */
 function asFile(f: IGotFile): File {
   return { name: f.name, size: f.data.byteLength, type: '', relPath: f.path, arrayBuffer: async () => f.data } as unknown as File;
@@ -727,7 +736,7 @@ export const OPS: IOp[] = [
   },
   {
     name: 'send-chat',
-    summary: '선생님께 Teams 1:1 채팅 보내기(내 이름으로). to: 이메일 또는 이름 목록',
+    summary: '선생님께 Teams 1:1 채팅 보내기(내 이름으로). to: 이메일 또는 이름 목록(같은 분은 한 번만, 나 자신은 빠짐)',
     level: 'teacher',
     feature: 'chat',
     write: true,
@@ -739,21 +748,33 @@ export const OPS: IOp[] = [
     run: async (ctx, a) => {
       const to = list(a, 'to');
       const text = str(a, 'text', true);
+      const important = bool(a, 'important', false);
       if (!to.length) throw new ApiError(400, "'to'에 받는 선생님을 적어 주세요.");
       if (to.length > 50) throw new ApiError(400, '한 번에 50명까지 보낼 수 있습니다.');
-      const people = [];
-      for (const w of to) people.push(await resolveTeacher(ctx, w));
+      // 보내기 전에 크기부터(Teams 한 통 한도를 넘으면 아무에게도 보내지 않음, M-18)
+      const html = messageHtml(text);
+      const big = chatSizeProblem(html);
+      if (big) throw new ApiError(413, big);
+      // 같은 분을 이메일·이름으로 두 번 적어도 한 번만, 나 자신은 뺀다(나와의 1:1 대화는 만들 수 없음)
+      const people: ITeacher[] = [];
+      let self = false;
+      for (const w of to) {
+        const t = await resolveTeacher(ctx, w);
+        if (t.id === ctx.data.me.id || sameEmail(t.email, ctx.myEmail) || sameEmail(t.upn || '', ctx.myEmail)) self = true;
+        else if (!people.some((p) => p.id === t.id)) people.push(t);
+      }
+      if (!people.length) throw new ApiError(400, self ? '나 자신에게는 1:1 채팅을 보낼 수 없습니다. 받는 분을 적어 주세요.' : "'to'에 받는 선생님을 적어 주세요.");
       const sent: string[] = [];
       const failed: { to: string; error: string }[] = [];
       for (const t of people) {
         try {
-          await ctx.graph.sendOneOnOne(ctx.data.me.id, t.id, messageHtml(text), [], a.important === true ? 'high' : 'normal');
+          await ctx.graph.sendOneOnOne(ctx.data.me.id, t.id, html, [], important ? 'high' : 'normal');
           sent.push(`${t.displayName}(${t.email})`);
         } catch (e) {
-          failed.push({ to: t.email, error: (e as Error).message });
+          failed.push({ to: t.email, error: publicError(e, '보내지 못했습니다. 잠시 뒤에 다시 해 주세요.') });
         }
       }
-      return { sent, failed };
+      return { sent, failed, ...(self ? { note: '나 자신은 받는 분에서 뺐습니다.' } : {}) };
     }
   },
   {
@@ -778,9 +799,10 @@ export const OPS: IOp[] = [
     params: { with: { type: 'string', desc: '선생님 이메일 또는 이름', required: true } },
     run: async (ctx, a) => {
       const t = await resolveTeacher(ctx, str(a, 'with', true));
-      const dc = new DirectChat(ctx.graph, ctx.data.me.id);
-      const chatId = await dc.chatWith(t.id);
-      return (await dc.messages(chatId)).items;
+      // 읽기 작업이라 대화방을 새로 만들지 않는다(M-19): 이미 있는 1:1 대화만 찾아 읽는다
+      const chatId = await existingChat(ctx, t.id);
+      if (!chatId) return [];
+      return (await new DirectChat(ctx.graph, ctx.data.me.id).messages(chatId)).items;
     }
   },
   {
@@ -788,28 +810,26 @@ export const OPS: IOp[] = [
     summary: '회람 목록(내가 받은·보낸 회람과 확인 현황)',
     level: 'teacher',
     feature: 'circular',
-    params: { limit: { type: 'integer', desc: '몇 개(기본 20)' } },
+    params: { limit: { type: 'integer', desc: '몇 개(기본 20, 최대 50)' } },
     run: async (ctx, a) => {
       const store = new CircularStore(ctx.graph, ctx.data.settingsLoc);
       const me = ctx.myEmail;
-      const limit = Math.max(1, Math.min(100, int(a, 'limit', 20)));
-      const r = await scanMine(await store.folders(), (f) => store.read(f), (s) => isRecipient(s.c, me) || s.c.byEmail.toLowerCase() === me, limit);
-      return r.items
-        .map((x) => x.x)
-        .map((s) => ({
-          id: s.c.id,
-          title: s.c.title,
-          body: s.c.body,
-          by: s.c.by,
-          at: s.c.at,
-          due: s.c.due,
-          closed: !!s.c.closed,
-          files: s.c.files.map((f) => f.name),
-          sentByMe: s.c.byEmail.toLowerCase() === me,
-          confirmedByMe: hasConfirmed(s, me),
-          confirmed: s.receipts.length,
-          recipients: s.c.to.length
-        }));
+      // 앱과 같은 store.list(keep): 남의 회람이 많아도 나에게 온·내가 보낸 회람을 limit개까지 찾는다(M-10)
+      const r = await store.list(listLimit(a), (s) => isRecipient(s.c, me) || s.c.byEmail.toLowerCase() === me, LIST_SCAN_MAX);
+      return r.items.map((s) => ({
+        id: s.c.id,
+        title: s.c.title,
+        body: s.c.body,
+        by: s.c.by,
+        at: s.c.at,
+        due: s.c.due,
+        closed: !!s.c.closed,
+        files: s.c.files.map((f) => f.name),
+        sentByMe: s.c.byEmail.toLowerCase() === me,
+        confirmedByMe: hasConfirmed(s, me),
+        confirmed: s.receipts.length,
+        recipients: s.c.to.length
+      }));
     }
   },
   {
@@ -820,7 +840,7 @@ export const OPS: IOp[] = [
     write: true,
     params: { id: { type: 'string', desc: '회람 id', required: true } },
     run: async (ctx, a) => {
-      const s = await new CircularStore(ctx.graph, ctx.data.settingsLoc).confirm(str(a, 'id', true), personOf(ctx));
+      const s = await new CircularStore(ctx.graph, ctx.data.settingsLoc).confirm(itemId(a, 'id', '회람'), personOf(ctx));
       return { id: s.c.id, receipts: s.receipts.length };
     }
   },
@@ -829,32 +849,33 @@ export const OPS: IOp[] = [
     summary: '투표 목록(내가 받은 투표, 내 응답, 결과를 볼 수 있으면 결과)',
     level: 'teacher',
     feature: 'chat',
-    params: { limit: { type: 'integer', desc: '몇 개(기본 20)' } },
+    params: { limit: { type: 'integer', desc: '몇 개(기본 20, 최대 50)' } },
     run: async (ctx, a) => {
       const store = new PollStore(ctx.graph, ctx.data.settingsLoc);
-      const limit = Math.max(1, Math.min(100, int(a, 'limit', 20)));
-      const r = await scanMine(await store.folders(), (f) => store.read(f, false), (s) => isVoter(s.p, ctx.myEmail) || isOwner(s.p, ctx.myEmail), limit);
-      // 내 응답(고른 보기)과 결과는 응답 내용까지 읽어야 나온다: 내가 응답했거나 결과를 볼 수 있는 투표만 다시 읽는다
-      const states = await Promise.all(
-        r.items.map(async ({ folder, x }) =>
-          myVote(x, ctx.myEmail) || canSeeResults(x, ctx.myEmail, ctx.access.admin) ? (await store.read(folder, true).catch(() => undefined)) || x : x
-        )
-      );
-      return states.map((s) => {
-          const mine = myVote(s, ctx.myEmail);
-          return {
-            id: s.p.id,
-            question: s.p.question,
-            options: s.p.options.map((text, i) => ({ no: i, text })),
-            multi: s.p.multi,
-            by: s.p.by,
-            due: s.p.due,
-            open: isOpen(s.p),
-            voted: !!mine,
-            myChoices: mine && mine.choices,
-            tally: s.full && canSeeResults(s, ctx.myEmail, ctx.access.admin) ? tally(s) : undefined
-          };
-        });
+      const me = ctx.myEmail;
+      // 앱과 같은 store.list: 나에게 온·내가 만든 투표만 limit개까지(M-10), 내 응답은 내 응답 파일만 읽어 채우고(me),
+      // 결과를 볼 수 있는 투표만 응답 내용까지 읽는다(full, M-6)
+      const r = await store.list(listLimit(a), {
+        keep: (s) => isVoter(s.p, me) || isOwner(s.p, me),
+        me,
+        full: (s) => canSeeResults(s, me, ctx.access.admin),
+        maxScan: LIST_SCAN_MAX
+      });
+      return r.items.map((s) => {
+        const mine = myVote(s, me);
+        return {
+          id: s.p.id,
+          question: s.p.question,
+          options: s.p.options.map((text, i) => ({ no: i, text })),
+          multi: s.p.multi,
+          by: s.p.by,
+          due: s.p.due,
+          open: isOpen(s.p),
+          voted: !!mine,
+          myChoices: mine && mine.choices,
+          tally: s.full && canSeeResults(s, me, ctx.access.admin) ? tally(s) : undefined
+        };
+      });
     }
   },
   {
@@ -866,7 +887,7 @@ export const OPS: IOp[] = [
     params: { id: { type: 'string', desc: '투표 id', required: true }, choices: { type: 'array', items: 'integer', desc: '보기 번호(0부터)', required: true } },
     run: async (ctx, a) => {
       const store = new PollStore(ctx.graph, ctx.data.settingsLoc);
-      const p = await store.meta(str(a, 'id', true));
+      const p = await store.meta(itemId(a, 'id', '투표'));
       if (!p) throw new ApiError(404, '그 투표를 찾지 못했습니다.');
       if (!isVoter(p, ctx.myEmail)) throw new ApiError(403, '이 투표의 대상이 아닙니다.');
       if (!isOpen(p)) throw new ApiError(409, '마감된 투표입니다.');
@@ -942,7 +963,8 @@ export const OPS: IOp[] = [
     },
     run: async (ctx, a) => {
       const store = new RoomStore(ctx.graph, ctx.data.settingsLoc);
-      // 예약 직전에 지금 저장된 특별실 설정을 다시 읽는다(서버가 들고 있는 설정은 10분 묶음이라 관리자가 방을 숨겨도 늦게 반영됨)
+      // 예약 직전에 지금 저장된 특별실 설정을 다시 읽는다(서버가 들고 있는 설정은 묶음이라 관리자가 방을 숨겨도 늦게 반영됨).
+      // 저장소에도 같은 설정을 넘겨 숨긴 방·교시 끝 시각을 판정하게 한다(앱 RoomsView와 같게)
       const fresh = await peekSettings(ctx.graph, ctx.data.settingsLoc).catch(() => undefined);
       const rs = (fresh && fresh.rooms) || ctx.data.settings.rooms;
       store.settings = rs;
@@ -955,12 +977,13 @@ export const OPS: IOp[] = [
       if (period < 1 || period > max) throw new ApiError(400, `'period'는 1부터 ${max}까지입니다.`);
       const what = str(a, 'what', true);
       if (what.length > ROOM_WHAT_MAX) throw new ApiError(400, `'what'은 ${ROOM_WHAT_MAX}자까지 적을 수 있습니다.`);
-      return store.book(roomId, date(a, 'date'), period, { by: ctx.myName, byEmail: ctx.myEmail, what, at: new Date().toISOString() });
+      // byId: 계정 메일이 바뀌어도 앱 '내 예약'에서 내 예약으로 보이게(M-28, 앱 예약과 같은 모양)
+      return store.book(roomId, date(a, 'date'), period, { by: ctx.myName, byEmail: ctx.myEmail, byId: ctx.data.me.id, what, at: new Date().toISOString() });
     }
   },
   {
     name: 'room-mine',
-    summary: '특별실 › 내 예약: 오늘부터 17주(약 4달) 안의 내 예약(숨긴 특별실 포함). 취소는 room-cancel에 room·date·period',
+    summary: '특별실 › 내 예약: 오늘부터 앞으로 잡힌 내 예약(숨긴 특별실 포함). 취소는 room-cancel에 room·date·period',
     level: 'teacher',
     feature: 'rooms',
     run: async (ctx) => {
@@ -968,33 +991,29 @@ export const OPS: IOp[] = [
       const rooms = (ctx.data.settings.rooms && ctx.data.settings.rooms.list) || [];
       const today = isoDate();
       const start = mondayOf(today);
-      const jobs: { id: string; name: string; week: string }[] = [];
-      for (const r of rooms) for (let i = 0; i < 17; i++) jobs.push({ id: r.id, name: r.name, week: addDays(start, i * 7) });
+      const me = { email: ctx.myEmail, id: ctx.data.me.id };
       const out: { room: string; roomName: string; date: string; dow: string; period: number; what: string; bookedAt: string }[] = [];
       const failed: string[] = [];
-      let next = 0;
-      const worker = async (): Promise<void> => {
-        while (next < jobs.length) {
-          const j = jobs[next++];
-          try {
-            const w = await store.week(j.id, j.week);
+      // 앱 '내 예약'과 같게: 특별실마다 예약 폴더 목록을 한 번 읽고 이번 주부터 있는 주 파일만 읽는다(R2C-20: 17주를 하나씩 묻지 않음)
+      await pool(rooms, 4, async (r) => {
+        try {
+          const got = await store.weeksIn(r.id, start, '9999-12-31');
+          got.failed.forEach((w) => failed.push(`${r.name} ${w} 주`));
+          for (const w of got.weeks)
             for (const key of Object.keys(w.slots)) {
               const b = w.slots[key];
               const sl = splitSlot(key);
-              if (sameEmail(b.byEmail, ctx.myEmail) && sl.date >= today) out.push({ room: j.id, roomName: j.name, date: sl.date, dow: dowOf(sl.date), period: sl.period, what: b.what, bookedAt: b.at });
+              if (isBooker(b, me) && sl.date >= today) out.push({ room: r.id, roomName: r.name, date: sl.date, dow: dowOf(sl.date), period: sl.period, what: b.what, bookedAt: b.at });
             }
-          } catch (e) {
-            if (failed.indexOf(j.name) < 0) failed.push(j.name);
-          }
+        } catch {
+          failed.push(r.name);
         }
-      };
-      await Promise.all([0, 1, 2, 3, 4, 5].map(worker));
+      });
       out.sort((x, y) => (x.date !== y.date ? (x.date < y.date ? -1 : 1) : x.period - y.period));
       return {
         from: today,
-        weeks: 17,
         bookings: out,
-        ...(failed.length ? { failed, note: `일부 특별실 예약을 읽지 못했습니다: ${failed.join(', ')}` } : !out.length ? { note: '앞으로 17주 안에 잡힌 내 예약이 없습니다.' } : {})
+        ...(failed.length ? { failed, note: `일부 특별실 예약을 읽지 못했습니다: ${failed.join(', ')}` } : !out.length ? { note: '앞으로 잡힌 내 예약이 없습니다.' } : {})
       };
     }
   },
@@ -1019,14 +1038,19 @@ export const OPS: IOp[] = [
       if (day < isoDate()) throw new ApiError(409, '지난 날 예약은 취소할 수 없습니다.');
       const b: IBooking | undefined = (await store.week(roomId, mondayOf(day))).slots[slotKey(day, period)];
       if (!b) throw new ApiError(404, '그 칸에 예약이 없습니다(이미 취소됨).');
-      const mine = sameEmail(b.byEmail, ctx.myEmail);
+      const mine = isBooker(b, { email: ctx.myEmail, id: ctx.data.me.id });
       // 남의 예약 취소는 관리자용 키 + 지금 앱 관리자일 때만(선생님용 키로는 내 예약만)
       if (!mine && !(ctx.access.admin && ctx.keyRole === 'admin')) {
         throw new ApiError(403, ctx.access.admin ? '남의 예약 취소는 관리자용 키로만 할 수 있습니다.' : '내 예약만 취소할 수 있습니다.');
       }
       // 본 그 예약일 때만 지운다(그사이 다른 분이 새로 잡았으면 지우지 않음)
-      const w = await store.cancel(roomId, day, period, { byEmail: b.byEmail, at: b.at });
-      if (!w.removed) throw new ApiError(409, '이미 취소됐거나 그사이 다른 선생님 예약으로 바뀌었습니다. room-week로 다시 확인해 주세요.');
+      const w = await store.cancel(roomId, day, period, { byEmail: b.byEmail, at: b.at, byId: b.byId });
+      if (!w.removed) {
+        // 저장이 겹쳐 다시 시도하는 사이 이미 비었으면(내 취소가 먼저 저장됐을 수 있음, R2C-8) 실패로 답하지 않는다
+        if (!w.slots[slotKey(day, period)])
+          return { ...w, removed: true, notified: false, note: mine ? '예약이 취소되어 있습니다.' : `예약이 취소되어 있습니다. 다만 누가 먼저 취소했는지 알 수 없어 ${b.by} 선생님께 알리지 않았습니다. 필요하면 직접 알려 주세요.` };
+        throw new ApiError(409, '그사이 다른 선생님 예약으로 바뀌었습니다. room-week로 다시 확인해 주세요.');
+      }
       if (mine) return { ...w, notified: false };
       // 관리자가 남의 예약을 취소: 앱과 같이 예약한 선생님께 1:1 채팅(실패해도 취소는 그대로)
       const rooms = (ctx.data.settings.rooms && ctx.data.settings.rooms.list) || [];
@@ -1036,7 +1060,7 @@ export const OPS: IOp[] = [
         await sendCancelNotice(ctx.graph, ctx.data.me.id, b, html, { homonyms: appHomonyms(ctx.data), ...homonymKnown(ctx.data) });
         return { ...w, notified: true };
       } catch (e) {
-        const why = e instanceof HomonymNoticeError ? HOMONYM_NOTICE_MSG : (e as Error).message;
+        const why = e instanceof HomonymNoticeError ? HOMONYM_NOTICE_MSG : publicError(e, '채팅을 보내지 못함');
         return { ...w, notified: false, note: `예약은 취소했습니다. 다만 ${b.by} 선생님께 알리지 못했습니다(${why}). 직접 알려 주세요.` };
       }
     }
