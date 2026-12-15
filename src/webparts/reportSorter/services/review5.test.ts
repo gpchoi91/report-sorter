@@ -202,12 +202,12 @@ describe('F10, F11 수업 명단 계정 칸', () => {
     expect(accountCell(undefined)).toBe('—');
     expect(accountCell(' sena01 ')).toBe('sena01');
   });
-  it('센스쿨 계정 복사: 한 줄에 하나, 없는 학생 수를 알린다', () => {
+  it('센스쿨 계정 복사: 세미콜론으로 구분(11회차 g3), 없는 학생 수를 알린다', () => {
     const c = senCopy(some)!;
     expect(c.text).toBe('sena01');
     expect(c.done).toContain('센스쿨 계정 없는 학생 2명 제외');
     const all = senCopy([{ senAccount: 'a1' }, { senAccount: 'b2' }])!;
-    expect(all.text).toBe('a1\nb2');
+    expect(all.text).toBe('a1; b2');
     expect(all.done).not.toContain('제외');
     expect(senCopy([{ email: 'a@x.kr' }])).toBeUndefined();
   });

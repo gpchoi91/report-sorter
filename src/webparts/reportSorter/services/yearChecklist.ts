@@ -1084,6 +1084,7 @@ export const EXTRA_SCOPES: { scope: string; why: string }[] = [
   { scope: 'Chat.Read', why: '채팅 보내기의 1:1 대화 읽기' },
   { scope: 'Chat.ReadWrite', why: '1:1 대화의 내 메시지 삭제, Teams 안 읽음 숫자 지우기' },
   { scope: 'Calendars.ReadWrite', why: '📅 모임 예약(모임 만들기·바쁜 시간 보기)' },
+  { scope: 'TeamMember.ReadWrite.All', why: '수업·분반 조회 › 분반 명단 ‘팀에 구성원 넣기’(내가 소유자인 팀의 구성원 읽기·넣기, Team.ReadBasic.All과 함께). 관리자 동의 필요' },
   { scope: 'Calendars.ReadWrite.Shared', why: '학교 학사력 바로 읽기(모든 선생님)·학사력 일정 넣기(관리자). 관리자 동의를 한 번 받으면 선생님은 따로 할 일 없음' },
   { scope: 'Sites.Manage.All', why: '예약 알림 목록 처음 만들기(관리자, 한 번)' },
   { scope: 'User.ReadWrite.All', why: '선생님·학생 M365 계정 정보 바꾸기, M365 간편 관리센터(관리자·담당자)' },
