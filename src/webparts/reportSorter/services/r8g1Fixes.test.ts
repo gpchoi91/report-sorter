@@ -2,11 +2,13 @@
  * 8회차 g1 고침 시험(가짜 이름·가짜 SharePoint·가짜 Graph만 씀. 실제 학교 시스템에는 보내지 않는다)
  *  - R8C-1·R8F-1 학생 정보 파일: '모두 맞춤' 표시(classes)는 처음 맞춤이 건너뛴 것 없이 끝났을 때만.
  *    그 전에는 마친 학년도(classYears)·남은 파일(classPending)만 적어, 건너뛴 파일은 다음에도 '처음'(손 공유로 두고 알림)
+ *  - R8C-2 successorSetter: 판 내용으로만 찾은 앞 기본 관리자는 저절로 쓰지 않고 후보(guess)로, 지정 구간이 둘 이상이면 모름
  */
 import * as store from './store';
 import { ICenterFolderDeps } from './centerFolder';
 import { IGrantStore, grantStore, lockAllClassFiles, lockClassFiles } from './classFileLock';
 import { Graph } from './graph';
+import { IRoleRecord, IRoleVersion, handoverFields, handoverGuessText, handoverState, successorSetter } from './adminRecord';
 
 const status = (s: number): Error => Object.assign(new Error(`e${s}`), { status: s });
 const LOC = { driveId: 'D', path: 'S', folderId: 'F' };
@@ -247,5 +249,82 @@ describe('R8C-1·R8F-1 학생 정보 파일: 처음 맞춤이 다 끝나야 모�
     expect(body).toEqual({ v: 1, items: {}, classes: true });
     // 모두 맞춤 표시가 있으면 마친 학년도는 읽지 않음
     expect(await st.read!()).toEqual({ items: {}, classes: true });
+  });
+});
+
+describe('R8C-2 앞 기본 관리자: 판 내용으로만 찾은 분은 저절로 쓰지 않음', () => {
+  const NEW = 'new-boss@x'; // 지금 기본 관리자(넘겨받은 분)
+  const C = 'admin-c@x';
+  const D = 'admin-d@x';
+  const who = (m: string): { name: string; email: string } => ({ name: m.split('@')[0], email: m });
+  /** 판 목록(최근 판부터): [고친 분, 그 판에 다음 기본 관리자가 적혀 있는가] */
+  const chain = (rows: [string, boolean][]): { versions: IRoleVersion[]; load: (i: number) => Promise<IRoleRecord | undefined> } => ({
+    versions: rows.map((r, i) => ({ id: String(rows.length - i), by: r[0], at: `2026-12-${String(10 + rows.length - i).padStart(2, '0')}T01:00:00Z` })),
+    load: async (i) => ({ v: 2, roles: { admins: [who(C), who(D)] }, ids: {}, by: rows[i][0], ...(rows[i][1] ? { successor: who(NEW) } : {}) })
+  });
+  const trust = { rec: { v: 2, roles: { admins: [who(C), who(D), who(NEW)] }, ids: {}, successor: who(NEW) } as IRoleRecord, history: [] };
+  const O = { mails: [NEW] };
+
+  it('판 사슬에서 다음 기본 관리자가 처음 보인 판의 고친 분은 그대로 씀(by)', async () => {
+    const c = chain([
+      [NEW, true],
+      [C, true],
+      [C, false]
+    ]);
+    expect(await successorSetter(c.versions, c.load, { ...trust, succFrom: { id: c.versions[1].id, at: c.versions[1].at } }, O)).toEqual({ by: C });
+  });
+
+  it('판 내용으로만 찾은 분은 후보(guess)로만', async () => {
+    const c = chain([
+      [NEW, true],
+      [D, true],
+      [C, true],
+      [C, false]
+    ]);
+    expect(await successorSetter(c.versions, c.load, trust, O)).toEqual({ guess: C });
+  });
+
+  it('관리자 판으로 지정 구간이 끊겼다 다시 생기면 모름(위조·예전 앱 저장)', async () => {
+    // 관리자 D가 지정을 뺀 판 하나, 다시 넣은 판 하나를 저장함
+    const c = chain([
+      [NEW, true],
+      [D, true],
+      [D, false],
+      [C, true],
+      [C, false]
+    ]);
+    expect(await successorSetter(c.versions, c.load, trust, O)).toBeUndefined();
+  });
+
+  it('거슬러 본 판의 끝에 다른 지정 구간이 있으면 모름', async () => {
+    const c = chain([
+      [NEW, true],
+      [C, true],
+      [C, false],
+      [D, true]
+    ]);
+    expect(await successorSetter(c.versions, c.load, trust, O)).toBeUndefined();
+  });
+
+  it('넘기기 기록: 짐작한 분은 기본 관리자가 확인했을 때만 앞 기본 관리자로 적음', () => {
+    const rec = trust.rec;
+    const base = { def: true, me: NEW, named: false, originMails: [NEW], now: '2026-12-15T00:00:00Z' };
+    const past = (x: object): unknown => handoverFields(rec, rec.successor, { ...base, ...x });
+    expect(past({ guess: C })).toEqual({});
+    expect(past({ guess: C, confirmed: D })).toEqual({});
+    expect(past({ guess: C, confirmed: 'ADMIN-C@x' })).toEqual({ successorBy: C, pastOrigins: [{ email: C, until: '2026-12-15T00:00:00Z' }] });
+    expect(past({ guess: C, confirmed: C, def: false })).toEqual({});
+    // 판 사슬로 찾은 분이 먼저
+    expect(past({ setBy: D, guess: C, confirmed: C })).toEqual({ successorBy: D, pastOrigins: [{ email: D, until: '2026-12-15T00:00:00Z' }] });
+    // 화면: 모를 때만 짐작한 분을 보임
+    expect(handoverState(rec, [NEW], { succGuess: C })).toEqual({ successorBy: undefined, pastOrigins: undefined, unknown: true, guess: C });
+    expect(handoverState(rec, [NEW], { succSetBy: D, succGuess: C })).toEqual({ successorBy: undefined, pastOrigins: undefined });
+  });
+
+  it('안내 글: 누구인지·저절로 적지 않은 까닭·단추 이름', () => {
+    const t = handoverGuessText('관리자C(admin-c@x)');
+    expect(t).toContain('관리자C(admin-c@x)');
+    expect(t).toContain('저절로 적지 않았습니다');
+    expect(t).toContain("'앞 기본 관리자로 적기'");
   });
 });

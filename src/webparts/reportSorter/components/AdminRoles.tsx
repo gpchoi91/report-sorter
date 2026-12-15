@@ -28,7 +28,7 @@ import {
   setSuccessor,
   startGuard
 } from '../services/config';
-import { IRoleGuard, IRoles, getAt, handoverRecorded, rolePaths, setAt } from '../services/adminRecord';
+import { IRoleGuard, IRoles, getAt, handoverGuessText, handoverRecorded, rolePaths, setAt } from '../services/adminRecord';
 import { RequestRecheckError, guardPendingText } from '../services/roleGuard';
 import { adoptConfirmText, requestWhoText, roleGainLose, roleName, successorAskText, unconfirmedKey, unconfirmedPeople } from '../services/roles';
 import { featureLabel } from '../services/featureLabels';
@@ -552,6 +552,21 @@ export function RolesPanel(props: IRolesPanelProps): React.ReactElement {
             </>
           )}
         </div>
+      );
+    }
+    // 앞 기본 관리자를 판 내용으로만 짐작한 분: 저절로 적지 않고 기본 관리자가 확인해 적는다(R8C-2)
+    const guess = act.successor && st.successor && st.handover && st.handover.unknown ? st.handover.guess : undefined;
+    if (guess) {
+      const p = (st.roles.admins || []).filter((x) => String(x.email || '').toLowerCase() === guess)[0];
+      body.push(
+        <MessageBar key="succGuess" messageBarType={MessageBarType.warning} isMultiline styles={{ root: { margin: '8px 0' } }}>
+          {handoverGuessText(p && p.name ? `${p.name}(${guess})` : guess)}{' '}
+          <DefaultButton
+            text="앞 기본 관리자로 적기"
+            disabled={busy}
+            onClick={() => run(() => resaveRoles(props.graph, props.data, { confirmSetBy: guess }), '앞 기본 관리자를 적고 권한 명단을 다시 저장했습니다')}
+          />
+        </MessageBar>
       );
     }
     if (st.orphans.length && act.approve)
