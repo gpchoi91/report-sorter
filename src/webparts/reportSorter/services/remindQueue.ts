@@ -182,7 +182,7 @@ export class RemindQueue {
       await ifMatchCall(this.graph, item, etag, (h) => this.graph.call('PATCH', `${item}/fields`, fields, h));
     } catch (e) {
       if (isStatus(e, 412) || (etag && isStatus(e, 404)))
-        throw new GraphError(412, "그사이 흐름이 앞 알림을 보냈거나 바뀌어 고치지 않았습니다. '다시 시도'하면 새 알림으로 겁니다.");
+        throw new GraphError(412, "그사이 자동 보내기가 앞 알림을 보냈거나 바뀌어 고치지 않았습니다. '다시 시도'하면 새 알림으로 겁니다.");
       throw e;
     }
   }

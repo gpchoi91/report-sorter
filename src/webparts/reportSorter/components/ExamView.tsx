@@ -759,7 +759,7 @@ export function ExamView(props: IProps): React.ReactElement {
                 onChange={(_, v) => setAttachPersonal(!!v)}
               />
               <p className={styles.muted} style={{ margin: '4px 0 0 26px' }}>
-                예약 채팅은 흐름이 보내서 파일 카드 대신 눌러서 여는 📎 링크로 붙습니다.
+                예약 채팅은 자동 보내기가 보내서 파일 카드 대신 눌러서 여는 📎 링크로 붙습니다.
               </p>
             </div>
             <div>
@@ -830,14 +830,14 @@ export function ExamView(props: IProps): React.ReactElement {
               </div>
               {chWhen === 'morning' && (
                 <p className={styles.muted}>
-                  예약 게시도 알림 배너(제목 띠·배경 이미지)로 갑니다. 예약 알림 흐름에 &lsquo;Graph HTTP 요청&rsquo; 단계가 있어야 하고(⚙️ 관리 › 알림·자동화), 없거나 Teams가 거절하면 제목을 큰 글씨로·배경 이미지는 줄여서 글로 올립니다. 예약 배너의 배경 이미지는 목록 칸 크기 때문에 조금 줄여서 담습니다.
+                  예약 게시도 알림 배너(제목 띠·배경 이미지)로 갑니다. 자동 보내기(관리자가 만든 Power Automate 흐름)에 &lsquo;Graph HTTP 요청&rsquo; 단계가 있어야 하고(⚙️ 관리 › 알림·자동화), 없거나 팀즈가 거절하면 제목을 큰 글씨로·배경 이미지는 줄여서 글로 올립니다. 예약 배너의 배경 이미지는 목록 칸 크기 때문에 조금 줄여서 담습니다.
                 </p>
               )}
             </div>
           )}
           {chWhen === 'morning' && (
             <p className={styles.muted}>
-              채널 예약 게시는 예약 알림 흐름에 &lsquo;채널로 보내기&rsquo; 단계가 있어야 갑니다(⚙️ 관리 › 알림·자동화 안내). 파일은 지금 채널 파일 › 감독배정표 폴더에 올라가고, 아침에 그 링크가 게시됩니다.
+              채널 예약 게시는 자동 보내기(관리자가 만든 Power Automate 흐름)에 &lsquo;채널로 보내기&rsquo; 단계가 있어야 갑니다(⚙️ 관리 › 알림·자동화 안내). 파일은 지금 채널 파일 › 감독배정표 폴더에 올라가고, 아침에 그 링크가 게시됩니다.
             </p>
           )}
           {result && (

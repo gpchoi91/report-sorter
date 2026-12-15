@@ -146,5 +146,5 @@ export function linkToCatch(e: { defaultPrevented: boolean; button: number; targ
 }
 
 /** 새 창을 열지 못했을 때 안내(주소 복사) */
-export const OPEN_FAILED_TITLE = '새 창을 열지 못했어요';
+export const OPEN_FAILED_TITLE = '새 창을 열지 못했습니다';
 export const OPEN_FAILED_TEXT = '아래 주소를 복사해 브라우저 주소창에 붙여 넣어 주세요.';

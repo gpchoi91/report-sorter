@@ -3,7 +3,7 @@ import { DefaultButton, MessageBar, MessageBarType, PrimaryButton, TextField } f
 import styles from './ReportSorter.module.scss';
 import { IAppData, IAppSettings, saveSettingsAs } from '../services/config';
 import { Graph, friendlyError } from '../services/graph';
-import { ALWAYS_BLOCKED_TEAMS, CLASS_TEAM_NOTE, INoStudentTeam, cleanNoStudentTeams, isTeamId } from '../services/teamMembers';
+import { ALWAYS_BLOCKED_TEAMS, INoStudentTeam, cleanNoStudentTeams, isTeamId } from '../services/teamMembers';
 import { shortName } from '../services/classify';
 import { audit } from '../services/audit';
 
@@ -75,8 +75,8 @@ export function AdminNoStudentTeams(props: { graph: Graph; data: IAppData; onSet
     <div className={styles.personCard} style={{ marginTop: 12 }} data-no-student-teams="1">
       <h4 style={{ marginTop: 0 }}>🚫 학생을 넣을 수 없는 팀</h4>
       <p className={styles.muted} style={{ marginTop: 0 }}>
-        수업·분반 조회와 우리 반의 &apos;팀에 구성원 넣기&apos;는 수업 팀(Teams &apos;팀 만들기&apos; › &apos;수업&apos;)만 고를 수 있습니다. {CLASS_TEAM_NOTE} 아래 팀은 수업 팀이어도 고를 수 없고,
-        넣기 직전에도 막습니다. 팀 이름이 아니라 팀 id로 막으므로 이름이 바뀌어도 막힙니다. 팀 id는 Teams에서 팀 이름 옆 … › &apos;팀 링크 가져오기&apos; 주소의
+        수업·분반 조회와 우리 반의 &apos;팀에 구성원 넣기&apos;는 수업 팀(팀즈 &apos;팀 만들기&apos;에서 &apos;수업&apos;으로 만든 팀)만 고를 수 있습니다. 아래 팀은 수업 팀이어도 고를 수 없고,
+        넣기 직전에도 막습니다. 팀 이름이 아니라 팀 id로 막으므로 이름이 바뀌어도 막힙니다. 팀 id는 팀즈에서 팀 이름 옆 … › &apos;팀 링크 가져오기&apos; 주소의
         groupId= 뒤 값입니다. 학교 전체 팀은 기본으로 들어 있고 앱이 늘 막습니다(뺄 수 없음).
         학생 계정(M365) 엑셀·M365 간편 관리센터·실행기로 학생을 그룹에 넣을 때도 이 팀에는 넣지 않습니다(교직원 계정과 다른 메일 그룹·보안 그룹은 그대로 넣을 수 있음).
       </p>

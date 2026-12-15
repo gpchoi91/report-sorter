@@ -15,6 +15,7 @@ import { createRoot, Root } from 'react-dom/client';
 import { act as legacyAct } from 'react-dom/test-utils';
 import { AskHelperLink } from './Guide';
 import { GroupChatButtons, TeamAddButton } from './CourseTeamTools';
+import { CourseDetail } from './LookupView';
 import { HELPER_AGENT_URL } from '../services/helperAgent';
 import { OPEN_FAILED_TITLE, hasHostLinkOpener, isOpenableUrl, openExternal, setHostLinkOpener } from '../services/externalLink';
 import { ACCOUNT_SEP, msCopyDone, senCopy } from '../services/accountCells';
@@ -240,11 +241,38 @@ describe('C1 팀즈 단체 채팅 열기', () => {
     expect(parts.length).toBeGreaterThan(1);
     expect(parts[0].textContent).toMatch(/^단체 채팅 1\/\d+ \(\d+명\) ↗$/);
   });
-  it('분반 명단(CourseDetail)에 두 단추', () => {
-    const src = read('components/LookupView.tsx');
-    // 12회차 g2: 내 수업 분반에만(R12U-1), 사용 기록 key·전출 수(R12C-7·R12F-10)
-    expect(src).toContain('{props.mine && <GroupChatButtons emails={allMails} me={myMail} topic={name} />}');
-    expect(src).toContain('<TeamAddButton graph={props.graph} emails={allMails} myId={props.me.id} title={name} blocked={props.blocked} feature="lookup" gone={gone} />');
+  it('분반 명단(CourseDetail)에 두 단추: 내 수업 분반에만, 넘긴 막힌 팀은 고를 수 없음', async () => {
+    // 12회차 합치기: 소스 글자 대신 실제로 그려 본다
+    const { g } = fakeGraph();
+    const c = {
+      key: 'k1', grade: 2, block: 'A', section: 3, subject: '물리학Ⅰ', short: '물리', teacher: '가선생', room: '201', course: '물리학Ⅰ(3)', remark: '',
+      students: [1, 2].map((n) => ({ id: `2030${n}`, grade: 2, cls: 3, num: n, name: `학생${n}`, email: mail(n), courses: [] }))
+    };
+    const me = { id: 'me-id', displayName: '나', mail: 'me@school.example', userPrincipalName: 'me@school.example' };
+    const draw = async (mine: boolean): Promise<void> => {
+      if (root) act(() => root!.unmount());
+      await mount(
+        <CourseDetail c={c as never} mine={mine} openStudent={() => undefined} openClass={() => undefined} copy={async () => undefined} graph={g as never} me={me as never} blocked={['t3']} />
+      );
+    };
+    const find = (t: string): HTMLElement | undefined => Array.from(host.querySelectorAll('button,a')).find((b) => (b.textContent || '').indexOf(t) >= 0) as HTMLElement | undefined;
+    await draw(false);
+    expect(find('팀즈 단체 채팅 열기')).toBeUndefined();
+    expect(find('팀에 구성원 넣기')).toBeUndefined();
+    await draw(true);
+    expect(find('팀즈 단체 채팅 열기')!.tagName).toBe('A');
+    await act(async () => {
+      find('팀에 구성원 넣기')!.click();
+    });
+    for (let i = 0; i < 6; i++)
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+    const dd = document.body.querySelector('.ms-Dropdown') as HTMLElement;
+    await act(async () => {
+      dd.click();
+    });
+    expect(Array.from(document.body.querySelectorAll('[role="option"]')).map((x) => x.textContent)).toEqual(['가 수업 팀']);
   });
 });
 

@@ -201,7 +201,7 @@ export function SavedList(props: {
           </button>
           <span className={styles.savedBtns}>
             {safeUrl(props.linkOf(s)) && (
-              <ExternalLink href={safeUrl(props.linkOf(s)) || ''} title="Teams에서 보기">
+              <ExternalLink href={safeUrl(props.linkOf(s)) || ''} title="팀즈에서 보기">
                 Teams
               </ExternalLink>
             )}

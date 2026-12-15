@@ -293,15 +293,34 @@ describe('1 우리 반 › 학생 단추', () => {
     await mount(<MyClassAccountTools all={[all[3]]} title="2학년 3반" graph={g as never} me={{ id: '', mail: 'x', userPrincipalName: 'x' }} settings={{}} onDone={() => undefined} />);
     expect(host.querySelector('[data-class-tools]')).toBeNull();
   });
-  it('우리 반 학생 탭이 이 단추 줄을 "학생 넣기·엑셀로 받기" 줄 바로 아래에 둔다(설정의 막힌 팀을 넘김)', () => {
-    const src = read('components/MyClassView.tsx');
-    const a = src.indexOf('📥 엑셀로 받기');
-    const b = src.indexOf('<MyClassAccountTools', a);
-    expect(a).toBeGreaterThan(0);
-    expect(b).toBeGreaterThan(a);
-    expect(src.slice(a, b)).not.toMatch(/<table/);
-    expect(src).toContain('blocked={noStudentTeamIds(props.settings)}');
-    expect(read('components/LookupView.tsx')).toContain('blocked={noStudentTeamIds(data.settings)}');
+  // 12회차 합치기: 소스 글자 대신 실제로 그려 본다(설정의 막힌 팀이 팀 고르기 목록에서 빠지는지)
+  const optionsAfterOpen = async (): Promise<(string | null)[]> => {
+    await act(async () => {
+      Array.from(host.querySelectorAll('button'))
+        .find((b) => (b.textContent || '').indexOf('팀에 구성원 넣기') >= 0)!
+        .click();
+    });
+    await flush();
+    const dd = document.body.querySelector('.ms-Dropdown') as HTMLElement;
+    await act(async () => {
+      dd.click();
+    });
+    return Array.from(document.body.querySelectorAll('[role="option"]')).map((x) => x.textContent);
+  };
+  it('우리 반 단추 줄은 설정의 학생을 넣을 수 없는 팀(noStudentTeams)을 넘겨 그 팀을 고를 수 없다', async () => {
+    const { g } = fakeGraph();
+    await mount(
+      <MyClassAccountTools
+        all={all}
+        title="2학년 3반"
+        graph={g as never}
+        me={{ id: 'me-id', mail: 'teacher@school.example', userPrincipalName: 'teacher@school.example' }}
+        settings={{ noStudentTeams: [{ id: T.adminBlocked, name: '관리자가 막은 수업' }] } as never}
+        onDone={() => undefined}
+      />
+    );
+    expect(host.querySelector('[data-class-tools]')).not.toBeNull();
+    expect(await optionsAfterOpen()).toEqual(['가 물리 수업', '나 화학 수업']);
   });
 });
 

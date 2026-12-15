@@ -95,7 +95,7 @@ export function RemindQueueView(props: {
         <b>📬 예약된 당일 알림</b>{' '}
         <span className={styles.muted}>{items ? `아직 안 간 알림 ${count - missed}건` : busy ? '읽는 중…' : ''}</span>
         {missed > 0 && <span className={`${styles.roleTag} ${styles.roleFailed}`}>지난 날 안 간 알림 {missed}건</span>}
-        {stuck > 0 && <span className={`${styles.roleTag} ${styles.roleFailed}`}>흐름이 보내지 못한 알림 {stuck}건</span>}
+        {stuck > 0 && <span className={`${styles.roleTag} ${styles.roleFailed}`}>자동 보내기가 보내지 못한 알림 {stuck}건</span>}
       </summary>
       <p className={styles.muted} style={{ margin: '8px 0' }}>
         수업 변경 안내를 보낼 때 예약한 당일 아침 알림입니다(오늘부터, 지난 2주 안에 가지 못한 알림 포함). 잘못 보냈거나 시험으로 보낸 안내는 여기서 지우면 아침에 가지 않습니다. 날짜마다 갔는지(보냄·못 보냄)와 실제 보낸 시각, 못 보낸 분께 다시 보내기는 아래 &apos;예약 확인·보낸 기록&apos;에서 봅니다. 당번 알림은 지도 당번 화면에서 다룹니다.

@@ -859,7 +859,7 @@ export function DirectChatView(props: IProps): React.ReactElement {
               </span>
               <span className={styles.spacer} />
               <ExternalFluentLink href={`https://teams.microsoft.com/l/chat/0/0?users=${encodeURIComponent(sel.email)}`}>
-                Teams에서 열기
+                팀즈에서 열기
               </ExternalFluentLink>
             </div>
             {err && (

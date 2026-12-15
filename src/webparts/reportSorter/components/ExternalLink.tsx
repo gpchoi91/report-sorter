@@ -18,7 +18,7 @@ function useOpenFailedDialog(): [(url: string) => void, React.ReactElement] {
   ) : (
     <Dialog hidden={false} onDismiss={() => setFailed(undefined)} dialogContentProps={{ title: OPEN_FAILED_TITLE, subText: OPEN_FAILED_TEXT }}>
       <TextField readOnly multiline autoAdjustHeight value={failed || ''} onFocus={(e) => (e.target as HTMLTextAreaElement).select()} aria-label="열 주소" />
-      {copied && <p>주소를 복사했어요.</p>}
+      {copied && <p>주소를 복사했습니다.</p>}
       <DialogFooter styles={dialogFooterStyles}>
         <PrimaryButton key="copy" text="주소 복사" onClick={() => {
             copyText(failed || '')
