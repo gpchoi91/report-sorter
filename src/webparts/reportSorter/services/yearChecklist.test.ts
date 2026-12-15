@@ -758,7 +758,7 @@ describe('2.4.x 3회차 인수인계: 3회차에 바뀐 내용이 체크리스�
     expect(all('handover')).toContain('기본 관리자이(가) 실행기에 저장된 것과 다릅니다');
   });
 
-  it('배포: 운영 배포 칸 이름이 release.yml과 같고, sppkg는 같은 날 손으로, 옛 조각은 한 번 더 남는다', () => {
+  it('배포: 운영 배포 칸 이름이 release.yml과 같고, sppkg는 올리지 않으며(팀즈 탭은 운영 웹 주소), 옛 조각은 한 번 더 남는다', () => {
     const rel = src('.github/workflows/release.yml');
     const label = 'API 서버(피클·Claude 연결)는 그대로 두기';
     expect(rel).toContain(`description: '${label}`);
@@ -767,13 +767,13 @@ describe('2.4.x 3회차 인수인계: 3회차에 바뀐 내용이 체크리스�
     expect(d).toContain(label);
     expect(d).not.toContain('‘API 서버는 그대로 두기’');
     expect(JSON.stringify(YEAR_STEPS)).not.toContain('API 서버(피클·Claude 연결)도 같은 버전으로 다시 올리기');
-    expect(d).toContain('sppkg');
-    expect(d).toContain('같은 버전의 sppkg');
+    expect(d).toContain('report-sorter.sppkg는 예전 쉐어포인트 웹 파트용이라 올리지 않습니다');
+    expect(d).not.toContain('같은 버전의 sppkg');
     expect(src('.github/workflows/pages.yml')).toContain('assets-list.txt');
     expect(d).toContain('한 번 더 남겨');
     const f = facts();
     expect(f).toContain(label);
-    expect(f).toContain('sppkg');
+    expect(f).toContain('팀즈 탭은 운영 웹 주소를 여는 탭이라');
     expect(src('api/README.md')).toContain(label);
   });
 
@@ -970,14 +970,15 @@ describe('2.4.x 4회차 인수인계: 4회차에 바뀐 내용이 체크리스�
     expect(d).toContain('이 기간 예약 현황');
   });
 
-  it('배포: 처음 올린 뒤 할 일·sppkg 버전 확인·새 버전 안내 문구가 실제와 같다', () => {
+  it('배포: 처음 올린 뒤 할 일·점검·정보 버전 확인·새 버전 안내 문구가 실제와 같다', () => {
     const dp = all('deploy');
     expect(dp).toContain(NEW_VERSION_TEXT.split('.')[0]);
-    expect(dp).toContain('sppkg 버전');
+    expect(dp).toContain('점검·정보의 앱 버전이 새 버전인지 확인');
+    expect(dp).not.toContain('sppkg 버전');
     expect(dp).toContain('처음 운영에 올린 뒤 한 번');
     expect(dp).toContain('예약하기');
-    expect(src('.github/workflows/release.yml')).toMatch(/sppkg/);
-    expect(facts()).toContain('sppkg 버전과 앱 카탈로그의 버전 칸');
+    expect(src('.github/workflows/release.yml')).toContain('점검·정보의 버전이 새 버전인지 확인');
+    expect(facts()).not.toContain('앱 카탈로그의 버전 칸');
   });
 
   it('선생님 설정 파일 지난 판: 관리자 한꺼번에 지우기 단추를 손으로 지우는 순서보다 먼저 안내한다', () => {

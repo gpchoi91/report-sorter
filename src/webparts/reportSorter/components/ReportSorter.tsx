@@ -51,8 +51,7 @@ import { WeeklyPlanView } from './WeeklyPlanView';
 import { useConfirm, useSaveConfirm } from './Confirm';
 import { ViewBoundary } from './ViewBoundary';
 import { dialogFooterStyles } from './dialogStyles';
-import { VersionNotice } from './VersionNotice';
-import { appVersionLabel } from '../services/versionCheck';
+import { appVersionLabel } from '../services/version';
 
 type Role = 'chat' | 'classChange' | 'enrollment' | 'upload' | 'homeroom' | 'myclass' | 'lookup' | 'schedule' | 'duty' | 'circular' | 'rooms' | 'survey' | 'training' | 'm365' | 'admin';
 
@@ -944,7 +943,6 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
               </MessageBar>
             )}
             <RoleNoteBar me={data.me} />
-            <VersionNotice admin={admin} />
             {!admin && settingsUnavailable() && (
               <MessageBar messageBarType={MessageBarType.warning} isMultiline>
                 학교 설정을 읽지 못해 기본 설정으로 열었습니다. 일부 기능이 평소와 다르게 보일 수 있습니다. 관리자에게 알려 주세요.{' '}

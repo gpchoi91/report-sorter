@@ -22,7 +22,7 @@ import { photoFor, rosterCheckOf, PhotoIndex } from './studentPhotos';
 import { identify, findTable, parseResponses } from './survey';
 import { studentsByName } from './enrollment';
 import { planSenColumn } from './midYear';
-import { DEPLOY_ORDER, SPPKG_PLACE, YEAR_STEPS } from './yearChecklist';
+import { DEPLOY_ORDER, TEAMS_TAB_NOTE, YEAR_STEPS } from './yearChecklist';
 import { handoverFacts } from './handoverDoc';
 
 const ROOT = path.join(__dirname, '../../../..');
@@ -243,11 +243,15 @@ describe('A 비고 적는 법 안내', () => {
 });
 
 describe('E 운영 배포 순서', () => {
-  it('버전 숫자 맞추기 → 운영 배포 → 같은 버전 sppkg를 앱 카탈로그에 올리고 배포 → 버전 칸 확인', () => {
-    expect(SPPKG_PLACE).toContain('SharePoint용 앱');
-    expect(SPPKG_PLACE).toContain('report-sorter.sppkg');
-    ['package.json', 'config/package-solution.json', 'version.ts', '‘운영 배포 / 되돌리기’', '같은 버전의 sppkg', '‘배포’를 누릅니다'].forEach((w) => expect(DEPLOY_ORDER).toContain(w));
-    const order = ['①', '②', '③', '④'].map((n) => DEPLOY_ORDER.indexOf(n));
+  it('버전 숫자 맞추기 → 운영 배포(웹·API) → 팀즈 앱 점검·정보에서 버전 확인, sppkg는 올리지 않음', () => {
+    expect(TEAMS_TAB_NOTE).toBe(
+      '팀즈 탭은 운영 웹 주소를 여는 탭이라 웹을 올리면 같은 버전이 됩니다. 쉐어포인트 앱 카탈로그의 report-sorter.sppkg는 예전 쉐어포인트 웹 파트용이라 올리지 않습니다.'
+    );
+    ['package.json', 'config/package-solution.json', 'version.ts', '‘운영 배포 / 되돌리기’', '웹과 API', '점검·정보의 앱 버전', TEAMS_TAB_NOTE].forEach((w) => expect(DEPLOY_ORDER).toContain(w));
+    expect(DEPLOY_ORDER).not.toContain('④');
+    expect(DEPLOY_ORDER).not.toContain('SharePoint용 앱');
+    expect(DEPLOY_ORDER).not.toContain('‘배포’를 누릅니다');
+    const order = ['①', '②', '③'].map((n) => DEPLOY_ORDER.indexOf(n));
     expect(order.every((x, i) => x >= 0 && (i === 0 || x > order[i - 1]))).toBe(true);
     expect(DEPLOY_ORDER).not.toContain('손으로');
     // 앱이 버전 차이를 알리는지에 대한 말은 넣지 않는다(배포 순서만)
@@ -259,17 +263,25 @@ describe('E 운영 배포 순서', () => {
     const all = JSON.stringify(YEAR_STEPS);
     expect(all).not.toContain('손으로 올립니다');
     expect(all).not.toContain('앱이 따로 알려 주지 않습니다');
+    // 앱 카탈로그 글은 '올리지 않는다'는 설명뿐(올리기·배포·버전 칸 확인 단계 없음)
+    expect(all).not.toMatch(/sppkg를[^.]*(올리고|다시 올립니다)/);
+    expect(all).not.toContain('SharePoint용 앱');
+    expect(all).not.toContain('앱 카탈로그의 report-sorter 앱 버전 칸');
     const f = handoverFacts({ rootFolder: '보고서', feedbackEmail: 'boss@test.example', dataFolder: 'D', appRootFolder: 'R' });
     const dep = f.find((x) => x.label === '소스와 배포')!.value;
     expect(dep).toContain(DEPLOY_ORDER);
     expect(dep).not.toContain('손으로');
     const readme = src('README.md');
     expect(readme).toContain('### 운영 배포 순서');
-    expect(readme).toContain('‘SharePoint용 앱’');
-    expect(readme).toContain('같은 버전 sppkg');
+    expect(readme).not.toContain('SharePoint용 앱');
+    expect(readme).not.toContain('같은 버전 sppkg');
+    expect(readme).toContain('3. **확인**: 팀즈 앱에서 ⚙️ 관리 › 점검·정보의 앱 버전');
+    expect(readme).toContain('`report-sorter.sppkg`는 예전 쉐어포인트 웹 파트용이라 올리지 않습니다');
     const rel = src('.github/workflows/release.yml');
     expect(rel).not.toContain('손으로');
-    expect(rel).toContain("사이트 앱 카탈로그 'SharePoint용 앱'(report-sorter.sppkg)에 올리고 배포");
+    expect(rel).not.toContain('SharePoint용 앱');
+    expect(rel).not.toContain('SP_VER');
+    expect(rel).toContain('report-sorter.sppkg는 예전 쉐어포인트 웹 파트용이라 올리지 않습니다');
     expect(rel).toContain('버전 숫자 맞추기(package.json·config/package-solution.json·services/version.ts)');
   });
 });

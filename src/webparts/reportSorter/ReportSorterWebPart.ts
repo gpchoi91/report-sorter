@@ -8,7 +8,6 @@ import { IReadonlyTheme } from '@microsoft/sp-component-base';
 import ReportSorter from './components/ReportSorter';
 import { IReportSorterProps } from './components/IReportSorterProps';
 import { Graph } from './services/graph';
-import { setAppHost } from './services/versionCheck';
 import { DEFAULT_CONFIG, IAppConfig, LEGACY_CONFIG_VALUES, scheduleFilePath } from './services/config';
 import { loadTenantOverride } from './services/spOverride';
 
@@ -31,8 +30,6 @@ export default class ReportSorterWebPart extends BaseClientSideWebPart<IReportSo
   private _initialFeature: string | undefined;
 
   protected async onInit(): Promise<void> {
-    // 앱 카탈로그에 올린 sppkg로 도는 중: 운영 웹 앱과 버전이 다르면 알린다(services/versionCheck.ts)
-    setAppHost('sharepoint');
     const provider = await this.context.aadTokenProviderFactory.getTokenProvider();
     // SPFx의 둘째 인자는 useCachedToken(캐시 사용 여부): Graph가 넘기는 forceRefresh와 뜻이 반대다
     this._graph = new Graph({ getToken: (resource, forceRefresh) => provider.getToken(resource, !forceRefresh) });

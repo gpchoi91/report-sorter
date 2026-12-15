@@ -1,6 +1,11 @@
 /** 앱 버전(package.json과 같이 올린다) */
 export const APP_VERSION = '2.4.0';
 
+/** '내 설정' 창 맨 아래에 보이는 버전 글(8회차 더하기 C) */
+export function appVersionLabel(version: string = APP_VERSION): string {
+  return `편의 기능 ${version}`;
+}
+
 /** 앱이 쓰는 Microsoft Graph 위임 권한 */
 export const REQUIRED_SCOPES: { scope: string; why: string }[] = [
   { scope: 'User.Read', why: '로그인' },

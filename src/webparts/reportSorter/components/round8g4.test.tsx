@@ -2,8 +2,8 @@
  * @jest-environment jsdom
  */
 /**
- * 8회차 더하기 g4 시험: 대화상자 단추 줄(B), 내 설정 버전 글(C), 버전 다름 안내(D).
- * 학교 시스템·깃허브 페이지에는 요청하지 않는다(가짜 fetch).
+ * 8회차 더하기 g4 시험: 대화상자 단추 줄(B), 내 설정 버전 글(C).
+ * (버전 다름 안내 D는 사용자 결정으로 뺐다: 팀즈 탭은 운영 웹 주소를 열어 웹 배포로 늘 같은 버전)
  */
 import * as React from 'react';
 import * as fs from 'fs';
@@ -13,9 +13,7 @@ import { act as legacyAct } from 'react-dom/test-utils';
 import { InjectionMode, Stylesheet } from '@fluentui/react';
 import { useSaveConfirm } from './Confirm';
 import { NARROW_DIALOG_MEDIA, dialogFooterStyles } from './dialogStyles';
-import { VersionNotice } from './VersionNotice';
-import { APP_VERSION } from '../services/version';
-import { VERSION_NOTICE_DISMISS_KEY, resetVersionCheck, setAppHost } from '../services/versionCheck';
+import { APP_VERSION, appVersionLabel } from '../services/version';
 
 const act: typeof legacyAct = (React as unknown as { act?: typeof legacyAct }).act || legacyAct;
 const SRC = path.join(__dirname, '../../../../src/webparts/reportSorter');
@@ -95,6 +93,11 @@ describe('대화상자 단추 글자가 끊기지 않는다(B)', () => {
 });
 
 describe('내 설정 맨 아래 버전 글(C)', () => {
+  it("글은 '편의 기능 {APP_VERSION}'", () => {
+    expect(appVersionLabel()).toBe(`편의 기능 ${APP_VERSION}`);
+    expect(appVersionLabel('2.4.0')).toBe('편의 기능 2.4.0');
+  });
+
   it("'⚙️ 내 설정' 창 안 맨 아래에 appVersionLabel()", () => {
     const rs = read('components/ReportSorter.tsx');
     const start = rs.indexOf('<Sheet title="⚙️ 내 설정"');
@@ -107,86 +110,13 @@ describe('내 설정 맨 아래 버전 글(C)', () => {
   });
 });
 
-describe('버전 다름 안내(D)', () => {
-  const realFetch = (globalThis as { fetch?: unknown }).fetch;
-  let calls: string[] = [];
-  const fakeFetch = (body: string): jest.Mock =>
-    jest.fn((url: string) => {
-      calls.push(url);
-      return Promise.resolve({ ok: true, text: () => Promise.resolve(body) });
-    });
-  beforeEach(() => {
-    calls = [];
-    resetVersionCheck();
-    localStorage.clear();
-  });
-  afterEach(() => {
-    (globalThis as { fetch?: unknown }).fetch = realFetch;
-    resetVersionCheck();
-  });
-
-  it('웹 앱(깃허브 페이지)으로 돌 때는 읽지도 않는다', async () => {
-    setAppHost('web');
-    (globalThis as { fetch?: unknown }).fetch = fakeFetch('{"version":"9.9.9","env":"production"}');
-    await mount(<VersionNotice admin={true} />);
-    await act(async () => {
-      await Promise.resolve();
-    });
-    expect(calls.length).toBe(0);
-    expect(document.body.textContent).toBe('');
-  });
-
-  it('웹 파트: 운영 버전이 다르면 관리자에게 두 버전과 할 일', async () => {
-    setAppHost('sharepoint');
-    (globalThis as { fetch?: unknown }).fetch = fakeFetch('{"version":"99.0.0","env":"production"}');
-    await mount(<VersionNotice admin={true} />);
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    });
-    expect(calls[0]).toBe('https://gpchoi91.github.io/report-sorter/version.json');
-    const t = document.body.textContent || '';
-    expect(t).toContain(`웹 파트(sppkg): ${APP_VERSION}`);
-    expect(t).toContain('99.0.0');
-    expect(t).toContain('report-sorter.sppkg');
-  });
-
-  it('웹 파트: 선생님은 짧게, 닫으면 같은 조합에서 다시 안 보임', async () => {
-    setAppHost('sharepoint');
-    (globalThis as { fetch?: unknown }).fetch = fakeFetch('{"version":"99.0.0","env":"production"}');
-    await mount(<VersionNotice admin={false} />);
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    });
-    expect(document.body.textContent).toContain('버전이 달라');
-    expect(document.body.textContent).not.toContain('sppkg');
-    const close = document.querySelector('button[aria-label="이 안내 닫기"]') as HTMLButtonElement;
-    expect(close).toBeTruthy();
-    await act(async () => {
-      close.click();
-    });
-    expect(document.body.textContent).not.toContain('버전이 달라');
-    expect(localStorage.getItem(VERSION_NOTICE_DISMISS_KEY)).toBe(`${APP_VERSION}>99.0.0`);
-  });
-
-  it('같은 버전이거나 읽기가 막히면 아무것도 보이지 않는다', async () => {
-    setAppHost('sharepoint');
-    (globalThis as { fetch?: unknown }).fetch = fakeFetch(`{"version":"${APP_VERSION}","env":"production"}`);
-    await mount(<VersionNotice admin={true} />);
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    });
-    expect(document.body.textContent).toBe('');
-    act(() => {
-      if (root) root.unmount();
-    });
-    root = undefined;
-    resetVersionCheck();
-    setAppHost('sharepoint');
-    (globalThis as { fetch?: unknown }).fetch = jest.fn(() => Promise.reject(new TypeError('Failed to fetch')));
-    await mount(<VersionNotice admin={true} />);
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    });
-    expect(document.body.textContent).toBe('');
+describe('버전 다름 안내(D)는 넣지 않는다', () => {
+  it('VersionNotice·versionCheck·version.json 내보내기가 없다', () => {
+    expect(fs.existsSync(path.join(SRC, 'components/VersionNotice.tsx'))).toBe(false);
+    expect(fs.existsSync(path.join(SRC, 'services/versionCheck.ts'))).toBe(false);
+    expect(read('components/ReportSorter.tsx')).not.toMatch(/VersionNotice|versionCheck/);
+    expect(read('ReportSorterWebPart.ts')).not.toMatch(/setAppHost|versionCheck/);
+    const vite = fs.readFileSync(path.join(SRC, '../../../web/vite.config.ts'), 'utf8');
+    expect(vite).not.toMatch(/version\.json/);
   });
 });
