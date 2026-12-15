@@ -790,7 +790,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   return (
     <ThemeProvider theme={props.isDarkTheme ? darkTheme : lightTheme} style={{ background: 'transparent' }}>
       <GuideContext.Provider value={guideCtx}>
-      <div className={`${styles.app} ${props.isDarkTheme ? styles.dark : ''}`}>
+      <div className={`${styles.app} ${props.isDarkTheme ? styles.dark : ''}`} data-rs-app="">
         <header className={styles.banner}>
           {only ? (
             // 전용 앱: 처음 화면이 없으므로 누르는 단추가 아니라 이름표
