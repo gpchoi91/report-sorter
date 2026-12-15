@@ -95,8 +95,8 @@ const isWeekend = (date: string): boolean => {
 };
 
 /**
- * 예약 알림 흐름이 마지막으로 도는 시각(평일 23:50)보다 10분 앞. 이때까지 건 오늘 알림은 그날 간다.
- * 10회차: 흐름 반복 시간을 0~23시(하루 종일)로 바꾸는 것을 기준으로 한다(예전 6~18시면 18:40).
+ * 예약 알림 흐름이 마지막으로 도는 시각(23:50)보다 10분 앞. 이때까지 건 오늘 알림은 그날 간다.
+ * 10회차: 흐름이 매일(토·일 포함) 0~23시(하루 종일) 도는 것을 기준으로 한다(예전 6~18시면 18:40).
  */
 export const LAST_NOTIFY_MIN = 23 * 60 + 40;
 
@@ -104,13 +104,13 @@ export const LAST_NOTIFY_MIN = 23 * 60 + 40;
  * 안내 보내기 › '예약 알림 안내 문구'를 저장한 뒤 보이는 글(4회차 인수인계, R4U-7).
  * 이미 걸린 알림은 예전 문구로 남는다. 같은 기간으로 '예약하기'를 다시 누르면 내일 이후 알림 가운데 글이 바뀐 것만
  * 새 알림으로 바꿔 끼우고(scheduleAdds·staleReminders, 취소할 필요 없음) 오늘 갈 알림은 그대로 둔다.
- * 같은 탭 아래 '예전 버전이 건 주말 알림' 막대도 같은 일('예약하기' 한 번 더)을 시킨다.
+ * 같은 탭 아래 '예전 버전이 건 주말 당번 알림' 막대도 같은 일('예약하기' 한 번 더)을 시킨다.
  */
 export const REMIND_NOTICE_SAVED =
   "예약 알림 안내 문구를 저장했습니다. 이미 걸어 둔 알림에 새 문구를 쓰려면 같은 기간으로 '예약하기'를 한 번 더 눌러 주세요(내일 이후 알림을 새 문구로 바꿔 끼웁니다. 오늘 갈 알림은 그대로)."
 
 /**
- * 예약 알림을 걸 수 있는 첫날(D-18). 흐름 '예약 알림 보내기'는 평일 0~23시 10분마다 돌고,
+ * 예약 알림을 걸 수 있는 첫날(D-18). 흐름 '예약 알림 보내기'는 매일(토·일 포함) 0~23시 10분마다 돌고,
  * 시각(NotifyTime)이 없는 당번 알림은 07:30부터 보낼 차례가 된다. 그래서 7시 30분이 지나 건 오늘 알림도
  * 다음 흐름(10분 안)에 간다. 마지막 흐름(23:50)에 못 미칠 만큼 늦으면 내일부터.
  */
@@ -137,7 +137,7 @@ export function planReminders(o: {
   cc: { name: string; email: string }[];
   today: string;
   sender: string;
-  /** notify = 실제로 가는 날(주말 당번 '당일 아침'은 앞 평일로 당겨져 당번 날과 다르다, R2F-4) */
+  /** notify = 실제로 가는 날('며칠 전'이면 당번 날보다 앞. 당일 아침이면 당번 날과 같음) */
   html: (e: IRemindEntry, date: string, before: number, notify: string) => string;
   ccHtml: (date: string, before: number, entries: IRemindEntry[], notify: string) => string;
   /** 쉬는 날인지(알림 날을 셀 때 건너뜀). 없으면 공휴일 표만 */
@@ -158,11 +158,9 @@ export function planReminders(o: {
       continue;
     }
     for (const before of o.befores) {
-      // 주말 당번(토요 등교 등)의 '당일 아침' 알림은 흐름이 주말에 돌지 않아 가지 않는다 → 앞 평일 아침으로 당긴다
-      const pulled = before === 0 && isWeekend(d.date);
-      const notify = pulled ? schoolDaysBefore(d.date, 1, o.off) : schoolDaysBefore(d.date, before, o.off);
-      // 당긴 '당일 아침' 알림이 다른 '며칠 전' 알림과 같은 날이면 한 통만(같은 날 두 통 가지 않게, R2F-4)
-      if (pulled && o.befores.some((b) => b !== 0 && schoolDaysBefore(d.date, b, o.off) === notify)) continue;
+      // '며칠 전'은 학교 오는 날(평일·쉬는 날 아님)로 센다. 0(당일 아침)은 그날 그대로:
+      // 10회차부터 흐름이 매일(토·일 포함) 돌아서 토요 등교 같은 주말 당번의 당일 알림도 그날 아침에 간다(예전에는 앞 평일로 당김, R2F-4)
+      const notify = schoolDaysBefore(d.date, before, o.off);
       if (notify < o.today) {
         past++;
         continue;
@@ -289,26 +287,14 @@ export function messageKey(html: string | undefined): string {
 }
 
 /**
- * 예전 판(2.4.0 전)이 걸어 둔, 지금 규칙과 어긋난 주말 당번 알림(보내기 전, R3F-11):
- *  - 당일 아침 알림이 앞 평일로 당겨 가는데 글이 '오늘 당번'(금요일에 '오늘'이라고 감)
- *  - 같은 분·같은 자리·같은 알림 날에 '며칠 전'만 다른 알림이 둘(같은 날 두 통)
- * 화면은 이 수를 알려 '예약하기'를 한 번 다시 누르게 한다(다시 예약하면 바꿔 끼우고 겹친 것은 지운다)
+ * 앱의 예전 버전이 걸어 둔, 지금 규칙과 어긋난 주말 당번 알림(보내기 전):
+ * 주말 당번의 '당일 아침' 알림이 앞 평일로 당겨져 걸려 있음(10회차 전 규칙. 그 앞 판은 글도 '오늘 당번', R3F-11).
+ * 10회차부터 흐름이 매일 돌아 당일 알림은 당번 날(토·일) 아침에 가므로, 당겨 걸린 알림은 모두 바꿔 끼울 대상이다.
+ * 화면은 이 수를 알려 '예약하기'를 한 번 다시 누르게 한다(다시 예약하면 당번 날 아침 알림으로 바꿔 끼운다)
  */
 export function outdatedWeekendReminders(items: IRemindItem[]): IRemindItem[] {
   const day = (v: string): string => (v || '').slice(0, 10);
-  const waiting = items.filter((x) => !x.sent && isWeekend(x.date));
-  const out: IRemindItem[] = [];
-  for (const x of waiting) {
-    const pulled = x.before === 0 && day(x.notifyDate) !== x.date;
-    const wrongToday = pulled && !!x.message && (/오늘 당번\]/.test(x.message) || /\[담당자 사본\]<\/b> 오늘 /.test(x.message));
-    const twin =
-      pulled &&
-      waiting.some(
-        (y) => y !== x && y.cc === x.cc && y.kind === x.kind && y.date === x.date && y.rest === x.rest && y.before !== 0 && y.to.toLowerCase() === x.to.toLowerCase() && day(y.notifyDate) === day(x.notifyDate)
-      );
-    if (wrongToday || twin) out.push(x);
-  }
-  return out;
+  return items.filter((x) => !x.sent && isWeekend(x.date) && x.before === 0 && day(x.notifyDate) !== x.date);
 }
 
 /**
@@ -346,7 +332,7 @@ export function scheduleAdds(plan: IRemindFields[], existing: IRemindItem[], tom
  *    이번 계획에 없는 받는 분(이 칸에서 바뀐 예전 선생님)은 지운다. 단 뺀 선생님 칸(offSlots)이면 지우지 않고 묻는다.
  *  - offDay: 당번 날이 쉬는 날(공휴일·담당자가 정한 쉬는 날)이 되어 이번 계획에서 빠진 날의 옛 알림
  *  - otherBefore: 같은 날·같은 자리(사본이면 같은 받는 분)인데 이번 계획에 없는 제목의 옛 알림
- *    (예전에 고른 다른 '며칠 전', 하루 전 알림과 같은 날로 당겨져 이제 걸지 않는 주말 당번 '당일 아침' 등)
+ *    (예전에 고른 다른 '며칠 전' 등)
  * offDay·otherBefore는 reconcileReminders와 같은 규칙으로 firstDay(오늘 걸 수 있는 첫날) 이후 알림만 지운다.
  * 이번 계획이 다시 걸지 않는 자리(이번에 뺀 선생님·끈 사본·비운 칸)는 건드리지 않는다(당번표 저장이 맞춘다).
  * 제목 형식은 그대로라 이미 걸린 알림과 흐름은 바뀌지 않는다.
@@ -501,7 +487,7 @@ export function shownNotifyDays(items: { notifyDate: string }[], computed: strin
   return out.length ? out.sort() : [computed];
 }
 
-/** 예전에 만든 알림 목록에 나중에 생긴 열(NotifyTime·Body·SendError)이 없으면 더한다 */
+/** 예전에 만든 알림 목록에 나중에 생긴 열(NotifyTime·Body·SendError·Tries·SentAt)이 없으면 더한다 */
 export async function ensureRemindColumns(graph: Graph, siteId: string, listId: string): Promise<void> {
   const cols = await graph.call<{ value: { name: string }[] }>('GET', `/sites/${siteId}/lists/${listId}/columns?$select=name`);
   for (const c of REMIND_COLUMNS) {

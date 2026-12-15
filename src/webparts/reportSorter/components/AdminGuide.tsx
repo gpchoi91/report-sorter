@@ -3,6 +3,7 @@ import { DefaultButton, Link, MessageBar, MessageBarType } from '@fluentui/react
 import { REMIND_LIST } from '../services/classChange';
 import { findRemindList, openRemindList } from '../services/remindList';
 import { ensureRemindColumns } from '../services/dutyRemind';
+import { SENT_AT_EXPR } from '../services/remindLog';
 import { friendlyError, isStatus } from '../services/graph';
 import styles from './ReportSorter.module.scss';
 import { DATA_FOLDER, FILE_LABEL, IAppConfig, IAppData, configSheet, configuredFileUrl } from '../services/config';
@@ -196,13 +197,14 @@ const FLOW_EXPR: { k: string; where: string; v: string }[] = [
     v: "https://graph.microsoft.com/v1.0/teams/@{split(item()?['ToEmail'],'|')[1]}/channels/@{split(item()?['ToEmail'],'|')[2]}/messages"
   },
   { k: 'Graph 본문', where: 'Graph HTTP 요청', v: "json(item()?['Body'])" },
+  { k: '보낸 시각(SentAt)', where: '항목 업데이트(보냄)', v: SENT_AT_EXPR },
   { k: '실패 횟수(Tries)', where: '항목 업데이트(실패)', v: "add(coalesce(item()?['Tries'],0),1)" },
   { k: '보냄(Sent)', where: '항목 업데이트(실패)', v: "greaterOrEquals(add(coalesce(item()?['Tries'],0),1),3)" },
   { k: '못 보냄(SendError)', where: '항목 업데이트(실패)', v: "concat('실패 ', formatDateTime(convertFromUtc(utcNow(),'Korea Standard Time'),'HH:mm'))" }
 ];
 
 const FLOW_TREE = `예약 알림 보내기
-├ ① 반복: 1주, 월~금, 서울, 0~23시(하루 종일), 0·10·20·30·40·50분  (설정: 동시성 1)
+├ ① 반복: 1주, 매일(월~일 모두), 서울, 0~23시(하루 종일), 0·10·20·30·40·50분  (설정: 동시성 1)
 ├ ② SharePoint 항목 가져오기: '예약 알림' 목록, 필터 = 오늘·안 보냄
 │    · 고급 옵션 › 상위 개수(Top Count) = 5000
 │    · 설정 › 페이지 매김 켜기, 임계값 = 5000  ← 안 켜면 100건만 읽어 나머지는 그날 안 감
@@ -216,7 +218,7 @@ const FLOW_TREE = `예약 알림 보내기
          │  │     │      └ 실패하면 채널 메시지 게시(글)   ← 실행 후: 실패함·시간 초과됨
          │  │     └ 아니요 → 채널 메시지 게시(글)
          │  └ 아니요 → 흐름 봇과 1:1 채팅
-         ├ 항목 업데이트: 보냄 = 예                      ← 실행 후: 조건 B 성공
+         ├ 항목 업데이트: 보냄 = 예, 보낸 시각 = 지금      ← 실행 후: 조건 B 성공
          └ 항목 업데이트: 실패 +1, 3번째면 보냄 = 예      ← 실행 후: 조건 B 실패함·시간 초과됨 (병렬 분기)`;
 
 /** 관리 › 알림·자동화 탭: 예약 알림 목록과 Power Automate 흐름 안내 */
@@ -262,14 +264,14 @@ export function AdminAutomation({ graph, config }: IProps): React.ReactElement {
     <div>
       <h4>예약 알림 흐름(Power Automate) — 한 번만 만들기</h4>
       <p>
-        수업 변경 당일 알림, 지도 당번 알림, 오늘 한눈에 아침 채팅, 시험 감독 알림은 모두 사이트의 <b>&apos;{REMIND_LIST}&apos; 목록</b>에 보낼 날짜·시간·받는 곳·메시지를 적어 둡니다. 흐름{' '}
-        <b>&apos;예약 알림 보내기&apos;</b> 하나가 평일 10분마다 보낼 시간이 된 줄을 1:1 채팅이나 채널로 보냅니다.
+        수업 변경 당일 알림, 지도 당번 알림, 오늘 한눈에 아침 채팅, 연수 독촉, 시험 감독 알림은 모두 사이트의 <b>&apos;{REMIND_LIST}&apos; 목록</b>에 보낼 날짜·시간·받는 곳·메시지를 적어 둡니다. 흐름{' '}
+        <b>&apos;예약 알림 보내기&apos;</b> 하나가 매일(토·일 포함) 10분마다 보낼 시간이 된 줄을 1:1 채팅이나 채널로 보냅니다.
       </p>
       <p className={styles.muted}>
-        흐름은 평일 하루 종일(0시부터 23시 50분까지) 10분마다 돕니다. 그래서 오늘 알림은 23시 40분까지 건 것만 그날 가고, 토요 등교 같은 주말 당번의 당일 아침 알림은 앞 평일에 갑니다.
+        흐름은 매일(토·일 포함) 하루 종일(0시부터 23시 50분까지) 10분마다 돕니다. 그래서 오늘 알림은 23시 40분까지 건 것만 그날 가고, 토요 등교 같은 주말 당번의 당일 아침 알림이나 주말 시험 감독 예약도 그날 갑니다. 보낸 결과는 각 기능 화면의 &apos;예약 확인·보낸 기록&apos;(모두 보기는 이 탭 아래)에서 봅니다.
       </p>
       <p className={styles.muted}>
-        <b>할 일(이미 흐름을 만들어 둔 경우)</b>: 앱에서 예약 시간을 하루 종일(00:00~23:50) 고를 수 있게 바뀌었습니다. Power Automate에서 흐름 &apos;예약 알림 보내기&apos;를 열고 맨 위 <b>반복</b>의 <b>이 시간에</b>를 <b>0부터 23까지 모두</b> 고른 뒤 저장해 주세요. 예전처럼 6~18시로 두면 저녁·밤·새벽 시각으로 건 예약(예: 19:00, 05:30)은 흐름이 돌지 않아 가지 않습니다.
+        <b>할 일(이미 흐름을 만들어 둔 경우)</b>: 앱에서 예약 시간을 하루 종일(00:00~23:50) 고를 수 있게 바뀌었습니다. Power Automate에서 흐름 &apos;예약 알림 보내기&apos;를 열고 맨 위 <b>반복</b>의 <b>이 시간에</b>를 <b>0부터 23까지 모두</b> 고르고, 요일은 <b>월~일 모두</b>(토·일 포함) 고른 뒤 저장해 주세요. 예전처럼 6~18시로 두면 저녁·밤·새벽 시각으로 건 예약(예: 19:00, 05:30)은, 월~금만 두면 주말 예약은 흐름이 돌지 않아 가지 않습니다. 또 성공 쪽 <b>항목 업데이트(보냄 = 예)</b>에 <b>보낸 시각(SentAt)</b> = 아래 표의 &apos;보낸 시각&apos; 식을 넣어 주세요(넣기 전 기록은 보낸 시각이 &apos;—&apos;로 보입니다).
       </p>
       <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', margin: '6px 0' }}>
         <span>
@@ -341,7 +343,7 @@ export function AdminAutomation({ graph, config }: IProps): React.ReactElement {
             Teams <b>…(앱 더 보기) › Workflows</b> 또는 <code>make.powerautomate.com</code> › <b>만들기 › 예약된 클라우드 흐름</b>, 이름 <b>예약 알림 보내기</b>.
           </li>
           <li>
-            <b>반복</b>: 간격 1주, 요일 월~금, 표준 시간대 <b>(UTC+09:00) 서울</b>, 시간(이 시간에) <b>0~23</b> 모두(하루 종일), 분 <b>0, 10, 20, 30, 40, 50</b>. ⋯ › 설정 › <b>동시성 제어 켜기, 1</b>.
+            <b>반복</b>: 간격 1주, 요일 <b>월~일 모두</b>(토·일 포함), 표준 시간대 <b>(UTC+09:00) 서울</b>, 시간(이 시간에) <b>0~23</b> 모두(하루 종일), 분 <b>0, 10, 20, 30, 40, 50</b>. ⋯ › 설정 › <b>동시성 제어 켜기, 1</b>.
           </li>
           <li>
             <b>SharePoint › 항목 가져오기</b>: 사이트 {config.siteUrl}, 목록 &apos;{listState.name || REMIND_LIST}&apos;, 필터 쿼리 = 위 표의 필터 쿼리. 고급 옵션 › <b>상위 개수 5000</b>, ⋯ › 설정 ›{' '}
@@ -367,17 +369,17 @@ export function AdminAutomation({ graph, config }: IProps): React.ReactElement {
             </ul>
           </li>
           <li>
-            조건 B 아래에 <b>SharePoint › 항목 업데이트</b>(ID = ID, 보냄 = 예), 실행 후 구성 = 조건 B <b>성공</b>만.
+            조건 B 아래에 <b>SharePoint › 항목 업데이트</b>(ID = ID, 보냄 = 예, 보낸 시각 = 위 표의 보낸 시각 식), 실행 후 구성 = 조건 B <b>성공</b>만. 보낸 시각은 앱의 &apos;예약 확인·보낸 기록&apos;에 &apos;실제 보낸 시각&apos;으로 보입니다.
           </li>
           <li>
             그 옆 <b>병렬 분기 추가</b> › <b>항목 업데이트</b>(ID = ID, 실패 횟수·보냄·못 보냄 = 위 표), 실행 후 구성 = 조건 B <b>실패함·시간 초과됨</b>만. 실패하면 10분 뒤 다시 보내고, 3번째
-            실패에서 멈춥니다. 앱 예약 목록에 &apos;⚠ 다시 시도 중&apos;·&apos;⚠ 안 감&apos;으로 보입니다.
+            실패에서 멈춥니다. 앱 예약 목록에 &apos;⚠ 다시 시도 중&apos;·&apos;못 보냄&apos;으로 보이고, &apos;예약 확인·보낸 기록&apos;의 &apos;못 보낸 분께 다시 보내기&apos;로 다시 예약할 수 있습니다.
           </li>
           <li>저장 후 &apos;테스트&apos;로 한 번 돌려 봅니다. 1:1 채팅은 &apos;Workflows&apos; 이름으로, 배너는 흐름을 만든 분 이름으로 올라갑니다.</li>
         </ol>
         <p className={styles.muted}>
           흐름 단계 이름이 &apos;각각에 적용&apos; 밖에서 쓰이면 <code>item()</code> 대신 <code>items(&apos;각각에_적용&apos;)</code>를 씁니다. 흐름을 만든 계정이 이 목록을 읽고 고칠 수 있어야 합니다. 목록
-          열은 앱이 만듭니다(NotifyDate·NotifyTime·Body·ToEmail·Message·Sent·SendError·Tries·Sender).
+          열은 앱이 만듭니다(NotifyDate·NotifyTime·Body·ToEmail·Message·Sent·SendError·Tries·SentAt·Sender).
         </p>
       </details>
     </div>

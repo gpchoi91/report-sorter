@@ -141,12 +141,12 @@ export function offDayNote(date: string, offDays?: { [date: string]: string }): 
   return o ? o.note : undefined;
 }
 
-/** 날짜마다 주말·공휴일 경고(평일에만 도는 당일 알림이 가지 않는다) */
+/** 날짜마다 주말·공휴일 경고(학교가 쉬는 날의 수업 변경은 날짜를 잘못 읽었을 수 있다. 당일 알림은 흐름이 매일 돌아 이 날에도 간다) */
 export function offDayWarnings(dates: string[], offDays?: { [date: string]: string }): string[] {
   const out: string[] = [];
   for (const d of dates) {
     const note = offDayNote(d, offDays);
-    if (note) out.push(`${dateLabel(d)}은 ${note}입니다. 날짜가 맞는지 확인해 주세요(쉬는 날에는 당일 알림이 가지 않습니다).`);
+    if (note) out.push(`${dateLabel(d)}은 ${note}입니다. 날짜가 맞는지 확인해 주세요(이 날에도 당일 알림이 그대로 갑니다).`);
     else if (!holidayTableCovers(d)) out.push(`${dateLabel(d)}: 앱의 공휴일 표에 없는 해라 공휴일인지 확인하지 못했습니다.`);
   }
   return out;
@@ -666,7 +666,7 @@ export function changeDates(changes: IChange[]): string[] {
 
 /**
  * 예약 알림을 적을 SharePoint 목록(수업 변경 당일 알림·지도 당번·오늘 한눈에·시험 감독이 함께 씀).
- * Power Automate 흐름 '예약 알림 보내기'가 평일 10분마다 읽어 보낸다.
+ * Power Automate 흐름 '예약 알림 보내기'가 매일(토·일 포함) 10분마다 읽어 보낸다.
  */
 export const REMIND_LIST = '예약 알림';
 /** 예전 목록 이름. 이름을 바꾸기 전의 목록도 찾는다 */
@@ -686,6 +686,8 @@ export const REMIND_COLUMNS: Record<string, unknown>[] = [
   { name: 'SendError', displayName: '못 보냄', text: {} },
   /** 흐름이 실패할 때마다 1씩 늘림. 3번이면 보냄 = 예로 바꾸고 멈춤(그 전에는 10분 뒤 다시 시도) */
   { name: 'Tries', displayName: '실패 횟수', number: {} },
+  /** 10회차: 흐름이 실제로 보낸 한국 시각 'YYYY-MM-DD HH:mm'(성공 쪽 '항목 업데이트'가 채움). 비면 '—'(예전 줄·흐름에 아직 안 넣음) */
+  { name: 'SentAt', displayName: '보낸 시각', text: { maxLength: 16 } },
   { name: 'Sender', displayName: '보낸 사람', text: {} }
 ];
 

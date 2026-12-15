@@ -2711,3 +2711,18 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
   &:focus { outline: none; border-color: var(--rs-accent); }
   &:disabled { opacity: 0.6; }
 }
+
+/* 예약 확인·보낸 기록(10회차): 좁은 화면(팀즈 모바일)에서는 줄마다 카드로, 칸 이름을 앞에 붙여 읽게 */
+.logTable td { vertical-align: middle; }
+.logWho { word-break: keep-all; overflow-wrap: anywhere; }
+@media (max-width: 600px) {
+  .logTable thead { display: none; }
+  .logTable, .logTable tbody, .logTable tr, .logTable td { display: block; width: 100%; box-sizing: border-box; }
+  .logTable tr { border-bottom: 1px solid var(--rs-border); padding: 6px 0; position: relative; }
+  .logTable td { border: 0; padding: 2px 4px; text-align: left; }
+  .logTable.logEdit td { padding-left: 40px; }
+  .logTable td[data-label]::before { content: attr(data-label) ' · '; color: var(--rs-muted, #666); font-size: 12px; }
+  .logTable td.logWho { font-weight: 600; }
+  .logTable td.logPick { position: absolute; left: 0; top: 6px; width: 36px; padding: 0; }
+  .logTable tr.logMsgRow td, .logTable.logEdit tr.logMsgRow td { padding-left: 4px; }
+}

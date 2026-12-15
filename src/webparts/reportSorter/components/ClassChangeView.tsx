@@ -72,6 +72,8 @@ import { ManagerPicker } from './ManagerPicker';
 import { audit } from '../services/audit';
 import { useConfirm } from './Confirm';
 import { RemindQueueView } from './RemindQueueView';
+import { RemindLog } from './RemindLog';
+import { isClassChangeRow } from '../services/remindLog';
 
 import { featureLink } from '../services/enrollment';
 interface IProps {
@@ -713,6 +715,17 @@ export function ClassChangeView(props: IProps): React.ReactElement {
       {canManage && (
         <div id={REMIND_QUEUE_ANCHOR}>
           <RemindQueueView graph={graph} config={config} data={data} link={ccLink} refreshKey={remindVer} />
+          {/* 10회차: 수업 변경 당일 알림의 예약 확인·보낸 기록(이 종류만) */}
+          <RemindLog
+            graph={graph}
+            config={config}
+            what="당일 알림"
+            feature="classChange"
+            match={isClassChangeRow}
+            refreshKey={remindVer}
+            teachers={teachers}
+            canEdit
+          />
         </div>
       )}
 
@@ -815,7 +828,7 @@ export function ClassChangeView(props: IProps): React.ReactElement {
               )}
               {dates.some((d) => (dateMap[d] || d) >= todayKey && offDayNote(dateMap[d] || d, offDays)) && (
                 <p className={styles.muted} style={{ margin: '0 0 4px' }}>
-                  주말·공휴일로 표시된 날은 당일 알림이 가지 않습니다. 날짜가 맞는지 확인해 주세요.
+                  주말·공휴일로 표시된 날입니다. 이 날에도 당일 알림이 그대로 가니 날짜가 맞는지 확인해 주세요.
                 </p>
               )}
               <div className={styles.panelTitle} style={{ marginTop: 12 }}>

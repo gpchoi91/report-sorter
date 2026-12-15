@@ -58,8 +58,8 @@ import { userFileName } from '../services/store';
 import { UserVersionsClean } from './UserVersionsClean';
 import { REQUIRED_SCOPES, APP_VERSION } from '../services/version';
 import { CHANNEL_SCOPES } from '../services/enrollment';
-import { findRemindList } from '../services/remindList';
-import { ensureRemindColumns } from '../services/dutyRemind';
+import { RemindLog } from './RemindLog';
+import { RemindLogStore } from '../services/remindLog';
 import { ManagerPicker } from './ManagerPicker';
 import { DutyPoolPanel, SourceEditor } from './DutyPool';
 import { SubjectsTab } from './AdminSubjects';
@@ -1614,6 +1614,9 @@ function SchoolCalBox(props: IProps): React.ReactElement {
 
 // ---------------------------------------------------------------- 알림·자동화
 
+/** 관리 화면은 모든 종류를 본다 */
+const anyRow = (): boolean => true;
+
 function AutoTab(props: IProps): React.ReactElement {
   const { data, graph, config } = props;
   const [chEdit, setChEdit] = React.useState<'enrollment' | 'exam' | undefined>();
@@ -1622,22 +1625,10 @@ function AutoTab(props: IProps): React.ReactElement {
   const examChannel = data.settings.exam && data.settings.exam.channel;
 
   React.useEffect(() => {
-    (async () => {
-      const siteId = await graph.getSiteId(config.siteUrl);
-      const l = await findRemindList(graph, siteId, config);
-      if (!l) return '목록이 아직 없습니다';
-      await ensureRemindColumns(graph, siteId, l.id).catch(() => undefined);
-      const iso = isoDate();
-      const r = await graph.call<{ value: { fields: { Sent?: boolean; SendError?: string } }[] }>(
-        'GET',
-        `/sites/${siteId}/lists/${l.id}/items?$expand=fields($select=Sent,NotifyDate,SendError)&$filter=fields/NotifyDate eq '${iso}'&$top=500`,
-        undefined,
-        { Prefer: 'HonorNonIndexedQueriesWarningMayFailRandomly' }
-      );
-      const failed = r.value.filter((x) => x.fields.Sent && (x.fields.SendError || '').trim()).length;
-      return { total: r.value.length, sent: r.value.filter((x) => x.fields.Sent).length - failed, failed };
-    })()
-      .then(setToday)
+    // 한두 번 실패한 뒤 간 줄은 보냄, 3번 실패해 멈춘 줄만 안 감(예약 확인·보낸 기록과 같은 규칙)
+    new RemindLogStore(graph, config)
+      .countsOn(isoDate())
+      .then((c) => setToday(c ? { total: c.all, sent: c.sent, failed: c.failed } : '목록이 아직 없습니다'))
       .catch((e) => setToday(`읽지 못함: ${friendlyError(e)}`));
   }, [graph, config.siteUrl]);
 
@@ -1653,7 +1644,7 @@ function AutoTab(props: IProps): React.ReactElement {
         지금: <b>{examChannel ? `${examChannel.teamName} › ${examChannel.channelName}` : '정하지 않음'}</b>{' '}
         <DefaultButton text="채널 정하기" onClick={() => setChEdit('exam')} /> <LastChange settings={data.settings} k="exam.channel" />
       </p>
-      <h4>⏰ 오늘 예약 알림(수업 변경·당번·오늘 한눈에·시험 감독)</h4>
+      <h4>⏰ 오늘 예약 알림(수업 변경·당번·오늘 한눈에·연수 독촉·시험 감독)</h4>
       <p>
         {today === undefined
           ? '확인 중…'
@@ -1663,6 +1654,8 @@ function AutoTab(props: IProps): React.ReactElement {
               ? `오늘 보낼 알림 ${today.total}건 중 ${today.sent}건 보냄${today.failed ? `, ⚠ ${today.failed}건 안 감(3번 실패, 흐름 실행 기록 확인)` : ''}${today.sent + today.failed < today.total ? ' (예약 시간 전이면 아직 안 보낸 것이 정상입니다)' : ''}`
               : '오늘 보낼 알림이 없습니다.'}
       </p>
+      {/* 10회차: 모든 종류의 예약 확인·보낸 기록(화면이 따로 없는 오늘 한눈에 아침 채팅도 여기서 봄) */}
+      <RemindLog graph={graph} config={config} what="예약 알림" feature="admin" title="⏰ 예약 확인·보낸 기록(모든 종류)" match={anyRow} showKind canEdit />
       <AdminAutomation data={data} graph={graph} config={config} />
       {chEdit && (
         <ChannelPicker

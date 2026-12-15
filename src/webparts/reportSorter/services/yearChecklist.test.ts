@@ -639,7 +639,10 @@ describe('2.4.x 2회차 인수인계: 1~2회차에 바뀐 내용이 체크리스
     ['상위 개수 5000', '페이지 매김', 'NotifyDate', '감독배정표'].forEach((w) => expect(ch).toContain(w));
     const dp = all('dutyPlan');
     expect(dp).toContain('11시 40분');
-    expect(dp).toContain('앞 평일');
+    // 10회차: 흐름이 매일 돌아 주말 당번 당일 알림도 그날 아침(앞 평일로 당기지 않음)
+    expect(dp).toContain('그날 아침에 가고');
+    expect(dp).toContain('월~일');
+    expect(dp).not.toContain('그 앞 평일에 가고');
     expect(all('features')).toContain('Microsoft Forms');
     expect(all('rooms')).toContain(`${MAX_AHEAD_DAYS}일`);
     expect(all('rooms')).toContain('지난 예약');
@@ -826,12 +829,12 @@ describe('2.4.x 3회차 인수인계: 3회차에 바뀐 내용이 체크리스�
 
   it('지도 당번 주말 문구·옛 며칠 전 알림 정리: 체크리스트 예시가 실제 문구 함수와 같다', () => {
     const { dutyWhen } = jest.requireActual('./dutyHtml') as typeof import('./dutyHtml');
-    // 2026-12-19는 토요일, 앞 평일 2026-12-18(금)에 간다
+    // 2026-12-19는 토요일: 10회차부터 당일 알림은 그날 '오늘'로 간다(예전 버전이 당겨 건 금요일 알림은 '내일(토)')
     expect(dutyWhen('2026-12-19', '2026-12-18')).toBe('내일(토)');
     expect(dutyWhen('2026-12-19', '2026-12-19')).toBe('오늘');
     const dp = all('dutyPlan');
-    expect(dp).toContain('내일(토)');
-    expect(dp).toContain('한 통만');
+    expect(dp).toContain('토요일 당번의 1일 전 = 금요일');
+    expect(dp).toContain('한 통씩');
     expect(dp).toContain('며칠 전');
     expect(comp('DutyView.tsx')).toContain("예전에 다른 &lsquo;며칠 전&rsquo;으로 건 알림");
   });

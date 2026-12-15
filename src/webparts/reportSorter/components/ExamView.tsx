@@ -33,6 +33,8 @@ import { useConfirm } from './Confirm';
 import { TimePick } from './TimePick';
 import { canReserve, earliestReserve } from '../services/timePick';
 import { safeChatHtml } from './safeHtml';
+import { RemindLog } from './RemindLog';
+import { isExamRow } from '../services/remindLog';
 
 interface IProps {
   data: IAppData;
@@ -242,7 +244,6 @@ export function ExamView(props: IProps): React.ReactElement {
     const twins = missing.filter((n) => sameNameCount(n) > 1);
     const noAccount = missing.filter((n) => twins.indexOf(n) < 0);
     const off = offDayNote(date, data.settings.duty && data.settings.duty.offDays);
-    const weekend = /요일$/.test(off || '');
     // 이 날 걸어 둔 예약을 읽지 못하면 멈춘다(D-23: 빈 목록으로 보면 옛 예약을 못 지워 같은 알림이 두 번 간다)
     let old: IExamItem[];
     try {
@@ -259,11 +260,8 @@ export function ExamView(props: IProps): React.ReactElement {
     if (!what) return;
     const ok = await ask(
       `${examDayLabel(date)} ${examName} 감독 안내를 보냅니다: ${what}.` +
-        (off
-          ? weekend
-            ? `\n• ${examDayLabel(date)}은 ${off}입니다. 예약 알림 흐름은 주말에 돌지 않아 예약 알림이 가지 않으니 시험 날이 맞는지 확인해 주세요.`
-            : `\n• ${examDayLabel(date)}은 ${off}입니다. 평일이라 예약 알림은 그대로 가니, 쉬는 날에 시험이 맞는지 확인해 주세요.`
-          : '') +
+        // 10회차: 예약 알림 흐름이 매일(토·일 포함) 돌아서 주말·쉬는 날 예약도 그대로 간다(막지 않고 날짜만 확인)
+        (off ? `\n• ${examDayLabel(date)}은 ${off}입니다. 예약 알림은 이 날에도 그대로 가니, 시험 날이 맞는지 확인해 주세요.` : '') +
         (noAccount.length ? `\n• 계정을 찾지 못해 못 보내는 분: ${noAccount.join(', ')}` : '') +
         (twins.length ? `\n• 같은 이름이 여럿이라 못 보내는 분(직접 알려 주세요): ${twins.join(', ')}` : '') +
         (nShared ? `\n• 같은 이름 선생님 칸 ${nShared}곳은 기본 이름만 적혀 같은 이름 선생님께 함께 보냅니다(메시지 끝에 안내 한 줄).` : '') +
@@ -785,7 +783,21 @@ export function ExamView(props: IProps): React.ReactElement {
         </div>
       )}
 
-      <ReservedList sender={sender} date={listDate} setDate={setListDate} ver={listVer} teachers={teachers} ask={ask} />
+      {/* 10회차: '예약 확인·취소'를 공용 '예약 확인·보낸 기록'으로(전체·예약 중·보냄·못 보냄, 실제 보낸 시각, 못 보낸 분께 다시 보내기) */}
+      <RemindLog
+        graph={graph}
+        config={config}
+        what="감독 예약"
+        feature="exam"
+        match={isExamRow}
+        dateLabel="시험 날"
+        date={listDate}
+        setDate={setListDate}
+        refreshKey={listVer}
+        teachers={teachers}
+        canEdit
+        bulk
+      />
 
       {chEdit && (
         <ChannelPicker
@@ -798,168 +810,6 @@ export function ExamView(props: IProps): React.ReactElement {
           }}
           onDismiss={() => setChEdit(false)}
         />
-      )}
-    </div>
-  );
-}
-
-/** 이 날 걸어 둔 감독 예약: 내용 보기, 골라 취소 */
-function ReservedList(p: {
-  sender: ExamSender;
-  date: string;
-  setDate: (d: string) => void;
-  ver: number;
-  teachers: ITeacher[] | undefined;
-  ask: (m: string, ok?: string) => Promise<boolean>;
-}): React.ReactElement {
-  const [items, setItems] = React.useState<IExamItem[] | string | undefined>();
-  const [picked, setPicked] = React.useState<string[]>([]);
-  const [open, setOpen] = React.useState<string | undefined>();
-  const [busy, setBusy] = React.useState(false);
-  const [err, setErr] = React.useState<string | undefined>();
-  const load = React.useCallback(() => {
-    setItems(undefined);
-    setPicked([]);
-    if (!p.date) return setItems([]);
-    p.sender
-      .itemsOn(p.date)
-      .then(setItems)
-      .catch((e) => setItems(friendlyError(e)));
-  }, [p.sender, p.date, p.ver]);
-  React.useEffect(load, [load]);
-  const list = Array.isArray(items) ? items.slice().sort((a, b) => (a.channel === b.channel ? 0 : a.channel ? -1 : 1)) : [];
-  const nameOf = (x: IExamItem): string => {
-    if (x.channel) return '📢 채널 게시';
-    const t = (p.teachers || []).find((y) => y.email.toLowerCase() === x.to.toLowerCase());
-    return t ? shortName(t.name) : x.to;
-  };
-  const openIds = list.filter((x) => !x.sent).map((x) => x.id);
-  const sentIds = list.filter((x) => x.sent).map((x) => x.id);
-  const allIds = list.map((x) => x.id);
-  const pickedSent = picked.filter((id) => sentIds.indexOf(id) >= 0).length;
-  const pickedOpen = picked.length - pickedSent;
-  const cancel = async (ids: string[]): Promise<void> => {
-    if (!ids.length) return;
-    const s = ids.filter((id) => sentIds.indexOf(id) >= 0).length;
-    const o = ids.length - s;
-    const ask = p.ask as (m: string, ok?: string, opts?: { cancelText?: string }) => Promise<boolean>;
-    const ok = o
-      ? await ask(
-          `보내기 전 감독 예약 ${o}건을 취소합니다. 취소한 예약은 가지 않습니다.` +
-            (s ? `\n• 보낸 기록 ${s}건은 목록에서 지웁니다(이미 간 채팅·채널 글은 Teams에 그대로 남습니다).` : ''),
-          '예약 취소하기',
-          { cancelText: '닫기' }
-        )
-      : await ask(`감독 보낸 기록 ${s}건을 목록에서 지웁니다.\n• 이미 간 채팅·채널 글은 Teams에 그대로 남습니다.`, '지우기');
-    if (!ok) return;
-    setBusy(true);
-    setErr(undefined);
-    let done = 0;
-    try {
-      for (const id of ids) {
-        await p.sender.remove(id);
-        done++;
-      }
-      audit('exam', s && !o ? '감독 보낸 기록 지우기' : '감독 예약 취소', ids.length, p.date);
-    } catch (e) {
-      // 일부만 취소됐을 수 있다: 몇 건까지 됐는지 알리고 목록을 다시 읽는다(D-24)
-      setErr(`${ids.length}건 중 ${done}건만 ${o ? '취소' : '지우기'}하고 멈췄습니다(${friendlyError(e)}). 목록을 다시 읽었으니 남은 것을 다시 골라 주세요.`);
-    } finally {
-      setBusy(false);
-      load();
-    }
-  };
-  return (
-    <div className={styles.section}>
-      <h3 className={styles.h3}>⏰ 예약 확인·취소</h3>
-      {err && (
-        <MessageBar messageBarType={MessageBarType.warning} isMultiline onDismiss={() => setErr(undefined)}>
-          {err}
-        </MessageBar>
-      )}
-      <div className={styles.ccSummary} style={{ alignItems: 'flex-end' }}>
-        <TextField label="시험 날" type="date" value={p.date} onChange={(_, v) => p.setDate(v || '')} styles={{ root: { width: 170 } }} />
-        <DefaultButton text="🔄 새로 고침" onClick={load} />
-        <DefaultButton
-          text={
-            !picked.length
-              ? '고른 것 취소·지우기'
-              : pickedSent && pickedOpen
-                ? `고른 ${picked.length}건 취소·지우기`
-                : pickedSent
-                  ? `고른 보낸 기록 ${pickedSent}건 지우기`
-                  : `고른 ${pickedOpen}건 취소`
-          }
-          disabled={busy || !picked.length}
-          onClick={() => cancel(picked)}
-        />
-        <DefaultButton text="이 날 예약 모두 취소" disabled={busy || !openIds.length} onClick={() => cancel(openIds)} />
-        <DefaultButton text={`보낸 기록 모두 지우기${sentIds.length ? `(${sentIds.length})` : ''}`} disabled={busy || !sentIds.length} onClick={() => cancel(sentIds)} />
-      </div>
-      {items === undefined && <Spinner size={SpinnerSize.small} label="예약을 읽는 중..." />}
-      {typeof items === 'string' && <MessageBar messageBarType={MessageBarType.warning}>예약을 읽지 못했습니다: {items}</MessageBar>}
-      {Array.isArray(items) && !items.length && <p className={styles.muted}>이 날 걸어 둔 감독 예약이 없습니다.</p>}
-      {list.length > 0 && (
-        <div className={styles.tableWrap}>
-          <table className={styles.table}>
-            <thead>
-              <tr>
-                <th style={{ width: 32 }}>
-                  <Checkbox
-                    ariaLabel="모두 고르기"
-                    disabled={!allIds.length}
-                    checked={allIds.length > 0 && picked.length === allIds.length}
-                    onChange={(_, c) => setPicked(c ? allIds.slice() : [])}
-                  />
-                </th>
-                <th>받는 곳</th>
-                <th>상태</th>
-                <th>내용</th>
-              </tr>
-            </thead>
-            <tbody>
-              {list.map((x) => (
-                <React.Fragment key={x.id}>
-                  <tr>
-                    <td>
-                      <Checkbox
-                        ariaLabel={`${nameOf(x)} 고르기`}
-                        checked={picked.indexOf(x.id) >= 0}
-                        onChange={(_, c) => setPicked((v) => (c ? v.concat(x.id) : v.filter((y) => y !== x.id)))}
-                      />
-                    </td>
-                    <td style={{ whiteSpace: 'nowrap' }}>{nameOf(x)}</td>
-                    <td>
-                      {x.failed ? (
-                        <span className={`${styles.roleTag} ${styles.roleFailed}`} title={`흐름이 보내지 못했습니다(${x.failed}). Power Automate 실행 기록에서 까닭을 볼 수 있습니다.`}>
-                          {x.sent ? `⚠ 안 감(${x.tries || 3}번 실패)` : `⚠ 다시 시도 중(${x.tries || 1}/3)`}
-                        </span>
-                      ) : (
-                        <span className={`${styles.roleTag} ${x.sent ? styles.roleHomeroom : ''}`}>{x.sent ? '보냄' : '보내기 전'}</span>
-                      )}{' '}
-                      <span className={styles.muted}>{timeLabel(x.time || DEFAULT_TIME)}</span>
-                    </td>
-                    <td>
-                      <button type="button" className={styles.dutyBtn} onClick={() => setOpen(open === x.id ? undefined : x.id)}>
-                        {open === x.id ? '접기' : '메시지 보기'}
-                      </button>
-                    </td>
-                  </tr>
-                  {open === x.id && (
-                    <tr>
-                      <td />
-                      <td colSpan={3}>
-                        <div className={styles.chatBubble}>
-                          <div dangerouslySetInnerHTML={{ __html: safeChatHtml(x.message) }} />
-                        </div>
-                      </td>
-                    </tr>
-                  )}
-                </React.Fragment>
-              ))}
-            </tbody>
-          </table>
-        </div>
       )}
     </div>
   );
