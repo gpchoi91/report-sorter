@@ -1,4 +1,4 @@
-import { GUARD_FILE_KINDS, GuardFileKind, GuardMode, IRoleGuard, IRoles, cleanPeople, getAt, modeRank, rolePaths, setAt, userIdOf } from './adminRecord';
+import { GUARD_FILE_KINDS, GuardFileKind, GuardMode, IGuardPool, IRoleGuard, IRoles, cleanPeople, cleanPool, getAt, modeRank, rolePaths, setAt, userIdOf } from './adminRecord';
 import { DUTY_KINDS } from './dutyBase';
 import { IAppData, IAppSettings, IDeptSetting, IFeatureState, IPerson, SETTINGS_FILE, featureState } from './config';
 import type { Graph } from './graph';
@@ -116,7 +116,29 @@ export function guardSnapshot(s: IAppSettings): IRoleGuard {
     depts[deptKey(d)] = (Array.isArray(d.people) ? d.people : []).filter((p) => !!p && typeof p === 'object').map(personKey).sort();
   });
   const homonyms = (Array.isArray(s.homonyms) ? s.homonyms : []).filter((h) => !!h && typeof h === 'object').map(homonymKey).sort();
-  return { features, depts, homonyms, files: fileLinks(s), dutyFiles: dutyLinks(s) };
+  return { features, depts, homonyms, files: fileLinks(s), dutyFiles: dutyLinks(s), dutyPool: dutyPools(s) };
+}
+
+/** 설정의 지도 당번 선생님(지도 종류 → 다듬은 값, 그룹·더한 분이 모두 없는 지도는 뺌, R5F-3) */
+function dutyPools(s: IAppSettings): { [kind: string]: IGuardPool } {
+  const d = isPlainObj(s.duty) && isPlainObj((s.duty as Record<string, unknown>).pool) ? ((s.duty as Record<string, unknown>).pool as Record<string, unknown>) : {};
+  const out: { [kind: string]: IGuardPool } = {};
+  Object.keys(d)
+    .filter(SAFE_KEY)
+    .sort()
+    .forEach((k) => {
+      const p = cleanPool(d[k]);
+      if (p.groups.length || p.include.length) out[k] = p;
+    });
+  return out;
+}
+const poolSig = (o: { [kind: string]: IGuardPool } | undefined): string => JSON.stringify(sortPools(o || {}));
+function sortPools(o: { [kind: string]: IGuardPool }): { [kind: string]: IGuardPool } {
+  const out: { [kind: string]: IGuardPool } = {};
+  Object.keys(o)
+    .sort()
+    .forEach((k) => (out[k] = o[k]));
+  return out;
 }
 
 /** 설정의 학교 자료 링크(보호하는 세 가지, 없으면 빈 글) */
@@ -146,6 +168,7 @@ function dutyLinks(s: IAppSettings): { [kind: string]: string } {
  *  - 같은 이름 연결: 믿는 값에 없는 줄은 뺌(이름만 적힌 담당자 항목을 자기 계정에 잇지 못하게)
  *  - 학교 자료 링크(R3F-1): 믿는 값과 다르면 믿는 값(담임 명단을 자기 엑셀로 바꿔 담임이 되지 못하게). 링크는 넓고 좁음이 없어 다르면 모두 되돌린다
  *  - 당번표 링크(R4F-9): 학교 자료 링크와 같이 믿는 값과 다르면 믿는 값
+ *  - 지도 당번 선생님(R5F-3): 믿는 값과 다르면 믿는 값(그룹·더한 분·뺀 분을 통째로)
  */
 export function applyGuard(s: IAppSettings, g: IRoleGuard | undefined): IAppSettings {
   if (!g) return s;
@@ -169,6 +192,15 @@ export function applyGuard(s: IAppSettings, g: IRoleGuard | undefined): IAppSett
     filesChanged = true;
   }
   if (filesChanged) out = { ...out, files };
+  // 지도 당번 선생님(R5F-3): 실행기가 앱 권한으로 이 값대로 당번표를 쓰므로 믿는 값과 다르면 믿는 값(자기 이름 빼기·아무 그룹 더하기 막음)
+  if (g.dutyPool && poolSig(g.dutyPool) !== poolSig(dutyPools(s))) {
+    const duty = { ...(isPlainObj(s.duty) ? s.duty : {}) };
+    const pool: { [kind: string]: IGuardPool } = {};
+    Object.keys(g.dutyPool).forEach((k) => (pool[k] = { groups: g.dutyPool![k].groups.slice(), include: g.dutyPool![k].include.slice(), exclude: g.dutyPool![k].exclude.slice() }));
+    if (Object.keys(pool).length) duty.pool = pool;
+    else delete duty.pool;
+    out = { ...out, duty };
+  }
   if (g.features) {
     const file = isPlainObj(s.features) ? (s.features as { [key: string]: IFeatureState }) : {};
     const f: { [key: string]: IFeatureState } = { ...file };
@@ -263,16 +295,32 @@ export function mergeGuard(cur: IRoleGuard, base: IRoleGuard, mine: IRoleGuard):
     });
     out.dutyFiles = sortObj(d);
   }
+  // 지도 당번 선생님(R5F-3): 링크와 같은 규칙(예전 보호값이면 관리자가 바꿔 저장할 때 화면 값 전부로 보호 시작, 아니면 바꾼 지도만)
+  const bp = base.dutyPool || {};
+  const mp = mine.dutyPool || {};
+  const pk = Object.keys(bp)
+    .concat(Object.keys(mp))
+    .filter((k, i, a) => a.indexOf(k) === i && JSON.stringify(bp[k] || null) !== JSON.stringify(mp[k] || null));
+  if (!cur.dutyPool) {
+    if (mine.dutyPool && pk.length) out.dutyPool = sortPools({ ...mine.dutyPool });
+  } else {
+    const d = { ...cur.dutyPool };
+    pk.forEach((k) => {
+      if (mp[k]) d[k] = mp[k];
+      else delete d[k];
+    });
+    out.dutyPool = sortPools(d);
+  }
   return out;
 }
 
-/** 예전 보호값이라 아직 보호하지 않는 링크 칸이 있는가(학교 자료 링크·당번표 링크: 관리자에게 '지금 값으로 보호 시작'을 다시 알림) */
-export const guardLinksMissing = (g: IRoleGuard | undefined): boolean => !!g && (!g.files || !g.dutyFiles);
+/** 예전 보호값이라 아직 보호하지 않는 칸이 있는가(학교 자료 링크·당번표 링크·지도 당번 선생님(R5F-3): 관리자에게 '지금 값으로 보호 시작'을 다시 알림) */
+export const guardLinksMissing = (g: IRoleGuard | undefined): boolean => !!g && (!g.files || !g.dutyFiles || !g.dutyPool);
 
 /** 보호하는 칸 이름(관리 탭 이름과 맞춤, R3U-8). 체크리스트·인수인계 문서·관리 안내도 이 글을 쓴다(R4U-9) */
-export const GUARD_FIELDS_TEXT = '기능 켜기·끄기(누구에게 여는지)·부서 공간의 부서 인원·같은 이름 선생님 연결·학교 자료와 당번표 링크';
+export const GUARD_FIELDS_TEXT = '기능 켜기·끄기(누구에게 여는지)·부서 공간의 부서 인원·같은 이름 선생님 연결·지도 당번 선생님·학교 자료와 당번표 링크';
 /** 링크 칸 이름(이미 보호를 시작한 학교에 다시 알릴 때) */
-export const GUARD_LINKS_TEXT = '학교 자료 링크(학생 통합 자료·선생님 통합 자료·학적변동 엑셀)와 지도 당번표 링크';
+export const GUARD_LINKS_TEXT = '학교 자료 링크(학생 통합 자료·선생님 통합 자료·학적변동 엑셀)와 지도 당번표 링크·지도 당번 선생님';
 
 const FILE_NAME: Record<GuardFileKind, string> = { roster: '학생 통합 자료', schedule: '선생님 통합 자료', enroll: '학적변동 엑셀' };
 const dutyName = (k: string): string => {
@@ -325,6 +373,15 @@ function namers(s: IAppSettings): { dept: (k: string) => string; person: (dept: 
   };
 }
 
+const poolText = (x: IGuardPool): string =>
+  `(그룹 ${x.groups.map((g) => g.name || g.mail).join(', ') || '없음'}${x.include.length ? ` · 더한 분 ${x.include.map((q) => q.name).join(', ')}` : ''}${x.exclude.length ? ` · 뺀 분 ${x.exclude.length}명` : ''})`;
+/** 지도 당번 선생님 요약 한 줄(지도마다 그룹 이름, 더한 분·뺀 분 수) */
+function poolLine(p: { [kind: string]: IGuardPool }): string {
+  const ks = Object.keys(p);
+  if (!ks.length) return '지도 당번 선생님: 정한 지도 없음';
+  return `지도 당번 선생님: ${ks.map((k) => `${dutyName(k)} ${poolText(p[k])}`).join(' / ')}`;
+}
+
 /**
  * 보호를 시작할 때·명단을 옮길 때 관리자에게 보여 줄 값(R3F-5·R3U-8): 모두에게 연 기능, 부서마다 인원 이름, 같은 이름 선생님 연결, 학교 자료·당번표 링크.
  * 개수만이 아니라 이름까지 보여 모르는 이름을 찾을 수 있게 한다.
@@ -347,6 +404,7 @@ export function guardSummary(s: IAppSettings, name: (key: string) => string = (k
     homonyms.length
       ? `같은 이름 선생님 연결 ${homonyms.length}명: ${homonyms.map((h) => `${String(h.name || '')} → ${String(h.email || '')}`).join(', ')}`
       : '같은 이름 선생님 연결: 없음',
+    poolLine(g.dutyPool || {}),
     `학교 자료 링크: ${GUARD_FILE_KINDS.map((k) => `${FILE_NAME[k]} ${files[k] ? linkLabel(files[k]!) : '(링크 없음: 기본 위치)'}`).join(' / ')}`,
     Object.keys(duty).length
       ? `당번표 링크: ${Object.keys(duty)
@@ -355,6 +413,7 @@ export function guardSummary(s: IAppSettings, name: (key: string) => string = (k
       : '당번표 링크: 없음(기본 위치)'
   ];
 }
+
 
 /** guardWider의 말(넓힌 값 = 'wide', 받지 않은 값 = 'drop') */
 const WORDS = {
@@ -397,6 +456,14 @@ function guardWider(g: IRoleGuard, ref: IRoleGuard, s: IAppSettings, name: (key:
       .filter((k, i, a) => a.indexOf(k) === i && (gdu[k] || '') !== (rdu[k] || ''))
       .forEach((k) => out.push(`당번표 링크: ${dutyName(k)} ${w.link}(${how === 'wide' ? '지금 ' : ''}${gdu[k] ? linkLabel(gdu[k]) : '링크 없음'})`));
   }
+  if (g.dutyPool) {
+    const rp = ref.dutyPool || {};
+    const gp = g.dutyPool;
+    Object.keys(gp)
+      .concat(Object.keys(rp))
+      .filter((k, i, a) => a.indexOf(k) === i && JSON.stringify(gp[k] || null) !== JSON.stringify(rp[k] || null))
+      .forEach((k) => out.push(`지도 당번 선생님: ${dutyName(k)} ${how === 'wide' ? '다름' : '확인된 값과 달라 받지 않음'}${gp[k] ? poolText(gp[k]) : '(정하지 않음)'}`));
+  }
   return out;
 }
 
@@ -408,6 +475,7 @@ function guardWider(g: IRoleGuard, ref: IRoleGuard, s: IAppSettings, name: (key:
 export function guardDiffLines(s: IAppSettings, ref: IRoleGuard, name: (key: string) => string = (k) => k): string[] {
   const g = guardSnapshot(s);
   if (!ref.dutyFiles) delete g.dutyFiles;
+  if (!ref.dutyPool) delete g.dutyPool;
   return guardWider(g, ref, s, name, 'wide');
 }
 
@@ -457,7 +525,20 @@ export function adoptableGuard(
       const v = linkFrom(nd[k] || '', file.dutyFiles ? file.dutyFiles[k] || '' : undefined, trusted.filter((t) => !!t.dutyFiles).map((t) => t.dutyFiles![k] || ''));
       if (v) dutyFiles[k] = v;
     });
-  const guard: IRoleGuard = { features, depts, homonyms, files, dutyFiles: sortObj(dutyFiles) };
+  // 지도 당번 선생님(R5F-3): 링크처럼 확인된 값과 같을 때만 파일 값, 아니면 지금 설정 값
+  const dutyPool: { [kind: string]: IGuardPool } = {};
+  const np = now.dutyPool || {};
+  const fp = file.dutyPool;
+  Object.keys(np)
+    .concat(Object.keys(fp || {}))
+    .filter((k, i, a) => a.indexOf(k) === i)
+    .forEach((k) => {
+      const sig = (x: IGuardPool | undefined): string => JSON.stringify(x || null);
+      const take = !!fp && sig(fp[k]) !== sig(np[k]) && trusted.some((t) => !!t.dutyPool && sig(t.dutyPool[k]) === sig(fp[k]));
+      const v = take ? fp![k] : np[k];
+      if (v) dutyPool[k] = v;
+    });
+  const guard: IRoleGuard = { features, depts, homonyms, files, dutyFiles: sortObj(dutyFiles), dutyPool: sortPools(dutyPool) };
   return { guard, dropped: guardWider(file, guard, s, name, 'drop') };
 }
 
@@ -465,7 +546,13 @@ export function adoptableGuard(
  * 요청을 남긴 분 확인 결과(R3F-4·R4C-1). 설정 파일 버전 기록의 '고친 사람'으로 본 것이라 틀릴 수 있다(편집 권한이 있는 분은 그 기록을 꾸밀 수 있음).
  * ok = 요청 내용이 마지막으로 바뀐 버전의 고친 사람이 요청에 적힌 분, other = 다른 분(by), unknown = 확인 못 함
  */
-export type RequestAuthor = { state: 'ok' | 'other' | 'unknown'; by?: string };
+export type RequestAuthor = { state: 'ok' | 'other' | 'unknown'; by?: string; changed?: boolean };
+
+/**
+ * 요청 번호와 내용을 함께 쓴 열쇠(R5C-1). 화면은 확인 결과를 이 열쇠로 기억해, 같은 번호의 요청 내용이 바뀌면(누가 바꿀 명단을 넓혀 저장 등)
+ * 앞서 받은 '확인 결과'를 쓰지 않고 다시 확인한다(그동안 반영 단추 꺼짐)
+ */
+export const requestKey = (r: IRoleRequest): string => `${r.id}\u0001${JSON.stringify(cleanRequests([r])[0] || null)}`;
 
 /** 요청 하나를 확인할 때 거슬러 올라가 볼 버전 수(이보다 많이 바뀌었으면 '확인 못 함') */
 export const REQUEST_CHECK_DEPTH = 30;
@@ -477,7 +564,7 @@ export const REQUEST_CHECK_DEPTH = 30;
  * 남의 요청의 바꿀 명단을 고쳐 두면 'other'가 된다.
  * 돌려준 함수를 여러 요청에 쓰면 버전 목록·버전 내용을 한 번만 읽는다(R4C-4). 오류는 던지지 않고 unknown.
  */
-export function requestAuthorChecker(graph: Graph, data: Pick<IAppData, 'settingsLoc'>): (r: IRoleRequest) => Promise<RequestAuthor> {
+export function requestAuthorChecker(graph: Graph, data: Pick<IAppData, 'settingsLoc'>, opts: { now?: boolean } = {}): (r: IRoleRequest) => Promise<RequestAuthor> {
   type Row = { id: string; lastModifiedBy?: { user?: { email?: string; id?: string } } };
   const loc = data.settingsLoc;
   let list: Promise<{ itemId: string; rows: Row[] } | undefined> | undefined;
@@ -531,6 +618,8 @@ export function requestAuthorChecker(graph: Graph, data: Pick<IAppData, 'setting
       const { itemId, rows } = got;
       const same = async (i: number): Promise<boolean> => (await requestsAt(itemId, rows, i))[r.id] === key;
       const depth = Math.min(rows.length, REQUEST_CHECK_DEPTH);
+      // now(반영 바로 앞): 지금 파일의 요청 내용이 확인한 내용과 달라졌으면 그대로 알린다(R5C-1)
+      if (opts.now && !(await same(0))) return { state: 'unknown', changed: true };
       // 지금 내용과 같은 가장 최근 버전(읽은 뒤 누가 또 바꿨으면 더 앞일 수 있음)
       let i = 0;
       while (i < depth && !(await same(i))) i++;
@@ -549,6 +638,27 @@ export function requestAuthorChecker(graph: Graph, data: Pick<IAppData, 'setting
       return { state: 'unknown' };
     }
   };
+}
+
+export const REQUEST_CHANGED_MSG = '그사이 이 요청의 내용이 바뀌어 반영하지 않았습니다. 앱을 다시 열어 바뀐 요청과 요청한 분을 확인한 뒤 반영해 주세요.';
+
+/**
+ * 반영 바로 앞 다시 확인(R5C-1). shown = 화면이 확인한 요청 열쇠(requestKey)와 그때 확인 결과.
+ * 지금 파일의 요청이 그 내용과 같고, 고친 사람 기록으로 다시 본 결과가 'other'가 아니며, 화면이 'ok'로 보였다면 여전히 'ok'일 때만 통과.
+ * 아니면 까닭을 던진다(반영하지 않음). check는 시험용
+ */
+export async function recheckRequest(
+  graph: Graph,
+  data: Pick<IAppData, 'settingsLoc'>,
+  r: IRoleRequest,
+  shown: { key: string; state: RequestAuthor['state'] },
+  check: (r: IRoleRequest) => Promise<RequestAuthor> = requestAuthorChecker(graph, data, { now: true })
+): Promise<void> {
+  if (requestKey(r) !== shown.key) throw new Error(REQUEST_CHANGED_MSG);
+  const a = await check(r);
+  if (a.changed) throw new Error(REQUEST_CHANGED_MSG);
+  if (a.state === 'other') throw new Error(`고친 사람 기록으로는 다른 분${a.by ? `(${a.by})` : ''}이 마지막으로 바꾼 요청이라 반영하지 않았습니다.`);
+  if (shown.state === 'ok' && a.state !== 'ok') throw new Error('반영 직전에 요청한 분을 다시 확인하지 못해 반영하지 않았습니다. 잠시 뒤 다시 눌러 주세요.');
 }
 
 /** 요청 하나만 볼 때(requestAuthorChecker를 한 번 쓰고 버림) */

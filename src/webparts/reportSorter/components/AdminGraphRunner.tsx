@@ -885,9 +885,9 @@ export const PEOPLE_NARROWED = '지금 권한 명단 파일에도 있는 분만'
 export function peopleSourceText(people: string): { text: string; detail?: string } {
   if (!people) return { text: '' };
   if (people === 'record') return { text: '관리자·담당자 명단: 권한 명단 사용' };
-  // 실행기 v21: 권한 명단 파일이 없으면 앱처럼 기본 관리자만 믿는다(R4F-10)
+  // 실행기 v21부터: 권한 명단 파일이 없으면 앱처럼 기본 관리자만 믿는다(R4F-10)
   if (/^default admin only/i.test(people)) return { text: "관리자·담당자 명단: 기본 관리자만(권한 명단 파일이 없음. 담당자·권한에서 '명단 옮기기 확인')" };
-  // 실행기 v20: 믿을 판이 없거나 읽기 오류면 저장한 명단을 지금 권한 명단에 있는 분으로 좁히고 ' narrowed to the current role list'를 붙인다(R3C-8)
+  // 실행기 v20: 믿을 버전이 없거나 읽기 오류면 저장한 명단을 지금 권한 명단에 있는 분으로 좁히고 ' narrowed to the current role list'를 붙인다(R3C-8)
   const narrowRe = / ?narrowed to the current role list\s*$/i;
   const narrowed = narrowRe.test(people);
   const why = people.replace(narrowRe, '').replace(/^config ?/, '').replace(/^\(|\)$/g, '').trim();
@@ -895,7 +895,7 @@ export function peopleSourceText(people: string): { text: string; detail?: strin
   const tail = narrowed ? `, ${PEOPLE_NARROWED}` : '';
   if (!why) return { text: `${head}(권한 명단 없음${tail})` };
   if (/^role list missing/i.test(why)) return { text: `${head}(권한 명단 파일이 없음${tail})` };
-  if (/^no version saved by the default admin/i.test(why)) return { text: `${head}(기본 관리자가 저장한 권한 명단 판이 없음${tail})` };
+  if (/^no version saved by the default admin/i.test(why)) return { text: `${head}(기본 관리자가 저장한 권한 명단 버전이 없음${tail})` };
   if (/^role list unreadable/i.test(why)) return { text: `${head}(권한 명단 파일을 읽지 못함${tail})`, detail: why.slice(0, 300) };
   return { text: `${head}(권한 명단을 쓰지 못함${tail})`, detail: why.slice(0, 300) };
 }
@@ -939,9 +939,13 @@ const dutyChangeText = (c: IDutyChange): string => {
   return `${dutyName(c.kind)} ${parts.join('·')}`;
 };
 
+/** 실행기가 권한 명단을 아직 믿지 못할 때(기본 관리자만 믿음) 풀리는 길(R5F-1) */
+export const ROLES_PENDING_TEXT = "권한 명단 확인 전이라 기본 관리자만 믿었습니다. 기본 관리자가 ⚙️ 관리 › 담당자·권한에서 '명단 옮기기 확인'을 누르면 풀립니다.";
+
 /** 마지막 결과 한 줄 */
 export function resultText(k: TaskKey, r: IResult): string {
-  if (!r.ok && r.error) return `✖ ${taskErrorText(String(r.error))}`;
+  // 실행기 v22: 권한 명단을 아직 믿지 못해(옮기기 전·파일 없음) 기본 관리자만 믿은 탓이면 풀리는 길을 함께(R5F-1)
+  if (!r.ok && r.error) return `✖ ${taskErrorText(String(r.error))}${r.rolesPending ? ` ${ROLES_PENDING_TEXT}` : ''}`;
   const failed = Array.isArray(r.failed) ? r.failed.length : 0;
   if (k === 'au') {
     const big = num(r.bigMoveHeld);
@@ -954,7 +958,9 @@ export function resultText(k: TaskKey, r: IResult): string {
   if (k === 'folder') {
     const added = Array.isArray(r.added) ? r.added.length : 0;
     const removed = Array.isArray(r.removed) ? r.removed.length : 0;
-    return `${failed ? '✖' : '✔'} ${r.broke ? '권한 상속 해제 · ' : ''}${r.ownerMissing ? '사이트 소유자 그룹을 다시 넣지 못함(사이트 소유자가 확인 필요) · ' : ''}편집 권한 주기 ${added}명 · 빼기 ${removed}명${num(r.heldRemove) ? ' · 넣기 실패가 있어 빼기 미룸' : ''}${failed ? ` · 실패 ${failed}건` : ''}`;
+    return `${failed ? '✖' : '✔'} ${r.broke ? '권한 상속 해제 · ' : ''}${r.ownerMissing ? '사이트 소유자 그룹을 다시 넣지 못함(사이트 소유자가 확인 필요) · ' : ''}편집 권한 주기 ${added}명 · 빼기 ${removed}명${
+      num(r.heldRemove) ? (r.rolesPending ? ` · 권한 명단 확인 전이라 ${num(r.heldRemove)}명을 빼지 않음. ${ROLES_PENDING_TEXT}` : ' · 넣기 실패가 있어 빼기 미룸') : ''
+    }${failed ? ` · 실패 ${failed}건` : ''}`;
   }
   if (k === 'graduates') {
     const c = (r.counts || {}) as { [k: string]: number };

@@ -25,7 +25,7 @@ export const GRAD_FILE = '졸업생 계정 정리.json';
 
 export const GRAPH_RUNBOOK_NAME = 'rs-graph-tasks';
 /** 메일 그룹 runbook(1~5)과 겹치지 않게 6부터 */
-export const GRAPH_RUNBOOK_VERSION = 21;
+export const GRAPH_RUNBOOK_VERSION = 22;
 
 const SCRIPT = String.raw`<#
   __NAME__  RS_RUNBOOK_VERSION=__VERSION__
@@ -241,7 +241,9 @@ function Same-Person([string]$mail, $mails) {
 # someone removed). No default admin version (trimmed by a version limit) or a read error falls back to the runner config
 # lists narrowed to the people still on the current role list (v20): an admin removed from the role list is not trusted
 # again just because the chain could not be checked. The trusted version's guard (protected settings values) is kept too:
-# the duty task uses its duty file links and name links instead of the settings file (v21).
+# the duty task uses its duty file links, name links and duty teacher pools instead of the settings file (v21, pools v22).
+# While the role list is not trusted (missing, no default admin version, read error) tasks that take rights away only add
+# (v22): the folder task does not remove anyone until the default admin confirms the role list move in the app.
 $script:trusted = $null
 $script:roleItemId = ''
 function Def-Admin() {
@@ -406,6 +408,11 @@ function Trusted-Admins() {
 function Allowed-Editors() {
   $t = Trusted-People
   return ,(@($t.admins) + @($t.managers))
+}
+# the role list is trusted (not the default admin only / config fallback): only then may a task remove rights (v22)
+function Roles-Confirmed() {
+  $t = Trusted-People
+  return ([string]$t.source -eq 'record')
 }
 
 function Item-Path([string]$folderId, [string]$name) {
@@ -671,7 +678,7 @@ function Plan-Au($classes, $aus, [hashtable]$idOf, [hashtable]$admins, [string]$
 function Task-Au($inp) {
   $f = Read-JsonFile $script:cfg.adminFolderId $FILE_AU
   if ($f.missing) { return @{ ok = $false; error = 'want file missing' } }
-  if (-not (Who-Ok $f (Allowed-Editors))) { return @{ ok = $false; error = 'want file edited by someone who is not an admin or manager'; by = $f.by } }
+  if (-not (Who-Ok $f (Allowed-Editors))) { return @{ ok = $false; error = 'want file edited by someone who is not an admin or manager'; by = $f.by; rolesPending = (-not (Roles-Confirmed)) } }
   $w = $f.body
   $roleId = [string]$w.roleId
   if ($AU_ROLES -notcontains $roleId) { return @{ ok = $false; error = 'role not allowed' } }
@@ -799,6 +806,11 @@ function Task-Folder() {
     if ($x.s -ge 400 -or $x.s -eq 0) { $res.failed += ('add ' + $mail + ': ' + $x.e); $addFailed = $true } else { $res.added += $mail }
   }
   if ($addFailed) { $res.heldRemove = @($drop).Count }
+  elseif (-not (Roles-Confirmed)) {
+    # role list not confirmed yet (missing or untrusted): add only, never remove (v22)
+    $res.heldRemove = @($drop).Count
+    $res.rolesPending = $true
+  }
   else {
     foreach ($r in $drop) {
       $who = ''
@@ -833,7 +845,7 @@ function Task-Graduates() {
   $f = Read-JsonFile $script:cfg.adminFolderId $FILE_GRAD
   if ($f.missing) { return @{ ok = $true; note = 'no list'; items = $prevItems } }
   $trustedAdmins = Trusted-Admins
-  if (-not (Who-Ok $f $trustedAdmins)) { return @{ ok = $false; error = 'graduate list edited by someone who is not an admin'; by = $f.by; items = $prevItems } }
+  if (-not (Who-Ok $f $trustedAdmins)) { return @{ ok = $false; error = 'graduate list edited by someone who is not an admin'; by = $f.by; items = $prevItems; rolesPending = (-not (Roles-Confirmed)) } }
   $studentRe = [string]$script:cfg.studentPattern
   if (-not $studentRe) { $studentRe = '^(?:\d{2}_)?\d{3,5}@' }
   $now = Kst
@@ -1157,11 +1169,12 @@ function Task-Duty($inp) {
   try { if ($set.duty) { $pools = $set.duty.pool } } catch { }
   try { if ($set.files) { $links = $set.files.duty } } catch { }
   try { $hom = @(@($set.homonyms) | Where-Object { $_ -and $_.name -and $_.email }) } catch { $hom = @() }
-  # protected values from the role list win over the settings file (anyone can edit it): duty file links, name links (v21)
+  # protected values from the role list win over the settings file (anyone can edit it): duty file links, name links (v21), duty teacher pools (v22)
   $tg = $null
   try { $tg = Trusted-Guard } catch { $tg = $null }
   if ($tg) {
     try { if (Has-Key $tg 'dutyFiles') { $links = $tg.dutyFiles } } catch { }
+    try { if (Has-Key $tg 'dutyPool') { $pools = $tg.dutyPool } } catch { }
     try {
       if (Has-Key $tg 'homonyms') {
         $hk = @(@($tg.homonyms) | ForEach-Object { [string]$_ })
@@ -1907,7 +1920,7 @@ export const RUNBOOK_TEXT: { [k: string]: string } = {
   GRADE: '학년 ',
   CLASS: '반',
   FILESETTINGS: SETTINGS_FILE,
-  // 권한 명단(2.4.x, v19~v21): 앱과 같은 판 사슬(기본 관리자 판에서 시작, 그 뒤 관리자 판)로 관리자·M365 담당자 명단을 정한다.
+  // 권한 명단(2.4.x, v19~v22): 앱과 같은 판 사슬(기본 관리자 판에서 시작, 그 뒤 관리자 판)로 관리자·M365 담당자 명단을 정한다.
   // 기본 관리자는 실행기 설정의 defAdmin(앱이 배포된 구성에서 적음)을 먼저 쓰고, 없을 때만 이 값(R2C-12)
   FILEROLES: ROLE_RECORD_FILE,
   DEFADMIN: DEFAULT_CONFIG.feedbackEmail || '',

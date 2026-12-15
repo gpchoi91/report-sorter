@@ -101,7 +101,8 @@ describe('지도 당번표 링크도 보호한다(R4F-9)', () => {
   it('링크 칸이 빠진 예전 보호값이면 다시 보호를 시작하라고 알린다', () => {
     expect(guardLinksMissing(undefined)).toBe(false);
     expect(guardLinksMissing({ files: {} })).toBe(true);
-    expect(guardLinksMissing({ files: {}, dutyFiles: {} })).toBe(false);
+    expect(guardLinksMissing({ files: {}, dutyFiles: {} })).toBe(true); // 6회차: 지도 당번 선생님(dutyPool)도 보호
+    expect(guardLinksMissing({ files: {}, dutyFiles: {}, dutyPool: {} })).toBe(false);
   });
 
   it('권한 명단 파일에서 당번표 링크를 읽는다(이상한 칸은 버림)', () => {
@@ -138,10 +139,10 @@ describe('기본 관리자 이름이 없을 때 빈 괄호를 보이지 않는�
   });
 });
 
-describe('실행기 v21: 권한 명단 파일이 없으면 기본 관리자만 믿고, 당번 명단 맞추기는 보호값을 쓴다(R4F-9·R4F-10)', () => {
+describe('실행기 v21(지금은 v22): 권한 명단 파일이 없으면 기본 관리자만 믿고, 당번 명단 맞추기는 보호값을 쓴다(R4F-9·R4F-10)', () => {
   const ps = graphRunbookScript();
   it('버전과 동작', () => {
-    expect(GRAPH_RUNBOOK_VERSION).toBe(21);
+    expect(GRAPH_RUNBOOK_VERSION).toBe(22);
     expect(ps).toMatch(/default admin only \(role list missing/);
     expect(ps).toMatch(/function Trusted-Guard/);
     expect(ps).toMatch(/\$tg\.dutyFiles/);

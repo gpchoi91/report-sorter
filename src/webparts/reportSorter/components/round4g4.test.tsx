@@ -31,7 +31,7 @@ describe('실행기 연결 확인: 명단 출처를 쉬운 말로(R3U-21)', () =
   it('까닭 키를 한국어로 바꾸고 실행기 원문은 자세히로 뺀다', () => {
     expect(peopleSourceText('record').text).toBe('관리자·담당자 명단: 권한 명단 사용');
     expect(peopleSourceText('config (role list missing)').text).toContain('(권한 명단 파일이 없음)');
-    expect(peopleSourceText('config (no version saved by the default admin)').text).toContain('(기본 관리자가 저장한 권한 명단 판이 없음)');
+    expect(peopleSourceText('config (no version saved by the default admin)').text).toContain('(기본 관리자가 저장한 권한 명단 버전이 없음)');
     const r = peopleSourceText('config (role list unreadable: The remote server returned an error: (404) Not Found.)');
     expect(r.text).toBe('관리자·담당자 명단: 이 화면에 저장한 명단 사용(권한 명단 파일을 읽지 못함)');
     expect(r.text).not.toMatch(/[A-Za-z]{4,}/);

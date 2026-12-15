@@ -934,7 +934,7 @@ describe('2.4.x 4회차 인수인계: 4회차에 바뀐 내용이 체크리스�
     expect(all('runnerTasks')).toContain(`‘${PEOPLE_NARROWED}’`);
     expect(comp('AdminGraphRunner.tsx')).toContain('PEOPLE_NARROWED');
     const t = peopleSourceText('config (no version saved by the default admin) narrowed to the current role list').text;
-    expect(t).toContain('(기본 관리자가 저장한 권한 명단 판이 없음');
+    expect(t).toContain('(기본 관리자가 저장한 권한 명단 버전이 없음');
     expect(t).toContain(PEOPLE_NARROWED);
     expect(t).not.toContain('narrowed');
     const r = peopleSourceText('config (role list unreadable: (404) Not Found.) narrowed to the current role list').text;

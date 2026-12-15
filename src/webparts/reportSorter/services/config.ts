@@ -17,6 +17,7 @@ import {
   cleanPeople,
   dismissNote,
   getAt,
+  handoverFields,
   lastGoodRoles,
   noteDismissed,
   originVersionOf,
@@ -35,7 +36,7 @@ import {
 } from './adminRecord';
 import { secureAdminRecord } from './centerFolder';
 import type { IRoleRequest } from './roleGuard';
-import { GUARD_FIELDS_TEXT, GUARD_LINKS_TEXT, REQUESTS_MANY, adoptableGuard, applyGuard, cleanRequests, guardLinksMissing, guardSnapshot, mergeGuard, mergePeople, requestPathAllowed } from './roleGuard';
+import { GUARD_FIELDS_TEXT, GUARD_LINKS_TEXT, REQUESTS_MANY, adoptableGuard, applyGuard, cleanRequests, guardLinksMissing, guardSnapshot, mergeGuard, mergePeople, recheckRequest, requestPathAllowed } from './roleGuard';
 import { ITexts } from './guides';
 import { INeisSettings } from './neis';
 import { ISchoolCalSettings } from './schoolCal';
@@ -328,7 +329,7 @@ export interface IAppSettings {
 
 /** 인수인계 요청·넓히는 칸 보호(R2F-6·7)는 roleGuard.ts에 있다(여기서도 내보냄) */
 export type { IRoleRequest } from './roleGuard';
-export { GUARD_FIELDS_TEXT, GUARD_LINKS_TEXT, adoptableGuard, applyGuard, cleanRequests, guardDiffLines, guardSnapshot, guardSummary, linkLabel, mergeGuard, mergePeople, requestAuthor, requestAuthorChecker, requestResult } from './roleGuard';
+export { GUARD_FIELDS_TEXT, GUARD_LINKS_TEXT, adoptableGuard, applyGuard, cleanRequests, guardDiffLines, guardSnapshot, guardSummary, linkLabel, mergeGuard, mergePeople, requestAuthor, requestAuthorChecker, requestKey, requestResult } from './roleGuard';
 export type { RequestAuthor } from './roleGuard';
 export { roleLabel, salvageAdmins } from './adminRecord';
 
@@ -553,6 +554,7 @@ export interface IRoleStatus {
   /** 다음 기본 관리자와 그분의 인수 확인(R2F-12) */
   successor?: IPerson;
   successorSaved: boolean;
+  /** 넘기기 기록(R5F-2·R5U-5): 다음 기본 관리자를 정한 분·지난 기본 관리자 */ handover?: Pick<IRoleRecord, 'successorBy' | 'pastOrigins'>;
   /** 믿을 수 없는 파일의 지금 내용(기본 관리자가 보고 고를 때만, R2F-12) */
   latest?: IRoleRecord;
   /** 기본 관리자가 저장한 판이 오래되었거나 판 기록에서 밀려남: 기본 관리자가 '명단 다시 저장'(R3F-6) */
@@ -597,6 +599,7 @@ export function roleStatus(): IRoleStatus {
     // 기본 관리자를 그분으로 바꿔 배포한 뒤(그분이 이미 기본 관리자)에는 넘기기가 끝난 것(R4F-3)
     successorSaved: r.kind === 'record' && (!!r.successorSaved || succIsOrigin(rec)),
     ...(r.kind === 'untrusted' && r.latest ? { latest: r.latest } : {}),
+    ...(rec ? { handover: { successorBy: rec.successorBy, pastOrigins: rec.pastOrigins } } : {}),
     originStale: r.kind === 'record' && !!r.originStale,
     requestsMany: roleState.requests.length >= REQUESTS_MANY,
     ...(r.kind === 'error' ? { why: r.why } : {})
@@ -1016,7 +1019,9 @@ async function saveRoles(
       ...(myMails(who)[1] ? { byAlt: myMails(who)[1] } : {}),
       ...(me.id ? { byId: String(me.id).toLowerCase() } : {}),
       ...(guard ? { guard } : {}),
-      ...(successor ? { successor } : {})
+      ...(successor ? { successor } : {}),
+      // 넘기기 기록: 다음 기본 관리자를 정한 분, 넘기기를 마치면 지난 기본 관리자로(R5F-2)
+      ...handoverFields(cur, successor, { def, me: myMails(who)[0] || '', named: o.successor !== undefined, originMails: mailsOf(roleOrigin) })
     };
     try {
       await writeRoleRecord(graph, loc, rec, tag);
@@ -1218,13 +1223,14 @@ export async function discardFileRoles(graph: Graph, data: Pick<IAppData, 'setti
   return writeSettingsFile(graph, data.settingsLoc, withTrustedRoles(settingsBase));
 }
 
-/** 담당자 인수인계 요청 반영(관리자, R2F-7): 요청한 분이 본 명단과 바꾼 명단의 차이만 지금 명단에 얹는다 */
-export async function approveRoleRequest(graph: Graph, data: Pick<IAppData, 'settingsLoc' | 'me'>, id: string, byName: string): Promise<IAppSettings> {
+/** 담당자 인수인계 요청 반영(관리자, R2F-7): 요청한 분이 본 명단과 바꾼 명단의 차이만 지금 명단에 얹는다. shown이 있으면 반영 직전 다시 확인(R5C-1) */
+export async function approveRoleRequest(graph: Graph, data: Pick<IAppData, 'settingsLoc' | 'me'>, id: string, byName: string, shown?: Parameters<typeof recheckRequest>[3]): Promise<IAppSettings> {
   if (settingsUnavailable()) throw new Error(SETTINGS_READ_FAILED_MSG);
   if (roleState.read.kind !== 'record') throw new Error(ROLES_NOT_READY_MSG);
   const r = roleState.requests.filter((x) => x.id === id)[0];
   if (!r) throw new Error('이 요청을 찾지 못했습니다(이미 반영했거나 지웠을 수 있음).');
   if (!requestPathAllowed(r.path)) throw new Error('관리자 명단은 요청으로 바꾸지 않습니다. 관리자 › 바꾸기에서 직접 바꿔 주세요.');
+  if (shown) await recheckRequest(graph, data, r, shown);
   await saveRoles(graph, data.settingsLoc, data.me, setAt({}, r.path, r.want), setAt({}, r.path, r.base), [r.path]);
   const at = new Date().toISOString();
   return writeSettingsFile(
@@ -1390,7 +1396,7 @@ export async function loadAppData(graph: Graph, cfg: IAppConfig): Promise<IAppDa
     const ew = enrollSheetWarning(cfg, rosterBook.wb.worksheets.map((w) => w.name));
     if (ew) timetable.warnings = (timetable.warnings || []).concat([ew]);
   } catch (e) {
-    timetableError = (e as Error).message;
+    timetableError = koreanError(e, '수업 편성(담당 수업·수강)을 읽지 못했습니다. 잠시 뒤 앱을 다시 열어 주세요.');
   }
 
   // 내 반: 담임 명단 이메일 먼저, 이름만 적힌 줄은 같은 이름 규칙(권한이라 엄격: 연결표까지 보고, 누구인지 모르면 넣지 않음)

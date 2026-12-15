@@ -1,7 +1,7 @@
 import { Graph, IDriveItem, isStatus } from './graph';
 import { IStoreLocation, writeJson } from './store';
 import { IAppSettings, IPerson, roleStatus, trustedSettingsNow, wasInRoleAt } from './config';
-import { IRoleOrigin, IRoleRecord, IRoleVersion, IRoles, parseRoleRecord, roleRecordPath, trustRoles, userIdOf } from './adminRecord';
+import { IPastOrigin, IRoleOrigin, IRoleRecord, IRoleVersion, IRoles, parseRoleRecord, roleRecordPath, trustRoles, userIdOf } from './adminRecord';
 import { isoDate } from './dates';
 import { envName } from './env';
 import { dueLabel, excerpt, pool, safeName } from './circular';
@@ -324,6 +324,11 @@ export interface IRoleHistory {
   start: number;
   /** 기본 관리자 메일(늘 관리자) */
   origin: string[];
+  /**
+   * 그 시각의 기본 관리자 메일(R5F-2): 지금 기본 관리자 + 그때 아직 넘기기 전이던 지난 기본 관리자(pastOrigins의 끝난 때 앞).
+   * 없으면 origin
+   */
+  originAt?: (at: number) => string[];
   /** 그 시각에 믿은 명단(그 시각까지 믿을 판이 없으면 undefined). 읽기 오류는 던진다 */
   rolesAt: (at: number) => Promise<IRoles | undefined>;
   /**
@@ -346,7 +351,11 @@ const msOf = (at?: string): number => {
 };
 
 /** 권한 명단 판 기록 읽기. 파일이 없으면 undefined, 그 밖의 읽기 오류는 던진다 */
-export async function readRoleHistory(graph: Pick<Graph, 'call'>, loc: IStoreLocation, origin: IRoleOrigin): Promise<IRoleHistory | undefined> {
+/**
+ * past = 지난 기본 관리자와 넘기기를 마친 때(지금 믿는 권한 명단의 pastOrigins, R5F-2). 그때보다 앞 시각의 사슬은 그분이 저장한 판에서도
+ * 시작할 수 있다(넘기기 전에는 그분이 기본 관리자였으므로). 그래서 넘기기 전에 남긴 확인이 넘긴 뒤에도 같은 판정을 받는다.
+ */
+export async function readRoleHistory(graph: Pick<Graph, 'call'>, loc: IStoreLocation, origin: IRoleOrigin, past: IPastOrigin[] = []): Promise<IRoleHistory | undefined> {
   let meta: (IHistRow & { createdDateTime?: string }) | undefined;
   try {
     meta = await graph.call('GET', `${roleRecordPath(loc)}?$select=id,createdDateTime,lastModifiedBy,lastModifiedDateTime`);
@@ -371,9 +380,20 @@ export async function readRoleHistory(graph: Pick<Graph, 'call'>, loc: IStoreLoc
     at: r.lastModifiedDateTime
   }));
   const oMails = origin.mails.map(lower).filter((x) => !!x);
-  let oIds = (origin.ids || []).map(lower).filter((x) => !!x);
-  if (!oIds.length && versions.some((v) => !!v.byId && oMails.indexOf(v.by) < 0)) oIds = (await Promise.all(oMails.map((m) => userIdOf(graph, m)))).filter((x) => !!x);
+  const givenIds = (origin.ids || []).map(lower).filter((x) => !!x);
+  const oIds =
+    !givenIds.length && versions.some((v) => !!v.byId && oMails.indexOf(v.by) < 0)
+      ? (await Promise.all(oMails.map((m) => userIdOf(graph, m)))).filter((x) => !!x)
+      : givenIds;
   const o: IRoleOrigin = { mails: oMails, ids: oIds };
+  // 지난 기본 관리자(R5F-2): 끝난 때까지만 출발점으로 본다
+  const pasts = past.map((x) => ({ mail: lower(x.email), until: msOf(x.until) })).filter((x) => !!x.mail && isFinite(x.until) && oMails.indexOf(x.mail) < 0);
+  const pIds: string[] = pasts.length && versions.some((v) => !!v.byId && !v.by) ? await Promise.all(pasts.map((x) => userIdOf(graph, x.mail))) : [];
+  const originAt = (at: number): string[] => oMails.concat(pasts.filter((x) => at < x.until).map((x) => x.mail)).filter((x, i, a) => a.indexOf(x) === i);
+  const originObjAt = (at: number): IRoleOrigin => {
+    const extra = pasts.filter((x) => at < x.until);
+    return extra.length ? { mails: originAt(at), ids: oIds.concat(extra.map((x) => pIds[pasts.indexOf(x)] || '').filter((x) => !!x)) } : o;
+  };
   const loads: { [i: number]: Promise<IRoleRecord | undefined> } = {};
   const load = (i: number): Promise<IRoleRecord | undefined> =>
     (loads[i] =
@@ -412,6 +432,7 @@ export async function readRoleHistory(graph: Pick<Graph, 'call'>, loc: IStoreLoc
   const h: IRoleHistory = {
     start,
     origin: oMails,
+    originAt,
     firstRoles: (): Promise<IRoles | undefined> => {
       if (!first) {
         first = (async (): Promise<IRoles | undefined> => {
@@ -433,8 +454,9 @@ export async function readRoleHistory(graph: Pick<Graph, 'call'>, loc: IStoreLoc
       // 그 시각이나 그 앞의 가장 최근 판까지의 사슬(판은 최근 것부터)
       const k = times.findIndex((x) => isFinite(x) && x <= at);
       if (k < 0) return Promise.resolve(undefined);
+      // 출발점은 그 판 시각의 기본 관리자(넘기기 전 판이면 지난 기본 관리자도). 같은 판까지의 사슬이면 같은 답이라 판 번호로 기억한다
       if (!memo[k])
-        memo[k] = trustRoles(versions.slice(k), (i) => load(i + k), o).then(
+        memo[k] = trustRoles(versions.slice(k), (i) => load(i + k), originObjAt(times[k])).then(
           (t) => (t ? t.rec.roles : undefined),
           (e) => {
             delete memo[k];
@@ -450,11 +472,11 @@ export async function readRoleHistory(graph: Pick<Graph, 'call'>, loc: IStoreLoc
 const histCache: { [k: string]: { at: number; p: Promise<IRoleHistory | undefined> } } = {};
 
 /** 같은 앱 안에서 몇 분 동안은 다시 읽지 않는다 */
-function cachedRoleHistory(graph: Pick<Graph, 'call'>, loc: IStoreLocation, origin: IRoleOrigin): Promise<IRoleHistory | undefined> {
-  const k = `${loc.driveId}|${loc.folderId || loc.path}|${origin.mails.join(',')}`;
+function cachedRoleHistory(graph: Pick<Graph, 'call'>, loc: IStoreLocation, origin: IRoleOrigin, past: IPastOrigin[] = []): Promise<IRoleHistory | undefined> {
+  const k = `${loc.driveId}|${loc.folderId || loc.path}|${origin.mails.join(',')}|${JSON.stringify(past)}`;
   const c = histCache[k];
   if (c && Date.now() - c.at < 5 * 60 * 1000) return c.p;
-  const p = readRoleHistory(graph, loc, origin);
+  const p = readRoleHistory(graph, loc, origin, past);
   histCache[k] = { at: Date.now(), p };
   p.catch(() => {
     if (histCache[k] && histCache[k].p === p) delete histCache[k];
@@ -496,18 +518,21 @@ export async function pastVerdict(
   if (h === 'hold') return 'hold';
   const at = msOf(m.at);
   if (!isFinite(at)) return undefined;
+  // 그 시각의 기본 관리자(넘기기 전이면 지난 기본 관리자도, R5F-2)
+  const origin = h.originAt ? h.originAt(at) : h.origin;
   if (isFinite(h.start) && at < h.start) {
     const first = h.firstRoles ? await h.firstRoles() : undefined;
     if (!first) return h.firstRoles ? 'early' : 'hold';
-    return inRoles(first, h.origin, deptId, m.by) ? 'before' : 'early';
+    return inRoles(first, origin, deptId, m.by) ? 'before' : 'early';
   }
-  if (h.origin.indexOf(lower(m.by)) >= 0) return 'past';
+  if (origin.indexOf(lower(m.by)) >= 0) return 'past';
   const a = known(['admins'], m.by, m.at);
   const d = known(['training', 'managers', deptId], m.by, m.at);
-  if (a !== undefined && d !== undefined) return a || d ? 'past' : undefined;
+  // 지금 사슬(넘긴 뒤 시작)이 '없었음'이라 해도 넘기기 전 시각이면 지난 기본 관리자의 사슬로 다시 본다(R5F-2)
+  if (a !== undefined && d !== undefined && (a || d || origin.length === h.origin.length)) return a || d ? 'past' : undefined;
   const roles = await h.rolesAt(at);
   if (!roles) return undefined;
-  return inRoles(roles, h.origin, deptId, m.by) ? 'past' : undefined;
+  return inRoles(roles, origin, deptId, m.by) ? 'past' : undefined;
 }
 
 /** 본인 연수증은 본인이 확인하지 못함(U-29) */
@@ -942,7 +967,7 @@ export class TrainingStore {
     if (st.kind === 'unread') return undefined;
     if (st.kind !== 'record') return 'hold';
     const origin = st.origin.map((p) => lower(p.email)).filter((x) => !!x);
-    return (await cachedRoleHistory(this.graph, this.loc, { mails: origin })) || 'hold';
+    return (await cachedRoleHistory(this.graph, this.loc, { mails: origin }, (st.handover && st.handover.pastOrigins) || [])) || 'hold';
   }
 
   private async item(rel: string): Promise<IDriveItem | undefined> {

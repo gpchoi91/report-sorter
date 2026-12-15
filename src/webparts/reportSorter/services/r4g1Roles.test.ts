@@ -96,7 +96,7 @@ describe('인수인계 요청(R3F-4·R3C-7·R3U-5)', () => {
     expect(ok).toMatchObject({ warn: false, ready: true });
     expect(ok.text).toMatch(/고친 사람 기록으로도 이분/);
     expect(ok.text).not.toMatch(/확인함/);
-    expect(ok.title).toMatch(/틀릴 수 있습니다/);
+    expect(ok.note).toMatch(/틀릴 수 있습니다/);
     expect(requestWhoText(r, { state: 'other', by: 'x@x' })).toMatchObject({ text: expect.stringMatching(/x@x.*반영하지 마세요/), warn: true, ready: true });
     expect(requestWhoText(r, { state: 'unknown' })).toMatchObject({ warn: true, ready: true });
     expect(requestWhoText(r, { state: 'unknown' }).text).toMatch(/직접 물어본 뒤/);
@@ -214,7 +214,7 @@ describe('화면 글(R3U-10)', () => {
 describe('실행기(R3F-2·R3C-8·R3C-13)', () => {
   it(`v${GRAPH_RUNBOOK_VERSION}: 다른 메일(byAlt)도 고친 분으로 받고, 믿을 판이 없거나 읽기 오류면 화면에 저장한 명단을 지금 권한 명단과 겹치는 분으로 좁힌다`, () => {
     const s = graphRunbookScript();
-    expect(GRAPH_RUNBOOK_VERSION).toBe(21);
+    expect(GRAPH_RUNBOOK_VERSION).toBe(22);
     expect(s).toContain('$rec.byAlt');
     expect(s).toContain('function Role-Latest');
     expect(s).toContain('function Narrow-To');

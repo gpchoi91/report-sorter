@@ -60,6 +60,19 @@ export interface IRoleGuard {
   homonyms?: string[];
   files?: { [kind in GuardFileKind]?: string };
   dutyFiles?: { [kind: string]: string };
+  /** 지도 당번 선생님(지도 종류 → 그룹·더한 분·뺀 분, R5F-3). 실행기가 이 값대로 당번표 '선생님' 시트를 쓴다. 없으면(6회차 앞 보호값) 설정 파일 값 그대로 */
+  dutyPool?: { [kind: string]: IGuardPool };
+}
+/** 보호하는 지도 당번 선생님 한 지도(설정 duty.pool과 같은 모양: 그룹 메일·더한 분·뺀 분 메일, 모두 소문자 메일) */
+export interface IGuardPool {
+  groups: { mail: string; name?: string }[];
+  include: IPerson[];
+  exclude: string[];
+}
+/** 지난 기본 관리자(R5F-2): 넘기기를 마친 때(until)까지 그분이 저장한 판도 판 사슬의 출발점으로 본다(연수 확인 판정) */
+export interface IPastOrigin {
+  email: string;
+  until: string;
 }
 /** 보호하는 학교 자료 링크 종류(R3F-1) */
 export type GuardFileKind = 'roster' | 'schedule' | 'enroll';
@@ -82,6 +95,10 @@ export interface IRoleRecord {
   guard?: IRoleGuard;
   /** 다음 기본 관리자(R2F-12). 기본 관리자가 쓴 판에서만 바뀐다 */
   successor?: IPerson;
+  /** 다음 기본 관리자를 정한 기본 관리자 메일(넘기기를 마칠 때 pastOrigins에 넣음, R5F-2). 기본 관리자 판에서만 바뀐다 */
+  successorBy?: string;
+  /** 지난 기본 관리자와 넘기기를 마친 때(R5F-2). 기본 관리자 판에서만 바뀐다 */
+  pastOrigins?: IPastOrigin[];
 }
 
 /** 파일의 한 판(최근 것부터): 고친 분 메일·id(소문자, 모르면 빈 값) */
@@ -291,9 +308,45 @@ export function parseRoleRecord(raw: unknown): IRoleRecord | undefined {
     ...(typeof raw.byAlt === 'string' && raw.byAlt.trim() ? { byAlt: lower(raw.byAlt) } : {}),
     ...(typeof raw.byId === 'string' && /^[0-9a-f-]{8,64}$/i.test(raw.byId.trim()) ? { byId: lower(raw.byId) } : {}),
     ...(guard ? { guard } : {}),
-    ...(succ && succ.length && lower(succ[0].email) ? { successor: { name: succ[0].name, email: lower(succ[0].email) } } : {})
+    ...(succ && succ.length && lower(succ[0].email) ? { successor: { name: succ[0].name, email: lower(succ[0].email) } } : {}),
+    ...(typeof raw.successorBy === 'string' && lower(raw.successorBy) ? { successorBy: lower(raw.successorBy) } : {}),
+    ...(parsePast(raw.pastOrigins) ? { pastOrigins: parsePast(raw.pastOrigins) } : {})
   };
 }
+
+/** 지난 기본 관리자 목록(메일·끝난 때가 있는 줄만, 20개까지) */
+function parsePast(v: unknown): IPastOrigin[] | undefined {
+  if (!Array.isArray(v)) return undefined;
+  const out = v
+    .filter((x): x is Record<string, unknown> => isObj(x) && typeof x.email === 'string' && !!lower(x.email) && typeof x.until === 'string' && !isNaN(Date.parse(x.until)))
+    .map((x) => ({ email: lower(x.email), until: String(x.until) }))
+    .slice(-20);
+  return out.length ? out : undefined;
+}
+
+/**
+ * 넘기기 기록 칸(R5F-2). 기본 관리자가 저장할 때만 부른다(그 밖의 판은 acceptVersion이 앞 값을 지킴).
+ *  - 다음 기본 관리자를 정하면 정한 분(me) 메일을 successorBy로 적는다(그 전에 정해 둔 지정은 넘기기 전 저장 때 지금 기본 관리자로 채움).
+ *  - 다음 기본 관리자가 이미 지금 기본 관리자이면(앱 구성을 바꿔 배포함: 넘기기 끝) successorBy를 지난 기본 관리자로 적는다(끝난 때 = now).
+ */
+export function handoverFields(
+  cur: Pick<IRoleRecord, 'successorBy' | 'pastOrigins'>,
+  successor: IPerson | undefined,
+  o: { def: boolean; me: string; named: boolean; originMails: string[]; now?: string }
+): Pick<IRoleRecord, 'successorBy' | 'pastOrigins'> {
+  const past = (cur.pastOrigins || []).slice();
+  let by = successor ? cur.successorBy : undefined;
+  if (o.def && o.named && successor) by = lower(o.me) || undefined;
+  const done = !!successor && o.originMails.map(lower).indexOf(lower(successor.email)) >= 0;
+  // 이 칸이 생기기 전에 정한 다음 기본 관리자: 넘기기 전(지금 기본 관리자가 넘기는 분)에 저장하면 지금 기본 관리자로 채운다
+  if (successor && !by && !done) by = lower(o.originMails[0]) || undefined;
+  if (o.def && done && by && o.originMails.map(lower).indexOf(by) < 0 && !past.some((p) => p.email === by)) past.push({ email: by, until: o.now || new Date().toISOString() });
+  return { ...(by ? { successorBy: by } : {}), ...(past.length ? { pastOrigins: past.slice(-20) } : {}) };
+}
+
+/** 넘기기를 마친 뒤 새 기본 관리자가 명단을 다시 저장했는가(앞 기본 관리자가 지난 기본 관리자 목록에 들어감, R5U-5) */
+export const handoverRecorded = (rec: Pick<IRoleRecord, 'successorBy' | 'pastOrigins'> | undefined): boolean =>
+  !!rec && !!rec.successorBy && (rec.pastOrigins || []).some((p) => p.email === rec.successorBy);
 
 const GUARD_MODES: GuardMode[] = ['all', 'managers', 'admin'];
 /** 공개 범위의 넓이(작을수록 넓음) */
@@ -335,7 +388,36 @@ function parseGuard(g: unknown): IRoleGuard | undefined {
     });
     out.dutyFiles = d;
   }
+  if (isObj(g.dutyPool)) {
+    const d: { [kind: string]: IGuardPool } = {};
+    Object.keys(g.dutyPool).forEach((k) => {
+      const v = (g.dutyPool as Record<string, unknown>)[k];
+      if (safeKey(k) && isObj(v)) d[k] = cleanPool(v);
+    });
+    out.dutyPool = d;
+  }
   return out;
+}
+
+/** 지도 당번 선생님 한 지도를 견줄 수 있는 모양으로(메일 소문자, 차례대로, 깨진 줄 버림). 설정 값·권한 명단 값 모두 이것으로 다듬는다 */
+export function cleanPool(v: unknown): IGuardPool {
+  const o = isObj(v) ? v : {};
+  const groups = (Array.isArray(o.groups) ? o.groups : [])
+    .filter((x): x is Record<string, unknown> => isObj(x) && typeof x.mail === 'string' && !!lower(x.mail))
+    .map((x) => ({ mail: lower(x.mail), ...(typeof x.name === 'string' && x.name.trim() ? { name: x.name.trim().slice(0, 200) } : {}) }))
+    .slice(0, 50)
+    .sort((a, b) => (a.mail < b.mail ? -1 : a.mail > b.mail ? 1 : 0));
+  const pk = (p: IPerson): string => `${lower(p.email)}\u0001${p.name}`;
+  const include = (cleanPeople(o.include) || [])
+    .map((p) => (lower(p.email) ? { name: p.name.trim(), email: lower(p.email) } : { name: p.name.trim() }))
+    .slice(0, 500)
+    .sort((a, b) => (pk(a) < pk(b) ? -1 : pk(a) > pk(b) ? 1 : 0));
+  const exclude = (Array.isArray(o.exclude) ? o.exclude : [])
+    .map((x) => (typeof x === 'string' ? lower(x) : ''))
+    .filter((x, i, a) => !!x && a.indexOf(x) === i)
+    .slice(0, 500)
+    .sort();
+  return { groups, include, exclude };
 }
 
 const same = (a: unknown, b: unknown): boolean => JSON.stringify(a === undefined ? null : a) === JSON.stringify(b === undefined ? null : b);
@@ -384,9 +466,15 @@ export function acceptVersion(prev: IRoleRecord, next: IRoleRecord, v: IRoleVers
   if (authorMismatch(next, v)) return { rec: prev, all: false };
   if (inList(prev.roles.admins, prev.ids, v)) {
     // 다음 기본 관리자는 기본 관리자 판에서만 바뀐다(R2F-12)
+    // 넘기기 기록(successorBy·pastOrigins, R5F-2)도 같다: 관리자가 지난 기본 관리자를 꾸며 넣어 연수 판정의 출발점이 되지 못하게
     const rec: IRoleRecord = { ...next };
     delete rec.successor;
+    delete rec.successorBy;
+    delete rec.pastOrigins;
     if (prev.successor) rec.successor = prev.successor;
+    if (prev.successorBy) rec.successorBy = prev.successorBy;
+    if (prev.pastOrigins) rec.pastOrigins = prev.pastOrigins;
+    // (예전 앱 버전이 이 칸 없이 저장해도 고친 흔적으로 보지 않는다: 앞 값을 그대로 지킬 뿐)
     return { rec, all: same(next.successor, prev.successor) };
   }
   let roles = prev.roles;
