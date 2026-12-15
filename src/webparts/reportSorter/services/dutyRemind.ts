@@ -123,8 +123,9 @@ export function planReminders(o: {
   cc: { name: string; email: string }[];
   today: string;
   sender: string;
-  html: (e: IRemindEntry, date: string, before: number) => string;
-  ccHtml: (date: string, before: number, entries: IRemindEntry[]) => string;
+  /** notify = 실제로 가는 날(주말 당번 '당일 아침'은 앞 평일로 당겨져 당번 날과 다르다, R2F-4) */
+  html: (e: IRemindEntry, date: string, before: number, notify: string) => string;
+  ccHtml: (date: string, before: number, entries: IRemindEntry[], notify: string) => string;
   /** 쉬는 날인지(알림 날을 셀 때 건너뜀). 없으면 공휴일 표만 */
   off?: (date: string) => boolean;
 }): { items: IRemindFields[]; missing: string[]; past: number; shared: number; offDays: string[] } {
@@ -144,7 +145,10 @@ export function planReminders(o: {
     }
     for (const before of o.befores) {
       // 주말 당번(토요 등교 등)의 '당일 아침' 알림은 흐름이 주말에 돌지 않아 가지 않는다 → 앞 평일 아침으로 당긴다
-      const notify = before === 0 && isWeekend(d.date) ? schoolDaysBefore(d.date, 1, o.off) : schoolDaysBefore(d.date, before, o.off);
+      const pulled = before === 0 && isWeekend(d.date);
+      const notify = pulled ? schoolDaysBefore(d.date, 1, o.off) : schoolDaysBefore(d.date, before, o.off);
+      // 당긴 '당일 아침' 알림이 다른 '며칠 전' 알림과 같은 날이면 한 통만(같은 날 두 통 가지 않게, R2F-4)
+      if (pulled && o.befores.some((b) => b !== 0 && schoolDaysBefore(d.date, b, o.off) === notify)) continue;
       if (notify < o.today) {
         past++;
         continue;
@@ -154,7 +158,7 @@ export function planReminders(o: {
         lost.forEach((n) => missing.indexOf(n) < 0 && missing.push(n));
         if (!e.email && e.emails && e.emails.length) {
           if (sharedCells.indexOf(`${d.date}|${e.slot}`) < 0) sharedCells.push(`${d.date}|${e.slot}`);
-          const msg = withSentNote(o.html(e, d.date, before), e.emails.length, lost.length);
+          const msg = withSentNote(o.html(e, d.date, before, notify), e.emails.length, lost.length);
           for (const m of e.emails)
             items.push({
               Title: remindTitle({ cc: false, kind: o.kind.key, date: d.date, before, rest: e.slot }),
@@ -174,7 +178,7 @@ export function planReminders(o: {
           Title: remindTitle({ cc: false, kind: o.kind.key, date: d.date, before, rest: e.slot }),
           NotifyDate: notify,
           ToEmail: e.email,
-          Message: o.html(e, d.date, before),
+          Message: o.html(e, d.date, before, notify),
           Sent: false,
           Sender: o.sender
         });
@@ -184,7 +188,7 @@ export function planReminders(o: {
           Title: remindTitle({ cc: true, kind: o.kind.key, date: d.date, before, rest: m.email.toLowerCase() }),
           NotifyDate: notify,
           ToEmail: m.email,
-          Message: o.ccHtml(d.date, before, d.entries),
+          Message: o.ccHtml(d.date, before, d.entries, notify),
           Sent: false,
           Sender: o.sender
         });
@@ -232,6 +236,35 @@ export function reconcileReminders(
   }
   const remove = pool.filter((x) => day(x.notifyDate) >= firstDay || add.some((f) => f.Title === x.title)).map((x) => x.id);
   return { add, remove, kept };
+}
+
+/**
+ * 안내 보내기 탭 '예약하기'로 다시 걸 때 지울 옛 알림(보내기 전)을 고른다(R2C-5, D-47).
+ *  - replaced: 이번에 새로 거는 알림(adds)과 제목이 같은 옛 알림(바꿔 끼움. 예전과 같음)
+ *  - offDay: 당번 날이 쉬는 날(공휴일·담당자가 정한 쉬는 날)이 되어 이번 계획에서 빠진 날의 옛 알림
+ *  - otherBefore: 같은 날·같은 자리(사본이면 같은 받는 분)인데 이번 계획에 없는 제목의 옛 알림
+ *    (예전에 고른 다른 '며칠 전', 하루 전 알림과 같은 날로 당겨져 이제 걸지 않는 주말 당번 '당일 아침' 등)
+ * offDay·otherBefore는 reconcileReminders와 같은 규칙으로 firstDay(오늘 걸 수 있는 첫날) 이후 알림만 지운다.
+ * 이번 계획이 다시 걸지 않는 자리(이번에 뺀 선생님·끈 사본·비운 칸)는 건드리지 않는다(당번표 저장이 맞춘다).
+ * 제목 형식은 그대로라 이미 걸린 알림과 흐름은 바뀌지 않는다.
+ */
+export function staleReminders(
+  existing: IRemindItem[],
+  o: { kind: string; dates: string[]; plan: IRemindFields[]; adds: IRemindFields[]; off: (date: string) => boolean; firstDay: string }
+): { replaced: IRemindItem[]; offDay: IRemindItem[]; otherBefore: IRemindItem[]; ids: string[] } {
+  const day = (v: string): string => (v || '').slice(0, 10);
+  const addTitles = o.adds.map((f) => f.Title);
+  const planTitles = o.plan.map((f) => f.Title);
+  const planKeys = o.plan.map((f) => parseRemindTitle(f.Title)).filter((k): k is IRemindKey => !!k);
+  const keyOf = (k: IRemindKey): string => `${k.cc ? 'c' : 't'}|${k.kind}|${k.date}|${k.cc ? k.rest.toLowerCase() : k.rest}`;
+  const planned = planKeys.map(keyOf);
+  const waiting = existing.filter((x) => !x.sent);
+  const replaced = waiting.filter((x) => addTitles.indexOf(x.title) >= 0);
+  const mine = waiting.filter((x) => replaced.indexOf(x) < 0 && x.kind === o.kind && o.dates.indexOf(x.date) >= 0 && day(x.notifyDate) >= o.firstDay);
+  const offDay = mine.filter((x) => o.off(x.date));
+  const otherBefore = mine.filter((x) => offDay.indexOf(x) < 0 && planTitles.indexOf(x.title) < 0 && planned.indexOf(keyOf(x)) >= 0);
+  const ids = replaced.concat(offDay, otherBefore).map((x) => x.id);
+  return { replaced, offDay, otherBefore, ids: ids.filter((v, i) => ids.indexOf(v) === i) };
 }
 
 /**

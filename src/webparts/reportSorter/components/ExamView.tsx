@@ -770,9 +770,10 @@ export function ExamView(props: IProps): React.ReactElement {
           />
           <PrimaryButton
             text={busy ? '진행 중...' : personal === 'morning' || chWhen === 'morning' ? '예약하기' : '보내기'}
-            disabled={busy || !date || !teachers || (personal === 'none' && chWhen === 'none')}
+            disabled={busy || !date || !teachers || !!teacherErr || (personal === 'none' && chWhen === 'none')}
             onClick={() => run().catch(() => undefined)}
           />
+          {teacherErr && <span className={styles.muted}> 선생님 명단을 다시 읽은 뒤 누를 수 있습니다(위 &apos;다시 읽기&apos;).</span>}
         </div>
       )}
 

@@ -1,4 +1,4 @@
-import { AUTO_BY, IDutyKind, dayLabel } from './dutyBase';
+import { AUTO_BY, IDutyKind, addDays, dayLabel, dowOf } from './dutyBase';
 import type { IDutyRequest } from './duty';
 
 /** 지도 당번 채팅 문구(duty.ts에서 나눔. duty.ts가 그대로 다시 내보낸다) */
@@ -78,6 +78,16 @@ export function autoInfoHtml(r: Pick<IDutyRequest, 'kind' | 'date' | 'slot' | 'f
   return `<p>ℹ️ <b>[${esc(r.kind)} 변경 자동 허락]</b></p><p>${what}</p><p>자동 허락이 켜져 있어 담당자 확인 없이 반영했습니다. 따로 처리할 일은 없습니다(참고용).</p>${linkLine(o.appName, o.appLink, '변경 요청 보기')}${FOOT}`;
 }
 
+/**
+ * 예약 알림이 가는 날(notifyDate)에서 본 당번 날: 같은 날이면 '오늘', 다음 날이면 '내일(토)', 그 밖에는 '12월 19일(토)'.
+ * 주말 당번의 '당일 아침' 알림은 앞 평일로 당겨 가므로 '오늘'이라 쓰면 안 된다(R2F-4)
+ */
+export function dutyWhen(date: string, notifyDate?: string): string {
+  if (!notifyDate || notifyDate.slice(0, 10) === date) return '오늘';
+  if (addDays(notifyDate.slice(0, 10), 1) === date) return `내일(${dowOf(date)})`;
+  return dayLabel(date);
+}
+
 export interface INoticeLine {
   date: string;
   slot: string;
@@ -95,15 +105,21 @@ export function noticeHtml(o: {
   appLink?: string;
   /** 예약 알림: 당번 날까지 남은 평일 수(0 = 당일 아침) */
   before?: number;
+  /** 예약 알림이 실제로 가는 날. 주말 당번 '당일 아침' 알림은 앞 평일로 당겨져 당번 날과 다르다(R2F-4) */
+  notifyDate?: string;
 }): string {
   const lines = o.duties.map((d) => `• <b>${esc(dayLabel(d.date))}</b> ${slotText(d.slot, d.desc)}`).join('<br>');
+  // 당일 아침 알림인데 당번 날보다 앞서 가면(주말 당번) '오늘'이 아니라 실제 당번 날로 적는다
+  const today = o.before === 0 && dutyWhen(o.duties[0].date, o.notifyDate) === '오늘';
   const head =
     o.before === undefined
       ? `${esc(o.name)} 선생님, ${esc(o.kind.name)} 당번 일정입니다.`
-      : o.before === 0
+      : today
         ? `${esc(o.name)} 선생님, 오늘 ${esc(o.kind.name)} 당번입니다.`
-        : `${esc(o.name)} 선생님, ${esc(dayLabel(o.duties[0].date))} ${esc(o.kind.name)} 당번입니다.`;
-  const tag = o.before === 0 ? '오늘 당번' : o.before !== undefined ? '당번 미리 알림' : '당번 안내';
+        : o.before === 0
+          ? `${esc(o.name)} 선생님, ${esc(dutyWhen(o.duties[0].date, o.notifyDate))} ${esc(o.kind.name)} 당번입니다.`
+          : `${esc(o.name)} 선생님, ${esc(dayLabel(o.duties[0].date))} ${esc(o.kind.name)} 당번입니다.`;
+  const tag = today ? '오늘 당번' : o.before !== undefined ? '당번 미리 알림' : '당번 안내';
   return (
     `<p>${o.kind.icon} <b>[${esc(o.kind.name)} ${tag}]</b> ${head}</p>` +
     `<p>${lines}</p>` +
@@ -123,8 +139,10 @@ export function copyHtml(o: {
   before: number;
   appName: string;
   appLink?: string;
+  /** 예약 알림이 실제로 가는 날(주말 당번 당일 알림은 앞 평일, R2F-4) */
+  notifyDate?: string;
 }): string {
-  const when = o.before === 0 ? '오늘' : dayLabel(o.date);
+  const when = o.before === 0 ? dutyWhen(o.date, o.notifyDate) : dayLabel(o.date);
   const lines = o.entries.map((e) => `• ${slotText(e.slot, e.desc)}: <b>${esc(e.name)}</b>`).join('<br>');
   return (
     `<p>${o.kind.icon} <b>[담당자 사본]</b> ${esc(when)} ${esc(o.kind.name)} 당번 선생님들께 안내를 보냈습니다.</p>` +

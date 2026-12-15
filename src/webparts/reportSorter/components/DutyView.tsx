@@ -95,13 +95,18 @@ import {
   cellLabel,
   ISlotRename,
   SlotRenameError,
-  renameClashes
+  renameClashes,
+  IDraftStore,
+  keepPlanDraft,
+  keptPlanCount,
+  planDraftKey,
+  restorePlanDraft
 } from '../services/duty';
 import { friendlyError } from '../services/graph';
 import { buildMonthSheet } from '../services/dutyBook';
 import { DutyFilesMaker, DutyOpenLink } from './DutyFiles';
 import { myDutiesView } from '../services/today';
-import { BEFORE_CHOICES, DutyReminders, IRemindEntry, IRemindFields, IRemindItem, alreadySent, beforeLabel, firstNotifyDay, notifyWindow, planReminders, reconcileReminders, replaceText, shownNotifyDays, withSentNote } from '../services/dutyRemind';
+import { BEFORE_CHOICES, DutyReminders, IRemindEntry, IRemindFields, IRemindItem, alreadySent, beforeLabel, firstNotifyDay, notifyWindow, planReminders, reconcileReminders, replaceText, shownNotifyDays, staleReminders, withSentNote } from '../services/dutyRemind';
 import { ManagerPicker } from './ManagerPicker';
 import { Segment } from './LookupView';
 import { FeatureIntro, FeaturePivot, Guide, useFirstTab, useFirstTabAfterCheck, FeatureTitle } from './Guide';
@@ -175,6 +180,16 @@ const descOf = (slots: IDutySlot[], name: string): string => {
   const s = slots.find((x) => x.name === name);
   return (s && s.desc) || '';
 };
+
+/** 창 안 저장소(막힌 브라우저면 없음) */
+function draftStore(): IDraftStore | undefined {
+  try {
+    return typeof window !== 'undefined' && window.sessionStorage ? window.sessionStorage : undefined;
+  } catch {
+    return undefined;
+  }
+}
+const draftKeyOf = (ctx: Pick<ICtx, 'data'>): string => planDraftKey(ctx.data.me.userPrincipalName || ctx.data.me.mail || ctx.data.me.id || '');
 
 export function DutyView(props: IProps): React.ReactElement {
   const { data, graph, config } = props;
@@ -328,9 +343,9 @@ export function DutyView(props: IProps): React.ReactElement {
       today: notifyFrom,
       off: offDay,
       sender: by,
-      html: (e, date, before) =>
-        noticeHtml({ kind, name: e.name, duties: [{ date, slot: e.slot, desc: e.desc }], notice: notice(kind), by, appName: props.appName, appLink: link, before }),
-      ccHtml: (date, before, entries) => copyHtml({ kind, date, entries, notice: notice(kind), before, appName: props.appName, appLink: link })
+      html: (e, date, before, notifyDate) =>
+        noticeHtml({ kind, name: e.name, duties: [{ date, slot: e.slot, desc: e.desc }], notice: notice(kind), by, appName: props.appName, appLink: link, before, notifyDate }),
+      ccHtml: (date, before, entries, notifyDate) => copyHtml({ kind, date, entries, notice: notice(kind), before, appName: props.appName, appLink: link, notifyDate })
     });
   };
 
@@ -449,6 +464,9 @@ export function DutyView(props: IProps): React.ReactElement {
     teacherErr
   };
   const pending = book.requests.filter((r) => isOpenRequest(r) && myKinds.some((k) => kindOf(r.kind) === k));
+  // 지난번에 저장하지 않고 나간 당번 정하기 칸(당번 정하기 탭을 열면 다시 불러온다)
+  const kept = !planOpened.current && myKinds.length ? keptPlanCount(draftStore(), draftKeyOf(ctx)) : undefined;
+  const keptPlan = kept && myKinds.some((k) => k.key === kept.kind) ? kept : undefined;
 
   return (
     <div>
@@ -481,6 +499,12 @@ export function DutyView(props: IProps): React.ReactElement {
         </MessageBar>
       )}
       <DutyFilesMaker store={store} teachers={teachers} teacherErr={teacherErr} missing={store.missing()} canMake={myKinds} full={false} onCreated={load} />
+      {keptPlan && (
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline>
+          당번 정하기에 저장하지 않은 {keptPlan.n}칸이 남아 있습니다({kindOf(keptPlan.kind) ? kindOf(keptPlan.kind)!.name : keptPlan.kind}, {keptPlan.month.replace('-', '년 ')}월).{' '}
+          <Link onClick={() => pickTab('plan')}>당번 정하기에서 이어서 저장하기</Link>
+        </MessageBar>
+      )}
       <Guide id="duty" manager={myKinds.length > 0} />
       <FeaturePivot
         feature="duty"
@@ -1697,6 +1721,9 @@ function DecideDialog(p: { ctx: ICtx; r: IDutyRequest; accept: boolean; onDismis
   );
 }
 
+/** 선생님 명단을 못 읽었을 때 보내기·예약 단추 옆 안내(R2U-11) */
+const TEACHER_ERR_HINT = "선생님 명단을 다시 읽은 뒤 누를 수 있습니다(위 '다시 읽기').";
+
 // ---------------------------------------------------------------- 당번 정하기
 
 
@@ -1800,6 +1827,26 @@ function SlotEditor(p: { ctx: ICtx; kind: IDutyKind; onSaved: () => void }): Rea
   };
   /** 멈춘 이름 바꾸기를 이어서(임시 이름 → 새 이름) 끝내고 자리 설정도 저장 */
   const resume = (): Promise<void> => (left ? run(() => apply(left.steps, left.slots, left.n)) : Promise.resolve());
+  /**
+   * 이번 고치기 그만두기(R2U-10): 이어서 하기가 계속 실패해도 화면에 갇히지 않게. 엑셀은 지금 상태로 두고
+   * 자리 설정은 예전 그대로, 표는 저장된 자리로 되돌린다. 임시 이름 칸이 남았으면 엑셀에서 직접 고치도록 알린다
+   */
+  const giveUp = async (): Promise<void> => {
+    if (!left) return;
+    const temp = left.steps.filter((x) => x.from.indexOf('~바꾸는 중') === 0);
+    const ok = await ask(
+      `자리 이름 바꾸기를 여기서 그만둘까요?\n• 엑셀 당번표는 지금 상태로 두고, 자리 설정은 예전 그대로 둡니다.${
+        temp.length ? `\n• 엑셀에 임시 이름 칸이 남습니다: ${temp.map((x) => `'${x.from}' → '${x.to}'`).join(', ')}. 엑셀에서 직접 고쳐 주세요.` : ''
+      }${left.n ? `\n• 이미 바꾼 엑셀 칸 ${left.n}개는 새 이름 그대로입니다. 자리 이름을 다시 맞춰 저장해 주세요.` : ''}`,
+      '그만두기',
+      { cancelText: '닫기' }
+    );
+    if (!ok) return;
+    setLeft(undefined);
+    setRows(init());
+    setMsg({ level: 'warn', text: '자리 이름 바꾸기를 그만뒀습니다. 엑셀 당번표는 지금 상태 그대로이고 자리 설정은 예전 그대로입니다.' });
+    ctx.refresh();
+  };
 
   return (
     <div className={styles.section} style={{ marginTop: 0 }}>
@@ -1858,6 +1905,7 @@ function SlotEditor(p: { ctx: ICtx; kind: IDutyKind; onSaved: () => void }): Rea
         {dirty && !msg && <span className={styles.muted}>저장하지 않은 변경이 있습니다.</span>}
         {msg && msg.level === 'ok' && <span className={styles.okText}>{msg.text}</span>}
         {msg && msg.level === 'err' && !left && <span className={styles.badText}>{msg.text}</span>}
+        {msg && msg.level === 'warn' && !left && <span className={styles.muted}>{msg.text}</span>}
       </div>
       {left && (
         <MessageBar messageBarType={msg && msg.level === 'err' ? MessageBarType.error : MessageBarType.warning} isMultiline>
@@ -1868,6 +1916,7 @@ function SlotEditor(p: { ctx: ICtx; kind: IDutyKind; onSaved: () => void }): Rea
             disabled={busy}
             onClick={resume}
           />
+          <DefaultButton style={{ marginTop: 6, marginLeft: 8 }} text="이번 고치기 그만두기(엑셀은 지금 상태로 둠)" disabled={busy} onClick={giveUp} />
           {left.steps.some((x) => x.from.indexOf('~바꾸는 중') === 0) && (
             <details style={{ marginTop: 6 }}>
               <summary>그래도 안 될 때(엑셀에서 직접)</summary>
@@ -1876,7 +1925,7 @@ function SlotEditor(p: { ctx: ICtx; kind: IDutyKind; onSaved: () => void }): Rea
                 .filter((x) => x.from.indexOf('~바꾸는 중') === 0)
                 .map((x) => `'${x.from}' → '${x.to}'`)
                 .join(', ')}
-              . 그다음 이 화면에서 자리 설정을 다시 저장해 주세요.
+              . 그다음 위 &lsquo;이름 바꾸기 이어서 하기&rsquo;를 눌러 주세요(바꿀 칸이 없으면 자리 설정만 저장합니다).
             </details>
           )}
         </MessageBar>
@@ -1888,7 +1937,20 @@ function SlotEditor(p: { ctx: ICtx; kind: IDutyKind; onSaved: () => void }): Rea
 function PlanTab(ctx: ICtx): React.ReactElement {
   const { book, myKinds } = ctx;
   const [ask, askEl] = useConfirm();
-  const [kindKey, setKindKey] = React.useState(myKinds[0].key);
+  // 당번 화면을 떠났다 돌아오면 저장하지 않았던 칸을 다시 불러온다(그사이 엑셀에서 바뀐 칸은 버림)
+  const draftKey = draftKeyOf(ctx);
+  const [restored] = React.useState(() =>
+    restorePlanDraft(
+      draftStore(),
+      draftKey,
+      myKinds.map((k) => k.key),
+      (d, k) => {
+        const day = book.days.find((x) => x.date === d);
+        return (day && day.cells[k]) || '';
+      }
+    )
+  );
+  const [kindKey, setKindKey] = React.useState(restored ? restored.kind : myKinds[0].key);
   const kind = myKinds.find((k) => k.key === kindKey) || myKinds[0];
   const slots = ctx.slots(kind);
   // '지도 당번 선생님' 탭에서 정한 명단(그룹 + 더한 분 − 뺀 분). 정하지 않았으면 앱 선생님 명단
@@ -1910,10 +1972,20 @@ function PlanTab(ctx: ICtx): React.ReactElement {
     };
   }, [kind.key, JSON.stringify(src || null)]);
   const keys = slots.map((s) => sk(kind.key, s.name));
-  const [month, setMonth] = React.useState(isoMonth());
-  const [draft, setDraft] = React.useState<Draft>({});
+  const [month, setMonth] = React.useState(restored ? restored.month : isoMonth());
+  const [draft, setDraft] = React.useState<Draft>(restored ? restored.draft : {});
   const [busy, setBusy] = React.useState(false);
-  const [msg, setMsg] = React.useState<BarMsg | undefined>();
+  const [msg, setMsg] = React.useState<BarMsg | undefined>(() =>
+    restored
+      ? {
+          ok: false,
+          warn: true,
+          text:
+            (restored.n ? `저장하지 않았던 ${restored.n}칸을 다시 불러왔습니다. '저장'을 눌러야 엑셀에 들어갑니다.` : '') +
+            (restored.dropped ? ` 그사이 엑셀에서 바뀐 ${restored.dropped}칸은 덮어쓰지 않게 불러오지 않았습니다.` : '')
+        }
+      : undefined
+  );
   const [showRotate, setShowRotate] = React.useState(false);
   const { from, to } = monthRange(month);
   const dayMap: { [d: string]: IDutyDay } = {};
@@ -2082,6 +2154,9 @@ function PlanTab(ctx: ICtx): React.ReactElement {
   };
   // 저장하지 않은 칸이 있으면 창을 닫거나 새로 고칠 때 한 번 묻는다(D-26)
   useLeaveGuard(nChanged > 0 || busy);
+  // 앱 안에서 다른 기능·처음 화면으로 나가도 저장하지 않은 칸이 사라지지 않게 창 안에 적어 둔다(돌아오면 다시 불러옴)
+  const changesKey = JSON.stringify(changes);
+  React.useEffect(() => keepPlanDraft(draftStore(), draftKey, kind.key, month, changes, cur), [changesKey, kind.key, month, draftKey]);
 
   return (
     <div>
@@ -2458,11 +2533,27 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
       today: firstNotifyDay(ctx.today),
       off: ctx.offDay,
       sender: ctx.myName,
-      html: (e, date, before) =>
-        noticeHtml({ kind, name: e.name, duties: [{ date, slot: e.slot, desc: e.desc }], notice: remindNotice, by: ctx.myName, appName: ctx.appName, appLink: ctx.link, before }),
-      ccHtml: (date, before, entries) => copyHtml({ kind, date, entries, notice: remindNotice, before, appName: ctx.appName, appLink: ctx.link })
+      html: (e, date, before, notifyDate) =>
+        noticeHtml({ kind, name: e.name, duties: [{ date, slot: e.slot, desc: e.desc }], notice: remindNotice, by: ctx.myName, appName: ctx.appName, appLink: ctx.link, before, notifyDate }),
+      ccHtml: (date, before, entries, notifyDate) => copyHtml({ kind, date, entries, notice: remindNotice, before, appName: ctx.appName, appLink: ctx.link, notifyDate })
     });
   };
+  /** 이 기간 알림이 걸려 있을 수 있는 날(새로 걸 날 + 예전에 다른 '며칠 전'으로 건 날) */
+  const remindDays = (dates: string[], plan: ReturnType<typeof planReminders>): string[] =>
+    notifyWindow(dates, ctx.today, 5, ctx.offDay)
+      .concat(plan.items.map((x) => x.NotifyDate))
+      .filter((v, i, a) => a.indexOf(v) === i)
+      .sort();
+  /** 지울 옛 알림: 바꿔 끼울 것 + 쉬는 날이 된 날 + 예전에 고른 다른 '며칠 전'(R2C-5, D-47) */
+  const staleOf = (existing: IRemindItem[], dates: string[], plan: ReturnType<typeof planReminders>): ReturnType<typeof staleReminders> =>
+    staleReminders(existing, {
+      kind: kind.key,
+      dates,
+      plan: plan.items,
+      adds: plan.items.filter((f) => !alreadySent(f, existing)),
+      off: ctx.offDay,
+      firstDay: firstNotifyDay(ctx.today)
+    });
   const schedule = async (): Promise<void> => {
     if (!befores.length) return;
     if (ctx.teacherErr) return setResult({ ok: false, text: `선생님 명단을 읽지 못해 예약할 수 없습니다(${ctx.teacherErr}). 위 '다시 읽기'를 눌러 주세요.` });
@@ -2470,7 +2561,21 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
     const plan = planWith(dates);
     // 당번 날이 쉬는 날(공휴일·담당자가 정한 쉬는 날)이면 알림을 걸지 않는다(D-17)
     const offNote = plan.offDays.length ? ` 당번 날이 쉬는 날이라 건너뛴 날: ${plan.offDays.map(dayLabel).join(', ')}(당번표에서 비워 주세요).` : '';
-    if (!plan.items.length) {
+    // 이미 걸린 알림을 먼저 읽어 지울 옛 알림(쉬는 날이 된 날·예전에 고른 '며칠 전')을 확인 창에 함께 보인다
+    setBusy(true);
+    setResult(undefined);
+    let first: ReturnType<typeof staleReminders>;
+    try {
+      first = staleOf(await ctx.reminders.itemsOn(remindDays(dates, plan)), dates, plan);
+    } catch (e) {
+      setBusy(false);
+      setResult({ ok: false, text: `예약하지 못했습니다(${friendlyError(e)}). 옛 알림은 그대로입니다. 잠시 뒤 다시 해 주세요.` });
+      return;
+    }
+    setBusy(false);
+    const nOff = first.offDay.length;
+    const nOther = first.otherBefore.length;
+    if (!plan.items.length && !nOff) {
       setResult({
         ok: false,
         warn: true,
@@ -2481,41 +2586,52 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
     const nTeacher = plan.items.filter((x) => x.Title.indexOf('당번|') === 0).length;
     const nCopy = plan.items.length - nTeacher;
     const nToday = plan.items.filter((x) => x.NotifyDate === ctx.today).length;
+    const offDates = first.offDay.map((x) => x.date).filter((v, i, a) => a.indexOf(v) === i).sort();
+    const staleLines =
+      (nOff ? `\n• 쉬는 날이 된 ${offDates.map(dayLabel).join(', ')}에 걸려 있던 알림 ${nOff}건(보내기 전)은 지웁니다.` : '') +
+      (nOther ? `\n• 예전에 다른 '며칠 전'으로 걸어 둔 알림 ${nOther}건(보내기 전)은 지웁니다. 이번에 고른 것만 갑니다.` : '');
     if (
       !(await ask(
-        `${dayLabel(from)}~${dayLabel(to)} ${kind.name} 당번 알림 ${nTeacher}건${nCopy ? `과 담당자 사본 ${nCopy}건` : ''}을 예약할까요? \n• ${befores
-          .slice()
-          .sort((a, b) => b - a)
-          .map(beforeLabel)
-          .join(', ')} · 평일 아침 알림 시간에 갑니다.${nToday ? `\n• 알림 날이 오늘인 ${nToday}건은 곧(10분 안에) 갑니다. 오늘 이미 간 같은 알림은 다시 걸지 않습니다.` : ''}${
-          plan.offDays.length ? `\n• 당번 날이 쉬는 날이라 건너뜀: ${plan.offDays.map(dayLabel).join(', ')}` : ''
-        }${plan.shared ? `\n• 같은 이름 선생님 칸 ${plan.shared}곳은 기본 이름만 적혀 같은 이름 선생님께 함께 보냅니다(메시지 끝에 안내 한 줄).` : ''}${plan.missing.length ? `\n• 계정을 찾지 못해 빠지는 분: ${plan.missing.join(', ')}` : ''}`,
-        '예약하기'
+        (plan.items.length
+          ? `${dayLabel(from)}~${dayLabel(to)} ${kind.name} 당번 알림 ${nTeacher}건${nCopy ? `과 담당자 사본 ${nCopy}건` : ''}을 예약할까요? \n• ${befores
+              .slice()
+              .sort((a, b) => b - a)
+              .map(beforeLabel)
+              .join(', ')} · 평일 아침 알림 시간에 갑니다.`
+          : `${dayLabel(from)}~${dayLabel(to)} ${kind.name} 당번은 새로 걸 알림이 없습니다. 쉬는 날이 된 날의 옛 알림만 지울까요?`) +
+          `${nToday ? `\n• 알림 날이 오늘인 ${nToday}건은 곧(10분 안에) 갑니다. 오늘 이미 간 같은 알림은 다시 걸지 않습니다.` : ''}${
+            plan.offDays.length ? `\n• 당번 날이 쉬는 날이라 건너뜀: ${plan.offDays.map(dayLabel).join(', ')}` : ''
+          }${staleLines}${plan.shared ? `\n• 같은 이름 선생님 칸 ${plan.shared}곳은 기본 이름만 적혀 같은 이름 선생님께 함께 보냅니다(메시지 끝에 안내 한 줄).` : ''}${plan.missing.length ? `\n• 계정을 찾지 못해 빠지는 분: ${plan.missing.join(', ')}` : ''}`,
+        plan.items.length ? '예약하기' : '옛 알림 지우기'
       ))
     )
       return;
     setBusy(true);
     setResult(undefined);
     try {
+      // 확인 창을 보는 사이 흐름이 보냈을 수 있어 다시 읽는다.
       // 같은 알림이 이미 있으면(보내기 전) 새로 바꿔 끼운다. 새 알림을 모두 건 뒤에 옛 알림을 지운다(도중에 끊겨도 알림이 사라지지 않게)
-      const existing = await ctx.reminders.itemsOn(plan.items.map((x) => x.NotifyDate).filter((v, i, a) => a.indexOf(v) === i));
+      const existing = await ctx.reminders.itemsOn(remindDays(dates, plan));
       // 이미 보낸 같은 알림(오늘 아침에 간 것 등)은 다시 걸지 않는다(두 번 가지 않게, D-18)
       const adds = plan.items.filter((f) => !alreadySent(f, existing));
       const skipped = plan.items.length - adds.length;
-      const titles = adds.map((x) => x.Title);
-      const r = await ctx.reminders.replace(
-        adds,
-        existing.filter((x) => !x.sent && titles.indexOf(x.title) >= 0).map((x) => x.id)
-      );
+      const stale = staleOf(existing, dates, plan);
+      const r = await ctx.reminders.replace(adds, stale.ids);
       const t = replaceText(r, "다시 '예약하기'를 눌러 주세요.");
       // 새 알림이 하나라도 남았으면(다 됐거나 일부만) 고른 '며칠 전'·사본 설정도 저장한다(R1U-2)
-      if (!(r.stopped && !r.leftover)) {
+      if (plan.items.length && !(r.stopped && !r.leftover)) {
         const duty = { ...(data.settings.duty || {}), remind: { ...((data.settings.duty && data.settings.duty.remind) || {}), [kind.key]: { days: befores, cc } } };
         saveSettingsAs(graph, data, { ...data.settings, duty }, 'duty.remind', ctx.myName)
           .then(ctx.onSettings)
           .catch(() => undefined);
       }
       if (r.added) audit('duty', '예약 알림', r.added);
+      const nGone = stale.offDay.length + stale.otherBefore.length;
+      if (!r.stopped && nGone) audit('duty', '예약 알림 취소', nGone);
+      const goneNote = r.stopped
+        ? ''
+        : (stale.offDay.length ? ` 쉬는 날이 된 날의 옛 알림 ${stale.offDay.length}건을 지웠습니다.` : '') +
+          (stale.otherBefore.length ? ` 예전에 다른 '며칠 전'으로 건 알림 ${stale.otherBefore.length}건을 지웠습니다.` : '');
       if (t.level === 'err') setResult({ ok: false, text: t.text });
       else if (t.level === 'warn') setResult({ ok: false, warn: true, text: t.text + offNote });
       else {
@@ -2525,11 +2641,12 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
           ok: !plan.missing.length && !plan.offDays.length,
           warn: true,
           text:
-            `예약했습니다: 당번 알림 ${nT}건${nC ? `, 담당자 사본 ${nC}건` : ''}.` +
+            (adds.length || !nGone ? `예약했습니다: 당번 알림 ${nT}건${nC ? `, 담당자 사본 ${nC}건` : ''}.` : '') +
             (skipped ? ` 이미 보낸 같은 알림 ${skipped}건은 다시 걸지 않았습니다.` : '') +
             (plan.past ? ` 이미 지난 알림 ${plan.past}건은 건너뛰었습니다.` : '') +
             (plan.shared ? ` 같은 이름 선생님 칸 ${plan.shared}곳은 같은 이름 선생님께 함께 보냅니다.` : '') +
             (plan.missing.length ? ` 계정을 찾지 못해 빠진 분: ${plan.missing.join(', ')}` : '') +
+            goneNote +
             offNote
         });
       }
@@ -2685,13 +2802,14 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
             </>
           )}
           <div className={styles.ccSummary}>
-            <PrimaryButton text={busy ? '보내는 중...' : `지금 ${chosen.length}명께 보내기`} disabled={busy || !chosen.length} onClick={sendNow} />
+            <PrimaryButton text={busy ? '보내는 중...' : `지금 ${chosen.length}명께 보내기`} disabled={busy || !chosen.length || !!ctx.teacherErr} onClick={sendNow} />
+            {ctx.teacherErr && <span className={styles.muted}>{TEACHER_ERR_HINT}</span>}
           </div>
         </div>
       <div className={styles.section} style={{ marginTop: 12 }}>
         <h3 className={styles.h3}>⏰ 예약 알림</h3>
         <p className={styles.muted} style={{ marginTop: 0 }}>
-          당번 날 며칠 전 아침에 그날 당번 선생님께 1:1 채팅으로 안내가 갑니다(예약 알림 흐름, 평일 아침). 주말은 세지 않습니다(월요일 당번의 1일 전 = 금요일). 알림 날이 오늘이면 저녁 6시 40분까지 건 알림은 곧(10분 안에) 가고, 그 뒤에 건 알림은 걸리지 않습니다. 당번 날이 쉬는 날이면 알림을 걸지 않고, 토요 등교 같은 주말 당번의 당일 알림은 앞 평일 아침에 갑니다.
+          당번 날 며칠 전 아침에 그날 당번 선생님께 1:1 채팅으로 안내가 갑니다(예약 알림 흐름, 평일 아침). 주말은 세지 않습니다(월요일 당번의 1일 전 = 금요일). 알림 날이 오늘이면 저녁 6시 40분까지 건 알림은 곧(10분 안에) 가고, 그 뒤에 건 알림은 걸리지 않습니다. 당번 날이 쉬는 날이면 알림을 걸지 않고, 토요 등교 같은 주말 당번의 당일 알림은 앞 평일 아침에 &lsquo;내일(토) 당번입니다&rsquo;로 갑니다(1일 전도 고르면 한 통만). 다시 예약하면 이 기간에 예전에 다른 &lsquo;며칠 전&rsquo;으로 건 알림과 쉬는 날이 된 날의 알림(보내기 전)은 지우고 이번에 고른 것만 남깁니다.
         </p>
         <TextField
           label="예약 알림 안내 문구"
@@ -2722,7 +2840,12 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
           onChange={(_, c) => setCc(!!c)}
         />
         <div className={styles.ccSummary}>
-          <PrimaryButton text={busy ? '예약 중...' : `${shortDay(from)}~${shortDay(to)} 예약하기`} disabled={busy || !befores.length || !chosen.length} onClick={schedule} />
+          <PrimaryButton
+            text={busy ? '예약 중...' : `${shortDay(from)}~${shortDay(to)} 예약하기`}
+            disabled={busy || !befores.length || !chosen.length || !!ctx.teacherErr}
+            onClick={schedule}
+          />
+          {ctx.teacherErr && <span className={styles.muted}>{TEACHER_ERR_HINT}</span>}
           <DefaultButton
             text={pickedNow.length ? `고른 ${pickedNow.length}줄 취소` : '고른 것 취소'}
             disabled={busy || !pickedNow.length}
@@ -2821,3 +2944,6 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
     </div>
   );
 }
+
+/** 동작 시험용: 탭 하나를 가짜 ctx로 그려 본다(화면에는 쓰지 않음) */
+export const DutyViewParts = { MineTab, RequestsTab, SlotEditor, PlanTab, NoticeTab, useMinuteTick };

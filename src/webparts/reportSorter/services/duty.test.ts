@@ -26,7 +26,12 @@ import {
   schoolDaysBefore,
   sk,
   splitNames,
-  weekdays
+  weekdays,
+  IDraftStore,
+  keepPlanDraft,
+  keptPlanCount,
+  planDraftKey,
+  restorePlanDraft
 } from './duty';
 import { notifyWindow, parseRemindTitle, planReminders, remindTitle } from './dutyRemind';
 import { isoToSerial } from './enrollment';
@@ -284,5 +289,54 @@ describe('자동 허락', () => {
   it('띄어 쓴 이름과 붙여 쓴 이름도 같은 분으로 본다', () => {
     const pend = { row: 0, id: 'p', at: '', fromEmail: '', toEmail: '', reason: '', status: '대기', by: '', byAt: '', answer: '', ...r, to: '김철수' } as IDutyRequest;
     expect(overlappingRequests({ ...r, from: 'C', date: '2026-12-16', to: '김 철수' }, [pend])).toHaveLength(1);
+  });
+});
+
+describe('[3회차] 저장하지 않은 당번 칸 지켜 두기(당번 화면을 떠났다 돌아와도)', () => {
+  const mem = (): IDraftStore & { m: { [k: string]: string } } => {
+    const m: { [k: string]: string } = {};
+    return { m, getItem: (k) => m[k], setItem: (k, v) => (m[k] = v), removeItem: (k) => delete m[k] };
+  };
+  const key = planDraftKey('Me@X');
+  const excel: { [k: string]: string } = { '2026-12-21|lunch/지도 1': '가나', '2026-12-21|lunch/지도 2': '' };
+  const cur = (d: string, k: string): string => excel[`${d}|${k}`] || '';
+
+  it('적어 두고, 다시 불러오고, 비면 지운다', () => {
+    const s = mem();
+    keepPlanDraft(s, key, 'lunch', '2026-12', { '2026-12-21': { 'lunch/지도 1': '다라', 'lunch/지도 2': '마바' } }, cur);
+    expect(keptPlanCount(s, key)).toEqual({ kind: 'lunch', month: '2026-12', n: 2 });
+    const r = restorePlanDraft(s, key, ['lunch'], cur)!;
+    expect(r.draft).toEqual({ '2026-12-21': { 'lunch/지도 1': '다라', 'lunch/지도 2': '마바' } });
+    expect(r.dropped).toBe(0);
+    keepPlanDraft(s, key, 'lunch', '2026-12', {}, cur);
+    expect(keptPlanCount(s, key)).toBeUndefined();
+  });
+
+  it('그사이 엑셀에서 바뀐 칸은 버리고(덮어쓰지 않게), 엑셀과 같아진 칸은 뺀다. 내가 맡지 않은 지도면 불러오지 않는다', () => {
+    const s = mem();
+    keepPlanDraft(s, key, 'lunch', '2026-12', { '2026-12-21': { 'lunch/지도 1': '다라', 'lunch/지도 2': '마바' } }, (d, k) => (k.endsWith('1') ? '바사' : ''));
+    const r = restorePlanDraft(s, key, ['lunch'], cur)!;
+    expect(r.draft).toEqual({ '2026-12-21': { 'lunch/지도 2': '마바' } });
+    expect(r.dropped).toBe(1);
+    expect(restorePlanDraft(s, key, ['gate'], cur)).toBeUndefined();
+    expect(restorePlanDraft(s, planDraftKey('other@x'), ['lunch'], cur)).toBeUndefined();
+  });
+
+  it('깨진 값·저장소가 없거나 막힌 경우에도 멈추지 않는다', () => {
+    const s = mem();
+    s.m[key] = '{깨짐';
+    expect(restorePlanDraft(s, key, ['lunch'], cur)).toBeUndefined();
+    expect(keptPlanCount(undefined, key)).toBeUndefined();
+    const blocked: IDraftStore = {
+      getItem: () => {
+        throw new Error('막힘');
+      },
+      setItem: () => {
+        throw new Error('막힘');
+      },
+      removeItem: () => undefined
+    };
+    expect(() => keepPlanDraft(blocked, key, 'lunch', '2026-12', { '2026-12-21': { 'lunch/지도 1': '다라' } }, cur)).not.toThrow();
+    expect(restorePlanDraft(blocked, key, ['lunch'], cur)).toBeUndefined();
   });
 });
