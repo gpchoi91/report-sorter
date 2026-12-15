@@ -32,7 +32,7 @@ import { GRAPH_RUNBOOK_NAME, GRAPH_RUNBOOK_VERSION, RUNBOOK_TEXT, graphRunbookSc
 import { IRunnerConfig, IRunnerDeps } from './exoRunner';
 import { addGradBatch, activeGradIds, cancelBatch, cleanGradFile, gradCandidates, gradDateProblem, gradStateText, kstDay, removeFromBatch, IGradFile } from './graduates';
 import { auWantChanged } from './auWant';
-import { resultText, staleRun } from '../components/AdminGraphRunner';
+import { liveRosterSig, resultText, staleRun } from '../components/AdminGraphRunner';
 import { storedEvents } from './schoolCal';
 import { ICUser } from './m365Center';
 import { centerError, runnerRefusedText } from './m365Center';
@@ -544,12 +544,12 @@ describe('2.3.2 학생 명단 맞추기(학적변동)', () => {
 
 describe('실행기 화면: 학생 파일 견주기(검토 2회차 Y7)', () => {
   it('파일을 잠깐 열지 못하면 견주지 않아 바뀜 알림을 띄우지 않는다', () => {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const fs = require('fs');
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const path = require('path');
-    const src: string = fs.readFileSync(path.join(__dirname, '../../../../src/webparts/reportSorter/components/AdminGraphRunner.tsx'), 'utf8');
-    expect(src).toMatch(/if \(live && !f\.failed\) setLiveRoster/);
-    expect(src).toMatch(/out\.failed = true/);
+    const ref = { link: 'https://x', driveId: 'd', itemId: 'i', sheet: '학생' };
+    expect(liveRosterSig({ roster: ref, failed: true })).toBeUndefined();
+    expect(liveRosterSig({ failed: true })).toBeUndefined();
+    const sig = liveRosterSig({ roster: ref, enroll: { ...ref, itemId: 'e' } })!;
+    expect(sig.roster).toBe(rosterSig(ref));
+    expect(sig.enroll).toBe(rosterSig(undefined, { ...ref, itemId: 'e' }));
+    expect(sig.roster).not.toBe(rosterSig({ ...ref, sheet: '학생 ' }));
   });
 });

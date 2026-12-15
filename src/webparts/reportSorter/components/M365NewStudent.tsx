@@ -285,7 +285,7 @@ export function NewStudentBox(p: ITabProps): React.ReactElement {
         return left.length ? left : [blank()];
       });
     } catch (e) {
-      setNote(e instanceof Error ? e.message : friendlyError(e));
+      setNote(friendlyError(e));
     } finally {
       await p.onDone().catch(() => undefined);
       setBusy(undefined);

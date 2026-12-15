@@ -65,7 +65,8 @@ import {
   dateWarnings,
   maskEnrollRow,
   sameEntry,
-  hiddenFieldsNote
+  hiddenFieldsNote,
+  refillAfterRecheck
 } from '../services/enrollment';
 import { Segment } from './LookupView';
 import { useLeaveGuard } from './useLeaveGuard';
@@ -854,6 +855,8 @@ function InputTab(
   const recheckRow = async (): Promise<void> => {
     if (checkRow === undefined) return;
     const row = checkRow;
+    // 기록되지 않은 것으로 나오면 입력 칸을 다시 채우려고 쓴 내용을 먼저 받아 둔다(E-34)
+    const wrote = store.unverifiedEntry(row);
     setChecking(true);
     try {
       const r = await store.recheck(row);
@@ -865,12 +868,14 @@ function InputTab(
       if (r === 'ok') setMsg({ type: MessageBarType.success, text: `엑셀 ${row}행에 제대로 기록된 것을 확인했습니다.` });
       else {
         audit('enrollment', '학적변동 입력 확인 실패', 0, `${row}행`);
+        // 적었던 내용을 입력 칸에 다시 채운다(다른 학생을 적는 중이면 덮지 않음). 기록되지 않았으니 '방금 기록한 학생'에서도 뺀다
+        const refill = editing ? undefined : refillAfterRecheck(e, wrote, { ...EMPTY, inDate: today() });
+        if (refill) setE(refill);
+        if (wrote) props.setPending(pending.filter((x) => !(x.id === wrote.id && x.name === wrote.name && x.kind === wrote.kind)));
+        const again = refill ? " 적었던 내용을 입력 칸에 다시 채워 두었으니 확인한 뒤 '저장'을 눌러 주세요." : wrote ? ` 지금 다른 학생을 적는 중이라 입력 칸은 그대로 두었습니다. 그 뒤 ${wrote.id} ${wrote.name} 학생(${wrote.kind})을 다시 기록해 주세요.` : ' 다시 기록해 주세요.';
         setMsg({
           type: MessageBarType.error,
-          text:
-            r === 'empty'
-              ? `엑셀 ${row}행이 비어 있습니다. 기록되지 않았으니 다시 기록해 주세요.`
-              : `엑셀 ${row}행에는 다른 내용이 있습니다(다른 분이 같은 때 쓴 줄). 이 학생은 기록되지 않았으니 새로 읽은 뒤 다시 기록해 주세요.`
+          text: r === 'empty' ? `엑셀 ${row}행이 비어 있어 기록되지 않았습니다.${again}` : `엑셀 ${row}행에는 다른 분이 같은 때 쓴 내용이 있어 이 학생은 기록되지 않았습니다.${again}`
         });
         props.onChanged();
       }

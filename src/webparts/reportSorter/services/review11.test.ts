@@ -2,7 +2,7 @@
 jest.mock('uuid', () => ({ v4: () => `u${Math.random().toString(16).slice(2)}` }));
 import * as fs from 'fs';
 import * as path from 'path';
-import { resultText } from '../components/AdminGraphRunner';
+import { ROSTER_NEW_VERSION_CHANGES, resultText } from '../components/AdminGraphRunner';
 import { midEnrollBlock, midSenCheck, msAccountYear } from './midYear';
 import { rosterSwitchedTo, rosterYearOf } from './myClass';
 import { checkCourses } from './newYear';
@@ -123,7 +123,6 @@ describe('L1·L2·L4 글', () => {
     expect(all).not.toContain('구독 소유자이면서 전역 관리자가');
   });
   it('실행기 화면', () => {
-    const ui = fs.readFileSync(path.join(__dirname, '../../../..', 'src/webparts/reportSorter/components/AdminGraphRunner.tsx'), 'utf8');
-    expect(ui).toContain('앱에서 명단을 바꾼 기록이 없으면 MS 계정 앞자리·수강 시트 학년도로 명단 학년도를 알아봄');
+    expect(ROSTER_NEW_VERSION_CHANGES).toContain('앱에서 명단을 바꾼 기록이 없으면 MS 계정 앞자리·수강 시트 학년도로 명단 학년도를 알아봄');
   });
 });

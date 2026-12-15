@@ -42,6 +42,7 @@ import {
   loadCenterGroups,
   loadCenterSkus,
   loadCenterUsers,
+  isPartialList,
   loadGroupOwnerIds,
   loadGroupUserIds,
   loadManagers,
@@ -63,7 +64,7 @@ import { GroupMakeDeleteTab } from './M365GroupDelete';
 import { IMailOp } from '../services/exoRunner';
 import { clearEnrollTodoCache } from './EnrollTodoBox';
 import { useCenterRunner } from './centerRunner';
-import { CENTER_OPS_PER_JOB } from '../services/graphRunner';
+import { CENTER_OPS_PER_JOB, withoutAppHeaders } from '../services/graphRunner';
 
 type Tab = 'change' | 'enroll' | 'groupMembers' | 'newUser' | 'newGroup' | 'log';
 
@@ -89,7 +90,8 @@ export function M365CenterView(props: { data: IAppData; graph: Graph; manager: b
     () => ({ id: data.me.id, name: shortName(data.me.displayName), mail: (data.me.mail || data.me.userPrincipalName || '').toLowerCase() }),
     [data.me]
   );
-  const direct = React.useCallback<CenterCall>((m, p, b, h, s) => graph.call(m, p, b, h, s), [graph]);
+  // 앱 안에서만 쓰는 머리글(새 도메인 확인)은 Graph로 보내지 않는다
+  const direct = React.useCallback<CenterCall>((m, p, b, h, s) => graph.call(m, p, b, withoutAppHeaders(h), s), [graph]);
   // 실행기 자동 작업 '간편 관리센터 대신 실행'이 켜져 있고 내 계정에 활성 관리자 역할이 없으면 바꾸기는 실행기가 대신 한다
   const runner = useCenterRunner(graph, data, direct);
   const call = runner ? runner.call : direct;
@@ -277,6 +279,11 @@ export function M365CenterView(props: { data: IAppData; graph: Graph; manager: b
       {tamper && (
         <MessageBar messageBarType={MessageBarType.severeWarning} isMultiline styles={{ root: { marginBottom: 8 }, text: { wordBreak: 'keep-all' } }}>
           {tamper}
+        </MessageBar>
+      )}
+      {users && groups && (isPartialList(users) || isPartialList(groups)) && (
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { margin: '6px 0' }, text: { wordBreak: 'keep-all' } }}>
+          학교 {isPartialList(users) ? '계정' : '그룹'}이 너무 많아 목록을 일부만 읽었습니다. 고를 대상이 안 보이면 Microsoft 365 관리 센터에서 직접 해 주세요.
         </MessageBar>
       )}
       {loadErr && (
@@ -615,7 +622,7 @@ export function ChangeTab(p: ITabProps & { preset?: IChangePreset; embedded?: bo
         if (first && res.failed === 0) setOff({ ...off, [first.user.id]: true });
       }
     } catch (e) {
-      setNote({ ok: false, text: e instanceof Error ? e.message : friendlyError(e) });
+      setNote({ ok: false, text: friendlyError(e) });
     } finally {
       setBusy(undefined);
       setProgress(undefined);

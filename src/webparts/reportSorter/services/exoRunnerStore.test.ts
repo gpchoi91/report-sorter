@@ -177,7 +177,19 @@ describe('파일 지키기', () => {
   });
   it('관리자가 고친 파일은 통과', () => {
     expect(runnerTamper({ lastModifiedBy: { user: { email: 'Admin@s.kr' } } }, ['admin@s.kr'], '설정')).toBeUndefined();
-    expect(runnerTamper({ lastModifiedBy: { user: { email: 'x@s.kr' } } }, [], '설정')).toBeUndefined();
+  });
+  it('E-19: 관리자·담당자 명단이 비었거나 없으면 통과시키지 않는다(파일 정보가 없으면 확인할 것 없음)', () => {
+    expect(runnerTamper({ lastModifiedBy: { user: { email: 'x@s.kr' } } }, [], '설정')).toMatch(/확인할 수 없어/);
+    expect(runnerTamper({ lastModifiedBy: { user: { email: 'admin@s.kr' } } }, undefined, '설정')).toMatch(/명단을 읽지 못해/);
+    expect(runnerTamper({ lastModifiedBy: { user: { email: 'admin@s.kr' } } }, ['', ' '], '설정')).toBeTruthy();
+    expect(runnerTamper(undefined, [], '설정')).toBeUndefined();
+    expect(runnerTamper({}, [], '설정')).toBeUndefined();
+  });
+  it('E-19: 명단이 빈 채 실행하면 설정 파일을 고친 분이 있을 때 멈춘다', async () => {
+    meta[RUNNER_FILE] = { lastModifiedBy: { user: { email: 'admin@s.kr' } } };
+    const a = azure();
+    await expect(runMailOps(graph, loc, cfg, [add('110@s.kr', 'a@s.kr')], meInfo, { deps: a.d, allowed: [] })).rejects.toThrow('명단을 읽지 못해');
+    expect(a.order).toHaveLength(0);
   });
   it('되돌리기는 기록 파일도 확인', async () => {
     meta[RUNNER_LOG_FILE] = { lastModifiedBy: { user: { email: 'x@s.kr' } } };

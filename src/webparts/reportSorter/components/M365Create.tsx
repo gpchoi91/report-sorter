@@ -1,7 +1,8 @@
 import * as React from 'react';
 import { Checkbox, ChoiceGroup, DefaultButton, Dropdown, MessageBar, MessageBarType, PrimaryButton, ProgressIndicator, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
-import { friendlyError } from '../services/graph';
+import { friendlyError, silentScopes } from '../services/graph';
+import { CENTER_READ_SCOPES } from '../services/graphRunner';
 import { audit } from '../services/audit';
 import {
   GROUP_KIND_TEXT,
@@ -49,6 +50,23 @@ export function staffDomains(users: ICUser[]): string[] {
     if (d && /onmicrosoft\.com$/.test(d) && all.indexOf(d) < 0) all.push(d);
   });
   return all;
+}
+
+/**
+ * 테넌트의 확인(인증)된 도메인 가운데 아직 쓰는 계정이 없는 것(R2C-21): 새 학년도 새 도메인처럼 처음 만들 때 고를 수 있게.
+ * 이미 쓰는 도메인·확인 안 된 도메인·onmicrosoft.com은 뺀다
+ */
+export function newDomainChoices(tenant: { id?: string; isVerified?: boolean }[], used: string[]): string[] {
+  const have: { [d: string]: boolean } = {};
+  used.forEach((d) => (have[String(d || '').toLowerCase()] = true));
+  const out: string[] = [];
+  tenant.forEach((x) => {
+    const d = String((x && x.id) || '').trim().toLowerCase();
+    if (!d || !x.isVerified || have[d] || /onmicrosoft\.com$/.test(d) || !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(d)) return;
+    have[d] = true;
+    out.push(d);
+  });
+  return out.sort();
 }
 
 const blank = (): INewUser => ({ surname: '', givenName: '', name: '', local: '', department: '', jobTitle: '', officeLocation: '', businessPhones: '' });
@@ -115,8 +133,24 @@ export function parsePasted(text: string, domain: string): INewUser[] {
 
 function NewStaffBox(p: ITabProps): React.ReactElement {
   const { data } = p;
-  const domains = React.useMemo(() => staffDomains(data.users), [data.users]);
-  const [domain, setDomain] = React.useState(domains[0] || '');
+  const used = React.useMemo(() => staffDomains(data.users), [data.users]);
+  /** 아직 쓰는 계정이 없는 확인된 도메인(읽지 못하면 없음) */
+  const [fresh, setFresh] = React.useState<string[]>([]);
+  React.useEffect(() => {
+    let live = true;
+    data
+      .call<{ value: { id?: string; isVerified?: boolean }[] }>('GET', '/domains?$select=id,isVerified', undefined, undefined, silentScopes(CENTER_READ_SCOPES))
+      .then((r) => live && setFresh(newDomainChoices((r && r.value) || [], used)))
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [data.call, used]);
+  const domains = React.useMemo(() => used.concat(fresh.filter((d) => used.indexOf(d) < 0)), [used, fresh]);
+  const [domain, setDomain] = React.useState(used[0] || '');
+  /** 새 도메인(쓰는 계정 없음)으로 처음 만든다는 확인 */
+  const isNewDomain = !!domain && used.indexOf(domain) < 0 && fresh.indexOf(domain) >= 0;
+  const [newOk, setNewOk] = React.useState(false);
   const [rows, setRows] = React.useState<INewUser[]>([blank()]);
   const [paste, setPaste] = React.useState('');
   const [moreOpen, setMoreOpen] = React.useState(false);
@@ -142,13 +176,13 @@ function NewStaffBox(p: ITabProps): React.ReactElement {
   /** 메일 그룹은 앱(Graph)에서 못 넣어 만든 뒤 실행기로 넣는다(2.3.5) */
   const isMailId = (id: string): boolean => !!data.groupMap[id] && isMailOnlyGroup(data.groupMap[id]);
   const [mailAfter, setMailAfter] = React.useState<IMailAfterItem[] | undefined>();
-  const opts = { domain, licenses: lic, groups: grp.filter((x) => !isMailId(x)), manager: mgr ? { id: mgr.id, name: mgr.displayName } : undefined, password: { mode: pwMode, same: pwSame, force } };
+  const opts = { domain, licenses: lic, groups: grp.filter((x) => !isMailId(x)), manager: mgr ? { id: mgr.id, name: mgr.displayName } : undefined, password: { mode: pwMode, same: pwSame, force }, newDomain: isNewDomain && newOk };
   const probs = newUserProblems(list, opts, data.users, data.skus, data.groupMap);
   const rowProbs = (i: number): string[] => {
     const at = list.indexOf(rows[i]);
     return at >= 0 ? probs[at] || [] : [];
   };
-  const bad = probs.all.length > 0 || list.some((_, i) => (probs[i] || []).length > 0);
+  const bad = probs.all.length > 0 || list.some((_, i) => (probs[i] || []).length > 0) || (isNewDomain && !newOk);
   const set = (i: number, k: keyof INewUser, v: string): void => setRows(rows.map((r, j) => (j === i ? { ...r, [k]: v } : r)));
   const editable = data.groups.filter((g) => !g.membershipRule);
 
@@ -182,7 +216,7 @@ function NewStaffBox(p: ITabProps): React.ReactElement {
       });
       await p.onDone();
     } catch (e) {
-      setNote(e instanceof Error ? e.message : friendlyError(e));
+      setNote(friendlyError(e));
     } finally {
       setBusy(undefined);
       setProgress(undefined);
@@ -197,12 +231,22 @@ function NewStaffBox(p: ITabProps): React.ReactElement {
         <Dropdown
           label="계정 도메인"
           selectedKey={domain}
-          options={domains.map((d) => ({ key: d, text: `@${d}` }))}
-          onChange={(_, o) => o && setDomain(String(o.key))}
+          options={domains.map((d) => ({ key: d, text: used.indexOf(d) >= 0 ? `@${d}` : `@${d} (아직 쓰는 계정 없음)` }))}
+          onChange={(_, o) => {
+            if (!o) return;
+            setDomain(String(o.key));
+            setNewOk(false);
+          }}
           disabled={!!busy}
           styles={{ root: { minWidth: 240 } }}
         />
       </div>
+      {isNewDomain && (
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { margin: '6px 0' }, text: { wordBreak: 'keep-all' } }}>
+          @{domain}은(는) 우리 학교 Microsoft 365에서 확인된 도메인이지만 아직 이 주소를 쓰는 계정이 없습니다. 새 학년도 새 도메인처럼 처음 만드는 것이 맞는지 확인해 주세요(주소는 만든 뒤 바꾸기 번거롭습니다).
+          <Checkbox label={`새 도메인(@${domain})으로 처음 만듭니다`} checked={newOk} onChange={(_, c) => setNewOk(!!c)} disabled={!!busy} styles={{ root: { marginTop: 6 } }} />
+        </MessageBar>
+      )}
       <h4 className={styles.mySetHead}>만들 계정</h4>
       <div className={styles.tableWrap}>
         <table className={styles.table}>
@@ -479,7 +523,7 @@ export function NewGroupTab(p: ITabProps): React.ReactElement {
       }
       await p.onDone();
     } catch (e) {
-      setNote(e instanceof Error ? e.message : friendlyError(e));
+      setNote(friendlyError(e));
     } finally {
       setBusy(undefined);
       // eslint-disable-next-line require-atomic-updates
@@ -655,7 +699,7 @@ export function CenterLog(p: ITabProps & { runs?: ICRun[]; runsErr?: string; tam
       setOpen(run.at);
       await p.onDone();
     } catch (e) {
-      setMsg({ ok: false, text: e instanceof Error ? e.message : friendlyError(e) });
+      setMsg({ ok: false, text: friendlyError(e) });
     } finally {
       setBusy(undefined);
       // eslint-disable-next-line require-atomic-updates

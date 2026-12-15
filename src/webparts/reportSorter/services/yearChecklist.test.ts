@@ -619,7 +619,7 @@ describe('2.4.x 2회차 인수인계: 1~2회차에 바뀐 내용이 체크리스
     expect(all('trainingDepts')).toContain('5분마다');
     expect(all('managers')).toContain('관리자 기록 폴더');
     const e = all('enrollAccounts');
-    expect(e).toContain('막은 날 직접 확인함');
+    expect(e).toContain('막은 날 넣기');
     expect(e).toContain('글자 그대로');
   });
 

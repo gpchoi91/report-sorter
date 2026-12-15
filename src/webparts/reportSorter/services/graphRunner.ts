@@ -814,6 +814,34 @@ export interface ICenterOp {
   m: string;
   p: string;
   b?: unknown;
+  /** 계정 만들기(POST /users): 관리자가 확인한 '아직 쓰는 계정이 없는 새 도메인'(실행기 Upn-Guard가 이 도메인만 허용, R2C-21) */
+  nd?: string;
+}
+
+/**
+ * 앱 안에서만 쓰는 머리글: 관리자가 확인한 새 도메인(아직 그 도메인을 쓰는 계정이 없음)으로 계정을 만든다.
+ * 실행기로 보낼 때는 요청의 nd로 옮기고, 내 로그인으로 Graph에 보낼 때는 빼고 보낸다(withoutAppHeaders)
+ */
+export const NEW_DOMAIN_HEADER = 'x-rs-new-domain';
+
+/** 머리글에서 앱 안에서만 쓰는 것을 뺀다(빈 머리글이면 undefined) */
+export function withoutAppHeaders(h?: Record<string, string>): Record<string, string> | undefined {
+  if (!h) return h;
+  const out: Record<string, string> = {};
+  let n = 0;
+  Object.keys(h).forEach((k) => {
+    if (k.toLowerCase() === NEW_DOMAIN_HEADER) return;
+    out[k] = h[k];
+    n++;
+  });
+  return n ? out : undefined;
+}
+
+/** 머리글의 새 도메인 확인 값 */
+function newDomainOf(h?: Record<string, string>): string {
+  if (!h) return '';
+  const k = Object.keys(h).filter((x) => x.toLowerCase() === NEW_DOMAIN_HEADER)[0];
+  return k ? String(h[k] || '').trim().toLowerCase() : '';
 }
 export interface ICenterOpResult {
   i: number;
@@ -900,12 +928,13 @@ export function runnerCenterCall(base: AnyCall, o: IRunnerCenterOpts): AnyCall {
   };
   return <T>(method: string, path: string, body?: unknown, headers?: Record<string, string>, scopes?: string[]): Promise<T> => {
     const m = String(method || 'GET').toUpperCase();
-    if (m === 'GET') return base<T>(method, path, body, headers, scopes);
+    if (m === 'GET') return base<T>(method, path, body, withoutAppHeaders(headers), scopes);
     const p = centerPath(path);
     if (!p) return Promise.reject(o.makeError(400, '실행기로 보낼 수 없는 요청입니다.'));
     const send = forceFirstChange(body);
+    const nd = m === 'POST' && p === '/users' ? newDomainOf(headers) : '';
     return new Promise<T>((resolve, reject) => {
-      queue.push({ op: { m, p, ...(send === undefined ? {} : { b: send }) }, ok: resolve as (v: unknown) => void, no: reject });
+      queue.push({ op: { m, p, ...(send === undefined ? {} : { b: send }), ...(nd ? { nd } : {}) }, ok: resolve as (v: unknown) => void, no: reject });
       if (!timer) {
         timer = true;
         setT(() => {
