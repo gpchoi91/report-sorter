@@ -270,8 +270,8 @@ function bind(upn: string, single?: boolean): Record<string, unknown> {
 
 /**
  * 학생을 팀에 넣는다(20명씩). onProgress(넣어 본 수).
- * blocked = 관리자가 정한 '학생을 넣을 수 없는 팀'(noStudentTeamIds). 넣기 직전에 설정 파일을 다시 읽어 최신 금지 목록을 더하고(R12F-7),
- * 팀을 다시 읽어 수업 팀(educationClass)이고 막힌 팀이 아닌지 확인하고, 아니면 아무것도 넣지 않고 NotClassTeamError(화면을 거치지 않고 불러도 막힘)
+ * blocked = 관리자가 정한 '학생을 넣을 수 없는 팀'(noStudentTeamIds). 넣기 직전에 팀을 다시 읽어 수업 팀(educationClass)이고
+ * 막힌 팀이 아닌지 확인하고, 아니면 아무것도 넣지 않고 NotClassTeamError(화면을 거치지 않고 불러도 막힘)
  */
 export async function addTeamMembers(
   graph: G,
@@ -280,7 +280,7 @@ export async function addTeamMembers(
   blocked: readonly string[],
   onProgress?: (done: number) => void
 ): Promise<IAddResult> {
-  await assertClassTeam(graph, teamId, await latestNoStudentTeamIds(blocked));
+  await assertClassTeam(graph, teamId, await latestNoStudentTeamIds(blocked)); // 설정을 다시 읽어 최신 금지 목록까지(R12F-7)
   const tid = encodeURIComponent(teamId);
   const res: IAddResult = { ok: 0, failed: [], stopped: false };
   let done = 0;
