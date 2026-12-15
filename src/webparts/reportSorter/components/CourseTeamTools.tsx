@@ -10,6 +10,7 @@ import {
   IAddResult,
   IOwnedTeam,
   TEAM_MEMBER_SCOPES,
+  TeamReadError,
   addTeamMembers,
   listClassTeams,
   planAdd,
@@ -19,6 +20,7 @@ import {
   teamErrorText,
   teamMemberMails
 } from '../services/teamMembers';
+import { latestNoStudentTeamIds } from '../services/noStudentGroups';
 import { ExternalButton, ExternalLink } from './ExternalLink';
 import { dialogFooterStyles } from './dialogStyles';
 
@@ -126,26 +128,34 @@ export function TeamAddButton(props: {
     if (result && closeBtn.current) closeBtn.current.focus();
   }, [result]);
 
-  const start = (): void => {
+  /**
+   * 팀 목록 읽기. 막힌 팀은 앱을 열 때 목록에 설정 파일을 다시 읽은 최신 목록까지 더해 거른다
+   * (앱을 연 뒤 관리자가 막은 팀도 고르기 칸에 나오지 않게, R13F-5).
+   * keep = 고른 팀을 그대로 둘지('다시 확인': 다시 읽은 목록에 그 팀이 있으면 고른 팀·계획을 남김, R13U-10)
+   */
+  const loadTeams = (keep: boolean): void => {
     const my = ++req.current;
-    setOpen(true);
-    setTeams(undefined);
-    setSkipped(0);
-    setUnknown(0);
-    setTeamId(undefined);
-    setPlan(undefined);
+    const kept = keep ? teamId : undefined;
+    if (!keep) {
+      setTeams(undefined);
+      setTeamId(undefined);
+      setPlan(undefined);
+    }
     setErr(undefined);
-    setResult(undefined);
-    setBusy(undefined);
-    setLoading('팀 목록을 읽는 중...');
+    setLoading(keep ? '팀 목록을 다시 확인하는 중...' : '팀 목록을 읽는 중...');
     graph
       .askScopes(TEAM_MEMBER_SCOPES)
-      .then(() => listClassTeams(graph, props.myId, props.blocked))
+      .then(() => latestNoStudentTeamIds(props.blocked))
+      .then((blocked) => listClassTeams(graph, props.myId, blocked))
       .then((t) => {
         if (!alive.current || my !== req.current) return;
         setTeams(t.teams);
         setSkipped(t.skipped);
         setUnknown(t.unknown.length);
+        if (kept && !t.teams.some((x) => x.id === kept)) {
+          setTeamId(undefined);
+          setPlan(undefined);
+        }
       })
       .catch((e) => {
         if (alive.current && my === req.current) setErr(teamErrorText(e));
@@ -154,6 +164,15 @@ export function TeamAddButton(props: {
         if (alive.current && my === req.current) setLoading(undefined);
       })
       .catch(() => undefined);
+  };
+
+  const start = (): void => {
+    setOpen(true);
+    setSkipped(0);
+    setUnknown(0);
+    setResult(undefined);
+    setBusy(undefined);
+    loadTeams(false);
   };
 
   const pick = (id: string): void => {
@@ -192,7 +211,18 @@ export function TeamAddButton(props: {
         if (alive.current && my === req.current) setResult(r);
       })
       .catch((e) => {
-        if (alive.current && my === req.current) setErr(teamErrorText(e));
+        if (!alive.current || my !== req.current) return;
+        // 넣기 직전 확인에서 수업 팀이 아니거나 막힌(보관한) 팀으로 나오면: 그 팀을 고르기 칸에서 빼고 고른 것을 비운다
+        // (같은 팀이 고른 채 남아 'M명 넣기'를 눌러도 같은 오류만 되풀이되지 않게, R13U-10). 잠시 읽기 오류(TeamReadError)는 그대로 둠
+        const notClass = !(e instanceof TeamReadError) && !!e && (e as { notClassTeam?: boolean }).notClassTeam === true;
+        if (notClass && teamId) {
+          const gone = teamId;
+          setTeams((list) => (list ? list.filter((t) => t.id !== gone) : list));
+          setSkipped((n) => n + 1);
+          setTeamId(undefined);
+          setPlan(undefined);
+          setErr(`${teamErrorText(e)} 그 팀은 목록에서 뺐어요.`);
+        } else setErr(teamErrorText(e));
       })
       .then(() => {
         if (alive.current && my === req.current) setBusy(undefined);
@@ -250,7 +280,11 @@ export function TeamAddButton(props: {
           <div role="note" data-class-note="empty" className={styles.section} style={{ padding: '8px 12px', margin: 0 }}>
             <b>고를 수 있는 수업 팀이 없어요.</b>
             <div>{CLASS_TEAM_NOTE}</div>
-            <div className={styles.muted}>팀을 만든 선생님(소유자)만 구성원을 넣을 수 있어요. 팀즈에서 수업 팀을 만든 뒤 다시 눌러 주세요.</div>
+            <div className={styles.muted}>
+              {unknown > 0
+                ? "팀을 만든 선생님(소유자)만 구성원을 넣을 수 있어요. 먼저 아래 '다시 확인'을 눌러 보고, 그래도 없으면 팀즈에서 수업 팀을 만들어 주세요."
+                : '팀을 만든 선생님(소유자)만 구성원을 넣을 수 있어요. 팀즈에서 수업 팀을 만든 뒤 다시 눌러 주세요.'}
+            </div>
           </div>
         )}
         {teams && skipped > 0 && !err && <p className={styles.muted}>수업 팀이 아니거나, 보관했거나, 학생을 넣을 수 없는 팀 {skipped}개는 목록에서 뺐어요.</p>}
@@ -259,7 +293,7 @@ export function TeamAddButton(props: {
           <MessageBar
             messageBarType={MessageBarType.warning}
             isMultiline
-            actions={<DefaultButton text="다시 확인" disabled={busy !== undefined} onClick={start} />}
+            actions={<DefaultButton text="다시 확인" disabled={busy !== undefined || !!loading} onClick={() => loadTeams(true)} />}
           >
             {`잠시 오류로 수업 팀인지 확인하지 못한 팀이 ${unknown}개 있어요. 그 팀에 넣으려면 '다시 확인'을 눌러 주세요.`}
           </MessageBar>
@@ -280,7 +314,12 @@ export function TeamAddButton(props: {
         {result && (
           <MessageBar messageBarType={ok ? MessageBarType.success : MessageBarType.warning} isMultiline>
             {resultLine(result)}
-            {result.stopped && <div>{teamAdminText()}</div>}
+            {result.stopped && !result.ok && <div>{teamAdminText()}</div>}
+            {result.stopped && result.ok > 0 && (
+              <div data-resume="1">
+                남은 학생은 잠시 뒤 이 창을 다시 열어 같은 팀을 고르면 이어서 넣을 수 있어요(이미 넣은 학생은 &apos;이미 있음&apos;으로 세요). 계속 안 되면 관리자에게 알려 주세요.
+              </div>
+            )}
             {result.failed.length > 0 && !result.stopped && (
               <div className={styles.muted}>
                 실패한 계정: {result.failed.slice(0, 10).map((f) => f.email).join('; ')}

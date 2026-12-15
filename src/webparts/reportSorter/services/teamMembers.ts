@@ -13,12 +13,14 @@ import { isBlockedTeam, latestNoStudentTeamIds } from './noStudentGroups';
  * 위임 권한: Team.ReadBasic.All(팀 목록), TeamMember.ReadWrite.All(구성원 읽기·넣기, 관리자 동의 필요).
  * 학생 이름·계정은 로그·콘솔에 남기지 않는다.
  */
-export const TEAM_MEMBER_SCOPES = ['Team.ReadBasic.All', 'TeamMember.ReadWrite.All'].map((s) => `https://graph.microsoft.com/${s}`);
+/** 팀에 구성원 넣기가 한 번에 받는 위임 권한(이름). 안내 글·점검 화면이 이 목록에서 이름을 가져와 실제 요청과 늘 같다(R13F-1) */
+export const TEAM_MEMBER_PERMS: readonly string[] = ['TeamMember.ReadWrite.All', 'Team.ReadBasic.All'];
+export const TEAM_MEMBER_SCOPES = TEAM_MEMBER_PERMS.map((s) => `https://graph.microsoft.com/${s}`);
 
-/** 관리자에게 부탁할 때 보이는 권한 이름(관리자 동의가 꼭 필요한 것은 TeamMember.ReadWrite.All) */
+/** 관리자 동의가 꼭 필요한 권한(선생님이 직접 동의할 수 없음) */
 export const TEAM_MEMBER_PERM = 'TeamMember.ReadWrite.All';
-/** 함께 쓰는 권한까지(관리 안내용) */
-export const TEAM_MEMBER_PERM_NAMES = 'Team.ReadBasic.All, TeamMember.ReadWrite.All';
+/** 관리자에게 부탁할 권한 이름 전부(같은 창이 함께 받는 Team.ReadBasic.All까지, R13F-1) */
+export const TEAM_MEMBER_PERM_NAMES = TEAM_MEMBER_PERMS.join(', ');
 
 /** 한 번에 넣는 학생 수 */
 export const ADD_CHUNK = 20;
@@ -150,8 +152,20 @@ export class ArchivedTeamError extends Error {
 }
 
 /**
+ * 넣기 직전에 팀 정보를 잠시 읽지 못했을 때(429·5xx·연결 끊김 등, R13C-11). 넣지 않은 것은 같지만
+ * '수업 팀이 아님'으로 알리지 않고(팀을 목록에서 빼지도 않음) 잠시 뒤 다시 하라고 한다
+ */
+export class TeamReadError extends Error {
+  public readonly teamRead = true;
+  constructor(cause: unknown) {
+    super(`팀이 수업 팀인지 잠시 확인하지 못해 넣지 않았어요. 잠시 뒤 다시 눌러 주세요. (${friendlyError(cause)})`);
+    this.name = 'TeamReadError';
+  }
+}
+
+/**
  * 넣기 직전 다시 확인(화면을 거치지 않고 불러도 막히게). 수업 팀이 아니거나 막힌 팀이면 NotClassTeamError.
- * 읽기가 실패해도 넣지 않는다(권한 문제는 그 오류 그대로)
+ * 읽기가 실패해도 넣지 않는다: 권한 문제는 그 오류 그대로, 팀이 없으면(404) NotClassTeamError, 그 밖의 잠시 오류는 TeamReadError
  */
 export async function assertClassTeam(graph: G, teamId: string, blocked: readonly string[]): Promise<void> {
   if (isBlockedTeam(teamId, blocked)) throw new NotClassTeamError();
@@ -160,7 +174,8 @@ export async function assertClassTeam(graph: G, teamId: string, blocked: readonl
     spec = await readTeamSpec(graph, teamId);
   } catch (e) {
     if (isTeamPermError(e)) throw e;
-    throw new NotClassTeamError();
+    if (isStatus(e, 404)) throw new NotClassTeamError();
+    throw new TeamReadError(e);
   }
   if (!classTeamOk(teamId, spec, blocked)) throw new NotClassTeamError();
   if (spec && spec.isArchived === true) throw new ArchivedTeamError();
@@ -183,7 +198,7 @@ export async function listOwnedTeams(graph: G, myId: string): Promise<IOwnedTeam
     const flags = await pool(joined, 4, async (t) => {
       const m = await graph.call<{ value?: { roles?: string[] }[] }>(
         'GET',
-        `/teams/${t.id}/members?$filter=(microsoft.graph.aadUserConversationMember/userId eq ${me})`,
+        `/teams/${encodeURIComponent(t.id)}/members?$filter=(microsoft.graph.aadUserConversationMember/userId eq ${me})`,
         undefined,
         undefined,
         TEAM_MEMBER_SCOPES
@@ -197,7 +212,7 @@ export async function listOwnedTeams(graph: G, myId: string): Promise<IOwnedTeam
 
 /** 팀 구성원의 메일(소문자). 메일이 없는 구성원(일부 손님)은 빠진다 */
 export async function teamMemberMails(graph: G, teamId: string): Promise<Set<string>> {
-  const list = await allPages<{ email?: string | null }>(graph, `/teams/${teamId}/members`);
+  const list = await allPages<{ email?: string | null }>(graph, `/teams/${encodeURIComponent(teamId)}/members`);
   const out = new Set<string>();
   list.forEach((m) => {
     const e = (m.email || '').trim().toLowerCase();
@@ -259,27 +274,48 @@ export function excludedText(blank: number, gone: number, lead: string, tail: st
   return parts.length ? `${lead}${parts.join(', ')}${tail}` : '';
 }
 
-/** 권한 확인 창을 띄우기 직전 화면 위 안내(팀에 구성원 넣기, R12F-3). '동의'를 누르라고 하지 않는다(선생님 창에는 그 단추가 없음) */
-export const TEAM_CONSENT_NOTICE =
-  `팀에 구성원을 넣으려면 학교 관리자가 ${TEAM_MEMBER_PERM} 권한에 관리자 동의를 해 둬야 해요. Microsoft 권한 확인 창에 '관리자 승인 필요'(Need admin approval)가 보이면 창을 닫아 주세요. 관리자에게 부탁할 글은 '팀에 구성원 넣기' 창에 나와요.`;
+/** 관리자에게 부탁하는 한 문장(권한 이름은 TEAM_MEMBER_PERMS 그대로, R13F-1) */
+function teamAskAdmin(clientId?: string): string {
+  return `관리자에게 ${entraAppWhere(clientId)}에서 위임 권한 ${TEAM_MEMBER_PERM_NAMES}(두 가지 모두, 없으면 '권한 추가')에 '관리자 동의 허용'을 눌러 달라고 부탁해 주세요.`;
+}
 
 /**
- * 권한 확인 창에서 승인 필요 오류가 오거나 창이 닫혔을 때(웹 버전, R12C-1·R12F-3). 앱을 다시 열기 전까지는 창을 다시 띄우지 않는다.
- * TeamMember.ReadWrite.All은 관리자 동의가 있어야 하는 권한이라 선생님이 직접 동의할 수 없다
+ * 권한 확인 창을 띄우기 직전 화면 위 안내(팀에 구성원 넣기, R12F-3·R13F-1).
+ * TeamMember.ReadWrite.All은 선생님이 동의할 수 없어, 관리자 동의 전이면 창에 '관리자 승인 필요'가 뜬다.
+ * 관리자가 TeamMember.ReadWrite.All만 동의했고 Team.ReadBasic.All을 선생님 동의로 받는 학교면 '동의'(Accept) 단추가 보일 수 있다
+ */
+export const TEAM_CONSENT_NOTICE =
+  `팀에 구성원을 넣으려면 Microsoft 권한 확인 창이 뜰 수 있어요(영어일 수 있음). 창에 '동의'(Accept) 단추가 보이면 그 단추를, '관리자 승인 필요'(Need admin approval)가 보이면 창을 닫아 주세요. ` +
+  `관리자 승인이 필요하면 학교 관리자가 ${TEAM_MEMBER_PERM_NAMES} 권한에 관리자 동의를 해 둬야 해요. 관리자에게 부탁할 글은 '팀에 구성원 넣기' 창에 나와요.`;
+
+/**
+ * 권한 확인 창에서 승인 필요 오류가 왔을 때, 또는 창을 두 번 닫아 멈췄을 때(웹 버전, R12C-1·R12F-3·R13C-7).
+ * 앱을 다시 열기 전까지는 창을 다시 띄우지 않는다. TeamMember.ReadWrite.All은 관리자 동의가 있어야 하는 권한이라 선생님이 직접 동의할 수 없다
  */
 export function teamConsentText(clientId?: string): string {
   return (
-    `팀에 구성원을 넣으려면 ${TEAM_MEMBER_PERM} 권한에 학교 관리자 동의가 필요해요(선생님이 직접 동의할 수 없는 권한이에요). ` +
-    `관리자에게 ${entraAppWhere(clientId)}에서 위임 권한 ${TEAM_MEMBER_PERM}에 '관리자 동의 허용'을 눌러 달라고 부탁해 주세요. ` +
+    `팀에 구성원을 넣으려면 ${TEAM_MEMBER_PERM_NAMES} 권한에 학교 관리자 동의가 필요해요(선생님이 직접 동의할 수 없는 권한이에요). ` +
+    `${teamAskAdmin(clientId)} ` +
     '앱을 닫았다 다시 열기 전까지는 이 단추를 눌러도 권한 확인 창을 다시 띄우지 않아요(관리자가 동의한 뒤 앱을 다시 열면 돼요). 다른 기능은 그대로 쓸 수 있어요.'
+  );
+}
+
+/**
+ * 권한 확인 창을 처음 한 번 닫았을 때(또는 '동의'를 누르지 않음, R13C-7). 실수로 닫았을 수도 있어 멈추지 않는다:
+ * 같은 단추를 다시 누르면 창을 한 번 더 띄우고, 그때도 닫으면 teamConsentText로 멈춘다(같은 창이 되풀이해 뜨지 않게)
+ */
+export function teamDeclinedText(clientId?: string): string {
+  return (
+    "권한 확인 창이 닫혀(또는 '동의'를 누르지 않아) 멈췄어요. 실수로 닫았다면 같은 단추를 한 번 더 눌러 주세요(창을 한 번 더 띄워요). " +
+    `창에 '관리자 승인 필요'(Need admin approval)가 보였다면 ${TEAM_MEMBER_PERM_NAMES} 권한에 학교 관리자 동의가 필요해요. ${teamAskAdmin(clientId)} 다른 기능은 그대로 쓸 수 있어요.`
   );
 }
 
 /** 팀 권한이 없을 때(Graph 403 등) 창에 보이는 쉬운 말. 소유자가 아니어도 403이 오므로 둘 다 말한다 */
 export function teamAdminText(clientId?: string): string {
   return (
-    `팀 구성원을 넣을 권한이 없어요. 학교 관리자가 ${TEAM_MEMBER_PERM} 권한에 관리자 동의를 아직 하지 않았거나, 선생님이 이 팀의 소유자가 아닐 수 있어요. ` +
-    `관리자 동의가 필요하면 관리자에게 ${entraAppWhere(clientId)}에서 위임 권한 ${TEAM_MEMBER_PERM}에 '관리자 동의 허용'을 눌러 달라고 부탁해 주세요. 다른 기능은 그대로 쓸 수 있어요.`
+    `팀 구성원을 넣을 권한이 없어요. 학교 관리자가 ${TEAM_MEMBER_PERM_NAMES} 권한에 관리자 동의를 아직 하지 않았거나, 선생님이 이 팀의 소유자가 아닐 수 있어요. ` +
+    `관리자 동의가 필요하면 ${teamAskAdmin(clientId)} 다른 기능은 그대로 쓸 수 있어요.`
   );
 }
 
@@ -297,6 +333,7 @@ export function isTeamPermError(e: unknown): boolean {
 
 /** 창에 보일 오류 글 */
 export function teamErrorText(e: unknown): string {
+  if (e instanceof TeamReadError) return e.message;
   if (e instanceof NotClassTeamError || (!!e && (e as { notClassTeam?: boolean }).notClassTeam === true)) return (e as Error).message;
   // 동의 처리가 만든 글(어느 권한을 누구에게 부탁할지, 창을 다시 띄우지 않는다는 것)은 그대로
   if (isTeamConsentStop(e)) return (e as Error).message;
@@ -421,11 +458,16 @@ export async function addTeamMembers(
 }
 
 /**
- * 결과 한 줄: '성공 n명 · 이미 있음 k명 · 실패 m명 (까닭별 수)'. 권한 때문에 멈췄으면 짧게 '넣지 못했어요(권한 없음). 성공 n명'
- * (까닭은 창 아래 teamAdminText 한 번만, R12U-7)
+ * 결과 한 줄: '성공 n명 · 이미 있음 k명 · 실패 m명 (까닭별 수)'.
+ * 권한 때문에 멈췄으면: 아무도 못 넣었으면 '넣지 못했어요(권한 없음).', 몇 명 넣은 뒤 멈췄으면
+ * 'n명은 넣었고, 남은 m명은 권한이 없어 넣지 못했어요.'(R13U-2. 까닭은 창 아래 한 번만, R12U-7)
  */
 export function resultLine(r: IAddResult): string {
-  if (r.stopped) return `넣지 못했어요(권한 없음). 성공 ${r.ok}명${r.already ? ` · 이미 있음 ${r.already}명` : ''}`;
+  if (r.stopped) {
+    const al = r.already ? ` (이미 있음 ${r.already}명)` : '';
+    if (!r.ok) return `넣지 못했어요(권한 없음).${al}`;
+    return `${r.ok}명은 넣었고, 남은 ${r.failed.length}명은 권한이 없어 넣지 못했어요.${al}`;
+  }
   const byWhy: { [w: string]: number } = {};
   r.failed.forEach((f) => (byWhy[f.why] = (byWhy[f.why] || 0) + 1));
   const whys = Object.keys(byWhy).map((w) => `${w} ${byWhy[w]}명`);

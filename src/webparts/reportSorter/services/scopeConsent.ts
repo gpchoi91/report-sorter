@@ -1,4 +1,4 @@
-import { TEAM_CONSENT_NOTICE, teamConsentText } from './teamMembers';
+import { TEAM_CONSENT_NOTICE, teamConsentText, teamDeclinedText } from './teamMembers';
 
 /**
  * 웹 버전(MSAL) 추가 권한 동의 창을 다루는 규칙(12회차 g2, R12C-1·R12F-3).
@@ -6,8 +6,9 @@ import { TEAM_CONSENT_NOTICE, teamConsentText } from './teamMembers';
  *
  * 권한 묶음은 셋으로 나눈다.
  *  - 'teamMember': TeamMember.ReadWrite.All이 들어 있는 묶음(팀에 구성원 넣기). Team.ReadBasic.All이 함께 있어도 채널로 보지 않는다.
- *    이 권한은 관리자 동의가 있어야 해서 선생님 창에는 '동의' 단추 대신 '관리자 승인 필요'가 뜬다. 그래서 창이 닫히거나 승인 필요
- *    오류가 오면 곧바로 'TeamMember.ReadWrite.All 관리자 동의가 필요'를 알리고, 앱을 다시 열기 전까지는 창을 다시 띄우지 않는다.
+ *    이 권한은 관리자 동의가 있어야 해서 선생님 창에는 '동의' 단추 대신 '관리자 승인 필요'가 뜬다. 승인 필요 오류가 오면 곧바로
+ *    관리자 동의 안내로 멈추고(앱을 다시 열기 전까지 창을 다시 띄우지 않음), 창을 닫은 것(user_cancelled)·거절은 실수일 수 있어
+ *    처음 한 번은 멈추지 않는다: 같은 단추를 다시 누르면 창을 한 번 더 띄우고, 그때도 닫으면 멈춘다(13회차 g2, R13C-7).
  *  - 'channel': 채널 권한(ChannelMessage.Send·Team.ReadBasic.All·Channel.ReadBasic.All)이 하나라도 있는 묶음(예전 규칙 그대로).
  *  - 'other': 그 밖(SharePoint 권한 등).
  * 묶음마다 멈춤·거절 수를 따로 세므로, 팀 넣기에서 창을 닫아도 채널 보내기는 막히지 않고 그 반대도 같다.
@@ -36,6 +37,20 @@ export function isDeclined(e: unknown): boolean {
   return /AADSTS65004|access_denied|user_cancelled|consent_declined/i.test(`${err.errorCode || ''} ${err.subError || ''} ${err.message || ''}`);
 }
 
+/**
+ * 조용히 받기가 인터넷 연결 문제로 실패했는지(R13C-7). 이때는 동의 창을 띄우지 않고 연결을 확인하라고 한다
+ * (동의가 없어서가 아니므로 창을 띄우면 '닫기'가 멈춤으로 쌓이고, 연결이 돌아와도 헷갈림)
+ */
+export function isNetworkError(e: unknown): boolean {
+  const err = (e || {}) as { errorCode?: string; message?: string };
+  return /no_network_connectivity|endpoints_resolution_error|post_request_failed|get_request_failed|network_error|failed to fetch|networkerror/i.test(
+    `${err.errorCode || ''} ${err.message || ''}`
+  );
+}
+
+/** 조용히 받기가 연결 문제로 실패했을 때 글 */
+export const CONSENT_NETWORK_TEXT = '인터넷 연결이 끊겨 권한을 확인하지 못했습니다. 연결을 확인한 뒤 같은 단추를 다시 눌러 주세요.';
+
 /** 관리자 동의가 필요하거나 아직 동의하지 않은 권한 때문에 실패했는지 */
 export function isConsentError(e: unknown): boolean {
   const err = (e || {}) as { errorCode?: string; message?: string; subError?: string };
@@ -52,14 +67,18 @@ export interface IConsentRules {
   declined: string;
   /** 창을 띄우기 직전 화면 위 안내 막대(없으면 띄우지 않음) */
   notice?: string;
-  /** 몇 번 거절·창 닫기면 멈출지(채널 2, 팀 넣기 1) */
+  /** 몇 번 거절·창 닫기면 멈출지(채널·팀 넣기 2: 처음 닫은 뒤 다시 누르면 한 번 더 묻는다) */
   declineStops: number;
 }
 
-/** 팀에 구성원 넣기 묶음 규칙: 선생님이 동의할 수 없는 권한이라 처음 한 번에 멈추고 관리자 동의 안내만 한다 */
+/**
+ * 팀에 구성원 넣기 묶음 규칙: 승인 필요 오류는 곧바로 관리자 동의 안내로 멈춘다.
+ * 창을 닫음·거절은 처음 한 번은 멈추지 않고(teamDeclinedText: 실수면 다시 누르면 창을 한 번 더, 승인 필요였다면 관리자에게),
+ * 두 번째에 멈춘다(앱을 다시 열기 전까지 같은 창이 되풀이해 뜨지 않게, R13C-7)
+ */
 export function teamMemberConsentRules(clientId?: string): IConsentRules {
   const text = (): string => teamConsentText(clientId);
-  return { admin: text, stopped: text, declined: text(), notice: TEAM_CONSENT_NOTICE, declineStops: 1 };
+  return { admin: text, stopped: text, declined: teamDeclinedText(clientId), notice: TEAM_CONSENT_NOTICE, declineStops: 2 };
 }
 
 /** 묶음별 멈춤 상태(앱을 연 동안). 앱을 다시 열면 새로 만든다 */
@@ -150,7 +169,9 @@ export function consentError(text: string, x: unknown, group: ConsentGroup): Err
 export async function getTokenWithConsent(scopes: readonly string[], deps: IConsentDeps): Promise<string> {
   try {
     return await deps.silent();
-  } catch {
+  } catch (e) {
+    // 연결 문제는 동의 창으로 가지 않는다(R13C-7): 멈춤으로 세지 않고 다시 누르면 다시 시도
+    if (isNetworkError(e)) throw consentError(CONSENT_NETWORK_TEXT, e, 'other');
     const group = consentGroupOf(scopes, deps.channelScopes);
     const stopped = deps.gate.stoppedText(group);
     if (stopped) throw consentError(stopped, undefined, group);

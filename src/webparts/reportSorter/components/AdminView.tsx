@@ -44,8 +44,8 @@ import {
   unresolvedAdmins, effectiveAdmins, m365Managers, roleStatus } from '../services/config';
 import { RolesPanel } from './AdminRoles';
 import { LegacyFileBar } from './LegacyFileBar';
-import { Graph, friendlyError, silentScopes } from '../services/graph';
-import { entraAppWhere, isTestEnv } from '../services/env';
+import { Graph, friendlyError } from '../services/graph';
+import { isTestEnv } from '../services/env';
 import { shortName } from '../services/classify';
 import { loadWorkbook, sheetToRows } from '../services/excelSplit';
 import { parseHomerooms, parseStudents } from '../services/roster';
@@ -56,8 +56,8 @@ import { loadTeacherList, teacherSource } from '../services/teachers';
 import { IAuditEntry, audit, monthKey, readAuditMonth } from '../services/audit';
 import { userFileName } from '../services/store';
 import { UserVersionsClean } from './UserVersionsClean';
-import { REQUIRED_SCOPES, APP_VERSION } from '../services/version';
-import { CHANNEL_SCOPES } from '../services/enrollment';
+import { APP_VERSION } from '../services/version';
+import { AdminScopeTable } from './AdminScopeTable';
 import { RemindLog } from './RemindLog';
 import { RemindLogStore, todayCountsText } from '../services/remindLog';
 import { ManagerPicker } from './ManagerPicker';
@@ -1840,21 +1840,9 @@ function HomeTab(props: IProps): React.ReactElement {
 
 function CheckTab(props: IProps): React.ReactElement {
   const { data, graph } = props;
-  const [scopes, setScopes] = React.useState<string[] | undefined>();
   const [resetMail, setResetMail] = React.useState('');
   const [resetMsg, setResetMsg] = React.useState<{ ok: boolean; text: string } | undefined>();
   const [confirm, confirmEl] = useConfirm();
-
-  React.useEffect(() => {
-    // 채널 권한은 동의 창 없이만 본다(R4C-8·R4F-5): 관리 화면을 열기만 했는데 동의 창·팝업 차단 안내가 뜨지 않게.
-    // 못 받으면 '아직 동의 없음'(채널 기능을 처음 쓸 때 묻거나 관리자가 미리 동의)
-    Promise.all([graph.grantedScopes(), graph.grantedScopes(silentScopes(CHANNEL_SCOPES)).catch(() => [] as string[])])
-      .then(([a, b]) => setScopes(Array.from(new Set(a.concat(b)))))
-      .catch(() => setScopes([]));
-  }, [graph]);
-
-  const has = (s: string): boolean => !!scopes && scopes.some((x) => x.toLowerCase() === s.toLowerCase());
-  const isChannelScope = (s: string): boolean => CHANNEL_SCOPES.some((x) => x.toLowerCase().split('/').pop() === s.toLowerCase());
 
   const reset = async (): Promise<void> => {
     const m = resetMail.trim().toLowerCase();
@@ -1883,44 +1871,7 @@ function CheckTab(props: IProps): React.ReactElement {
       <p>
         앱 버전: <b>{APP_VERSION}</b> · 로그인: {data.me.displayName} ({data.me.mail || data.me.userPrincipalName})
       </p>
-      <h4>🔑 앱 권한(지금 로그인 기준)</h4>
-      {!scopes && <Spinner label="권한을 확인하는 중..." />}
-      {scopes && (
-        <div className={styles.tableWrap}>
-          <table className={styles.table}>
-            <thead>
-              <tr>
-                <th>권한</th>
-                <th>쓰는 곳</th>
-                <th>상태</th>
-              </tr>
-            </thead>
-            <tbody>
-              {REQUIRED_SCOPES.map((r) => (
-                <tr key={r.scope}>
-                  <td>
-                    <code>{r.scope}</code>
-                  </td>
-                  <td>{r.why}</td>
-                  <td>
-                    {has(r.scope) ? (
-                      <span className={styles.okText}>✅ 있음</span>
-                    ) : isChannelScope(r.scope) && graph.canAskScopes ? (
-                      <span className={styles.muted}>⏳ 아직 동의 없음(채널 기능을 처음 쓸 때 묻습니다. 관리자 동의를 해 두면 묻지 않음)</span>
-                    ) : (
-                      <span className={styles.badText}>❌ 없음</span>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-      <p className={styles.muted}>
-        ❌ 없음이 있으면 {entraAppWhere()}에서 위임 권한을 추가하고 &apos;관리자 동의 허용&apos;을 누른 뒤, Teams를 완전히 닫았다 다시 열어 주세요.
-        (예전 SharePoint 웹 파트를 쓰는 경우에만: 그 앱(sppkg)의 권한은 SharePoint 관리 센터 › API 액세스에서 승인합니다.)
-      </p>
+      <AdminScopeTable graph={graph} />
       <h4>🧹 선생님 개인 설정 초기화</h4>
       <p className={styles.muted}>앱이 이상하게 동작한다는 선생님이 있으면 그 계정의 개인 설정 파일만 지웁니다(보고서·엑셀은 그대로).</p>
       <div style={{ display: 'flex', gap: 6, maxWidth: 460 }}>
