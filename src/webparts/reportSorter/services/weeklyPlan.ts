@@ -535,6 +535,54 @@ export function wpPostFail(step: 'pdf' | 'attach' | 'post', e: unknown, scopes?:
   return { text: `채널에 올리지 못했습니다. (${why})` };
 }
 
+/**
+ * 'Word만 다시 만들기'가 필요한 주(R4U-3). 내용은 저장했는데 Word를 못 만든 주(월요일)를 이 기기에 적어 두어,
+ * 앱이 새 버전으로 바뀌어 다시 연 뒤에도 그 주 계획을 열면 'Word만 다시 만들기' 단추가 다시 보이게 한다. 30일 지나면 버림.
+ */
+export const WORD_RETRY_KEY = 'rs-wp-word-retry';
+const WORD_RETRY_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
+type MiniStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+function defaultStorage(): MiniStorage | undefined {
+  try {
+    return typeof localStorage !== 'undefined' ? localStorage : undefined;
+  } catch {
+    return undefined;
+  }
+}
+function readRetryMarks(st: MiniStorage | undefined, now: number): { [monday: string]: number } {
+  if (!st) return {};
+  try {
+    const raw = JSON.parse(st.getItem(WORD_RETRY_KEY) || '{}') as { [monday: string]: number };
+    const out: { [monday: string]: number } = {};
+    Object.keys(raw || {}).forEach((k) => {
+      const at = Number(raw[k]);
+      if (/^\d{4}-\d{2}-\d{2}$/.test(k) && at && now - at < WORD_RETRY_KEEP_MS) out[k] = at;
+    });
+    return out;
+  } catch {
+    return {};
+  }
+}
+/** 그 주에 'Word만 다시 만들기'가 남아 있는지 */
+export function needsWordRetry(monday: string, st: MiniStorage | undefined = defaultStorage(), now: number = Date.now()): boolean {
+  return !!readRetryMarks(st, now)[monday];
+}
+/** on = Word를 못 만듦(남겨 둠), off = 만들었음(지움) */
+export function markWordRetry(monday: string, on: boolean, st: MiniStorage | undefined = defaultStorage(), now: number = Date.now()): void {
+  if (!st) return;
+  const m = readRetryMarks(st, now);
+  if (on) m[monday] = now;
+  else delete m[monday];
+  try {
+    if (Object.keys(m).length) st.setItem(WORD_RETRY_KEY, JSON.stringify(m));
+    else st.removeItem(WORD_RETRY_KEY);
+  } catch {
+    /* 저장소를 못 쓰면 이 창에서만 */
+  }
+}
+/** 다시 연 뒤 그 주 계획을 열었을 때 보이는 안내('Word만 다시 만들기' 단추와 함께) */
+export const WORD_RETRY_LEFT_TEXT = '지난번에 이 주 계획 내용은 저장했지만 Word 파일을 만들지 못했습니다. ‘Word만 다시 만들기’를 눌러 주세요.';
+
 /** 채널 올리기 실패 문구 한 줄(선생님 안내 뒤에 관리자용 자세히를 붙임). 화면은 wpPostFail로 둘을 나눠 보인다 */
 export function wpPostFailText(step: 'pdf' | 'attach' | 'post', e: unknown, scopes?: string[], fileName?: string): string {
   const r = wpPostFail(step, e, scopes, fileName);

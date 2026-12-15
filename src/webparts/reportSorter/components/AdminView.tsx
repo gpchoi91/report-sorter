@@ -43,7 +43,7 @@ import {
   noEmailPeople,
   unresolvedAdmins, effectiveAdmins, m365Managers } from '../services/config';
 import { RolesPanel } from './AdminRoles';
-import { Graph, friendlyError } from '../services/graph';
+import { Graph, friendlyError, silentScopes } from '../services/graph';
 import { isTestEnv } from '../services/env';
 import { shortName } from '../services/classify';
 import { loadWorkbook, sheetToRows } from '../services/excelSplit';
@@ -1838,12 +1838,15 @@ function CheckTab(props: IProps): React.ReactElement {
   const [confirm, confirmEl] = useConfirm();
 
   React.useEffect(() => {
-    Promise.all([graph.grantedScopes(), graph.grantedScopes(CHANNEL_SCOPES).catch(() => [] as string[])])
+    // 채널 권한은 동의 창 없이만 본다(R4C-8·R4F-5): 관리 화면을 열기만 했는데 동의 창·팝업 차단 안내가 뜨지 않게.
+    // 못 받으면 '아직 동의 없음'(채널 기능을 처음 쓸 때 묻거나 관리자가 미리 동의)
+    Promise.all([graph.grantedScopes(), graph.grantedScopes(silentScopes(CHANNEL_SCOPES)).catch(() => [] as string[])])
       .then(([a, b]) => setScopes(Array.from(new Set(a.concat(b)))))
       .catch(() => setScopes([]));
   }, [graph]);
 
   const has = (s: string): boolean => !!scopes && scopes.some((x) => x.toLowerCase() === s.toLowerCase());
+  const isChannelScope = (s: string): boolean => CHANNEL_SCOPES.some((x) => x.toLowerCase().split('/').pop() === s.toLowerCase());
 
   const reset = async (): Promise<void> => {
     const m = resetMail.trim().toLowerCase();
@@ -1891,7 +1894,15 @@ function CheckTab(props: IProps): React.ReactElement {
                     <code>{r.scope}</code>
                   </td>
                   <td>{r.why}</td>
-                  <td>{has(r.scope) ? <span className={styles.okText}>✅ 있음</span> : <span className={styles.badText}>❌ 없음</span>}</td>
+                  <td>
+                    {has(r.scope) ? (
+                      <span className={styles.okText}>✅ 있음</span>
+                    ) : isChannelScope(r.scope) && graph.canAskScopes ? (
+                      <span className={styles.muted}>⏳ 아직 동의 없음(채널 기능을 처음 쓸 때 묻습니다. 관리자 동의를 해 두면 묻지 않음)</span>
+                    ) : (
+                      <span className={styles.badText}>❌ 없음</span>
+                    )}
+                  </td>
                 </tr>
               ))}
             </tbody>

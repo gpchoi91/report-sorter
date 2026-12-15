@@ -950,6 +950,15 @@ export const CHANNEL_SCOPES = ['ChannelMessage.Send', 'Team.ReadBasic.All', 'Cha
   (s) => `https://graph.microsoft.com/${s}`
 );
 
+/**
+ * 채널 기능 단추를 누르자마자(PDF 만들기·첨부 올리기 같은 다른 await 전에) 채널 권한부터 받아 둔다(R4C-8).
+ * 브라우저는 클릭과 떨어져 뜨는 창을 막으므로, 늦게 받으면 동의 창이 팝업 차단에 걸려 같은 단추를 다시 눌러도 또 막힐 수 있다.
+ * 관리자가 미리 동의했거나 이미 받은 분은 창 없이 바로 끝난다.
+ */
+export async function askChannelConsent(graph: Pick<Graph, 'askScopes'>): Promise<void> {
+  await graph.askScopes(CHANNEL_SCOPES);
+}
+
 export interface IChannelRef {
   teamId: string;
   channelId: string;

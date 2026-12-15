@@ -4,7 +4,8 @@
  * 다른 선생님 키로 바뀌면 그분의 개인 설정·사용 기록 이름을 다시 맞춘다(앱 자료는 사람별로 10분 기억).
  */
 import { DEFAULT_CONFIG, IAppConfig, IAppData, envConfig, featureState, isAdmin, loadAppData, peekSettings, settingsUnavailable } from '../../src/webparts/reportSorter/services/config';
-import { initUserData, stopUserSave } from '../../src/webparts/reportSorter/services/store';
+import { AsyncLocalStorage } from 'async_hooks';
+import { flushUserData, initUserData, stopUserSave, userGet, userSaveFailed, userSet } from '../../src/webparts/reportSorter/services/store';
 import { initAudit, stopAudit } from '../../src/webparts/reportSorter/services/audit';
 import { setAppEnv } from '../../src/webparts/reportSorter/services/env';
 import { Graph, IGraphLimits, ITokenProvider, friendlyError, isStatus } from '../../src/webparts/reportSorter/services/graph';
@@ -90,32 +91,57 @@ export interface ICtx {
 /** 읽기 작업이 시간 한도를 넘겼을 때(줄에서 기다리다 넘긴 경우 포함) */
 export const READ_LATE_MSG = '처리 시간이 너무 깁니다(학교 서버가 바쁘거나 앞선 요청이 길었음). 잠시 뒤에 다시 해 주세요.';
 
-/** 지금 처리 중인 읽기 작업의 시간 한도(ms, 없으면 한도 없음). 요청은 한 번에 하나씩(serial)이라 하나만 둔다 */
-let opUntil: number | undefined;
+/**
+ * 작업 하나의 시간 한도 상태(R4C-7). 전에는 전역 opUntil 하나라, 앞 작업이 남긴 백그라운드 저장(개인 설정 0.8초 타이머·사용 기록)이
+ * 다른 '한도를 넘긴 읽기 작업' 도중에 토큰을 받으면 504로 실패하고 다시 하지 않았다.
+ * 이제 한도는 작업마다 AsyncLocalStorage에 두므로, Graph 호출은 그 호출을 시작한(타이머·then을 건) 작업의 한도만 본다.
+ * 작업이 끝나면 until을 지워, 그 작업이 남긴 저장은 뒤 작업 도중에 돌아도 한도에 걸리지 않는다.
+ */
+interface IOpState {
+  until?: number;
+  /** 이 작업 도중 한도 때문에 Graph 호출을 막은 적이 있는지 */
+  expired?: boolean;
+}
+const opState = new AsyncLocalStorage<IOpState>();
 
 /**
  * 시간 한도(until, ms)를 두고 작업 하나를 한다(server가 serial 안에서). undefined면 한도 없음(쓰기 작업).
  * 이미 한도가 지났으면(줄에서 기다리다 넘김) 시작하지 않고 504.
+ * 끝나면 한도를 풀고, 이 작업에서 바꾼 개인 설정이 아직 저장을 기다리면 줄(serial) 안에서 한도 없이 바로 저장한다.
+ * 한도에 걸려 개인 설정 저장이 실패했으면 한 번 다시 저장한다(그대로 두면 다시 보낼 계기가 없어 조용히 사라짐).
  */
 export async function withOpDeadline<T>(until: number | undefined, fn: () => Promise<T>): Promise<T> {
   if (until !== undefined && Date.now() > until) throw new ApiError(504, READ_LATE_MSG);
-  opUntil = until;
+  const st: IOpState = { until };
   try {
-    return await fn();
+    return await opState.run(st, fn);
   } finally {
-    opUntil = undefined;
+    st.until = undefined;
+    await opState.run({}, async () => {
+      if (st.expired && userSaveFailed()) userSet('help', userGet('help'));
+      await flushUserData();
+    }).catch(() => undefined);
   }
+}
+
+/** 지금(이 비동기 흐름의) 작업 한도가 지났는지. 시험용으로도 내보냄 */
+export function opExpired(now: number = Date.now()): boolean {
+  const st = opState.getStore();
+  if (!st || st.until === undefined || now <= st.until) return false;
+  st.expired = true;
+  return true;
 }
 
 /**
  * 지금 작업의 시간 한도가 지나면 더 Graph를 부르지 않게 하는 토큰 공급자(R3F-7).
  * Graph는 요청(다시 보내기 포함)마다 토큰을 새로 받으므로, 한도를 넘긴 읽기 작업은 다음 호출에서 멈추고
  * 줄(serial)을 다음 선생님 요청에 넘긴다. 쓰기 작업에는 한도를 두지 않는다(보내다 말면 반쯤 보낸 채 남음).
- * 한도는 만들 때가 아니라 부를 때의 것을 본다: 앱 서비스는 앞 요청의 Graph를 모듈에 들고 있다가(개인 설정·사용 기록) 다음 요청에도 쓴다.
+ * 한도는 만들 때가 아니라 부를 때, 그 호출을 시작한 작업의 것(AsyncLocalStorage)을 본다(R4C-7):
+ * 앱 서비스는 앞 요청의 Graph를 모듈에 들고 있다가(개인 설정·사용 기록) 다음 요청에도 쓴다.
  */
 export function deadlineTokens(tokens: ITokenProvider): ITokenProvider {
   const check = (): void => {
-    if (opUntil !== undefined && Date.now() > opUntil) throw new ApiError(504, READ_LATE_MSG);
+    if (opExpired()) throw new ApiError(504, READ_LATE_MSG);
   };
   const out: ITokenProvider = {
     getToken: async (resource, force) => {
@@ -211,13 +237,13 @@ export function forgetAppData(): void {
  * 권한·기능 열림 판정에 쓰는 설정 부분의 표시값(바뀌었으면 읽은 앱 자료를 모두 버린다).
  * 설정 파일은 선생님 누구나 쓰는 칸(인수인계 요청·고친 기록·알림 글)을 빼고 통째로 본다(기능 범위·특별실·부서·같은 이름·파일 위치 등).
  * roleTag: 권한 명단 파일 판(eTag). 설정 파일의 명단 칸은 믿지 않고 권한 명단으로 바꿔 끼우므로, 명단이 바뀐 것은 이 값으로 안다(R3C-4).
+ * 권한도 바꾸지 않고 API가 내주는 자료에도 쓰지 않는 칸은 뺀다(R4F-14): 누가·언제 고쳤는지(updatedBy·updatedAt, 어떤 저장이든 바뀜),
+ * 처음 화면 타일 순서(featureOrder), 화면 안내 글(texts). 이 칸만 바뀐 저장으로 모든 분의 자료를 버리지 않게.
  */
+export const MARK_SKIP_FIELDS = ['roleRequests', 'changes', 'notice', 'soon', 'updatedBy', 'updatedAt', 'featureOrder', 'texts'] as const;
 export function settingsMark(s: IAppData['settings'] | undefined, roleTag: string = ''): string {
   const pick: Record<string, unknown> = { ...((s || {}) as Record<string, unknown>) };
-  delete pick.roleRequests;
-  delete pick.changes;
-  delete pick.notice;
-  delete pick.soon;
+  for (const k of MARK_SKIP_FIELDS) delete pick[k];
   return `${roleTag}|${JSON.stringify(pick)}`;
 }
 

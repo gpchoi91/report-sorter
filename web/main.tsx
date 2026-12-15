@@ -219,7 +219,14 @@ function App(): React.ReactElement {
   return (
     <>
       {consentNote && (
-        <MessageBar messageBarType={MessageBarType.info} isMultiline onDismiss={() => setConsentNote(undefined)} dismissButtonAriaLabel="닫기">
+        // 권한 확인 창 안내는 화면 맨 위에 고정해 띄운다(R4U-2): 아래쪽 단추(채널에 올리기 등)를 누른 분도 스크롤 없이 보게, 열린 창(Sheet) 위에도
+        <MessageBar
+          messageBarType={MessageBarType.info}
+          isMultiline
+          onDismiss={() => setConsentNote(undefined)}
+          dismissButtonAriaLabel="닫기"
+          styles={{ root: { position: 'fixed', top: 0, left: 0, right: 0, zIndex: 2000000, boxShadow: '0 2px 8px rgba(0,0,0,.25)' } }}
+        >
           {consentNote}
         </MessageBar>
       )}
