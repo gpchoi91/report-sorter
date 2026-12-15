@@ -184,7 +184,7 @@ describe('I9 실행기: 설정 못 읽음 기록은 한 번만, 설정 폴더 �
 
 describe('I10 실행기 버전(10회차 K1부터 v17, 2.4.x 권한 명단 v19~v23, 정식 이름 v24)', () => {
   it('학생 명단 맞추기와 실행 프로그램은 24이고 체크리스트가 명단 맞추기 버전을 말한다', () => {
-    expect(GRAPH_RUNBOOK_VERSION).toBe(24);
+    expect(GRAPH_RUNBOOK_VERSION).toBe(25);
     expect(ROSTER_RUNBOOK_VERSION).toBe(24);
     const all = JSON.stringify(YEAR_STEPS);
     expect(all).not.toContain('v14');

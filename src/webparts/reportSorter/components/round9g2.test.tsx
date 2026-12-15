@@ -226,7 +226,8 @@ describe('배포·되돌리기 안내(R9F-1·R9F-9·R9F-10·R9F-11·R9F-13·R9U-
     );
     expect(DEPLOY_ORDER).toContain(TEAMS_TAB_NOTE);
     expect(TEAMS_TAB_NOTE).not.toMatch(/팀즈|쉐어포인트/);
-    expect(deploy()).not.toMatch(/팀즈|쉐어포인트/);
+    // 12회차 합치기: 화면 단추 이름 그대로 적은 ‘팀즈 단체 채팅 열기’·‘팀즈에서 열기’만 빼고 본다(R12U-9)
+    expect(deploy().split('‘팀즈 단체 채팅 열기’').join('').split('‘팀즈에서 열기’').join('')).not.toMatch(/팀즈|쉐어포인트/);
   });
 
   it('release.yml: 버전 칸이 비면 네 파일을 견주고, 이미 쓴 버전 이름에 다른 코드면 멈춤', () => {

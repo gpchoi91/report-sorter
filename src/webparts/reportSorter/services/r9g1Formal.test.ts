@@ -197,7 +197,7 @@ describe('R9F-3 새 학년도·다시 올리기: 비고 정식 이름 이어받�
 describe('R9F-2 실행기 학생 명단 맞추기 v24: 비고의 정식 이름도 같은 학생', () => {
   const ps = graphRunbookScript();
   it('버전과 다시 준비 안내', () => {
-    expect(GRAPH_RUNBOOK_VERSION).toBe(24);
+    expect(GRAPH_RUNBOOK_VERSION).toBe(25);
     expect(ROSTER_RUNBOOK_VERSION).toBe(24);
     expect(rosterRunBlock({ runbookVersion: 23 })).toBe(ROSTER_OLD_RUNNER_TEXT);
     expect(ROSTER_OLD_RUNNER_TEXT).toContain('비고에 정식 이름을 적은 학생을 다른 학생으로 보고');

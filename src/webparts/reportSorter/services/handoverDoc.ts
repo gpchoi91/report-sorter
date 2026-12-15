@@ -13,6 +13,7 @@ import {
   IStepRecord,
   IYearStep,
   LEGACY_PAGE_NOTE,
+  NO_STUDENT_SCOPE_NOTE,
   OLD_CONNECTOR_KEY_NOTE,
   REMIND_LOG_NOTE,
   RUNNER_MARK_NOTE,
@@ -124,7 +125,8 @@ export function handoverFacts(o: IHandoverFactsInput): { label: string; value: s
       value:
         '2.4.1 운영 반영: 2026-12-15(GitHub › Actions › ‘운영 배포 / 되돌리기’, 기록은 deploy/production-history). ' +
         '흐름 ‘예약 알림 보내기’ 매일·0~23시와 성공 쪽 ‘보냄 = 예’ 뒤 따로 보낸 시각(SentAt) 넣음: (넣은 날을 손으로 적기). ' +
-        `실행기 ‘자동 작업 다시 준비하기’(v${GRAPH_RUNBOOK_VERSION}): (누른 날을 손으로 적기). ` +
+        '실행기 ‘자동 작업 다시 준비하기’(v24, 2.4.1): (누른 날을 손으로 적기). ' +
+        `다음 버전의 실행기 v${GRAPH_RUNBOOK_VERSION} ‘자동 작업 다시 준비하기’(학생 명단 맞추기 켠 채): (누른 날을 손으로 적기). ` +
         '보낸 시각 업데이트에 제목·보냄 = 예도 적고 예약 시각 20분 뒤 실행 기록 ‘성공’ 확인(운영 배포 순서 ⓪ ㉯): (확인한 날을 손으로 적기). ' +
         'Entra 웹 버전 앱에 TeamMember.ReadWrite.All 더하고 관리자 동의 허용(운영 배포 순서 ⓪-2, 팀에 구성원 넣기): (동의한 날을 손으로 적기). ' +
         '흐름이나 실행기를 새로 만들거나 다른 계정으로 옮기면 이 두 가지(운영 배포 순서 ⓪, 실행 프로그램 다시 준비)를 다시 하고 날짜를 고쳐 적습니다.'
@@ -165,7 +167,15 @@ export function handoverFacts(o: IHandoverFactsInput): { label: string; value: s
       label: '팀에 구성원 넣기(분반 명단·우리 반)',
       value:
         '선생님이 소유자인 ‘수업’ 형식 팀에만 학생을 구성원으로 넣습니다. 위임 권한 TeamMember.ReadWrite.All에 관리자 동의가 있어야 동작합니다(웹 버전이 로그인하는 앱 › API 사용 권한, 운영 배포 순서 ⓪-2). ' +
-        '학교 전체 ‘대진고등학교’ 팀은 코드가 늘 막고, 그 밖에 학생을 넣으면 안 되는 수업 형식 팀(학년 전체 팀 등)은 ⚙️ 관리 › 파일·연결 맨 아래 ‘🚫 학생을 넣을 수 없는 팀’에 관리자가 더합니다(목록은 앱 설정 파일에 있음. 새 학년도 체크리스트 ‘학생을 넣을 수 없는 팀 확인’).'
+        '🚫 학생을 넣을 수 없는 팀: ⚙️ 관리 › 파일·연결 맨 아래. 설정 파일 noStudentTeams에 있고 권한 명단에 보호값으로도 저장돼 손으로 지워도 다시 막힙니다. 학교 전체 팀(대진고등학교)은 코드가 늘 막습니다. 학년 전체 팀처럼 학생을 넣으면 안 되는 수업 형식 팀은 관리자가 더합니다(새 학년도 체크리스트 ‘학생을 넣을 수 없는 팀 확인’). ' +
+        NO_STUDENT_SCOPE_NOTE
+    },
+    {
+      // 12회차 g3: Teams 탭 안에서도 열리는 바깥 링크(개발 인수)
+      label: '바깥 링크(개발)',
+      value:
+        '바깥 링크는 ExternalLink·ExternalButton·ExternalFluentLink, 코드에서 열 때는 useExternalOpener(open·begin)로 만든다. 링크에 새 창 target을 직접 달거나 window.open을 직접 부르면 시험(round12g3)이 막는다. ' +
+        '채팅·회람·주간 계획 본문(HTML) 속 링크는 웹 앱 맨 위 ExternalLinkCatcher가 Teams 탭 안에서 연다(Teams 밖에서는 아무것도 하지 않음).'
     },
     {
       label: '오류·개선 요청',

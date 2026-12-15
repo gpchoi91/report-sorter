@@ -438,7 +438,7 @@ describe('R10X-1 인수인계: 배포 순서 맨 앞 ⓪, 네 곳에 맞게', ()
     expect(JSON.stringify(deploy)).toContain(JSON.stringify(CHANGES_241_NOTE).slice(1, -1));
     const facts = handoverFacts({ rootFolder: '보고서', dataFolder: 'D', appRootFolder: 'R' });
     expect(facts.find((f) => f.label === '2.4.1에서 바뀐 것')!.value).toBe(CHANGES_241_NOTE);
-    for (const w of ['정식 이름', '커넥터 키', `v${GRAPH_RUNBOOK_VERSION}`, '켠 그대로', '상담 기록', '날짜', '0~23', '보낸 기록', 'SentAt', '저녁 9시'])
+    for (const w of ['정식 이름', '커넥터 키', 'v24', '켠 그대로', '상담 기록', '날짜', '0~23', '보낸 기록', 'SentAt', '저녁 9시'])
       expect(CHANGES_241_NOTE).toContain(w);
     expect(REMIND_LOG_NOTE).toContain('알림 날은 옮기지 않음');
   });

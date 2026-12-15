@@ -370,7 +370,9 @@ describe('R11F-3·R11F-5·R11F-4·R11U-7·R10U-2 문서', () => {
     const rec = facts.find((f) => f.label === '운영 배포 기록(확인 줄)')!;
     expect(rec.value).toContain('2.4.1 운영 반영: 2026-12-15');
     expect(rec.value).toContain('SentAt) 넣음: (넣은 날을 손으로 적기)');
-    expect(rec.value).toContain(`(v${GRAPH_RUNBOOK_VERSION}): (누른 날을 손으로 적기)`);
+    // 12회차 합치기: 2.4.1 때(v24) 줄은 남기고, 다음 버전 실행기 줄을 따로 둔다
+    expect(rec.value).toContain('(v24, 2.4.1): (누른 날을 손으로 적기)');
+    expect(rec.value).toContain(`실행기 v${GRAPH_RUNBOOK_VERSION} ‘자동 작업 다시 준비하기’(학생 명단 맞추기 켠 채): (누른 날을 손으로 적기)`);
     expect(rec.value).not.toContain('판');
   });
   it('2.4.0으로 되돌리면 상담 기록 저장 보호가 없다는 경고(R11F-5)', () => {

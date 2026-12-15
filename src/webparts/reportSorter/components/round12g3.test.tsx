@@ -82,9 +82,7 @@ describe('1 남은 새 창 링크·window.open은 허용 목록뿐', () => {
     'src/webparts/reportSorter/components/ExternalLink.tsx': 3,
     // 채팅·주간 계획 본문 HTML(문자열)의 링크: Teams 안은 ExternalLinkCatcher가 문서 클릭 위임으로 연다
     'src/webparts/reportSorter/components/safeHtml.ts': 2,
-    'src/webparts/reportSorter/components/wpHtml.ts': 1,
-    // 문서 파일(5번 개발자 담당). Teams 안은 ExternalLinkCatcher가 연다
-    'src/webparts/reportSorter/components/AdminGuide.tsx': 2
+    'src/webparts/reportSorter/components/wpHtml.ts': 1
   };
   const PAT = /target=["']_blank|["']_blank["']|window\.open\(/;
   const walk = (dir: string, out: string[]): string[] => {
@@ -381,7 +379,7 @@ describe('4 바꾼 화면 몇 곳', () => {
     const link = 'https://teams.microsoft.com/l/message/c1/m1';
     const s = { chatId: 'c1', msgId: 'm1', withId: 'w', withName: '선생님A', text: '안녕', at: '2026-12-15T00:00:00Z' } as unknown as ISavedMsg;
     await mount(<SavedList items={[s]} linkOf={() => link} onRemove={() => undefined} onOpen={() => undefined} />);
-    const a = host.querySelector('a[title="Teams에서 보기"]')!;
+    const a = host.querySelector('a[title="팀즈에서 보기"]')!;
     expect((await click(a)).defaultPrevented).toBe(true);
     expect(seen).toEqual([link]);
   });

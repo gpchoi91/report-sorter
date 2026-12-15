@@ -27,8 +27,12 @@ export const AU_WANT_FILE = '담임 비밀번호 권한 목표.json';
 export const GRAD_FILE = '졸업생 계정 정리.json';
 
 export const GRAPH_RUNBOOK_NAME = 'rs-graph-tasks';
-/** 메일 그룹 runbook(1~5)과 겹치지 않게 6부터 */
-export const GRAPH_RUNBOOK_VERSION = 24;
+/**
+ * 메일 그룹 runbook(1~5)과 겹치지 않게 6부터.
+ * 25(12회차 g1): 그룹·팀 구성원 넣기(POST /groups/{id}/members/$ref)에 No-Student-Rule. 학생을 넣을 수 없는 팀
+ *     (늘 막는 '대진고등학교' 팀 + 설정 noStudentTeams + 권한 명단 보호값)에 학생 모양 계정을 넣지 않음. 배포 뒤 '자동 작업 다시 준비하기' 한 번
+ */
+export const GRAPH_RUNBOOK_VERSION = 25;
 
 const SCRIPT = String.raw`<#
   __NAME__  RS_RUNBOOK_VERSION=__VERSION__

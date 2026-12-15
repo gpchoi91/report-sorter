@@ -139,10 +139,10 @@ describe('기본 관리자 이름이 없을 때 빈 괄호를 보이지 않는�
   });
 });
 
-describe('실행기 v21(지금은 v24): 권한 명단 파일이 없으면 기본 관리자만 믿고, 당번 명단 맞추기는 보호값을 쓴다(R4F-9·R4F-10)', () => {
+describe('실행기 v21(지금은 v25): 권한 명단 파일이 없으면 기본 관리자만 믿고, 당번 명단 맞추기는 보호값을 쓴다(R4F-9·R4F-10)', () => {
   const ps = graphRunbookScript();
   it('버전과 동작', () => {
-    expect(GRAPH_RUNBOOK_VERSION).toBe(24);
+    expect(GRAPH_RUNBOOK_VERSION).toBe(25);
     expect(ps).toMatch(/default admin only \(role list missing/);
     expect(ps).toMatch(/function Trusted-Guard/);
     expect(ps).toMatch(/\$tg\.dutyFiles/);

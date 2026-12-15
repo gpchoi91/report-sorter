@@ -214,7 +214,7 @@ describe('화면 글(R3U-10)', () => {
 describe('실행기(R3F-2·R3C-8·R3C-13)', () => {
   it(`v${GRAPH_RUNBOOK_VERSION}: 다른 메일(byAlt)도 고친 분으로 받고, 믿을 판이 없거나 읽기 오류면 화면에 저장한 명단을 지금 권한 명단과 겹치는 분으로 좁힌다`, () => {
     const s = graphRunbookScript();
-    expect(GRAPH_RUNBOOK_VERSION).toBe(24);
+    expect(GRAPH_RUNBOOK_VERSION).toBe(25);
     expect(s).toContain('$rec.byAlt');
     expect(s).toContain('function Role-Latest');
     expect(s).toContain('function Narrow-To');
