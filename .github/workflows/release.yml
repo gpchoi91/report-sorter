@@ -74,6 +74,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SKIP_API: ${{ github.event.inputs.skip_api }}
           VER: ${{ steps.v.outputs.ver }}
+          SHA: ${{ steps.v.outputs.sha }}
         run: |
           gh workflow run pages.yml --ref main
           {
@@ -88,4 +89,10 @@ jobs:
             echo "API 서버도 운영 버전으로 다시 올립니다(Actions › API 서버(피클 연결))."
             echo "- API 서버: 같은 커밋으로 다시 올리는 중(rs-api 환경 승인이 걸려 있으면 Actions에서 승인해 주세요)" >> "$GITHUB_STEP_SUMMARY"
           fi
+          # SharePoint 앱(sppkg) 버전: 올릴 커밋의 package-solution.json에서 읽는다(R3F-18: 앱은 SharePoint 페이지 버전 차이를 알리지 않음)
+          SP_VER="$(git show "$SHA:config/package-solution.json" 2>/dev/null | node -e "let t='';process.stdin.on('data',d=>t+=d).on('end',()=>{try{process.stdout.write(String(JSON.parse(t).solution.version||''))}catch(e){}})")"
           echo "- SharePoint 앱(sppkg): 손으로 올립니다. 오늘 같은 버전의 sppkg를 앱 카탈로그에 올려 주세요(옛 SharePoint 페이지가 예전 방식으로 쓰지 않게)." >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "$SP_VER" ]; then
+            echo "  - 앱 카탈로그의 report-sorter 앱 버전 칸이 **$SP_VER** 인지 확인해 주세요. 더 낮으면 SharePoint 페이지는 아직 옛 버전입니다(앱이 따로 알려 주지 않음)." >> "$GITHUB_STEP_SUMMARY"
+            echo "::notice::SharePoint 앱(sppkg) $SP_VER 을(를) 오늘 앱 카탈로그에 손으로 올려 주세요. 안 올리면 SharePoint 페이지는 옛 버전으로 남습니다."
+          fi

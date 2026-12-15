@@ -103,6 +103,9 @@ function App(): React.ReactElement {
   /** 쓰는 중에 조용한 로그인이 끊겨 [다시 로그인]이 필요함(W-45) */
   const [relogin, setRelogin] = React.useState<string | undefined>();
   React.useEffect(() => (provider ? provider.onNeedLogin(() => setRelogin('로그인이 끊겼습니다. [다시 로그인]을 눌러 주세요. 쓰던 내용은 그대로 있습니다.')) : undefined), [provider]);
+  /** 채널 권한 동의 창 안내(채널에 처음 올릴 때만, R3U-3) */
+  const [consentNote, setConsentNote] = React.useState<string | undefined>();
+  React.useEffect(() => (provider ? provider.onConsentNotice(setConsentNote) : undefined), [provider]);
 
   React.useEffect(() => {
     document.body.style.background = dark ? '#1f1f1f' : '#f5f5f5';
@@ -215,6 +218,11 @@ function App(): React.ReactElement {
   };
   return (
     <>
+      {consentNote && (
+        <MessageBar messageBarType={MessageBarType.info} isMultiline onDismiss={() => setConsentNote(undefined)} dismissButtonAriaLabel="닫기">
+          {consentNote}
+        </MessageBar>
+      )}
       {relogin && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline actions={<PrimaryButton text="다시 로그인" onClick={() => void again()} />}>
           {relogin}

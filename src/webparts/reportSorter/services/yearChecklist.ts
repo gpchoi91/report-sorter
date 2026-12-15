@@ -166,7 +166,7 @@ export const YEAR_STEPS: IYearStep[] = [
     perms: 'Entra 관리 센터 › 앱 등록 › 이 앱 › API 사용 권한에서 위임 권한 추가 후 ‘관리자 동의 허용’(전역 관리자).',
     cautions: [
       '권한을 더한 뒤에는 Teams를 완전히 닫았다 다시 열어야 적용됩니다.',
-      '웹 버전(Teams 앱·웹 주소)은 로그인할 때 채널 권한 세 가지(ChannelMessage.Send·Team.ReadBasic.All·Channel.ReadBasic.All)를 함께 받습니다. 이 세 권한에 관리자 동의가 없으면 예전 권한만으로 로그인되고, 주간 계획 채널 올리기·학적변동 채널 알림·알림 채널 고르기를 쓸 때 동의 창이 뜹니다(팝업 차단에 걸리기 쉬움). Entra 관리 센터 › 앱 등록 › 이 앱 › API 사용 권한에서 세 권한에 ‘관리자 동의 허용’을 미리 해 둡니다.'
+      '웹 버전(Teams 앱·웹 주소)은 로그인 때 채널 권한을 받지 않고, 주간 계획 채널 올리기·학적변동 채널 알림·알림 채널 고르기를 쓰는 분만 그때 채널 권한 세 가지(ChannelMessage.Send·Team.ReadBasic.All·Channel.ReadBasic.All)를 받습니다. 이 세 권한에 관리자 동의가 없으면 그때 Microsoft 동의 창(영어일 수 있음)이 뜨고, ‘거절’하면 그 기능만 멈춥니다(로그인은 그대로). 배포 전에 Entra 관리 센터 › 앱 등록 › 이 앱 › API 사용 권한에서 세 권한에 ‘관리자 동의 허용’을 미리 해 두면 창이 뜨지 않습니다.'
     ]
   },
   {

@@ -26,7 +26,7 @@ export function guideText(base: string): string {
     '- 답: { "ok": true, "result": ... } 또는 { "ok": false, "error": "한국어 설명" }',
     '- 날짜는 YYYY-MM-DD(한국 시각). 요일 번호는 0=월 … 4=금.',
     '- 401에 "로그인이 만료"라고 나오면 키를 다시 만들어야 합니다(선생님께 알려 주세요). 403에 "선생님 명단에 없습니다"는 그 계정이 앱 선생님 명단에서 빠졌다는 뜻입니다.',
-    '- 504 "처리 시간이 길어 먼저 답합니다"는 작업이 서버에서 계속되는 중이라는 뜻입니다. 1~2분 뒤 **같은 요청을 그대로** 다시 보내면 두 번 하지 않고 결과를 받습니다. 쓰기 작업에 Idempotency-Key 헤더(아무 글자, 100자까지)를 붙이면 같은 값으로 다시 보낼 때 24시간 동안 같은 결과를 받습니다.',
+    '- 504 "처리 시간이 길어 먼저 답합니다"는 작업이 서버에서 계속되는 중이라는 뜻입니다. 1~2분 뒤 **같은 요청을 그대로** 다시 보내면 두 번 하지 않고 결과를 받습니다(답을 받기 전에 연결이 끊긴 쓰기도 같음). 읽기 작업의 504("처리 시간이 너무 깁니다")는 멈춘 것이니 잠시 뒤 다시 부르면 됩니다. 쓰기 작업에 Idempotency-Key 헤더(아무 글자, 100자까지)를 붙이면 같은 값으로 다시 보낼 때 24시간 동안 같은 결과를 받습니다.',
     '- 409는 이름이 겹친다는 뜻이고 error에 후보가 있습니다. 선생님께 누구인지 여쭤보고 이메일로 다시 부르세요.',
     '- send-chat, room-book처럼 보내거나 바꾸는 작업은 선생님이 원하신 내용인지 확인한 뒤 부르세요.',
     '',
@@ -115,7 +115,16 @@ const MINE_BOX = `<div class="box hide" id="minebox">
   <p class="muted">지운 키는 그 즉시 더는 쓸 수 없습니다. 피클·Claude에서 쓰던 키를 지우면 그쪽에서 다시 연결해야 합니다.</p>
   <p class="ok" id="done"></p>
 </div>`;
-const MINE_JS = `function showMine(sid){
+/**
+ * 지울 키를 부르는 말(R3U-23): 이름표가 있으면 "'이름표' 키", 없으면 "이름표 없는 키", 만든 날이 있을 때만 "(만든 날 …)".
+ * 화면 스크립트에도 같은 함수를 넣는다(KEY_NAME_JS)
+ */
+export function keyName(label: string | undefined, day: string | undefined): string {
+  return (label ? "'" + label + "' 키" : '이름표 없는 키') + (day ? '(만든 날 ' + day + ')' : '');
+}
+const KEY_NAME_JS = `function keyName(label,day){return (label?"'"+label+"' 키":'이름표 없는 키')+(day?'(만든 날 '+day+')':'')}`;
+const MINE_JS = `${KEY_NAME_JS}
+function showMine(sid){
   $('minebox').classList.remove('hide');
   var load=function(){post('/setup/mykeys',{session:sid}).then(function(r){
     if(!r.ok){$('err').textContent=r.error;return}
@@ -123,11 +132,12 @@ const MINE_JS = `function showMine(sid){
     if(!r.keys.length){var p=document.createElement('p');p.textContent='만든 키가 없습니다.';box.appendChild(p);return}
     r.keys.forEach(function(k){
       var p=document.createElement('p');
-      p.textContent=(k.label||'(이름표 없음)')+' · '+(k.role==='admin'?'관리자용':'선생님용')+(k.connector?' · Claude 커넥터':'')+' · 만든 날 '+String(k.createdAt||'').slice(0,10)+' · 마지막 사용 '+(k.lastUsedAt?String(k.lastUsedAt).slice(0,10):'기록 없음')+' ';
+      var day=String(k.createdAt||'').slice(0,10);
+      p.textContent=(k.label||'(이름표 없음)')+' · '+(k.role==='admin'?'관리자용':'선생님용')+(k.connector?' · Claude 커넥터':'')+(day?' · 만든 날 '+day:'')+' · 마지막 사용 '+(k.lastUsedAt?String(k.lastUsedAt).slice(0,10):'기록 없음')+(k.legacy?' · 예전 키(메일 주소로 찾음)':'')+' ';
       var b=document.createElement('button');b.className='alt';b.textContent='지우기';
-      var name=k.label||'이름표 없는';
-      b.onclick=function(){if(!confirm("'"+name+"' 키(만든 날 "+String(k.createdAt||'').slice(0,10)+')를 지울까요? 이 키로 연결한 피클·Claude는 다시 연결해야 합니다.'))return;b.disabled=true;$('done').textContent='';$('err').textContent='';
-        post('/setup/mykeys/revoke',{session:sid,id:k.id}).then(function(x){if(!x.ok){$('err').textContent=x.error;b.disabled=false;return}$('done').textContent="'"+name+"' 키를 지웠습니다.";load()})
+      var name=keyName(k.label,day);
+      b.onclick=function(){if(!confirm(name+'를 지울까요? 이 키로 연결한 피클·Claude는 다시 연결해야 합니다.'))return;b.disabled=true;$('done').textContent='';$('err').textContent='';
+        post('/setup/mykeys/revoke',{session:sid,id:k.id}).then(function(x){if(!x.ok){$('err').textContent=x.error;b.disabled=false;return}$('done').textContent=name+'를 지웠습니다.';load()})
           .catch(function(e){$('err').textContent=NET;b.disabled=false})};
       p.appendChild(b);box.appendChild(p);
     });

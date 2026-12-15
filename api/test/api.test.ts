@@ -13,11 +13,12 @@ import { KeyBook } from '../src/keys';
 import { API_VERSION, Limiter, clientIp, createServer } from '../src/server';
 import { createHash } from 'crypto';
 import { OPS, TEACHER_KEY_OPS, choiceArgs, opAllowed, findOp, decodeFiles, parseClass, pickHomeroom, pickStudents, reportMatrix, gridRows, UPLOAD_BODY_MAX, rosterFromLog, writableYears, checkWritableYear, ITEM_ID_RE, LIST_LIMIT_MAX } from '../src/ops';
-import { guideText, setupDoneHtml, setupHtml } from '../src/pages';
+import { guideText, keyName, setupDoneHtml, setupHtml } from '../src/pages';
 import { LOOKUP_LANES, classRoster } from '../src/classRoster';
 import type { ILogRow } from '../../src/webparts/reportSorter/services/activities';
 import { toolsOf } from '../src/mcp';
-import { DATA_ERROR_TTL_MS, GENERIC_ERROR, SETTINGS_CHECK_MS, buildCtx, dataTtl, featureOpen, forgetAppData, ICtx, needRoster, publicError } from '../src/context';
+import { API_GRAPH_LIMITS, DATA_ERROR_TTL_MS, GENERIC_ERROR, READ_LATE_MSG, SETTINGS_CHECK_MS, buildCtx, dataTtl, deadlineTokens, featureOpen, forgetAppData, ICtx, needRoster, publicError, settingsMark, withOpDeadline } from '../src/context';
+import { BASE_GRAPH_SCOPES, CHANNEL_CONSENT_NOTICE, CHANNEL_DECLINED_TEXT, CHANNEL_GRAPH_SCOPES, GRAPH_SCOPES, MsalTokenProvider, authErrorText, isDeclined } from '../../web/auth';
 import type { IAppConfig, IAppData } from '../../src/webparts/reportSorter/services/config';
 import { isoDate, isoMonth } from '../../src/webparts/reportSorter/services/dates';
 import { currentSchoolYear } from '../../src/webparts/reportSorter/services/classify';
@@ -1496,17 +1497,26 @@ test('키 맞추기(fix): 파일 목록을 읽은 뒤 새로 만든 키를 빈 �
   assert.ok(await plain.find(made!.key));
 });
 
-test('내 키 보기: 메일과 로그인 이름이 다른 분도 oid 없는 옛 키를 찾고, 찾으면 oid를 채움(R2C-11)', async () => {
+test('내 키 보기: 메일과 로그인 이름이 다른 분도 oid 없는 옛 키를 찾되, oid를 채우지 않고 예전 키로 표시(R2C-11·R3C-14)', async () => {
   const book = new KeyBook(store(), tk());
   const old = await book.create({ role: 'teacher', email: 'mail@x', name: '가상', refreshToken: 'rt' });
   await book.create({ role: 'teacher', email: 'other@x', name: '다른분', refreshToken: 'rt' });
-  assert.equal((await book.ownedBy({ email: 'upn@x', oid: 'oid-9' })).length, 0, '로그인 이름만으로는 옛 키를 못 찾음');
+  const fresh = await book.create({ role: 'teacher', email: 'mail@x', name: '가상', oid: 'oid-9', refreshToken: 'rt' });
+  assert.deepEqual((await book.ownedBy({ email: 'upn@x', oid: 'oid-9' })).map((k) => k.id), [fresh.info.id], '로그인 이름만으로는 옛 키를 못 찾음');
   const mine = await book.ownedBy({ email: 'upn@x', oid: 'oid-9', aliases: ['upn@x', 'mail@x'] });
-  assert.deepEqual(mine.map((k) => k.id), [old.info.id]);
-  assert.equal((await book.list()).find((k) => k.id === old.info.id)!.oid, 'oid-9', '목록에 oid를 채움');
-  assert.equal((await book.find(old.key))!.record.oid, 'oid-9', '기록에도 oid를 채움');
-  assert.deepEqual((await book.ownedBy({ email: 'upn@x', oid: 'oid-9' })).map((k) => k.id), [old.info.id], '다음부터는 oid로');
-  assert.equal((await book.ownedBy({ email: 'mail@x', oid: 'oid-other' })).length, 0, '다른 분 oid로는 메일이 같아도 안 보임');
+  assert.deepEqual(mine.map((k) => k.id).sort(), [old.info.id, fresh.info.id].sort());
+  assert.equal(mine.find((k) => k.id === old.info.id)!.legacy, true, '옛 키는 예전 키로 표시');
+  assert.equal(mine.find((k) => k.id === fresh.info.id)!.legacy, undefined);
+  // 찾았다고 oid를 적지 않는다: 그 메일이 나중에 다른 분께 배정돼도 먼저 들어온 분이 키를 넘겨받지 않게(R3C-14)
+  assert.equal((await book.list()).find((k) => k.id === old.info.id)!.oid, undefined, '목록에 oid를 채우지 않음');
+  assert.equal((await book.find(old.key))!.record.oid, undefined, '기록에도 oid를 채우지 않음');
+  // 같은 메일을 다시 배정받은 다른 분(oid가 다름): oid가 있는 키는 못 보고, 옛 키만 '예전 키'로 봄(넘겨받지는 않음)
+  const other = await book.ownedBy({ email: 'mail@x', oid: 'oid-other' });
+  assert.deepEqual(other.map((k) => k.id), [old.info.id]);
+  assert.equal(other[0].legacy, true);
+  assert.equal((await book.find(old.key))!.record.oid, undefined, '먼저 찾은 분의 oid가 찍히지 않음');
+  // 처음 찾은 분도 여전히 볼 수 있다(넘겨받지 않았으므로)
+  assert.ok((await book.ownedBy({ email: 'mail@x', oid: 'oid-9' })).some((k) => k.id === old.info.id));
 });
 
 test('OAuth 코드: 쓴 표시는 지우지 않아, 코드 파일이 늦게 지워져도 같은 코드로 키를 하나 더 받지 못함(R2C-9)', async () => {
@@ -1688,4 +1698,343 @@ test('키 화면 글: 연결이 끊겼을 때 영어 원문 대신 쉬운 말, �
   assert.match(done, /서버에 연결하지 못했습니다/);
   assert.match(done, /만든 날/);
   assert.doesNotMatch(done, /'[^']*: '\s*\+\s*e\b/);
+});
+
+// ── 4회차(API 캐시·한도·키·웹 로그인) ──
+
+test('앱 자료: 1분 확인은 누구의 요청이든 모든 분의 옛 자료를 버리고, 권한 명단 판(담당자 빼기)도 본다(R3C-4·R3F-10)', async () => {
+  const realNow = Date.now;
+  let now = 9_000_000;
+  Date.now = () => now;
+  const loads: string[] = [];
+  let current = 'a';
+  let features: Record<string, unknown> = { rooms: { mode: 'all' } };
+  let tag = 'e:1';
+  let tagReads = 0;
+  const dataOf = (who: string): IAppData =>
+    ({ settings: { features }, students: [], homerooms: [], settingsLoc: { driveId: 'd' }, me: { id: who, displayName: who, userPrincipalName: `${who}@x`, mail: `${who}@x` } }) as unknown as IAppData;
+  const parts = {
+    load: async (): Promise<IAppData> => {
+      loads.push(current);
+      // c를 읽는 사이 권한 명단이 바뀜(읽기 전에 본 판으로 적혀 다음 확인에서 버려져야 함)
+      if (current === 'c') tag = 'e:3';
+      return dataOf(current);
+    },
+    peek: async (): Promise<IAppData['settings']> => ({ features }) as unknown as IAppData['settings'],
+    reinit: async (): Promise<void> => undefined,
+    roleTag: async (): Promise<string> => {
+      tagReads++;
+      return tag;
+    }
+  };
+  const ctxOf = (who: string): Promise<ICtx> => {
+    current = who;
+    return buildCtx('teacher', who, { getToken: async () => 't' } as never, {} as IAppConfig, parts);
+  };
+  try {
+    forgetAppData();
+    await ctxOf('a');
+    await ctxOf('b');
+    assert.deepEqual(loads, ['a', 'b']);
+    // 담당자에서 뺌: 설정 파일은 그대로이고 권한 명단 판만 바뀜
+    tag = 'e:2';
+    now += SETTINGS_CHECK_MS + 1;
+    await ctxOf('b');
+    assert.deepEqual(loads, ['a', 'b', 'b'], '권한 명단이 바뀌어 다시 읽음');
+    // a의 옛 자료도 함께 버려졌다(전에는 a 자신의 요청이 확인할 때까지 최대 10분 남았음)
+    now += 1000;
+    await ctxOf('a');
+    assert.deepEqual(loads, ['a', 'b', 'b', 'a'], 'b의 요청이 본 변화로 a의 자료도 다시 읽음');
+    await ctxOf('a');
+    await ctxOf('b');
+    assert.equal(loads.length, 4, '그대로면 다시 읽지 않음');
+    // 기능을 끔: b의 요청이 확인해도 a 것까지 버림
+    features = { rooms: { mode: 'admin' } };
+    now += SETTINGS_CHECK_MS + 1;
+    await ctxOf('b');
+    const ca = await ctxOf('a');
+    assert.deepEqual(loads.slice(4), ['b', 'a']);
+    assert.equal(featureOpen(ca, 'rooms'), false, 'a에게도 꺼진 기능');
+    // 읽는 사이 명단이 바뀐 c: 읽기 전 판으로 적혀, 다음 확인에서 다시 읽는다
+    await ctxOf('c');
+    assert.equal(loads[loads.length - 1], 'c');
+    const n = loads.length;
+    now += SETTINGS_CHECK_MS + 1;
+    await ctxOf('c');
+    assert.equal(loads.length, n + 1, '읽는 사이 바뀐 명단을 다음 확인에서 잡음');
+    assert.ok(tagReads > 0);
+  } finally {
+    Date.now = realNow;
+    forgetAppData();
+  }
+});
+
+test('앱 자료: 권한 명단 판을 못 읽어도 요청마다 다시 읽지 않음, 표시값은 누구나 쓰는 칸(요청·고친 기록)을 빼고 봄(R3C-4)', async () => {
+  const realNow = Date.now;
+  let now = 12_000_000;
+  Date.now = () => now;
+  let loads = 0;
+  const data = { settings: { features: {} }, students: [], homerooms: [], settingsLoc: { driveId: 'd' }, me: { id: 'u', displayName: 'u', mail: 'u@x' } } as unknown as IAppData;
+  const parts = {
+    load: async (): Promise<IAppData> => {
+      loads++;
+      return data;
+    },
+    peek: async (): Promise<IAppData['settings']> => data.settings,
+    reinit: async (): Promise<void> => undefined,
+    roleTag: async (): Promise<string> => {
+      throw new Error('잠깐 못 읽음');
+    }
+  };
+  try {
+    forgetAppData();
+    await buildCtx('teacher', 'u', { getToken: async () => 't' } as never, {} as IAppConfig, parts);
+    now += 1000;
+    await buildCtx('teacher', 'u', { getToken: async () => 't' } as never, {} as IAppConfig, parts);
+    now += SETTINGS_CHECK_MS + 1;
+    await buildCtx('teacher', 'u', { getToken: async () => 't' } as never, {} as IAppConfig, parts);
+    assert.equal(loads, 1);
+  } finally {
+    Date.now = realNow;
+    forgetAppData();
+  }
+  const base = { features: { rooms: { mode: 'all' } } } as unknown as IAppData['settings'];
+  assert.equal(settingsMark({ ...base, roleRequests: [{ by: 'x' }], changes: { a: { by: 'x', at: 't' } } } as never, 'e:1'), settingsMark(base, 'e:1'));
+  assert.notEqual(settingsMark(base, 'e:1'), settingsMark(base, 'e:2'), '권한 명단 판이 다르면 다름');
+  assert.notEqual(settingsMark(base, 'e:1'), settingsMark({ ...base, deptGroups: [] } as never, 'e:1'), '부서 같은 권한 칸이 바뀌면 다름');
+});
+
+test('Graph 한도: API는 작업 시간 한도(200초)·앞단(230초) 안에 끝나는 짧은 한도를 쓴다(R3C-5·R3F-7)', async () => {
+  const L = API_GRAPH_LIMITS;
+  assert.ok(L.requestMs <= 60_000);
+  assert.ok(L.maxWaitSec <= 30);
+  assert.ok(L.throttleBudgetSec <= 90);
+  // 호출 하나가 가장 오래 걸리는 경우(요청 과다 대기 합 + 마지막 시도의 응답 기다림)도 200초보다 짧다
+  assert.ok(L.throttleBudgetSec * 1000 + L.requestMs < 200_000);
+  try {
+    forgetAppData();
+    const data = { settings: {}, students: [], homerooms: [], settingsLoc: {}, me: { id: 'u', displayName: 'u' } } as unknown as IAppData;
+    const c = await buildCtx('teacher', 'lim', { getToken: async () => 't' } as never, {} as IAppConfig, { load: async () => data, peek: async () => undefined, reinit: async () => undefined });
+    assert.deepEqual(c.graph.limits, API_GRAPH_LIMITS);
+  } finally {
+    forgetAppData();
+  }
+});
+
+test('읽기 작업 시간 한도: 한도가 지나면 다음 Graph 호출부터 멈추고, 쓰기·작업 밖에서는 멈추지 않음(R3F-7)', async () => {
+  const realNow = Date.now;
+  const realFetch = globalThis.fetch;
+  let now = 1_000;
+  Date.now = () => now;
+  let fetched = 0;
+  // 진짜 Microsoft로 나가지 않게
+  globalThis.fetch = (async () => {
+    fetched++;
+    throw new Error('시험에서는 보내지 않음');
+  }) as typeof fetch;
+  const t = deadlineTokens({ getToken: async () => 't', getTokenFor: async () => 'f', getTokenSilentFor: async () => 's' });
+  const is504 = (e: unknown): boolean => (e as { status?: number }).status === 504 && (e as Error).message === READ_LATE_MSG;
+  try {
+    assert.equal(await withOpDeadline(now + 100, async () => t.getToken('x')), 't');
+    // 줄에서 기다리다 이미 넘긴 작업은 시작하지 않음
+    let ran = false;
+    await assert.rejects(
+      withOpDeadline(now - 1, async () => {
+        ran = true;
+      }),
+      is504
+    );
+    assert.equal(ran, false);
+    // 작업 중에 한도가 지나면 다음 토큰(= 다음 Graph 호출)에서 멈춤
+    await assert.rejects(
+      withOpDeadline(now + 100, async () => {
+        now += 200;
+        await t.getTokenFor!(['x']);
+      }),
+      is504
+    );
+    await assert.rejects(
+      withOpDeadline(now + 100, async () => {
+        now += 200;
+        // 앱 서비스가 앞 요청에서 들고 있는 Graph도 지금 작업의 한도를 본다
+        const g = new (await import('../../src/webparts/reportSorter/services/graph')).Graph(t);
+        await g.call('GET', '/me');
+      }),
+      is504
+    );
+    assert.equal(fetched, 0, '한도가 지난 뒤에는 Microsoft로 보내지 않음');
+    // 쓰기 작업(한도 없음)과 작업 밖
+    assert.equal(
+      await withOpDeadline(undefined, async () => {
+        now += 1e9;
+        return t.getTokenSilentFor!(['x']);
+      }),
+      's'
+    );
+    assert.equal(await t.getToken('x'), 't');
+  } finally {
+    Date.now = realNow;
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('진짜 작업 경로: 줄에서 기다리다 시간 한도를 넘긴 읽기는 하지 않고 504(R3F-7)', async () => {
+  const state = { admin: false, roster: true };
+  const hooks = realPathHooks(state);
+  let ctxCalls = 0;
+  const inner = hooks.ctxFor!;
+  hooks.ctxFor = async (role, who, tokens) => {
+    ctxCalls++;
+    await new Promise((r) => setTimeout(r, 120));
+    return inner(role, who, tokens);
+  };
+  const saved = process.env.RS_OP_TIMEOUT_MS;
+  await serve(hooks, async (base) => {
+    const t = String((await browserLogin(base, { label: '피클' })).key);
+    process.env.RS_OP_TIMEOUT_MS = '60';
+    try {
+      const [a, b] = await Promise.all([getOp(base, t, 'me'), getOp(base, t, 'me')]);
+      assert.equal(a.status, 504);
+      assert.equal(b.status, 504);
+      // 앞 요청이 끝난 뒤 뒤 요청은 이미 한도가 지나 시작하지 않음
+      await new Promise((r) => setTimeout(r, 200));
+      assert.equal(ctxCalls, 1, '줄에서 한도를 넘긴 읽기는 앱 자료를 읽지 않음');
+    } finally {
+      if (saved === undefined) delete process.env.RS_OP_TIMEOUT_MS;
+      else process.env.RS_OP_TIMEOUT_MS = saved;
+    }
+  });
+});
+
+test('같은 쓰기 다시 보내기: 답을 받기 전에 연결이 끊긴 요청도 다시 보내면 앞 결과를 한 번 받음(채팅이 두 번 가지 않게, R3C-5)', async () => {
+  let n = 0;
+  await serve(
+    {
+      runOp: async (_r, _h, op) => {
+        if (op === 'send-chat') {
+          n++;
+          const mine = n;
+          await new Promise((r) => setTimeout(r, 150));
+          return { n: mine };
+        }
+        return {};
+      }
+    },
+    async (base, book) => {
+      const { key } = await book.create({ role: 'teacher', email: 'me@x', name: '가상선생', refreshToken: 'rt' });
+      const body = { to: ['a@x'], text: '안녕' };
+      // 부르는 쪽(피클·Claude)의 시간 제한이 서버보다 짧아 먼저 끊음
+      const ac = new AbortController();
+      const first = fetch(`${base}/v1/ops/send-chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
+        body: JSON.stringify(body),
+        signal: ac.signal
+      }).catch(() => undefined);
+      await new Promise((r) => setTimeout(r, 40));
+      ac.abort();
+      await first;
+      await new Promise((r) => setTimeout(r, 200));
+      assert.equal(n, 1);
+      const again = await j(post(`${base}/v1/ops/send-chat`, body, key));
+      assert.equal(again.status, 200);
+      assert.deepEqual(again.body.result, { n: 1 }, '새로 보내지 않고 앞 결과');
+      assert.equal(n, 1);
+      // 앞 결과는 한 번만: 그 뒤 같은 값은 일부러 보낸 새 요청
+      await j(post(`${base}/v1/ops/send-chat`, body, key));
+      assert.equal(n, 2);
+    }
+  );
+});
+
+test('키 지우기 글: 이름표·만든 날이 없어도 자연스럽게(R3U-23)', () => {
+  assert.equal(keyName(undefined, ''), '이름표 없는 키');
+  assert.equal(keyName('', '2026-03-02'), '이름표 없는 키(만든 날 2026-03-02)');
+  assert.equal(keyName('피클', '2026-03-02'), "'피클' 키(만든 날 2026-03-02)");
+  assert.equal(keyName('피클', undefined), "'피클' 키");
+  const done = setupDoneHtml(false, { manage: 'm1' });
+  assert.doesNotMatch(done, /이름표 없는'/);
+  assert.match(done, /function keyName/);
+  assert.match(done, /예전 키\(메일 주소로 찾음\)/);
+  // 화면 스크립트의 keyName이 서버의 keyName과 같은 결과
+  const js = /function keyName\(label,day\)\{[^\n]*?\}(?=\n)/.exec(done);
+  assert.ok(js);
+  const fn = new Function(`${js![0]}; return keyName;`)() as (l?: string, d?: string) => string;
+  for (const [l, d] of [[undefined, ''], ['', '2026-03-02'], ['피클', '2026-03-02'], ['피클', undefined]] as [string | undefined, string | undefined][]) assert.equal(fn(l, d), keyName(l, d));
+});
+
+/** 웹 로그인 시험용 가짜 MSAL(로그인·동의 창을 흉내만 냄) */
+function fakePca(o: { declineChannel?: string; channelConsented?: boolean }) {
+  const calls: { kind: string; scopes: string[] }[] = [];
+  const account = { username: 'me@x' };
+  const has = (scopes: string[]): boolean => scopes.every((x) => BASE_GRAPH_SCOPES.indexOf(x) >= 0 || !!o.channelConsented);
+  const pca = {
+    getAccount: () => null,
+    getActiveAccount: () => null,
+    getAllAccounts: () => [],
+    setActiveAccount: () => undefined,
+    loginPopup: async (r: { scopes: string[] }) => {
+      calls.push({ kind: 'login', scopes: r.scopes });
+      // 관리자 동의가 없는 학교에서 채널 권한까지 청하면 선생님이 '거절'할 수 있음
+      if (r.scopes.some((x) => CHANNEL_GRAPH_SCOPES.indexOf(x) >= 0) && o.declineChannel) throw Object.assign(new Error(o.declineChannel), { errorCode: o.declineChannel });
+      return { accessToken: 'a', account };
+    },
+    acquireTokenPopup: async (r: { scopes: string[] }) => {
+      calls.push({ kind: 'popup', scopes: r.scopes });
+      if (r.scopes.some((x) => CHANNEL_GRAPH_SCOPES.indexOf(x) >= 0) && o.declineChannel) throw Object.assign(new Error(`${o.declineChannel}: declined`), { errorCode: o.declineChannel });
+      return { accessToken: 'p', account };
+    },
+    acquireTokenSilent: async (r: { scopes: string[] }) => {
+      calls.push({ kind: 'silent', scopes: r.scopes });
+      if (!has(r.scopes)) throw Object.assign(new Error('consent_required'), { errorCode: 'consent_required' });
+      return { accessToken: 's', account };
+    },
+    ssoSilent: async (r: { scopes: string[] }) => {
+      calls.push({ kind: 'sso', scopes: r.scopes });
+      return { accessToken: 'o', account };
+    }
+  };
+  return { pca, calls };
+}
+
+test('웹 로그인: 채널 권한은 로그인 때 받지 않고, 채널을 쓸 때만 안내 뒤 받으며, 거절해도 로그인은 그대로(R3U-3·R3F-8)', async () => {
+  assert.deepEqual(GRAPH_SCOPES, BASE_GRAPH_SCOPES);
+  CHANNEL_GRAPH_SCOPES.forEach((x) => assert.equal(GRAPH_SCOPES.indexOf(x), -1));
+  for (const code of ['AADSTS65004', 'access_denied', 'user_cancelled']) {
+    const { pca, calls } = fakePca({ declineChannel: code });
+    const p = new (MsalTokenProvider as unknown as new (pca: unknown, hint?: string, teams?: boolean) => MsalTokenProvider)(pca);
+    const notes: (string | undefined)[] = [];
+    p.onConsentNotice((t) => notes.push(t));
+    // 로그인: 채널 권한을 청하지 않아 거절할 일이 없음
+    await p.login();
+    assert.ok(p.signedIn);
+    assert.deepEqual(calls[0].scopes, BASE_GRAPH_SCOPES);
+    // 보통 호출도 채널 권한 없이 조용히
+    assert.equal(await p.getToken(), 's');
+    assert.ok(calls.filter((c) => c.kind === 'silent').every((c) => c.scopes.every((x) => CHANNEL_GRAPH_SCOPES.indexOf(x) < 0)));
+    // 채널에 올릴 때: 안내 막대 → 동의 창 → 거절이면 그 기능만 멈추고 알기 쉬운 글
+    let err: (Error & { status?: number }) | undefined;
+    try {
+      await p.getTokenFor(CHANNEL_GRAPH_SCOPES);
+    } catch (e) {
+      err = e as Error & { status?: number };
+    }
+    assert.ok(err, code);
+    assert.deepEqual(notes, [CHANNEL_CONSENT_NOTICE, undefined], '창 앞에 안내, 끝나면 닫음');
+    assert.ok(p.signedIn, '거절해도 로그인은 그대로');
+    assert.equal(await p.getToken(), 's', '거절 뒤에도 다른 기능은 그대로');
+    assert.ok(isDeclined({ errorCode: code }));
+    assert.equal(err!.message, CHANNEL_DECLINED_TEXT);
+    assert.equal(err!.status, undefined, "403을 붙이지 않음(화면이 '팀 구성원 확인'으로 잘못 안내하지 않게)");
+  }
+  // 관리자가 미리 동의한 학교: 창·안내 없이 조용히
+  const ok = fakePca({ channelConsented: true });
+  const p2 = new (MsalTokenProvider as unknown as new (pca: unknown) => MsalTokenProvider)(ok.pca);
+  const notes2: (string | undefined)[] = [];
+  p2.onConsentNotice((t) => notes2.push(t));
+  await p2.login();
+  assert.equal(await p2.getTokenFor(CHANNEL_GRAPH_SCOPES), 's');
+  assert.deepEqual(notes2, []);
+  assert.equal(ok.calls.filter((c) => c.kind === 'popup').length, 0);
+  assert.match(authErrorText({ errorCode: 'AADSTS65004' }), /'동의'를 누르지 않아/);
 });

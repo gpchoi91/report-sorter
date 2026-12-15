@@ -81,13 +81,13 @@ export class KeyBook {
    * 한 사람의 키(키 만들기 화면의 '내 키 보기·지우기'). Microsoft 계정 id(oid)가 같거나, oid가 없는 옛 줄은 이메일이 같으면.
    * 키의 이메일은 '메일(없으면 로그인 이름)'이고 로그인 화면에서 아는 것은 로그인 이름(UPN)일 수 있어,
    * 둘이 다른 분도 옛 키를 찾게 aliases(메일·로그인 이름)까지 맞춰 본다(R2C-11).
-   * 옛 줄이 이메일로 맞고 지금 oid를 알면 그 키 기록·목록에 oid를 채워 둔다(다음부터는 oid로 찾음).
+   * oid가 없는 옛 줄에는 oid를 채우지 않는다(R3C-14): 그 메일이 나중에 다른 분께 다시 배정되면 먼저 들어온 분의 oid가 찍혀
+   * 키를 넘겨받게 되기 때문. 이런 줄은 legacy로 표시해 화면에 '예전 키(메일로 찾음)'로 보인다.
    */
-  public async ownedBy(who: { email: string; oid?: string; aliases?: string[] }): Promise<(IKeyInfo & { hash: string })[]> {
+  public async ownedBy(who: { email: string; oid?: string; aliases?: string[] }): Promise<(IKeyInfo & { hash: string; legacy?: boolean })[]> {
     const mails = [who.email].concat(who.aliases || []).map((x) => String(x || '').trim().toLowerCase()).filter((x) => !!x);
     const rows = await this.listWithUse();
-    const out: (IKeyInfo & { hash: string })[] = [];
-    const fill: string[] = [];
+    const out: (IKeyInfo & { hash: string; legacy?: boolean })[] = [];
     for (const r of rows) {
       let oid = r.oid;
       if (!oid) {
@@ -98,22 +98,11 @@ export class KeyBook {
           oid = undefined;
         }
       }
-      if (who.oid && oid) {
-        if (oid === who.oid) out.push(r);
-      } else if (mails.indexOf(r.email.toLowerCase()) >= 0) {
-        out.push(who.oid ? { ...r, oid: who.oid } : r);
-        if (who.oid && !oid) fill.push(r.hash);
-      }
-    }
-    if (fill.length && who.oid) {
-      const id = who.oid;
-      // 채우지 못해도 찾기는 그대로 된다
-      try {
-        for (const h of fill) await this.updateRecord(h, (x) => (x.oid ? undefined : { ...x, oid: id }));
-        await this.updateIndex((list) => list.map((k) => (fill.indexOf(k.hash) >= 0 && !k.oid ? { ...k, oid: id } : k)));
-      } catch {
-        // 다음에 다시
-      }
+      if (oid) {
+        if (who.oid && oid === who.oid) out.push(r);
+        // oid가 있는 키는 oid로만(메일이 같아도 다른 분일 수 있음). 이쪽 oid를 모를 때만 메일로
+        else if (!who.oid && mails.indexOf(r.email.toLowerCase()) >= 0) out.push(r);
+      } else if (mails.indexOf(r.email.toLowerCase()) >= 0) out.push({ ...r, legacy: true });
     }
     return out;
   }

@@ -88,15 +88,15 @@ export function handoverFacts(o: IHandoverFactsInput): { label: string; value: s
     },
     {
       label: '소스와 배포',
-      value: 'GitHub 저장소 gpchoi91/report-sorter. main에 올리면 테스트 주소에 반영, 운영은 GitHub › Actions › ‘운영 배포 / 되돌리기’로 올리고 되돌림(API도 기본으로 같은 커밋으로 함께 올라감. ‘API 서버(피클·Claude 연결)는 그대로 두기’는 켜지 않음). SharePoint 앱(sppkg)은 운영 배포한 날 같은 버전을 앱 카탈로그에 손으로 올림. 웹 배포는 바로 앞 배포의 화면 조각(assets)을 한 번 더 남겨 열어 둔 창이 깨지지 않게 함. API(피클·Claude 연결) 운영 배포는 main에서만, rs-api 환경 승인자가 승인해야 올라감. API 시험은 테스트 함수 앱(저장소 변수 AZURE_FUNCTIONAPP_NAME_TEST·AZURE_API_URL_TEST, 시험 키 비밀값 RS_SMOKE_KEY_TEST)에 test로 올려서 하고, 없으면 내 컴퓨터에서 RS_APP_ENV=test로 함. 배포 앱 daejin-rs-api-deploy(비밀번호 없는 페더레이션 로그인, 비밀값 AZURE_CLIENT_ID·AZURE_TENANT_ID·AZURE_SUBSCRIPTION_ID)'
+      value: 'GitHub 저장소 gpchoi91/report-sorter. main에 올리면 테스트 주소에 반영, 운영은 GitHub › Actions › ‘운영 배포 / 되돌리기’로 올리고 되돌림(API도 기본으로 같은 커밋으로 함께 올라감. ‘API 서버(피클·Claude 연결)는 그대로 두기’는 켜지 않음). SharePoint 앱(sppkg)은 운영 배포한 날 같은 버전을 앱 카탈로그에 손으로 올림(안 올리면 SharePoint 페이지는 옛 버전으로 남고 앱이 따로 알리지 않음: 운영 배포 실행 요약에 나온 sppkg 버전과 앱 카탈로그의 버전 칸이 같은지 확인). 웹 배포는 바로 앞 배포의 화면 조각(assets)을 한 번 더 남겨 열어 둔 창이 깨지지 않게 함. API(피클·Claude 연결) 운영 배포는 main에서만, rs-api 환경 승인자가 승인해야 올라감. API 시험은 테스트 함수 앱(저장소 변수 AZURE_FUNCTIONAPP_NAME_TEST·AZURE_API_URL_TEST, 시험 키 비밀값 RS_SMOKE_KEY_TEST)에 test로 올려서 하고, 없으면 내 컴퓨터에서 RS_APP_ENV=test로 함. 배포 앱 daejin-rs-api-deploy(비밀번호 없는 페더레이션 로그인, 비밀값 AZURE_CLIENT_ID·AZURE_TENANT_ID·AZURE_SUBSCRIPTION_ID)'
     },
     {
       label: 'API 서버(피클·Claude 연결)',
-      value: 'Azure 함수 앱 daejin-rs-api(리소스 그룹 rs-report-sorter, 키 기록은 Blob ‘rs-api’ 컨테이너). 함수 앱 설정 RS_TOKEN_KEY는 바꾸지 않음(바꾸면 모든 키가 못 쓰게 됨), TZ=Asia/Seoul, RS_APP_ENV=production. 떠나는 분의 키는 /setup ‘내 키 보기·지우기’나 관리자용 키 admin-key-revoke로 지움. 최근 쓴 선생님 몇 분(기본 16명, 함수 앱 설정 RS_DATA_CACHE_PEOPLE)의 앱 자료를 10분 동안 들고 쓰고, 기능 켜기·끄기·특별실 설정은 1분마다 다시 봄. 남의 특별실 예약 취소는 관리자용 키+앱 관리자만(예약한 분께 채팅 알림). 소유자(IAM): (인계할 때 손으로 적기)'
+      value: 'Azure 함수 앱 daejin-rs-api(리소스 그룹 rs-report-sorter, 키 기록은 Blob ‘rs-api’ 컨테이너). 함수 앱 설정 RS_TOKEN_KEY는 바꾸지 않음(바꾸면 모든 키가 못 쓰게 됨), TZ=Asia/Seoul, RS_APP_ENV=production. 떠나는 분의 키는 /setup ‘내 키 보기·지우기’나 관리자용 키 admin-key-revoke로 지움. 최근 쓴 선생님 몇 분(기본 16명, 함수 앱 설정 RS_DATA_CACHE_PEOPLE)의 앱 자료를 10분 동안 들고 쓰고, 기능 켜기·끄기·특별실 설정과 관리자·담당자 명단(권한 명단 판)은 1분마다 다시 봄(바뀌면 모든 분 자료를 새로 읽음). 남의 특별실 예약 취소는 관리자용 키+앱 관리자만(예약한 분께 채팅 알림). 소유자(IAM): (인계할 때 손으로 적기)'
     },
     {
       label: '기본 관리자(잠김 대비)',
-      value: `소스 config.ts의 feedbackEmail(${o.feedbackEmail || '없음'}). 권한 명단 파일이 없거나 믿을 수 없을 때도 이 계정은 관리자이고, 명단을 다시 저장할 수 있는 사람도 이 계정뿐입니다. 넘기는 순서: ① 지금 기본 관리자가 담당자·권한 맨 위 ‘다음 기본 관리자 정하기’ ② 새 분이 ‘기본 관리자 인수 확인’ ③ 소스를 새 메일로 고쳐 다시 배포(웹·SharePoint 앱·API)하고 실행기 자동 작업을 다시 저장. 지금 기본 관리자 계정을 이미 쓸 수 없으면 ③ 뒤 새 기본 관리자가 담당자·권한에서 명단을 확인하고 ‘명단 옮기기 확인’(또는 다시 만들기)을 누름`
+      value: `소스 config.ts의 feedbackEmail(${o.feedbackEmail || '없음'}). 권한 명단 파일이 없거나 믿을 수 없을 때도 이 계정은 관리자이고, 명단을 다시 저장할 수 있는 사람도 이 계정뿐입니다. 넘기는 순서: ① 지금 기본 관리자가 담당자·권한 맨 위 ‘다음 기본 관리자 정하기’ ② 새 분이 앱에서 ‘기본 관리자 인수 확인’을 누름(지정한 뒤에 눌러야 함. 지정 전에 새 분이 저장한 판은 세지 않음) ③ ‘인수 확인을 마쳤습니다’가 보인 뒤 소스를 새 메일로 고쳐 다시 배포(웹·SharePoint 앱 sppkg·API)하고 실행기 자동 작업을 다시 저장 ④ 배포한 날 새 기본 관리자가 담당자·권한 화면을 열어 명단이 그대로인지 보고, ‘명단 다시 저장’이 보이면 누름. ①~③ 사이에는 옛 기본 관리자가 명단을 고치지 않음(고쳤으면 ②를 다시). 지금 기본 관리자 계정을 이미 쓸 수 없으면 ③ 뒤 새 기본 관리자가 담당자·권한에서 명단을 확인하고 ‘명단 옮기기 확인’(또는 다시 만들기)을 누름`
     },
     {
       label: '예약 알림 흐름(Power Automate)',
