@@ -558,6 +558,70 @@ async function linkSchedule(d: IRunnerDeps, c: IRunnerConfig, k: TaskKey, rand?:
   });
 }
 
+/** 예전 SharePoint 페이지(앱 2.3.6)가 올리는 실행 프로그램 버전(R8F-2) */
+export const OLD_PAGE_RUNBOOK_VERSION = 11;
+/**
+ * 이 앱이 마지막으로 실행기를 준비·저장한 기록(R8F-2). 예전 페이지(2.3.6)는 이 파일을 모르므로 건드리지 않는다.
+ * '실행기 자동 작업.json'은 예전 페이지도 같은 이름으로 덮어써서, 둘을 견주어 예전 페이지가 실행기를 다시 준비·저장했는지 안다
+ */
+export const RUNNER_MARK_FILE = `${CENTER_FOLDER}/실행기 준비 기록.json`;
+export interface IRunnerMark {
+  /** 이 앱이 마지막으로 올린(준비한) 실행 프로그램 버전 */
+  runbookVersion: number;
+  /** 그때 저장한 '실행기 자동 작업.json'의 savedAt(이 앱이 저장한 것인지 알아보는 표) */
+  savedAt?: string;
+}
+export function cleanRunnerMark(x: unknown): IRunnerMark | undefined {
+  const o = (x && typeof x === 'object' ? x : {}) as Partial<IRunnerMark>;
+  if (typeof o.runbookVersion !== 'number' || !(o.runbookVersion > 0)) return undefined;
+  return { runbookVersion: o.runbookVersion, ...(typeof o.savedAt === 'string' && o.savedAt ? { savedAt: o.savedAt } : {}) };
+}
+/** 저장한 설정으로 남길 기록: 준비할 때는 그 버전, 저장만 할 때는 앞 기록의 버전을 넘지 않게 */
+export function runnerMarkOf(tc: ITaskConfig, prev?: IRunnerMark): IRunnerMark | undefined {
+  const v = Math.max(tc.runbookVersion || 0, prev ? prev.runbookVersion : 0);
+  return v > 0 ? { runbookVersion: v, ...(tc.savedAt ? { savedAt: tc.savedAt } : {}) } : undefined;
+}
+
+/**
+ * 예전 SharePoint 페이지(2.3.6)가 실행기를 다시 준비(실행 프로그램을 v11로 내림)하거나 설정을 저장했는지 알아본다(R8F-2).
+ * saved: '실행기 자동 작업.json', mark: 이 앱의 준비 기록, published: Azure에 올라가 있는 실행 프로그램 버전(읽지 못하면 undefined, 없으면 0),
+ * defAdmin: 이 앱이 실행기에 적는 기본 관리자(예전 페이지는 이 값을 지운다). 알아낸 것이 없으면 undefined
+ */
+export function runnerDowngradeText(
+  saved: ITaskConfig | undefined,
+  mark: IRunnerMark | undefined,
+  published?: number,
+  defAdmin?: string,
+  current: number = GRAPH_RUNBOOK_VERSION
+): string | undefined {
+  const sv = saved ? saved.runbookVersion || 0 : 0;
+  const want = Math.max(mark ? mark.runbookVersion : 0, sv);
+  let why = '';
+  let low = 0;
+  if (published && published < want && published < current) {
+    why = `Azure에 올라가 있는 실행 프로그램이 v${published}로, ${mark && mark.runbookVersion >= want ? '이 앱이 마지막으로 준비한' : '저장된 설정의'} v${want}보다 낮습니다`;
+    low = published;
+  } else if (saved && mark && sv < mark.runbookVersion) {
+    why = `실행기 설정의 실행 프로그램이 v${sv || '?'}로, 이 앱이 마지막으로 준비한 v${mark.runbookVersion}보다 낮습니다`;
+    low = sv;
+  } else if (saved && mark && mark.savedAt && saved.savedAt !== mark.savedAt) {
+    why = '이 앱이 마지막으로 저장한 뒤에 다른 곳에서 실행기 설정을 다시 저장했습니다';
+  } else if (saved && !mark && sv > OLD_PAGE_RUNBOOK_VERSION && !saved.defAdmin && !!defAdmin) {
+    why = '실행기 설정에 이 앱이 적는 기본 관리자가 빠져 있습니다';
+  } else return undefined;
+  const who = saved && saved.savedBy ? ` 실행기 설정을 마지막으로 저장한 분: ${saved.savedBy}.` : '';
+  const risk =
+    low && low < ROLE_SAFE_RUNBOOK_VERSION
+      ? ' 예전 실행 프로그램은 관리자 기록 폴더에서 예전 설정 명단에 없는 관리자·담당자를 빼고, 새 버전의 보호 장치(권한 명단 확인, 학적 학년도·옛 학생 파일 막기 등)가 없습니다.'
+      : ' 예전 페이지는 관리자 명단·학생 파일을 예전 방식으로 실행기에 적습니다.';
+  return (
+    `예전 SharePoint 페이지(앱 2.3.6)에서 실행기를 다시 준비하거나 저장한 것으로 보입니다: ${why}.${who}${risk}` +
+    ` Azure 구독 소유자이면서 전역 관리자인 계정으로 이 앱의 ⚙️ 관리 › 실행기 자동 작업에서 '자동 작업 다시 준비하기'를 눌러 주세요(누르면 저장까지 됩니다).` +
+    ` 예전 SharePoint 페이지의 실행기 화면은 쓰지 마세요. 그 화면에서 '다시 준비하기'를 누르면 실행 프로그램이 다시 v${OLD_PAGE_RUNBOOK_VERSION}로 내려갑니다.`
+  );
+}
+
+
 // ---------------------------------------------------------------- 설정(구독 소유자 + 전역 관리자, 한 번)
 
 export async function writeTaskVariable(d: IRunnerDeps, c: IRunnerConfig, tc: ITaskConfig): Promise<void> {

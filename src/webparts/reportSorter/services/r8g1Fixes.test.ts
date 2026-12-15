@@ -2,12 +2,18 @@
  * 8회차 g1 고침 시험(가짜 이름·가짜 SharePoint·가짜 Graph만 씀. 실제 학교 시스템에는 보내지 않는다)
  *  - R8C-1·R8F-1 학생 정보 파일: '모두 맞춤' 표시(classes)는 처음 맞춤이 건너뛴 것 없이 끝났을 때만.
  *    그 전에는 마친 학년도(classYears)·남은 파일(classPending)만 적어, 건너뛴 파일은 다음에도 '처음'(손 공유로 두고 알림)
+ *  - R8F-2 예전 SharePoint 페이지가 실행기를 다시 준비(v11로 내림)·저장했는지 알아보기
+ *  - R8F-3 예전 학생 파일이 통합 자료로 바꾼 뒤에 고쳐졌는지 알아보기(이름·고친 때만 읽음)
  *  - R8C-2 successorSetter: 판 내용으로만 찾은 앞 기본 관리자는 저절로 쓰지 않고 후보(guess)로, 지정 구간이 둘 이상이면 모름
  */
 import * as store from './store';
 import { ICenterFolderDeps } from './centerFolder';
 import { IGrantStore, grantStore, lockAllClassFiles, lockClassFiles } from './classFileLock';
-import { Graph } from './graph';
+import { Graph, IDriveItem } from './graph';
+import { GRAPH_RUNBOOK_VERSION } from './graphRunbook';
+import { OLD_PAGE_RUNBOOK_VERSION, cleanRunnerMark, cleanTaskConfig, runnerDowngradeText, runnerMarkOf } from './graphRunner';
+import { DEFAULT_CONFIG, IAppSettings } from './config';
+import { LEGACY_STUDENT_PATH, LEGACY_SWITCH_AT, findLegacyEdits, legacyEditText, legacyEditsOf } from './legacyWatch';
 import { IRoleRecord, IRoleVersion, handoverFields, handoverGuessText, handoverState, successorSetter } from './adminRecord';
 
 const status = (s: number): Error => Object.assign(new Error(`e${s}`), { status: s });
@@ -326,5 +332,138 @@ describe('R8C-2 앞 기본 관리자: 판 내용으로만 찾은 분은 저절�
     expect(t).toContain('관리자C(admin-c@x)');
     expect(t).toContain('저절로 적지 않았습니다');
     expect(t).toContain("'앞 기본 관리자로 적기'");
+  });
+});
+
+// ---------------------------------------------------------------- R8F-2 예전 페이지가 실행기를 다시 준비·저장했는지
+
+describe('R8F-2 runnerDowngradeText', () => {
+  const cfg = (o: Record<string, unknown>): ReturnType<typeof cleanTaskConfig> =>
+    cleanTaskConfig({ admins: ['a@x'], driveId: 'D', adminFolderId: 'A', savedBy: '관리자A', ...o });
+  const NEW = GRAPH_RUNBOOK_VERSION;
+  const ours = cfg({ runbookVersion: NEW, defAdmin: 'a@x', savedAt: '2026-12-16T01:00:00Z' });
+  const mark = { runbookVersion: NEW, savedAt: '2026-12-16T01:00:00Z' };
+
+  it('이 앱이 준비한 그대로면 알리지 않음', () => {
+    expect(runnerDowngradeText(ours, mark, NEW, 'a@x')).toBeUndefined();
+    expect(runnerDowngradeText(ours, mark, undefined, 'a@x')).toBeUndefined();
+    // 처음 준비 전(설정 없음)·기록 없는 예전 설정(v11)은 이 막대가 아니라 예전 버전 알림으로
+    expect(runnerDowngradeText(undefined, undefined, 0, 'a@x')).toBeUndefined();
+    expect(runnerDowngradeText(cfg({ runbookVersion: 11 }), undefined, 11, 'a@x')).toBeUndefined();
+  });
+
+  it('예전 페이지가 다시 준비함(설정 v11, 기록 v23) → 빨간 막대: 빼기 위험과 이 앱에서 다시 준비하기', () => {
+    const old = cfg({ runbookVersion: OLD_PAGE_RUNBOOK_VERSION, savedAt: '2026-12-16T02:00:00Z' });
+    const t = runnerDowngradeText(old, mark, undefined, 'a@x') || '';
+    expect(t).toContain(`v${OLD_PAGE_RUNBOOK_VERSION}로, 이 앱이 마지막으로 준비한 v${NEW}보다 낮습니다`);
+    expect(t).toContain('관리자·담당자를 빼고');
+    expect(t).toContain("'자동 작업 다시 준비하기'");
+    expect(t).toContain('예전 SharePoint 페이지의 실행기 화면은 쓰지 마세요');
+    expect(t).toContain('관리자A');
+  });
+
+  it('올라가 있는 실행 프로그램만 내려감(예전 페이지 준비가 중간에 멈춤) → 실행기 탭에서 알림', () => {
+    const t = runnerDowngradeText(ours, mark, OLD_PAGE_RUNBOOK_VERSION, 'a@x') || '';
+    expect(t).toContain(`Azure에 올라가 있는 실행 프로그램이 v${OLD_PAGE_RUNBOOK_VERSION}로, 이 앱이 마지막으로 준비한 v${NEW}보다 낮습니다`);
+    expect(t).toContain('관리자·담당자를 빼고');
+    // 기록이 없어도 저장된 설정보다 낮으면
+    expect(runnerDowngradeText(ours, undefined, OLD_PAGE_RUNBOOK_VERSION, 'a@x')).toContain(`저장된 설정의 v${NEW}보다 낮습니다`);
+    // 실행 프로그램이 없으면(0) 알 수 없음
+    expect(runnerDowngradeText(ours, mark, 0, 'a@x')).toBeUndefined();
+  });
+
+  it('예전 페이지가 설정만 저장함(v23 그대로, 기본 관리자 빠짐·저장 표가 다름) → 빼기 위험 대신 예전 방식 설정', () => {
+    const saved = cfg({ runbookVersion: NEW, savedAt: '2026-12-16T03:00:00Z' });
+    const t = runnerDowngradeText(saved, mark, NEW, 'a@x') || '';
+    expect(t).toContain('다른 곳에서 실행기 설정을 다시 저장했습니다');
+    expect(t).toContain('예전 방식으로');
+    expect(t).not.toContain('관리자·담당자를 빼고');
+    // 이 앱의 기록이 없을 때(2.4.0에서 준비): 기본 관리자가 빠졌으면
+    expect(runnerDowngradeText(saved, undefined, NEW, 'a@x')).toContain('기본 관리자가 빠져 있습니다');
+    // 이 앱이 기본 관리자를 적지 않는 구성이면 그것으로는 알리지 않음
+    expect(runnerDowngradeText(saved, undefined, NEW, '')).toBeUndefined();
+  });
+
+  it('준비 기록 다듬기·만들기', () => {
+    expect(cleanRunnerMark(undefined)).toBeUndefined();
+    expect(cleanRunnerMark({ runbookVersion: '23' })).toBeUndefined();
+    expect(cleanRunnerMark({ runbookVersion: 23, savedAt: 5 })).toEqual({ runbookVersion: 23 });
+    expect(runnerMarkOf(ours)).toEqual(mark);
+    // 저장만 할 때 버전을 낮추지 않음
+    expect(runnerMarkOf(cfg({ runbookVersion: undefined, savedAt: 'S' }), mark)).toEqual({ runbookVersion: NEW, savedAt: 'S' });
+    expect(runnerMarkOf(cfg({ runbookVersion: undefined }))).toBeUndefined();
+  });
+});
+
+// ---------------------------------------------------------------- R8F-3 예전 학생 파일이 바꾼 뒤에 고쳐졌는지(알아보기 전용)
+
+describe('R8F-3 예전 학생 파일 고침 알아보기', () => {
+  const OLD_NAME = '대진고 학생 계정 정리 및 선택과목 분반 정리(구글, MS).xlsx';
+  it('예전 기본 경로는 2.3.6의 학생 파일 경로', () => {
+    expect(LEGACY_STUDENT_PATH).toBe(`00. DJ, Home/01. DJ/10. 교육정보부/학생계정/구글 및 MS 학생 계정(구글, MS 계정 동일함)/${OLD_NAME}`);
+  });
+
+  const item = (id: string, at: string, name: string = OLD_NAME, who?: string): IDriveItem => ({
+    id,
+    name,
+    webUrl: `https://x/${id}`,
+    lastModifiedDateTime: at,
+    ...(who ? { lastModifiedBy: { user: { displayName: who } } } : {})
+  });
+
+  it('바꾼 뒤에 고친 것만, 늦은 것부터, 같은 파일은 한 번', () => {
+    const e = legacyEditsOf([item('1', '2026-12-15T05:00:00Z'), undefined, item('2', '2026-12-15T07:00:00Z', 'b.xlsx', '선생님B'), item('3', '2026-12-16T00:00:00Z'), item('3', '2026-12-16T00:00:00Z')]);
+    expect(e.map((x) => x.webUrl)).toEqual(['https://x/3', 'https://x/2']);
+    expect(e[1].by).toBe('선생님B');
+    expect(Date.parse(LEGACY_SWITCH_AT)).toBe(Date.parse('2026-12-15T06:31:00Z'));
+  });
+
+  it('막대 글: 파일 이름·고친 분·통합 자료에 다시 반영, 없으면 없음', () => {
+    expect(legacyEditText([])).toBeUndefined();
+    const t = legacyEditText([{ name: OLD_NAME, at: '2026-12-16T00:00:00Z', by: '선생님B' }]) || '';
+    expect(t).toContain(`'${OLD_NAME}'`);
+    expect(t).toContain('(고친 분: 선생님B)');
+    expect(t).toContain("'대진고 학생 통합 자료'");
+    expect(t).toContain('다시 반영해 주세요');
+    expect(t).toContain('읽거나 고치지 않으므로');
+  });
+
+  it('후보 셋(예전 기본 경로·남은 링크·실행기 설정)을 이름·고친 때만 읽고, GET만 보냄', async () => {
+    const calls: string[] = [];
+    const fake = {
+      getItemByPath: async (d: string, p: string) => {
+        calls.push(`path ${d} ${p}`);
+        return item('P', '2026-12-16T01:00:00Z', OLD_NAME, '선생님C');
+      },
+      resolveShare: async (u: string) => {
+        calls.push(`share ${u}`);
+        return { id: 'L', driveId: 'D2', webUrl: 'w', name: OLD_NAME, parentPath: '어딘가' };
+      },
+      call: async (m: string, p: string) => {
+        calls.push(`${m} ${p}`);
+        if (p.indexOf('/items/R') >= 0) return { ...item('R', '2026-12-16T02:00:00Z', '대진고 학생 통합 자료.xlsx'), parentReference: { path: '/drive/root:/18. 새 폴더' } };
+        return { ...item('L', '2026-12-14T00:00:00Z'), parentReference: { path: '/drive/root:/a' } };
+      }
+    } as unknown as Graph;
+    const settings = { files: { roster: 'https://link/old' } } as unknown as IAppSettings;
+    const e = await findLegacyEdits(fake, DEFAULT_CONFIG, settings, 'D', { driveId: 'D3', itemId: 'R' });
+    // 링크 파일은 바꾸기 전에 고친 것, 실행기 파일은 새 통합 자료(예전 파일 아님) → 기본 경로 파일만
+    expect(e).toEqual([{ name: OLD_NAME, webUrl: 'https://x/P', at: '2026-12-16T01:00:00Z', by: '선생님C' }]);
+    expect(calls.filter((c) => !/^(GET|path|share) /.test(c))).toEqual([]);
+    expect(calls.some((c) => c.indexOf('/content') >= 0)).toBe(false);
+  });
+
+  it('하나를 못 읽어도 나머지는 봄', async () => {
+    const fake = {
+      getItemByPath: async () => {
+        throw status(403);
+      },
+      resolveShare: async () => {
+        throw status(404);
+      },
+      call: async () => ({ ...item('R', '2026-12-17T00:00:00Z'), parentReference: { path: '/drive/root:/x' } })
+    } as unknown as Graph;
+    const e = await findLegacyEdits(fake, DEFAULT_CONFIG, { files: { roster: 'https://l' } } as unknown as IAppSettings, 'D', { driveId: 'D3', itemId: 'R' });
+    expect(e.map((x) => x.at)).toEqual(['2026-12-17T00:00:00Z']);
   });
 });

@@ -43,6 +43,7 @@ import {
   noEmailPeople,
   unresolvedAdmins, effectiveAdmins, m365Managers } from '../services/config';
 import { RolesPanel } from './AdminRoles';
+import { LegacyFileBar } from './LegacyFileBar';
 import { Graph, friendlyError, silentScopes } from '../services/graph';
 import { isTestEnv } from '../services/env';
 import { shortName } from '../services/classify';
@@ -128,7 +129,7 @@ import { AdminYearChecklist } from './AdminYearChecklist';
 import { NewYearTab } from './AdminNewYear';
 import { AdminAccounts } from './AdminAccounts';
 import { AdminGraphRunner, useAuWantAutoSync } from './AdminGraphRunner';
-import { ITaskConfig, TASK_FILE, cleanTaskConfig, oldRunnerText } from '../services/graphRunner';
+import { IRunnerMark, ITaskConfig, RUNNER_MARK_FILE, TASK_FILE, cleanRunnerMark, cleanTaskConfig, oldRunnerText, runnerDowngradeText } from '../services/graphRunner';
 import { AdminAcademic } from './AdminAcademic';
 import { AdminStudentAccounts } from './AdminStudentAccounts';
 import { clearScheduleCache } from '../services/scheduleSource';
@@ -186,12 +187,19 @@ function when(iso?: string): string {
 
 /** 저장된 실행기가 예전 버전이면 관리 첫 화면 맨 위에 알린다(실행기 탭을 열지 않아도 보이게, 검토 5회차 F5) */
 function OldRunnerBar(props: IProps & { go: () => void; tab: string }): React.ReactElement | null {
-  const [text, setText] = React.useState<string | undefined>();
+  const [text, setText] = React.useState<{ t: string; down?: boolean } | undefined>();
   // 탭을 바꿀 때마다 다시 읽는다(실행기 탭에서 다시 준비·저장한 뒤 다른 탭으로 오면 막대가 사라지게, 검토 6회차 G7)
   React.useEffect(() => {
     let live = true;
-    readJson<ITaskConfig>(props.graph, props.data.settingsLoc, TASK_FILE)
-      .then((t) => live && setText(t ? oldRunnerText(cleanTaskConfig(t)) : undefined))
+    // 예전 SharePoint 페이지가 실행기를 다시 준비·저장했으면 빨간 막대(R8F-2), 아니면 예전 버전 알림
+    const mark = readJson<IRunnerMark>(props.graph, props.data.settingsLoc, RUNNER_MARK_FILE).catch(() => undefined);
+    Promise.all([readJson<ITaskConfig>(props.graph, props.data.settingsLoc, TASK_FILE), mark])
+      .then(([t, m]) => {
+        const tc = t ? cleanTaskConfig(t) : undefined;
+        const down = runnerDowngradeText(tc, cleanRunnerMark(m), undefined, (props.config.feedbackEmail || '').trim().toLowerCase());
+        const old = down || oldRunnerText(tc);
+        if (live) setText(old ? { t: old, down: !!down } : undefined);
+      })
       .catch(() => undefined);
     return () => {
       live = false;
@@ -200,12 +208,12 @@ function OldRunnerBar(props: IProps & { go: () => void; tab: string }): React.Re
   if (!text) return null;
   return (
     <MessageBar
-      messageBarType={MessageBarType.warning}
+      messageBarType={text.down ? MessageBarType.error : MessageBarType.warning}
       isMultiline
       styles={{ root: { marginBottom: 8 } }}
       actions={<DefaultButton text="실행기 자동 작업 열기" onClick={props.go} />}
     >
-      {text}
+      {text.t}
     </MessageBar>
   );
 }
@@ -237,6 +245,7 @@ export function AdminView(props: IProps): React.ReactElement {
       )}
       {/* 실행기 탭에는 같은 글의 막대가 따로 있어 맨 위 막대는 숨긴다 */}
       {tab !== 'runnerTasks' && <OldRunnerBar {...props} tab={tab} go={() => setTab('runnerTasks')} />}
+      <LegacyFileBar graph={props.graph} data={props.data} config={props.config} />
       <FeaturePivot
         feature="admin"
         selected={tab}

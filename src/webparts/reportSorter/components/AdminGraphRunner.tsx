@@ -23,14 +23,18 @@ import {
   runnerSaveBlock,
   ROSTER_WAIT_TEXT,
   rosterPastLines,
+  IRunnerMark,
   ITaskConfig,
   ITaskOut,
+  RUNNER_MARK_FILE,
   TASK_FILE,
   TASK_META,
   TASK_SETUP_SCOPES,
   TaskKey,
+  cleanRunnerMark,
   cleanTaskConfig,
   dutyErrorText,
+  graphRunbookVersion,
   oldRunnerText,
   dutyLinkSig,
   ensureGraphRunbook,
@@ -39,6 +43,8 @@ import {
   readSchedules,
   resultFile,
   rosterSig,
+  runnerDowngradeText,
+  runnerMarkOf,
   schedText,
   scheduleSig,
   startTaskJob,
@@ -118,6 +124,9 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
   const mr = useMailRunner(graph, data, config);
   const rc: IRunnerConfig | undefined = mr.cfg;
   const [saved, setSaved] = React.useState<ITaskConfig | undefined>();
+  // 이 앱이 마지막으로 준비·저장한 기록과 Azure에 올라가 있는 실행 프로그램 버전: 예전 페이지가 내렸는지 알아봄(R8F-2)
+  const [mark, setMark] = React.useState<IRunnerMark | undefined>();
+  const [published, setPublished] = React.useState<number | undefined>();
   const [draft, setDraft] = React.useState<ITaskConfig | undefined>();
   const [scheds, setScheds] = React.useState<{ [k: string]: ISchedState } | undefined>();
   const [results, setResults] = React.useState<{ [k: string]: IResult | undefined }>({});
@@ -155,6 +164,9 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
   const reload = React.useCallback(() => {
     setLoading(true);
     setLoadErr(undefined);
+    readJson<IRunnerMark>(graph, data.settingsLoc, RUNNER_MARK_FILE)
+      .then((m) => setMark(cleanRunnerMark(m)))
+      .catch(() => undefined);
     readJson<ITaskConfig>(graph, data.settingsLoc, TASK_FILE)
       .then((t) => {
         const tc = t ? cleanTaskConfig(t) : undefined;
@@ -181,6 +193,10 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
         setScheds(undefined);
         setSchedErr(true);
       });
+    // 올라가 있는 실행 프로그램 버전(읽지 못하면 모름: 구독을 읽을 수 없는 계정)
+    graphRunbookVersion(d, rc)
+      .then((v) => live && setPublished(v))
+      .catch(() => live && setPublished(undefined));
     return () => {
       live = false;
     };
@@ -331,6 +347,16 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
     });
   };
 
+  /** 이 앱이 준비·저장했다는 기록(예전 페이지가 다시 준비·저장했는지 알아보는 데만 씀, R8F-2). 못 적어도 저장은 된 것 */
+  const saveMark = async (tc: ITaskConfig): Promise<void> => {
+    const m = runnerMarkOf(tc, mark);
+    if (!m) return;
+    await writeJson(graph, data.settingsLoc, RUNNER_MARK_FILE, m).catch(() => undefined);
+    setMark(m);
+    setPublished(undefined);
+    setSchedNonce((n) => n + 1);
+  };
+
   /** 학사력 파일 만들기를 켜면 앱이 '학사력.json'을 예비로 읽게 표시 */
   const markCalendarFile = async (tc: ITaskConfig): Promise<void> => {
     const base = latestRef.current || data.settings;
@@ -374,6 +400,7 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
       step = '예약 맞추기';
       await syncSchedules(d, rc, tc);
       await writeJson(graph, data.settingsLoc, TASK_FILE, tc);
+      await saveMark(tc);
       await markCalendarFile(tc).catch(() => undefined);
       setSaved(tc);
       setDraft(tc);
@@ -417,6 +444,7 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
       await writeTaskVariable(d, rc, tc);
       await syncSchedules(d, rc, tc);
       await writeJson(graph, data.settingsLoc, TASK_FILE, tc);
+      await saveMark(tc);
       await markCalendarFile(tc).catch(() => undefined);
       if (tc.features.au.on) await syncAuWant(graph, data.settingsLoc, data, wantFromData(data).want).catch(() => undefined);
       setSaved(tc);
@@ -527,6 +555,8 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
     rosterSaveButton === '자동 작업 다시 준비하기' ? "위 '자동 작업 다시 준비하기'를 누릅니다(누르면 저장까지 됩니다)." : "'켜기/끄기·요일·시각 저장'으로 다시 저장해 주세요.";
   // 관리 첫 화면 막대와 같은 글(켜진 작업이 없어도 이 탭에서는 보임, 검토 6회차 G7). saved가 바뀌면(다시 준비·저장) 저절로 사라진다
   const oldText = oldRunnerText(saved, GRAPH_RUNBOOK_VERSION, false);
+  // 예전 SharePoint 페이지가 실행기를 다시 준비(v11로 내림)하거나 저장했으면 빨간 막대(R8F-2)
+  const downText = runnerDowngradeText(saved, mark, published, (config.feedbackEmail || '').trim().toLowerCase());
   const rosterMovedText = rosterOld
     ? rosterFileMoved
       ? `학생 명단 맞추기: 실행기에 저장된 학생 파일·시트${
@@ -638,6 +668,11 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
             )}
           </div>
 
+          {downText && (
+            <MessageBar messageBarType={MessageBarType.error} isMultiline styles={{ root: { marginBottom: 8 }, text: { wordBreak: 'keep-all' } }}>
+              {downText}
+            </MessageBar>
+          )}
           {oldText && (
             <MessageBar messageBarType={MessageBarType.severeWarning} isMultiline styles={{ root: { marginBottom: 8 }, text: { wordBreak: 'keep-all' } }}>
               {oldText}
