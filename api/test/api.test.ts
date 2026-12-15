@@ -2327,29 +2327,29 @@ test('키 목록 화면(/keys): 앱 관리자만, 볼 때·지울 때마다 관�
   }
 });
 
-test('키 장부: 마지막 사용은 키 기록에 한 시간에 한 번, 예전 keys-used/ 기록도 읽고, 지우면 함께 사라짐', async () => {
+test('키 장부: 마지막 사용은 키 기록에 하루에 한 번, 예전 keys-used/ 기록도 읽고, 지우면 함께 사라짐', async () => {
   const st = store();
   const book = new KeyBook(st, tk());
   const made = await book.create({ role: 'teacher', email: 'a@x', name: '가', refreshToken: 'rt' });
   const hash = hashKey(made.key);
-  assert.equal(TOUCH_EVERY_MS, 60 * 60 * 1000);
+  assert.equal(TOUCH_EVERY_MS, 24 * 60 * 60 * 1000);
   assert.equal((await book.listWithUse())[0].lastUsedAt, undefined);
   const t0 = Date.parse('2026-12-15T01:00:00Z');
   await book.touch(hash, t0);
   assert.equal((await book.listWithUse())[0].lastUsedAt, new Date(t0).toISOString());
-  // 한 시간 안에는 다시 적지 않고, 넘으면 적음
-  await book.touch(hash, t0 + 30 * 60 * 1000);
+  // 하루 안에는 다시 적지 않고, 넘으면 적음
+  await book.touch(hash, t0 + 23 * 60 * 60 * 1000);
   assert.equal((await book.listWithUse())[0].lastUsedAt, new Date(t0).toISOString());
-  await book.touch(hash, t0 + 61 * 60 * 1000);
-  assert.equal((await book.listWithUse())[0].lastUsedAt, new Date(t0 + 61 * 60 * 1000).toISOString());
+  await book.touch(hash, t0 + 25 * 60 * 60 * 1000);
+  assert.equal((await book.listWithUse())[0].lastUsedAt, new Date(t0 + 25 * 60 * 60 * 1000).toISOString());
   // 예전 서버가 keys-used/에 적은 값이 더 늦으면 그 값, 더 이르면 키 기록 값
-  await st.put(`keys-used/${hash}.json`, JSON.stringify({ at: '2026-12-15T05:00:00.000Z' }));
-  assert.equal((await book.listWithUse())[0].lastUsedAt, '2026-12-15T05:00:00.000Z');
+  await st.put(`keys-used/${hash}.json`, JSON.stringify({ at: '2026-12-16T05:00:00.000Z' }));
+  assert.equal((await book.listWithUse())[0].lastUsedAt, '2026-12-16T05:00:00.000Z');
   await st.put(`keys-used/${hash}.json`, JSON.stringify({ at: '2026-12-14T05:00:00.000Z' }));
-  assert.equal((await book.listWithUse())[0].lastUsedAt, new Date(t0 + 61 * 60 * 1000).toISOString());
+  assert.equal((await book.listWithUse())[0].lastUsedAt, new Date(t0 + 25 * 60 * 60 * 1000).toISOString());
   // 지운 키는 마지막 사용 기록으로 되살아나지 않고, 예전 기록도 함께 지움
   await book.revoke(made.info.id);
   assert.equal(await st.get(`keys-used/${hash}.json`), undefined);
-  assert.equal(await book.touch(hash, t0 + 3 * 60 * 60 * 1000), false);
+  assert.equal(await book.touch(hash, t0 + 3 * 24 * 60 * 60 * 1000), false);
   assert.equal(await st.get(`keys/${hash}.json`), undefined);
 });

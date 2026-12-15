@@ -704,7 +704,7 @@ export function createServer(deps: IServerDeps): http.Server {
       return no(401, '없는 키입니다(지웠거나 잘못 적음).', true);
     }
     if (!keyLimit.ok(found.hash)) return no(429, '요청이 너무 많습니다. 1분 뒤에 다시 해 주세요.');
-    // 마지막 사용 시각(TOUCH_EVERY_MS(한 시간)에 한 번만 실제로 씀, 기다리지 않음)
+    // 마지막 사용 시각(TOUCH_EVERY_MS(하루)에 한 번만 실제로 씀, 기다리지 않음)
     const last = found.record.lastUsedAt ? Date.parse(found.record.lastUsedAt) : 0;
     if (!last || Date.now() - last > TOUCH_EVERY_MS) book.touch(found.hash).catch(() => undefined);
     return found;

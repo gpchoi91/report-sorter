@@ -260,7 +260,7 @@ $('go').onclick=function(){
 <div class="bar"><input id="q" placeholder="이름·이메일·이름표로 찾기"><button id="reload" class="alt">새로 보기</button><button id="out" class="alt">로그아웃</button></div>
 <p class="muted" id="count"></p>
 <table><thead><tr><th>선생님</th><th>종류</th><th>이름표</th><th>만든 때</th><th>마지막 사용</th><th></th></tr></thead><tbody id="rows"></tbody></table>
-<p class="muted">마지막 사용은 한 시간 단위로 적습니다. 이 기능이 생기기 전에 만든 키는 그 뒤로 한 번이라도 써야 나옵니다. 선생님 본인은 키 만들기 화면의 '내 키 보기·지우기'에서 자기 키만 볼 수 있습니다.</p>
+<p class="muted">마지막 사용은 하루에 한 번만 적어서, 오늘 쓴 키도 어제 날짜로 보일 수 있습니다. 이 기능이 생기기 전에 만든 키는 그 뒤로 한 번이라도 써야 나옵니다. 선생님 본인은 키 만들기 화면의 '내 키 보기·지우기'에서 자기 키만 볼 수 있습니다.</p>
 <p class="warn" id="err"></p>
 <script>
 var $=function(i){return document.getElementById(i)};var NET='서버에 연결하지 못했습니다. 인터넷 연결을 확인한 뒤 다시 해 주세요.';

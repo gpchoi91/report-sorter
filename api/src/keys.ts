@@ -36,8 +36,8 @@ export interface IKeyInfo {
   lastUsedAt?: string;
 }
 
-/** 마지막 사용 시각을 다시 적는 간격(키 목록 화면 /keys에 한 시간 단위로 보임) */
-export const TOUCH_EVERY_MS = 60 * 60 * 1000;
+/** 마지막 사용 시각을 다시 적는 간격. 키 기록(리프레시 토큰이 든 파일)을 고쳐 쓰므로 하루에 한 번만 */
+export const TOUCH_EVERY_MS = 24 * 60 * 60 * 1000;
 
 const INDEX = 'keys/index.json';
 /** 목록 쓰기가 겹칠 때 다시 해 볼 횟수 */
