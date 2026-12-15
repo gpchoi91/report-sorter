@@ -16,6 +16,8 @@ import { useConfirm } from './Confirm';
 import { ManagerPicker } from './ManagerPicker';
 import { ICtx, IRow, lower, when, fmtSize, period, STATUS_ICON, StatusChip, registerable, Tag, userIdOf, rowsFor, HOLD_ICON, counts, ReasonSheet, showName, deptNameOf, writable, manageable, armReminders, todoRows } from './TrainingParts';
 import { TrainingEditor } from './TrainingEditor';
+import { RemindLog } from './RemindLog';
+import { logStartDate, trainingRowMatch } from '../services/remindLog';
 import { certHeldNote } from '../services/classFileLock';
 
 // ================================================================ 연수 관리(담당자)
@@ -740,6 +742,20 @@ function TrainingDetail({ ctx, s, onEdit, onRemoved }: { ctx: ICtx; s: ITrainSta
         </table>
       </div>
       {shown.length === 0 && <p className={styles.muted}>보일 선생님이 없습니다.</p>}
+      {(t.remindDates || []).length > 0 && (
+        // 10회차: 이 연수의 예약 독촉 확인·보낸 기록(처음 날짜 = 가장 최근에 간 독촉 날, 없으면 다음 독촉 날)
+        <RemindLog
+          graph={ctx.graph}
+          config={ctx.config}
+          what="예약 독촉"
+          feature="training"
+          match={trainingRowMatch(t.id)}
+          matchKey={t.id}
+          initialDate={logStartDate(t.remindDates || [], ctx.today)}
+          teachers={ctx.teachers}
+          canEdit={canEdit}
+        />
+      )}
       {reasonFor && (
         <ReasonSheet
           title={reasonFor.kind === 'redo' ? `${label(reasonFor.row)} 선생님께 다시 제출 요청` : `${label(reasonFor.row)} 선생님 '해당 없음'`}

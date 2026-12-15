@@ -41,24 +41,25 @@ import {
   TILE_WHO_MAX,
   clampText,
   noEmailPeople,
-  unresolvedAdmins, effectiveAdmins, m365Managers } from '../services/config';
+  unresolvedAdmins, effectiveAdmins, m365Managers, roleStatus } from '../services/config';
 import { RolesPanel } from './AdminRoles';
+import { LegacyFileBar } from './LegacyFileBar';
 import { Graph, friendlyError, silentScopes } from '../services/graph';
-import { isTestEnv } from '../services/env';
+import { entraAppWhere, isTestEnv } from '../services/env';
 import { shortName } from '../services/classify';
 import { loadWorkbook, sheetToRows } from '../services/excelSplit';
 import { parseHomerooms, parseStudents } from '../services/roster';
 import { parseSchedule } from '../services/schedule';
 import { buildTimetable } from '../services/timetable';
 import { EnrollmentStore } from '../services/enrollment';
-import { teacherSource } from '../services/teachers';
+import { loadTeacherList, teacherSource } from '../services/teachers';
 import { IAuditEntry, audit, monthKey, readAuditMonth } from '../services/audit';
 import { userFileName } from '../services/store';
 import { UserVersionsClean } from './UserVersionsClean';
 import { REQUIRED_SCOPES, APP_VERSION } from '../services/version';
 import { CHANNEL_SCOPES } from '../services/enrollment';
-import { findRemindList } from '../services/remindList';
-import { ensureRemindColumns } from '../services/dutyRemind';
+import { RemindLog } from './RemindLog';
+import { RemindLogStore } from '../services/remindLog';
 import { ManagerPicker } from './ManagerPicker';
 import { DutyPoolPanel, SourceEditor } from './DutyPool';
 import { SubjectsTab } from './AdminSubjects';
@@ -128,7 +129,7 @@ import { AdminYearChecklist } from './AdminYearChecklist';
 import { NewYearTab } from './AdminNewYear';
 import { AdminAccounts } from './AdminAccounts';
 import { AdminGraphRunner, useAuWantAutoSync } from './AdminGraphRunner';
-import { ITaskConfig, TASK_FILE, cleanTaskConfig, oldRunnerText } from '../services/graphRunner';
+import { IRunnerMark, ITaskConfig, RUNNER_MARK_FILE, TASK_FILE, cleanRunnerMark, cleanTaskConfig, oldRunnerText, personWho, runnerDowngradeText } from '../services/graphRunner';
 import { AdminAcademic } from './AdminAcademic';
 import { AdminStudentAccounts } from './AdminStudentAccounts';
 import { clearScheduleCache } from '../services/scheduleSource';
@@ -186,12 +187,22 @@ function when(iso?: string): string {
 
 /** 저장된 실행기가 예전 버전이면 관리 첫 화면 맨 위에 알린다(실행기 탭을 열지 않아도 보이게, 검토 5회차 F5) */
 function OldRunnerBar(props: IProps & { go: () => void; tab: string }): React.ReactElement | null {
-  const [text, setText] = React.useState<string | undefined>();
+  const [text, setText] = React.useState<{ t: string; down?: boolean } | undefined>();
   // 탭을 바꿀 때마다 다시 읽는다(실행기 탭에서 다시 준비·저장한 뒤 다른 탭으로 오면 막대가 사라지게, 검토 6회차 G7)
   React.useEffect(() => {
     let live = true;
-    readJson<ITaskConfig>(props.graph, props.data.settingsLoc, TASK_FILE)
-      .then((t) => live && setText(t ? oldRunnerText(cleanTaskConfig(t)) : undefined))
+    // 예전 버전 화면이 실행기를 다시 준비·저장했으면 빨간 막대(R8F-2), 아니면 예전 버전 알림
+    const mark = readJson<IRunnerMark>(props.graph, props.data.settingsLoc, RUNNER_MARK_FILE).catch(() => undefined);
+    Promise.all([readJson<ITaskConfig>(props.graph, props.data.settingsLoc, TASK_FILE), mark])
+      .then(([t, m]) => {
+        const tc = t ? cleanTaskConfig(t) : undefined;
+        const people = effectiveAdmins(props.config, props.data.settings).concat(m365Managers(props.data.settings));
+        // 실행기 탭과 같은 할 일 순서(R9U-5), 저장한 분은 이름(모르면 메일, R10U-3)
+        const ctx = { roles: roleStatus().kind, rosterOn: !!tc && !!tc.features.roster && tc.features.roster.on, whoOf: (x: string) => personWho(people, x) };
+        const down = runnerDowngradeText(tc, cleanRunnerMark(m), undefined, (props.config.feedbackEmail || '').trim().toLowerCase(), undefined, ctx);
+        const old = down || oldRunnerText(tc);
+        if (live) setText(old ? { t: old, down: !!down } : undefined);
+      })
       .catch(() => undefined);
     return () => {
       live = false;
@@ -200,12 +211,12 @@ function OldRunnerBar(props: IProps & { go: () => void; tab: string }): React.Re
   if (!text) return null;
   return (
     <MessageBar
-      messageBarType={MessageBarType.warning}
+      messageBarType={text.down ? MessageBarType.error : MessageBarType.warning}
       isMultiline
       styles={{ root: { marginBottom: 8 } }}
       actions={<DefaultButton text="실행기 자동 작업 열기" onClick={props.go} />}
     >
-      {text}
+      {text.t}
     </MessageBar>
   );
 }
@@ -237,6 +248,7 @@ export function AdminView(props: IProps): React.ReactElement {
       )}
       {/* 실행기 탭에는 같은 글의 막대가 따로 있어 맨 위 막대는 숨긴다 */}
       {tab !== 'runnerTasks' && <OldRunnerBar {...props} tab={tab} go={() => setTab('runnerTasks')} />}
+      <LegacyFileBar graph={props.graph} data={props.data} config={props.config} />
       <FeaturePivot
         feature="admin"
         selected={tab}
@@ -1602,6 +1614,9 @@ function SchoolCalBox(props: IProps): React.ReactElement {
 
 // ---------------------------------------------------------------- 알림·자동화
 
+/** 관리 화면은 모든 종류를 본다 */
+const anyRow = (): boolean => true;
+
 function AutoTab(props: IProps): React.ReactElement {
   const { data, graph, config } = props;
   const [chEdit, setChEdit] = React.useState<'enrollment' | 'exam' | undefined>();
@@ -1609,23 +1624,18 @@ function AutoTab(props: IProps): React.ReactElement {
   const channel = data.settings.enrollment && data.settings.enrollment.channel;
   const examChannel = data.settings.exam && data.settings.exam.channel;
 
+  /** 기록의 받는 분을 이름으로 보이려고 읽는 선생님 명단(R10X-13). 못 읽으면 메일로 보인다 */
+  const [teachers, setTeachers] = React.useState<{ name: string; email: string }[] | undefined>();
   React.useEffect(() => {
-    (async () => {
-      const siteId = await graph.getSiteId(config.siteUrl);
-      const l = await findRemindList(graph, siteId, config);
-      if (!l) return '목록이 아직 없습니다';
-      await ensureRemindColumns(graph, siteId, l.id).catch(() => undefined);
-      const iso = isoDate();
-      const r = await graph.call<{ value: { fields: { Sent?: boolean; SendError?: string } }[] }>(
-        'GET',
-        `/sites/${siteId}/lists/${l.id}/items?$expand=fields($select=Sent,NotifyDate,SendError)&$filter=fields/NotifyDate eq '${iso}'&$top=500`,
-        undefined,
-        { Prefer: 'HonorNonIndexedQueriesWarningMayFailRandomly' }
-      );
-      const failed = r.value.filter((x) => x.fields.Sent && (x.fields.SendError || '').trim()).length;
-      return { total: r.value.length, sent: r.value.filter((x) => x.fields.Sent).length - failed, failed };
-    })()
-      .then(setToday)
+    loadTeacherList(graph, teacherSource(config, data.settings, DEFAULT_CONFIG.teacherGroupMail), data.me.userPrincipalName)
+      .then(setTeachers)
+      .catch(() => setTeachers(undefined));
+  }, [graph, config, data.settings.teacherSource]);
+  React.useEffect(() => {
+    // 한두 번 실패한 뒤 간 줄은 보냄, 3번 실패해 멈춘 줄만 못 보냄(예약 확인·보낸 기록과 같은 규칙)
+    new RemindLogStore(graph, config)
+      .countsOn(isoDate())
+      .then((c) => setToday(c ? { total: c.all, sent: c.sent, failed: c.failed } : '목록이 아직 없습니다'))
       .catch((e) => setToday(`읽지 못함: ${friendlyError(e)}`));
   }, [graph, config.siteUrl]);
 
@@ -1641,16 +1651,18 @@ function AutoTab(props: IProps): React.ReactElement {
         지금: <b>{examChannel ? `${examChannel.teamName} › ${examChannel.channelName}` : '정하지 않음'}</b>{' '}
         <DefaultButton text="채널 정하기" onClick={() => setChEdit('exam')} /> <LastChange settings={data.settings} k="exam.channel" />
       </p>
-      <h4>⏰ 오늘 예약 알림(수업 변경·당번·오늘 한눈에·시험 감독)</h4>
+      <h4>⏰ 오늘 예약 알림(수업 변경·당번·오늘 한눈에·연수 독촉·시험 감독)</h4>
       <p>
         {today === undefined
           ? '확인 중…'
           : typeof today === 'string'
             ? today
             : today.total
-              ? `오늘 보낼 알림 ${today.total}건 중 ${today.sent}건 보냄${today.failed ? `, ⚠ ${today.failed}건 안 감(3번 실패, 흐름 실행 기록 확인)` : ''}${today.sent + today.failed < today.total ? ' (예약 시간 전이면 아직 안 보낸 것이 정상입니다)' : ''}`
+              ? `오늘 보낼 알림 ${today.total}건 중 ${today.sent}건 보냄${today.failed ? `, ⚠ ${today.failed}건 못 보냄(3번 실패, 흐름 실행 기록 확인)` : ''}${today.sent + today.failed < today.total ? ' (예약 시간 전이면 아직 안 보낸 것이 정상입니다)' : ''}`
               : '오늘 보낼 알림이 없습니다.'}
       </p>
+      {/* 10회차: 모든 종류의 예약 확인·보낸 기록(화면이 따로 없는 오늘 한눈에 아침 채팅도 여기서 봄) */}
+      <RemindLog graph={graph} config={config} what="예약 알림" feature="admin" title="⏰ 예약 확인·보낸 기록(모든 종류)" match={anyRow} showKind canEdit teachers={teachers} />
       <AdminAutomation data={data} graph={graph} config={config} />
       {chEdit && (
         <ChannelPicker
@@ -1910,8 +1922,8 @@ function CheckTab(props: IProps): React.ReactElement {
         </div>
       )}
       <p className={styles.muted}>
-        ❌ 없음이 있으면 Entra 관리 센터 › 앱 등록 › 이 앱 › API 사용 권한에서 위임 권한을 추가하고 &apos;관리자 동의 허용&apos;을 누른 뒤, Teams를 완전히 닫았다
-        다시 열어 주세요. SharePoint 앱(sppkg)은 SharePoint 관리 센터 › API 액세스에서 승인합니다.
+        ❌ 없음이 있으면 {entraAppWhere()}에서 위임 권한을 추가하고 &apos;관리자 동의 허용&apos;을 누른 뒤, Teams를 완전히 닫았다 다시 열어 주세요.
+        (예전 SharePoint 웹 파트를 쓰는 경우에만: 그 앱(sppkg)의 권한은 SharePoint 관리 센터 › API 액세스에서 승인합니다.)
       </p>
       <h4>🧹 선생님 개인 설정 초기화</h4>
       <p className={styles.muted}>앱이 이상하게 동작한다는 선생님이 있으면 그 계정의 개인 설정 파일만 지웁니다(보고서·엑셀은 그대로).</p>

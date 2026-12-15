@@ -14,3 +14,12 @@ export function isoMonth(d: Date = new Date()): string {
 export function shortStamp(d: Date): string {
   return `${d.getMonth() + 1}/${d.getDate()} ${two(d.getHours())}:${two(d.getMinutes())}`;
 }
+
+/**
+ * 시작·끝 날짜(또는 'YYYY-MM-DD HH:MM'처럼 같은 모양의 글) 짝에서 실제로 쓸 끝 값.
+ * 끝이 시작보다 앞이면 끝을 시작과 같게 본다(둘을 조용히 뒤바꾸지 않는다, 10회차 사용자 요청).
+ * 어느 한쪽이 비어 있으면 끝을 그대로 둔다.
+ */
+export function fitEnd(start: string, end: string): string {
+  return start && end && end < start ? start : end;
+}

@@ -23,6 +23,7 @@ import { rosterYearFor, rosterYearMarksFor } from './clubRoster';
 import { rosterSheetYearOf } from './myClass';
 import { msAccountYear } from './midYear';
 import { IStudentRef, toStudentId } from './classify';
+import { INamedStudent, studentNameKey, studentNameKeys } from './studentName';
 
 /** 사진 폴더 이름(운영). 테스트 환경은 envName으로 (테스트)가 붙는다 */
 export const PHOTO_FOLDER = '02. 학생 사진';
@@ -42,10 +43,12 @@ const PHOTO_NAME = /^(\d{5})\.(jpe?g|png)$/i;
 /** 이름을 붙인 사진 파일 이름: 학번_이름 + .jpg·.jpeg·.png */
 const PHOTO_NAMED = /^(\d{5})_(.+)\.(jpe?g|png)$/i;
 
-/** 학생 이름 비교 규칙(띄어쓰기 무시, 한글 자모를 모은 꼴로 맞춤). 학생 시트 확인과 사진 파일 이름에 같이 쓴다 */
+/**
+ * 학생 이름 비교 규칙(띄어쓰기 무시, 한글 자모를 모은 꼴로 맞춤, 영문 대소문자 무시). 학생 시트 확인과 사진 파일 이름에 같이 쓴다.
+ * 앱 전체의 학생 이름 비교 규칙(studentName.ts)과 같다
+ */
 export function photoNameKey(v: string | undefined): string {
-  const t = String(v || '');
-  return (typeof t.normalize === 'function' ? t.normalize('NFC') : t).replace(/\s/g, '');
+  return studentNameKey(v);
 }
 
 /** 파일 이름에서 학번(이름을 붙이지 않은 '학번.jpg'만, 맞지 않는 이름이면 undefined) */
@@ -419,28 +422,36 @@ export async function loadFull(graph: Pick<Graph, 'call'>, driveId: string, item
   return new Blob([buf], { type: item.type });
 }
 
-/** 학번·이름 확인: 학번과 이름(띄어쓰기 무시)이 학생 시트 한 줄과 같을 때만 true */
-export type RosterCheck = (id: string, name: string) => boolean;
+/**
+ * 학번·이름 확인: 학번과 이름(띄어쓰기 무시)이 학생 시트 한 줄과 같을 때만 true.
+ * 학생 시트 비고에 정식 이름이 있으면 그 이름이어도 true(8회차 A). keysOf는 그 학번 학생의 이름 열쇠들(학생 시트 이름 먼저)
+ */
+export interface RosterCheck {
+  (id: string, name: string): boolean;
+  keysOf?: (id: string) => string[];
+}
 
 /**
  * 지금 학생 시트(data.students)로 만든 학번·이름 확인(timetable.ts emailOf와 같은 규칙).
  * 수강 시트 학번은 학년도가 어긋날 수 있어, 학번만 맞고 이름이 다르면 사진을 붙이지 않는다.
  * 같은 학번에 이름이 둘 이상이면(입력 실수) 어느 쪽인지 몰라 붙이지 않는다
  */
-export function rosterCheckOf(roster: (IStudentRef & { name: string })[] | undefined): RosterCheck {
-  // 같은 학번에 이름이 둘 이상이면 ''(어느 쪽인지 모름)
-  const names = new Map<string, string>();
+export function rosterCheckOf(roster: (IStudentRef & INamedStudent)[] | undefined): RosterCheck {
+  // 같은 학번에 이름이 둘 이상이면 빈 목록(어느 쪽인지 모름). 한 학생의 열쇠: 학생 시트 이름, 비고의 정식 이름
+  const names = new Map<string, string[]>();
   (roster || []).forEach((s) => {
     const id = toStudentId(s);
-    const n = photoNameKey(s.name);
-    if (!n) return;
+    const keys = studentNameKeys(s);
+    if (!photoNameKey(s.name)) return;
     const had = names.get(id);
-    names.set(id, had !== undefined && had !== n ? '' : n);
+    names.set(id, had !== undefined && had[0] !== keys[0] ? [] : had && had.length > keys.length ? had : keys);
   });
-  return (id: string, name: string): boolean => {
-    const n = names.get(id);
-    return !!n && n === photoNameKey(name);
-  };
+  const check = ((id: string, name: string): boolean => {
+    const keys = names.get(id) || [];
+    return keys.indexOf(photoNameKey(name)) >= 0 && !!photoNameKey(name);
+  }) as RosterCheck;
+  check.keysOf = (id: string): string[] => (names.get(id) || []).slice();
+  return check;
 }
 
 /**
@@ -450,7 +461,11 @@ export function rosterCheckOf(roster: (IStudentRef & { name: string })[] | undef
  */
 export function photoFor(index: PhotoIndex | undefined, ok: RosterCheck, id: string, name: string): IPhotoItem | undefined {
   if (!index || !ok(id, name)) return undefined;
-  return index[`${id}_${photoNameKey(name)}`] || index[id];
+  // 정식 이름으로 물어도 '학번_학생 시트 이름' 파일을 찾고, '학번_정식 이름' 파일도 쓴다
+  const keys = ok.keysOf ? ok.keysOf(id) : [];
+  if (keys.indexOf(photoNameKey(name)) < 0) keys.unshift(photoNameKey(name));
+  for (const k of keys) if (index[`${id}_${k}`]) return index[`${id}_${k}`];
+  return index[id];
 }
 
 /** 사진 칸을 둘지(학번·이름 확인을 거친 학생 가운데 한 명이라도 사진이 있을 때만) */

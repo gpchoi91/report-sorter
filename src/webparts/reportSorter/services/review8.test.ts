@@ -182,16 +182,16 @@ describe('I9 실행기: 설정 못 읽음 기록은 한 번만, 설정 폴더 �
   });
 });
 
-describe('I10 실행기 버전(10회차 K1부터 v17, 2.4.x 권한 명단 v19~v23)', () => {
-  it('학생 명단 맞추기는 17부터, 실행 프로그램은 20이고 체크리스트가 명단 맞추기 버전을 말한다', () => {
-    expect(GRAPH_RUNBOOK_VERSION).toBe(23);
-    expect(ROSTER_RUNBOOK_VERSION).toBe(17);
+describe('I10 실행기 버전(10회차 K1부터 v17, 2.4.x 권한 명단 v19~v23, 정식 이름 v24)', () => {
+  it('학생 명단 맞추기와 실행 프로그램은 24이고 체크리스트가 명단 맞추기 버전을 말한다', () => {
+    expect(GRAPH_RUNBOOK_VERSION).toBe(24);
+    expect(ROSTER_RUNBOOK_VERSION).toBe(24);
     const all = JSON.stringify(YEAR_STEPS);
     expect(all).not.toContain('v14');
     expect(all).not.toContain('v15');
     // 2회차 인수인계: '자동 작업 다시 준비하기'는 지금 실행 프로그램 버전을 말하고, 명단 맞추기는 'v17부터'로 말한다
     expect(all).toContain(`(v${GRAPH_RUNBOOK_VERSION})`);
-    expect(all).not.toContain(`(v${ROSTER_RUNBOOK_VERSION})`);
+    // 9회차 g1: 정식 이름 때문에 명단 맞추기도 v24가 되어 두 버전이 같아졌다('(v24)'는 실행 프로그램 쪽 글).
     expect(all).toContain(`v${ROSTER_RUNBOOK_VERSION}부터`);
     expect(graphRunbookScript()).toContain(`RS_RUNBOOK_VERSION=${GRAPH_RUNBOOK_VERSION}`);
   });
@@ -203,7 +203,8 @@ describe('I11 앱 버전이 네 곳에서 같다', () => {
     const pkg = read<{ version: string }>('package.json');
     const lock = read<{ version: string; packages: { '': { version: string } } }>('package-lock.json');
     const sol = read<{ solution: { version: string; features?: { version: string }[] } }>('config/package-solution.json');
-    expect(APP_VERSION).toBe('2.4.0');
+    // 버전 숫자를 박아 두지 않는다(9회차 R9F-1): 다음 버전으로 올릴 때 네 곳이 같기만 하면 통과
+    expect(APP_VERSION).toMatch(/^\d+\.\d+\.\d+$/);
     expect(pkg.version).toBe(APP_VERSION);
     expect(lock.version).toBe(APP_VERSION);
     expect(lock.packages[''].version).toBe(APP_VERSION);

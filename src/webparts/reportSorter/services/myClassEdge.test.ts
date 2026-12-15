@@ -723,8 +723,8 @@ describe('날짜 도우미 오류 상황', () => {
   it('weekdayIndex: 없는 날짜(2026-02-30)는 다른 날로 넘어가 버리지 않고 -1', () => {
     expect(weekdayIndex('2026-02-30')).toBe(-1);
   });
-  it('weekdaysBetween: 끝이 시작보다 앞이면 뒤바꿔 센다', () => {
-    expect(weekdaysBetween('2026-12-15', '2026-12-14')).toEqual(['2026-12-14', '2026-12-15']);
+  it('weekdaysBetween: 끝이 시작보다 앞이면 끝을 시작과 같게 본다(뒤바꾸지 않음, 10회차)', () => {
+    expect(weekdaysBetween('2026-12-15', '2026-12-14')).toEqual(['2026-12-15']);
   });
   it('weekdaysBetween: 14일 한도 → 3개월 구간도 14일에서 멈춘다', () => {
     const r = weekdaysBetween('2026-12-01', '2027-03-01');

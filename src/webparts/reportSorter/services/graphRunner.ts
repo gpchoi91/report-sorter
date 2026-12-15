@@ -58,8 +58,12 @@ export const DUTY_RUNBOOK_VERSION = 9;
  * 16: 설정의 명단 학년도가 실행기 학년도보다 작으면(새 학년도 명단으로 바꾸기 전) 맞추지 않음. 지난 명단에 새 학년도 전입생을 넣지 않게(검토 9회차 J2)
  * 17: 설정에 명단 학년도 표시가 없으면(앱에서 아직 명단을 바꾼 적이 없음, 첫 전환) 학생 시트 MS 계정 앞자리(절반 넘게),
  *     없으면 수강 시트 학년도로 명단 학년도를 정해 16과 같이 맞추지 않음(검토 10회차 K1)
+ * 24: 학생 시트 비고의 '정식 이름: …'도 같은 학생 이름으로 봄(앱과 같은 규칙. 학적변동 성명이 정식 이름이어도 전출이면 그 줄을 빼고
+ *     전입이면 줄을 하나 더 넣지 않음), 영문 대소문자 무시, 한 줄을 두 번 빼지 않음(9회차 R9F-2).
+ *     같은 학생을 시트 이름과 정식 이름으로 적은 학적변동 두 줄은 늦은 줄만 보고, 전입생 계정 찾기도 영문 대소문자를 무시함
+ *     (10회차 R10F-6. 운영은 아직 v23이라 v24 안에서 고침)
  */
-export const ROSTER_RUNBOOK_VERSION = 17;
+export const ROSTER_RUNBOOK_VERSION = 24;
 
 /** 2월에 새 학년도 명단으로 바꾼 뒤 3월 1일 전 실행기 '학생 명단 맞추기' 결과 글 */
 export const ROSTER_WAIT_TEXT = '새 학년도 명단이라 3월 1일 전에는 맞추지 않습니다';
@@ -317,6 +321,9 @@ export function cleanSched(x: unknown, def: ITaskSched): ITaskSched {
 const cleanMails = (xs: unknown): string[] =>
   Array.from(new Set((Array.isArray(xs) ? xs : []).map(lower).filter((m) => /^[^@\s]+@[^@\s]+$/.test(m)))).sort();
 
+/** 권한 명단을 확인하기 전에는 관리자 기록 폴더에서 사람을 빼지 않는 첫 실행 프로그램 버전(R5F-1) */
+export const ROLE_SAFE_RUNBOOK_VERSION = 22;
+
 /** 저장된 값 다듬기(모르는 값은 기본값, 꺼짐) */
 /**
  * 저장된 실행기 설정의 실행 프로그램이 지금 앱보다 예전 버전이면 알림 글(아니면 undefined).
@@ -334,13 +341,26 @@ export function oldRunnerText(saved: ITaskConfig | undefined, current: number = 
     `실행기가 예전 버전입니다(${v ? `v${v}` : '버전 모름'}, 지금 앱은 v${current}). Azure 구독 소유자이면서 전역 관리자인 계정으로 ${
       onlyWhenOn ? '관리 › 실행기 자동 작업에서' : '위'
     } '자동 작업 다시 준비하기'를 누릅니다(누르면 저장까지 됩니다). 그 전에는 새 기능이 동작하지 않습니다.` +
-    (roster ? ' 학생 명단 맞추기는 먼저 끄고 저장한 뒤, 다시 준비하고 나서 켭니다.' : '')
+    // v22보다 낮으면 '켜기/끄기·요일·시각 저장'이 막혀 있어(runnerSaveBlock) '끄고 저장'을 시키지 않는다(R9U-5).
+    // v22 이상(통합 자료를 아는 실행 프로그램)은 켠 그대로 다시 준비하면 된다: 예전 '먼저 끄고 저장'은 v17 이전용 글이었고,
+    // 따르면 다시 준비할 사람이 없을 때 학생 명단 맞추기가 꺼진 채 남는다(10회차 R10F-1)
+    (roster
+      ? v >= ROLE_SAFE_RUNBOOK_VERSION
+        ? " 학생 명단 맞추기는 끄지 않아도 됩니다(켠 그대로 '자동 작업 다시 준비하기'를 누르면 새 실행 프로그램으로 바뀌고, 그 전에는 예전 실행 프로그램으로 그대로 돎)." +
+          // R10X-12: 체크리스트 RUNNER_REPREPARE_NOTE와 같은 위험을 한마디로(예전 실행 프로그램이 정식 이름 전입생 줄을 하나 더 넣을 수 있음)
+          (v < ROSTER_RUNBOOK_VERSION ? ' 예전 실행 프로그램은 정식 이름으로 적힌 전입생 줄을 하나 더 넣을 수 있으니 되도록 오늘 다시 준비해 주세요.' : '')
+        : ' 다시 준비한 뒤 학생 명단 맞추기 설정(학생 파일·시트)을 확인합니다.'
+      : '')
   );
 }
 
+/** 실행기 탭 학생 명단 맞추기 칸: 꺼져 있는데 학적변동 엑셀이 연결되어 있을 때(10회차 R10F-1: 배포 날 잠시 끄고 다시 켜지 않은 채 남지 않게) */
+export const ROSTER_OFF_NOTE =
+  "⚠ 학생 명단 맞추기가 꺼져 있습니다(학적변동 엑셀은 연결되어 있음). 꺼져 있으면 학적변동의 전입·전출이 학생 시트에 저절로 들어가지 않습니다. 일부러 끈 것이 아니면(예: 실행기 안내를 보고 잠시 끔) 켜고 '켜기/끄기·요일·시각 저장'을 눌러 주세요.";
+
 /** 학생 명단 맞추기 '지금 실행'·'많아도 반영하기'를 막는 글(검토 9회차 J3) */
 export const ROSTER_OLD_RUNNER_TEXT =
-  "실행기가 예전 버전이라 옛 학생 파일이나 지난 학년도 명단을 고칠 수 있어 막았습니다. Azure 구독 소유자이면서 전역 관리자인 분이 먼저 '자동 작업 다시 준비하기'를 눌러 주세요.";
+  "실행기가 예전 버전이라 옛 학생 파일이나 지난 학년도 명단을 고치거나, 비고에 정식 이름을 적은 학생을 다른 학생으로 보고 줄을 더 넣을 수 있어 막았습니다. Azure 구독 소유자이면서 전역 관리자인 분이 먼저 '자동 작업 다시 준비하기'를 눌러 주세요.";
 
 /**
  * 저장된 실행 프로그램이 학생 명단 맞추기를 아는 버전보다 낮으면 그 까닭(검토 9회차 J3).
@@ -351,22 +371,38 @@ export function rosterRunBlock(saved: { runbookVersion?: number } | undefined): 
   return (saved.runbookVersion || 0) < ROSTER_RUNBOOK_VERSION ? ROSTER_OLD_RUNNER_TEXT : undefined;
 }
 
-/** 권한 명단을 확인하기 전에는 관리자 기록 폴더에서 사람을 빼지 않는 첫 실행 프로그램 버전(R5F-1) */
-export const ROLE_SAFE_RUNBOOK_VERSION = 22;
+/** 실행기도 예전 버전일 때 명단 막기 글 끝에 붙이는 말(R8U-2: 빨간 막대 하나로 순서를 한 번만 말함) */
+const SAVE_BLOCK_OLD_TOO =
+  " (실행기도 예전 버전이라, 명단을 확인한 뒤 '자동 작업 다시 준비하기'를 누르면 함께 새 버전으로 바뀝니다.)";
 
 /**
  * '켜기/끄기·요일·시각 저장'을 막는 까닭(R6F-2). 이 저장은 실행기 설정의 관리자·담당자 명단을 지금 화면 명단으로 덮는다.
  * 권한 명단을 믿기 전에는 화면 명단이 기본 관리자 한 명뿐이고, 예전 실행 프로그램(v22 앞)은 그 명단대로 관리자 기록 폴더에서
  * 다른 관리자·담당자를 뺀다. 그래서 명단을 확인하고 '자동 작업 다시 준비하기'(새 실행 프로그램을 올리며 저장)로 안내한다. 막지 않으면 undefined
+ *  - roles: 믿는가(true/false) 또는 권한 명단 읽기 상태(roleStatus().kind). 'error'(잠깐 읽지 못함)는 담당자·권한 화면처럼
+ *    '앱을 다시 열어 주세요'로 안내한다(R8U-2). 명단을 믿지 못하는데 실행기도 예전 버전이면 이 글 하나로 순서를 말한다.
  */
-export function runnerSaveBlock(saved: { runbookVersion?: number } | undefined, rolesTrusted: boolean): string | undefined {
+export function runnerSaveBlock(saved: { runbookVersion?: number } | undefined, roles: boolean | string): string | undefined {
   if (!saved) return undefined;
-  if (!rolesTrusted)
-    return "관리자·담당자 권한 명단을 아직 확인하지 않아(명단 옮기기 전이거나 권한 명단을 믿을 수 없음) 지금 저장하면 실행기에 관리자가 기본 관리자 한 분만 적혀, 다른 관리자·담당자가 관리자 기록 폴더에서 빠질 수 있습니다. 그래서 '켜기/끄기·요일·시각 저장'을 막았습니다. 먼저 기본 관리자가 ⚙️ 관리 › 담당자·권한에서 '명단 옮기기 확인'(또는 명단 확인 뒤 다시 만들기)을 누르고, 그다음 위 '자동 작업 다시 준비하기'를 눌러 주세요(누르면 저장까지 됩니다).";
-  if ((saved.runbookVersion || 0) < ROLE_SAFE_RUNBOOK_VERSION)
+  const v = saved.runbookVersion || 0;
+  if (roles !== true && roles !== 'record') {
+    if (roles === 'error')
+      return (
+        "권한 명단을 지금 읽지 못해 '켜기/끄기·요일·시각 저장'을 잠시 막았습니다(지금 저장하면 실행기에 관리자가 기본 관리자 한 분만 적힐 수 있음). 잠시 뒤 앱을 닫았다 다시 열어 주세요." +
+        (v < GRAPH_RUNBOOK_VERSION ? " (실행기도 예전 버전입니다. 앱을 다시 열어 이 안내가 사라진 뒤 '자동 작업 다시 준비하기'를 눌러 주세요.)" : '')
+      );
+    return (
+      "관리자·담당자 권한 명단을 아직 확인하지 않아(명단 옮기기 전이거나 권한 명단을 믿을 수 없음) 지금 저장하면 실행기에 관리자가 기본 관리자 한 분만 적혀, 다른 관리자·담당자가 관리자 기록 폴더에서 빠질 수 있습니다. 그래서 '켜기/끄기·요일·시각 저장'을 막았습니다. 먼저 기본 관리자가 ⚙️ 관리 › 담당자·권한에서 '명단 옮기기 확인'(믿을 수 없다고 나오면 명단을 확인한 뒤 '이 내용으로 다시 만들기' 또는 '이 명단으로 다시 만들기')을 누르고, 그다음 위 '자동 작업 다시 준비하기'를 눌러 주세요(누르면 저장까지 됩니다)." +
+      (v < GRAPH_RUNBOOK_VERSION ? SAVE_BLOCK_OLD_TOO : '')
+    );
+  }
+  if (v < ROLE_SAFE_RUNBOOK_VERSION)
     return `실행기가 예전 버전(${saved.runbookVersion ? `v${saved.runbookVersion}` : '버전 모름'})이라, 여기서 저장하면 실행기가 관리자 기록 폴더에서 관리자·담당자를 잘못 뺄 수 있어 '켜기/끄기·요일·시각 저장'을 막았습니다. Azure 구독 소유자이면서 전역 관리자인 계정으로 위 '자동 작업 다시 준비하기'를 눌러 주세요(누르면 저장까지 됩니다).`;
   return undefined;
 }
+
+/** 저장 단추 옆 줄: 막혔을 때(R8U-2: 명단 확인 단계를 건너뛰지 않게 위 막대의 순서를 따르라고만) */
+export const RUNNER_SAVE_BLOCKED_LINE = '지금은 이 단추로 저장할 수 없습니다. 위 빨간 안내의 순서대로 해 주세요.';
 
 export function cleanTaskConfig(x: unknown): ITaskConfig {
   const o = (x && typeof x === 'object' ? x : {}) as Partial<ITaskConfig>;
@@ -396,8 +432,13 @@ export function cleanTaskConfig(x: unknown): ITaskConfig {
   };
 }
 
-/** 저장 전 확인할 것 */
-export function taskConfigProblems(c: ITaskConfig): string[] {
+/**
+ * 저장 전 확인할 것. prev는 지금 실행기에 저장된 설정(있으면).
+ * 학생 명단 맞추기는 실행 프로그램이 v{ROSTER_RUNBOOK_VERSION}보다 낮으면 새로 켜기만 막는다. 이미 켜 둔 채(같은 실행 프로그램, v{ROLE_SAFE_RUNBOOK_VERSION} 이상)
+ * 다른 기능의 요일·시각을 저장하는 것은 막지 않는다: 저장해도 실행 프로그램은 그대로라 학생 명단 맞추기 동작이 바뀌지 않고, 막으면 배포 날
+ * 다른 저장을 하려고 학생 명단 맞추기를 끄게 되어 꺼진 채 남을 수 있다(10회차 R10F-1)
+ */
+export function taskConfigProblems(c: ITaskConfig, prev?: ITaskConfig): string[] {
   const e: string[] = [];
   if (!c.driveId || !c.adminFolderId || !c.settingsFolderId) e.push('앱 설정 폴더를 찾지 못했습니다.');
   if (!c.admins.length) e.push('관리자 메일이 없습니다(관리 › 관리자에서 확인).');
@@ -412,7 +453,10 @@ export function taskConfigProblems(c: ITaskConfig): string[] {
   });
   if (c.features.duty.on && (c.runbookVersion || 0) < DUTY_RUNBOOK_VERSION)
     e.push("지도 당번 선생님 명단 맞추기: 실행기에 올라간 실행 프로그램이 옛 버전입니다. 먼저 '자동 작업 다시 준비하기'를 눌러 주세요(그때 함께 저장됩니다).");
-  if (c.features.roster.on && (c.runbookVersion || 0) < ROSTER_RUNBOOK_VERSION)
+  const rv = c.runbookVersion || 0;
+  const rosterKept =
+    !!prev && !!prev.features && !!prev.features.roster && prev.features.roster.on && (prev.runbookVersion || 0) === rv && rv >= ROLE_SAFE_RUNBOOK_VERSION;
+  if (c.features.roster.on && rv < ROSTER_RUNBOOK_VERSION && !rosterKept)
     e.push("학생 명단 맞추기: 실행기에 올라간 실행 프로그램이 옛 버전입니다. 먼저 '자동 작업 다시 준비하기'를 눌러 주세요(그때 함께 저장됩니다).");
   if (c.features.roster.on && (!c.rosterFile || !c.enrollFile)) e.push('학생 명단 맞추기: 학생 통합 자료나 학적변동 엑셀을 찾지 못했습니다(관리 › 파일·연결에서 확인).');
   if (c.features.calendar.on && !c.icsUrl && !c.calMailbox)
@@ -556,6 +600,145 @@ async function linkSchedule(d: IRunnerDeps, c: IRunnerConfig, k: TaskKey, rand?:
   await arm(d, 'PUT', `${armBase(c)}/jobSchedules/${newJobId(rand)}?api-version=${AUTOMATION_API}`, {
     properties: { schedule: { name: scheduleName(k) }, runbook: { name: GRAPH_RUNBOOK_NAME }, parameters: { Task: k, Scheduled: '1' } }
   });
+}
+
+/** 예전 앱 2.3.6(그때의 SharePoint 페이지)이 올리던 실행 프로그램 버전(R8F-2) */
+export const OLD_PAGE_RUNBOOK_VERSION = 11;
+/**
+ * 이 앱이 마지막으로 실행기를 준비·저장한 기록(R8F-2). 이 파일이 생기기 전 버전(2.3.6, SharePoint 페이지에 둔 2.4.0 웹 파트)은 이 파일을 모르므로 건드리지 않는다.
+ * '실행기 자동 작업.json'은 예전 페이지도 같은 이름으로 덮어써서, 둘을 견주어 예전 페이지가 실행기를 다시 준비·저장했는지 안다
+ */
+export const RUNNER_MARK_FILE = `${CENTER_FOLDER}/실행기 준비 기록.json`;
+export interface IRunnerMark {
+  /** 이 앱이 마지막으로 올린(준비한) 실행 프로그램 버전 */
+  runbookVersion: number;
+  /** 그때 저장한 '실행기 자동 작업.json'의 savedAt(이 앱이 저장한 것인지 알아보는 표) */
+  savedAt?: string;
+}
+export function cleanRunnerMark(x: unknown): IRunnerMark | undefined {
+  const o = (x && typeof x === 'object' ? x : {}) as Partial<IRunnerMark>;
+  if (typeof o.runbookVersion !== 'number' || !(o.runbookVersion > 0)) return undefined;
+  return { runbookVersion: o.runbookVersion, ...(typeof o.savedAt === 'string' && o.savedAt ? { savedAt: o.savedAt } : {}) };
+}
+/** 준비 기록을 적지 못했을 때 결과 글 끝에 붙이는 말(R9F-12) */
+export const RUNNER_MARK_FAIL_LINE =
+  "다만 이 앱의 '실행기 준비 기록'을 적지 못해, 다음에 열 때 빨간 실행기 막대('…저장한 것으로 보입니다')가 잘못 뜰 수 있습니다. 그러면 '켜기/끄기·요일·시각 저장'을 한 번 더 눌러 주세요.";
+
+/** 저장한 설정으로 남길 기록: 준비할 때는 그 버전, 저장만 할 때는 앞 기록의 버전을 넘지 않게 */
+export function runnerMarkOf(tc: ITaskConfig, prev?: IRunnerMark): IRunnerMark | undefined {
+  const v = Math.max(tc.runbookVersion || 0, prev ? prev.runbookVersion : 0);
+  return v > 0 ? { runbookVersion: v, ...(tc.savedAt ? { savedAt: tc.savedAt } : {}) } : undefined;
+}
+
+/** 숫자 뒤 '로/으로'(끝자리 0·3·6은 받침이 있어 '으로': 십·삼·육) */
+export function roAfter(n: number): string {
+  return /[036]$/.test(String(n)) ? '으로' : '로';
+}
+
+export interface IRunnerDowngrade {
+  text: string;
+  /**
+   * version: 실행 프로그램이 내려감 → '자동 작업 다시 준비하기'.
+   * save: 버전은 그대로이고 설정 저장만 다른 곳에서 함 → '켜기/끄기·요일·시각 저장'을 한 번 더(다시 준비하기도 됨, R9F-12)
+   */
+  kind: 'version' | 'save';
+}
+
+/** 막대의 할 일 문장을 상황에 맞게(R9U-5): 권한 명단을 아직 믿지 못하면 '명단 옮기기 확인'을 먼저, 학생 명단 맞추기가 켜져 있으면 다시 준비 뒤 확인 */
+export interface IRunnerDowngradeCtx {
+  /** roleStatus().kind 또는 믿는지(true/false). 'record'·true가 아니면 명단 확인이 먼저 */
+  roles?: boolean | string;
+  /** 학생 명단 맞추기가 켜져 있는가 */
+  rosterOn?: boolean;
+  /** 실행기 설정을 마지막으로 저장한 분(메일)을 '이름(메일)'로 바꿈(R10U-3, 모르면 메일 그대로) */
+  whoOf?: (mail: string) => string;
+}
+
+/** 메일 → '이름(메일)'(명단에 이름이 있으면), 모르면 메일(R10U-3: 다른 막대처럼 이름을 먼저) */
+export function personWho(people: { name?: string; email?: string }[], mail: string): string {
+  const m = String(mail || '').trim().toLowerCase();
+  const p = m ? people.find((x) => !!x && String(x.email || '').trim().toLowerCase() === m && !!String(x.name || '').trim()) : undefined;
+  return p ? `${String(p.name).trim()}(${mail})` : mail;
+}
+
+/** 빨간 막대 끝 문장(R10U-3): 체크리스트 LEGACY_PAGE_NOTE도 같은 말 */
+export const RUNNER_OLD_SCREEN_LINE =
+  "SharePoint 페이지의 예전 웹 파트 같은 예전 화면에서는 실행기 화면을 열지 마세요. 거기서 '다시 준비하기'를 누르면 실행 프로그램이 다시 예전 버전으로 바뀝니다.";
+
+/** 빨간 막대의 머리 글(체크리스트·README가 이 글로 막대를 가리킴) */
+export const RUNNER_DOWNGRADE_HEAD = '이 화면보다 예전 버전(SharePoint 페이지의 예전 웹 파트나 예전 앱 창 등)에서 실행기를 다시 준비하거나 저장한 것으로 보입니다';
+
+/**
+ * 이 화면보다 예전 버전(그때의 SharePoint 페이지 2.3.6, 지금 SharePoint 페이지에 남은 2.4.0 웹 파트, 열어 둔 예전 창 등)이
+ * 실행기를 다시 준비(실행 프로그램을 내림)하거나 설정을 저장했는지 알아본다(R8F-2, 9회차 R9F-9: 버전 숫자를 박지 않음).
+ * saved: '실행기 자동 작업.json', mark: 이 앱의 준비 기록, published: Azure에 올라가 있는 실행 프로그램 버전(읽지 못하면 undefined, 없으면 0),
+ * defAdmin: 이 앱이 실행기에 적는 기본 관리자(2.3.6은 이 값을 지운다). 알아낸 것이 없으면 undefined
+ */
+export function runnerDowngrade(
+  saved: ITaskConfig | undefined,
+  mark: IRunnerMark | undefined,
+  published?: number,
+  defAdmin?: string,
+  current: number = GRAPH_RUNBOOK_VERSION,
+  ctx: IRunnerDowngradeCtx = {}
+): IRunnerDowngrade | undefined {
+  const sv = saved ? saved.runbookVersion || 0 : 0;
+  const want = Math.max(mark ? mark.runbookVersion : 0, sv);
+  let why = '';
+  let low = 0;
+  let kind: IRunnerDowngrade['kind'] = 'version';
+  if (published && published < want && published < current) {
+    why = `Azure에 올라가 있는 실행 프로그램이 v${published}${roAfter(published)}, ${mark && mark.runbookVersion >= want ? '이 앱이 마지막으로 준비한' : '저장된 설정의'} v${want}보다 낮습니다`;
+    low = published;
+  } else if (saved && mark && sv < mark.runbookVersion) {
+    why = sv
+      ? `실행기 설정의 실행 프로그램이 v${sv}${roAfter(sv)}, 이 앱이 마지막으로 준비한 v${mark.runbookVersion}보다 낮습니다`
+      : `실행기 설정에 실행 프로그램 버전이 적혀 있지 않습니다(이 앱이 마지막으로 준비한 것은 v${mark.runbookVersion})`;
+    low = sv;
+  } else if (saved && mark && mark.savedAt && saved.savedAt !== mark.savedAt) {
+    why = '이 앱이 마지막으로 저장한 뒤에 다른 곳에서 실행기 설정을 다시 저장했습니다';
+    kind = 'save';
+  } else if (saved && !mark && sv > OLD_PAGE_RUNBOOK_VERSION && !saved.defAdmin && !!defAdmin) {
+    why = '실행기 설정에 이 앱이 적는 기본 관리자가 빠져 있습니다';
+    kind = 'save';
+  } else return undefined;
+  const who = saved && saved.savedBy ? ` 실행기 설정을 마지막으로 저장한 분: ${ctx.whoOf ? ctx.whoOf(saved.savedBy) : saved.savedBy}.` : '';
+  const risk =
+    low && low < ROLE_SAFE_RUNBOOK_VERSION
+      ? ' 예전 실행 프로그램은 관리자 기록 폴더에서 예전 설정 명단에 없는 관리자·담당자를 빼고, 새 버전의 보호 장치(권한 명단 확인, 학적 학년도·옛 학생 파일 막기 등)가 없습니다.'
+      : kind === 'version'
+        ? ' 예전 실행 프로그램에는 이 화면의 새 기능·보호 장치가 없습니다.'
+        : ' 예전 버전은 관리자 명단·학생 파일을 예전 방식으로 실행기에 적을 수 있습니다.';
+  const rolesFirst = ctx.roles !== undefined && ctx.roles !== true && ctx.roles !== 'record';
+  const owner = 'Azure 구독 소유자이면서 전역 관리자인 계정으로 이 앱의 ⚙️ 관리 › 실행기 자동 작업에서';
+  let todo: string;
+  if (rolesFirst)
+    todo =
+      ctx.roles === 'error'
+        ? ` 권한 명단을 지금 읽지 못했습니다. 잠시 뒤 앱을 닫았다 다시 열어, 권한 명단을 읽은 뒤 ${owner} '자동 작업 다시 준비하기'를 눌러 주세요(누르면 저장까지 됩니다).`
+        : ` 먼저 기본 관리자가 ⚙️ 관리 › 담당자·권한에서 '명단 옮기기 확인'(믿을 수 없다고 나오면 명단을 확인한 뒤 '이 내용으로 다시 만들기' 또는 '이 명단으로 다시 만들기')을 누르고, 그다음 ${owner} '자동 작업 다시 준비하기'를 눌러 주세요(누르면 저장까지 됩니다).`;
+  else if (kind === 'save')
+    todo = ` ${owner} 설정을 확인하고 '켜기/끄기·요일·시각 저장'을 한 번 더 눌러 주세요('자동 작업 다시 준비하기'를 눌러도 됩니다).`;
+  else todo = ` ${owner} '자동 작업 다시 준비하기'를 눌러 주세요(누르면 저장까지 됩니다).`;
+  const roster = ctx.rosterOn && kind === 'version' ? ' 다시 준비한 뒤 학생 명단 맞추기 설정(학생 파일·시트)을 확인해 주세요.' : '';
+  // 할 일을 머리·까닭 바로 뒤에, 저장한 분·위험은 그 뒤에(R10U-3: 할 일 문장이 중간에 묻히지 않게)
+  return {
+    kind,
+    text: `${RUNNER_DOWNGRADE_HEAD}: ${why}.` + todo + roster + who + risk + ` ${RUNNER_OLD_SCREEN_LINE}`
+  };
+}
+
+/** runnerDowngrade의 글만(관리 첫 화면·안내에서 씀) */
+export function runnerDowngradeText(
+  saved: ITaskConfig | undefined,
+  mark: IRunnerMark | undefined,
+  published?: number,
+  defAdmin?: string,
+  current: number = GRAPH_RUNBOOK_VERSION,
+  ctx: IRunnerDowngradeCtx = {}
+): string | undefined {
+  const r = runnerDowngrade(saved, mark, published, defAdmin, current, ctx);
+  return r ? r.text : undefined;
 }
 
 // ---------------------------------------------------------------- 설정(구독 소유자 + 전역 관리자, 한 번)

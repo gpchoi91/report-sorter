@@ -1,4 +1,5 @@
 import { IStudent } from './classify';
+import { INamedStudent, sameStudentName, studentNameKey } from './studentName';
 import { IN_KINDS, OUT_KINDS, parseId, studentId } from './enrollment';
 import { ICGroup, ICRun, ICUser, groupBlockReason, isMailOnlyGroup } from './m365Center';
 import { ISaSku, NameFormat, classKey, displayNameOf, idOfUpn, isStudentUpn, matchGroups } from './studentAccounts';
@@ -105,6 +106,11 @@ export interface IEaInput {
   blockedSeen?: { [userId: string]: string };
   /** 관리자가 직접 확인해 넣은 막은 날(user id → 넣은 분·때). enrollMarks.blockedManual */
   blockedManual?: { [userId: string]: { by: string; at: string } };
+  /**
+   * 지금 학년도 학생 명단(학생 통합 자료 '학생' 시트, 비고의 정식 이름 포함). 주면 이번 학년도 학적변동 줄의 성명이 학생 시트 이름이나
+   * 정식 이름과 같을 때 두 이름을 모두 그 학생 이름으로 보아 계정을 찾고, 두 이름으로 적힌 줄은 한 학생으로 묶는다(10회차 R10F-6)
+   */
+  roster?: IStudent[];
 }
 
 const lower = (s?: unknown): string => String(s || '').trim().toLowerCase();
@@ -115,7 +121,15 @@ export const nameOf = (s?: unknown): string =>
     .replace(/\(.*?\)/g, '')
     .replace(/\s/g, '')
     .toLowerCase();
-export const sameName = (u: Pick<ICUser, 'displayName'>, name: string): boolean => !!nameOf(name) && nameOf(u.displayName) === nameOf(name);
+/**
+ * 계정 표시 이름이 이 학생 이름인지. 학생 명단 줄(INamedStudent)을 주면 비고의 정식 이름도 같은 학생 이름으로 본다(9회차 R9F-5).
+ * 학적변동 기록처럼 이름 하나만 있으면 그 이름만
+ */
+export const sameName = (u: Pick<ICUser, 'displayName'>, who: string | INamedStudent): boolean => {
+  const d = nameOf(u.displayName);
+  const names = typeof who === 'string' ? [who] : [who.name, who.formalName || ''];
+  return !!d && names.some((n) => !!nameOf(n) && nameOf(n) === d);
+};
 /** 줄의 날짜(전입류는 전입일자, 나머지는 전출일자) */
 const rowDay = (r: IEaRow): string => (IN_KINDS.indexOf(r.kind) >= 0 ? r.inDate || r.outDate : r.outDate || r.inDate) || '';
 const enabled = (u: ICUser): boolean => u.accountEnabled !== false;
@@ -297,7 +311,7 @@ function index(users: ICUser[]): IIndex {
 }
 
 /** 학번 계정 중 이름이 같은 것(주소 앞자리가 지금 것 → 로그인 되는 것 순) */
-function pickSame(list: ICUser[], name: string, want: string): ICUser | undefined {
+function pickSame(list: ICUser[], name: string | INamedStudent, want: string): ICUser | undefined {
   const same = list.filter((u) => sameName(u, name));
   same.sort((a, b) => (lower(b.userPrincipalName) === want ? 1 : 0) - (lower(a.userPrincipalName) === want ? 1 : 0) || (enabled(b) ? 1 : 0) - (enabled(a) ? 1 : 0));
   return same[0];
@@ -421,6 +435,18 @@ export function enrollTodo(inp: IEaInput): IEaItem[] {
   const latest: { [k: string]: IEaRow } = {};
   const bad: IEaItem[] = [];
   const known = IN_KINDS.concat(OUT_KINDS);
+  // 이번 학년도 줄의 학생 명단 학생(학번이 같고 성명이 학생 시트 이름이나 정식 이름과 같은 학생이 꼭 한 명일 때만)
+  const rosterOf = (r: IEaRow, id: string, name: string): IStudent | undefined => {
+    if (r.year || !inp.roster) return undefined;
+    const hit = inp.roster.filter((s) => studentId(s) === id && sameStudentName(s, name));
+    return hit.length === 1 ? hit[0] : undefined;
+  };
+  // 계정 표시 이름과 견줄 이름: 학적변동 성명과, 명단 학생이면 그 학생의 다른 이름(학생 시트 이름 또는 정식 이름)
+  const whoOf = (r: IEaRow): INamedStudent => {
+    const s = rosterOf(r, r.id, r.name);
+    if (!s) return { name: r.name };
+    return { name: r.name, formalName: studentNameKey(s.name) === studentNameKey(r.name) ? s.formalName : s.name };
+  };
   inp.rows.forEach((r) => {
     const id = String(r.id || '').trim();
     const name = String(r.name || '').trim();
@@ -440,7 +466,9 @@ export function enrollTodo(inp: IEaInput): IEaItem[] {
       });
       return;
     }
-    const k = `${id}|${nameOf(name)}`;
+    // 같은 학생을 학생 시트 이름과 정식 이름으로 적은 두 줄은 한 학생(학생 시트 이름 열쇠)으로 묶는다
+    const rs = rosterOf(r, id, name);
+    const k = `${id}|${nameOf(rs ? rs.name : name)}`;
     const cur = latest[k];
     const row = { ...r, kind, id, name };
     if (!cur || laterRow(row, cur)) latest[k] = row;
@@ -459,9 +487,10 @@ export function enrollTodo(inp: IEaInput): IEaItem[] {
       // 다른 주소로 만든 계정(표시에 적힌 주소)도 같은 학생 계정으로 본다
       const alias = inp.aliases && inp.aliases[`${id}|${nameOf(name)}`];
       // 별칭도 학생 계정 모양일 때만(표시 파일이 잘못되거나 고쳐져도 선생님·관리자 계정을 막기·삭제 대상으로 잡지 않게)
+      const who = whoOf(r);
       const same =
-        pickSame(cands, name, want) || (alias && isStudentUpn(alias) ? inp.users.find((u) => isStudentUpn(u.userPrincipalName) && lower(u.userPrincipalName) === lower(alias)) : undefined);
-      const twins = cands.filter((u) => sameName(u, name));
+        pickSame(cands, who, want) || (alias && isStudentUpn(alias) ? inp.users.find((u) => isStudentUpn(u.userPrincipalName) && lower(u.userPrincipalName) === lower(alias)) : undefined);
+      const twins = cands.filter((u) => sameName(u, who));
       const more = twins.length > 1 ? `같은 학번·이름 계정이 ${twins.length}개입니다(${twins.map((u) => u.userPrincipalName).join(', ')}). 나머지 계정도 확인해 주세요.` : undefined;
       const base = { key: `e:${k}`, id, name, kind: r.kind, grade: p.grade, cls: p.cls, source: 'enroll' as const, mark: markKey(r), year: r.year };
       if (IN_KINDS.indexOf(r.kind) >= 0) {
@@ -490,9 +519,16 @@ export function enrollTodo(inp: IEaInput): IEaItem[] {
         const reused = Object.keys(latest).some((k2) => k2 !== k && latest[k2].id === id && IN_KINDS.indexOf(latest[k2].kind) >= 0 && (latest[k2].year || 0) >= (r.year || 0) && !(r.year === undefined && latest[k2].year));
         if (reused) return;
         const other = cands.find((u) => lower(u.userPrincipalName) === want && enabled(u));
-        if (other) out.push({ ...base, date, action: 'check', user: other, problem: `${want} 계정의 이름이 '${other.displayName}'(으)로 학적변동 기록(${name})과 다릅니다. 같은 학생인지 확인해 주세요.` });
+        if (other)
+          out.push({
+            ...base,
+            date,
+            action: 'check',
+            user: other,
+            problem: `${want} 계정의 이름이 '${other.displayName}'(으)로 학적변동 기록(${name})과 다릅니다. 같은 학생인지 확인해 주세요. 외국 이름처럼 일부러 다르게 적은 학생이면 학생 통합 자료 '학생' 시트 비고에 '정식 이름: …'으로 다른 이름을 적어 두면 같은 학생으로 봅니다.`
+          });
         else {
-          const twin = inp.users.filter((u) => isStudentUpn(u.userPrincipalName) && enabled(u) && sameName(u, name));
+          const twin = inp.users.filter((u) => isStudentUpn(u.userPrincipalName) && enabled(u) && sameName(u, who));
           if (twin.length) out.push({ ...base, date, action: 'check', user: twin[0], problem: `학번 ${id} 계정을 찾지 못했습니다. 같은 이름 계정(${twin.map((u) => u.userPrincipalName).join(', ')})이 이 학생이면 학적변동 기록의 학번을 확인해 주세요.` });
         }
         return;
@@ -615,14 +651,17 @@ export function rosterCheck(students: IStudent[], inp: IEaInput, members: { [gro
       const s = roster[id];
       const local = inp.prefix ? `${inp.prefix}_${id}` : id;
       const want = `${local}@${lower(inp.domain)}`;
-      const same = pickSame(ix.byId[id] || [], s.name, want);
+      // 같은 학번 계정 가운데 표시 이름이 학생 시트 이름이나 비고의 정식 이름인 것
+      const same = pickSame(ix.byId[id] || [], s, want);
       const base = { key: `r:${id}`, id, name: s.name.trim(), kind: '명단', date: '', grade: s.grade, cls: s.cls, source: 'roster' as const };
+      // 학적변동 기록에 학생 시트 이름이나 정식 이름으로 나온 학생은 다시 제안하지 않는다
+      const skipped = skip.indexOf(rosterKey(id, s.name)) >= 0 || (!!s.formalName && skip.indexOf(rosterKey(id, s.formalName)) >= 0);
       if (!same) {
-        if (skip.indexOf(rosterKey(id, s.name)) < 0) res.missing.push(createItem(base, inp, ix));
+        if (!skipped) res.missing.push(createItem(base, inp, ix));
         return;
       }
       if (!enabled(same)) {
-        if (skip.indexOf(rosterKey(id, s.name)) < 0) res.missing.push({ ...base, action: 'unblock', user: same, note: '명단에 있는데 로그인이 막혀 있습니다.' });
+        if (!skipped) res.missing.push({ ...base, action: 'unblock', user: same, note: '명단에 있는데 로그인이 막혀 있습니다.' });
         return;
       }
       const g = classGroup(inp.groups, s.grade, s.cls).group;
@@ -636,9 +675,9 @@ export function rosterCheck(students: IStudent[], inp: IEaInput, members: { [gro
     const id = idOfUpn(upn);
     if (!id || !parseId(id)) return;
     const s = roster[id];
-    if (fresh.indexOf(id) >= 0 && (!s || !sameName(u, s.name))) return;
+    if (fresh.indexOf(id) >= 0 && (!s || !sameName(u, s))) return;
     if (!s) res.extra.push({ user: u, why: '학생 명단에 없는 학번입니다(전출·자퇴·졸업 학생 계정일 수 있음).' });
-    else if (!sameName(u, s.name)) res.extra.push({ user: u, nameOnly: true, why: `명단의 ${id}은(는) '${s.name}' 학생인데 계정 이름이 다릅니다(이름만 다르면 막지 말고 표시 이름을 고쳐 주세요).` });
+    else if (!sameName(u, s)) res.extra.push({ user: u, nameOnly: true, why: `명단의 ${id}은(는) '${s.name}' 학생인데 계정 이름이 다릅니다(이름만 다르면 막지 말고 표시 이름을 고쳐 주세요).` });
   });
   return res;
 }

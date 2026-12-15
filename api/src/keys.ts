@@ -15,7 +15,7 @@ export interface IKeyRecord {
   createdAt: string;
   /** 리프레시 토큰을 마지막으로 저장한 때 */
   savedAt: string;
-  /** 마지막으로 쓴 때(한 시간에 한 번 정도만 적음) */
+  /** 마지막으로 쓴 때(하루에 한 번만 적음, TOUCH_EVERY_MS) */
   lastUsedAt?: string;
   /** Claude 커넥터로 만든 키면 'connector'와 그 클라이언트 id */
   via?: 'connector';
@@ -38,6 +38,20 @@ export interface IKeyInfo {
 
 /** 마지막 사용 시각을 다시 적는 간격. 키 기록(리프레시 토큰이 든 파일)을 고쳐 쓰므로 하루에 한 번만 */
 export const TOUCH_EVERY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * 2.3.6 서버가 Claude 커넥터를 연결할 때 만든 키(R8F-4): via·clientId 없이 이름표만 '<클라이언트 이름> 커넥터'.
+ * 2.4.0(2026-12-15 운영)부터는 커넥터 키에 via를 적으므로, 이름표가 '커넥터'로 끝나고 via가 없으며 그 전에 만든 키만 이렇게 본다
+ * (선생님이 키 만들기 화면에서 이름표를 '… 커넥터'로 적은 보통 키를 새로 잘못 보지 않게, 이 날 뒤에 만든 키는 넣지 않음).
+ * 운영 API 2.4.0은 2026-12-15 15:37(한국 시각)에 올라가 이 기준일보다 앞이다(10회차 R10F-8 확인).
+ * 이 키는 어느 Claude 연결(클라이언트)의 것인지 알 수 없어 다시 연결해도 지우지 않고 내 키·/keys에 '앱 2.3.6 때 만든 Claude 커넥터 키로 보임'만 표시한다(R10C-3)
+ */
+export const OLD_CONNECTOR_BEFORE = '2026-12-16T00:00:00+09:00';
+export function isOldConnectorKey(k: { via?: string; label?: string; createdAt?: string }): boolean {
+  if (k.via) return false;
+  const made = Date.parse(String(k.createdAt || ''));
+  return /커넥터$/.test(String(k.label || '').trim()) && isFinite(made) && made < Date.parse(OLD_CONNECTOR_BEFORE);
+}
 
 const INDEX = 'keys/index.json';
 /** 목록 쓰기가 겹칠 때 다시 해 볼 횟수 */

@@ -18,7 +18,7 @@ import {
   dismissNote,
   getAt,
   handoverFields,
-  handoverUnknown,
+  handoverState,
   lastGoodRoles,
   noteDismissed,
   originVersionOf,
@@ -554,7 +554,7 @@ export interface IRoleStatus {
   /** 다음 기본 관리자와 그분의 인수 확인(R2F-12) */
   successor?: IPerson;
   successorSaved: boolean;
-  /** 넘기기 기록(R5F-2·R5U-5). unknown = 앞 기본 관리자를 알 수 없음(예전 앱 버전에서 정함, R6C-3) */ handover?: Pick<IRoleRecord, 'successorBy' | 'pastOrigins'> & { unknown?: boolean };
+  /** 넘기기 기록(R5F-2·R5U-5). unknown = 앞 기본 관리자를 알 수 없음(예전 앱 버전에서 정함, R6C-3), guess = 판 내용으로만 짐작한 분(기본 관리자가 확인해야 적음, R8C-2) */ handover?: Pick<IRoleRecord, 'successorBy' | 'pastOrigins'> & { unknown?: boolean; guess?: string };
   /** 믿을 수 없는 파일의 지금 내용(기본 관리자가 보고 고를 때만, R2F-12) */
   latest?: IRoleRecord;
   /** 기본 관리자가 저장한 판이 오래되었거나 판 기록에서 밀려남: 기본 관리자가 '명단 다시 저장'(R3F-6) */
@@ -600,7 +600,7 @@ export function roleStatus(): IRoleStatus {
     // 기본 관리자를 그분으로 바꿔 배포한 뒤(그분이 이미 기본 관리자)에는 넘기기가 끝난 것(R4F-3)
     successorSaved: r.kind === 'record' && (!!r.successorSaved || succIsOrigin(rec)),
     ...(r.kind === 'untrusted' && r.latest ? { latest: r.latest } : {}),
-    ...(rec ? { handover: { successorBy: rec.successorBy, pastOrigins: rec.pastOrigins, ...(handoverUnknown(rec, mailsOf(roleOrigin), r.kind === 'record' ? r.succSetBy : undefined) ? { unknown: true } : {}) } } : {}),
+    ...(rec ? { handover: handoverState(rec, mailsOf(roleOrigin), r.kind === 'record' ? r : undefined) } : {}),
     originStale: r.kind === 'record' && !!r.originStale,
     requestsMany: roleState.requests.length >= REQUESTS_MANY,
     ...(r.kind === 'error' ? { why: r.why } : {})
@@ -914,8 +914,8 @@ interface ISaveRolesOpts {
   guard?: { set: IRoleGuard } | { base: IRoleGuard; mine: IRoleGuard };
   /** 다음 기본 관리자(기본 관리자만, 'none' = 지우기) */
   successor?: IPerson | 'none';
-  /** 다음 기본 관리자 지정을 지울 때 그분을 관리자 명단에서도 뺀다(R3F-14) */
-  dropSuccessorAdmin?: boolean;
+  /** 다음 기본 관리자 지정을 지울 때 그분을 관리자 명단에서도 뺀다(R3F-14) */ dropSuccessorAdmin?: boolean;
+  /** 기본 관리자가 화면에서 확인한 앞 기본 관리자(R8C-2: 저장할 때 다시 읽은 짐작 succGuess와 같을 때만 적음) */ confirmSetBy?: string;
 }
 
 /**
@@ -1024,7 +1024,7 @@ async function saveRoles(
       ...(guard ? { guard } : {}),
       ...(successor ? { successor } : {}),
       // 넘기기 기록: 다음 기본 관리자를 정한 분, 넘기기를 마치면 지난 기본 관리자로(R5F-2)
-      ...handoverFields(cur, successor, { def, me: myMails(who)[0] || '', named: o.successor !== undefined, originMails: mailsOf(roleOrigin), setBy: read.kind === 'record' ? read.succSetBy : undefined })
+      ...handoverFields(cur, successor, { def, me: myMails(who)[0] || '', named: o.successor !== undefined, originMails: mailsOf(roleOrigin), ...(read.kind === 'record' ? { setBy: read.succSetBy, guess: read.succGuess } : {}), confirmed: o.confirmSetBy })
     };
     try {
       await writeRoleRecord(graph, loc, rec, tag);
@@ -1215,9 +1215,9 @@ export async function adoptRoles(
 }
 
 /** 관리자가 지금 믿는 명단을 다시 저장한다(고친 흔적 지우기·다음 기본 관리자의 인수 확인: 그 판이 다시 출발점이 됨) */
-export async function resaveRoles(graph: Graph, data: Pick<IAppData, 'settingsLoc' | 'me'>): Promise<void> {
+export async function resaveRoles(graph: Graph, data: Pick<IAppData, 'settingsLoc' | 'me'>, o: { confirmSetBy?: string } = {}): Promise<void> {
   if (roleState.read.kind !== 'record') throw new Error(ROLES_NOT_READY_MSG);
-  await saveRoles(graph, data.settingsLoc, data.me, roleState.roles, roleState.roles, [], { force: true });
+  await saveRoles(graph, data.settingsLoc, data.me, roleState.roles, roleState.roles, [], { force: true, confirmSetBy: o.confirmSetBy });
 }
 
 /** 설정 파일에 적힌 다른 명단을 버리고 권한 명단 사본으로 다시 적는다 */

@@ -4,6 +4,7 @@ import styles from './ReportSorter.module.scss';
 import { FILE_LABEL, IAppConfig, IAppData, IAppSettings, configSheet, enrollSheetOf, missingSheetText, peekSettings, saveSettingsAs, settingsUnavailable, sheetOf } from '../services/config';
 import { Graph, friendlyError } from '../services/graph';
 import { shortName } from '../services/classify';
+import { sameStudentName } from '../services/studentName';
 import { audit } from '../services/audit';
 import { useConfirm } from './Confirm';
 import { loadWorkbook, sheetToRows } from '../services/excelSplit';
@@ -120,7 +121,7 @@ export function AdminMidYear(props: {
   }, [data.students]);
   const sameNameElsewhere = (id: string, name: string): string[] =>
     data.students
-      .filter((x) => x.name.replace(/\s/g, '') === name.replace(/\s/g, ''))
+      .filter((x) => sameStudentName(x, name))
       .map((x) => `${x.grade}${x.cls < 10 ? '0' : ''}${x.cls}${x.num < 10 ? '0' : ''}${x.num}`)
       .filter((x) => x !== id);
 
@@ -194,7 +195,7 @@ export function AdminMidYear(props: {
       const jobs: Promise<void>[] = [];
       if (u.details.length)
         jobs.push(
-          mergeDetails({ graph, loc: data.settingsLoc, year, list: u.details, dryRun: true }).then((r) => {
+          mergeDetails({ graph, loc: data.settingsLoc, year, list: u.details, dryRun: true, roster: data.students }).then((r) => {
             if (live()) setDetails(r);
           })
         );
@@ -531,7 +532,7 @@ export function AdminMidYear(props: {
       }
       if (dWork && !stop) {
         setBusy('학생 정보 저장하는 중…');
-        const res = await mergeDetails({ graph, loc: data.settingsLoc, year, list: up.details, onStep: (i, n) => setBusy(`학생 정보 저장하는 중… (${i}/${n}반)`) });
+        const res = await mergeDetails({ graph, loc: data.settingsLoc, year, list: up.details, roster: data.students, onStep: (i, n) => setBusy(`학생 정보 저장하는 중… (${i}/${n}반)`) });
         const done = res.reduce((a, r) => a + (r.ok ? r.changes.filter((c) => work(c.kind)).length : 0), 0);
         const bad = res.filter((r) => !r.ok);
         if (done) lines.push(`학생 정보: ${done}명을 저장했습니다.`);

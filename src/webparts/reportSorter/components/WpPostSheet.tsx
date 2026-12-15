@@ -196,7 +196,7 @@ export function PostSheet(
             {done ? '닫기' : '취소'}
           </button>
           {!done && (
-            <button type="button" className={styles.folderBtn} onClick={post} disabled={busy || !channel || (!text.trim() && !title.trim())}>
+            <button type="button" className={`${styles.folderBtn} ${styles.sheetMain}`} onClick={post} disabled={busy || !channel || (!text.trim() && !title.trim())}>
               {busy ? '올리는 중...' : isTestEnv() ? '나에게 보내기(테스트)' : '채널에 올리기'}
             </button>
           )}

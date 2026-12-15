@@ -80,7 +80,7 @@ export function autoInfoHtml(r: Pick<IDutyRequest, 'kind' | 'date' | 'slot' | 'f
 
 /**
  * 예약 알림이 가는 날(notifyDate)에서 본 당번 날: 같은 날이면 '오늘', 다음 날이면 '내일(토)', 그 밖에는 '12월 19일(토)'.
- * 주말 당번의 '당일 아침' 알림은 앞 평일로 당겨 가므로 '오늘'이라 쓰면 안 된다(R2F-4)
+ * '당일 아침' 알림이 당번 날보다 앞서 가면(앱의 예전 버전이 주말 당번 알림을 앞 평일로 당겨 건 것) '오늘'이라 쓰면 안 된다(R2F-4)
  */
 export function dutyWhen(date: string, notifyDate?: string): string {
   if (!notifyDate || notifyDate.slice(0, 10) === date) return '오늘';
@@ -105,11 +105,11 @@ export function noticeHtml(o: {
   appLink?: string;
   /** 예약 알림: 당번 날까지 남은 평일 수(0 = 당일 아침) */
   before?: number;
-  /** 예약 알림이 실제로 가는 날. 주말 당번 '당일 아침' 알림은 앞 평일로 당겨져 당번 날과 다르다(R2F-4) */
+  /** 예약 알림이 실제로 가는 날('며칠 전'이면 당번 날보다 앞, R2F-4) */
   notifyDate?: string;
 }): string {
   const lines = o.duties.map((d) => `• <b>${esc(dayLabel(d.date))}</b> ${slotText(d.slot, d.desc)}`).join('<br>');
-  // 당일 아침 알림인데 당번 날보다 앞서 가면(주말 당번) '오늘'이 아니라 실제 당번 날로 적는다
+  // 당일 아침 알림인데 당번 날보다 앞서 가면(예전 버전이 당긴 주말 당번) '오늘'이 아니라 실제 당번 날로 적는다
   const today = o.before === 0 && dutyWhen(o.duties[0].date, o.notifyDate) === '오늘';
   const head =
     o.before === undefined
@@ -139,7 +139,7 @@ export function copyHtml(o: {
   before: number;
   appName: string;
   appLink?: string;
-  /** 예약 알림이 실제로 가는 날(주말 당번 당일 알림은 앞 평일, R2F-4) */
+  /** 예약 알림이 실제로 가는 날(R2F-4) */
   notifyDate?: string;
 }): string {
   const when = o.before === 0 ? dutyWhen(o.date, o.notifyDate) : dayLabel(o.date);

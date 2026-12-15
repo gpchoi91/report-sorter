@@ -10,7 +10,7 @@
 import './tz';
 import * as http from 'http';
 import { IStore, storeFromEnv } from './blob';
-import { IKeyRecord, KeyBook, TOUCH_EVERY_MS } from './keys';
+import { IKeyRecord, KeyBook, TOUCH_EVERY_MS, isOldConnectorKey } from './keys';
 import { IAuthConfig, ITokenResult, RefreshTokenProvider, authorizeUrl, newPkce, redeemCode, redeemRefresh, tokenClaims } from './msauth';
 import { KeyRole, hashKey, newId, roleOfKey, sameText, seal, tokenKeyFrom, unseal } from './secret';
 import { ICtx, appConfig, buildCtx, forgetAppData, publicError, serial, withOpDeadline } from './context';
@@ -771,7 +771,8 @@ export function createServer(deps: IServerDeps): http.Server {
       }
       await manageOf(req, body);
       // admin-keys와 같은 모양(해시는 빼고). 키 쓰기·지우기와 겹치지 않게 앱 작업 줄(serial)에서
-      if (path === '/keys/list') return send(res, 200, { ok: true, result: (await serial(() => book.listWithUse())).map(({ hash: _h, ...k }) => k) });
+      if (path === '/keys/list')
+        return send(res, 200, { ok: true, result: (await serial(() => book.listWithUse())).map(({ hash: _h, ...k }) => (isOldConnectorKey(k) ? { ...k, oldConnector: true } : k)) });
       const id = String(body.id || '').trim();
       if (!/^[0-9a-f]{12}$/.test(id)) return fail(res, 400, "'id' 값이 맞지 않습니다.");
       // 작업(/v1/ops)이 아니라 같은 요청 되돌려 주기(X-RS-Replayed)·시간 한도 대상이 아니다. 두 번 누르면 두 번째는 404
@@ -883,7 +884,16 @@ export function createServer(deps: IServerDeps): http.Server {
         return send(res, 200, {
           ok: true,
           email: pend.email,
-          keys: mine.map((k) => ({ id: k.id, role: k.role, label: k.label, createdAt: k.createdAt, lastUsedAt: k.lastUsedAt, connector: k.via === 'connector', ...(k.legacy ? { legacy: true } : {}) }))
+          keys: mine.map((k) => ({
+            id: k.id,
+            role: k.role,
+            label: k.label,
+            createdAt: k.createdAt,
+            lastUsedAt: k.lastUsedAt,
+            connector: k.via === 'connector',
+            ...(k.legacy ? { legacy: true } : {}),
+            ...(isOldConnectorKey(k) ? { oldConnector: true } : {})
+          }))
         });
       }
       const kid = String(body.id || '').trim();
@@ -1044,7 +1054,17 @@ export function createServer(deps: IServerDeps): http.Server {
       );
       // 같은 계정이 같은 클라이언트(Claude 커넥터)로 다시 연결하면 예전 연결 키는 지운다(다시 연결할 때마다 키가 늘지 않게)
       const newHash = hashKey(made.key);
-      const old = (await book.ownedBy({ email: c.email, oid: c.oid })).filter((k) => k.via === 'connector' && k.clientId === c.clientId && k.hash !== newHash);
+      // 지우는 것은 이번에 만든 키보다 먼저 만든 키만(R9C-6): 같은 분이 거의 동시에 두 번 연결해도 나중 요청이 만든 키를 앞 요청이 지우지 않게
+      const madeAt = Date.parse(made.info.createdAt);
+      const madeBefore = (k: { createdAt?: string }): boolean => {
+        const t = Date.parse(String(k.createdAt || ''));
+        return isFinite(t) && isFinite(madeAt) && t < madeAt;
+      };
+      // 앱 2.3.6 때 만든 Claude 커넥터 키(via·clientId 없음)는 지우지 않는다(10회차 R10C-3): 어느 Claude 연결(클라이언트)의 키인지 알 수 없어,
+      // 같은 학교 계정을 두 Claude에서 쓰거나 이름표를 '… 커넥터'로 적은 보통 키면 지금 쓰는 키를 끊을 수 있다. 내 키·/keys에 표시만 한다(oldConnector)
+      const old = (await book.ownedBy({ email: c.email, oid: c.oid })).filter(
+        (k) => k.hash !== newHash && madeBefore(k) && k.via === 'connector' && !!k.clientId && k.clientId === c.clientId
+      );
       for (const k of old) {
         await serial(() => book.revokeHash(k.hash)).catch((e) => console.error('[rs-api] 예전 커넥터 키를 지우지 못함:', (e as Error).message));
         real.forget(k.hash);

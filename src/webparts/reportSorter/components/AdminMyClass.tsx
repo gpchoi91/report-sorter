@@ -3,7 +3,7 @@ import { MessageBar, MessageBarType, PrimaryButton } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { DEFAULT_CONFIG, IAppConfig, IAppData, IAppSettings, trustedSettingsNow } from '../services/config';
 import { appGrantStore, classLockNote, classViewers, lockAllClassFiles, rolesNotReady } from '../services/classFileLock';
-import { loadTeacherList, teacherSource } from '../services/teachers';
+import { loadTeacherList, mailLabeler, teacherSource } from '../services/teachers';
 import { Graph, friendlyError } from '../services/graph';
 import { currentSchoolYear } from '../services/classify';
 import { rosterSwitchedFor, rosterYearFor } from '../services/clubRoster';
@@ -68,7 +68,16 @@ function useClassFileLock(p: { data: IAppData; graph: Graph; config: IAppConfig 
         currentSchoolYear()
       );
       if (!r.ok) delete classLockAt[year];
-      if (alive) setNote(classLockNote(r));
+      // '반별로 남은 분'은 메일만 적혀 있어 선생님 목록으로 이름을 찾는다(R8U-5: 담임과 함께 확인하기 쉽게, 모르면 메일)
+      const left = !!(r.keptBy && Object.keys(r.keptBy).length) || !!(r.heldBy && Object.keys(r.heldBy).length);
+      const named =
+        left && !(teachers && teachers.length)
+          ? await loadTeacherList(p.graph, teacherSource(p.config, p.data.settings, DEFAULT_CONFIG.teacherGroupMail), p.data.me.userPrincipalName || p.data.me.mail || '').catch(() => undefined)
+          : teachers;
+      const who = mailLabeler(
+        ((named || []) as { name?: string; email?: string; upn?: string }[]).concat(p.data.homerooms.map((h) => ({ name: h.teacherName, email: h.teacherEmail })))
+      );
+      if (alive) setNote(classLockNote(r, who));
     };
     run().catch(() => {
       delete classLockAt[year];

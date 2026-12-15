@@ -8,6 +8,7 @@ import {
 } from '@azure/msal-browser';
 import { app } from '@microsoft/teams-js';
 import { ITokenProvider } from '../src/webparts/reportSorter/services/graph';
+import { entraAppWhere } from '../src/webparts/reportSorter/services/env';
 
 /** 로그인 때 받는 권한(모든 선생님). 채널 권한은 넣지 않는다(R3U-3·R3F-8) */
 export const BASE_GRAPH_SCOPES = [
@@ -57,14 +58,8 @@ export const CHANNEL_DECLINED_TEXT =
   "Microsoft 권한 확인 창에서 '동의'를 누르지 않아(또는 창이 닫혀) 채널에 올리지 않았습니다. 다른 기능은 그대로 쓸 수 있습니다. 다시 하려면 같은 단추를 누르고 창에서 '동의'(Accept)를 눌러 주세요. " +
   `창에 '동의' 단추 대신 '관리자 승인 필요'(Need admin approval)가 보였다면 선생님이 직접 동의할 수 없는 학교 설정입니다. 관리자에게 이 앱의 위임 권한 ${CHANNEL_PERM_NAMES}에 관리자 동의를 부탁해 주세요.`;
 
-/**
- * 웹 버전이 로그인하는 Entra 앱의 자리(관리자에게 전할 위치, R5U-1). Entra에 등록한 앱 이름은 저장소에 정해져 있지 않아(학교가 등록할 때 정함)
- * 이름을 단정하지 않고 클라이언트 ID로 찾게 한다(R6U-5)
- */
-export function entraAppWhere(clientId?: string): string {
-  const which = clientId ? `클라이언트 ID ${clientId}로 찾은 앱` : '웹 버전이 로그인하는 앱(클라이언트 ID는 웹 앱 설정 app-config.json에 있음)';
-  return `Entra 관리 센터 › 앱 등록 › 모든 애플리케이션에서 ${which}(이 앱의 이름은 학교가 등록할 때 정한 이름. ⚙️ 관리 › 점검·정보의 '🔑 앱 권한' 표에 같은 권한이 보임) › API 사용 권한`;
-}
+/** 웹 버전이 로그인하는 Entra 앱의 자리(R5U-1·R6U-5·R8U-6). 학사력·일정 권한 오류와 같은 글이 되게 서비스(env)에 둔다 */
+export { entraAppWhere };
 
 /**
  * 관리자 승인이 있어야 하는 학교(R4F-8): 창에서 승인 필요 오류(AADSTS65001·90094 등)가 실제로 왔을 때만 이 글을 보이고,

@@ -26,7 +26,7 @@ import {
 } from './roleGuard';
 import { requestWhoText } from './roles';
 import { GRAPH_RUNBOOK_VERSION, graphRunbookScript } from './graphRunbook';
-import { ROLE_SAFE_RUNBOOK_VERSION, runnerSaveBlock } from './graphRunner';
+import { ROLE_SAFE_RUNBOOK_VERSION, RUNNER_SAVE_BLOCKED_LINE, runnerSaveBlock } from './graphRunner';
 import { Graph } from './graph';
 import { resultText, rolesPendingText } from '../components/AdminGraphRunner';
 
@@ -69,7 +69,7 @@ describe('넘기기 기록(R6U-1·R6F-1·R6C-3)', () => {
 describe('실행기 v23: 아직 상속 중인 폴더는 명단 확인 전에 상속을 끊지 않는다(R6C-2)', () => {
   const ps = graphRunbookScript();
   it('버전·순서·ASCII', () => {
-    expect(GRAPH_RUNBOOK_VERSION).toBe(23);
+    expect(GRAPH_RUNBOOK_VERSION).toBe(24);
     const wait = ps.indexOf('-not $u.b.HasUniqueRoleAssignments -and -not (Roles-Confirmed)');
     const brk = ps.indexOf('breakroleinheritance(');
     expect(wait).toBeGreaterThan(0);
@@ -95,6 +95,21 @@ describe("'켜기/끄기·요일·시각 저장' 막기(R6F-2)", () => {
     expect(b).toContain("'자동 작업 다시 준비하기'");
     expect(runnerSaveBlock({}, true)).toContain('버전 모름');
   });
+
+  it('잠깐 읽지 못함은 앱 다시 열기로, 예전 실행기와 함께면 막대 하나로 순서를 말함(R8U-2)', () => {
+    const e = runnerSaveBlock({ runbookVersion: GRAPH_RUNBOOK_VERSION }, 'error')!;
+    expect(e).toContain('다시 열어 주세요');
+    expect(e).not.toContain('명단 옮기기 확인');
+    expect(runnerSaveBlock({ runbookVersion: GRAPH_RUNBOOK_VERSION }, 'record')).toBeUndefined();
+    const u = runnerSaveBlock({ runbookVersion: GRAPH_RUNBOOK_VERSION }, 'untrusted')!;
+    expect(u).toContain("'이 내용으로 다시 만들기'");
+    expect(u).not.toContain('명단 확인 뒤 다시 만들기');
+    expect(u).not.toContain('함께 새 버전');
+    const old = runnerSaveBlock({ runbookVersion: 11 }, 'absent')!;
+    expect(old.indexOf("'명단 옮기기 확인'")).toBeLessThan(old.indexOf('함께 새 버전'));
+    expect(runnerSaveBlock({ runbookVersion: 11 }, 'error')).toContain('이 안내가 사라진 뒤');
+    expect(RUNNER_SAVE_BLOCKED_LINE).not.toContain("'자동 작업 다시 준비하기'를 눌러");
+  });
 });
 
 describe('실행기 결과 글(R6F-5·R6U-3)', () => {
@@ -106,7 +121,15 @@ describe('실행기 결과 글(R6F-5·R6U-3)', () => {
     expect(nv.fix).toContain("'명단 다시 저장'");
     expect(nv.fix).not.toContain('명단 옮기기 확인');
     expect(nv.trusted).not.toBe('기본 관리자');
-    expect(rolesPendingText('config (role list unreadable: 503) narrowed to the current role list').fix).toContain('다음 실행 때 다시');
+    // 읽기 실패: '잠깐'이라 단정하지 않음(R8U-3)
+    const ur = rolesPendingText('config (role list unreadable: 503) narrowed to the current role list');
+    expect(ur.why).toBe('권한 명단 파일을 읽지 못해');
+    expect(ur.fix).toContain("'연결 확인'");
+    // 버전이 너무 많음: 다음 실행에도 똑같으므로 '명단 다시 저장'으로(R8U-3)
+    const tm = rolesPendingText('config (role list unreadable: role list has too many versions to check) narrowed to the current role list');
+    expect(tm.why).toContain('150개');
+    expect(tm.fix).toContain("'명단 다시 저장'");
+    expect(tm.why + tm.fix).not.toMatch(/잠깐|다음 실행 때 다시/);
     expect(rolesPendingText('').trusted).toBeUndefined();
   });
 

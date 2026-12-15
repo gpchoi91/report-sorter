@@ -146,12 +146,13 @@ describe('DutyReminders.replace(새 알림을 먼저 걸고 옛 알림을 지움
 
 describe('firstNotifyDay(오늘 알림을 걸 수 있는 시각, D-18)', () => {
   const at = (h: number, m: number): Date => new Date(2026, 11, 14, h, m);
-  it('아침 7시 20분이 지나도 저녁 6시 40분 전이면 오늘부터', () => {
+  it('아침 7시 20분이 지나도 밤 11시 40분 전이면 오늘부터(10회차: 흐름 0~23시)', () => {
     expect(firstNotifyDay('2026-12-14', at(7, 25))).toBe('2026-12-14');
-    expect(firstNotifyDay('2026-12-14', at(18, 39))).toBe('2026-12-14');
+    expect(firstNotifyDay('2026-12-14', at(18, 40))).toBe('2026-12-14');
+    expect(firstNotifyDay('2026-12-14', at(23, 39))).toBe('2026-12-14');
   });
-  it('저녁 6시 40분부터는 내일부터', () => {
-    expect(firstNotifyDay('2026-12-14', at(18, 40))).toBe('2026-12-15');
+  it('밤 11시 40분부터는 내일부터', () => {
+    expect(firstNotifyDay('2026-12-14', at(23, 40))).toBe('2026-12-15');
   });
 });
 
@@ -193,15 +194,15 @@ describe('planReminders(쉬는 날·주말 당번, D-17)', () => {
     expect(p.offDays).toEqual(['2026-12-16']);
     expect(p.items).toEqual([]);
   });
-  it('주말 당번(쉬는 날 아님)의 당일 알림은 앞 평일 아침으로', () => {
+  it('10회차: 주말 당번(쉬는 날 아님)의 당일 알림은 그날(토) 아침에(흐름이 매일 돎, 앞 평일로 당기지 않음)', () => {
     // 토요일 2026-12-19를 등교일로 본다(off가 false)
     const p = planReminders({ ...base, today: '2026-12-14', off: () => false, days: [{ date: '2026-12-19', entries: [entry] }] });
-    expect(p.items.map((x) => x.NotifyDate)).toEqual(['2026-12-18']);
+    expect(p.items.map((x) => x.NotifyDate)).toEqual(['2026-12-19']);
     expect(p.items[0].Title).toBe(remindTitle({ cc: false, kind: kind.key, date: '2026-12-19', before: 0, rest: '자리 1' }));
   });
 });
 
-describe('[3회차] 주말 당번 당일 알림 문구·한 통만(R2F-4)', () => {
+describe('[3회차→10회차] 주말 당번 당일 알림 문구(R2F-4, 10회차부터 그날 아침)', () => {
   const kind = DUTY_KINDS[0];
   const entry = { name: '가나', slot: '자리 1', email: 'a@x', desc: '' };
   const html = (e: { name: string; slot: string; desc?: string }, date: string, before: number, notifyDate: string): string =>
@@ -211,31 +212,31 @@ describe('[3회차] 주말 당번 당일 알림 문구·한 통만(R2F-4)', () =
   const plan = (befores: number[], off: (d: string) => boolean = () => false): ReturnType<typeof planReminders> =>
     planReminders({ kind, befores, cc: [{ name: '담당', email: 'm@x' }], sender: '담당', today: '2026-12-14', off, html, ccHtml, days: [{ date: '2026-12-19', entries: [entry] }] });
 
-  it('금요일로 당긴 토요일 당번 당일 알림은 "내일(토)"라고 적고 "오늘"이라 하지 않는다(제목은 예전 그대로 before=0)', () => {
+  it('토요일 당번 당일 알림은 토요일 아침에 "오늘"로 간다(제목은 예전 그대로 before=0)', () => {
     const p = plan([0]);
     const t = p.items.find((x) => !x.Title.startsWith('당번사본'))!;
     const c = p.items.find((x) => x.Title.startsWith('당번사본'))!;
-    expect(t.NotifyDate).toBe('2026-12-18');
+    expect(t.NotifyDate).toBe('2026-12-19');
+    expect(c.NotifyDate).toBe('2026-12-19');
     expect(t.Title).toBe('당번|' + kind.key + '|2026-12-19|0|자리 1');
-    expect(t.Message).toContain('내일(토)');
-    expect(t.Message).not.toContain('오늘');
-    expect(c.Message).toContain('내일(토)');
-    expect(c.Message).not.toContain('오늘');
+    expect(t.Message).toContain('오늘');
+    expect(t.Message).not.toContain('내일(토)');
+    expect(c.Message).toContain('오늘');
   });
 
-  it('금요일이 쉬는 날이라 목요일로 당기면 날짜로 적는다(12월 19일(토))', () => {
+  it('금요일이 쉬는 날이어도 당일 알림은 그날(토) 그대로(당길 일이 없음)', () => {
     const p = plan([0], (d) => d === '2026-12-18');
     const t = p.items.find((x) => !x.Title.startsWith('당번사본'))!;
-    expect(t.NotifyDate).toBe('2026-12-17');
-    expect(t.Message).toContain('12월 19일(토)');
-    expect(t.Message).not.toContain('오늘');
+    expect(t.NotifyDate).toBe('2026-12-19');
   });
 
-  it("'1일 전'도 고르면 같은 금요일에 두 통 가지 않게 당긴 당일 알림은 걸지 않는다", () => {
+  it("'1일 전'도 고르면 금요일(1일 전)과 토요일(당일) 한 통씩 간다(같은 날 두 통이 아님)", () => {
     const p = plan([0, 1]);
     const mine = p.items.filter((x) => x.ToEmail === 'a@x');
-    expect(mine.map((x) => x.Title)).toEqual(['당번|' + kind.key + '|2026-12-19|1|자리 1']);
-    expect(p.items.filter((x) => x.ToEmail === 'm@x').length).toBe(1);
+    expect(mine.map((x) => `${x.Title}@${x.NotifyDate}`).sort()).toEqual(
+      ['당번|' + kind.key + '|2026-12-19|0|자리 1@2026-12-19', '당번|' + kind.key + '|2026-12-19|1|자리 1@2026-12-18'].sort()
+    );
+    expect(p.items.filter((x) => x.ToEmail === 'm@x').length).toBe(2);
   });
 
   it('평일 당번 당일 알림은 그대로 "오늘"', () => {
@@ -376,24 +377,25 @@ describe('4회차: 글만 바뀐 알림 바꿔 끼우기(R3F-11)·뺀 선생님 
     expect(out.map((x) => x.id)).toEqual([mine.id]);
   });
 
-  it('outdatedWeekendReminders: 금요일에 "오늘 당번"으로 가는 주말 당일 알림과, 같은 날 두 통 가는 알림을 찾는다', () => {
+  it('10회차 outdatedWeekendReminders: 앞 평일로 당겨 걸린 주말 당일 알림(글과 상관없이)을 모두 찾는다', () => {
     const wrong = old(T('지도 1', 0, '2026-12-19'), 'a@x', '2026-12-18', { message: '<p>🍱 <b>[점심 오늘 당번]</b> 가 선생님, 오늘 점심 당번입니다.</p>' });
     const twin0 = old(T('지도 2', 0, '2026-12-19'), 'b@x', '2026-12-18', { message: '<p><b>[점심 당번 미리 알림]</b> 내일(토)</p>' });
     const twin1 = old(T('지도 2', 1, '2026-12-19'), 'b@x', '2026-12-18');
     const ccWrong = old(CC('mgr@x', 0, '2026-12-19'), 'mgr@x', '2026-12-18', { message: '<p>🍱 <b>[담당자 사본]</b> 오늘 점심 당번 선생님들께</p>' });
     const fine = old(T('지도 1', 0, '2026-12-19'), 'c@x', '2026-12-18', { message: '<p><b>[점심 당번 미리 알림]</b> 내일(토)</p>' });
     const weekday = old(T('지도 1', 0, '2026-12-21'), 'a@x', '2026-12-21', { message: '[점심 오늘 당번]' });
-    const out = m.outdatedWeekendReminders([wrong, twin0, twin1, ccWrong, fine, weekday]);
-    expect(out.map((x) => x.id).sort()).toEqual([wrong.id, twin0.id, ccWrong.id].sort());
+    const sentPulled = old(T('지도 3', 0, '2026-12-19'), 'd@x', '2026-12-18', { sent: true });
+    const out = m.outdatedWeekendReminders([wrong, twin0, twin1, ccWrong, fine, weekday, sentPulled]);
+    expect(out.map((x) => x.id).sort()).toEqual([wrong.id, twin0.id, ccWrong.id, fine.id].sort());
   });
 
-  it('지금 판이 만드는 주말 당일 알림(내일(토))은 예전 알림으로 보지 않는다', () => {
+  it('지금 판이 만드는 주말 당일 알림(그날 아침)은 예전 알림으로 보지 않는다', () => {
     const kind = DUTY_KINDS[0];
-    const html = noticeHtml({ kind, name: '가', duties: [{ date: '2026-12-19', slot: '지도 1' }], notice: '', by: '담당', appName: '앱', before: 0, notifyDate: '2026-12-18' });
-    const x = old(T('지도 1', 0, '2026-12-19'), 'a@x', '2026-12-18', { message: html });
+    const html = noticeHtml({ kind, name: '가', duties: [{ date: '2026-12-19', slot: '지도 1' }], notice: '', by: '담당', appName: '앱', before: 0, notifyDate: '2026-12-19' });
+    const x = old(T('지도 1', 0, '2026-12-19'), 'a@x', '2026-12-19', { message: html });
     expect(m.outdatedWeekendReminders([x])).toEqual([]);
-    const cc = copyHtml({ kind, date: '2026-12-19', entries: [{ slot: '지도 1', name: '가' }], notice: '', before: 0, appName: '앱', notifyDate: '2026-12-18' });
-    const y = old(CC('mgr@x', 0, '2026-12-19'), 'mgr@x', '2026-12-18', { message: cc });
+    const cc = copyHtml({ kind, date: '2026-12-19', entries: [{ slot: '지도 1', name: '가' }], notice: '', before: 0, appName: '앱', notifyDate: '2026-12-19' });
+    const y = old(CC('mgr@x', 0, '2026-12-19'), 'mgr@x', '2026-12-19', { message: cc });
     expect(m.outdatedWeekendReminders([y])).toEqual([]);
   });
 

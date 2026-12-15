@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { DefaultButton, Dialog, DialogFooter, DialogType, PrimaryButton, TextField } from '@fluentui/react';
+import { dialogFooterStyles } from './dialogStyles';
 
 /** 확인창 문구를 줄 단위로 나눈다. '• '로 시작하는 줄은 글머리 줄(내어쓰기) */
 export function confirmLines(message: string): { text: string; bullet: boolean }[] {
@@ -57,18 +58,13 @@ export function useConfirm(): [(message: string, okText?: string, opts?: IConfir
           )
         )}
       </div>
-      <DialogFooter>
-        {state?.safe ? (
-          <>
-            <PrimaryButton className="rsConfirmSafe" text={state.cancelText} onClick={() => close(false)} />
-            <DefaultButton text={state.okText} onClick={() => close(true)} />
-          </>
-        ) : (
-          <>
-            <PrimaryButton text={state?.okText || '확인'} onClick={() => close(true)} />
-            <DefaultButton text={state?.cancelText || '취소'} onClick={() => close(false)} />
-          </>
-        )}
+      {/* 단추는 DialogFooter의 직접 자식으로 둔다(조각 <>…</>으로 묶으면 두 단추가 한 칸(.ms-Dialog-action)에 들어가
+          단추 사이 여백·좁은 화면 세로 쌓기가 단추마다 걸리지 않음, R9U-1) */}
+      <DialogFooter styles={dialogFooterStyles}>
+        {state?.safe && <PrimaryButton key="safe-close" className="rsConfirmSafe" text={state.cancelText} onClick={() => close(false)} />}
+        {state?.safe && <DefaultButton key="safe-ok" text={state.okText} onClick={() => close(true)} />}
+        {!state?.safe && <PrimaryButton key="ok" text={state?.okText || '확인'} onClick={() => close(true)} />}
+        {!state?.safe && <DefaultButton key="close" text={state?.cancelText || '취소'} onClick={() => close(false)} />}
       </DialogFooter>
     </Dialog>
   );
@@ -103,7 +99,7 @@ export function useCopyFallback(): [(title: string, text: string) => void, React
   const el = (
     <Dialog hidden={!s} onDismiss={() => setS(undefined)} dialogContentProps={{ title: s?.title, subText: 'Ctrl+C로 복사해 주세요.' }}>
       <TextField readOnly multiline autoAdjustHeight value={s?.text || ''} onFocus={(e) => (e.target as HTMLTextAreaElement).select()} />
-      <DialogFooter>
+      <DialogFooter styles={dialogFooterStyles}>
         <PrimaryButton text="닫기" onClick={() => setS(undefined)} />
       </DialogFooter>
     </Dialog>
@@ -125,9 +121,18 @@ export function useSaveConfirm(): [(message: string, verb: string) => Promise<Sa
     setState(undefined);
   };
   const el = (
-    <Dialog hidden={!state} onDismiss={() => close('cancel')} dialogContentProps={{ type: DialogType.normal, title: '확인' }} modalProps={{ isBlocking: true }} minWidth={360}>
+    <Dialog
+      hidden={!state}
+      onDismiss={() => close('cancel')}
+      dialogContentProps={{ type: DialogType.normal, title: '확인' }}
+      modalProps={{ isBlocking: true }}
+      minWidth={360}
+      // 넓은 화면에서 세 단추(≈430px)가 한 줄에 들어가게(기본 최대 폭 340px이면 1개+2개로 들쭉날쭉, R9U-2).
+      // 480~551px 폭에서도 화면 양 끝에 여백을 남기게(R10U-11: 숫자 520만 주면 Modal 기본 calc(100% - 32px)를 이겨 화면 끝에 붙음)
+      maxWidth="min(520px, calc(100% - 32px))"
+    >
       <div style={{ whiteSpace: 'pre-line', wordBreak: 'keep-all', overflowWrap: 'anywhere', lineHeight: 1.55 }}>{state?.message || ''}</div>
-      <DialogFooter>
+      <DialogFooter styles={dialogFooterStyles}>
         <PrimaryButton text={`저장하고 ${state?.verb || '계속'}`} onClick={() => close('save')} />
         <DefaultButton text={`저장하지 않고 ${state?.verb || '계속'}`} onClick={() => close('discard')} />
         <DefaultButton text="취소" onClick={() => close('cancel')} />

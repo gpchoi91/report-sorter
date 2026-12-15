@@ -7,7 +7,7 @@ import { flushUserData } from '../src/webparts/reportSorter/services/store';
 const SIGNED_OUT_KEY = 'reportSorter.signedOut';
 import { Graph } from '../src/webparts/reportSorter/services/graph';
 import { IAppConfig, envConfig } from '../src/webparts/reportSorter/services/config';
-import { isTestEnv, setAppEnv } from '../src/webparts/reportSorter/services/env';
+import { isTestEnv, setAppEnv, setWebClientId } from '../src/webparts/reportSorter/services/env';
 import { APP_VERSION, NEW_VERSION_TEXT } from '../src/webparts/reportSorter/services/version';
 import { IGuardLog, guardLogs, onGuardLog } from '../src/webparts/reportSorter/services/testGuard';
 import { app, nestedAppAuth } from '@microsoft/teams-js';
@@ -116,6 +116,8 @@ function App(): React.ReactElement {
     (async () => {
       const cfg = await loadWebConfig();
       if (!cfg.clientId) throw new Error('app-config.json에 Entra 앱(클라이언트) ID가 아직 없습니다.');
+      // 학사력·일정 권한 오류 글이 관리자에게 같은 앱 자리(클라이언트 ID)를 알리게(R8U-6)
+      setWebClientId(cfg.clientId);
       const teams = await initTeams();
       if (teams) {
         let naa = '확인 불가';

@@ -1295,13 +1295,23 @@ describe('넘기기 기록이 빠지지 않게(7회차 R6U-1·R6F-1·R6C-3)', ()
     expect(past(g)).toEqual([DEF]);
   });
 
-  it('예전 앱 버전에서 정한 넘기기: 정한 판을 고친 분으로 앞 기본 관리자를 찾는다(R6C-3)', async () => {
+  it('예전 앱 버전에서 정한 넘기기: 정한 판을 고친 분을 후보로 보이고, 기본 관리자가 확인하면 앞 기본 관리자로 적는다(R6C-3·R8C-2)', async () => {
     const g = await handover(true);
     const N = await open(g, 'n@x', NEW_CFG);
     const st = N.mod.roleStatus();
     expect(st.handover!.successorBy).toBeUndefined();
-    expect(st.handover!.unknown).toBeUndefined();
+    // 판 내용으로만 찾은 분이라 저절로 적지 않고 후보로 보임(R8C-2)
+    expect(st.handover!.unknown).toBe(true);
+    expect(st.handover!.guess).toBe(DEF);
     await N.mod.resaveRoles(asGraph(g), N.data);
+    expect(past(g)).toEqual([]);
+    // 다른 분을 확인했다고 보내도 적지 않음
+    const N1 = await open(g, 'n@x', NEW_CFG);
+    await N1.mod.resaveRoles(asGraph(g), N1.data, { confirmSetBy: 'a@x' });
+    expect(past(g)).toEqual([]);
+    const N2 = await open(g, 'n@x', NEW_CFG);
+    expect(N2.mod.roleStatus().handover!.guess).toBe(DEF);
+    await N2.mod.resaveRoles(asGraph(g), N2.data, { confirmSetBy: DEF });
     expect(past(g)).toEqual([DEF]);
     const after = await open(g, 'n@x', NEW_CFG);
     expect(after.mod.roleStatus().handover!.successorBy).toBe(DEF);

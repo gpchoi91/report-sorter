@@ -34,7 +34,7 @@ import { dutyManagerDenied, dutyManagerPending } from '../services/dutyPoolSync'
 import { useSchoolAccounts } from './useSchoolAccounts';
 import { ACCOUNTS_LOADING, ACCOUNTS_LOADING_MSG, ISchoolAccounts, accountsReady, denyMessage, managerDenyMsg, HOMONYM_ME_MSG, HOMONYM_SHARED_MSG, HOMONYM_TAG, IMyName, ISharedTo, ambiguousName, homonymMissingMsg, mineOf, sharedEmails, appTeacherNames, homonymKnown, myTeacherName, sameName } from '../services/names';
 import { featureLink } from '../services/enrollment';
-import { isoDate, isoMonth } from '../services/dates';
+import { fitEnd, isoDate, isoMonth } from '../services/dates';
 import { audit } from '../services/audit';
 import { saveBlob, XLSX_TYPE } from '../services/download';
 import {
@@ -106,6 +106,8 @@ import { friendlyError } from '../services/graph';
 import { buildMonthSheet } from '../services/dutyBook';
 import { DutyFilesMaker, DutyOpenLink } from './DutyFiles';
 import { myDutiesView } from '../services/today';
+import { RemindLog } from './RemindLog';
+import { dutyRowMatch, logStatus } from '../services/remindLog';
 import { BEFORE_CHOICES, DutyReminders, IRemindEntry, IRemindFields, IRemindItem, alreadySent, beforeLabel, dedupedNote, firstNotifyDay, scheduleAdds, notifyWindow, outdatedWeekendReminders, planReminders, reconcileReminders, REMIND_NOTICE_SAVED, replaceText, shownNotifyDays, staleReminders, uncheckedReminders, withSentNote } from '../services/dutyRemind';
 import { ManagerPicker } from './ManagerPicker';
 import { Segment } from './LookupView';
@@ -342,6 +344,8 @@ export function DutyView(props: IProps): React.ReactElement {
       cc,
       today: notifyFrom,
       off: offDay,
+      // 저녁 9시가 지나 당번표를 저장하면 오늘의 '당일 아침' 알림은 새로 걸지 않는다(R10X-8)
+      sameDay: { today, now: new Date() },
       sender: by,
       html: (e, date, before, notifyDate) =>
         noticeHtml({ kind, name: e.name, duties: [{ date, slot: e.slot, desc: e.desc }], notice: notice(kind), by, appName: props.appName, appLink: link, before, notifyDate }),
@@ -2465,8 +2469,13 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
   const html = (p: { name: string; duties: { date: string; slot: string; desc: string }[] }): string =>
     noticeHtml({ kind, name: p.name, duties: p.duties, notice, by: ctx.myName, appName: ctx.appName, appLink: ctx.link });
 
+  /** 예약 확인·보낸 기록을 다시 읽게(예약·취소 뒤). 처음 열 때는 기록이 스스로 읽으므로 세지 않음 */
+  const [logVer, setLogVer] = React.useState(0);
+  const loadedOnce = React.useRef(false);
   const loadItems = React.useCallback(() => {
     setItems(undefined);
+    if (loadedOnce.current) setLogVer((v) => v + 1);
+    loadedOnce.current = true;
     const dates = weekdays(from, to);
     ctx.reminders
       .itemsOn(notifyWindow(dates, ctx.today, 5, ctx.offDay))
@@ -2553,6 +2562,7 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
       cc: cc ? ccPeople : [],
       today: firstNotifyDay(ctx.today),
       off: ctx.offDay,
+      sameDay: { today: ctx.today, now: new Date() },
       sender: ctx.myName,
       html: (e, date, before, notifyDate) =>
         noticeHtml({ kind, name: e.name, duties: [{ date, slot: e.slot, desc: e.desc }], notice: remindNotice, by: ctx.myName, appName: ctx.appName, appLink: ctx.link, before, notifyDate }),
@@ -2674,7 +2684,7 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
               .slice()
               .sort((a, b) => b - a)
               .map(beforeLabel)
-              .join(', ')} · 평일 아침 알림 시간에 갑니다.`
+              .join(', ')} · 알림 날 아침 알림 시간(7시 30분)에 갑니다.`
           : `${dayLabel(from)}~${dayLabel(to)} ${kind.name} 당번은 새로 걸 알림이 없습니다. 쉬는 날이 된 날의 옛 알림만 지울까요?`) +
           `${nToday ? `\n• 알림 날이 오늘인 ${nToday}건은 곧(10분 안에) 갑니다. 오늘 이미 간 같은 알림은 다시 걸지 않습니다.` : ''}${
             plan.offDays.length ? `\n• 당번 날이 쉬는 날이라 건너뜀: ${plan.offDays.map(dayLabel).join(', ')}` : ''
@@ -2807,7 +2817,7 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
     []
   );
   const openRows = rowKeys.filter((k) => rowItems(k).length > 0);
-  // 앱의 예전 버전이 건 주말 당번 알림('오늘' 문구·같은 날 두 통, R3F-11)
+  // 앱의 예전 버전이 앞 평일로 당겨 건 주말 당번 당일 알림(10회차부터는 당번 날 아침에 감)
   // 오늘 갈 알림은 '예약하기'로도 바꾸지 않으므로(두 번 가지 않게) 막대에 세지 않는다
   const outdated = Array.isArray(items) ? outdatedWeekendReminders(items).filter((x) => (x.notifyDate || '').slice(0, 10) > ctx.today) : [];
   const pickedNow = pickedRows.filter((k) => openRows.indexOf(k) >= 0);
@@ -2838,8 +2848,19 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
           <Segment items={myKinds.map((k) => ({ key: k.key, text: `${k.icon} ${k.short}` }))} value={kindKey} onChange={setKindKey} />
         )}
         <span className={styles.ccDate}>
-          <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} aria-label="시작 날짜" /> ~
-          <input type="date" value={to} onChange={(e) => setTo(e.target.value)} aria-label="끝 날짜" />
+          <input
+            type="date"
+            value={from}
+            onChange={(e) => {
+              // 시작을 끝보다 뒤로 바꾸면 끝도 시작과 같게(10회차)
+              const f = e.target.value;
+              setFrom(f);
+              setTo((t) => fitEnd(f, t));
+            }}
+            aria-label="시작 날짜"
+          />{' '}
+          ~
+          <input type="date" value={to} min={from || undefined} onChange={(e) => setTo(e.target.value)} onBlur={() => setTo((t) => fitEnd(from, t))} aria-label="끝 날짜" />
         </span>
         <button
           type="button"
@@ -2927,14 +2948,14 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
       <div className={styles.section} style={{ marginTop: 12 }}>
         <h3 className={styles.h3}>⏰ 예약 알림</h3>
         <ul className={styles.muted} style={{ marginTop: 0, paddingLeft: 18 }}>
-          <li>당번 날 며칠 전 평일 아침에 그날 당번 선생님께 1:1 채팅으로 안내가 갑니다.</li>
-          <li>주말은 세지 않습니다(월요일 당번의 1일 전 = 금요일). 당번 날이 쉬는 날이면 알림을 걸지 않습니다.</li>
-          <li>알림 날이 오늘이면 저녁 6시 40분까지 건 알림은 곧(10분 안에) 가고, 그 뒤에 건 오늘 알림은 걸리지 않습니다.</li>
+          <li>당번 날 며칠 전 아침(7시 30분)에 그날 당번 선생님께 1:1 채팅으로 안내가 갑니다.</li>
+          <li>&lsquo;며칠 전&rsquo;은 주말·쉬는 날을 세지 않습니다(월요일 당번의 1일 전 = 금요일). 당번 날이 쉬는 날이면 알림을 걸지 않습니다.</li>
+          <li>알림 날이 오늘이면 밤 11시 40분까지 건 알림은 곧(10분 안에) 가고, 그 뒤에 건 오늘 알림은 걸리지 않습니다. 단 &lsquo;당일 아침&rsquo;(오늘 당번입니다) 알림은 저녁 9시가 지나면 오늘 것을 걸지 않습니다(밤늦게 가지 않게).</li>
         </ul>
         <details className={styles.muted} style={{ marginBottom: 6 }}>
           <summary>주말 당번·다시 예약할 때</summary>
           <ul style={{ margin: '4px 0', paddingLeft: 18 }}>
-            <li>토요 등교 같은 주말 당번의 당일 알림은 앞 평일 아침에 &lsquo;내일(토) 당번입니다&rsquo;로 갑니다(1일 전도 고르면 한 통만).</li>
+            <li>토요 등교 같은 주말 당번의 당일 알림은 그날(토·일) 아침에 &lsquo;오늘 당번입니다&rsquo;로 갑니다(예약 알림 흐름이 주말에도 돕니다).</li>
             <li>다시 예약하면 이 기간에 예전에 다른 &lsquo;며칠 전&rsquo;으로 건 알림과 쉬는 날이 된 날의 알림(보내기 전)은 지우고 이번에 고른 것만 남깁니다.</li>
             <li>이번에 뺀 선생님께 예전에 건 알림이 있으면 함께 지울지 따로 묻습니다.</li>
             <li>안내 문구를 바꾼 뒤 같은 기간으로 &lsquo;예약하기&rsquo;를 한 번 더 누르면 내일 이후 알림이 새 문구로 바뀝니다(취소할 필요 없음). 당번표를 고쳐 저장한 날도 내일 이후 알림이 저절로 새 문구로 바뀝니다. 오늘 갈 알림은 어느 쪽이든 그대로 갑니다.</li>
@@ -2989,8 +3010,8 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
         {Array.isArray(items) && !items.length && <p className={styles.muted}>예약된 알림이 없습니다.</p>}
         {outdated.length > 0 && (
           <MessageBar messageBarType={MessageBarType.warning} isMultiline>
-            앱의 예전 버전이 걸어 둔 주말 당번 알림 {outdated.length}건이 지금 규칙과 달라 금요일에 &lsquo;오늘 당번&rsquo;으로 가거나 같은 날 두 통 갑니다. 같은 기간으로 위
-            &lsquo;예약하기&rsquo;를 한 번 더 눌러 주세요(내일 이후 알림을 바꿔 끼우고 겹친 알림은 지웁니다. 오늘 갈 알림은 그대로).
+            앱의 예전 버전이 걸어 둔 주말 당번 알림 {outdated.length}건이 당번 날 아침이 아니라 앞 평일에 가도록 걸려 있습니다(이제 예약 알림은 주말에도 갑니다). 같은 기간으로 위
+            &lsquo;예약하기&rsquo;를 한 번 더 눌러 주세요(내일 이후 알림을 당번 날 아침 알림으로 바꿔 끼웁니다. 오늘 갈 알림은 그대로).
           </MessageBar>
         )}
         {Array.isArray(items) && items.length > 0 && (
@@ -3055,16 +3076,16 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
                               {teach.map((x) => (
                                 <span
                                   key={x.id}
-                                  className={`${styles.roleTag} ${x.failed ? styles.roleFailed : x.sent ? styles.roleHomeroom : ''}`}
+                                  className={`${styles.roleTag} ${x.failed && !sentOk(x) ? styles.roleFailed : x.sent ? styles.roleHomeroom : ''}`}
                                   style={{ marginRight: 4 }}
                                   title={x.failed ? '흐름이 보내지 못했습니다. Power Automate 실행 기록에서 까닭을 볼 수 있습니다.' : undefined}
                                 >
                                   {x.rest} {nameOf(x)}
-                                  {x.failed ? (x.sent ? ' ⚠ 안 감' : ` ⚠ 다시 시도 중(${x.tries || 1}/3)`) : x.sent ? ' ✓' : ''}
+                                  {chipMark(x)}
                                 </span>
                               ))}
                             </td>
-                            <td className={styles.muted}>{copies.map((x) => `${nameOf(x)}${x.failed ? (x.sent ? ' ⚠ 안 감' : ' ⚠ 다시 시도 중') : x.sent ? ' ✓' : ''}`).join(', ')}</td>
+                            <td className={styles.muted}>{copies.map((x) => `${nameOf(x)}${chipMark(x)}`).join(', ')}</td>
                           </tr>
                         );
                       })
@@ -3074,10 +3095,35 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
           </div>
         )}
       </div>
+      {/* 10회차: 이 지도 당번 알림의 예약 확인·보낸 기록(알림 날로 보기, 못 보낸 분께 다시 보내기) */}
+      <RemindLog
+        graph={graph}
+        config={ctx.config}
+        what={`${kind.name} 당번 알림`}
+        feature="duty"
+        match={dutyRowMatch(kind.key)}
+        matchKey={kind.key}
+        refreshKey={logVer}
+        teachers={ctx.teachers}
+        canEdit
+      />
         </div>
       </div>
     </div>
   );
+}
+
+/** 한두 번 실패한 뒤 간 알림(보냄) */
+function sentOk(x: IRemindItem): boolean {
+  return logStatus(x).state === 'sent';
+}
+
+/** 예약 현황 칸의 상태 표시: 보냄 ✓ / 다시 시도 중 / 못 보냄(3번 실패해 멈춤, 예약 확인·보낸 기록과 같은 말) */
+function chipMark(x: IRemindItem): string {
+  const st = logStatus(x);
+  if (st.state === 'sent') return ' ✓';
+  if (st.state === 'failed') return ' ⚠ 못 보냄';
+  return x.failed || x.tries ? ` ⚠ 다시 시도 중(${st.failures || 1}/3)` : '';
 }
 
 /** 동작 시험용: 탭 하나를 가짜 ctx로 그려 본다(화면에는 쓰지 않음) */

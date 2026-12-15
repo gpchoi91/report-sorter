@@ -404,15 +404,21 @@ function namers(s: IAppSettings): { dept: (k: string) => string; person: (dept: 
 function fewNames(list: string[], max: number = 5): string {
   return list.length > max ? `${list.slice(0, max).join(', ')} 외 ${list.length - max}명` : list.join(', ');
 }
-/** 지도 당번 선생님 한 지도(그룹·더한 분·뺀 분). 뺀 분도 메일로 보인다(R6F-4: 누가 빠졌는지 관리자가 알아보게) */
-const poolText = (x: IGuardPool): string =>
+/** 메일 → 보일 이름(R8U-5). 모르면 메일 그대로 */
+type Who = (mail: string) => string;
+const asMail: Who = (m) => m;
+/**
+ * 지도 당번 선생님 한 지도(그룹·더한 분·뺀 분). 뺀 분은 메일만 적혀 있어 who로 이름을 찾아 보인다(R6F-4·R8U-5: 누가 빠졌는지 관리자가 알아보게,
+ * 같은 이름이 있으면 '이름(메일)', 모르면 메일)
+ */
+const poolText = (x: IGuardPool, who: Who = asMail): string =>
   `(그룹 ${x.groups.map((g) => g.name || g.mail).join(', ') || '없음'}${x.include.length ? ` · 더한 분 ${fewNames(x.include.map((q) => q.name))}` : ''}${
-    x.exclude.length ? ` · 뺀 분 ${fewNames(x.exclude)}` : ''
+    x.exclude.length ? ` · 뺀 분 ${fewNames(x.exclude.map(who))}` : ''
   })`;
 /** 견줄 값(ref)과 다른 곳만(R6F-4): 더해지거나 빠진 그룹·더한 분·뺀 분 */
-function poolDiffText(x: IGuardPool | undefined, ref: IGuardPool | undefined): string {
+function poolDiffText(x: IGuardPool | undefined, ref: IGuardPool | undefined, who: Who = asMail): string {
   if (!x) return '(정하지 않음)';
-  if (!ref) return poolText(x);
+  if (!ref) return poolText(x, who);
   const gk = (g: { mail: string; name?: string }): string => g.mail;
   const gName = (g: { mail: string; name?: string }): string => g.name || g.mail;
   const pk = (p: IPerson): string => `${String(p.email || '').toLowerCase()}\u0001${p.name}`;
@@ -423,25 +429,25 @@ function poolDiffText(x: IGuardPool | undefined, ref: IGuardPool | undefined): s
     onlyIn(ref.groups, x.groups, gk).map(gName),
     onlyIn(x.include, ref.include, pk).map((p) => p.name),
     onlyIn(ref.include, x.include, pk).map((p) => p.name),
-    onlyIn(x.exclude, ref.exclude, id),
-    onlyIn(ref.exclude, x.exclude, id)
+    onlyIn(x.exclude, ref.exclude, id).map(who),
+    onlyIn(ref.exclude, x.exclude, id).map(who)
   ];
   const labels = ['그룹 더함', '그룹 빠짐', '더한 분 새로', '더한 분에서 빠짐', '뺀 분 새로', '뺀 분에서 다시 넣음'];
   const out = parts.map((l, i) => (l.length ? `${labels[i]} ${fewNames(l)}` : '')).filter(Boolean);
-  return out.length ? `(${out.join(' · ')})` : poolText(x);
+  return out.length ? `(${out.join(' · ')})` : poolText(x, who);
 }
-/** 지도 당번 선생님 요약 한 줄(지도마다 그룹 이름, 더한 분·뺀 분 수) */
-function poolLine(p: { [kind: string]: IGuardPool }): string {
+/** 지도 당번 선생님 요약 한 줄(지도마다 그룹 이름, 더한 분·뺀 분 이름) */
+function poolLine(p: { [kind: string]: IGuardPool }, who: Who = asMail): string {
   const ks = Object.keys(p);
   if (!ks.length) return '지도 당번 선생님: 정한 지도 없음';
-  return `지도 당번 선생님: ${ks.map((k) => `${dutyName(k)} ${poolText(p[k])}`).join(' / ')}`;
+  return `지도 당번 선생님: ${ks.map((k) => `${dutyName(k)} ${poolText(p[k], who)}`).join(' / ')}`;
 }
 
 /**
  * 보호를 시작할 때·명단을 옮길 때 관리자에게 보여 줄 값(R3F-5·R3U-8): 모두에게 연 기능, 부서마다 인원 이름, 같은 이름 선생님 연결, 학교 자료·당번표 링크.
  * 개수만이 아니라 이름까지 보여 모르는 이름을 찾을 수 있게 한다.
  */
-export function guardSummary(s: IAppSettings, name: (key: string) => string = (k) => k): string[] {
+export function guardSummary(s: IAppSettings, name: (key: string) => string = (k) => k, who: Who = asMail): string[] {
   const g = guardSnapshot(s);
   const nm = namers(s);
   const open = Object.keys(g.features || {})
@@ -459,7 +465,7 @@ export function guardSummary(s: IAppSettings, name: (key: string) => string = (k
     homonyms.length
       ? `같은 이름 선생님 연결 ${homonyms.length}명: ${homonyms.map((h) => `${String(h.name || '')} → ${String(h.email || '')}`).join(', ')}`
       : '같은 이름 선생님 연결: 없음',
-    poolLine(g.dutyPool || {}),
+    poolLine(g.dutyPool || {}, who),
     `학교 자료 링크: ${GUARD_FILE_KINDS.map((k) => `${FILE_NAME[k]} ${files[k] ? linkLabel(files[k]!) : '(링크 없음: 기본 위치)'}`).join(' / ')}`,
     Object.keys(duty).length
       ? `당번표 링크: ${Object.keys(duty)
@@ -480,7 +486,7 @@ const WORDS = {
  * g가 ref보다 넓거나 다른 곳(이름까지 적은 줄). nm은 이름을 찾을 설정(부서·사람 이름).
  * how = 'wide': 지금 값이 견줄 값보다 넓은 곳, 'drop': 받지 않은 값(권한 명단 파일 값 가운데 걸러 낸 것)
  */
-function guardWider(g: IRoleGuard, ref: IRoleGuard, s: IAppSettings, name: (key: string) => string, how: 'wide' | 'drop'): string[] {
+function guardWider(g: IRoleGuard, ref: IRoleGuard, s: IAppSettings, name: (key: string) => string, how: 'wide' | 'drop', who: Who = asMail): string[] {
   const w = WORDS[how];
   const nm = namers(s);
   const out: string[] = [];
@@ -517,7 +523,7 @@ function guardWider(g: IRoleGuard, ref: IRoleGuard, s: IAppSettings, name: (key:
     Object.keys(gp)
       .concat(Object.keys(rp))
       .filter((k, i, a) => a.indexOf(k) === i && JSON.stringify(gp[k] || null) !== JSON.stringify(rp[k] || null))
-      .forEach((k) => out.push(`지도 당번 선생님: ${dutyName(k)} ${how === 'wide' ? '다름' : '확인된 값과 달라 받지 않음'}${how === 'wide' ? poolDiffText(gp[k], rp[k]) : gp[k] ? poolText(gp[k]) : '(정하지 않음)'}`));
+      .forEach((k) => out.push(`지도 당번 선생님: ${dutyName(k)} ${how === 'wide' ? '다름' : '확인된 값과 달라 받지 않음'}${how === 'wide' ? poolDiffText(gp[k], rp[k], who) : gp[k] ? poolText(gp[k], who) : '(정하지 않음)'}`));
   }
   return out;
 }
@@ -527,11 +533,11 @@ function guardWider(g: IRoleGuard, ref: IRoleGuard, s: IAppSettings, name: (key:
  * 옮기기·보호 시작 확인 창에 '확인 필요'로 보인다. 그사이 누가 설정 파일을 직접 고쳐 넓혔을 수 있는 칸이다.
  * ref에 당번표 링크가 없으면(예전 기록) 당번표 링크는 견주지 않는다.
  */
-export function guardDiffLines(s: IAppSettings, ref: IRoleGuard, name: (key: string) => string = (k) => k): string[] {
+export function guardDiffLines(s: IAppSettings, ref: IRoleGuard, name: (key: string) => string = (k) => k, who: Who = asMail): string[] {
   const g = guardSnapshot(s);
   if (!ref.dutyFiles) delete g.dutyFiles;
   if (!ref.dutyPool) delete g.dutyPool;
-  return guardWider(g, ref, s, name, 'wide');
+  return guardWider(g, ref, s, name, 'wide', who);
 }
 
 const linkFrom = (now: string, file: string | undefined, trusted: (string | undefined)[]): string =>
@@ -548,7 +554,8 @@ export function adoptableGuard(
   s: IAppSettings,
   file: IRoleGuard | undefined,
   trusted: IRoleGuard[],
-  name: (key: string) => string = (k) => k
+  name: (key: string) => string = (k) => k,
+  who: Who = asMail
 ): { guard: IRoleGuard; dropped: string[] } {
   const now = guardSnapshot(s);
   if (!file) return { guard: now, dropped: [] };
@@ -594,7 +601,7 @@ export function adoptableGuard(
       if (v) dutyPool[k] = v;
     });
   const guard: IRoleGuard = { features, depts, homonyms, files, dutyFiles: sortObj(dutyFiles), dutyPool: sortPools(dutyPool) };
-  return { guard, dropped: guardWider(file, guard, s, name, 'drop') };
+  return { guard, dropped: guardWider(file, guard, s, name, 'drop', who) };
 }
 
 /**

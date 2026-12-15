@@ -283,7 +283,8 @@ describe('교시별 선생님·출결 알림', () => {
     expect(weekdayIndex('2026-12-14')).toBe(0);
     expect(weekdayIndex('2026-12-13')).toBe(-1);
     expect(weekdaysBetween('2026-12-11', '2026-12-15')).toEqual(['2026-12-11', '2026-12-14', '2026-12-15']);
-    expect(weekdaysBetween('2026-12-15', '2026-12-11')).toEqual(['2026-12-11', '2026-12-14', '2026-12-15']);
+    // 끝이 시작보다 앞이면 끝 = 시작(10회차: 예전처럼 뒤바꾸지 않음)
+    expect(weekdaysBetween('2026-12-15', '2026-12-11')).toEqual(['2026-12-15']);
   });
 });
 

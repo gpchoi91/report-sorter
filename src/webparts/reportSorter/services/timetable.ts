@@ -1,5 +1,6 @@
 import { IHomeroom, IStudent, toStudentId } from './classify';
 import { homonymBases, sameName } from './names';
+import { FORMAL_NAME_FIX, sameStudentName, studentNameKey } from './studentName';
 
 /**
  * 수업·분반 조회용 데이터.
@@ -37,6 +38,8 @@ export interface ITTStudent {
   email?: string;
   /** 센스쿨 계정 아이디(없으면 비움) */
   senAccount?: string;
+  /** 학생 시트 비고의 정식 이름(외국 이름 등). 수강 시트에 이 이름으로 적혀도 같은 학생(name은 학생 시트 이름) */
+  formalName?: string;
   courses: ICourse[];
 }
 
@@ -228,20 +231,21 @@ export function buildTimetable(courseRows: Cell[][], enrollRows: Cell[][], roste
   };
   const warnings: string[] = [];
 
-  // 학번 → 학생 시트의 이름·계정. 수강 줄의 이름과 같을 때만 계정을 붙인다(번호가 밀린 줄에 남의 계정이 붙지 않게)
-  const rosterOf: { [id: string]: { name: string; email?: string; senAccount?: string } } = {};
-  for (const s of roster) rosterOf[toStudentId(s)] = { name: s.name, email: s.email, senAccount: s.senAccount };
-  const sq = (v: string): string => v.replace(/\s/g, '');
+  // 학번 → 학생 시트의 이름·계정. 수강 줄의 이름과 같을 때만 계정을 붙인다(번호가 밀린 줄에 남의 계정이 붙지 않게).
+  // 이름 비교는 studentName.ts 공통 규칙: 학생 시트 이름이나 비고의 정식 이름 가운데 하나와 같으면 같은 학생(8회차 A)
+  const rosterOf: { [id: string]: IStudent } = {};
+  for (const s of roster) rosterOf[toStudentId(s)] = s;
   /** 학번이 학생 시트에 있는데 이름이 달라 계정을 붙이지 않은 학생 */
   const nameDiff: string[] = [];
-  const emailOf = (id: string, name: string): string | undefined => {
+  /** 이 수강 줄(학번·이름)에 맞는 학생 시트 줄(이름이 다르면 없음) */
+  const rosterFor = (id: string, name: string): IStudent | undefined => {
     const r = rosterOf[id];
     if (!r) return undefined;
-    if (sq(r.name) !== sq(name)) {
+    if (!sameStudentName(r, name)) {
       if (nameDiff.indexOf(id) < 0) nameDiff.push(id);
       return undefined;
     }
-    return r.email;
+    return r;
   };
 
   const byId: { [id: string]: ITTStudent } = {};
@@ -252,15 +256,16 @@ export function buildTimetable(courseRows: Cell[][], enrollRows: Cell[][], roste
     const id = toStudentId({ grade, cls, num: n });
     let s = byId[id];
     if (!s) {
-      const email = emailOf(id, name);
-      // 센스쿨 계정도 MS 계정과 같은 규칙(학번·이름이 같을 때만)
-      const sen = rosterOf[id] && sq(rosterOf[id].name) === sq(name) ? rosterOf[id].senAccount : undefined;
-      s = { id, grade, cls, num: n, name, email, ...(sen ? { senAccount: sen } : {}), courses: [] };
+      // MS 계정·센스쿨 계정은 학번·이름이 학생 시트와 같을 때만. 이름이 맞으면 화면에는 학생 시트 이름을 보인다
+      const r = rosterFor(id, name);
+      s = { id, grade, cls, num: n, name: r ? r.name : name, email: r ? r.email : undefined, courses: [] };
+      if (r && r.senAccount) s.senAccount = r.senAccount;
+      if (r && r.formalName) s.formalName = r.formalName;
       byId[id] = s;
       students.push(s);
-    } else if (s.name.replace(/\s/g, '') !== name.replace(/\s/g, '')) {
+    } else if (!sameStudentName(s, name)) {
       const l = (dupNames[id] = dupNames[id] || [s.name]);
-      if (l.indexOf(name) < 0) l.push(name);
+      if (!l.some((x) => studentNameKey(x) === studentNameKey(name))) l.push(name);
     }
     return s;
   };
@@ -334,7 +339,7 @@ export function buildTimetable(courseRows: Cell[][], enrollRows: Cell[][], roste
     warnings.push(
       `수강 시트와 학생 시트에서 같은 학번인데 이름이 다른 학생이 ${nameDiff.length}명 있습니다(학번 ${nameDiff.slice(0, 5).join(', ')}${
         nameDiff.length > 5 ? ' 등' : ''
-      }). 다른 학생의 계정이 붙지 않도록 이 학생들은 계정 없이 보입니다. 두 시트의 번호·이름을 확인해 주세요.`
+      }). 다른 학생의 계정이 붙지 않도록 이 학생들은 계정 없이 보입니다. 두 시트의 번호·이름을 확인해 주세요. ${FORMAL_NAME_FIX}`
     );
   if (dupIds.length) {
     const sample = dupIds.slice(0, 5).map((id) => `${id}(${dupNames[id].join('·')})`);
@@ -392,7 +397,8 @@ export function searchStudentsAll(tt: ITimetable, q: string): ITTStudent[] {
   if (m) {
     return tt.students.filter((s) => s.grade === +m[1] && s.cls === +m[2] && (!m[3] || s.num === +m[3]));
   }
-  return tt.students.filter((s) => s.name.replace(/\s/g, '').toLowerCase().indexOf(t) >= 0);
+  // 학생 시트 이름 또는 비고의 정식 이름(영문은 대소문자 무시)
+  return tt.students.filter((s) => [s.name, s.formalName].some((n) => !!n && studentNameKey(n).indexOf(t) >= 0));
 }
 
 /** 학번·이름 검색(앞 limit명만) */

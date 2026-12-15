@@ -3,6 +3,7 @@ import { findRemindList } from './remindList';
 import { Graph } from './graph';
 import { htmlToText, noticeLines } from './today';
 import { isExamTitle } from './examProctor';
+import { gaveUp } from './remindLog';
 
 /** '예약 알림' 목록에 걸려 있는(아직 안 간) 수업 변경 당일 알림. 당번 알림은 지도 당번 화면에서 다룬다 */
 
@@ -19,7 +20,7 @@ export interface IQueued {
   failed?: string;
   /** 실패 횟수(Tries) */
   tries?: number;
-  /** 흐름이 3번 실패해 멈춤(보냄=예로 바뀌었지만 실제로는 안 감) */
+  /** 흐름이 3번 실패해 멈춤(보냄=예로 바뀌었지만 실제로는 안 감). 한두 번 실패 뒤 간 것은 아님 */
   gaveUp?: boolean;
   /** 날짜가 지났는데 아직 안 간 알림(놓친 알림) */
   missed?: boolean;
@@ -49,6 +50,10 @@ export function isOtherReminder(title: string | undefined): boolean {
   return /^(당번|당번사본|한눈에|연수)\|/.test(t) || isExamTitle(t);
 }
 
+/** 흐름이 3번 실패해 멈춘 줄인지(예약 확인·보낸 기록과 같은 규칙) */
+const rawGaveUp = (x: IRaw): boolean =>
+  gaveUp({ sent: !!x.fields.Sent, failed: (x.fields.SendError || '').trim() || undefined, tries: Number(x.fields.Tries) || undefined });
+
 /** NotifyDate가 '2026-12-10T00:00:00Z'처럼 와도 날짜만 */
 const dayOf = (v: string | undefined): string => (v || '').trim().slice(0, 10);
 
@@ -59,12 +64,9 @@ const dayOf = (v: string | undefined): string => (v || '').trim().slice(0, 10);
  */
 export function toQueued(items: IRaw[], today?: string, keepSentOn?: string): IQueued[] {
   const out = items
-    // 보낸 것은 빼되, 흐름이 실패해 멈춘 것(보냄 = 예 + 못 보냄 표시)은 안 간 알림으로 보여 준다
-    .filter(
-      (x) =>
-        (!x.fields.Sent || !!(x.fields.SendError || '').trim() || (!!keepSentOn && dayOf(x.fields.NotifyDate) === keepSentOn)) &&
-        !isOtherReminder(x.fields.Title)
-    )
+    // 보낸 것은 빼되, 흐름이 3번 실패해 멈춘 것(보냄 = 예 + 못 보냄 표시)은 안 간 알림으로 보여 준다.
+    // 한두 번 실패한 뒤 간 것(실패 횟수 1~2 + 보냄 = 예)은 보낸 것(10회차 remindLog.gaveUp)
+    .filter((x) => (!x.fields.Sent || rawGaveUp(x) || (!!keepSentOn && dayOf(x.fields.NotifyDate) === keepSentOn)) && !isOtherReminder(x.fields.Title))
     .map((x) => {
       const date = dayOf(x.fields.NotifyDate);
       const title = (x.fields.Title || '').trim();
@@ -80,7 +82,7 @@ export function toQueued(items: IRaw[], today?: string, keepSentOn?: string): IQ
         message: x.fields.Message || ''
       };
       if (failed) q.failed = failed;
-      if (failed && x.fields.Sent) q.gaveUp = true;
+      if (rawGaveUp(x)) q.gaveUp = true;
       else if (x.fields.Sent) q.sent = true;
       if (Number(x.fields.Tries)) q.tries = Number(x.fields.Tries);
       if (today && date && date < today && !q.gaveUp) q.missed = true;

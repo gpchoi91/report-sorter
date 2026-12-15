@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { Checkbox, DefaultButton, Dropdown, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, Toggle } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
-import { FILE_LABEL, IAppConfig, STUDENT_FILE_NAME, IAppData, IAppSettings, configSheet, effectiveAdmins, fileLink, m365Managers, missingSheetText, peekSettings, resolveConfiguredFile, rolesTrusted, saveSettingsAs, sheetOf } from '../services/config';
+import { FILE_LABEL, IAppConfig, STUDENT_FILE_NAME, IAppData, IAppSettings, configSheet, effectiveAdmins, fileLink, m365Managers, missingSheetText, peekSettings, resolveConfiguredFile, roleStatus, rolesTrusted, saveSettingsAs, sheetOf } from '../services/config';
 import { Graph, friendlyError } from '../services/graph';
 import { audit } from '../services/audit';
 import { isTestEnv } from '../services/env';
@@ -18,20 +18,28 @@ import {
   IRosterFileRef,
   ISchedState,
   ROSTER_RUNBOOK_VERSION,
+  ROSTER_OFF_NOTE,
   ROSTER_OLD_TEXT,
   rosterRunBlock,
   runnerSaveBlock,
+  RUNNER_MARK_FAIL_LINE,
+  RUNNER_SAVE_BLOCKED_LINE,
   ROSTER_WAIT_TEXT,
   rosterPastLines,
+  IRunnerMark,
   ITaskConfig,
   ITaskOut,
+  RUNNER_MARK_FILE,
   TASK_FILE,
   TASK_META,
   TASK_SETUP_SCOPES,
   TaskKey,
+  cleanRunnerMark,
   cleanTaskConfig,
   dutyErrorText,
+  graphRunbookVersion,
   oldRunnerText,
+  personWho,
   dutyLinkSig,
   ensureGraphRunbook,
   ensureSiteGrant,
@@ -39,6 +47,8 @@ import {
   readSchedules,
   resultFile,
   rosterSig,
+  runnerDowngrade,
+  runnerMarkOf,
   schedText,
   scheduleSig,
   startTaskJob,
@@ -108,7 +118,7 @@ export function useAuWantAutoSync(graph: Graph, data: IAppData): void {
  */
 /** 학생 명단 맞추기 새 실행 프로그램에서 달라진 점(막대 글) */
 export const ROSTER_NEW_VERSION_CHANGES =
-  "'MS 계정' 머리글, 실행 기록 이름 깨짐 고침, 앱 설정을 못 읽거나 새 학년도 명단으로 바꾸기 전이면 맞추지 않음, 앱에서 명단을 바꾼 기록이 없으면 MS 계정 앞자리·수강 시트 학년도로 명단 학년도를 알아봄";
+  "'MS 계정' 머리글, 실행 기록 이름 깨짐 고침, 앱 설정을 못 읽거나 새 학년도 명단으로 바꾸기 전이면 맞추지 않음, 앱에서 명단을 바꾼 기록이 없으면 MS 계정 앞자리·수강 시트 학년도로 명단 학년도를 알아봄, 학생 시트 비고의 정식 이름도 앱처럼 같은 학생 이름으로 봄";
 
 export function AdminGraphRunner(props: IProps): React.ReactElement {
   const { graph, data, config } = props;
@@ -118,6 +128,9 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
   const mr = useMailRunner(graph, data, config);
   const rc: IRunnerConfig | undefined = mr.cfg;
   const [saved, setSaved] = React.useState<ITaskConfig | undefined>();
+  // 이 앱이 마지막으로 준비·저장한 기록과 Azure에 올라가 있는 실행 프로그램 버전: 예전 페이지가 내렸는지 알아봄(R8F-2)
+  const [mark, setMark] = React.useState<IRunnerMark | undefined>();
+  const [published, setPublished] = React.useState<number | undefined>();
   const [draft, setDraft] = React.useState<ITaskConfig | undefined>();
   const [scheds, setScheds] = React.useState<{ [k: string]: ISchedState } | undefined>();
   const [results, setResults] = React.useState<{ [k: string]: IResult | undefined }>({});
@@ -155,6 +168,9 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
   const reload = React.useCallback(() => {
     setLoading(true);
     setLoadErr(undefined);
+    readJson<IRunnerMark>(graph, data.settingsLoc, RUNNER_MARK_FILE)
+      .then((m) => setMark(cleanRunnerMark(m)))
+      .catch(() => undefined);
     readJson<ITaskConfig>(graph, data.settingsLoc, TASK_FILE)
       .then((t) => {
         const tc = t ? cleanTaskConfig(t) : undefined;
@@ -181,6 +197,10 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
         setScheds(undefined);
         setSchedErr(true);
       });
+    // 올라가 있는 실행 프로그램 버전(읽지 못하면 모름: 구독을 읽을 수 없는 계정)
+    graphRunbookVersion(d, rc)
+      .then((v) => live && setPublished(v))
+      .catch(() => live && setPublished(undefined));
     return () => {
       live = false;
     };
@@ -331,6 +351,23 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
     });
   };
 
+  /**
+   * 이 앱이 준비·저장했다는 기록(예전 페이지가 다시 준비·저장했는지 알아보는 데만 씀, R8F-2). 못 적어도 저장은 된 것.
+   * 못 적었으면 결과 글 끝에 붙일 안내를 돌려준다(R9F-12: 다음에 열 때 빨간 막대가 잘못 뜰 수 있음)
+   */
+  const saveMark = async (tc: ITaskConfig): Promise<string> => {
+    const m = runnerMarkOf(tc, mark);
+    if (!m) return '';
+    const ok = await writeJson(graph, data.settingsLoc, RUNNER_MARK_FILE, m).then(
+      () => true,
+      () => false
+    );
+    setMark(m);
+    setPublished(undefined);
+    setSchedNonce((n) => n + 1);
+    return ok ? '' : ` ${RUNNER_MARK_FAIL_LINE}`;
+  };
+
   /** 학사력 파일 만들기를 켜면 앱이 '학사력.json'을 예비로 읽게 표시 */
   const markCalendarFile = async (tc: ITaskConfig): Promise<void> => {
     const base = latestRef.current || data.settings;
@@ -374,6 +411,7 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
       step = '예약 맞추기';
       await syncSchedules(d, rc, tc);
       await writeJson(graph, data.settingsLoc, TASK_FILE, tc);
+      const markFail = await saveMark(tc);
       await markCalendarFile(tc).catch(() => undefined);
       setSaved(tc);
       setDraft(tc);
@@ -381,7 +419,7 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
       audit('admin', '실행기 자동 작업 설정');
       setMsg({
         ok: true,
-        text: `준비했습니다.${added.length ? ` 새로 준 권한: ${added.join(', ')}. 권한이 퍼지는 데 길면 1시간 걸릴 수 있어, 바로 '지금 실행'이 권한 오류로 실패하면 잠시 뒤 다시 해 주세요.` : ''}`
+        text: `준비했습니다.${added.length ? ` 새로 준 권한: ${added.join(', ')}. 권한이 퍼지는 데 길면 1시간 걸릴 수 있어, 바로 '지금 실행'이 권한 오류로 실패하면 잠시 뒤 다시 해 주세요.` : ''}${markFail}`
       });
     } catch (e) {
       const st = (e as { status?: number }).status;
@@ -402,7 +440,7 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
   const save = async (): Promise<void> => {
     if (lock.current || !rc || !draft) return;
     // 명단 확인 전·예전 실행기: 다른 관리자·담당자가 폴더에서 빠질 수 있어 저장하지 않는다(R6F-2)
-    const blocked = runnerSaveBlock(saved, rolesTrusted());
+    const blocked = runnerSaveBlock(saved, roleStatus().kind);
     if (blocked) {
       setMsg({ ok: false, text: blocked });
       return;
@@ -412,18 +450,19 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
     setBusy('저장하는 중…');
     try {
       const tc = await build(draft, saved ? saved.runbookVersion : undefined);
-      const probs = taskConfigProblems(tc);
+      const probs = taskConfigProblems(tc, saved);
       if (probs.length) throw new Error(probs.join(' '));
       await writeTaskVariable(d, rc, tc);
       await syncSchedules(d, rc, tc);
       await writeJson(graph, data.settingsLoc, TASK_FILE, tc);
+      const markFail = await saveMark(tc);
       await markCalendarFile(tc).catch(() => undefined);
       if (tc.features.au.on) await syncAuWant(graph, data.settingsLoc, data, wantFromData(data).want).catch(() => undefined);
       setSaved(tc);
       setDraft(tc);
       readSchedules(d, rc).then(setScheds).catch(() => undefined);
       audit('admin', '실행기 자동 작업 켜기/끄기·예약 저장');
-      setMsg({ ok: true, text: '저장했습니다. 끈 기능은 예약도 멈췄습니다.' });
+      setMsg({ ok: true, text: `저장했습니다. 끈 기능은 예약도 멈췄습니다.${markFail}` });
     } catch (e) {
       setMsg({ ok: false, text: ownerError(e) });
     } finally {
@@ -527,6 +566,14 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
     rosterSaveButton === '자동 작업 다시 준비하기' ? "위 '자동 작업 다시 준비하기'를 누릅니다(누르면 저장까지 됩니다)." : "'켜기/끄기·요일·시각 저장'으로 다시 저장해 주세요.";
   // 관리 첫 화면 막대와 같은 글(켜진 작업이 없어도 이 탭에서는 보임, 검토 6회차 G7). saved가 바뀌면(다시 준비·저장) 저절로 사라진다
   const oldText = oldRunnerText(saved, GRAPH_RUNBOOK_VERSION, false);
+  // 예전 버전 화면(SharePoint 페이지의 예전 웹 파트 등)이 실행기를 다시 준비(실행 프로그램을 내림)하거나 저장했으면 빨간 막대(R8F-2).
+  // 이 막대가 뜨면 이것 하나만 보인다(R9U-5): 할 일 순서(명단 확인 먼저·학생 명단 맞추기 확인)를 막대 글이 상황에 맞게 말함
+  const down = runnerDowngrade(saved, mark, published, (config.feedbackEmail || '').trim().toLowerCase(), GRAPH_RUNBOOK_VERSION, {
+    roles: roleStatus().kind,
+    rosterOn: !!saved && !!saved.features.roster && saved.features.roster.on,
+    whoOf: (m) => personWho(effectiveAdmins(config, curSettings).concat(m365Managers(curSettings)), m)
+  });
+  const downText = down ? down.text : undefined;
   const rosterMovedText = rosterOld
     ? rosterFileMoved
       ? `학생 명단 맞추기: 실행기에 저장된 학생 파일·시트${
@@ -537,7 +584,11 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
   // 예전 실행기로는 학생 명단 맞추기를 손으로도 돌리지 않는다(예전 파일을 고칠 수 있음, 검토 9회차 J3)
   const rosterRunWhy = rosterRunBlock(saved);
   // '켜기/끄기·요일·시각 저장'을 막는 까닭(R6F-2: 명단 확인 전·예전 실행기)
-  const saveBlock = runnerSaveBlock(saved, rolesTrusted());
+  const saveBlock = runnerSaveBlock(saved, roleStatus().kind);
+  // 명단을 믿지 못하면 '실행기가 예전 버전' 막대 대신 명단 막대 하나로 순서를 말한다(R8U-2: 빨간 막대 두 개가 서로 다른 순서를 말하지 않게)
+  const { showOldBar, showSaveBlockBar } = runnerBars({ downText, oldText, saveBlock, rolesOk: rolesTrusted() });
+  // 다른 곳에서 설정만 저장한 경우는 바꾼 것이 없어도 '켜기/끄기·요일·시각 저장'을 다시 누를 수 있게(R9F-12)
+  const resave = !!down && down.kind === 'save';
   const dirty = !!draft && !!saved && (metaDirty || JSON.stringify(sigOf(draft)) !== JSON.stringify(sigOf(saved)));
   useLeaveGuard(!!busy || dirty);
   const featDirty = (k: TaskKey): boolean => !!draft && !!saved && JSON.stringify(sigOf({ ...saved, features: { ...saved.features, [k]: draft.features[k] } })) !== JSON.stringify(sigOf(saved));
@@ -638,15 +689,22 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
             )}
           </div>
 
-          {oldText && (
+          {downText && (
+            <MessageBar messageBarType={MessageBarType.error} isMultiline styles={{ root: { marginBottom: 8 }, text: { wordBreak: 'keep-all' } }}>
+              {downText}
+              {rosterMovedText && <div style={{ marginTop: 4 }}>{rosterMovedText}</div>}
+            </MessageBar>
+          )}
+          {showOldBar && (
             <MessageBar messageBarType={MessageBarType.severeWarning} isMultiline styles={{ root: { marginBottom: 8 }, text: { wordBreak: 'keep-all' } }}>
               {oldText}
               {rosterMovedText && <div style={{ marginTop: 4 }}>{rosterMovedText}</div>}
             </MessageBar>
           )}
-          {saveBlock && !(oldText && rolesTrusted()) && (
+          {showSaveBlockBar && (
             <MessageBar messageBarType={MessageBarType.severeWarning} isMultiline styles={{ root: { marginBottom: 8 }, text: { wordBreak: 'keep-all' } }}>
               {saveBlock}
+              {oldText && !showOldBar && rosterMovedText && <div style={{ marginTop: 4 }}>{rosterMovedText}</div>}
             </MessageBar>
           )}
           {metaDirty && saved && saved.runbookVersion === GRAPH_RUNBOOK_VERSION && !saveBlock && (
@@ -774,7 +832,13 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
                   <div className={styles.muted} style={{ marginTop: 6, wordBreak: 'keep-all' }}>
                     학적변동 엑셀은 관리 › 파일·연결의 &apos;학적변동 엑셀&apos;, 학생 명단은 &apos;{FILE_LABEL.roster}&apos;의 &apos;{config.studentSheet}&apos; 시트입니다. 넣을 때는 같은 반 번호 순서 자리에 학번·학년·반·번호·이름·MS 계정만 적고(센스쿨 계정·동아리·비고는 비움), 지울 때는 그 줄을 지웁니다. 날짜가
                     아직 오지 않은 기록과 휴학은 그대로 둡니다. 한 번에 많이 바뀌게 되면(넣기 20명·빼기 10명 넘게) 실수를 막으려고 멈춥니다.
-                    {saved && (saved.runbookVersion || 0) < ROSTER_RUNBOOK_VERSION ? " '자동 작업 다시 준비하기'를 누른 뒤부터 켤 수 있습니다." : ''}
+                    {saved && (saved.runbookVersion || 0) < ROSTER_RUNBOOK_VERSION && !on ? " '자동 작업 다시 준비하기'를 누른 뒤부터 켤 수 있습니다." : ''}
+                  </div>
+                )}
+                {m.key === 'roster' && saved && !on && !!fileLink(config, curSettings, 'enroll') && (
+                  // 배포 날 막대를 보고 잠시 껐다가 다시 켜지 않은 채 남지 않게(10회차 R10F-1)
+                  <div className={styles.muted} style={{ marginTop: 6, wordBreak: 'keep-all' }}>
+                    {ROSTER_OFF_NOTE}
                   </div>
                 )}
                 {m.key === 'roster' && on && res && res.held ? (
@@ -842,17 +906,19 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
               </MessageBar>
             )}
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-              {saved && <PrimaryButton text="켜기/끄기·요일·시각 저장" disabled={!!busy || !dirty || isTestEnv() || !!saveBlock} onClick={save} />}
+              {saved && <PrimaryButton text="켜기/끄기·요일·시각 저장" disabled={!!busy || !(dirty || resave) || isTestEnv() || !!saveBlock} onClick={save} />}
               {saved && dirty && (
                 <span className={styles.badText} style={{ wordBreak: 'keep-all' }} role="status">
                   {saveBlock
-                    ? "지금은 이 단추로 저장할 수 없습니다(위 안내). 위 '자동 작업 다시 준비하기'를 눌러 주세요."
+                    ? RUNNER_SAVE_BLOCKED_LINE
                     : metaDirty && !(draft && JSON.stringify(sigOf(draft)) !== JSON.stringify(sigOf(saved)))
                     ? `${diffs.join('·')}이(가) 바뀌어 저장이 필요합니다(실행기는 저장한 값만 믿습니다).`
                     : '저장하지 않은 바뀐 내용이 있습니다.'}
                 </span>
               )}
-              {saved && !dirty && !busy && <span className={styles.muted}>저장한 값과 화면이 같습니다.</span>}
+              {saved && !dirty && !busy && (
+                <span className={styles.muted}>{resave ? '다른 곳에서 저장한 설정입니다. 확인한 뒤 저장을 한 번 더 눌러 주세요.' : '저장한 값과 화면이 같습니다.'}</span>
+              )}
               {busy && (
                 <span role="status">
                   <Spinner size={SpinnerSize.small} label={busy} labelPosition="right" />
@@ -872,6 +938,18 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
  * 지금 학생 파일·학적변동 엑셀의 견줄 값. 파일을 열지 못했으면(failed, 잠깐의 실패일 수 있음) 견주지 않게 undefined:
  * '바뀜' 알림을 잘못 띄우지 않는다(검토 2회차 Y7)
  */
+/**
+ * 실행기 탭 위 막대 가운데 무엇을 보일지(R8U-2·R9U-5, 10회차 R10C-6에서 동작 시험이 되게 뺌).
+ * 빨간 막대(downText)가 있으면 그것 하나만. 없으면 명단을 믿을 때는 '실행기가 예전 버전' 막대, 명단을 믿지 못하고 저장이 막혔으면
+ * 저장 막기 막대 하나로 순서를 말한다(두 막대가 서로 다른 순서를 말하지 않게)
+ */
+export function runnerBars(o: { downText?: string; oldText?: string; saveBlock?: string; rolesOk: boolean }): { showOldBar: boolean; showSaveBlockBar: boolean } {
+  return {
+    showOldBar: !o.downText && !!o.oldText && (o.rolesOk || !o.saveBlock),
+    showSaveBlockBar: !o.downText && !!o.saveBlock && !(o.oldText && o.rolesOk)
+  };
+}
+
 export function liveRosterSig(f: { roster?: IRosterFileRef; enroll?: IRosterFileRef; failed?: boolean }): { roster: string; enroll: string } | undefined {
   if (!f || f.failed) return undefined;
   return { roster: rosterSig(f.roster), enroll: rosterSig(undefined, f.enroll) };
@@ -959,7 +1037,8 @@ const dutyChangeText = (c: IDutyChange): string => {
  * 실행기가 권한 명단을 아직 믿지 못한 까닭·그동안 믿은 분·풀리는 길(R5F-1·R6F-5·R6U-3). people = 실행기 v23이 알린 명단 출처(Trusted-People.source).
  *  - 파일 없음: 기본 관리자만 믿음 → '명단 옮기기 확인'
  *  - 기본 관리자가 저장한 버전 없음: 이 화면에 저장한 명단 가운데 지금 권한 명단에도 있는 분 → '명단 다시 저장'(또는 다시 만들기)
- *  - 읽기 실패: 같은 좁힌 명단 → 다음 실행 때 다시(계속되면 '연결 확인')
+ *  - 버전이 너무 많음: 같은 좁힌 명단 → 기본 관리자가 '명단 다시 저장'(R8U-3)
+ *  - 읽기 실패: 같은 좁힌 명단 → 실행마다 다시 읽음(계속되면 '연결 확인')
  *  - 모름(예전 실행기): 까닭을 단정하지 않는다
  */
 export function rolesPendingText(people?: unknown): { why: string; trusted?: string; fix: string } {
@@ -977,11 +1056,19 @@ export function rolesPendingText(people?: unknown): { why: string; trusted?: str
       trusted: narrowed,
       fix: "기본 관리자가 ⚙️ 관리 › 담당자·권한 맨 위에서 명단을 확인하고 '명단 다시 저장'(믿을 수 없다고 나오면 '이 내용으로 다시 만들기')을 누르면 다음 실행부터 그대로 됩니다."
     };
-  if (/unreadable|read role list|too many versions/i.test(p))
+  // 버전이 너무 많으면 다음 실행에도 똑같이 멈추므로 풀리는 길을 따로 말한다(R8U-3)
+  if (/too many versions/i.test(p))
     return {
-      why: '권한 명단 파일을 잠깐 읽지 못해',
+      why: '권한 명단 파일의 버전이 너무 많아(150개 넘음) 확인하지 못해',
       trusted: narrowed,
-      fix: "다음 실행 때 다시 읽습니다. 계속되면 위 '연결 확인'으로 까닭을 봐 주세요."
+      fix: "기본 관리자가 ⚙️ 관리 › 담당자·권한 맨 위에서 명단을 확인하고 '명단 다시 저장'을 누르면 다음 실행부터 그대로 됩니다."
+    };
+  // 잠깐인지 계속되는 오류(권한 없음 등)인지 모르므로 '잠깐'이라 단정하지 않는다(R8U-3)
+  if (/unreadable|read role list/i.test(p))
+    return {
+      why: '권한 명단 파일을 읽지 못해',
+      trusted: narrowed,
+      fix: "실행할 때마다 다시 읽습니다. 같은 안내가 계속되면 위 '연결 확인'으로 까닭을 봐 주세요."
     };
   return {
     why: '권한 명단을 아직 확인하지 못해',

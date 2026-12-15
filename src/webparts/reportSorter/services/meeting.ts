@@ -1,4 +1,5 @@
 import { Graph, isStatus } from './graph';
+import { entraAppWhere } from './env';
 
 /**
  * 채팅 입력 칸 › 📅 모임 예약.
@@ -204,7 +205,7 @@ export function calendarErr(e: unknown): string {
   if (/MailboxNotEnabled|ErrorNonExistentMailbox|mailbox is either inactive/i.test(`${code} ${m}`))
     return `지금 로그인한 계정에 Outlook 메일함이 없어 일정을 쓸 수 없습니다. 평소 쓰는 계정(메일함이 있는 계정)으로 로그인해 주세요. (${m})`;
   if (isStatus(e, 403) || isStatus(e, 401) || /consent|AADSTS65001|AADSTS90094|interaction_required|Forbidden|InsufficientPrivileges|ErrorAccessDenied/i.test(m))
-    return `일정을 다룰 권한이 없습니다. 관리자가 Entra 관리 센터 › 앱 등록 › 모든 애플리케이션에서 웹 버전이 로그인하는 앱 › API 권한에 Microsoft Graph 위임 권한 Calendars.ReadWrite를 추가하고 '관리자 동의'를 눌러 주세요. 그 뒤 앱을 완전히 닫았다 다시 열어 주세요. (${m})`;
+    return `일정을 다룰 권한이 없습니다. 관리자가 ${entraAppWhere()}에 Microsoft Graph 위임 권한 Calendars.ReadWrite를 추가하고 '관리자 동의 허용'을 눌러 주세요. 그 뒤 앱을 완전히 닫았다 다시 열어 주세요. (${m})`;
   if (/user_cancelled|popup_window_error|BrowserAuthError/i.test(m)) return `권한 확인 창이 닫혀 진행하지 못했습니다. 다시 눌러 주세요. (${m})`;
   return m;
 }

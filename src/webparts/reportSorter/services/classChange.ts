@@ -141,12 +141,12 @@ export function offDayNote(date: string, offDays?: { [date: string]: string }): 
   return o ? o.note : undefined;
 }
 
-/** 날짜마다 주말·공휴일 경고(평일에만 도는 당일 알림이 가지 않는다) */
+/** 날짜마다 주말·공휴일 경고(학교가 쉬는 날의 수업 변경은 날짜를 잘못 읽었을 수 있다. 당일 알림은 흐름이 매일 돌아 이 날에도 간다) */
 export function offDayWarnings(dates: string[], offDays?: { [date: string]: string }): string[] {
   const out: string[] = [];
   for (const d of dates) {
     const note = offDayNote(d, offDays);
-    if (note) out.push(`${dateLabel(d)}은 ${note}입니다. 날짜가 맞는지 확인해 주세요(쉬는 날에는 당일 알림이 가지 않습니다).`);
+    if (note) out.push(`${dateLabel(d)}은 ${note}입니다. 날짜가 맞는지 확인해 주세요(이 날에도 당일 알림이 그대로 갑니다).`);
     else if (!holidayTableCovers(d)) out.push(`${dateLabel(d)}: 앱의 공휴일 표에 없는 해라 공휴일인지 확인하지 못했습니다.`);
   }
   return out;
@@ -666,7 +666,7 @@ export function changeDates(changes: IChange[]): string[] {
 
 /**
  * 예약 알림을 적을 SharePoint 목록(수업 변경 당일 알림·지도 당번·오늘 한눈에·시험 감독이 함께 씀).
- * Power Automate 흐름 '예약 알림 보내기'가 평일 10분마다 읽어 보낸다.
+ * Power Automate 흐름 '예약 알림 보내기'가 매일(토·일 포함) 10분마다 읽어 보낸다.
  */
 export const REMIND_LIST = '예약 알림';
 /** 예전 목록 이름. 이름을 바꾸기 전의 목록도 찾는다 */
@@ -682,12 +682,21 @@ export const REMIND_COLUMNS: Record<string, unknown>[] = [
   { name: 'ToEmail', displayName: '받는 사람 이메일', text: {} },
   { name: 'Message', displayName: '메시지', text: { allowMultipleLines: true, textType: 'plain', linesForEditing: 6 } },
   { name: 'Sent', displayName: '보냄', boolean: {} },
-  /** 흐름이 보내지 못했을 때 적는 표시(비면 잘 감). 앱 예약 목록에 '안 감'으로 보인다 */
+  /** 흐름이 보내지 못했을 때 적는 표시(비면 잘 감). 3번 실패해 멈추면 앱 예약 목록에 '못 보냄'으로 보인다 */
   { name: 'SendError', displayName: '못 보냄', text: {} },
   /** 흐름이 실패할 때마다 1씩 늘림. 3번이면 보냄 = 예로 바꾸고 멈춤(그 전에는 10분 뒤 다시 시도) */
   { name: 'Tries', displayName: '실패 횟수', number: {} },
+  /** 10회차: 흐름이 실제로 보낸 한국 시각 'YYYY-MM-DD HH:mm'(성공 쪽 '항목 업데이트'가 채움). 비면 '—'(예전 줄·흐름에 아직 안 넣음) */
+  { name: 'SentAt', displayName: '보낸 시각', text: { maxLength: 16 } },
   { name: 'Sender', displayName: '보낸 사람', text: {} }
 ];
+
+/**
+ * 앱이 '오늘 한눈에'에만 보이게 보냄 = 예로 적는 줄(아침 알림 시각이 지난 뒤 올린 오늘 항목. 채팅은 보내지 않음)의
+ * 보낸 시각(SentAt) 표시(10회차 g6, R10X-4). 흐름은 보냄 = 예인 줄을 건드리지 않으므로 그대로 남아, 예약 확인·보낸 기록이
+ * '보냄'이 아니라 '보내지 않음(오늘 한눈에만)'으로 보인다
+ */
+export const QUIET_SENT_AT = '보내지 않음';
 
 /** 목록 한 줄 */
 export function remindFields(n: INotice, email: string, date: string, sender: string, link?: string): Record<string, unknown> {
@@ -870,7 +879,7 @@ export interface IQueuedRemind extends IPrevRemind {
 }
 
 export interface IRemindPlan {
-  /** quiet = 7:20 뒤 오늘 항목: 보냄 = 예로 적어 다시 보내지 않고 '오늘 한눈에'에만 보인다 */
+  /** quiet = 7:20 뒤 오늘 항목: 보냄 = 예·보낸 시각 = '보내지 않음'으로 적어 다시 보내지 않고 '오늘 한눈에'에만 보인다 */
   add: { notice: INotice; email: string; date: string; fields: Record<string, unknown>; quiet?: boolean }[];
   update: { id: string; name: string; email: string; date: string; fields: Record<string, unknown> }[];
   /** 이번 엑셀에서 빠져 줄이 하나도 안 남는 알림 */
@@ -916,7 +925,7 @@ export function planReminders(o: {
       const cur = have[k];
       if (!cur) {
         const fields = remindFields(it.notice, it.email, d, o.sender, o.link);
-        if (quiet.indexOf(d) >= 0) plan.add.push({ notice: it.notice, email: it.email, date: d, fields: { ...fields, Sent: true }, quiet: true });
+        if (quiet.indexOf(d) >= 0) plan.add.push({ notice: it.notice, email: it.email, date: d, fields: { ...fields, Sent: true, SentAt: QUIET_SENT_AT }, quiet: true });
         else plan.add.push({ notice: it.notice, email: it.email, date: d, fields });
         continue;
       }

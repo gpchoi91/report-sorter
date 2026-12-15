@@ -9,11 +9,11 @@ import { AddressInfo } from 'net';
 import { createHmac } from 'crypto';
 import { hashKey, newApiKey, newTokenKey, roleOfKey, seal, tokenKeyFrom, unseal } from '../src/secret';
 import { BlobStore, DirStore, parseConnectionString, sharedKeySignature, storeError } from '../src/blob';
-import { KeyBook, TOUCH_EVERY_MS } from '../src/keys';
+import { KeyBook, OLD_CONNECTOR_BEFORE, TOUCH_EVERY_MS, isOldConnectorKey } from '../src/keys';
 import { API_VERSION, Limiter, clientIp, createServer } from '../src/server';
 import { createHash } from 'crypto';
-import { OPS, TEACHER_KEY_OPS, choiceArgs, opAllowed, findOp, decodeFiles, parseClass, pickHomeroom, pickStudents, reportMatrix, gridRows, UPLOAD_BODY_MAX, rosterFromLog, writableYears, checkWritableYear, ITEM_ID_RE, LIST_LIMIT_MAX } from '../src/ops';
-import { guideText, keyName, setupDoneHtml, setupHtml } from '../src/pages';
+import { OPS, TEACHER_KEY_OPS, choiceArgs, opAllowed, findOp, decodeFiles, formalNameHas, parseClass, pickHomeroom, pickStudents, reportMatrix, gridRows, UPLOAD_BODY_MAX, rosterFromLog, writableYears, checkWritableYear, ITEM_ID_RE, LIST_LIMIT_MAX } from '../src/ops';
+import { OLD_CONNECTOR_KEYS, OLD_CONNECTOR_MINE, OLD_CONNECTOR_NAME, guideText, keyName, keysHtml, setupDoneHtml, setupHtml } from '../src/pages';
 import { LOOKUP_LANES, classRoster } from '../src/classRoster';
 import type { ILogRow } from '../../src/webparts/reportSorter/services/activities';
 import { toolsOf } from '../src/mcp';
@@ -2021,7 +2021,7 @@ test('키 지우기 글: 이름표·만든 날이 없어도 자연스럽게(R3U-
   const done = setupDoneHtml(false, { manage: 'm1' });
   assert.doesNotMatch(done, /이름표 없는'/);
   assert.match(done, /function keyName/);
-  assert.match(done, /예전 키\(메일 주소로 찾음\)/);
+  assert.match(done, /메일 주소로 찾은 옛 키/);
   // 화면 스크립트의 keyName이 서버의 keyName과 같은 결과
   const js = /function keyName\(label,day\)\{[^\n]*?\}(?=\n)/.exec(done);
   assert.ok(js);
@@ -2137,7 +2137,9 @@ test('채널 권한: 관리자 승인이 필요한 학교는 한 번 알리고 �
   }
   // 관리자 쪽 위치는 클라이언트 ID로 찾게(Entra 앱 이름은 저장소에 정해져 있지 않아 단정하지 않음, R6U-5), '이 창에서는' 대신 '앱을 다시 열기 전까지는'(R5U-1)
   for (const t of [channelAdminText('00000000-0000-0000-0000-000000000001'), channelStoppedText('00000000-0000-0000-0000-000000000001')]) {
-    assert.match(t, /앱 등록 › 모든 애플리케이션에서 클라이언트 ID 00000000-0000-0000-0000-000000000001로 찾은 앱/);
+    // 'ID가 ○○인 앱'으로 써서 ID 끝 글자에 따른 조사 문제가 없게(R8U-6)
+    assert.match(t, /앱 등록 › 모든 애플리케이션에서 클라이언트 ID가 00000000-0000-0000-0000-000000000001인 앱\(앱 이름은 학교마다 다릅니다\) › API 사용 권한/);
+    assert.doesNotMatch(t, /학교가 등록할 때 정한 이름/);
     assert.doesNotMatch(t, /'대진고 편의 기능'/);
     assert.doesNotMatch(t, /이 앱 ›|이 창에서/);
   }
@@ -2352,4 +2354,228 @@ test('키 장부: 마지막 사용은 키 기록에 하루에 한 번, 예전 ke
   assert.equal(await st.get(`keys-used/${hash}.json`), undefined);
   assert.equal(await book.touch(hash, t0 + 3 * 24 * 60 * 60 * 1000), false);
   assert.equal(await st.get(`keys/${hash}.json`), undefined);
+});
+
+// ── 8회차(R8F-4): 2.3.6이 만든 예전 커넥터 키 ──
+
+/** 2.3.6처럼 via·clientId 없이 이름표만 '… 커넥터'인 키를 만들고 만든 때를 앞으로 돌림(시험 날짜와 관계없게) */
+async function oldStyleKey(st: IStore, book: KeyBook, o: { email: string; oid?: string; label: string; at?: string }): Promise<{ key: string; id: string }> {
+  const made = await book.create({ role: 'teacher', email: o.email, name: '가상선생', oid: o.oid, label: o.label, refreshToken: 'rt' });
+  const hash = hashKey(made.key);
+  const at = o.at || '2026-12-10T01:00:00.000Z';
+  const rec = JSON.parse(String(await st.get(`keys/${hash}.json`)));
+  await st.put(`keys/${hash}.json`, JSON.stringify({ ...rec, createdAt: at }));
+  const idx = JSON.parse(String(await st.get('keys/index.json'))) as { hash: string; createdAt: string; oid?: string }[];
+  // 2.3.6 목록 줄에는 oid가 없었음(기록에만)
+  await st.put('keys/index.json', JSON.stringify(idx.map((r) => (r.hash === hash ? (({ oid: _o, ...x }) => ({ ...x, createdAt: at }))(r) : r))));
+  return { key: made.key, id: made.info.id };
+}
+
+test('예전 커넥터 키 알아보기: via 없음 + 이름표 끝 커넥터 + 2.4.0 전에 만든 키만(R8F-4)', () => {
+  assert.equal(isOldConnectorKey({ label: 'Claude 커넥터', createdAt: '2026-12-10T01:00:00Z' }), true);
+  assert.equal(isOldConnectorKey({ label: 'Claude 커넥터', createdAt: '2026-12-10T01:00:00Z', via: 'connector' }), false, '새 커넥터 키는 따로 표시');
+  assert.equal(isOldConnectorKey({ label: '피클', createdAt: '2026-12-10T01:00:00Z' }), false);
+  assert.equal(isOldConnectorKey({ label: '내 커넥터', createdAt: '2026-12-20T01:00:00Z' }), false, '그 뒤에 만든 보통 키는 이름표가 같아도 아님');
+  assert.equal(isOldConnectorKey({ label: 'Claude 커넥터' }), false, '만든 때 모름');
+  assert.ok(Date.parse(OLD_CONNECTOR_BEFORE) > Date.parse('2026-12-15T23:00:00+09:00'));
+});
+
+test('예전 커넥터 키: 내 키·/keys 목록에 표시만, 같은 분이 다시 연결해도 지우지 않음(R8F-4, 10회차 R10C-3)', async () => {
+  const hooks = {
+    ...realPathHooks({ admin: true, roster: true }),
+    checkCreator: async () => ({ email: 'me@x', name: '가상선생', oid: 'oid-1', admin: true }),
+    identify: async () => ({ email: 'me@x', oid: 'oid-1' })
+  };
+  await serve(hooks, async (base, book, st) => {
+    const mineOld = await oldStyleKey(st, book, { email: 'me@x', oid: 'oid-1', label: 'Claude 커넥터' });
+    const otherName = await oldStyleKey(st, book, { email: 'me@x', oid: 'oid-1', label: '다른앱 커넥터' });
+    const otherPerson = await oldStyleKey(st, book, { email: 'other@x', oid: 'oid-2', label: 'Claude 커넥터' });
+    const noOid = await oldStyleKey(st, book, { email: 'me@x', label: 'Claude 커넥터' });
+    // 2.4.0 뒤에 선생님이 이름표를 'Claude 커넥터'로 적어 만든 보통 키
+    const plain = await oldStyleKey(st, book, { email: 'me@x', oid: 'oid-1', label: 'Claude 커넥터', at: '2026-12-20T01:00:00.000Z' });
+
+    // 내 키 목록: 예전 커넥터 키 표시
+    const s = await j(post(`${base}/setup/start`, { purpose: 'manage' }));
+    const html = await (await fetch(`${base}/setup/callback?code=CODE&state=${s.body.flowId}`)).text();
+    const sid = /M="([A-Za-z0-9_-]+)"/.exec(html)![1];
+    const l = await j(post(`${base}/setup/mykeys`, { session: sid }));
+    const keys = l.body.keys as { id: string; oldConnector?: boolean; connector?: boolean }[];
+    const flag = (id: string): boolean => !!(keys.find((k) => k.id === id) || {}).oldConnector;
+    assert.equal(flag(mineOld.id), true);
+    assert.equal(flag(otherName.id), true);
+    assert.equal(flag(noOid.id), true);
+    assert.equal(flag(plain.id), false, '2.4.0 뒤에 만든 보통 키는 이름표가 같아도 표시하지 않음');
+
+    // /keys 목록에도 표시
+    const ks = await j(post(`${base}/keys/start`, {}));
+    const kh = await (await fetch(`${base}/setup/callback?code=CODE&state=${new URL(String(ks.body.authorizeUrl)).searchParams.get('state')}`)).text();
+    const ksid = /var S="([A-Za-z0-9_-]+)"/.exec(kh)![1];
+    const kl = (await j(post(`${base}/keys/list`, { session: ksid }))).body.result as { id: string; oldConnector?: boolean }[];
+    assert.equal(!!kl.find((k) => k.id === otherPerson.id)!.oldConnector, true);
+    assert.equal('hash' in kl.find((k) => k.id === otherPerson.id)!, false);
+
+    // 같은 분이 Claude 커넥터를 다시 연결
+    const c = await connectFlow(base, 'admin');
+    assert.ok(c.token);
+    const alive = async (k: string): Promise<number> => (await fetch(`${base}/v1/key`, { headers: { Authorization: `Bearer ${k}` } })).status;
+    assert.equal(await alive(mineOld.key), 200, '같은 분·같은 이름표라도 2.3.6 키는 어느 Claude 연결 것인지 몰라 지우지 않음(표시만, R10C-3)');
+    assert.equal(await alive(otherName.key), 200, '이름표가 다르면 둠(표시만)');
+    assert.equal(await alive(otherPerson.key), 200, '다른 분 키는 둠');
+    assert.equal(await alive(noOid.key), 200, '메일로만 찾은 옛 키는 둠');
+    assert.equal(await alive(plain.key), 200, '2.4.0 뒤에 만든 보통 키는 둠');
+    assert.equal(await alive(c.token!), 200);
+  });
+});
+
+// ── 9회차(R9C-6): 다시 연결할 때 지우는 키는 새 키보다 먼저 만든 키만, 기록에 clientId가 있으면 같은 clientId만 ──
+test('다시 연결: 먼저 만든 같은 클라이언트 키만 지우고, 새 키보다 나중에 만든 키·다른 클라이언트 키·2.3.6 키는 둠(R9C-6, R10C-3)', async () => {
+  const hooks = {
+    ...realPathHooks({ admin: true, roster: true }),
+    checkCreator: async () => ({ email: 'me@x', name: '가상선생', oid: 'oid-1', admin: true }),
+    identify: async () => ({ email: 'me@x', oid: 'oid-1' })
+  };
+  await serve(hooks, async (base, book, st) => {
+    const reg = await j(post(`${base}/oauth/register`, { client_name: 'Claude', redirect_uris: ['https://claude.ai/api/mcp/auth_callback'] }));
+    const clientId = String(reg.body.client_id);
+    /** 키 기록과 목록 줄을 함께 고침(만든 때·clientId) */
+    const patch = async (key: string, p: Record<string, unknown>): Promise<void> => {
+      const hash = hashKey(key);
+      const rec = JSON.parse(String(await st.get(`keys/${hash}.json`)));
+      await st.put(`keys/${hash}.json`, JSON.stringify({ ...rec, ...p }));
+      const idx = JSON.parse(String(await st.get('keys/index.json'))) as { hash: string }[];
+      await st.put('keys/index.json', JSON.stringify(idx.map((r) => (r.hash === hash ? { ...r, ...p } : r))));
+    };
+    const mk = (o: Record<string, unknown>) =>
+      book.create({ role: 'teacher', email: 'me@x', name: '가상선생', oid: 'oid-1', label: 'Claude 커넥터', refreshToken: 'rt', ...o });
+    // 같은 클라이언트로 먼저 만든 커넥터 키: 지움
+    const earlier = await mk({ via: 'connector', clientId });
+    await patch(earlier.key, { createdAt: '2026-01-02T01:00:00.000Z' });
+    // 같은 클라이언트지만 이번 키보다 나중에 만든 키(거의 동시에 한 다른 연결): 둠
+    const later = await mk({ via: 'connector', clientId });
+    await patch(later.key, { createdAt: '2099-01-01T00:00:00.000Z' });
+    // 다른 Claude 연결(다른 클라이언트)이 먼저 만든 커넥터 키: 둠
+    const otherClient = await mk({ via: 'connector', clientId: 'other-client' });
+    await patch(otherClient.key, { createdAt: '2026-01-02T01:00:00.000Z' });
+    // 2.3.6 키(via·clientId 없음, 같은 분·같은 이름표): 어느 연결 것인지 몰라 둠(R10C-3)
+    const oldMine = await oldStyleKey(st, book, { email: 'me@x', oid: 'oid-1', label: 'Claude 커넥터' });
+
+    const verifier = 'v'.repeat(50);
+    const challenge = createHash('sha256').update(verifier).digest('base64url');
+    const q = new URLSearchParams({ response_type: 'code', client_id: clientId, redirect_uri: 'https://claude.ai/api/mcp/auth_callback', state: 'S1', code_challenge: challenge, code_challenge_method: 'S256' });
+    const a = await fetch(`${base}/oauth/authorize?${q}`, { redirect: 'manual' });
+    const ms = new URL(a.headers.get('location') || '');
+    const html = await (await fetch(`${base}/setup/callback?code=CODE&state=${ms.searchParams.get('state')}`)).text();
+    const pid = /P="([A-Za-z0-9_-]+)"/.exec(html)![1];
+    const c = await approve(base, pid, 'admin', clientId, verifier);
+    assert.ok(c.token);
+    const alive = async (k: string): Promise<number> => (await fetch(`${base}/v1/key`, { headers: { Authorization: `Bearer ${k}` } })).status;
+    assert.equal(await alive(earlier.key), 401, '먼저 만든 같은 클라이언트 키는 지움');
+    assert.equal(await alive(later.key), 200, '이번 키보다 나중에 만든 키는 둠(동시에 두 번 연결해도 둘 다 끊기지 않게)');
+    assert.equal(await alive(otherClient.key), 200, '다른 클라이언트의 커넥터 키는 둠');
+    assert.equal(await alive(oldMine.key), 200, '2.3.6 키는 지우지 않음(표시만)');
+    assert.equal(await alive(c.token!), 200);
+  });
+});
+
+test('내 키·/keys 글: 2.3.6 커넥터 키는 한 이름으로, 저절로 지워지지 않음과 지금 쓰고 있을 수 있다는 경고를 둘 다에, 메일로 찾은 옛 키는 다른 말(R9U-8, R10U-8)', () => {
+  const page = keysHtml(false, { session: 's'.repeat(24), name: '김○○', email: 't000@example.com' });
+  assert.doesNotMatch(page, /다시 연결했으면 지워도 됨|저절로 지워짐\)/);
+  assert.ok(page.indexOf(OLD_CONNECTOR_KEYS) >= 0);
+  assert.match(OLD_CONNECTOR_KEYS, /^앱 2\.3\.6 때 만든 Claude 커넥터 키로 보임\(다시 연결해도 저절로 지워지지 않음\. 그 선생님이 지금 이 키로 Claude를 쓰고 있을 수 있으니, 쓰지 않는 것이 확실할 때만 지우기\)$/);
+  // 커넥터 키를 지울 때는 '키를 새로 만들기'가 아니라 커넥터 다시 연결
+  assert.match(page, /Claude에서 커넥터를 다시 연결해야 합니다/);
+  const done = setupDoneHtml(false, { manage: 'm1' });
+  assert.match(done, /메일 주소로 찾은 옛 키/);
+  assert.ok(done.indexOf(OLD_CONNECTOR_MINE) >= 0);
+  assert.match(OLD_CONNECTOR_MINE, /지금 이 키로 Claude를 쓰고 있을 수 있으니, 쓰지 않는 것이 확실할 때만 지우세요/);
+  // 부르는 이름은 하나
+  for (const t of [OLD_CONNECTOR_KEYS, OLD_CONNECTOR_MINE]) assert.ok(t.startsWith(OLD_CONNECTOR_NAME));
+  assert.doesNotMatch(page + done, /앱 2\.3\.6 때 만든 커넥터 키|저절로 지워집니다\. 지금/);
+  assert.doesNotMatch(done, /예전 키\(메일 주소로 찾음\)|다시 연결했으면 지워도 됨/);
+});
+
+test('키 목록·내 키 화면 글: 마지막 사용 설명, 로그인 끝나면 다시 로그인 링크, 읽기 프로그램용 이름(R8U-8)', () => {
+  const page = keysHtml(false, { session: 's'.repeat(24), name: '김○○', email: 't000@example.com' });
+  // 키 자체가 안 보인다는 뜻으로 읽히지 않게
+  assert.doesNotMatch(page, /써야 나옵니다/);
+  assert.match(page, /키는 모두 목록에 나옵니다/);
+  assert.match(page, /'마지막 사용'이 채워집니다\(그전에는 '기록 없음'\)/);
+  // 401이면 오류 글 뒤에 다시 로그인 링크
+  assert.match(page, /r\.status===401/);
+  assert.match(page, /a\.href='\/keys'/);
+  assert.match(page, /'다시 로그인'/);
+  // 찾기 칸·지우기 단추 라벨
+  assert.match(page, /aria-label="키 찾기"/);
+  assert.match(page, /setAttribute\('aria-label',k\.name\+' 선생님의 '\+keyName\(/);
+  const mine = setupDoneHtml(false, { manage: 'm1' });
+  assert.match(mine, /마지막 사용은 하루에 한 번만 적어, 오늘 쓴 키도 어제 날짜로 보일 수 있습니다/);
+  assert.match(mine, /setAttribute\('aria-label',name\+' 지우기'\)/);
+});
+
+test('학생 고르기(pickStudents): 비고의 정식 이름·영문 대소문자로도 찾고, 겹치면 409로 묻는다(9회차 R9F-4, 가짜 이름)', () => {
+  const roster = [
+    { grade: 2, cls: 1, num: 1, name: '가상학생', formalName: 'MAPLE TESTNAME' },
+    { grade: 2, cls: 1, num: 2, name: '나가상' },
+    { grade: 2, cls: 1, num: 3, name: '라가', formalName: '나가상' }
+  ];
+  assert.equal(pickStudents(roster, ['MAPLE TESTNAME'])[0].num, 1);
+  assert.equal(pickStudents(roster, ['maple testname'])[0].num, 1);
+  assert.equal(pickStudents(roster, ['가상학생'])[0].num, 1);
+  // 이름 일부(정식 이름은 낱말 앞부분부터)
+  assert.equal(pickStudents(roster, ['testname'])[0].num, 1);
+  // 한 학생의 이름이면서 다른 학생의 정식 이름: 고르지 않고 409
+  assert.throws(() => pickStudents(roster, ['나가상']), (e: { status?: number }) => e.status === 409);
+  assert.throws(() => pickStudents(roster, ['OTHER NAME']), (e: { status?: number }) => e.status === 400);
+});
+
+test('학생 찾기: 정식 이름은 전체·낱말 앞부분 3글자 이상만, 비밀번호 바꾸기는 일부 일치면 409로 한 번 묻는다(10회차 R10C-4, 가짜 이름)', () => {
+  const roster = [
+    { grade: 2, cls: 1, num: 1, name: '가상학생', formalName: 'MAPLE TESTNAME' },
+    { grade: 2, cls: 1, num: 2, name: '나가상', formalName: 'NGUYENVAN TESTA' },
+    { grade: 2, cls: 1, num: 3, name: '다가상' }
+  ];
+  assert.equal(formalNameHas('MAPLE TESTNAME', 'maple testname'), true);
+  assert.equal(formalNameHas('MAPLE TESTNAME', 'Mapl'), true);
+  assert.equal(formalNameHas('MAPLE TESTNAME', 'test'), true);
+  // 낱말 속 조각·두 글자는 맞지 않음
+  assert.equal(formalNameHas('MAPLE TESTNAME', 'ple'), false);
+  assert.equal(formalNameHas('MAPLE TESTNAME', 'ma'), false);
+  assert.equal(formalNameHas('NGUYENVAN TESTA', 'van'), false);
+  // 예전에는 'an'이 정식 이름 낱말 속에 든 한 학생으로 정해졌음 → 이제 찾지 못함(400)
+  assert.throws(() => pickStudents(roster, ['an']), (e: { status?: number }) => e.status === 400);
+  assert.throws(() => pickStudents(roster, ['ma']), (e: { status?: number }) => e.status === 400);
+  // 읽기(학생 찾기)는 일부 일치로 고름
+  assert.equal(pickStudents(roster, ['maple'])[0].num, 1);
+  assert.equal(pickStudents(roster, ['가상학'])[0].num, 1);
+  // 비밀번호 바꾸기(exact): 일부만 맞으면 번호를 다시 묻고, 똑같은 이름·번호는 그대로
+  assert.throws(() => pickStudents(roster, ['maple'], true), (e: { status?: number; message?: string }) => e.status === 409 && /1번 가상학생/.test(String(e.message)) && !/MAPLE/.test(String(e.message)));
+  assert.throws(() => pickStudents(roster, ['가상학'], true), (e: { status?: number }) => e.status === 409);
+  assert.equal(pickStudents(roster, ['maple testname'], true)[0].num, 1);
+  assert.equal(pickStudents(roster, ['1'], true)[0].num, 1);
+  assert.equal(pickStudents(roster, ['다가상'], true)[0].num, 3);
+});
+
+test('students·my-class 답에는 정식 이름(formalName)을 넣지 않고, 정식 이름으로 찾기는 그대로(10회차 R10F-7, 가짜 이름)', async () => {
+  const ctx = {
+    keyRole: 'teacher',
+    access: { admin: false, myClasses: [], myHomerooms: [] },
+    data: {
+      settings: {},
+      students: [
+        { grade: 1, cls: 1, num: 1, name: '가상학생', formalName: 'MAPLE TESTNAME', email: '26_10101@x.kr' },
+        { grade: 1, cls: 1, num: 2, name: '나가상', email: '26_10102@x.kr' }
+      ],
+      homerooms: []
+    }
+  } as unknown as ICtx;
+  const st = (await findOp('students')!.run(ctx, { q: 'maple testname' })) as { name: string; formalName?: string }[];
+  assert.equal(st.length, 1);
+  assert.equal(st[0].name, '가상학생');
+  assert.equal('formalName' in st[0], false);
+  const all = (await findOp('students')!.run(ctx, { grade: 1 })) as object[];
+  assert.equal(JSON.stringify(all).indexOf('MAPLE'), -1);
+  assert.doesNotMatch(findOp('students')!.summary, /formalName/);
+  assert.doesNotMatch(findOp('my-class')!.summary, /formalName/);
+  // 정식 이름 낱말 속 조각으로는 찾지 않음
+  assert.deepEqual(await findOp('students')!.run(ctx, { q: 'ple' }), []);
 });

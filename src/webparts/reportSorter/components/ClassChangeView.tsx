@@ -72,6 +72,9 @@ import { ManagerPicker } from './ManagerPicker';
 import { audit } from '../services/audit';
 import { useConfirm } from './Confirm';
 import { RemindQueueView } from './RemindQueueView';
+import { RemindLog } from './RemindLog';
+import { isClassChangeRow } from '../services/remindLog';
+import { ensureRemindColumns } from '../services/dutyRemind';
 
 import { featureLink } from '../services/enrollment';
 interface IProps {
@@ -448,9 +451,16 @@ export function ClassChangeView(props: IProps): React.ReactElement {
         failed.push(`${name} ${dateLabel(d)}(${friendlyError(e)})`);
         if (badEmails.indexOf(email.toLowerCase()) < 0) badEmails.push(email.toLowerCase());
       };
+      // 조용히 적는 줄은 보낸 시각(SentAt)에 '보내지 않음'을 남긴다(R10X-4). 열이 없던 목록이면 먼저 더해 보고, 그래도 안 되면 그 칸만 빼고 적는다
+      if (plan.add.some((a) => a.quiet)) await ensureRemindColumns(graph, siteId, l.id).catch(() => undefined);
       for (const a of plan.add) {
         try {
-          await graph.addListItem(siteId, l.id, a.fields);
+          await graph.addListItem(siteId, l.id, a.fields).catch((e) => {
+            if (!a.quiet || !isStatus(e, 400)) throw e;
+            const rest = { ...a.fields };
+            delete rest.SentAt;
+            return graph.addListItem(siteId, l.id, rest);
+          });
           if (a.quiet) todayFixed++;
           else ok++;
         } catch (e) {
@@ -713,6 +723,17 @@ export function ClassChangeView(props: IProps): React.ReactElement {
       {canManage && (
         <div id={REMIND_QUEUE_ANCHOR}>
           <RemindQueueView graph={graph} config={config} data={data} link={ccLink} refreshKey={remindVer} />
+          {/* 10회차: 수업 변경 당일 알림의 예약 확인·보낸 기록(이 종류만) */}
+          <RemindLog
+            graph={graph}
+            config={config}
+            what="당일 알림"
+            feature="classChange"
+            match={isClassChangeRow}
+            refreshKey={remindVer}
+            teachers={teachers}
+            canEdit
+          />
         </div>
       )}
 
@@ -815,7 +836,7 @@ export function ClassChangeView(props: IProps): React.ReactElement {
               )}
               {dates.some((d) => (dateMap[d] || d) >= todayKey && offDayNote(dateMap[d] || d, offDays)) && (
                 <p className={styles.muted} style={{ margin: '0 0 4px' }}>
-                  주말·공휴일로 표시된 날은 당일 알림이 가지 않습니다. 날짜가 맞는지 확인해 주세요.
+                  주말·공휴일로 표시된 날입니다. 이 날에도 당일 알림이 그대로 가니 날짜가 맞는지 확인해 주세요.
                 </p>
               )}
               <div className={styles.panelTitle} style={{ marginTop: 12 }}>

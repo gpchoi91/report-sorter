@@ -4,7 +4,7 @@ import { Link, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, 
 import styles from './ReportSorter.module.scss';
 import { friendlyError } from '../services/graph';
 import { appHomonyms, appTeacherNames, homonymLinks, homonymSentNote } from '../services/names';
-import { isoDate } from '../services/dates';
+import { fitEnd, isoDate } from '../services/dates';
 import { audit } from '../services/audit';
 import { useConfirm } from './Confirm';
 import { Segment } from './LookupView';
@@ -84,15 +84,17 @@ export function MyClassNotify({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
     const ok = studentsRef.current.map((s) => `${s.id}|${s.name}`);
     setPicked((cur) => (cur.every((k) => ok.indexOf(k) >= 0) ? cur : cur.filter((k) => ok.indexOf(k) >= 0)));
   }, [move]);
-  const sig = [hr.grade, hr.cls, kind, picked.slice().sort().join(','), from, kind === '결석' ? to : '', kind === '조퇴' ? startP : '', kind === '지각' || kind === '결과' ? periods.join(',') : '', withSetuk ? setukDue : ''].join('|');
+  const sig = [hr.grade, hr.cls, kind, picked.slice().sort().join(','), from, kind === '결석' ? fitEnd(from, to) : '', kind === '조퇴' ? startP : '', kind === '지각' || kind === '결과' ? periods.join(',') : '', withSetuk ? setukDue : ''].join('|');
   const sent: { [id: string]: boolean } = {};
   Object.keys(sentKeys).forEach((x) => x.indexOf(`${sig}#`) === 0 && (sent[x.slice(sig.length + 1)] = true));
 
   const needSched = !move;
   const maxP = sched && sched.cls ? sched.cls.periods : 7;
-  const allDates = kind === '결석' ? weekdaysBetween(from, to) : [from];
+  // 끝나는 날이 시작일보다 앞이면 끝나는 날 = 시작일(10회차: 조용히 뒤바꾸지 않음)
+  const toEff = fitEnd(from, to);
+  const allDates = kind === '결석' ? weekdaysBetween(from, toEff) : [from];
   const dates = allDates;
-  const tooLong = kind === '결석' && dates.length >= MAX_ATTEND_DAYS && (to > from ? to : from) > dates[dates.length - 1];
+  const tooLong = kind === '결석' && dates.length >= MAX_ATTEND_DAYS && toEff > dates[dates.length - 1];
   const pk = (s: { id: string; name: string }): string => `${s.id}|${s.name}`;
   const chosenFull = students.filter((s) => picked.indexOf(pk(s)) >= 0);
   const chosen = chosenFull.map((s) => ({ id: s.id, name: s.name }));
@@ -347,8 +349,24 @@ export function MyClassNotify({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
         {!needSched && <SchedNote ctx={ctx} />}
         {needSched && !sched && !ctx.schedErr && <Spinner size={SpinnerSize.small} label="시간표를 불러오는 중..." labelPosition="right" styles={{ root: { justifyContent: 'flex-start' } }} />}
         <div className={styles.filterRow} style={{ alignItems: 'flex-end' }}>
-          <TextField label={kind === '결석' ? '시작일' : move ? `${kind}일` : '날짜'} type="date" value={from} onChange={(_, v) => setFrom(v || isoDate())} styles={{ root: { width: 170 } }} />
-          {kind === '결석' && <TextField label="끝나는 날(하루면 같게)" type="date" value={to} min={from} onChange={(_, v) => setTo(v || from)} styles={{ root: { width: 170 } }} />}
+          <TextField label={kind === '결석' ? '시작일' : move ? `${kind}일` : '날짜'} type="date" value={from} onChange={(_, v) => {
+              // 시작일을 끝나는 날보다 뒤로 바꾸면 끝나는 날도 시작일로 맞춘다(10회차)
+              const f = v || isoDate();
+              setFrom(f);
+              setTo((t) => fitEnd(f, t));
+            }} styles={{ root: { width: 170 } }} />
+          {kind === '결석' && (
+            <TextField
+              label="끝나는 날(하루면 같게)"
+              type="date"
+              value={to}
+              min={from}
+              onChange={(_, v) => setTo(v || from)}
+              // 키보드로 연도를 한 자씩 치는 중에는 그대로 두고, 칸을 떠날 때 시작일보다 앞이면 시작일로 맞춘다(계산은 늘 toEff)
+              onBlur={() => setTo((t) => fitEnd(from, t))}
+              styles={{ root: { width: 170 } }}
+            />
+          )}
         </div>
         {kind === '조퇴' && (
           <div style={{ marginTop: 8 }}>

@@ -16,6 +16,7 @@ import { saveBlob, XLSX_TYPE } from '../services/download';
 import { isTestEnv } from '../services/env';
 import { useConfirm } from './Confirm';
 import { useLeaveGuard } from './useLeaveGuard';
+import { fitEnd } from '../services/dates';
 import { Segment } from './LookupView';
 import {
   ICalTarget,
@@ -648,8 +649,27 @@ export function AdminAcademic(props: IProps): React.ReactElement {
         </div>
         {source === 'neis' ? (
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'flex-end' }}>
-            <TextField label="시작일" type="date" value={from} onChange={(_, v) => setFrom(v || '')} styles={{ root: { width: 160 } }} />
-            <TextField label="끝나는 날" type="date" value={to} onChange={(_, v) => setTo(v || '')} styles={{ root: { width: 160 } }} />
+            <TextField
+              label="시작일"
+              type="date"
+              value={from}
+              onChange={(_, v) => {
+                // 시작일을 끝나는 날보다 뒤로 바꾸면 끝나는 날도 시작일로(10회차)
+                const f = v || '';
+                setFrom(f);
+                setTo((t) => fitEnd(f, t));
+              }}
+              styles={{ root: { width: 160 } }}
+            />
+            <TextField
+              label="끝나는 날"
+              type="date"
+              value={to}
+              min={from || undefined}
+              onChange={(_, v) => setTo(v || '')}
+              onBlur={() => setTo((t) => fitEnd(from, t))}
+              styles={{ root: { width: 160 } }}
+            />
             <PrimaryButton text="불러오기" disabled={busy || !!loadWhy} onClick={loadNeis} />
           </div>
         ) : (

@@ -14,6 +14,7 @@ import { DEFAULT_CONFIG, LEGACY_CONFIG_VALUES, SETTINGS_FILE } from './config';
 import { ROLE_RECORD_FILE } from './adminRecord';
 import { DUTY_KINDS, KIND_SHEET_ROWS, TEACHER_SHEET, dutyFileOf } from './duty';
 import { IN_KINDS, OUT_KINDS } from './enrollment';
+import { FORMAL_RULE } from './studentName';
 
 /** ⑦ 학생 명단 맞추기: 학적변동에 이 구분으로 빠진 학생은 명단에 그대로 둔다(돌아올 학생, 계정도 그대로) */
 export const ROSTER_KEEP_KINDS = ['휴학'];
@@ -25,7 +26,7 @@ export const GRAD_FILE = '졸업생 계정 정리.json';
 
 export const GRAPH_RUNBOOK_NAME = 'rs-graph-tasks';
 /** 메일 그룹 runbook(1~5)과 겹치지 않게 6부터 */
-export const GRAPH_RUNBOOK_VERSION = 23;
+export const GRAPH_RUNBOOK_VERSION = 24;
 
 const SCRIPT = String.raw`<#
   __NAME__  RS_RUNBOOK_VERSION=__VERSION__
@@ -1260,6 +1261,14 @@ function Task-Duty($inp) {
 # ---------------------------------------------------------------- roster: enrollment changes -> student roster sheet
 $RW = (ConvertFrom-Json -InputObject (K '__K_ROSTERWORDS__'))
 function Sq($s) { if ($null -eq $s) { return '' }; return (([string]$s) -replace '\s', '') }
+# v24 like the app (studentName.ts): NKey = name key; Formal-Of = the note's formal name ('' if none or blank); Same-Student = an enroll name is the sheet or formal name
+function NKey($s) { if ($null -eq $s) { return '' }; return ((([string]$s).Normalize([Text.NormalizationForm]::FormC)) -replace '\s', '').ToLowerInvariant() }
+function Formal-Of($note) {
+  $m = [regex]::Match((Cell-Text $note), [string]$RW.formalRe); if (-not $m.Success) { return '' }
+  $v = (([regex]::Split($m.Groups[1].Value, [string]$RW.formalEnd))[0] -replace '\s+', ' ').Trim(); $k = NKey $v
+  if (-not $k -or (@($RW.formalBlank) -contains $k) -or -not [regex]::IsMatch($k, [string]$RW.formalLetter)) { return '' }; return $v
+}
+function Same-Student($x, $name) { $k = NKey $name; if (-not $k) { return $false }; return ((NKey $x.name) -eq $k -or ([bool]$x.formal -and (NKey $x.formal) -eq $k)) }
 function Cell-Text($v) { if ($null -eq $v) { return '' }; return ([string]$v).Trim() }
 function Cell-Num($v) { $t = Cell-Text $v; $n = 0; if ([int]::TryParse($t, [ref]$n)) { return $n }; $d = 0.0; if ([double]::TryParse($t, [ref]$d)) { return [int][Math]::Floor($d) }; return 0 }
 function Cell-Date($v) {
@@ -1362,12 +1371,12 @@ function Enroll-Latest($vals) {
     $p = $latest[$key]
     $dk = $date; if (-not $dk) { $dk = '0000' }
     if ($p) { $pk = $p.date; if (-not $pk) { $pk = '0000' }; if ($dk -lt $pk) { continue } }
-    $latest[$key] = @{ id = $id; name = $name; dir = $dir; kind = $kind; date = $date }
+    $latest[$key] = @{ id = $id; name = $name; dir = $dir; kind = $kind; date = $date; i = $r }
   }
   return $latest
 }
 
-# student rows of the roster sheet: @{ start; cols; rows = @(@{ r (sheet row); g; c; n; name; email }) }
+# student rows of the roster sheet: @{ start; cols; rows = @(@{ r (sheet row); g; c; n; name; email; formal (note's formal name, v24) }) }
 # an id column (5 digits) fills grade/class/number when those cells are blank
 function Roster-Rows($used) {
   $vals = @($used.values)
@@ -1383,6 +1392,7 @@ function Roster-Rows($used) {
       elseif ($t -eq $RW.num -and -not $f.ContainsKey('n')) { $f.n = $c }
       elseif (($t -eq $RW.name2 -or $t -eq $RW.name) -and -not $f.ContainsKey('nm')) { $f.nm = $c }
       elseif (($t -eq $RW.acctMs -or $t -eq $RW.acct -or $t -eq $RW.mail) -and -not $f.ContainsKey('e')) { $f.e = $c }
+      elseif ($t -eq $RW.note -and -not $f.ContainsKey('b')) { $f.b = $c }
     }
     if ($f.ContainsKey('g') -and $f.ContainsKey('c') -and $f.ContainsKey('n') -and $f.ContainsKey('nm')) { $hr = $r; $ci = $f }
   }
@@ -1397,7 +1407,8 @@ function Roster-Rows($used) {
     }
     if ($g -lt 1 -or $g -gt 3 -or $c -lt 1 -or $n -lt 1 -or -not $nm) { continue }
     $em = ''; if ($ci.ContainsKey('e')) { $em = Cell-Text $row[$ci.e] }
-    [void]$rows.Add(@{ r = $st.row + $r; g = $g; c = $c; n = $n; name = $nm; email = $em })
+    $fn = ''; if ($ci.ContainsKey('b')) { $fn = Formal-Of $row[$ci.b] }
+    [void]$rows.Add(@{ r = $st.row + $r; g = $g; c = $c; n = $n; name = $nm; email = $em; formal = $fn })
   }
   return @{ start = $st; cols = $ci; head = $st.row + $hr; rows = $rows }
 }
@@ -1405,7 +1416,7 @@ function Roster-Rows($used) {
 # the student's school account: the usual address first, then a name search (one clear match only)
 function Find-StudentAcct([string]$id, [string]$name, $rows) {
   $re = [string]$script:cfg.studentPattern
-  $fits = { param($u) $d = Sq $u.displayName; $n = Sq $name; return ($d -and $n -and $d.IndexOf($n) -ge 0 -and [regex]::IsMatch((Low ([string]$u.userPrincipalName)), $re)) }
+  $fits = { param($u) $d = NKey $u.displayName; $n = NKey $name; return ($d -and $n -and $d.IndexOf($n) -ge 0 -and [regex]::IsMatch((Low ([string]$u.userPrincipalName)), $re)) }
   $count = @{}
   foreach ($x in $rows) {
     $m = [regex]::Match((Low $x.email), '^([^@\s]*?)(\d{5})@([^@\s]+)$')
@@ -1574,17 +1585,20 @@ function Task-Roster($inp) {
   if (-not $roUsed) { $roUsed = Wb-Used $rf ([string]$rf.sheet) 'roster' }
   $ro = Roster-Rows $roUsed
   $rows = $ro.rows
+  # v24: one roster student written with the sheet name and the formal name -> only the later record (date, then sheet order), like the app
+  $win = @{}; foreach ($key in @($latest.Keys)) { $m = $latest[$key]; $s1 = @($rows | Where-Object { (Five $_.g $_.c $_.n) -eq $m.id -and (Same-Student $_ $m.name) }); if ($s1.Count -ne 1) { continue }; $w = [string]$s1[0].r; $o = $win[$w]; if ($o) { $p0 = $latest[$o]; $d1 = [string]$p0.date; if (-not $d1) { $d1 = '0000' }; $d2 = [string]$m.date; if (-not $d2) { $d2 = '0000' }; if ($d2 -lt $d1 -or ($d2 -eq $d1 -and $m.i -lt $p0.i)) { [void]$latest.Remove($key); continue }; [void]$latest.Remove($o) }; $win[$w] = $key }
   $adds = New-Object System.Collections.ArrayList
   $dels = New-Object System.Collections.ArrayList
   $kept = 0; $future = 0
   foreach ($key in @($latest.Keys | Sort-Object)) {
     $m = $latest[$key]
     if ($m.date -and $m.date -gt $today) { $future++; continue }
-    $same = @($rows | Where-Object { (Five $_.g $_.c $_.n) -eq $m.id -and (Sq $_.name) -eq (Sq $m.name) })
+    # same student: same id and the sheet name or the note's formal name (v24, like the app); a row is deleted once
+    $same = @($rows | Where-Object { (Five $_.g $_.c $_.n) -eq $m.id -and (Same-Student $_ $m.name) })
     if ($m.dir -eq 'out') {
       # leave of absence keeps the row (the student comes back and keeps the account)
       if (@($RW.keepKinds) -contains $m.kind) { if ($same.Count -gt 0) { $kept++ }; continue }
-      foreach ($x in $same) { [void]$dels.Add(@{ r = $x.r; id = $m.id; name = $x.name; kind = $m.kind; date = $m.date }) }
+      foreach ($x in $same) { if (@($dels | Where-Object { $_.r -eq $x.r }).Count -eq 0) { [void]$dels.Add(@{ r = $x.r; id = $m.id; name = $x.name; kind = $m.kind; date = $m.date }) } }
     } elseif ($same.Count -eq 0) {
       [void]$adds.Add(@{ id = $m.id; name = $m.name; kind = $m.kind; date = $m.date; g = [int]$m.id.Substring(0, 1); c = [int]$m.id.Substring(1, 2); n = [int]$m.id.Substring(3, 2) })
     }
@@ -1957,6 +1971,8 @@ export const RUNBOOK_TEXT: { [k: string]: string } = {
     acctMs: 'MS계정',
     acct: '계정',
     mail: '이메일',
+    // 학생 시트 비고의 '정식 이름: …'(v24): 학적변동 성명이 정식 이름이어도 같은 학생으로 본다(앱 studentName.ts와 같은 규칙)
+    note: '비고', formalRe: FORMAL_RULE.re, formalEnd: FORMAL_RULE.end, formalBlank: FORMAL_RULE.blank, formalLetter: FORMAL_RULE.letter,
     // 설정 표시가 없을 때 학년도를 읽는 수강 시트(앱 기본 이름, '보관'·'인원'이 든 시트는 빼고. config.isEnrollSheetName과 같게, 검토 10회차 K1)
     courseSheet: DEFAULT_CONFIG.enrollSheetPrefix,
     courseSkip: ['보관', '인원']

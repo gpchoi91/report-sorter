@@ -443,6 +443,8 @@
   &:hover, &:focus-visible { background: rgba(255, 255, 255, .25); outline: none; }
   &.navOn { background: #fff; color: #444791; font-weight: 600; }
 }
+// 링크로 된 상단 단추(🤖 도우미에게 묻기): 단추와 같은 모양
+a.navBtn { display: inline-block; text-decoration: none; line-height: normal; }
 .navHelp { margin-left: 6px; font-size: 13px; }
 @media (max-width: 600px) {
   .brandName { font-size: 17px; }
@@ -1292,6 +1294,19 @@ button.slotRoom, button.slotTeacher { color: var(--rs-accent); cursor: pointer; 
 .sheetHead { display: flex; align-items: center; gap: 8px; padding: 12px 16px; border-bottom: 1px solid var(--rs-line); font-size: 16px; }
 .sheetBody { padding: 12px 16px; overflow-y: auto; flex: 1; min-height: 0; }
 .sheetFoot { display: flex; gap: 8px; justify-content: flex-end; padding: 10px 16px; border-top: 1px solid var(--rs-line); flex-wrap: wrap; }
+/* 단추 글자는 한 줄로, 단추 폭은 글자에 맞춤(8회차 더하기 B). 좁은 화면에서는 단추를 한 줄에 하나씩 쌓는다 */
+.sheetFoot :global(.ms-Button), .sheetFoot > button { white-space: nowrap; flex: 0 0 auto; max-width: 100%; }
+.sheetFoot :global(.ms-Button-label) { white-space: nowrap; }
+/* 좁은 화면(9회차 R9U-3·R9U-4): 앱 자체 단추(folderBtn)도 같은 폭으로 쌓고, 주 단추(PrimaryButton·wpPrimary·sheetMain)는
+   DOM 순서와 상관없이 맨 위로. 글이 단추보다 길면 띄어쓰기 자리에서만 줄을 바꾼다 */
+@media (max-width: 479px) {
+  .sheetFoot > :global(.ms-Button), .sheetFoot > button { flex: 1 1 100%; white-space: normal; word-break: keep-all; overflow-wrap: anywhere; }
+  .sheetFoot > :global(.ms-Button) { height: auto; min-height: 32px; }
+  .sheetFoot :global(.ms-Button-label) { white-space: normal; word-break: keep-all; overflow-wrap: anywhere; line-height: 1.35; }
+  .sheetFoot > :global(.ms-Button--primary), .sheetFoot > .wpPrimary, .sheetFoot > .sheetMain { order: -1; }
+  /* 쌓을 때 빈 칸(spacer)이 줄 하나를 차지해 그 자리만 간격이 두 배가 되지 않게(10회차 R10U-11) */
+  .sheetFoot > .spacer { display: none; }
+}
 @media (max-width: 600px) {
   .sheetBack { padding: 0; }
   .sheet { max-height: 100vh; min-height: 100vh; border-radius: 0; }
@@ -1899,6 +1914,10 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
   .roleCard { padding: 12px; grid-template-columns: 44px 1fr; column-gap: 12px; }
   .roleCard .icon { width: 44px; height: 44px; font-size: 23px; border-radius: 12px; }
   .roleCard h2 { font-size: 16px; }
+}
+// '🤖 도우미에게 묻기'처럼 긴 상단 단추 글: 좁은 화면에서는 그림 글자만(10회차 g7)
+@media (max-width: 600px) {
+  .navWide { display: none; }
 }
 
 // ---------- 3회차: 휴대폰에서 제목 줄·버튼 깨짐, 버튼 모양 정리 ----------
@@ -2688,4 +2707,28 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
 @media (forced-colors: active) {
   .photoClose { border: 1px solid CanvasText; }
   .photoBtn:hover { outline: 2px solid Highlight; }
+}
+
+/* 예약 시각 고르기(시·분 두 칸, 10회차): 좁은 화면에서도 한 줄로 */
+.timePick { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; flex-wrap: nowrap; }
+.timePickSel {
+  font: inherit; font-size: 14px; padding: 4px 6px; border-radius: 4px; min-width: 54px;
+  border: 1px solid var(--rs-border); background: var(--rs-card); color: var(--rs-text);
+  &:focus { outline: none; border-color: var(--rs-accent); }
+  &:disabled { opacity: 0.6; }
+}
+
+/* 예약 확인·보낸 기록(10회차): 좁은 화면(팀즈 모바일)에서는 줄마다 카드로, 칸 이름을 앞에 붙여 읽게 */
+.logTable td { vertical-align: middle; }
+.logWho { word-break: keep-all; overflow-wrap: anywhere; }
+@media (max-width: 600px) {
+  .logTable thead { display: none; }
+  .logTable, .logTable tbody, .logTable tr, .logTable td { display: block; width: 100%; box-sizing: border-box; }
+  .logTable tr { border-bottom: 1px solid var(--rs-border); padding: 6px 0; position: relative; }
+  .logTable td { border: 0; padding: 2px 4px; text-align: left; }
+  .logTable.logEdit td { padding-left: 40px; }
+  .logTable td[data-label]::before { content: attr(data-label) ' · '; color: var(--rs-muted, #666); font-size: 12px; }
+  .logTable td.logWho { font-weight: 600; }
+  .logTable td.logPick { position: absolute; left: 0; top: 6px; width: 36px; padding: 0; }
+  .logTable tr.logMsgRow td, .logTable.logEdit tr.logMsgRow td { padding-left: 4px; }
 }

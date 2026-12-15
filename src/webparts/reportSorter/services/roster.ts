@@ -1,4 +1,5 @@
-import { IHomeroom, IStudent } from './classify';
+import { IHomeroom, IStudent, allNames, toStudentId } from './classify';
+import { FORMAL_NAME_EXAMPLE, formalNameFromNote, formalNoteIssue, sameStudentNames } from './studentName';
 
 /** 셀 2차원 배열(시트)에서 학생·담임 명단을 읽는 순수 함수 */
 
@@ -100,6 +101,34 @@ export function studentSheetWarnings(rows: Cell[][]): string[] {
     out.push(`'MS 계정' 열을 찾지 못해 학생 MS 계정 주소가 모두 빈칸으로 보입니다. 머리글 이름을 'MS 계정'으로 고쳐 주세요.`);
   if (colIndex(header, ...STUDENT_CLUB_HEAD) < 0)
     out.push(`'동아리' 열을 찾지 못해 동아리가 모두 빈칸으로 보이고 앱에서 동아리를 저장할 수 없습니다. 머리글에 '동아리' 열을 더하거나 이름을 '동아리'로 고쳐 주세요.`);
+  return out.concat(formalNameWarnings(studentRowsWithNote(rows)));
+}
+
+/**
+ * 비고 '정식 이름'에서 알릴 것(9회차 R9C-2·R9C-7·R9U-10). 이름 대신 학번만 보인다.
+ * - 같은 줄에 값이 없음('정식 이름:' 뒤가 비었거나 '-'·'없음') → 읽지 않음
+ * - 'LIAN, ZHIXUN'처럼 쉼표가 든 것 같음 → 쉼표 앞만 읽힘
+ * - '정식 이름(여권):'처럼 콜론 앞에 다른 글이 있음 → 읽지 않음(10회차 R10C-5)
+ * - 정식 이름이 다른 학생의 이름·정식 이름과 같음 → 그 이름으로는 어느 학생인지 정하지 않음(확인을 물음)
+ */
+function formalNameWarnings(list: { s: IStudent; note: string }[]): string[] {
+  const out: string[] = [];
+  const ids = (xs: IStudent[]): string => allNames(xs.map((x) => toStudentId(x)), '명', 10);
+  const empty = list.filter((x) => formalNoteIssue(x.note) === 'empty').map((x) => x.s);
+  if (empty.length)
+    out.push(`비고에 '정식 이름'이라고 적었지만 같은 줄에 이름이 없어 읽지 않은 학생이 ${empty.length}명 있습니다(학번 ${ids(empty)}). '${FORMAL_NAME_EXAMPLE}'처럼 콜론 뒤 같은 줄에 적어 주세요.`);
+  const comma = list.filter((x) => formalNoteIssue(x.note) === 'comma').map((x) => x.s);
+  if (comma.length)
+    out.push(`비고 정식 이름에 쉼표가 들어 있어 쉼표 앞까지만 읽은 학생이 ${comma.length}명 있습니다(학번 ${ids(comma)}). 정식 이름 안에는 쉼표를 넣지 말고 성과 이름 사이를 띄어 적어 주세요(예: '${FORMAL_NAME_EXAMPLE}').`);
+  const label = list.filter((x) => formalNoteIssue(x.note) === 'label').map((x) => x.s);
+  if (label.length)
+    out.push(`비고에 '정식 이름(여권):'처럼 '정식 이름'과 콜론 사이에 다른 글이 있어 읽지 않은 학생이 ${label.length}명 있습니다(학번 ${ids(label)}). '${FORMAL_NAME_EXAMPLE}'처럼 '정식 이름' 바로 뒤에 콜론을 적어 주세요.`);
+  const students = list.map((x) => x.s);
+  const clash = students.filter(
+    (s) => !!s.formalName && students.some((o) => o !== s && toStudentId(o) !== toStudentId(s) && sameStudentNames(o, s.formalName))
+  );
+  if (clash.length)
+    out.push(`비고의 정식 이름이 다른 학생의 이름(또는 정식 이름)과 같은 학생이 ${clash.length}명 있습니다(학번 ${ids(clash)}). 그 이름만 적힌 곳(보고서 파일 이름·설문·학적변동 등)에서는 어느 학생인지 정하지 않고 확인을 묻습니다. 정말 같은 이름이면 그대로 두어도 됩니다.`);
   return out;
 }
 
@@ -108,8 +137,14 @@ export function studentSheetWarnings(rows: Cell[][]): string[] {
  * MS 계정 머리글은 예전 이름 '계정'도 읽는다.
  * 학년·반·번호가 비었으면 학번 5자리(10101)로 채운다. 빈 줄·학년·반·번호를 알 수 없는 줄은 건너뛴다.
  * 계정·동아리가 빈 학생은 email·club 없이 넣는다(계정이 아직 없는 전입생, 동아리를 정하기 전).
+ * 비고에 '정식 이름: MAPLE TESTNAME'이 있으면 formalName에 담는다(비고의 다른 글은 담지 않음).
  */
 export function parseStudents(rows: Cell[][]): IStudent[] {
+  return studentRowsWithNote(rows).map((x) => x.s);
+}
+
+/** parseStudents와 같이 읽되 줄마다 비고 원문도 함께(정식 이름 알림용) */
+function studentRowsWithNote(rows: Cell[][]): { s: IStudent; note: string }[] {
   const h = studentHeaderRow(rows);
   if (h < 0) throw new Error("'학년·반·번호·이름'(또는 '학번·이름') 머리글을 찾지 못했습니다. 머리글 이름을 확인해 주세요.");
   const header = rows[h];
@@ -121,8 +156,9 @@ export function parseStudents(rows: Cell[][]): IStudent[] {
   const ei = colIndex(header, ...STUDENT_MAIL_HEAD);
   const ki = colIndex(header, ...STUDENT_CLUB_HEAD);
   const si = colIndex(header, ...STUDENT_SEN_HEAD);
+  const bi = colIndex(header, '비고');
   const at = (row: Cell[], i: number): Cell => (i >= 0 ? row[i] : undefined);
-  const out: IStudent[] = [];
+  const out: { s: IStudent; note: string }[] = [];
   for (let r = h + 1; r < rows.length; r++) {
     const row = rows[r] || [];
     let g = num(at(row, gi));
@@ -141,7 +177,11 @@ export function parseStudents(rows: Cell[][]): IStudent[] {
     if (club) s.club = club;
     const sen = str(at(row, si));
     if (sen) s.senAccount = sen;
-    out.push(s);
+    // 비고의 '정식 이름: …'(외국 이름 등): 수강 시트 이름이 이 이름이어도 같은 학생으로 본다(8회차 A)
+    const note = str(at(row, bi));
+    const formal = formalNameFromNote(note);
+    if (formal) s.formalName = formal;
+    out.push({ s, note });
   }
   return out;
 }

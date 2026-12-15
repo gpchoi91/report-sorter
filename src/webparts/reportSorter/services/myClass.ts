@@ -3,7 +3,9 @@ import { parseId } from './enrollment';
 import { COMMON_BLOCK, ICourse, ITimetable, ITTStudent, courseLabel } from './timetable';
 import { IScheduleGrid, IScheduleRow, blockList, parseClassName, parseClassSlot, slotTexts } from './schedule';
 import { homonymBases, sameName, splitNameCell } from './names';
+import { sameStudentName, sameStudentNames, studentNameKey, studentNameKeys } from './studentName';
 import { splitClubCell } from './roster';
+import { fitEnd } from './dates';
 
 /**
  * 담임용 '우리 반'(1.65.0).
@@ -298,6 +300,8 @@ export interface IClassStudent extends IStudentDetail {
   acctFound?: boolean;
   /** 센스쿨 계정 아이디(학생 통합 자료 '학생' 시트, 받기 전이면 없음) */
   senAccount?: string;
+  /** 학생 시트 비고의 정식 이름(외국 이름 등). 이름 비교에만 쓴다(studentName.ts) */
+  formalName?: string;
 }
 
 export interface IRosterChange {
@@ -334,7 +338,7 @@ export function unmatchedMoves(list: IClassStudent[], moves: IEnrollMove[] | und
     if (!p || p.grade !== grade || p.cls !== cls) return;
     const same = list.filter((s) => s.id === id && !s.staleOf);
     const name = (m.name || '').trim();
-    const ok = name ? same.some((s) => squash(s.name) === squash(name)) : same.length === 1;
+    const ok = name ? same.some((s) => sameStudentName(s, name)) : same.length === 1;
     if (ok) return;
     // 이름이 다른 반 학생이 그 번호에 있을 때만(명단에서 이미 지운 전출생, 번호를 이어받은 전입생은 알리지 않음)
     if (!same.some((s) => !s.left && !s.joined && !s.coming)) return;
@@ -453,13 +457,15 @@ export function applyEnrollment(list: IClassStudent[], moves: IEnrollMove[] | un
       if (same.length !== 1) return;
       name = same[0].name;
     }
-    const k = keyOf(id, name);
+    // 같은 학생을 학생 시트 이름과 비고의 정식 이름으로 적은 두 기록은 한 학생(학생 시트 이름)으로 묶는다(10회차 R10F-6)
+    const same = out.filter((s) => s.id === id && !s.staleOf && sameStudentName(s, name));
+    const k = keyOf(id, same.length === 1 ? same[0].name : name);
     const prev = latest[k];
     // 같은 날이면 뒤 줄(나중에 적은 기록)
     if (!prev || (date || '0000') > (prev.date || '0000') || ((date || '0000') === (prev.date || '0000') && i > prev.i)) latest[k] = { m: { ...m, id, kind, name }, dir, date, i };
   });
   const find = (id: string, name: string): IClassStudent | undefined =>
-    out.find((s) => s.id === id && !s.staleOf && (!name || squash(s.name) === squash(name)));
+    out.find((s) => s.id === id && !s.staleOf && (!name || sameStudentName(s, name)));
   Object.keys(latest).forEach((k) => {
     const { m, dir, date } = latest[k];
     const ch: IRosterChange = { kind: m.kind, date, src: '학적변동' };
@@ -494,9 +500,9 @@ export function applyEnrollment(list: IClassStudent[], moves: IEnrollMove[] | un
   return out.sort((a, b) => a.num - b.num || (a.staleOf ? 1 : 0) - (b.staleOf ? 1 : 0));
 }
 
-/** 상세 목록에서 이 학생 줄(학번+이름) */
-export function sameStudent(a: { id: string; name: string }, b: { id: string; name: string }): boolean {
-  return a.id === b.id && squash(a.name || '') === squash(b.name || '');
+/** 상세 목록에서 이 학생 줄(학번+이름. 이름은 학생 시트 이름이나 비고의 정식 이름 가운데 하나가 같으면 됨) */
+export function sameStudent(a: { id: string; name: string; formalName?: string }, b: { id: string; name: string; formalName?: string }): boolean {
+  return a.id === b.id && sameStudentNames(a, b);
 }
 
 export function mergeClassStudents(roster: IStudent[], details: IStudentDetail[] | undefined, grade: number, cls: number): IClassStudent[] {
@@ -512,12 +518,13 @@ export function mergeClassStudents(roster: IStudent[], details: IStudentDetail[]
   const stale: IClassStudent[] = [];
   const out: IClassStudent[] = mine.map((s) => {
     const id = toStudentId(s);
-    // 학번+이름이 같은 줄 먼저, 없으면 같은 학번 줄(이름 다름)
-    const d = take((x) => x.id === id && squash(x.name) === squash(s.name)) || take((x) => x.id === id);
+    // 학번+이름(학생 시트 이름 또는 비고의 정식 이름)이 같은 줄 먼저, 없으면 같은 학번 줄(이름 다름)
+    const d = take((x) => x.id === id && sameStudentName(s, x.name)) || take((x) => x.id === id);
     const base: IClassStudent = { id, grade, cls, num: s.num, name: s.name, email: s.email, ...(s.senAccount ? { senAccount: s.senAccount } : {}) };
+    if (s.formalName) base.formalName = s.formalName;
     if (!d) return details ? { ...base, noDetail: true } : base;
     // 이름이 다르면 다른 학생일 수 있으니 상세(생년월일·전화)를 붙이지 않고 상세 줄을 따로 보여 줌
-    if (squash(d.name) !== squash(s.name)) {
+    if (!sameStudentName(s, d.name)) {
       stale.push({ ...d, noRoster: true, staleOf: s.name });
       return { ...base, noDetail: true, mismatch: d.name };
     }
@@ -602,6 +609,22 @@ export function parseCounsels(rows: Cell[][], opts: { keepExtra?: boolean; trace
     out.push(c);
   }
   return out.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
+}
+
+/** 상담 기록 하나를 가리키는 글자(날짜·학번·이름·구분·내용·적은 사람, 빈칸은 무시: 저장했다 다시 읽어도 같게) */
+export function counselKey(c: ICounsel): string {
+  return [c.date, c.id, c.name, c.kind, c.text, c.by].map((v) => squash(String(v || ''))).join('|');
+}
+
+/**
+ * 상담 기록 하나 지우기: 같은 기록이 여럿이어도 첫 하나만 뺀다(예전에는 같은 기록을 모두 지웠다).
+ * 지울 기록이 없으면 undefined(그사이 다른 곳에서 지웠거나 바뀜)
+ */
+export function removeOneCounsel(list: ICounsel[], c: ICounsel): ICounsel[] | undefined {
+  const k = counselKey(c);
+  const i = list.findIndex((x) => counselKey(x) === k);
+  if (i < 0) return undefined;
+  return list.slice(0, i).concat(list.slice(i + 1));
 }
 
 export function counselRows(list: ICounsel[]): string[][] {
@@ -1015,14 +1038,13 @@ export function weekdayIndex(iso: string): number {
 /** 평일 수 한도 */
 export const MAX_ATTEND_DAYS = 14;
 
-/** from~to 사이 평일(YYYY-MM-DD), 최대 14일. 끝 날이 시작일보다 앞이면 둘을 바꿔 센다 */
+/**
+ * from~to 사이 평일(YYYY-MM-DD), 최대 14일.
+ * 끝 날이 시작일보다 앞이면 끝 날을 시작일과 같게 본다(예전처럼 둘을 조용히 바꿔 세지 않는다, 10회차)
+ */
 export function weekdaysBetween(from: string, to: string): string[] {
   const out: string[] = [];
-  if (to && from && to < from) {
-    const t = from;
-    from = to;
-    to = t;
-  }
+  to = fitEnd(from, to);
   const m1 = /^(\d{4})-(\d{2})-(\d{2})$/.exec(from);
   const m2 = /^(\d{4})-(\d{2})-(\d{2})$/.exec(to || from);
   if (!m1 || !m2) return out;
@@ -1203,11 +1225,13 @@ export function guessStudentUpn(list: { id: string; email?: string }[], id: stri
   return `${pre}${id}@${domain}`;
 }
 
-/** 찾은 계정의 표시 이름이 학생 이름과 맞는지(공백 무시, '10428 최학생'처럼 앞뒤 글자가 붙어도 됨) */
-export function accountNameFits(displayName: string | undefined, name: string): boolean {
-  const d = squash(displayName || '');
-  const n = squash(name || '');
-  return !!d && !!n && d.indexOf(n) >= 0;
+/**
+ * 찾은 계정의 표시 이름이 학생 이름과 맞는지(공백·영문 대소문자 무시, '10428 최학생'처럼 앞뒤 글자가 붙어도 됨).
+ * formalName(학생 시트 비고의 정식 이름)이 표시 이름에 들어 있어도 맞음(9회차 R9F-5)
+ */
+export function accountNameFits(displayName: string | undefined, name: string, formalName?: string): boolean {
+  const d = studentNameKey(displayName);
+  return !!d && studentNameKeys({ name: name || '', formalName }).some((n) => d.indexOf(n) >= 0);
 }
 
 /** 학교 계정에서 찾은 주소를 명단에 계정이 없는 학생에게 붙인다(key = 학번|이름). 붙인 학생은 acctFound */

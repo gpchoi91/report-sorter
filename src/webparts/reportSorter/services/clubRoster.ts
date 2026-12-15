@@ -5,6 +5,7 @@ import { colName, rangeStart } from './enrollment';
 import { rosterSheetYearOf, rosterSwitchedTo, rosterYearMarks, rosterYearOf } from './myClass';
 import { joinClubCell, splitClubCell } from './roster';
 import type { IClubMember } from './clubEdit';
+import { formalNameFromNote, sameStudentName } from './studentName';
 
 /**
  * 동아리 편성의 자리(통합 자료): 지금 명단 학년도의 동아리는 학생 통합 자료 '학생' 시트의 '동아리' 칸이다.
@@ -22,6 +23,8 @@ export interface IClubSheetRow {
   name: string;
   /** 지금 동아리 칸 글자(그대로) */
   club: string;
+  /** 비고의 '정식 이름: …'(있을 때만). 올린 동아리 편성의 이름이 이 이름이어도 같은 학생(9회차 R9F-6) */
+  formalName?: string;
 }
 
 export interface IClubRosterRead {
@@ -81,6 +84,7 @@ export function readClubColumn(rows: Cell[][]): { col: number; list: IClubSheetR
     const ni = at('번호');
     if (nm < 0 || (ii < 0 && (gi < 0 || ci < 0 || ni < 0))) continue;
     const col = H.findIndex((x) => CLUB_HEAD.indexOf(x) >= 0);
+    const bi = at('비고');
     const list: IClubSheetRow[] = [];
     const num = (v: Cell): number => {
       const m = /\d+/.exec(str(v));
@@ -100,7 +104,8 @@ export function readClubColumn(rows: Cell[][]): { col: number; list: IClubSheetR
         n = Number(m[3]);
       }
       if (!(g >= 1 && g <= 3) || !(c >= 1) || !(n >= 1)) continue;
-      list.push({ row: r + 1, id: toStudentId({ grade: g, cls: c, num: n }), name, club: col >= 0 ? str(row[col]) : '' });
+      const formal = bi >= 0 ? formalNameFromNote(str(row[bi])) : undefined;
+      list.push({ row: r + 1, id: toStudentId({ grade: g, cls: c, num: n }), name, club: col >= 0 ? str(row[col]) : '', ...(formal ? { formalName: formal } : {}) });
     }
     return { col, list };
   }
@@ -131,7 +136,8 @@ export function planClubCells(
       missing.push(m);
       return;
     }
-    const at = byId.filter((s) => sameName(s.name, m.name));
+    // 학번이 같고 이름이 학생 시트 이름이나 비고의 정식 이름(띄어쓰기·영문 대소문자 무시)
+    const at = byId.filter((s) => sameStudentName(s, m.name));
     if (!at.length) {
       mismatch.push(m);
       return;

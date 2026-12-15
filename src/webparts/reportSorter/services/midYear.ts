@@ -3,6 +3,8 @@ import { CLUB_LIST_SHEET, CLUB_MEMBER_SHEET, CLUB_SHEET, DETAIL_SHEET, IClubInfo
 import { SEN_CLEAR, SEN_PASSWORD_HEAD, colOf, detectKind, hasSenColumn, senColumnHeader, senSheetHeader, senValueOk, targetHeader } from './newYear';
 import { splitClubCell } from './roster';
 import { friendlyError } from './graph';
+import { formalNameFromNote, sameStudentName } from './studentName';
+import { IStudent, toStudentId } from './classify';
 
 /**
  * ⚙️ 관리 › 새 학년도·학생 자료 › 학기 중 다시 올리기(1.77.0).
@@ -397,9 +399,11 @@ export function planSenColumn(rows: string[][], upload: ISenRow[]): ISenPlan {
   const H = rows[h];
   out.col = colOf(H, 'sen');
   if (out.col < 0) return out;
+  // 비고 칸의 '정식 이름: …'도 같은 학생 이름으로 본다(8회차 A)
+  const note = H.findIndex((x) => String(x || '').replace(/\s/g, '') === '비고');
   const c = { id: colOf(H, 'id'), grade: colOf(H, 'grade'), cls: colOf(H, 'cls'), num: colOf(H, 'num'), name: colOf(H, 'name') };
   const pad = (n: number): string => (n < 10 ? `0${n}` : String(n));
-  const at: { [id: string]: { row: number; name: string; sen: string }[] } = {};
+  const at: { [id: string]: { row: number; name: string; formalName?: string; sen: string }[] } = {};
   for (let r = h + 1; r < rows.length; r++) {
     const row = rows[r] || [];
     const v = (i: number): string => (i >= 0 ? String(row[i] === undefined || row[i] === null ? '' : row[i]).trim() : '');
@@ -411,14 +415,14 @@ export function planSenColumn(rows: string[][], upload: ISenRow[]): ISenPlan {
       id = !isNaN(g) && !isNaN(k) && !isNaN(n) ? `${g}${pad(k)}${pad(n)}` : '';
     }
     if (!id) continue;
-    (at[id] = at[id] || []).push({ row: r + 1, name: v(c.name), sen: v(out.col) });
+    (at[id] = at[id] || []).push({ row: r + 1, name: v(c.name), formalName: formalNameFromNote(v(note)), sen: v(out.col) });
   }
   upload.forEach((u) => {
     const hit = at[u.id] || [];
     if (!hit.length) return out.skipped.push({ id: u.id, why: '학생 시트에 없음' });
     if (hit.length > 1) return out.skipped.push({ id: u.id, why: '학생 시트에 같은 학번이 두 줄 이상' });
     const s = hit[0];
-    if (u.name && sq(u.name) !== sq(s.name)) return out.skipped.push({ id: u.id, why: '이름이 다름' });
+    if (u.name && !sameStudentName(s, u.name)) return out.skipped.push({ id: u.id, why: '이름이 다름' });
     const after = u.clear ? '' : u.value;
     if (after === s.sen) {
       out.same++;
@@ -494,11 +498,18 @@ const DETAIL_FIELDS: { k: 'email' | 'birth' | 'phone' | 'parentPhone' | 'note'; 
  * 한 반 파일(prev)에 올린 학생(upload, 그 반 학생만)을 합친다. 올린 칸이 비어 있으면 지금 값을 그대로 둔다(지우지 않음).
  * 같은 학번에 다른 이름 학생이 있으면 건너뛴다(conflict). 단 그 학생을 담임이 '빠짐'으로 뺐으면 새 학생으로 더한다(번호 재사용).
  */
-export function mergeDetailList(prev: IStudentDetail[], upload: IStudentDetail[]): { students: IStudentDetail[]; changes: IDetailChange[] } {
+export function mergeDetailList(
+  prev: IStudentDetail[],
+  upload: IStudentDetail[],
+  roster?: IStudent[]
+): { students: IStudentDetail[]; changes: IDetailChange[] } {
   const students = prev.map((p) => ({ ...p }));
   const changes: IDetailChange[] = [];
+  // 학생 시트(roster) 같은 학번 학생의 이름·비고 정식 이름이면 두 이름이 달라도 같은 학생(9회차 R9F-6)
+  const byRoster = (id: string, a: string, b: string): boolean =>
+    !!roster && roster.some((r) => toStudentId(r) === id && sameStudentName(r, a) && sameStudentName(r, b));
   for (const u of upload) {
-    const same = students.find((p) => p.id === u.id && sq(p.name) === sq(u.name));
+    const same = students.find((p) => p.id === u.id && (sq(p.name) === sq(u.name) || byRoster(u.id, p.name, u.name)));
     if (same) {
       const fields: string[] = [];
       DETAIL_FIELDS.forEach((f) => {

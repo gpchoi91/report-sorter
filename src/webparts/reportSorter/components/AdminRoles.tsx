@@ -6,6 +6,7 @@ import {
   IAppData,
   IAppSettings,
   IPerson,
+  DEFAULT_CONFIG,
   GUARD_FIELDS_TEXT,
   IRoleRequest,
   RequestAuthor,
@@ -16,6 +17,7 @@ import {
   discardFileRoles,
   dropRoleRequest,
   guardDiffLines,
+  guardSnapshot,
   guardSummary,
   migrationSources,
   onRoleNote,
@@ -28,13 +30,14 @@ import {
   setSuccessor,
   startGuard
 } from '../services/config';
-import { IRoleGuard, IRoles, getAt, handoverRecorded, rolePaths, setAt } from '../services/adminRecord';
+import { IRoleGuard, IRoles, getAt, handoverGuessText, handoverRecorded, rolePaths, setAt } from '../services/adminRecord';
 import { RequestRecheckError, guardPendingText } from '../services/roleGuard';
 import { adoptConfirmText, requestWhoText, roleGainLose, roleName, successorAskText, unconfirmedKey, unconfirmedPeople } from '../services/roles';
 import { featureLabel } from '../services/featureLabels';
 import { Graph, friendlyError } from '../services/graph';
 import { shortName } from '../services/classify';
 import { audit } from '../services/audit';
+import { ITeacher, loadTeacherList, mailLabeler, teacherSource } from '../services/teachers';
 import { useConfirm } from './Confirm';
 import { PersonPicker } from './PersonPicker';
 
@@ -147,12 +150,14 @@ function GuardValues(p: {
   noSpin?: boolean;
   /** 첫 묶음의 설정: 그 묶음과 같은 줄·같은 경고는 빼고 보임(두 번째 묶음은 다른 줄만, R5U-9) */
   except?: IAppSettings;
+  /** 메일 → 이름(지도 당번 선생님의 뺀 분, R8U-5) */
+  who?: (mail: string) => string;
 }): React.ReactElement {
-  const diffOf = (x: IAppSettings): string[] => (p.refGuard ? guardDiffLines(x, p.refGuard, featureLabel) : []);
+  const diffOf = (x: IAppSettings): string[] => (p.refGuard ? guardDiffLines(x, p.refGuard, featureLabel, p.who) : []);
   const not = (l: string[], drop: string[]): string[] => l.filter((x) => drop.indexOf(x) < 0);
   const diff = p.except ? not(diffOf(p.settings), diffOf(p.except)) : diffOf(p.settings);
-  const all = guardSummary(p.settings, featureLabel);
-  const lines = p.except ? not(all, guardSummary(p.except, featureLabel)) : all;
+  const all = guardSummary(p.settings, featureLabel, p.who);
+  const lines = p.except ? not(all, guardSummary(p.except, featureLabel, p.who)) : all;
   // 이미 보호 중인 학교에 새로 보호할 칸: 지도 당번 선생님·학교 자료 링크·당번표 링크(요약의 끝 세 줄)
   const links = lines.slice(-GUARD_NEW_LINES);
   return (
@@ -189,6 +194,58 @@ function GuardValues(p: {
 }
 
 /**
+ * 넘기기는 끝났는데 앞 기본 관리자를 알 수 없을 때(다음 기본 관리자를 예전 앱 버전에서 정함, R6C-3) 주의 막대 글(R8U-7).
+ * '명단 다시 저장'으로는 이 기록이 생기지 않지만, 명단이 오래되었다는 다른 막대의 '명단 다시 저장'은 따로 해야 함을 함께 말한다.
+ * guessWho(권한 명단 파일의 지난 버전으로 짐작한 앞 기본 관리자, '이름(메일)')가 있으면 막대 하나로 합친 글(R9U-6·R9C-4):
+ * 위아래 두 막대가 서로 다른 말을 하고, '넘기기 기록 지우기'를 먼저 누르면 짐작한 분을 적을 기회가 사라지던 것을 막는다
+ */
+export function handoverUnknownText(name: string, guessWho?: string): string {
+  if (guessWho)
+    return (
+      `넘기기를 마쳤습니다(지금 기본 관리자: ${name}). 앞 기본 관리자를 기록으로 확인할 수 없어, 권한 명단 파일의 지난 버전으로 짐작한 분이 있습니다: ${guessWho}. ` +
+      "이분이 다음 기본 관리자를 정한 분이 맞으면 '앞 기본 관리자로 적기'를 눌러 주세요(명단을 다시 저장하며 넘기기 기록이 남아, 넘기기 전에 남긴 연수증 '확인'도 그대로 인정됩니다). " +
+      "모르거나 다른 분이면 누르지 말고, 연수증에 '다시 확인 필요'가 보이면 그 연수 담당자가 한 번 더 확인해 주세요. " +
+      "'넘기기 기록 지우기'를 누르면 이 안내와 짐작한 분이 함께 사라져 앞 기본 관리자를 더는 적을 수 없습니다."
+    );
+  return (
+    `넘기기를 마쳤습니다(지금 기본 관리자: ${name}). 다만 다음 기본 관리자를 예전 앱 버전에서 정해, 앞 기본 관리자가 누구인지 앱이 알 수 없습니다. ` +
+    "넘기기 전에 남긴 연수증 '확인'이 '다시 확인 필요'로 보이면 그 연수 담당자가 한 번 더 확인해 주세요. " +
+    "(이 넘기기 기록은 '명단 다시 저장'으로도 생기지 않습니다. 위에 '명단 다시 저장' 안내가 따로 보이면 그것은 그대로 해 주세요.) " +
+    "'넘기기 기록 지우기'로 이 안내를 닫을 수 있습니다."
+  );
+}
+
+/**
+ * 지도 당번 선생님에서 뺀 분(메일만 적힘)을 이름으로 보이기(R8U-5). 담임 명단·설정의 사람으로 먼저 찾고,
+ * 뺀 분이 있을 때만 앱이 쓰는 선생님 목록(잠시 기억해 둔 것)을 읽어 더한다. 같은 이름이 둘 이상이면 '이름(메일)', 모르면 메일
+ */
+function useMailNames(props: IRolesPanelProps, guards: (IRoleGuard | undefined)[]): (mail: string) => string {
+  const needed = guards.some((g) => !!g && !!g.dutyPool && Object.keys(g.dutyPool).some((k) => (g.dutyPool![k].exclude || []).length > 0));
+  const [teachers, setTeachers] = React.useState<ITeacher[]>([]);
+  React.useEffect(() => {
+    if (!needed || !props.graph.canAskScopes) return undefined;
+    let live = true;
+    loadTeacherList(props.graph, teacherSource(props.config, props.data.settings, DEFAULT_CONFIG.teacherGroupMail), props.data.me.userPrincipalName || props.data.me.mail || '')
+      .then((t) => {
+        if (live) setTeachers(t);
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [needed]);
+  return React.useMemo(() => {
+    const s = props.data.settings || {};
+    const people: { name?: string; email?: string; upn?: string }[] = [];
+    teachers.forEach((t) => people.push({ name: t.name, email: t.email, upn: t.upn }));
+    (props.data.homerooms || []).forEach((h) => people.push({ name: h.teacherName, email: h.teacherEmail }));
+    (Array.isArray(s.deptGroups) ? s.deptGroups : []).forEach((d) => (d && Array.isArray(d.people) ? d.people : []).forEach((x) => x && people.push({ name: x.name, email: x.email })));
+    (Array.isArray(s.homonyms) ? s.homonyms : []).forEach((h) => h && people.push({ name: h.name, email: h.email }));
+    return mailLabeler(people);
+  }, [teachers, props.data.settings, props.data.homerooms]);
+}
+
+/**
  * 관리자·담당자 명단 보호(권한 명단) 상태와 할 일(N-1·R1F-1·R1F-12·R1F-13, R2F-6·7·8·12·14, R2U-1·2·3).
  *  - 아직 옮기기 전·파일 없어짐·믿을 수 없음: 기본 관리자가 명단을 보고(확인되지 않은 이름은 빨갛게) '명단 옮기기 확인'
  *  - 관리자가 아닌 분이 고친 흔적: '명단 다시 저장'
@@ -211,6 +268,7 @@ export function RolesPanel(props: IRolesPanelProps): React.ReactElement {
   const [ask, askEl] = useConfirm();
   const st = roleStatus();
   const act = roleActions(props.data.me);
+  const who = useMailNames(props, [props.data.settings ? guardSnapshot(props.data.settings) : undefined, st.latest && st.latest.guard].concat((sources || []).map((x) => x.guard)));
   // 옮기기(확인된 명단과 견주기)와 보호 시작(기본 관리자가 저장한 값과 견주기)에 쓴다
   const needSources = ((st.kind === 'absent' || st.kind === 'untrusted') && act.adopt) || act.guard;
   // 확인 결과는 요청 번호와 내용으로 기억한다(R5C-1): 같은 번호라도 내용이 바뀐 요청은 다시 확인하고 그동안 반영 단추를 끈다
@@ -284,14 +342,14 @@ export function RolesPanel(props: IRolesPanelProps): React.ReactElement {
    * 설정보다 좁은 값·확인된 링크와 같은 링크만 받는다(adoptRoles와 같은 계산). shown = 그 값을 끼운 설정(화면 표시용)
    */
   const guardFor = (fileGuard?: IRoleGuard): { shown: IAppSettings; dropped: string[] } => {
-    const a = adoptableGuard(props.data.settings, fileGuard, trusted, featureLabel);
+    const a = adoptableGuard(props.data.settings, fileGuard, trusted, featureLabel, who);
     return { shown: fileGuard ? applyGuard(props.data.settings, a.guard) : props.data.settings, dropped: a.dropped };
   };
   /** 옮기기 확인 글: 명단 + 위에 보인 보호값으로 시작한다는 말과 견줄 값보다 넓은 칸·받지 않은 값만(R4U-10 ③: 값은 화면에 이미 보임) */
   const adopt = async (roles: IRoles, what: string, fileGuard?: IRoleGuard): Promise<void> => {
     const doubt = doubtOf(roles) || [];
     const g = guardFor(fileGuard);
-    const diff = ref && ref.guard ? guardDiffLines(g.shown, ref.guard, featureLabel) : [];
+    const diff = ref && ref.guard ? guardDiffLines(g.shown, ref.guard, featureLabel, who) : [];
     const ok = await ask(
       [
         what,
@@ -310,6 +368,16 @@ export function RolesPanel(props: IRolesPanelProps): React.ReactElement {
     await run(() => adoptRoles(props.graph, props.data, roles, by, fileGuard ? { fileGuard, trusted } : {}), '관리자·담당자 명단을 권한 명단으로 옮겼습니다');
   };
   const body: React.ReactNode[] = [];
+  /** 짐작한 앞 기본 관리자를 '이름(메일)'로(명단에 이름이 없으면 메일) */
+  const guessLabel = (mail: string): string => {
+    const p = (st.kind === 'record' ? st.roles.admins || [] : []).filter((x) => String(x.email || '').toLowerCase() === mail)[0];
+    return p && p.name ? `${p.name}(${mail})` : mail;
+  };
+  /** 짐작한 분을 앞 기본 관리자로 적고 권한 명단을 다시 저장(R8C-2) */
+  const writeGuess = (mail: string): Promise<void> =>
+    run(() => resaveRoles(props.graph, props.data, { confirmSetBy: mail }), '앞 기본 관리자를 적고 권한 명단을 다시 저장했습니다');
+  /** 짐작한 분을 넘기기 막대에 합쳐 보였는가(R9U-6) */
+  let guessShown = false;
   let clearRun: ((drop: boolean) => Promise<void>) | undefined;
   let clearInfo: { name: string; email: string; done: boolean; unknown?: boolean } | undefined;
   if (st.kind === 'absent' || st.kind === 'untrusted') {
@@ -341,7 +409,7 @@ export function RolesPanel(props: IRolesPanelProps): React.ReactElement {
           <RoleListView roles={st.fileRoles} settings={props.data.settings} doubt={fileDoubt} />
           <div style={{ margin: '6px 0' }}>
             <b>함께 보호를 시작할 값</b>({GUARD_FIELDS_TEXT})
-            <GuardValues settings={props.data.settings} refGuard={ref && ref.guard} refLabel={ref && ref.label} loading={!sources} noSpin />
+            <GuardValues settings={props.data.settings} refGuard={ref && ref.guard} refLabel={ref && ref.label} loading={!sources} noSpin who={who} />
           </div>
           <PrimaryButton text="명단 옮기기 확인" disabled={busy || !sources} onClick={() => adopt(st.fileRoles, '설정 파일에 적힌 관리자·담당자 명단을 권한 명단으로 옮길까요?')} />
         </div>
@@ -377,6 +445,7 @@ export function RolesPanel(props: IRolesPanelProps): React.ReactElement {
                   dropped={lg.dropped}
                   noSpin
                   except={props.data.settings}
+                  who={who}
                 />
               </div>
             )}
@@ -500,7 +569,7 @@ export function RolesPanel(props: IRolesPanelProps): React.ReactElement {
             {guardPendingText(st.guard)} 아래 값이 맞으면 &apos;지금 값으로 보호 시작&apos;을 {st.guarded ? '한 번 더 ' : ''}눌러 주세요. 그 뒤로는 관리자가 앱에서 바꾼 값만 쓰고, 설정 파일을 직접 고쳐
             넓히거나 바꾼 값은 무시합니다.
           </MessageBar>
-          <GuardValues settings={props.data.settings} refGuard={ref && ref.guard} refLabel={ref && ref.label} loading={!sources} onlyLinks={st.guarded} />
+          <GuardValues settings={props.data.settings} refGuard={ref && ref.guard} refLabel={ref && ref.label} loading={!sources} onlyLinks={st.guarded} who={who} />
           <DefaultButton text="지금 값으로 보호 시작" disabled={busy} onClick={() => run(() => startGuard(props.graph, props.data), `${GUARD_FIELDS_TEXT} 보호를 시작했습니다`)} />
         </div>
       );
@@ -522,36 +591,72 @@ export function RolesPanel(props: IRolesPanelProps): React.ReactElement {
         );
       };
       clearInfo = succ ? { name: succ.name, email: succ.email || '', done, unknown: !!(st.handover && st.handover.unknown) } : undefined;
+      // 앞 기본 관리자를 알 수 없음: 흐린 줄이 아니라 주의 막대로(R8U-7). 위에 따로 보일 수 있는 '명단 다시 저장' 막대가 소용없게 읽히지 않게 말한다.
+      // 지난 버전으로 짐작한 분(guess)이 있으면 이 막대 하나에 합치고 '앞 기본 관리자로 적기'를 주 단추로 앞에 둔다(R9U-6·R9C-4)
+      if (succ && done && !handoverRecorded(st.handover) && st.handover && st.handover.unknown) {
+        const g = act.successor ? st.handover.guess : undefined;
+        guessShown = !!g;
+        body.push(
+          <MessageBar
+            key="succ"
+            messageBarType={MessageBarType.warning}
+            isMultiline
+            styles={{ root: { margin: '8px 0' }, text: { wordBreak: 'keep-all' } }}
+            actions={
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                {g && <PrimaryButton text="앞 기본 관리자로 적기" disabled={busy} onClick={() => writeGuess(g)} />}
+                <DefaultButton text="넘기기 기록 지우기" disabled={busy} onClick={clear} />
+              </div>
+            }
+          >
+            {handoverUnknownText(succ.name, g ? guessLabel(g) : undefined)}
+          </MessageBar>
+        );
+      } else
+        body.push(
+          <div key="succ" style={{ margin: '8px 0' }} className={styles.muted}>
+            {succ && done && handoverRecorded(st.handover) ? (
+              <>
+                {`넘기기를 마쳤습니다(지금 기본 관리자: ${succ.name}, 명단 다시 저장 완료). '넘기기 기록 지우기'로 이 안내를 닫을 수 있습니다.`}{' '}
+                <DefaultButton text="넘기기 기록 지우기" disabled={busy} onClick={clear} />
+              </>
+            ) : succ && done ? (
+              <>
+                기본 관리자 넘기기가 끝났습니다(지금 기본 관리자: {succ.name}). 아래 명단이 맞으면 &apos;명단 다시 저장&apos;을 눌러 주세요. 누르면 앞 기본 관리자와 넘긴 날이 권한 명단에
+                남아, 넘기기 전에 남긴 연수증 &apos;확인&apos;도 그대로 인정됩니다. 앞 기본 관리자가 관리자로 더 필요 없으면 그다음에 관리자 명단에서 빼 주세요.{' '}
+                <PrimaryButton text="명단 다시 저장" disabled={busy} onClick={() => run(() => resaveRoles(props.graph, props.data), '권한 명단을 다시 저장했습니다')} />
+              </>
+            ) : succ ? (
+              <>
+                다음 기본 관리자: <b>{succ.name}</b>({succ.email}) —{' '}
+                {st.successorSaved
+                  ? "인수 확인을 마쳤습니다. 이제 개발 담당에게 기본 관리자를 이 계정으로 바꿔 다시 배포해 달라고 해 주세요. 배포 뒤 새 기본 관리자가 담당자·권한 맨 위에서 명단을 확인하고 '명단 다시 저장'을 누릅니다."
+                  : "아직 인수 확인 전입니다(지정한 뒤에 그분이 저장한 기록이 없음). 그분이 앱에서 '기본 관리자 인수 확인'을 누른 뒤에 개발 담당에게 배포를 부탁해 주세요."}{' '}
+                <DefaultButton text="지정 지우기" disabled={busy} onClick={clear} />
+              </>
+            ) : (
+              <>
+                기본 관리자를 넘길 때는 먼저 다음 기본 관리자를 정하고, 그분이 인수 확인을 한 뒤에 개발 담당이 기본 관리자를 바꿔 다시 배포해야 권한이 멈추지 않습니다.{' '}
+                <DefaultButton text="다음 기본 관리자 정하기" disabled={busy} onClick={() => setPickSucc(true)} />
+              </>
+            )}
+          </div>
+        );
+    }
+    // 앞 기본 관리자를 지난 버전 내용으로만 짐작한 분: 저절로 적지 않고 기본 관리자가 확인해 적는다(R8C-2).
+    // 위 넘기기 막대에 이미 합쳐 보였으면 따로 그리지 않는다(R9U-6)
+    const guess = act.successor && st.successor && st.handover && st.handover.unknown ? st.handover.guess : undefined;
+    if (guess && !guessShown) {
       body.push(
-        <div key="succ" style={{ margin: '8px 0' }} className={styles.muted}>
-          {succ && done && (handoverRecorded(st.handover) || (st.handover && st.handover.unknown)) ? (
-            <>
-              {handoverRecorded(st.handover)
-                ? `넘기기를 마쳤습니다(지금 기본 관리자: ${succ.name}, 명단 다시 저장 완료). '넘기기 기록 지우기'로 이 안내를 닫을 수 있습니다.`
-                : `넘기기를 마쳤습니다(지금 기본 관리자: ${succ.name}). 다만 다음 기본 관리자를 예전 앱 버전에서 정해 앞 기본 관리자가 누구인지 앱이 알 수 없습니다. 그래서 넘기기 전에 남긴 연수증 '확인'이 '다시 확인 필요'로 보일 수 있으니, 그때는 지금 담당자가 한 번 더 확인해 주세요. 명단을 다시 저장해도 이 기록은 생기지 않습니다. '넘기기 기록 지우기'로 이 안내를 닫을 수 있습니다.`}{' '}
-              <DefaultButton text="넘기기 기록 지우기" disabled={busy} onClick={clear} />
-            </>
-          ) : succ && done ? (
-            <>
-              기본 관리자 넘기기가 끝났습니다(지금 기본 관리자: {succ.name}). 아래 명단이 맞으면 &apos;명단 다시 저장&apos;을 눌러 주세요. 누르면 앞 기본 관리자와 넘긴 날이 권한 명단에
-              남아, 넘기기 전에 남긴 연수증 &apos;확인&apos;도 그대로 인정됩니다. 앞 기본 관리자가 관리자로 더 필요 없으면 그다음에 관리자 명단에서 빼 주세요.{' '}
-              <PrimaryButton text="명단 다시 저장" disabled={busy} onClick={() => run(() => resaveRoles(props.graph, props.data), '권한 명단을 다시 저장했습니다')} />
-            </>
-          ) : succ ? (
-            <>
-              다음 기본 관리자: <b>{succ.name}</b>({succ.email}) —{' '}
-              {st.successorSaved
-                ? "인수 확인을 마쳤습니다. 이제 개발 담당에게 기본 관리자를 이 계정으로 바꿔 다시 배포해 달라고 해 주세요. 배포 뒤 새 기본 관리자가 담당자·권한 맨 위에서 명단을 확인하고 '명단 다시 저장'을 누릅니다."
-                : "아직 인수 확인 전입니다(지정한 뒤에 그분이 저장한 기록이 없음). 그분이 앱에서 '기본 관리자 인수 확인'을 누른 뒤에 개발 담당에게 배포를 부탁해 주세요."}{' '}
-              <DefaultButton text="지정 지우기" disabled={busy} onClick={clear} />
-            </>
-          ) : (
-            <>
-              기본 관리자를 넘길 때는 먼저 다음 기본 관리자를 정하고, 그분이 인수 확인을 한 뒤에 개발 담당이 기본 관리자를 바꿔 다시 배포해야 권한이 멈추지 않습니다.{' '}
-              <DefaultButton text="다음 기본 관리자 정하기" disabled={busy} onClick={() => setPickSucc(true)} />
-            </>
-          )}
-        </div>
+        <MessageBar
+          key="succGuess"
+          messageBarType={MessageBarType.warning}
+          isMultiline
+          styles={{ root: { margin: '8px 0' }, text: { wordBreak: 'keep-all' } }}
+          actions={<PrimaryButton text="앞 기본 관리자로 적기" disabled={busy} onClick={() => writeGuess(guess)} />}
+        >
+          {handoverGuessText(guessLabel(guess))}
+        </MessageBar>
       );
     }
     if (st.orphans.length && act.approve)

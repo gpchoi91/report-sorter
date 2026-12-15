@@ -9,6 +9,7 @@ import { IN_KINDS, loadEnrollTodoRows, parseId } from '../services/enrollment';
 import { IPrimaryPassword, convertLegacyPrimaryPassword, legacyPwFailText, loadPrimaryPasswordInfo, savePrimaryPassword } from '../services/primaryPassword';
 import { IEnrollMark, IEnrollMarks, ignoredAliases, loadEnrollMarks, setBlockedManual, setEnrollMark, updateBlockedSeen } from '../services/enrollMarks';
 import { useConfirm } from './Confirm';
+import { DetailText } from './ViewBoundary';
 import { readJson } from '../services/store';
 import { ITaskConfig, TASK_FILE } from '../services/graphRunner';
 import { auStudentRe } from '../services/auWant';
@@ -252,11 +253,12 @@ export function EnrollTab(p: IProps): React.ReactElement {
       live = false;
     };
   }, [rows, data.groups, data.users, memberN]);
-  const input = { users: data.users, groups: data.groups, runs: p.runs, prefix, domain, nameFormat, now: Date.now(), test: data.test, aliases, members, blockedSeen, blockedManual };
+  // roster: 학생 시트 비고의 정식 이름으로 적힌 학적변동 줄도 그 학생 계정으로 찾는다(10회차 R10F-6)
+  const input = { users: data.users, groups: data.groups, runs: p.runs, prefix, domain, nameFormat, now: Date.now(), test: data.test, aliases, members, blockedSeen, blockedManual, roster: app.students };
   // 표시와 상관없이 모든 할 일(목록에 '직접 처리함'으로 보이게), 할 일 셈은 표시한 것을 뺀다
   const rawItems = React.useMemo(
     () => (rows ? enrollTodo({ ...input, rows }) : []),
-    [rows, data.users, data.groups, p.runs, prefix, domain, nameFormat, data.test, aliases, members, blockedSeen, blockedManual]
+    [rows, data.users, data.groups, p.runs, prefix, domain, nameFormat, data.test, aliases, members, blockedSeen, blockedManual, app.students]
   );
   // 막은 날을 표시 파일에 따로 남긴다(관리센터 기록은 최근 것만 남아, 잘리면 막은 날을 잃음). 같은 내용은 한 번만 시도
   const blockSaveTried = React.useRef('');
@@ -1096,7 +1098,7 @@ export function EnrollTab(p: IProps): React.ReactElement {
                 {it.note && <div className={styles.mcWarn}>⚠ {it.note}</div>}
                 {shownAll.map((m, i) => (
                   <MessageBar key={i} messageBarType={MessageBarType.error} isMultiline styles={{ root: { marginTop: 6 } }}>
-                    {m}
+                    <DetailText text={m} />
                   </MessageBar>
                 ))}
                 <div className={styles.muted} style={{ marginTop: 6 }}>
@@ -1165,7 +1167,7 @@ export function EnrollTab(p: IProps): React.ReactElement {
       )}
       {note && (
         <MessageBar messageBarType={MessageBarType.error} isMultiline onDismiss={() => setNote(undefined)} styles={{ root: { marginTop: 8 } }}>
-          {note}
+          <DetailText text={note} />
         </MessageBar>
       )}
       {clubDone && (
@@ -1193,7 +1195,7 @@ export function EnrollTab(p: IProps): React.ReactElement {
       <DefaultButton text={rosterBusy ? '맞춰 보는 중…' : roster ? '다시 맞춰 보기' : '학생 명단과 맞춰 보기'} disabled={anyBusy} onClick={() => checkRoster().catch(() => undefined)} />
       {rosterErr && (
         <MessageBar messageBarType={MessageBarType.error} isMultiline styles={{ root: { marginTop: 6 } }}>
-          {rosterErr}
+          <DetailText text={rosterErr} />
         </MessageBar>
       )}
       {roster && (

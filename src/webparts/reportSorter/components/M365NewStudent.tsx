@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { Checkbox, ChoiceGroup, DefaultButton, MessageBar, MessageBarType, PrimaryButton, ProgressIndicator, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
+import { DetailText } from './ViewBoundary';
 import { friendlyError } from '../services/graph';
 import { audit } from '../services/audit';
 import { currentSchoolYear } from '../services/classify';
@@ -449,7 +450,7 @@ export function NewStudentBox(p: ITabProps): React.ReactElement {
       )}
       {note && (
         <MessageBar messageBarType={MessageBarType.error} isMultiline onDismiss={() => setNote(undefined)} styles={{ root: { marginTop: 8 } }}>
-          {note}
+          <DetailText text={note} />
         </MessageBar>
       )}
       {clubNote && (

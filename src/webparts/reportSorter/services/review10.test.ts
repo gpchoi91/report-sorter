@@ -67,9 +67,9 @@ describe('K1 실행기: 명단 학년도 표시가 없으면 파일로 명단 �
     expect(/[^ -~\r\n\t]/.test(ps)).toBe(false);
   });
   it('버전 17과 체크리스트', () => {
-    expect(GRAPH_RUNBOOK_VERSION).toBe(23);
-    expect(ROSTER_RUNBOOK_VERSION).toBe(17);
-    expect(ps).toContain('RS_RUNBOOK_VERSION=23');
+    expect(GRAPH_RUNBOOK_VERSION).toBe(24);
+    expect(ROSTER_RUNBOOK_VERSION).toBe(24);
+    expect(ps).toContain('RS_RUNBOOK_VERSION=24');
     const all = JSON.stringify(YEAR_STEPS);
     expect(all).not.toContain('v16');
     // 2회차 인수인계: 낡은 '(v17)' 대신 지금 실행 프로그램 버전(v18), 명단 맞추기 동작은 'v17부터'
@@ -132,7 +132,7 @@ describe('K3·K4·K5 글', () => {
   });
   it('K4 누가 누르는지', () => {
     expect(ROSTER_OLD_RUNNER_TEXT).toBe(
-      "실행기가 예전 버전이라 옛 학생 파일이나 지난 학년도 명단을 고칠 수 있어 막았습니다. Azure 구독 소유자이면서 전역 관리자인 분이 먼저 '자동 작업 다시 준비하기'를 눌러 주세요."
+      "실행기가 예전 버전이라 옛 학생 파일이나 지난 학년도 명단을 고치거나, 비고에 정식 이름을 적은 학생을 다른 학생으로 보고 줄을 더 넣을 수 있어 막았습니다. Azure 구독 소유자이면서 전역 관리자인 분이 먼저 '자동 작업 다시 준비하기'를 눌러 주세요."
     );
   });
   it("K5 '지난 학번'이 빈 학생", () => {

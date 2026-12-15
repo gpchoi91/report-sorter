@@ -3,6 +3,7 @@
  * 붙여넣은 참여 명단(학번·이름)을 읽고, 보고서 파일이 있는 학생을 빼서 미제출 명단을 만든다.
  */
 import { IStudent, IStudentRef, findStudentRefs, toStudentId } from './classify';
+import { sameStudentName, studentNameKey } from './studentName';
 
 /** 참여기록 '제출 상태' 열에 들어가는 값 */
 export const STATUS_SUBMITTED = '제출';
@@ -53,6 +54,8 @@ function norm(text: string): string {
  * - 줄, 쉼표, 세미콜론, 가운뎃점으로 나눈다. 엑셀에서 복사한 줄(학번<탭>이름)은 한 줄을 한 학생으로 본다.
  * - 학번(10415)·학년-반-번호(1-4-15)·'1학년 4반 15번'이 있으면 그것으로, 없으면 이름(명단과 똑같은 이름)으로 찾는다.
  * - 같은 이름이 여러 명이면, 이미 찾은 학생들이 모두 한 학년이면 그 학년에서 다시 찾는다.
+ * - 학생 시트 비고의 정식 이름(외국 이름)으로 적어도 찾는다. 영문 정식 이름은 띄어 쓴 낱말 여럿('MAPLE TESTNAME')이 이어져도 한 이름으로 본다.
+ *   이름이 한 학생의 학생 시트 이름이면서 다른 학생의 정식 이름이면 고르지 않고 후보로 묻는다(9회차 R9F-6)
  */
 export function parseParticipants(text: string, roster: IStudent[]): IParseResult {
   const found: (IStudent | IStudentRef)[] = [];
@@ -68,6 +71,8 @@ export function parseParticipants(text: string, roster: IStudent[]): IParseResul
   };
   const byId = new Map<string, IStudent>();
   roster.forEach((s) => byId.set(toStudentId(s), s));
+  // 정식 이름(띄어쓰기 빼고 비교하는 열쇠): 낱말 여럿을 한 이름으로 묶을 때 쓴다
+  const formalKeys = roster.map((s) => studentNameKey(s.formalName)).filter((k) => !!k);
 
   const pieces = norm(text || '')
     .split(/\r?\n|[,;·/、]/)
@@ -80,7 +85,7 @@ export function parseParticipants(text: string, roster: IStudent[]): IParseResul
       const words = piece.split(' ').filter((w) => /^[가-힣]{2,5}$/.test(w));
       if (refs.length === 1 && words.length === 1) {
         const st = byId.get(toStudentId(refs[0]));
-        if (!st || st.name !== words[0]) {
+        if (!st || !sameStudentName(st, words[0])) {
           const hits = roster.filter((s) => s.name === words[0] && s.cls === refs[0].cls);
           const byName = hits.length === 1 ? hits : roster.filter((s) => s.name === words[0]);
           if (byName.length === 1) {
@@ -99,9 +104,28 @@ export function parseParticipants(text: string, roster: IStudent[]): IParseResul
       });
       continue;
     }
-    // 학번이 없으면 띄어쓰기로 나눈 낱말마다 이름으로 찾는다('홍길동 김철수')
-    piece.split(' ').forEach((w) => {
+    // 학번이 없으면 띄어쓰기로 나눈 낱말마다 이름으로 찾는다('홍길동 김철수').
+    // 먼저 낱말 여럿을 이은 것이 정식 이름과 같으면 그 낱말들을 한 이름으로 묶는다('MAPLE TESTNAME 홍길동')
+    const ws = piece.split(' ');
+    const words2: string[] = [];
+    for (let i = 0; i < ws.length; i++) {
+      let took = 0;
+      for (let n = Math.min(4, ws.length - i); n >= 2 && !took; n--) {
+        const k = studentNameKey(ws.slice(i, i + n).join(''));
+        if (formalKeys.indexOf(k) >= 0) {
+          words2.push(ws.slice(i, i + n).join(' '));
+          took = n;
+        }
+      }
+      if (took) i += took - 1;
+      else words2.push(ws[i]);
+    }
+    words2.forEach((w) => {
       let word = w.replace(/\(.*$/, '').replace(/^[^가-힣a-zA-Z0-9]+|[^가-힣a-zA-Z0-9]+$/g, '');
+      if (/\s/.test(word)) {
+        pendingNames.push(word);
+        return;
+      }
       // '홍길동님', '홍길동 학생'의 붙은 말은, 명단에 그 이름 그대로가 없을 때만 뗀다
       const bare = word.replace(/(님|학생|군|양)$/, '');
       if (bare !== word && bare.length >= 2 && !roster.some((s) => s.name === word)) word = bare;
@@ -117,8 +141,16 @@ export function parseParticipants(text: string, roster: IStudent[]): IParseResul
   const multi: { name: string; candidates: IStudent[] }[] = [];
   pendingNames.forEach((name) => {
     const hits = roster.filter((s) => s.name === name);
-    if (hits.length === 1) add(hits[0]);
-    else if (hits.length > 1) multi.push({ name, candidates: hits });
+    // 학생 시트 이름이 아니라 비고의 정식 이름으로만 맞는 학생
+    const formalHits = roster.filter((s) => hits.indexOf(s) < 0 && sameStudentName({ name: '', formalName: s.formalName }, name));
+    if (hits.length && formalHits.length) {
+      // 한 학생의 이름이면서 다른 학생의 정식 이름: 학년으로 좁히지 않고 묻는다(엉뚱한 학생을 고르지 않게)
+      if (!ambiguous.some((a) => a.name === name)) ambiguous.push({ name, candidates: hits.concat(formalHits) });
+      return;
+    }
+    const all = hits.length ? hits : formalHits;
+    if (all.length === 1) add(all[0]);
+    else if (all.length > 1) multi.push({ name, candidates: all });
     else unknown.push(name);
   });
   multi.forEach((m) => {
