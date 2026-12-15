@@ -1,5 +1,3 @@
-import * as fs from 'fs';
-import * as path from 'path';
 import {
   DUTY_KINDS,
   DutyFile,
@@ -1277,47 +1275,7 @@ describe('[3회차] 늦게 깨어난 기기·칸 정보 없는 표·요청자 �
   });
 });
 
-describe('[2회차] 당번 화면 문구(D 낮음)', () => {
-  it("당번표 칸 모두 지우기 확인창은 단추와 같은 말('모두 지울까요?')을 쓴다", () => {
-    const src = fs.readFileSync(path.join(__dirname, '../../../../src/webparts/reportSorter/components/DutyPlanTools.tsx'), 'utf8');
-    expect(src).toMatch(/모두 지울까요\?/);
-    expect(src).not.toMatch(/모두 비울까요\?/);
-  });
-});
-
-describe('[3회차] 당번 화면(D·D4·C5 단추·I 낮음)', () => {
-  const src = fs.readFileSync(path.join(__dirname, '../../../../src/webparts/reportSorter/components/DutyView.tsx'), 'utf8');
-  const scss = fs.readFileSync(path.join(__dirname, '../../../../src/webparts/reportSorter/components/ReportSorter.module.scss'), 'utf8');
-
-  it("요청자 쪽 단추 이름도 '수락 마무리'(단독 '마무리' 없음), 마무리 전에 autoFinishBlock으로 조건을 다시 본다", () => {
-    expect(src).not.toMatch(/>\s*마무리\s*</);
-    // [2회차] 최신 설정을 읽지 못하면 옛 설정으로 판단하지 않고 멈춘다
-    expect(src).toMatch(/autoFinishBlock\(r2, cur\.days, cur\.requests, latest, today\)/);
-    expect(src).toMatch(/설정을 읽지 못해 마무리하지 않았습니다/);
-    expect(src).toMatch(/\[요청 취소\]를 눌러 주세요/);
-  });
-
-  it('아직 멈추지 않은 남의 처리 중 요청은 카드의 [수락][거절]을 끄고, 멈춤 안내는 경고 MessageBar', () => {
-    expect(src).toMatch(/disabled=\{working\} title=\{waitTitle\} style=\{offStyle\} onClick=\{\(\) => setAct\(\{ r, accept: true \}\)\}/);
-    expect(src).toMatch(/disabled=\{working\} title=\{waitTitle\} style=\{offStyle\} onClick=\{\(\) => setAct\(\{ r, accept: false \}\)\}/);
-    expect(src).not.toMatch(/멈춘 처리 이어서 하기:/);
-    expect(src).toMatch(/\{stuck && \(\s*<MessageBar messageBarType=\{MessageBarType\.warning\}/);
-  });
-
-  it("D4 '내가 보낸 변경 요청'은 휴대폰에서 카드형(머리글 숨김·줄마다 항목·빈 칸 숨김)", () => {
-    expect(src).toMatch(/styles\.dutyMineTable/);
-    const block = scss.slice(scss.indexOf('.table.dutyMineTable {'));
-    expect(block).toMatch(/thead \{ display: none; \}/);
-    expect(block).toMatch(/td:empty \{ display: none; \}/);
-    expect(block).toMatch(/border-radius: 10px/);
-  });
-
-  it('useMinuteTick은 이름대로 1분(60초)마다', () => {
-    const fn = src.slice(src.indexOf('function useMinuteTick'));
-    expect(fn).toMatch(/60 \* 1000/);
-    expect(fn.slice(0, 300)).not.toMatch(/30 \* 1000/);
-  });
-});
+// [2회차]·[3회차] 당번 화면 문구·단추 시험은 소스 글자 대신 화면을 그려 보는 동작 시험으로 옮겼다(components/DutyView.test.tsx, R2C-18)
 
 describe('1.62 검토 1회차(C9): 같은 이름 다른 분의 같은 날 요청은 겹침이 아니다', () => {
   it('김영수(국어)·김영수(수학)', () => {

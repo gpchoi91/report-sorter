@@ -116,3 +116,99 @@ export function newRequestId(now: Date = new Date()): string {
     .padStart(3, '0');
   return `R${now.getFullYear() % 100}${p(now.getMonth() + 1)}${p(now.getDate())}-${p(now.getHours())}${p(now.getMinutes())}${p(now.getSeconds())}${p(now.getMilliseconds(), 3).slice(0, 1)}-${rand}`;
 }
+
+// ---------------------------------------------------------------- 저장하지 않은 당번 칸 지켜 두기
+
+/** 당번 정하기 표에 적고 아직 저장하지 않은 칸(날짜 → 칸 키 → 값) */
+export type PlanCells = { [date: string]: { [key: string]: string } };
+
+/** 창 안 저장소(sessionStorage 모양). 시험에서는 가짜를 넘긴다 */
+export interface IDraftStore {
+  /** sessionStorage는 없으면 null을 돌려준다(문자열이 아니면 없는 것으로 본다) */
+  getItem(key: string): unknown;
+  setItem(key: string, value: string): void;
+  removeItem(key: string): void;
+}
+
+interface IKeptDraft {
+  kind: string;
+  month: string;
+  /** 칸마다 적은 값(v)과 고치기 시작할 때 엑셀 값(base) */
+  cells: { [date: string]: { [key: string]: { v: string; base: string } } };
+}
+
+/** 사람마다 따로(같은 창에서 다른 계정으로 바꿔 들어와도 섞이지 않게) */
+export const planDraftKey = (user: string): string => `rs.dutyPlanDraft|${(user || '').toLowerCase()}`;
+
+function read(store: IDraftStore | undefined, key: string): IKeptDraft | undefined {
+  if (!store) return undefined;
+  try {
+    const raw = store.getItem(key);
+    if (typeof raw !== 'string' || !raw) return undefined;
+    const x = JSON.parse(raw) as IKeptDraft;
+    return x && typeof x.kind === 'string' && typeof x.month === 'string' && x.cells && typeof x.cells === 'object' ? x : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * 저장하지 않은 칸을 창 안 저장소에 적어 둔다(당번 화면을 떠났다 돌아와도 남게).
+ * changes가 비면 지운다. 저장소를 못 쓰면(막힌 브라우저) 조용히 넘어간다
+ */
+export function keepPlanDraft(store: IDraftStore | undefined, key: string, kind: string, month: string, changes: PlanCells, base: (date: string, cell: string) => string): void {
+  if (!store) return;
+  try {
+    const cells: IKeptDraft['cells'] = {};
+    let n = 0;
+    for (const d of Object.keys(changes))
+      for (const k of Object.keys(changes[d])) {
+        (cells[d] = cells[d] || {})[k] = { v: changes[d][k], base: base(d, k) };
+        n++;
+      }
+    if (!n) store.removeItem(key);
+    else store.setItem(key, JSON.stringify({ kind, month, cells }));
+  } catch {
+    /* 저장소를 못 씀: 떠날 때 묻기(창 닫기)만 남는다 */
+  }
+}
+
+/** 적어 둔 칸 수(당번 화면 위에 '저장하지 않은 칸이 남아 있음' 안내용). 없으면 0 */
+export function keptPlanCount(store: IDraftStore | undefined, key: string): { kind: string; month: string; n: number } | undefined {
+  const x = read(store, key);
+  if (!x) return undefined;
+  const n = Object.keys(x.cells).reduce((a, d) => a + Object.keys(x.cells[d] || {}).length, 0);
+  return n ? { kind: x.kind, month: x.month, n } : undefined;
+}
+
+/**
+ * 적어 둔 칸을 다시 불러온다. 그사이 엑셀의 그 칸이 바뀌었으면(다른 분이 저장) 그 칸은 버린다(dropped):
+ * 모르고 덮어쓰지 않게. 이미 엑셀과 같아진 칸도 뺀다. kinds = 내가 정할 수 있는 지도(그 밖이면 불러오지 않음)
+ */
+export function restorePlanDraft(
+  store: IDraftStore | undefined,
+  key: string,
+  kinds: string[],
+  cur: (date: string, cell: string) => string
+): { kind: string; month: string; draft: PlanCells; n: number; dropped: number } | undefined {
+  const x = read(store, key);
+  if (!x || kinds.indexOf(x.kind) < 0) return undefined;
+  const draft: PlanCells = {};
+  let n = 0;
+  let dropped = 0;
+  for (const d of Object.keys(x.cells))
+    for (const k of Object.keys(x.cells[d] || {})) {
+      const c = x.cells[d][k];
+      if (!c || typeof c.v !== 'string') continue;
+      const now = cur(d, k);
+      if (now !== (c.base || '')) {
+        if (now !== c.v.trim()) dropped++;
+        continue;
+      }
+      if (c.v.trim() === now) continue;
+      (draft[d] = draft[d] || {})[k] = c.v;
+      n++;
+    }
+  if (!n && !dropped) return undefined;
+  return { kind: x.kind, month: x.month, draft, n, dropped };
+}
