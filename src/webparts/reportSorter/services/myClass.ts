@@ -5,6 +5,7 @@ import { IScheduleGrid, IScheduleRow, blockList, parseClassName, parseClassSlot,
 import { homonymBases, sameName, splitNameCell } from './names';
 import { sameStudentName, sameStudentNames, studentNameKey, studentNameKeys } from './studentName';
 import { splitClubCell } from './roster';
+import { fitEnd } from './dates';
 
 /**
  * 담임용 '우리 반'(1.65.0).
@@ -1037,14 +1038,13 @@ export function weekdayIndex(iso: string): number {
 /** 평일 수 한도 */
 export const MAX_ATTEND_DAYS = 14;
 
-/** from~to 사이 평일(YYYY-MM-DD), 최대 14일. 끝 날이 시작일보다 앞이면 둘을 바꿔 센다 */
+/**
+ * from~to 사이 평일(YYYY-MM-DD), 최대 14일.
+ * 끝 날이 시작일보다 앞이면 끝 날을 시작일과 같게 본다(예전처럼 둘을 조용히 바꿔 세지 않는다, 10회차)
+ */
 export function weekdaysBetween(from: string, to: string): string[] {
   const out: string[] = [];
-  if (to && from && to < from) {
-    const t = from;
-    from = to;
-    to = t;
-  }
+  to = fitEnd(from, to);
   const m1 = /^(\d{4})-(\d{2})-(\d{2})$/.exec(from);
   const m2 = /^(\d{4})-(\d{2})-(\d{2})$/.exec(to || from);
   if (!m1 || !m2) return out;

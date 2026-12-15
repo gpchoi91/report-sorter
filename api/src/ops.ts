@@ -25,7 +25,7 @@ import { IActivityMeta, IPlanItem, RECORD_AREAS, backupOriginals, buildPlan, not
 import { TrainingReminders } from '../../src/webparts/reportSorter/services/trainingRemind';
 import { DEFAULT_CONFIG, featureState } from '../../src/webparts/reportSorter/services/config';
 import { featureLabel } from '../../src/webparts/reportSorter/services/featureLabels';
-import { isoDate } from '../../src/webparts/reportSorter/services/dates';
+import { fitEnd, isoDate } from '../../src/webparts/reportSorter/services/dates';
 import { loadMeals, loadSchoolEvents } from '../../src/webparts/reportSorter/services/neis';
 import { ITeacher, clearTeacherCache, loadTeacherList, messageHtml, searchTeachers, teacherSource } from '../../src/webparts/reportSorter/services/teachers';
 import { sameStudentName, studentNameKey } from '../../src/webparts/reportSorter/services/studentName';
@@ -578,12 +578,13 @@ export const OPS: IOp[] = [
   },
   {
     name: 'school-events',
-    summary: '학사일정(NEIS). from~to, 없으면 오늘부터 2주',
+    summary: '학사일정(NEIS). from~to, 없으면 오늘부터 2주. to가 from보다 앞이면 to = from(그날 하루)',
     level: 'teacher',
     params: { from: { type: 'string', desc: 'YYYY-MM-DD' }, to: { type: 'string', desc: 'YYYY-MM-DD' } },
     run: async (ctx, a) => {
       const from = date(a, 'from');
-      const to = str(a, 'to') ? date(a, 'to') : isoDate(new Date(new Date(`${from}T00:00:00`).getTime() + 13 * 86400000));
+      // 끝이 시작보다 앞이면 끝 = 시작(앱 날짜 칸과 같은 규칙, 10회차). 빈 결과로 조용히 돌려주지 않는다
+      const to = str(a, 'to') ? fitEnd(from, date(a, 'to')) : isoDate(new Date(new Date(`${from}T00:00:00`).getTime() + 13 * 86400000));
       return { from, to, events: await loadSchoolEvents(neis(ctx), from, to) };
     }
   },

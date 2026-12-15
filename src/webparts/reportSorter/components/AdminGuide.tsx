@@ -202,7 +202,7 @@ const FLOW_EXPR: { k: string; where: string; v: string }[] = [
 ];
 
 const FLOW_TREE = `예약 알림 보내기
-├ ① 반복: 1주, 월~금, 서울, 6~18시, 0·10·20·30·40·50분  (설정: 동시성 1)
+├ ① 반복: 1주, 월~금, 서울, 0~23시(하루 종일), 0·10·20·30·40·50분  (설정: 동시성 1)
 ├ ② SharePoint 항목 가져오기: '예약 알림' 목록, 필터 = 오늘·안 보냄
 │    · 고급 옵션 › 상위 개수(Top Count) = 5000
 │    · 설정 › 페이지 매김 켜기, 임계값 = 5000  ← 안 켜면 100건만 읽어 나머지는 그날 안 감
@@ -266,7 +266,10 @@ export function AdminAutomation({ graph, config }: IProps): React.ReactElement {
         <b>&apos;예약 알림 보내기&apos;</b> 하나가 평일 10분마다 보낼 시간이 된 줄을 1:1 채팅이나 채널로 보냅니다.
       </p>
       <p className={styles.muted}>
-        흐름은 평일 6시부터 18시 50분까지만 돕니다. 그래서 오늘 알림은 18시 40분까지 건 것만 그날 가고, 토요 등교 같은 주말 당번의 당일 아침 알림은 앞 평일에 갑니다.
+        흐름은 평일 하루 종일(0시부터 23시 50분까지) 10분마다 돕니다. 그래서 오늘 알림은 23시 40분까지 건 것만 그날 가고, 토요 등교 같은 주말 당번의 당일 아침 알림은 앞 평일에 갑니다.
+      </p>
+      <p className={styles.muted}>
+        <b>할 일(이미 흐름을 만들어 둔 경우)</b>: 앱에서 예약 시간을 하루 종일(00:00~23:50) 고를 수 있게 바뀌었습니다. Power Automate에서 흐름 &apos;예약 알림 보내기&apos;를 열고 맨 위 <b>반복</b>의 <b>이 시간에</b>를 <b>0부터 23까지 모두</b> 고른 뒤 저장해 주세요. 예전처럼 6~18시로 두면 저녁·밤·새벽 시각으로 건 예약(예: 19:00, 05:30)은 흐름이 돌지 않아 가지 않습니다.
       </p>
       <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', margin: '6px 0' }}>
         <span>
@@ -338,7 +341,7 @@ export function AdminAutomation({ graph, config }: IProps): React.ReactElement {
             Teams <b>…(앱 더 보기) › Workflows</b> 또는 <code>make.powerautomate.com</code> › <b>만들기 › 예약된 클라우드 흐름</b>, 이름 <b>예약 알림 보내기</b>.
           </li>
           <li>
-            <b>반복</b>: 간격 1주, 요일 월~금, 표준 시간대 <b>(UTC+09:00) 서울</b>, 시간 <b>6~18</b> 모두, 분 <b>0, 10, 20, 30, 40, 50</b>. ⋯ › 설정 › <b>동시성 제어 켜기, 1</b>.
+            <b>반복</b>: 간격 1주, 요일 월~금, 표준 시간대 <b>(UTC+09:00) 서울</b>, 시간(이 시간에) <b>0~23</b> 모두(하루 종일), 분 <b>0, 10, 20, 30, 40, 50</b>. ⋯ › 설정 › <b>동시성 제어 켜기, 1</b>.
           </li>
           <li>
             <b>SharePoint › 항목 가져오기</b>: 사이트 {config.siteUrl}, 목록 &apos;{listState.name || REMIND_LIST}&apos;, 필터 쿼리 = 위 표의 필터 쿼리. 고급 옵션 › <b>상위 개수 5000</b>, ⋯ › 설정 ›{' '}

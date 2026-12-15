@@ -638,7 +638,7 @@ describe('2.4.x 2회차 인수인계: 1~2회차에 바뀐 내용이 체크리스
     const ch = all('channels');
     ['상위 개수 5000', '페이지 매김', 'NotifyDate', '감독배정표'].forEach((w) => expect(ch).toContain(w));
     const dp = all('dutyPlan');
-    expect(dp).toContain('6시 40분');
+    expect(dp).toContain('11시 40분');
     expect(dp).toContain('앞 평일');
     expect(all('features')).toContain('Microsoft Forms');
     expect(all('rooms')).toContain(`${MAX_AHEAD_DAYS}일`);

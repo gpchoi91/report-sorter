@@ -34,7 +34,7 @@ import { dutyManagerDenied, dutyManagerPending } from '../services/dutyPoolSync'
 import { useSchoolAccounts } from './useSchoolAccounts';
 import { ACCOUNTS_LOADING, ACCOUNTS_LOADING_MSG, ISchoolAccounts, accountsReady, denyMessage, managerDenyMsg, HOMONYM_ME_MSG, HOMONYM_SHARED_MSG, HOMONYM_TAG, IMyName, ISharedTo, ambiguousName, homonymMissingMsg, mineOf, sharedEmails, appTeacherNames, homonymKnown, myTeacherName, sameName } from '../services/names';
 import { featureLink } from '../services/enrollment';
-import { isoDate, isoMonth } from '../services/dates';
+import { fitEnd, isoDate, isoMonth } from '../services/dates';
 import { audit } from '../services/audit';
 import { saveBlob, XLSX_TYPE } from '../services/download';
 import {
@@ -2838,8 +2838,19 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
           <Segment items={myKinds.map((k) => ({ key: k.key, text: `${k.icon} ${k.short}` }))} value={kindKey} onChange={setKindKey} />
         )}
         <span className={styles.ccDate}>
-          <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} aria-label="시작 날짜" /> ~
-          <input type="date" value={to} onChange={(e) => setTo(e.target.value)} aria-label="끝 날짜" />
+          <input
+            type="date"
+            value={from}
+            onChange={(e) => {
+              // 시작을 끝보다 뒤로 바꾸면 끝도 시작과 같게(10회차)
+              const f = e.target.value;
+              setFrom(f);
+              setTo((t) => fitEnd(f, t));
+            }}
+            aria-label="시작 날짜"
+          />{' '}
+          ~
+          <input type="date" value={to} min={from || undefined} onChange={(e) => setTo(e.target.value)} onBlur={() => setTo((t) => fitEnd(from, t))} aria-label="끝 날짜" />
         </span>
         <button
           type="button"
@@ -2929,7 +2940,7 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
         <ul className={styles.muted} style={{ marginTop: 0, paddingLeft: 18 }}>
           <li>당번 날 며칠 전 평일 아침에 그날 당번 선생님께 1:1 채팅으로 안내가 갑니다.</li>
           <li>주말은 세지 않습니다(월요일 당번의 1일 전 = 금요일). 당번 날이 쉬는 날이면 알림을 걸지 않습니다.</li>
-          <li>알림 날이 오늘이면 저녁 6시 40분까지 건 알림은 곧(10분 안에) 가고, 그 뒤에 건 오늘 알림은 걸리지 않습니다.</li>
+          <li>알림 날이 오늘이면 밤 11시 40분까지 건 알림은 곧(10분 안에) 가고, 그 뒤에 건 오늘 알림은 걸리지 않습니다.</li>
         </ul>
         <details className={styles.muted} style={{ marginBottom: 6 }}>
           <summary>주말 당번·다시 예약할 때</summary>

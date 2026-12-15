@@ -146,12 +146,13 @@ describe('DutyReminders.replace(새 알림을 먼저 걸고 옛 알림을 지움
 
 describe('firstNotifyDay(오늘 알림을 걸 수 있는 시각, D-18)', () => {
   const at = (h: number, m: number): Date => new Date(2026, 11, 14, h, m);
-  it('아침 7시 20분이 지나도 저녁 6시 40분 전이면 오늘부터', () => {
+  it('아침 7시 20분이 지나도 밤 11시 40분 전이면 오늘부터(10회차: 흐름 0~23시)', () => {
     expect(firstNotifyDay('2026-12-14', at(7, 25))).toBe('2026-12-14');
-    expect(firstNotifyDay('2026-12-14', at(18, 39))).toBe('2026-12-14');
+    expect(firstNotifyDay('2026-12-14', at(18, 40))).toBe('2026-12-14');
+    expect(firstNotifyDay('2026-12-14', at(23, 39))).toBe('2026-12-14');
   });
-  it('저녁 6시 40분부터는 내일부터', () => {
-    expect(firstNotifyDay('2026-12-14', at(18, 40))).toBe('2026-12-15');
+  it('밤 11시 40분부터는 내일부터', () => {
+    expect(firstNotifyDay('2026-12-14', at(23, 40))).toBe('2026-12-15');
   });
 });
 

@@ -15,6 +15,7 @@ import { ITrainDept, ITrainPerson, ITrainState, ITraining, TITLE_MAX, checkTrain
 
 import { RecipientPicker, useSavedGroups } from './RecipientPicker';
 import { useSubjects } from './useSubjects';
+import { fitEnd } from '../services/dates';
 
 import { Sheet } from './Sheet';
 
@@ -337,14 +338,24 @@ export function TrainingEditor(p: { ctx: ICtx; depts: ITrainDept[]; dept: string
         <div className={styles.trDates}>
           <label>
             <span className={styles.trLabel}>시작일(선택)</span>
-            <input type="date" value={start} disabled={busy} onChange={(e) => setStart(e.target.value)} />
+            <input
+              type="date"
+              value={start}
+              disabled={busy}
+              onChange={(e) => {
+                // 시작일을 마감일보다 뒤로 바꾸면 마감일도 시작일로(10회차)
+                const v = e.target.value;
+                setStart(v);
+                setEnd((x) => fitEnd(v, x));
+              }}
+            />
           </label>
           <span className={styles.trDateSep} aria-hidden>
             ~
           </span>
           <label>
             <span className={styles.trLabel}>제출 마감일 *</span>
-            <input type="date" value={end} disabled={busy} onChange={(e) => setEnd(e.target.value)} />
+            <input type="date" value={end} min={start || undefined} disabled={busy} onChange={(e) => setEnd(e.target.value)} onBlur={() => setEnd((x) => fitEnd(start, x))} />
             <span className={styles.muted}>이날까지 연수증을 받습니다. 지나도 낼 수 있고 &apos;늦게&apos;로 표시됩니다.</span>
           </label>
         </div>

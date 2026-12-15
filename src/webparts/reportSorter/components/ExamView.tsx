@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Checkbox, ChoiceGroup, DefaultButton, Dropdown, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField } from '@fluentui/react';
+import { Checkbox, ChoiceGroup, DefaultButton, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { DEFAULT_CONFIG, IAppConfig, IAppData, IAppSettings, isAdmin, saveSettingsAs } from '../services/config';
 import { Graph, friendlyError } from '../services/graph';
@@ -30,6 +30,8 @@ import { attachmentId } from '../services/teachers';
 import { ChannelPicker } from './EnrollmentView';
 import { Guide } from './Guide';
 import { useConfirm } from './Confirm';
+import { TimePick } from './TimePick';
+import { canReserve, earliestReserve } from '../services/timePick';
 import { safeChatHtml } from './safeHtml';
 
 interface IProps {
@@ -46,23 +48,12 @@ type When = 'morning' | 'now' | 'none';
 const MESSAGE_MAX = 60000;
 const DEFAULT_TIME = '07:30';
 
-/** 고를 수 있는 예약 시간(흐름이 10분마다 돈다) */
-const TIMES: string[] = [];
-for (let h = 6; h <= 18; h++) for (let m = 0; m < 60; m += 10) TIMES.push(`${h < 10 ? '0' : ''}${h}:${m ? m : '00'}`);
 /** 시각은 24시간으로('07:30', '13:10') — 브라우저·언어에 따라 오전/오후가 섞이지 않게(2회차 D 낮음) */
 const timeLabel = (t: string): string => {
   const [h, m] = t.split(':').map(Number);
   return `${h < 10 ? '0' : ''}${h}:${m < 10 ? '0' : ''}${m}`;
 };
 
-/** 그 시각 10분 전까지만 예약을 걸 수 있다(흐름이 놓치지 않게) */
-function canReserve(date: string, time: string, today: string): boolean {
-  if (date > today) return true;
-  if (date < today) return false;
-  const d = new Date();
-  const [h, m] = time.split(':').map(Number);
-  return d.getHours() * 60 + d.getMinutes() < h * 60 + m - 10;
-}
 
 export function ExamView(props: IProps): React.ReactElement {
   const { data, graph, config } = props;
@@ -99,6 +90,8 @@ export function ExamView(props: IProps): React.ReactElement {
   const [busy, setBusy] = React.useState(false);
   const [result, setResult] = React.useState<{ ok: boolean; text: string } | undefined>();
   const today = isoDate();
+  // 시험 날이 오늘이면 지금 + 10분 뒤 시각부터 고를 수 있다(지난 시각은 고르지 못하게, 10회차)
+  const reserveMin = date === today ? earliestReserve() || '23:50' : undefined;
   const [listDate, setListDate] = React.useState(today);
   const [listVer, setListVer] = React.useState(0);
 
@@ -655,13 +648,9 @@ export function ExamView(props: IProps): React.ReactElement {
                 ]}
               />
               {personal === 'morning' && (
-                <Dropdown
-                  label="개인 채팅 예약 시간"
-                  selectedKey={personalTime}
-                  options={TIMES.map((t) => ({ key: t, text: timeLabel(t) }))}
-                  onChange={(_, o) => o && setPersonalTime(String(o.key))}
-                  styles={{ root: { width: 150, marginTop: 6 } }}
-                />
+                <div style={{ marginTop: 6 }}>
+                  <TimePick label="개인 채팅 예약 시간" value={personalTime} onChange={setPersonalTime} min={reserveMin} fallback={DEFAULT_TIME} />
+                </div>
               )}
             </div>
             <div>
@@ -676,13 +665,9 @@ export function ExamView(props: IProps): React.ReactElement {
                 ]}
               />
               {chWhen === 'morning' && (
-                <Dropdown
-                  label="채널 게시 예약 시간"
-                  selectedKey={chTime}
-                  options={TIMES.map((t) => ({ key: t, text: timeLabel(t) }))}
-                  onChange={(_, o) => o && setChTime(String(o.key))}
-                  styles={{ root: { width: 150, marginTop: 6 } }}
-                />
+                <div style={{ marginTop: 6 }}>
+                  <TimePick label="채널 게시 예약 시간" value={chTime} onChange={setChTime} min={reserveMin} fallback={DEFAULT_TIME} />
+                </div>
               )}
             </div>
           </div>
