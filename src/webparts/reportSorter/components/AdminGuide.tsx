@@ -15,8 +15,8 @@ import { GUARD_FIELDS_TEXT } from '../services/roleGuard';
 import { GRANT_FILE } from '../services/classFileLock';
 import { PHOTO_FOLDER } from '../services/studentPhotos';
 import { FORMAL_NAME_EXAMPLE } from '../services/studentName';
-import { LEGACY_PAGE_NOTE, TEAMS_TAB_NOTE } from '../services/yearChecklist';
-import { RUNNER_MARK_FILE } from '../services/graphRunner';
+import { LEGACY_PAGE_NOTE, RUNNER_REPREPARE_NOTE, TEAMS_TAB_NOTE } from '../services/yearChecklist';
+import { ROSTER_RUNBOOK_VERSION, RUNNER_MARK_FILE } from '../services/graphRunner';
 
 interface IProps {
   data: IAppData;
@@ -60,7 +60,7 @@ export function AdminFilesHelp({ data, graph, config }: IProps): React.ReactElem
           <li>
             <b>{FILE_LABEL.roster} &apos;{configSheet(config, 'student')}&apos; 시트</b>: 열 이름 <code>학번 · 학년 · 반 · 번호 · 이름 · MS 계정 · 센스쿨 계정 · 동아리 · 비고</code>. 전체 학생
             명단입니다. 학번은 글자로 적고, MS 계정·센스쿨 계정·동아리는 비워 두어도 됩니다(계정이 아직 없는 전입생, 동아리를 정하기 전). 한 학생이 두 동아리면 쉼표로 잇습니다.
-            수강 시트에 외국 정식 이름으로 적히는 학생은 비고에 <code>{FORMAL_NAME_EXAMPLE}</code>처럼 적으면 두 이름 가운데 하나만 같아도 같은 학생으로 봅니다(화면에는 학생 시트 이름). 정식 이름은 콜론 뒤 같은 줄에, 쉼표 없이(성과 이름 사이는 띄어쓰기) 적습니다. 정식 이름이 다른 학생 이름과 같으면 그 이름만 적힌 곳에서는 어느 학생인지 묻습니다.
+            수강 시트에 외국 정식 이름으로 적히는 학생은 비고에 <code>{FORMAL_NAME_EXAMPLE}</code>처럼 적으면 두 이름 가운데 하나만 같아도 같은 학생으로 봅니다(화면에는 학생 시트 이름). 정식 이름은 콜론 뒤 같은 줄에, 쉼표 없이(성과 이름 사이는 띄어쓰기) 적습니다(&apos;-&apos;·&apos;없음&apos;처럼 비어 있음을 뜻하는 값은 읽지 않음). 정식 이름이 다른 학생 이름과 같으면 그 이름만 적힌 곳에서는 어느 학생인지 묻습니다. 새 학년도 명단 바꾸기·다시 올리기 때 올린 비고에 정식 이름이 없으면 지금 시트의 같은 학생 정식 이름을 이어받고, 실행기 학생 명단 맞추기(v{ROSTER_RUNBOOK_VERSION}부터)와 API 학생 찾기도 같은 규칙을 씁니다(자세한 규칙은 새 학년도 체크리스트 &apos;학생 명단 바꾸기&apos; 항목).
             {(data.rosterWarnings || []).length > 0 && <div className={styles.badText}>이 파일에 알릴 것이 있습니다(이 화면 맨 위 노란 막대).</div>}
           </li>
           <li>
@@ -133,19 +133,19 @@ export function AdminFilesHelp({ data, graph, config }: IProps): React.ReactElem
         <ul>
           <li>
             사이트 주소와 보고서 최상위 폴더는 소스의 <code>src/webparts/reportSorter/services/config.ts</code>(DEFAULT_CONFIG)에 있습니다. 파일 위치·기능 켜기/끄기는 이 관리 화면에서 바꾸며 앱 설정 폴더의 &apos;편의 기능 설정.json&apos;에 저장됩니다.
-            SharePoint 앱(sppkg) 버전은 테넌트 속성 <code>ReportSorterConfig</code>로 덮어쓸 수 있습니다.
+            테넌트 속성 <code>ReportSorterConfig</code>는 예전 SharePoint 웹 파트(sppkg)만 읽고 Teams 앱·운영 웹 주소는 읽지 않으니, 사이트·폴더를 바꿀 때는 config.ts를 고쳐 배포합니다.
           </li>
           <li>
-            운영 배포는 웹 앱과 API만 올립니다(GitHub › Actions › &apos;운영 배포 / 되돌리기&apos;, 순서는 새 학년도 체크리스트 &apos;배포 권한 넘기기&apos; 항목). {TEAMS_TAB_NOTE} 올린 뒤 이 화면의
-            점검·정보에서 앱 버전을 확인합니다(선생님은 처음 화면 &apos;⚙️ 내 설정&apos; 창 맨 아래 작은 글씨로 봄). {LEGACY_PAGE_NOTE}
+            운영 배포는 웹 앱과 API만 올립니다(GitHub › Actions › &apos;운영 배포 / 되돌리기&apos;, 순서는 새 학년도 체크리스트 &apos;배포 권한 넘기기&apos; 항목). {TEAMS_TAB_NOTE} 올린 뒤 Teams를 완전히 닫았다 다시 열고(몇 분 걸릴 수 있음) 이 화면의
+            점검·정보에서 앱 버전을 확인합니다(선생님은 처음 화면 &apos;⚙️ 내 설정&apos; 창 맨 아래 작은 글씨로 봄). {RUNNER_REPREPARE_NOTE} {LEGACY_PAGE_NOTE}
           </li>
           <li>
             관리자·담당자 명단은 같은 폴더의 &apos;{ROLE_RECORD_FILE}&apos;에 따로 저장됩니다. &apos;편의 기능 설정.json&apos;에 남은 명단은 사본일 뿐 권한을 주지 않습니다. 앱은 기본 관리자(config.ts의 feedbackEmail, 지금{' '}
             {config.feedbackEmail || '없음'})가 저장한 버전부터 시작해 이미 믿은 관리자가 저장한 버전만 믿습니다. 담당자는 이 파일을 고칠 수 없어, 자기 명단을 넘기면 &apos;인수인계 요청&apos;으로 남고 관리자가
             담당자·권한 맨 위에서 &apos;반영&apos;합니다(관리자 명단 바꾸기는 요청으로 받지 않음). 요청한 분 이름 옆에는 설정 파일 버전 기록의 &apos;고친 사람&apos;과 견준 결과가 붙고, 견주기 전이거나 다른 분이 고친 요청이면 &apos;반영&apos;이 꺼집니다. 이 기록도 틀릴 수 있으니 반영 전에 요청한 분께 한 번 확인합니다(반영 직전에 앱이 한 번 더 보고, 그사이 요청 내용이 바뀌었거나 다른 분이 마지막으로 바꿨거나 다시 확인하지 못했으면 반영하지 않고 까닭을 알림. 그때는 앱을 다시 열거나 잠시 뒤 다시 누름). {GUARD_FIELDS_TEXT}도 이 파일로 보호됩니다(&apos;지금 값으로 보호 시작&apos;, 보호할 칸이 새로 생긴 버전(예: 지도 당번 선생님)을 올린 뒤에는 한 번 더 누름). &apos;명단 옮기기 확인&apos;으로 이 파일의 값을 받을 때 지금 설정보다 넓은 값과 확인되지 않은 링크는 받지 않고 &apos;⚠ 권한 명단 파일에 적혀 있었지만 받지 않은 값&apos;으로 보여 줍니다. 그래서 이 파일을 지우거나 이름·자리를 바꾸지 말고, 앱
             설정 문서 라이브러리의 버전 관리를 끄지 않습니다. 파일이 없거나 믿을 수 없으면 기본 관리자만 관리자가 되고, 기본 관리자가 담당자·권한에서 명단을 다시 저장합니다. 기본 관리자를 넘길 때는 ① 지금 기본 관리자가
-            &apos;다음 기본 관리자 정하기&apos; ② 새 분이 &apos;기본 관리자 인수 확인&apos; ③ 소스를 고쳐 다시 배포하고 실행기 자동 작업을 다시 저장 ④ 새 기본 관리자가 &apos;기본 관리자 넘기기가 끝났습니다&apos; 옆 &apos;명단 다시 저장&apos;을 누르는 순서를 지킵니다(그 뒤 &apos;넘기기 기록 지우기&apos;로 안내를 지움). ④를 누르면 앞 기본 관리자와 넘긴 날, 다음 기본 관리자를 정한 분이 권한 명단에 남아 다음 넘기기 뒤에도 끝난 날과 함께 유지되고, 넘기기 전에 남긴 연수증 &apos;확인&apos; 표시는 판정이 그대로입니다. 다음 기본 관리자를 예전 앱 버전에서 정해 앞 기본 관리자를 알 수 없으면 노란 막대로 알리고, 지난 버전 기록으로 짐작한 분이 있으면
-            &apos;앞 기본 관리자로 보이는 분&apos;과 &apos;앞 기본 관리자로 적기&apos; 단추를 보입니다(저절로 적지 않으니 맞을 때만 누름). 기본 관리자는 적어도 {ORIGIN_STALE_DAYS}일(약 4개월)마다, 늦어도 새 학년도 준비 때
+            &apos;다음 기본 관리자 정하기&apos; ② 새 분이 &apos;기본 관리자 인수 확인&apos; ③ 소스를 고쳐 다시 배포하고 실행기 자동 작업을 다시 저장 ④ 새 기본 관리자가 &apos;기본 관리자 넘기기가 끝났습니다&apos; 옆 &apos;명단 다시 저장&apos;을 누르는 순서를 지킵니다(그 뒤 &apos;넘기기 기록 지우기&apos;로 안내를 지움). ④를 누르면 앞 기본 관리자와 넘긴 날, 다음 기본 관리자를 정한 분이 권한 명단에 남아 다음 넘기기 뒤에도 끝난 날과 함께 유지되고, 넘기기 전에 남긴 연수증 &apos;확인&apos; 표시는 판정이 그대로입니다. 다음 기본 관리자를 예전 앱 버전에서 정해 앞 기본 관리자를 알 수 없으면 노란 막대로 알리고, 지난 버전 기록으로 짐작한 분(앞 기본 관리자로 보이는 분)이 있으면
+            같은 막대에 그분과 &apos;앞 기본 관리자로 적기&apos; 단추를 함께 보입니다(저절로 적지 않으니 맞을 때만 누름. &apos;넘기기 기록 지우기&apos;를 먼저 누르면 짐작한 분도 사라져 더는 적을 수 없음). 기본 관리자는 적어도 {ORIGIN_STALE_DAYS}일(약 4개월)마다, 늦어도 새 학년도 준비 때
             담당자·권한에서 명단을 한 번 다시 저장합니다(오래되면 &apos;명단 다시 저장&apos; 단추가 보임).
           </li>
           <li>

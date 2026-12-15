@@ -22,7 +22,7 @@ import { photoFor, rosterCheckOf, PhotoIndex } from './studentPhotos';
 import { identify, findTable, parseResponses } from './survey';
 import { studentsByName } from './enrollment';
 import { planSenColumn } from './midYear';
-import { DEPLOY_ORDER, TEAMS_TAB_NOTE, YEAR_STEPS } from './yearChecklist';
+import { DEPLOY_ORDER, FORMAL_NAME_RULES, TEAMS_TAB_NOTE, YEAR_STEPS } from './yearChecklist';
 import { handoverFacts } from './handoverDoc';
 
 const ROOT = path.join(__dirname, '../../../..');
@@ -230,7 +230,8 @@ describe('A 비고 적는 법 안내', () => {
     const step = YEAR_STEPS.find((s) => s.id === 'rosterStudents')!;
     expect(JSON.stringify(step.cautions)).toContain('정식 이름: MAPLE TESTNAME');
     const f = handoverFacts({ rootFolder: '보고서', feedbackEmail: 'boss@test.example', dataFolder: 'D', appRootFolder: 'R' });
-    expect(f.find((x) => x.label === '학생 정식 이름(외국 이름)')!.value).toBe(FORMAL_NAME_HOWTO);
+    // 9회차: 양식에 넣지 않는 나머지 규칙(FORMAL_NAME_RULES)을 뒤에 붙임
+    expect(f.find((x) => x.label === '학생 정식 이름(외국 이름)')!.value).toBe(`${FORMAL_NAME_HOWTO} ${FORMAL_NAME_RULES}`);
     expect(src('src/webparts/reportSorter/components/AdminGuide.tsx')).toContain('{FORMAL_NAME_EXAMPLE}');
   });
   it('수강 시트 이름을 비교하는 곳은 공통 함수를 쓴다(공백만 빼고 비교하던 옛 코드가 남지 않음)', () => {

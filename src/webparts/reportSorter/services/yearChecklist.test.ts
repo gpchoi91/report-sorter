@@ -18,10 +18,13 @@ import {
   progress,
   withRecord,
   yearRecords,
+  FORMAL_NAME_RULES,
   LEGACY_PAGE_NOTE,
-  RUNNER_MARK_NOTE
+  ROLLBACK_24_NOTE,
+  RUNNER_MARK_NOTE,
+  RUNNER_REPREPARE_NOTE
 } from './yearChecklist';
-import { RUNNER_DOWNGRADE_HEAD, RUNNER_MARK_FILE, cleanTaskConfig, runnerDowngradeText } from './graphRunner';
+import { ROSTER_RUNBOOK_VERSION, RUNNER_DOWNGRADE_HEAD, RUNNER_MARK_FAIL_LINE, RUNNER_MARK_FILE, cleanTaskConfig, runnerDowngradeText } from './graphRunner';
 import { LEGACY_EDIT_HEAD, legacyEditText } from './legacyWatch';
 import { FEATURE_TABS, featureTabs } from './guides';
 import { NEW_VERSION_TEXT, REQUIRED_SCOPES } from './version';
@@ -953,10 +956,12 @@ describe('2.4.x 4회차 인수인계: 4회차에 바뀐 내용이 체크리스�
     expect(ctx).toMatch(/maxWaitSec: 20,/);
     expect(ctx).toMatch(/throttleBudgetSec: 60/);
     const a = all('apiServer');
-    ['호출 하나 45초', '한 번 20초·모두 60초', '200초', '2분 안에', 'X-RS-Replayed: 1', '예전 키(메일 주소로 찾음)', '관리자·담당자 명단(권한 명단 파일)은 1분마다'].forEach((w) =>
+    ['호출 하나 45초', '한 번 20초·모두 60초', '200초', '2분 안에', 'X-RS-Replayed: 1', '메일 주소로 찾은 옛 키', '관리자·담당자 명단(권한 명단 파일)은 1분마다'].forEach((w) =>
       expect(a).toContain(w)
     );
-    expect(src('api/README.md')).toContain('예전 키(메일 주소로 찾음)');
+    // /setup '내 키' 화면 글(api/src/pages.ts)과 같은 말(9회차 R9U-8)
+    expect(src('api/src/pages.ts')).toContain('메일 주소로 찾은 옛 키');
+    expect(src('api/README.md')).toContain('`메일 주소로 찾은 옛 키`');
     expect(facts()).toContain('호출은 하나 45초');
   });
 
@@ -1336,5 +1341,65 @@ describe('8회차 인수인계: 8회차에 바뀐 동작이 체크리스트·인
     expect(fact('소스와 배포')).toContain('‘⚙️ 내 설정’ 창 맨 아래');
     expect(src('README.md')).toContain('`⚙️ 내 설정` 창 맨 아래');
     expect(src('src/webparts/reportSorter/services/version.ts')).toContain('`편의 기능 ${version}`');
+  });
+});
+
+describe('9회차 인수인계: 9회차에 바뀐 동작이 체크리스트·인수인계 문서·관리 안내·README에 있다', () => {
+  const ROOT = path.join(__dirname, '../../../..');
+  const src = (rel: string): string => fs.readFileSync(path.join(ROOT, rel), 'utf8');
+  const all = (id: string): string => {
+    const s = YEAR_STEPS.find((x) => x.id === id)!;
+    return [s.title, s.what, s.where, s.when || '', s.perms || '', ...(s.cautions || [])].join(' ');
+  };
+  const fact = (label: string): string =>
+    handoverFacts({ rootFolder: '보고서', feedbackEmail: 'boss@x.kr', dataFolder: 'D', appRootFolder: 'R' }).find((x) => x.label === label)!.value;
+  const guide = (): string => fs.readFileSync(path.join(COMPONENTS, 'AdminGuide.tsx'), 'utf8');
+
+  it('실행기 v24: 배포 뒤 다시 준비하기 한 번, 학생 명단 맞추기가 정식 이름을 봄', () => {
+    expect(RUNNER_REPREPARE_NOTE).toContain(`이 버전은 v${GRAPH_RUNBOOK_VERSION}`);
+    expect(RUNNER_REPREPARE_NOTE).toContain('‘자동 작업 다시 준비하기’를 한 번');
+    expect(RUNNER_REPREPARE_NOTE).toContain(`v${ROSTER_RUNBOOK_VERSION}부터 학생 명단 맞추기가 학생 시트 비고의 정식 이름`);
+    expect(all('deploy')).toContain(RUNNER_REPREPARE_NOTE);
+    expect(fact('소스와 배포')).toContain(RUNNER_REPREPARE_NOTE);
+    expect(guide()).toContain('{RUNNER_REPREPARE_NOTE}');
+    expect(all('runnerTasks')).toContain('전출이면 그 줄을 빼고 전입이면 줄을 하나 더 넣지 않으며');
+    expect(src('README.md')).toContain('`자동 작업 다시 준비하기`를 한 번 누릅니다');
+  });
+
+  it('정식 이름 규칙: 같은 줄·버리는 값·쉼표·모호·이어받기·API를 체크리스트·인수인계가 같은 글로', () => {
+    ["'-'·'없음'", 'LIAN, ZHIXUN', '확인을 묻습니다', '낱말 단위', '같은 학년도 다시 올리기', '이어받지 않습니다', 'formalName', '409'].forEach((w) =>
+      expect(FORMAL_NAME_RULES).toContain(w)
+    );
+    // 미리 보기 글(newYear.formalCarryText)과 같은 말
+    expect(src('src/webparts/reportSorter/services/newYear.ts')).toContain('같은 학생을 확실히 찾지 못해 이어받지 않습니다');
+    expect(all('rosterStudents')).toContain(FORMAL_NAME_RULES);
+    expect(all('rosterStudents')).not.toContain("'정식 이름을 이어받지 않습니다'");
+    expect(fact('학생 정식 이름(외국 이름)')).toContain(FORMAL_NAME_RULES);
+    expect(guide()).toContain('&apos;없음&apos;처럼 비어 있음을 뜻하는 값은 읽지 않음');
+    expect(src('README.md')).toContain('## 학생 정식 이름');
+    expect(src('api/README.md')).toContain('`formalName`');
+  });
+
+  it('배포 확인·되돌리기: 웹·API 두 실행, 2.4.0은 정식 이름을 모름', () => {
+    const md = src('README.md');
+    expect(md).toContain('웹(`Deploy web version to GitHub Pages`)과 API(`API 서버(피클 연결)`)');
+    expect(md).not.toContain('두 실행(운영 배포·API 서버)');
+    expect(md).toContain('다시 배포하지 말고');
+    expect(ROLLBACK_24_NOTE).toContain('2.4.0(웹·API)은 학생 시트 비고의 정식 이름을 모릅니다');
+    expect(ROLLBACK_24_NOTE).toContain('v23으로 내려감');
+    expect(guide()).toContain('Teams를 완전히 닫았다 다시 열고');
+    expect(guide()).not.toContain('SharePoint 앱(sppkg) 버전은 테넌트 속성');
+  });
+
+  it('실행기 빨간 막대·준비 기록 실패, 기본 관리자 막대 하나', () => {
+    expect(RUNNER_MARK_FAIL_LINE).toContain('실행기 준비 기록');
+    expect(RUNNER_MARK_NOTE).toContain('실행기 준비 기록을 적지 못했다는 말이 붙으니');
+    expect(RUNNER_MARK_NOTE).toContain('②③은 ‘켜기/끄기·요일·시각 저장’만 다시 눌러도');
+    [all('handover'), fact('기본 관리자(잠김 대비)'), guide()].forEach((t) => {
+      expect(t).toMatch(/넘기기 기록 지우기.{0,6}를 먼저 누르면 짐작한 분도/);
+    });
+    [all('handover'), fact('기본 관리자(잠김 대비)')].forEach((t) => expect(t).toContain('지난 버전으로 짐작한 분이 있습니다: 이름(메일)'));
+    expect(src('src/webparts/reportSorter/components/AdminRoles.tsx')).toContain('권한 명단 파일의 지난 버전으로 짐작한 분이 있습니다: ');
+    expect(all('handover') + fact('폴더 권한')).toMatch(/지워지거나 다시 만들어졌으면 모든 학년도를 끝까지 맞출 때/);
   });
 });
