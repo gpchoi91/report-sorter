@@ -220,7 +220,8 @@ describe('C1 팀즈 단체 채팅 열기', () => {
   it('단추: 하나면 "팀즈 단체 채팅 열기", 나누면 1/2·2/2. Teams 안에서는 가짜 openLink로 딥링크를 연다', async () => {
     await mount(<GroupChatButtons emails={[mail(1), mail(2)]} />);
     const btns = Array.from(host.querySelectorAll('a'));
-    expect(btns.map((b) => b.textContent)).toEqual(['팀즈 단체 채팅 열기']);
+    // 12회차 g2(R12U-9): 바깥(팀즈 채팅 화면)으로 가는 단추라 끝에 ↗
+    expect(btns.map((b) => b.textContent)).toEqual(['팀즈 단체 채팅 열기 ↗']);
     expect(btns[0].getAttribute('target')).toBe('_blank');
     const seen: string[] = [];
     setHostLinkOpener(async (u) => {
@@ -236,12 +237,13 @@ describe('C1 팀즈 단체 채팅 열기', () => {
     await mount(<GroupChatButtons emails={Array.from({ length: 150 }, (_, i) => mail(i + 1))} />);
     const parts = Array.from(host.querySelectorAll('a'));
     expect(parts.length).toBeGreaterThan(1);
-    expect(parts[0].textContent).toMatch(/^단체 채팅 1\/\d+ \(\d+명\)$/);
+    expect(parts[0].textContent).toMatch(/^단체 채팅 1\/\d+ \(\d+명\) ↗$/);
   });
   it('분반 명단(CourseDetail)에 두 단추', () => {
     const src = read('components/LookupView.tsx');
-    expect(src).toContain('<GroupChatButtons emails={allMails} me={myMail} topic={name} />');
-    expect(src).toContain('<TeamAddButton graph={props.graph} emails={allMails} myId={props.me.id} title={name} blocked={props.blocked} />');
+    // 12회차 g2: 내 수업 분반에만(R12U-1), 사용 기록 key·전출 수(R12C-7·R12F-10)
+    expect(src).toContain('{props.mine && <GroupChatButtons emails={allMails} me={myMail} topic={name} />}');
+    expect(src).toContain('<TeamAddButton graph={props.graph} emails={allMails} myId={props.me.id} title={name} blocked={props.blocked} feature="lookup" gone={gone} />');
   });
 });
 
@@ -282,7 +284,7 @@ function fakeGraph(o: { ownedFails?: boolean; addFail?: (body: unknown, path: st
       return { value: [{ id: 'T1' }, { id: 't3' }, { id: 'other-group' }] };
     }
     // 11회차 g4: 팀 종류(수업 팀) 확인
-    const sp = /^\/teams\/(t\d)\?\$select=id,displayName,specialization$/.exec(p);
+    const sp = /^\/teams\/(t\d)\?\$select=id,displayName,specialization,isArchived$/.exec(p);
     if (sp) return { id: sp[1], specialization: 'educationClass' };
     const f = /^\/teams\/(t\d)\/members\?\$filter=/.exec(p);
     if (f) return { value: [{ roles: f[1] === 't2' ? [] : ['owner'] }] };
@@ -339,15 +341,19 @@ describe('C2 팀에 구성원 넣기: 서비스', () => {
       'user@odata.bind': `https://graph.microsoft.com/v1.0/users('${mail(1)}')`
     });
     expect(adds.every((c) => c.scopes === TEAM_MEMBER_SCOPES)).toBe(true);
-    expect(r).toEqual({ ok: 45, failed: [], stopped: false });
+    expect(r).toEqual({ ok: 45, already: 0, failed: [], stopped: false });
     expect(prog).toEqual([20, 40, 45]);
-    expect(resultLine(r)).toBe('성공 45명 · 실패 0명');
+    expect(resultLine(r)).toBe('성공 45명');
   });
   it('한 명씩 오류가 오면 그 학생만 실패와 까닭', async () => {
+    // 12회차 g2(R12C-9): 결과는 순서로 맞추지 않고, 오류가 있으면 그 묶음을 한 명씩 다시(앞 요청으로 들어간 학생은 '이미 있음' → 성공)
     const { g } = fakeGraph({
-      addFail: (body) => ({
-        value: (body as { values: unknown[] }).values.map((_, i) => ({ error: i === 1 ? { code: 'NotFound', message: 'x' } : null }))
-      })
+      addFail: (body, p) => {
+        if (/\/add$/.test(p))
+          return { value: (body as { values: unknown[] }).values.map((_, i) => ({ error: i === 1 ? { code: 'NotFound', message: 'x' } : null })) };
+        if ((body as Record<string, string>)['user@odata.bind'].indexOf(mail(2)) >= 0) throw new GraphError(404, 'Not found', 'NotFound');
+        throw new GraphError(409, 'already a member', 'Conflict');
+      }
     });
     const r = await addTeamMembers(g as never, 't1', [mail(1), mail(2), mail(3)], []);
     expect(r.ok).toBe(2);
@@ -388,7 +394,7 @@ describe('C2 팀에 구성원 넣기: 서비스', () => {
     expect(isTeamPermError({ message: '관리자 동의가 필요한 권한이 있습니다. 관리자에게 알려 주세요.' })).toBe(true);
     expect(isTeamPermError(new GraphError(404, 'x'))).toBe(false);
     const t = teamErrorText(new GraphError(403, 'Forbidden'));
-    expect(t).toContain('학교 관리자가 승인해야 합니다');
+    expect(t).toContain('관리자 동의를 아직 하지 않았거나');
     expect(t).toContain('TeamMember.ReadWrite.All');
     expect(t).toContain("'관리자 동의 허용'");
   });
@@ -425,7 +431,7 @@ describe('C2 팀에 구성원 넣기: 창', () => {
     const { g, order } = fakeGraph();
     const logs = [jest.spyOn(console, 'log'), jest.spyOn(console, 'info'), jest.spyOn(console, 'warn'), jest.spyOn(console, 'error')];
     const emails = [mail(1), mail(2), undefined, mail(3)];
-    await mount(<TeamAddButton graph={g as never} emails={emails} myId="me-id" title="물리학 (2-3)" blocked={[]} />);
+    await mount(<TeamAddButton graph={g as never} emails={emails} myId="me-id" title="물리학 (2-3)" blocked={[]} feature="lookup" />);
     const btn = Array.from(host.querySelectorAll('button')).find((b) => b.textContent === '팀에 구성원 넣기')!;
     await act(async () => {
       btn.click();
@@ -444,21 +450,21 @@ describe('C2 팀에 구성원 넣기: 창', () => {
       addBtn.click();
     });
     await flush();
-    expect(body()).toContain('성공 2명 · 실패 0명');
+    expect(body()).toContain('성공 2명');
     // 학생 계정은 콘솔에 남기지 않는다
     for (const s of logs) for (const c of s.mock.calls) expect(JSON.stringify(c)).not.toContain('school.example');
   });
 
   it('권한이 없으면 창에 관리자 동의 안내', async () => {
     const { g } = fakeGraph({ deny: true });
-    await mount(<TeamAddButton graph={g as never} emails={[mail(1)]} myId="me-id" title="물리학 (2-3)" blocked={[]} />);
+    await mount(<TeamAddButton graph={g as never} emails={[mail(1)]} myId="me-id" title="물리학 (2-3)" blocked={[]} feature="lookup" />);
     await act(async () => {
       Array.from(host.querySelectorAll('button'))
         .find((b) => b.textContent === '팀에 구성원 넣기')!
         .click();
     });
     await flush();
-    expect(document.body.textContent).toContain('학교 관리자가 승인해야 합니다');
+    expect(document.body.textContent).toContain('관리자 동의를 아직 하지 않았거나');
     expect(document.body.textContent).toContain('TeamMember.ReadWrite.All');
   });
 });

@@ -464,7 +464,9 @@ a.navBtn { display: inline-block; text-decoration: none; line-height: normal; }
   background: var(--rs-card); color: var(--rs-text) !important; text-decoration: none; font-weight: 600;
   box-shadow: var(--rs-shadow);
   border: 1px solid var(--rs-border);
-  &:hover { border-color: var(--rs-accent); }
+  &:hover:not(:disabled):not([aria-disabled='true']) { border-color: var(--rs-accent); }
+  /* 꺼진 단추는 꺼진 모양으로(R12U-16) */
+  &:disabled, &[aria-disabled='true'] { opacity: .5; cursor: default; box-shadow: none; }
 }
 
 .roleCard {

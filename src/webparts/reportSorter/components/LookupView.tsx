@@ -754,7 +754,16 @@ function CourseTab(props: {
               <p>왼쪽에서 수업을 고르면 수강 학생 명단이 나옵니다.</p>
             </div>
           ) : (
-            <CourseDetail c={sel} openStudent={props.openStudent} openClass={props.openClass} copy={props.copy} graph={props.graph} me={props.me} blocked={props.blocked} />
+            <CourseDetail
+              c={sel}
+              mine={props.myCourses.some((x) => x.key === sel.key)}
+              openStudent={props.openStudent}
+              openClass={props.openClass}
+              copy={props.copy}
+              graph={props.graph}
+              me={props.me}
+              blocked={props.blocked}
+            />
           )}
         </div>
       </div>
@@ -762,8 +771,11 @@ function CourseTab(props: {
   );
 }
 
-function CourseDetail(props: {
+/** 분반 한 개의 명단(시험에서도 그림) */
+export function CourseDetail(props: {
   c: ICourse;
+  /** 내 수업 분반인지(myCourses와 같은 판정 mineOf). 단체 채팅·팀에 구성원 넣기는 내 수업에만(R12U-1·R12F-8·R12C-8) */
+  mine: boolean;
   openStudent: (s: ITTStudent) => void;
   openClass: (g: number, c: number) => void;
   copy: (title: string, text: string, done: string) => Promise<void>;
@@ -773,8 +785,10 @@ function CourseDetail(props: {
 }): React.ReactElement {
   const { c } = props;
   const emails = c.students.filter((s) => s.email).map((s) => s.email!);
-  // 팀즈 단체 채팅·팀에 구성원 넣기(11회차 g3): 빈 계정 줄도 넘겨 몇 명 뺐는지 알린다
-  const allMails = React.useMemo(() => c.students.map((s) => s.email), [c]);
+  // 팀즈 단체 채팅·팀에 구성원 넣기(11회차 g3): 빈 계정 줄도 넘겨 몇 명 뺐는지 알린다.
+  // 학생 명단에 없는 학생(전출 등)은 'MS 계정 없음'과 따로 세어 뺀다(R12F-10)
+  const allMails = React.useMemo(() => c.students.filter((s) => !s.noRoster).map((s) => s.email), [c]);
+  const gone = c.students.length - allMails.length;
   const myMail = props.me ? props.me.mail || props.me.userPrincipalName : undefined;
   // 센스쿨 계정: 한 학생이라도 있을 때만 열과 복사 단추를 둔다
   const anySen = showSenColumn(c.students);
@@ -826,11 +840,19 @@ function CourseDetail(props: {
             }
           />
           {senCp && <DefaultButton iconProps={{ iconName: 'Copy' }} text="센스쿨 계정 복사" onClick={() => props.copy(`${name} 센스쿨 계정`, senCp.text, senCp.done)} />}
-          <GroupChatButtons emails={allMails} me={myMail} topic={name} />
-          {props.graph && props.me && props.me.id && emails.length > 0 && <TeamAddButton graph={props.graph} emails={allMails} myId={props.me.id} title={name} blocked={props.blocked} />}
+          {props.mine && <GroupChatButtons emails={allMails} me={myMail} topic={name} />}
+          {props.mine && props.graph && props.me && props.me.id && allMails.some((x) => !!x) && (
+            <TeamAddButton graph={props.graph} emails={allMails} myId={props.me.id} title={name} blocked={props.blocked} feature="lookup" gone={gone} />
+          )}
         </div>
       </div>
-      <GroupChatNote emails={allMails} me={myMail} topic={name} />
+      {props.mine ? (
+        <GroupChatNote emails={allMails} me={myMail} topic={name} gone={gone} />
+      ) : (
+        <p className={styles.muted} data-not-mine="1">
+          팀즈 단체 채팅·팀에 구성원 넣기는 선생님 수업 분반에서만 쓸 수 있습니다.
+        </p>
+      )}
       <div className={styles.classMix}>
         {Object.keys(byClass)
           .map(Number)
