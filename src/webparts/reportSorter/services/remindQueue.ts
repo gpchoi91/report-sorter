@@ -1,7 +1,7 @@
 import { IAppConfig } from './config';
 import { findRemindList } from './remindList';
 import { Graph, GraphError, isStatus } from './graph';
-import { CancelResult, IRowExpect, cancelRow, ifMatchCall, outcomeUnknown, readRowNow, rowNowState, sameEtag } from './dutyRemind';
+import { CancelResult, IRowExpect, KEPT_SHORT, KeptWhy, cancelRow, ifMatchCall, outcomeUnknown, pauseBeforeReread, readRowNow, rowNowState, sameEtag } from './dutyRemind';
 import { htmlToText, noticeLines } from './today';
 import { isExamTitle } from './examProctor';
 import { QUIET_SENT_AT, gaveUp } from './remindLog';
@@ -113,8 +113,41 @@ export const UPDATE_SENT_MSG = "그사이 자동 보내기가 앞 알림을 보�
 export const UPDATE_CHANGED_MSG = "그사이 다른 화면에서 이 알림이 바뀌어 고치지 않았습니다(아직 가지 않았습니다). '다시 시도'해 주세요.";
 /** 지우려던 알림을 지우지 못함(아직 갈 수 있음, R13C-1). 문장으로 따로 쓸 때 */
 export const REMOVE_KEPT_MSG = '그사이 바뀌어 지우지 못했습니다. 아직 갈 수 있으니 다시 지워 주세요';
-/** 같은 뜻의 괄호 안 짧은 판(R14U-3): '지우지 못한 알림(아직 갈 수 있음): 김OO(그사이 바뀜)'처럼 앞말과 겹치지 않게 */
-export const REMOVE_KEPT_SHORT = '그사이 바뀜';
+/**
+ * 같은 뜻의 괄호 안 짧은 판(R14U-3): '지우지 못한 알림(아직 갈 수 있음): 김OO(그사이 바뀜)'처럼 앞말과 겹치지 않게.
+ * 까닭이 셋으로 나뉘어(R15U-5) 이것은 '그사이 바뀜'(changed) 판이다. 화면은 KEPT_SHORT[까닭]을 쓴다
+ */
+export const REMOVE_KEPT_SHORT = KEPT_SHORT.changed;
+export { KEPT_SHORT };
+
+/** 괄호 안에 넣을 까닭 글의 끝 마침표를 뗀다(R15U-4: '…주세요.).'처럼 문장부호가 겹치지 않게) */
+export const noEndDot = (t: string): string => (t || '').trim().replace(/[.。]+\s*$/, '');
+
+/** 지우지 못한 알림 한 줄(R15U-4·R15U-5): 누구(이름·날짜), 까닭, 예외로 끝났으면 그 글 */
+export interface INotRemoved {
+  who: string;
+  why: KeptWhy;
+  err?: string;
+}
+
+/**
+ * 지우지 못한 알림을 두 무리로(R15U-4): 아직 갈 수 있는 알림(그사이 바뀜·다른 화면이 바꾸는 중, 이름 뒤 괄호에 까닭)과
+ * 지웠는지 확인하지 못한 알림(예외·결과 모름: 실제로는 지워졌을 수도 있어 '아직 갈 수 있음'으로 단정하지 않음, 까닭 글은 한 번만).
+ * 문장은 화면마다 붙인다
+ */
+export function notRemovedGroups(list: INotRemoved[]): { kept: number; keptNames: string; unread: number; unreadNames: string } {
+  const kept = list.filter((x) => x.why !== 'unread');
+  const unread = list.filter((x) => x.why === 'unread');
+  const errs = unread
+    .map((x) => noEndDot(x.err || ''))
+    .filter((v, i, a) => !!v && a.indexOf(v) === i);
+  return {
+    kept: kept.length,
+    keptNames: kept.map((x) => `${x.who}(${KEPT_SHORT[x.why]})`).join(', '),
+    unread: unread.length,
+    unreadNames: unread.map((x) => x.who).join(', ') + (errs.length ? `(${errs.join(' / ')})` : '')
+  };
+}
 
 export class RemindQueue {
   private ref: { siteId: string; listId: string; webUrl: string } | undefined;
@@ -186,26 +219,34 @@ export class RemindQueue {
    *  - 보냄: '다시 시도하면 새 알림으로 건다'는 오류(화면은 그분을 실패로 보이고 다시 시도로 새로 건다)
    *  - 아직 안 감이고 내용(before = 읽을 때의 Message)이 그대로면(흐름이 실패 표시만 고침) 새 판으로 한 번 더 고친다
    *  - 그 밖(다른 화면이 내용을 바꿈·바꾸는 중): '그사이 바뀌어 고치지 않았다, 다시 시도해 달라'는 오류
-   * 결과를 모르는 실패(5xx·끊김·시간 초과, R14C-1)는 다시 읽어: 판이 그대로면 닿지 않은 것이라 다시 고치고, 이미 새 내용이면 고친 것으로 본다.
-   * 다시 읽지 못하면 처음 오류를 그대로 던진다
+   * 결과를 모르는 실패(5xx·끊김·시간 초과, R14C-1)는 잠깐 쉬고 다시 읽어: 판이 그대로면 닿지 않은 것이라 다시 고치고, 이미 새 내용이면 고친 것으로 본다.
+   * 그 뒤 다시 고치기가 412여도 앞 고치기가 늦게 적용됐을 수 있어(R15C-1) 새 내용이 들어 있으면 고친 것으로 본다('그사이 바뀜'으로 잘못 알리지 않게).
+   * 다시 읽지 못하면 처음 오류를 그대로 던진다. 결과 모름만 이어지면 그 오류를 던진다(R15C-2)
    */
   public async update(id: string, fields: Record<string, unknown>, etag?: string, before?: string): Promise<void> {
     const l = await this.list();
     if (!l) throw new Error('예약 알림 목록을 찾지 못했습니다.');
     const item = `/sites/${l.siteId}/lists/${l.listId}/items/${id}`;
     let tag = etag;
+    /** 앞 바퀴의 고치기가 결과를 모르게 끝남(R15C-1) */
+    let mayHave = false;
+    let lastUnknown: unknown;
     for (let i = 0; i < 3; i++) {
       let unknown: unknown;
       try {
         await ifMatchCall(this.graph, item, tag, (h, o) => this.graph.call('PATCH', `${item}/fields`, fields, h, undefined, undefined, o));
         return;
       } catch (e) {
-        if (tag && outcomeUnknown(e)) unknown = e;
-        else {
+        if (tag && outcomeUnknown(e)) {
+          unknown = e;
+          mayHave = true;
+        } else {
           if (!tag || !(isStatus(e, 412) || isStatus(e, 404))) throw e;
           if (isStatus(e, 404)) throw new GraphError(412, UPDATE_SENT_MSG);
         }
       }
+      lastUnknown = unknown;
+      if (unknown) await pauseBeforeReread();
       let now: Awaited<ReturnType<typeof readRowNow>>;
       try {
         now = await readRowNow(this.graph, item);
@@ -214,24 +255,26 @@ export class RemindQueue {
         throw new GraphError(412, UPDATE_CHANGED_MSG);
       }
       if (now === 'gone') throw new GraphError(412, UPDATE_SENT_MSG);
-      if (unknown) {
-        // 판이 그대로면 고치기가 닿지 않았다: 같은 판으로 다시. 판이 바뀌었고 새 내용이 들어 있으면 내가 고친 것
-        // (그 뒤 흐름이 새 내용으로 보냈어도 고친 것)
-        if (sameEtag(now.etag, tag)) continue;
-        if (typeof fields.Message === 'string' && now.message === fields.Message && rowNowState(now) !== 'claimed') return;
-      }
+      // 판이 그대로면 고치기가 닿지 않았다: 같은 판으로 다시
+      if (unknown && sameEtag(now.etag, tag)) continue;
+      lastUnknown = undefined;
+      // 앞 고치기가 늦게라도 닿았을 수 있으면, 새 내용이 들어 있을 때 내가 고친 것(그 뒤 흐름이 새 내용으로 보냈어도 고친 것)
+      if (mayHave && typeof fields.Message === 'string' && now.message === fields.Message && rowNowState(now) !== 'claimed') return;
       const st = rowNowState(now);
       if (st === 'sent') throw new GraphError(412, UPDATE_SENT_MSG);
       if (st === 'claimed' || !now.etag || before === undefined || (now.message || '') !== before) throw new GraphError(412, UPDATE_CHANGED_MSG);
+      // 판이 바뀌었고 새 내용이 아니다: 앞 고치기(옛 판)는 더는 적용될 수 없다
+      mayHave = false;
       tag = now.etag;
     }
+    if (lastUnknown) throw lastUnknown;
     throw new GraphError(412, UPDATE_CHANGED_MSG);
   }
 
   /**
    * 지우기(R13C-1). 읽은 판(etag)을 주면 If-Match로 걸고, 412면 다시 읽어
    * 흐름이 보냈으면 'sent'(보낸 기록은 지우지 않음: 옛 내용은 이미 갔다), 아직 안 갔으면(실패 횟수만 올라감) 새 판으로 다시 지운다.
-   * 그래도 못 지우면 'kept'(아직 갈 수 있음: 화면이 '지우지 못함'으로 알린다). 이미 없으면(흐름·다른 담당자가 먼저 지움) 'removed'
+   * 그래도 못 지우면 까닭('changed'·'busy'·'unread', 아직 갈 수 있음: 화면이 KEPT_SHORT로 알린다). 이미 없으면(흐름·다른 담당자가 먼저 지움) 'removed'
    */
   public async remove(id: string, etag?: string, expect?: IRowExpect): Promise<CancelResult> {
     const l = await this.list();

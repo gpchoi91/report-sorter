@@ -343,11 +343,11 @@ describe('R12C-10 If-Match(판) 걸기', () => {
     });
     await expect(queue(c412).update('7', { Message: '새' }, '"e,1"')).rejects.toMatchObject({ status: 412 });
   });
-  it("수업 변경 RemindQueue.remove: 412이고 다시 읽기도 못 하면 지우지 않고 'kept'(13회차: 성공으로 삼키지 않음)", async () => {
+  it("수업 변경 RemindQueue.remove: 412이고 다시 읽기도 못 하면 지우지 않고 'unread'(13회차: 성공으로 삼키지 않음, 15회차: 까닭 '확인하지 못함')", async () => {
     const c412 = jest.fn(async () => {
       throw err(412);
     });
-    await expect(queue(c412).remove('7', '"e,1"')).resolves.toBe('kept');
+    await expect(queue(c412).remove('7', '"e,1"')).resolves.toBe('unread');
     expect(c412.mock.calls.filter((c) => (c as unknown[])[0] === 'DELETE')).toHaveLength(1);
   });
 });

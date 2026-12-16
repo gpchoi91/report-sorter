@@ -1,4 +1,4 @@
-import { Graph, IDriveItem, isStatus } from './graph';
+import { Graph, IDriveItem, isStatus, outcomeUnknown, readbackSleep } from './graph';
 import { IStoreLocation, writeJson } from './store';
 import { IAppSettings, IPerson, roleStatus, trustedSettingsNow, wasInRoleAt } from './config';
 import { IPastOrigin, IRoleOrigin, IRoleRecord, IRoleVersion, IRoles, parseRoleRecord, roleRecordPath, trustRoles, userIdOf } from './adminRecord';
@@ -1163,18 +1163,28 @@ export class TrainingStore {
    */
   public async patch(ref: Pick<ITraining, 'id' | 'year'>, fn: (latest: ITraining) => ITraining | undefined): Promise<ITrainState> {
     const rel = `${this.yearDir(ref.year)}/${ref.id}/${META}`;
+    /** 앞 저장이 결과를 모르게 끝남(R15C-4): 늦게라도 들어갔으면 fn을 한 번 더 적용하지 않는다(첨부가 두 번 붙지 않게) */
+    let pending: string | undefined;
+    let lastUnknown: unknown;
     for (let attempt = 0; attempt < 5; attempt++) {
       const meta = await this.item(rel);
       if (!meta) throw goneError();
       const cur = await this.reload(ref);
       if (!cur) throw goneError();
+      if (pending !== undefined && JSON.stringify(cur.t) === pending) {
+        this.drop(ref.year);
+        return cur;
+      }
       const next = fn(cur.t);
       if (!next) return cur;
       try {
         let guarded = !!meta.eTag;
         if (guarded)
           try {
-            await this.graph.call('PUT', `/drives/${this.loc.driveId}/items/${meta.id}/content`, jsonBuf(next), { 'If-Match': meta.eTag as string });
+            // 판을 건 저장은 저절로 다시 보내지 않는다(R15C-4: 들어간 뒤 502면 다시 보낸 저장이 412가 되어 fn을 두 번 적용)
+            await this.graph.call('PUT', `/drives/${this.loc.driveId}/items/${meta.id}/content`, jsonBuf(next), { 'If-Match': meta.eTag as string }, undefined, undefined, {
+              noRetry: true
+            });
           } catch (e) {
             if (!isStatus(e, 400)) throw e;
             guarded = false;
@@ -1183,13 +1193,21 @@ export class TrainingStore {
         this.drop(ref.year);
         return { ...cur, t: next };
       } catch (e) {
+        if (meta.eTag && outcomeUnknown(e)) {
+          pending = JSON.stringify(next);
+          lastUnknown = e;
+          await readbackSleep(0);
+          continue;
+        }
         if (isStatus(e, 412)) {
+          lastUnknown = undefined;
           await new Promise((resolve) => setTimeout(resolve, 100 + Math.random() * 300));
           continue;
         }
         throw e;
       }
     }
+    if (lastUnknown) throw lastUnknown;
     throw new Error('다른 화면에서 같은 연수를 동시에 고치고 있습니다. 잠시 뒤 다시 해 주세요.');
   }
 

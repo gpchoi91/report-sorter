@@ -23,8 +23,7 @@ import {
   examTitle,
   parseExamSheets
 } from '../services/examProctor';
-import { ExamSender, stuckSentNow, IExamItem, dueSoon, examChannelStopText, examRowWho, examTargets, madeNewRow, replaceOldRows } from '../services/examSend';
-import { claimedItem } from '../services/dutyRemind';
+import { ExamSender, stuckSentNow, IExamItem, dueSoon, examBusy, examChannelStopText, examRowWho, examTargets, madeNewRow, replaceOldRows } from '../services/examSend';
 import { dataImageTag, fitDataUrl } from '../services/chatImage';
 import { IBannerImage, announcementBody, askChannelConsent, prepareBannerImage } from '../services/enrollment';
 import { attachmentId } from '../services/teachers';
@@ -34,7 +33,7 @@ import { useConfirm } from './Confirm';
 import { TimePick } from './TimePick';
 import { canReserve, earliestReserve, noTimeLeftText, reserveBlockedText } from '../services/timePick';
 import { safeChatHtml } from './safeHtml';
-import { RemindLog } from './RemindLog';
+import { REMIND_LOG_TITLE, RemindLog } from './RemindLog';
 import { isExamRow } from '../services/remindLog';
 
 interface IProps {
@@ -275,6 +274,14 @@ export function ExamView(props: IProps): React.ReactElement {
       .filter(Boolean)
       .join(', ');
     if (!what) return;
+    // R15F-1: 다른 화면이 방금 잡은 옛 예약(CLAIM_MARK, 15분 안). 잡힌 줄은 보냄 = 예라 위 old에서 빠지므로, 그대로 두면 이 화면은 잡을 줄도
+    // 'busy'도 없이 새 예약을 걸거나 지금 보내 같은 분께 두 번 간다. 그 분·채널은 이번에 보내거나 걸지 않고 이름을 알린다(오래된 잡힘은 '확인 필요')
+    const busy = examBusy(dayItems);
+    const freshBusy = busy.rows;
+    const busyMail = busy.mail;
+    const busyChannel = busy.channel;
+    const targetMails = targets.filter((x) => !!x.t).map((x) => x.t!.email.toLowerCase());
+    const busyHere = freshBusy.filter((x) => (x.channel ? chWhen !== 'none' : personal !== 'none' && targetMails.indexOf(x.to.toLowerCase()) >= 0));
     // 옛 예약 가운데 이번에 잡아 바꿀 줄(R12C-5): 바꿔 걸기면 받는 분·채널의 보내기 전 줄 모두, 아니면 지금 보내기가 대신할 곧 갈 줄만
     const nowMails = targets.filter((x) => !!x.t).map((x) => x.t!.email.toLowerCase());
     const oldOf = (mail?: string): IExamItem[] => old.filter((x) => (mail ? !x.channel && x.to.toLowerCase() === mail : x.channel));
@@ -293,6 +300,9 @@ export function ExamView(props: IProps): React.ReactElement {
         (twins.length ? `\n• 같은 이름이 여럿이라 못 보내는 분(직접 알려 주세요): ${twins.join(', ')}` : '') +
         (nShared ? `\n• 같은 이름 선생님 칸 ${nShared}곳은 기본 이름만 적혀 같은 이름 선생님께 함께 보냅니다(메시지 끝에 안내 한 줄).` : '') +
         (lost ? `\n• ${homonymMissingMsg(lost)}.` : '') +
+        (busyHere.length
+          ? `\n• 다른 화면이 바꾸는 중인 예약 ${busyHere.length}건(${busyHere.map((x) => examRowWho(x, teachers)).join(', ')})은 두 번 가지 않게 이번에 보내거나 걸지 않습니다.`
+          : '') +
         (old.length
           ? replaceOld
             ? `\n• 이 날 이미 걸어 둔 감독 예약 ${old.length}건(보내기 전)은 새로 건 뒤에 지웁니다.`
@@ -373,6 +383,13 @@ export function ExamView(props: IProps): React.ReactElement {
         for (const { p, t, shared } of targets) {
           if (!t) continue;
           const mail = t.email.toLowerCase();
+          // 다른 화면이 이 분의 옛 예약을 지금 바꾸는 중(R15F-1): 이번에 보내거나 걸지 않는다(그 화면이 마무리하면 한 번만 감)
+          if (busyMail(mail)) {
+            busyNames.push(p.name);
+            // 이 분의 잡히지 않은 옛 예약도 아래 '나머지 지우기'에서 건드리지 않는다(새로 걸지 않았으니 지우면 알림이 사라짐)
+            oldOf(mail).forEach((x) => handled.push(x.id));
+            continue;
+          }
           // 나 자신에게는 지금 보내지 않는다(보낸 수에 넣지 않고 따로 적음, D-38). 바꿔 걸기면 내 옛 예약은 지운다
           const mine = personal === 'now' && t.id === data.me.id;
           const rows = mine ? (replaceOld ? oldOf(mail) : []) : claimOf(oldOf(mail), personal);
@@ -416,7 +433,11 @@ export function ExamView(props: IProps): React.ReactElement {
           if (personal === 'now') sentNow.push(mail);
           n++;
         }
-      if (chWhen !== 'none' && channel && uploaded) {
+      if (chWhen !== 'none' && channel && uploaded && busyChannel) {
+        // 다른 화면이 채널 옛 예약을 바꾸는 중(R15F-1): 이번 채널 게시는 하지 않는다. 채널 옛 예약은 아래에서도 건드리지 않음
+        busyNames.push('채널 게시');
+        channelDone = false;
+      } else if (chWhen !== 'none' && channel && uploaded) {
         const base = { appName: props.appName, date, examName, fileName: uploaded.name, fileUrl: fileUrl || uploaded.webUrl, count: n, extra: chExtra, by: myName };
         let chAct: () => Promise<void>;
         if (chWhen === 'morning') {
@@ -471,7 +492,7 @@ export function ExamView(props: IProps): React.ReactElement {
         if (res.ok) channelDone = true;
         else if (res.unknownAct)
           warn.push(
-            `채널 게시가 연결이 끊기거나 시간이 넘어 ${chWhen === 'morning' ? '예약됐는지' : '올라갔는지'} 알 수 없습니다(${friendlyError(res.error)}). 두 번 가지 않게 다시 하지 않았으니 채널과 아래 기록을 확인해 주세요.`
+            `채널 게시가 연결이 끊기거나 시간이 넘어 ${chWhen === 'morning' ? '예약됐는지' : '올라갔는지'} 알 수 없습니다(${friendlyError(res.error)}). 두 번 가지 않게 다시 하지 않았으니 채널과 아래 ‘${REMIND_LOG_TITLE}’을 확인해 주세요.`
           );
         else if (res.busy) busyNames.push('채널 게시');
         else if (res.raced) warn.push('그사이 자동 보내기가 채널 옛 예약을 먼저 올려, 두 번 가지 않게 이번 채널 게시는 하지 않았습니다(내용이 바뀌었으면 다시 해 주세요).');
@@ -487,28 +508,32 @@ export function ExamView(props: IProps): React.ReactElement {
         const sentOld: string[] = [];
         /** 다른 화면이 바꾸는 중이라 지우지 못한 이전 예약(잡힌 줄: 자동 보내기는 보내지 않음, R14C-10) */
         const busyOld: string[] = [];
+        /** 지웠는지 확인하지 못한 이전 예약(결과를 모르는 실패가 이어짐·다시 읽기 실패, R15U-5) */
+        const unreadOld: string[] = [];
         for (const x of old) {
           if (handled.indexOf(x.id) >= 0 || (x.channel && !channelDone)) continue;
           try {
-            // 412면 다시 읽어 보냈는지·아직 안 갔는지(실패 횟수만 올라감) 가리고, 안 갔고 내용이 그대로면 새 판으로 다시 지운다(R13C-1·R14C-2)
-            const r = await sender.cancel(x.id, x.etag, x);
+            // 412면 다시 읽어 보냈는지·아직 안 갔는지(실패 횟수만 올라감) 가리고, 안 갔고 내용이 그대로면 새 판으로 다시 지운다(R13C-1·R14C-2).
+            // 시각이 비면 07:30(R15C-5: 그사이 다른 화면이 다시 보내기로 시각을 바꾼 줄은 지우지 않음)
+            const r = await sender.cancel(x.id, x.etag, { ...x, time: x.time || '07:30' });
             if (r === 'sent') sentOld.push(whoOf(x));
-            else if (r === 'kept') {
-              const now = await sender.item(x.id).catch(() => undefined);
-              if (now && claimedItem(now)) busyOld.push(whoOf(x));
-              else notRemoved.push(whoOf(x));
-            }
+            else if (r === 'busy') busyOld.push(whoOf(x));
+            else if (r === 'changed') notRemoved.push(whoOf(x));
+            else if (r === 'unread') unreadOld.push(whoOf(x));
           } catch {
-            notRemoved.push(whoOf(x));
+            unreadOld.push(whoOf(x));
           }
         }
         if (sentOld.length)
           warn.push(
             `이전 예약(${sentOld.join(', ')})은 그사이 자동 보내기가 먼저 보내 지우지 못했습니다. 이번에 빠진 분께 이전 안내가 갔을 수 있으니 확인해 주세요.`
           );
-        if (notRemoved.length) warn.push(`이전 예약(${notRemoved.join(', ')})을 지우지 못했습니다(아직 갈 수 있음). 아래 예약 목록에서 지워 주세요.`);
+        if (notRemoved.length)
+          warn.push(`이전 예약(${notRemoved.join(', ')})은 그사이 바뀌어 지우지 못했습니다(아직 갈 수 있음). 아래 ‘${REMIND_LOG_TITLE}’에서 확인하고 지워 주세요.`);
+        if (unreadOld.length)
+          warn.push(`이전 예약(${unreadOld.join(', ')})은 지웠는지 확인하지 못했습니다. 아래 ‘${REMIND_LOG_TITLE}’을 다시 읽어 남아 있으면 지워 주세요.`);
         if (busyOld.length)
-          warn.push(`이전 예약(${busyOld.join(', ')})은 다른 화면이 바꾸는 중이라 지우지 않았습니다. 그 화면이 끝난 뒤 아래 기록을 확인해 주세요.`);
+          warn.push(`이전 예약(${busyOld.join(', ')})은 다른 화면이 바꾸는 중이라 지우지 않았습니다. 그 화면이 끝난 뒤 아래 ‘${REMIND_LOG_TITLE}’을 확인해 주세요.`);
       }
       if (keptOld) warn.push(`새로 걸지 못한 ${keptOld}건은 이전 예약을 그대로 두었습니다.`);
       // 지금 바로 보낸 분·채널의, 흐름이 3번 실패해 멈춘 옛 예약은 '보냄'으로 바꾼다: 그대로 두면 아래 기록의 '다시 보내기'로 한 번 더 간다(R11C-6).
@@ -523,12 +548,15 @@ export function ExamView(props: IProps): React.ReactElement {
           unmarked++;
         }
       }
-      if (unmarked) warn.push(`멈춰 있던 옛 예약 ${unmarked}건을 '보냄'으로 바꾸지 못했습니다. 아래 기록에서 그 줄은 다시 보내지 마세요(두 번 갑니다).`);
+      if (unmarked)
+        warn.push(`멈춰 있던 옛 예약 ${unmarked}건을 '보냄'으로 바꾸지 못했습니다. 아래 ‘${REMIND_LOG_TITLE}’에서 그 줄은 다시 보내지 마세요(두 번 갑니다).`);
       if (stuckOld)
-        warn.push(`옛 예약 ${stuckOld}건은 바꾸다 멈춰 아래 기록에 '확인 필요'로 남았습니다. 갔는지 알 수 없어 다시 보내기에서 빠지니 받는 분께 확인해 주세요.`);
+        warn.push(
+          `옛 예약 ${stuckOld}건은 바꾸다 멈춰 아래 ‘${REMIND_LOG_TITLE}’에 '확인 필요'로 남았습니다. 갔는지 알 수 없어 다시 보내기에서 빠지니 받는 분께 확인해 주세요.`
+        );
       if (busyNames.length)
         warn.push(
-          `다른 화면이 같은 옛 예약을 바꾸는 중이라 이번에 보내거나 걸지 않은 곳(${busyNames.join(', ')}): 두 번 가지 않게 그대로 두었습니다. 그 화면이 끝난 뒤 아래 기록을 확인하고, 멈췄으면('확인 필요') 받는 분께 확인해 주세요.`
+          `다른 화면이 같은 옛 예약을 바꾸는 중이라 이번에 보내거나 걸지 않은 곳(${busyNames.join(', ')}): 두 번 가지 않게 그대로 두었습니다. 몇 분 뒤 아래 ‘${REMIND_LOG_TITLE}’에서 그분께 새 안내가 걸렸는지(예약 중·보냄) 보고, 없으면 다시 보내 주세요.`
         );
       audit('exam', personal === 'morning' ? '감독 안내 예약' : '감독 안내 보냄', n, `${date} ${examName}`);
       setResult({

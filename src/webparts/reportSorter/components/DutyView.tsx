@@ -108,7 +108,7 @@ import { DutyFilesMaker, DutyOpenLink } from './DutyFiles';
 import { myDutiesView } from '../services/today';
 import { RemindLog } from './RemindLog';
 import { dutyRowMatch, logStatus } from '../services/remindLog';
-import { BEFORE_CHOICES, DutyReminders, IRemindEntry, IRemindFields, IRemindItem, alreadySent, beforeLabel, dedupedNote, firstNotifyDay, scheduleAdds, notifyWindow, outdatedWeekendReminders, planReminders, reconcileReminders, REMIND_NOTICE_SAVED, replaceText, sameDayClosed, shownNotifyDays, staleReminders, uncheckedReminders, withSentNote } from '../services/dutyRemind';
+import { BEFORE_CHOICES, DutyReminders, IRemindEntry, IRemindFields, IRemindItem, KeptCounts, alreadySent, claimedItem, isKept, keptSentence, stuckItem, beforeLabel, dedupedNote, firstNotifyDay, scheduleAdds, notifyWindow, outdatedWeekendReminders, planReminders, reconcileReminders, REMIND_NOTICE_SAVED, replaceText, sameDayClosed, shownNotifyDays, staleReminders, uncheckedReminders, withSentNote } from '../services/dutyRemind';
 import { ManagerPicker } from './ManagerPicker';
 import { Segment } from './LookupView';
 import { FeatureIntro, FeaturePivot, Guide, useFirstTab, useFirstTabAfterCheck, FeatureTitle } from './Guide';
@@ -1951,21 +1951,45 @@ function SlotEditor(p: { ctx: ICtx; kind: IDutyKind; onSaved: () => void }): Rea
 /** 취소 사이에 흐름이 보냈거나 이미 없어져 건드리지 않은 알림 안내(다시 읽어 보냄이었던 것만 센다, R13C-1) */
 const sentMeanwhile = (n: number): string => (n > 0 ? ` 그사이 자동 보내기가 보냈거나 이미 없어진 ${n}건은 건드리지 않았습니다.` : '');
 
-/** 취소하지 못해 아직 갈 수 있는 알림 안내(R13C-1) */
-const keptNote = (n: number, then: string = '예약 현황을 다시 읽었으니 남은 것을 다시 취소해 주세요.'): string =>
-  n > 0 ? ` ${n}건은 그사이 다른 곳에서 바뀌어 취소하지 못했습니다(아직 갈 수 있음). ${then}` : '';
+/** 취소 결과(R13C-1). kept = 지우지 못한 수(아직 갈 수 있음), why = 그 까닭별 수(R15U-5). why가 없으면 모두 '그사이 바뀜' */
+export interface ICancelTally {
+  removed: number;
+  sent: number;
+  kept: number;
+  why?: KeptCounts;
+}
+
+const whyOf = (r: Pick<ICancelTally, 'kept' | 'why'>): KeptCounts => r.why || { changed: r.kept };
+
+/** 취소하지 못한 알림 안내(R13C-1). 까닭 낱말은 모든 예약 알림 화면과 같다(R15U-5: 그사이 바뀜·다른 화면이 바꾸는 중·확인하지 못함) */
+const keptNote = (r: Pick<ICancelTally, 'kept' | 'why'>, then: string = '예약 현황을 다시 읽었으니 남은 것을 다시 취소해 주세요.'): string =>
+  r.kept > 0 ? `${keptSentence(whyOf(r))} ${then}` : '';
 
 /**
  * 당번 없는 날로 정하며 그날 예약 알림을 취소한 결과 글(R14U-7). 하나도 못 지웠으면 '0건도 취소했습니다'를 쓰지 않고
  * '이 날 예약 알림 n건은 …'으로 바로 말한다
  */
-export function offDayCancelNote(r: { removed: number; sent: number; kept: number }): string {
+export function offDayCancelNote(r: ICancelTally): string {
   const then = '안내 보내기 탭의 예약 현황에서 취소해 주세요.';
-  if (r.removed) return ` 이 날 예약 알림 ${r.removed}건도 취소했습니다.${sentMeanwhile(r.sent)}${keptNote(r.kept, then)}`;
+  if (r.removed) return ` 이 날 예약 알림 ${r.removed}건도 취소했습니다.${sentMeanwhile(r.sent)}${keptNote(r, then)}`;
   return (
     (r.sent ? ` 이 날 예약 알림 ${r.sent}건은 그사이 자동 보내기가 보냈거나 이미 없어져 건드리지 않았습니다.` : '') +
-    (r.kept ? ` 이 날 예약 알림 ${r.kept}건은 그사이 다른 곳에서 바뀌어 취소하지 못했습니다(아직 갈 수 있음). ${then}` : '')
+    (r.kept ? ` 이 날 예약 알림${keptSentence(whyOf(r))} ${then}` : '')
   );
+}
+
+/**
+ * 당번 없는 날로 정한 날의 당번 선생님 알림 가운데 이미 간 것(R15U-10). 이미 간 알림은 취소할 수 없어 당번 선생님께 따로 알려야 한다.
+ * 담당자 사본·3번 실패해 멈춘 줄·앱이 잡은 줄은 세지 않는다(실제로 당번 선생님께 간 알림만)
+ */
+export function offDayGone(all: IRemindItem[]): IRemindItem[] {
+  return all.filter((x) => !x.cc && x.sent && !stuckItem(x) && !claimedItem(x));
+}
+
+/** 그 안내 글. names = 받는 분 이름(같은 분은 한 번) */
+export function offDayGoneNote(names: string[]): string {
+  const u = names.filter((v, i, a) => a.indexOf(v) === i);
+  return u.length ? ` 이 날 당번 알림 ${names.length}건(${u.join(', ')})은 이미 갔습니다. 당번이 없다고 따로 알려 주세요.` : '';
 }
 
 function PlanTab(ctx: ICtx): React.ReactElement {
@@ -2074,10 +2098,20 @@ function PlanTab(ctx: ICtx): React.ReactElement {
       let remindKept = 0;
       /** 취소를 끝까지 함(R14U-7: 글로 가리지 않음) */
       let remindDone = false;
+      /** 취소하는 사이 자동 보내기가 보낸 알림 수(R15U-10) */
+      let remindSentMeanwhile = 0;
+      /** 이 날 당번 선생님께 이미 간 알림(R15U-10: 취소할 수 없어 따로 알려야 함) */
+      let goneNote = '';
       if (note !== undefined && note !== WORK_DAY && date >= ctx.today) {
         let waiting: IRemindItem[] | undefined;
         try {
-          waiting = (await ctx.reminders.itemsOn(notifyWindow([date], ctx.today, 5, ctx.offDay))).filter((x) => x.date === date && !x.sent);
+          const all = (await ctx.reminders.itemsOn(notifyWindow([date], ctx.today, 5, ctx.offDay))).filter((x) => x.date === date);
+          waiting = all.filter((x) => !x.sent);
+          const who = (x: IRemindItem): string => {
+            const t = (ctx.teachers || []).find((y) => y.email.toLowerCase() === (x.to || '').toLowerCase());
+            return t ? t.name : x.to;
+          };
+          goneNote = offDayGoneNote(offDayGone(all).map(who));
         } catch (e) {
           remindNote = ` 이 날 걸린 예약 알림은 확인하지 못했습니다(${friendlyError(e)}). 안내 보내기 탭의 예약 현황에서 확인해 주세요.`;
         }
@@ -2093,6 +2127,8 @@ function PlanTab(ctx: ICtx): React.ReactElement {
             const r = await cancelEach(ctx.reminders, waiting, () => n++);
             remindNote = offDayCancelNote(r);
             remindKept = r.kept;
+            // 확인 창을 보는 사이 자동 보내기가 보낸 알림도 이미 간 것(R15U-10: 초록 막대로 보이지 않게)
+            remindSentMeanwhile = r.sent;
             remindDone = true;
           } catch (e) {
             remindNote = ` 예약 알림 ${waiting.length}건 중 ${n}건만 취소하고 멈췄습니다(${friendlyError(e)}). 안내 보내기 탭의 예약 현황에서 남은 것을 취소해 주세요.`;
@@ -2102,14 +2138,17 @@ function PlanTab(ctx: ICtx): React.ReactElement {
         } else if (waiting && waiting.length) remindNote = ` 이 날 예약 알림 ${waiting.length}건은 그대로 두었습니다.`;
       }
       setMsg({
-        ok: !remindKept && (!remindNote || remindDone),
+        // 이미 간 알림이 있으면(앞서 갔거나 취소하는 사이 감) 초록이 아닌 노란 막대(R15U-10)
+        ok: !remindKept && !goneNote && !remindSentMeanwhile && (!remindNote || remindDone),
         warn: true,
         text:
           (note === WORK_DAY
             ? `${dayLabel(date)}은 쉬는 날이지만 당번 서는 날로 정했습니다.`
             : note === undefined
             ? `${dayLabel(date)}을 처음 상태로 되돌렸습니다.`
-            : `${dayLabel(date)}을 당번 없는 날(${note})로 정했습니다.${has ? ` 이미 적힌 ${has}칸은 직접 비우고 저장해 주세요.` : ''}`) + remindNote
+            : `${dayLabel(date)}을 당번 없는 날(${note})로 정했습니다.${has ? ` 이미 적힌 ${has}칸은 직접 비우고 저장해 주세요.` : ''}`) +
+          remindNote +
+          goneNote
       });
     } catch (e) {
       setMsg({ ok: false, text: `저장하지 못했습니다(${friendlyError(e)}).` });
@@ -2429,18 +2468,17 @@ function RotatePanel(p: {
 
 /**
  * 당번 예약 알림 여러 줄 취소(R13C-1). 줄마다 읽은 판으로 지우고, 412면 다시 읽어 보냈으면 sent, 아직 안 갔으면 새 판으로 다시 지운다.
- * 지우지 못한 줄은 kept(화면이 '취소 못 함'으로 알림). onRemoved는 하나 지울 때마다(도중에 멈춰도 몇 건까지 됐는지 알게)
+ * 지우지 못한 줄은 kept(화면이 '취소 못 함'으로 알림), 그 까닭별 수는 why(R15U-5). onRemoved는 하나 지울 때마다(도중에 멈춰도 몇 건까지 됐는지 알게)
  */
-async function cancelEach(
-  store: Pick<DutyReminders, 'cancel'>,
-  list: IRemindItem[],
-  onRemoved: () => void = () => undefined
-): Promise<{ removed: number; sent: number; kept: number }> {
-  const out = { removed: 0, sent: 0, kept: 0 };
+async function cancelEach(store: Pick<DutyReminders, 'cancel'>, list: IRemindItem[], onRemoved: () => void = () => undefined): Promise<ICancelTally> {
+  const out: ICancelTally = { removed: 0, sent: 0, kept: 0, why: {} };
   for (const x of list) {
     // 읽을 때의 내용(x)도 넘겨, 그사이 다른 화면이 새로 고친 알림은 지우지 않는다(R14C-2)
     const r = await store.cancel(x.id, x.etag, x);
-    out[r]++;
+    if (isKept(r)) {
+      out.kept++;
+      out.why![r] = (out.why![r] || 0) + 1;
+    } else out[r]++;
     if (r === 'removed') onRemoved();
   }
   return out;
@@ -2848,10 +2886,10 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
    * 다시 읽은 판(If-Match)을 걸어 지운다. 그 짧은 사이 흐름이 보낸 줄(412)은 지우지 않는다(R12C-10).
    * 412가 '한 번 못 보냄(아직 안 감)'이면 새 판으로 다시 지우고, 그래도 못 지우면 kept로 센다(R13C-1)
    */
-  const removeOpen = (open: IRemindItem[]): Promise<{ removed: number; sent: number; kept: number }> => cancelEach(ctx.reminders, open);
+  const removeOpen = (open: IRemindItem[]): Promise<ICancelTally> => cancelEach(ctx.reminders, open);
   /** 취소 결과 글 */
-  const cancelText = (asked: number, open: number, r: { removed: number; sent: number; kept: number }): string =>
-    `예약 알림 ${r.removed}건을 취소했습니다.${sentMeanwhile(asked - open + r.sent)}${keptNote(r.kept)}`;
+  const cancelText = (asked: number, open: number, r: ICancelTally): string =>
+    `예약 알림 ${r.removed}건을 취소했습니다.${sentMeanwhile(asked - open + r.sent)}${keptNote(r)}`;
   const cancelAll = async (): Promise<void> => {
     if (!Array.isArray(items)) return;
     const waiting = items.filter((x) => !x.sent);

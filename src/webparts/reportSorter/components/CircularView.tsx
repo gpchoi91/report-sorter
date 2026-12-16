@@ -487,7 +487,8 @@ function SentTab({ ctx }: { ctx: ICtx }): React.ReactElement {
     // 알리는 동안(수 분) 다른 화면이 마감했을 수 있으니 최신 회람에 '다시 알린 때'만 더한다
     const at = new Date().toISOString();
     try {
-      const fresh = await ctx.store.patch(s.c.id, (c) => ({ ...c, reminded: (c.reminded || []).concat(at) }));
+      // 같은 때를 두 번 붙이지 않는다(R15C-4: 저장 결과를 모른 채 다시 적용돼도 한 번만)
+      const fresh = await ctx.store.patch(s.c.id, (c) => ((c.reminded || []).indexOf(at) >= 0 ? undefined : { ...c, reminded: (c.reminded || []).concat(at) }));
       ctx.update(fresh);
     } catch (e) {
       note += isGone(e) ? ' 그사이 회람이 지워졌습니다.' : ' 알린 기록은 저장하지 못했습니다.';
