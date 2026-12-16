@@ -471,7 +471,8 @@ export function taskConfigProblems(c: ITaskConfig, prev?: ITaskConfig): string[]
   if (!c.admins.length) e.push('관리자 메일이 없습니다(관리 › 관리자에서 확인).');
   // 앱(JavaScript)과 실행기(.NET)가 같은 뜻으로 읽는 모양만(16회차 R16C-6: 한쪽만 맞는 모양이면 앱과 실행기의 학생 판정이 갈림)
   const sp = studentPatternProblem(c.studentPattern);
-  if (sp === '올바른 정규식이 아닙니다') e.push('학생 계정 주소 모양이 올바른 정규식이 아닙니다.');
+  // 아예 읽히지 않는 정규식도 화면에 칸이 없고 파일에서만 바뀌므로 고칠 곳을 함께 알림(앞말은 예전 글 그대로)
+  if (sp === '올바른 정규식이 아닙니다') e.push(`학생 계정 주소 모양이 올바른 정규식이 아닙니다. ${STUDENT_PATTERN_FIX}`);
   else if (sp) e.push(`학생 계정 주소 모양(studentPattern): ${sp}. ${STUDENT_PATTERN_FIX}`);
   TASK_META.forEach((m) => {
     const s = c.features[m.key];

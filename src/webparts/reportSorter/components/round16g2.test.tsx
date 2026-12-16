@@ -376,7 +376,8 @@ describe('R16C-6 studentPattern은 앱(JavaScript)과 실행기(.NET)가 같은 
     expect(bad[0]).toContain('학생 계정 주소 모양(studentPattern)');
     expect(bad[0]).toContain(STUDENT_PATTERN_FIX);
     expect(STUDENT_PATTERN_FIX).toContain('실행기 자동 작업.json');
-    expect(taskConfigProblems(cleanTaskConfig({ ...base, studentPattern: 'a)(b' }))).toEqual(['학생 계정 주소 모양이 올바른 정규식이 아닙니다.']);
+    // 18회차: 깨진 정규식 글에도 고칠 곳(STUDENT_PATTERN_FIX)을 붙임(앞말은 그대로)
+    expect(taskConfigProblems(cleanTaskConfig({ ...base, studentPattern: 'a)(b' }))).toEqual([`학생 계정 주소 모양이 올바른 정규식이 아닙니다. ${STUDENT_PATTERN_FIX}`]);
   });
   it('받은 모양이면 앱 판정과 실행기 Is-Student-Upn(runbook 글 그대로)이 같음', () => {
     const SCRIPT = graphRunbookScript();
