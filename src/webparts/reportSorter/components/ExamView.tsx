@@ -4,7 +4,7 @@ import styles from './ReportSorter.module.scss';
 import { DEFAULT_CONFIG, IAppConfig, IAppData, IAppSettings, isAdmin, saveSettingsAs } from '../services/config';
 import { Graph, friendlyError } from '../services/graph';
 import { offDayNote } from '../services/classChange';
-import { shortName } from '../services/classify';
+import { allNames, shortName } from '../services/classify';
 import { ITeacher, loadTeacherList, teacherSource } from '../services/teachers';
 import { HOMONYM_CELL_MSG, ambiguousName, appHomonyms, homonymEmail, homonymKnown, homonymLinks, homonymMissingMsg, homonymSentNote, sameName, sharedEmails } from '../services/names';
 import { isoDate } from '../services/dates';
@@ -50,6 +50,8 @@ type When = 'morning' | 'now' | 'none';
 /** 목록 메시지 칸에 담을 수 있는 글자 수(여러 줄 텍스트 칸 한도 안쪽) */
 const MESSAGE_MAX = 60000;
 const DEFAULT_TIME = '07:30';
+/** 경고 한 줄에 적는 이름 수(넘으면 ' 외 n건', 좁은 팀즈 탭에서 결과 막대가 너무 길지 않게, R15U-11) */
+const NAME_MAX = 10;
 
 /** 시각은 24시간으로('07:30', '13:10') — 브라우저·언어에 따라 오전/오후가 섞이지 않게(2회차 D 낮음) */
 const timeLabel = (t: string): string => {
@@ -504,11 +506,11 @@ export function ExamView(props: IProps): React.ReactElement {
         }
         if (sentOld.length)
           warn.push(
-            `이전 예약(${sentOld.join(', ')})은 그사이 자동 보내기가 먼저 보내 지우지 못했습니다. 이번에 빠진 분께 이전 안내가 갔을 수 있으니 확인해 주세요.`
+            `이전 예약(${allNames(sentOld, '건', NAME_MAX)})은 그사이 자동 보내기가 먼저 보내 지우지 못했습니다. 이번에 빠진 분께 이전 안내가 갔을 수 있으니 확인해 주세요.`
           );
-        if (notRemoved.length) warn.push(`이전 예약(${notRemoved.join(', ')})을 지우지 못했습니다(아직 갈 수 있음). 아래 예약 목록에서 지워 주세요.`);
+        if (notRemoved.length) warn.push(`이전 예약(${allNames(notRemoved, '건', NAME_MAX)})을 지우지 못했습니다(아직 갈 수 있음). 아래 예약 목록에서 지워 주세요.`);
         if (busyOld.length)
-          warn.push(`이전 예약(${busyOld.join(', ')})은 다른 화면이 바꾸는 중이라 지우지 않았습니다. 그 화면이 끝난 뒤 아래 기록을 확인해 주세요.`);
+          warn.push(`이전 예약(${allNames(busyOld, '건', NAME_MAX)})은 다른 화면이 바꾸는 중이라 지우지 않았습니다. 그 화면이 끝난 뒤 아래 기록을 확인해 주세요.`);
       }
       if (keptOld) warn.push(`새로 걸지 못한 ${keptOld}건은 이전 예약을 그대로 두었습니다.`);
       // 지금 바로 보낸 분·채널의, 흐름이 3번 실패해 멈춘 옛 예약은 '보냄'으로 바꾼다: 그대로 두면 아래 기록의 '다시 보내기'로 한 번 더 간다(R11C-6).
@@ -528,7 +530,7 @@ export function ExamView(props: IProps): React.ReactElement {
         warn.push(`옛 예약 ${stuckOld}건은 바꾸다 멈춰 아래 기록에 '확인 필요'로 남았습니다. 갔는지 알 수 없어 다시 보내기에서 빠지니 받는 분께 확인해 주세요.`);
       if (busyNames.length)
         warn.push(
-          `다른 화면이 같은 옛 예약을 바꾸는 중이라 이번에 보내거나 걸지 않은 곳(${busyNames.join(', ')}): 두 번 가지 않게 그대로 두었습니다. 그 화면이 끝난 뒤 아래 기록을 확인하고, 멈췄으면('확인 필요') 받는 분께 확인해 주세요.`
+          `다른 화면이 같은 옛 예약을 바꾸는 중이라 이번에 보내거나 걸지 않은 곳(${allNames(busyNames, '곳', NAME_MAX)}): 두 번 가지 않게 그대로 두었습니다. 그 화면이 끝난 뒤 아래 기록을 확인하고, 멈췄으면('확인 필요') 받는 분께 확인해 주세요.`
         );
       audit('exam', personal === 'morning' ? '감독 안내 예약' : '감독 안내 보냄', n, `${date} ${examName}`);
       setResult({

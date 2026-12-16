@@ -18,7 +18,7 @@ import {
   teacherText
 } from '../services/timetable';
 import { FeatureIntro, FeaturePivot, Guide, useFirstTab, FeatureTitle } from './Guide';
-import { ACCOUNTS_LOADING_MSG, HOMONYM_ME_MSG, HOMONYM_SHARED_MSG, HOMONYM_TAG, IPermCheck, cellPermission, mineOf, myTeacherName, nameKey, permissionWho } from '../services/names';
+import { ACCOUNTS_LOADING_MSG, HOMONYM_ME_MSG, HOMONYM_SHARED_MSG, HOMONYM_TAG, IPermCheck, cellPermission, gwaWa, mineOf, myTeacherName, nameKey, permissionWho } from '../services/names';
 import { useSchoolAccounts } from './useSchoolAccounts';
 import { copyText, useCopyFallback } from './Confirm';
 import { IRollRow, buildRollbook } from '../services/rollbook';
@@ -799,7 +799,7 @@ export function courseDenyText(perm?: IPermCheck): string {
   if (why === 'loading') return ACCOUNTS_LOADING_MSG;
   if (why === 'failed') return COURSE_ACCOUNTS_FAILED_DENY_MSG;
   if (why === 'paren' && entry && perm && perm.mine)
-    return `수업 편성표 교사 칸의 ‘${entry}’와 내 계정에 연결된 ‘${perm.mine}’의 괄호가 달라 팀즈 단체 채팅·팀에 구성원 넣기를 열지 않았습니다. 같은 분이면 관리자에게 관리 › 같은 이름 선생님에서 ‘${entry}’도 내 계정에 연결해 달라고 부탁해 주세요.`;
+    return `수업 편성표 교사 칸의 ‘${entry}’${gwaWa(entry)} 내 계정에 연결된 ‘${perm.mine}’의 괄호가 달라 팀즈 단체 채팅·팀에 구성원 넣기를 열지 않았습니다. 같은 분이면 관리자에게 관리 › 같은 이름 선생님에서 ‘${entry}’도 내 계정에 연결해 달라고 부탁해 주세요.`;
   if (why === 'linkOnly')
     return '관리 › 같은 이름 선생님에 남아 있는 예전 연결 때문에 누구의 수업인지 확인하지 못해 팀즈 단체 채팅·팀에 구성원 넣기를 열지 않았습니다. 떠난 분의 연결이면 관리자에게 그 연결을 지워 달라고 부탁해 주세요.';
   if (why === 'homonym' || why === 'paren') return COURSE_HOMONYM_DENY_MSG;

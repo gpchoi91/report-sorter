@@ -383,7 +383,13 @@ class ReturnSignal {
   public constructor(public items: unknown[]) {}
 }
 /** PowerShell throw(시험 가짜 함수도 이것을 던지면 실행기 오류처럼 catch로 감) */
-export class PsError extends Error {}
+export class PsError extends Error {
+  public constructor(message?: string) {
+    super(message);
+    // es5(jest)에서도 instanceof PsError가 맞게(다른 Error 하위 클래스와 같이, R15C-8)
+    Object.setPrototypeOf(this, PsError.prototype);
+  }
+}
 
 const collapse = (v: unknown): unknown => {
   if (v instanceof Out) return v.items.length === 0 ? null : v.items.length === 1 ? v.items[0] : v.items.slice();

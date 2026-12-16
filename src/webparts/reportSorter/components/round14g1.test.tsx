@@ -451,8 +451,9 @@ describe('R14U-7·R14C-10 시험 감독 경고에 이름, 다른 화면이 바�
   });
   it('경고 글: 그사이 보낸·못 지운 이전 예약에 이름을 붙이고, 잡힌 줄(다른 화면)은 따로 알린다', () => {
     const src = readSrc('components/ExamView.tsx');
-    expect(src).toContain('이전 예약(${sentOld.join(\', \')})은 그사이 자동 보내기가 먼저 보내 지우지 못했습니다');
-    expect(src).toContain('이전 예약(${notRemoved.join(\', \')})을 지우지 못했습니다(아직 갈 수 있음)');
+    // 15회차 R15U-11: 이름은 10개까지 + ' 외 n건'
+    expect(src).toContain("이전 예약(${allNames(sentOld, '건', NAME_MAX)})은 그사이 자동 보내기가 먼저 보내 지우지 못했습니다");
+    expect(src).toContain("이전 예약(${allNames(notRemoved, '건', NAME_MAX)})을 지우지 못했습니다(아직 갈 수 있음)");
     expect(src).toContain('다른 화면이 바꾸는 중이라 지우지 않았습니다');
     expect(src).toContain('if (now && claimedItem(now)) busyOld.push(whoOf(x));');
     expect(src).toContain('if (res.busy) {');

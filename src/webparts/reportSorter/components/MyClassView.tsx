@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField, Link } from '@fluentui/react';
+import { ITextFieldStyleProps, ITextFieldStyles, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField, Link } from '@fluentui/react';
 import { AppComboBox } from './Combo';
 import { ACCOUNT_SEP, BLANK_CELL, PHOTO_HEAD, msCopyDone, senCopy } from '../services/accountCells';
 import { GroupChatButtons, GroupChatNote, TeamAddButton } from './CourseTeamTools';
@@ -79,6 +79,15 @@ import { ISubOpen, ISubState, SubAdminNote, SubPaused } from './SubFeature';
 import { saveBlob } from '../services/download';
 import { sameStudentName } from '../services/studentName';
 import { ExternalLink } from './ExternalLink';
+
+/**
+ * 학생을 못 찾아 잠긴(readOnly) 글 칸을 흐리게(R15U-11): 고칠 수 있는 칸과 겉모습이 같으면 눌러 써도 안 되는 까닭을 모른다.
+ * disabled가 아니라 readOnly(골라 복사할 수 있게, R14C-4)라 Fluent가 흐리게 그리지 않으므로 테마 색(semanticColors)만 써서 흐리게 한다(다크·고대비 유지)
+ */
+export function lockedFieldStyles(p: ITextFieldStyleProps): Partial<ITextFieldStyles> {
+  const c = p.theme.semanticColors;
+  return { fieldGroup: { background: c.disabledBackground, borderColor: c.disabledBorder }, field: { color: c.disabledText, background: 'transparent' } };
+}
 
 export interface IMyClassProps {
   data: IAppData;
@@ -1261,9 +1270,9 @@ export function EditStudent(props: {
       <TextField label="MS 계정" value={s.email || BLANK_CELL} readOnly borderless />
       {!!s.senAccount && <TextField label="센스쿨 계정" value={s.senAccount} readOnly borderless />}
       {/* 잠긴 글 칸은 disabled가 아니라 readOnly(쓰던 글을 골라 복사할 수 있게, R14C-4). 화면 읽기에는 aria-disabled로 잠김을 알리고 저장 단추만 막는다 */}
-      <TextField label="학생 전화" value={phone} readOnly={locked} aria-disabled={locked || undefined} onChange={(_, v) => setPhone(v || '')} placeholder="010-0000-0000" />
-      <TextField label="보호자 전화" value={parent} readOnly={locked} aria-disabled={locked || undefined} onChange={(_, v) => setParent(v || '')} placeholder="010-0000-0000" />
-      <TextField label="비고" value={note} readOnly={locked} aria-disabled={locked || undefined} onChange={(_, v) => setNote((v || '').slice(0, 200))} multiline autoAdjustHeight />
+      <TextField label="학생 전화" value={phone} readOnly={locked} aria-disabled={locked || undefined} onChange={(_, v) => setPhone(v || '')} placeholder={locked ? undefined : '010-0000-0000'} styles={locked ? lockedFieldStyles : undefined} />
+      <TextField label="보호자 전화" value={parent} readOnly={locked} aria-disabled={locked || undefined} onChange={(_, v) => setParent(v || '')} placeholder={locked ? undefined : '010-0000-0000'} styles={locked ? lockedFieldStyles : undefined} />
+      <TextField label="비고" value={note} readOnly={locked} aria-disabled={locked || undefined} onChange={(_, v) => setNote((v || '').slice(0, 200))} multiline autoAdjustHeight styles={locked ? lockedFieldStyles : undefined} />
       <fieldset disabled={locked} style={{ marginTop: 10, border: 0, padding: 0, minWidth: 0 }}>
         {/* 묶음 이름을 legend로(화면 읽기에서 이름 없는 묶음이 되지 않게, R13U-6) */}
         <legend className={styles.sectionTitle} style={{ padding: 0 }}>
@@ -1367,11 +1376,11 @@ function CounselSheet(props: { ctx: IMyClassCtx; s: IClassStudent; renamedFrom?:
         }} />
       <ReopenNote renamedFrom={props.renamedFrom} gone={props.gone} name={s.name} />
       <div className={styles.filterRow} style={{ alignItems: 'flex-end' }}>
-        <TextField label="날짜" type="date" value={date} readOnly={!!props.gone} aria-disabled={!!props.gone || undefined} onChange={(_, v) => setDate(v || isoDate())} styles={{ root: { width: 160 } }} />
+        <TextField label="날짜" type="date" value={date} readOnly={!!props.gone} aria-disabled={!!props.gone || undefined} onChange={(_, v) => setDate(v || isoDate())} styles={props.gone ? (p) => ({ ...lockedFieldStyles(p), root: { width: 160 } }) : { root: { width: 160 } }} />
         <AppComboBox label="구분" disabled={!!props.gone} selectedKey={kind} options={COUNSEL_KINDS.map((k) => ({ key: k, text: k }))} onChange={(_, o) => o && setKind(String(o.key))} styles={{ root: { width: 140 } }} />
       </div>
       {/* 학생을 못 찾아도 써 둔 내용을 복사해 갈 수 있게 readOnly(R14C-4). 기록 더하기 단추만 막는다 */}
-      <TextField label="내용" multiline rows={4} value={text} readOnly={!!props.gone} aria-disabled={!!props.gone || undefined} onChange={(_, v) => setText((v || '').slice(0, 2000))} />
+      <TextField label="내용" multiline rows={4} value={text} readOnly={!!props.gone} aria-disabled={!!props.gone || undefined} onChange={(_, v) => setText((v || '').slice(0, 2000))} styles={props.gone ? lockedFieldStyles : undefined} />
       <div style={{ marginTop: 8 }}>
         <PrimaryButton text={busy ? '저장하는 중...' : '기록 더하기'} disabled={busy || loading || !text.trim() || counselStuck || !!props.gone} onClick={() => add()} />
         {counselStuck && <p className={styles.badText}>{STUCK_SHORT} 위 안내의 줄을 고친 뒤 다시 불러와 주세요.</p>}

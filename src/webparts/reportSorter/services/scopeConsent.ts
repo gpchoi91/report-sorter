@@ -1,4 +1,4 @@
-import { TEAM_CONSENT_NOTICE, TEAM_CONSENT_NOTICE_TEAMS, teamConsentText, teamDeclinedText, teamStoppedText } from './teamMembers';
+import { TEAM_CONSENT_NOTICE, TEAM_CONSENT_NOTICE_TEAMS, teamConsentText, teamDeclinedText, teamPopupBlockedText, teamStoppedText } from './teamMembers';
 
 /**
  * 웹 버전(MSAL) 추가 권한 동의 창을 다루는 규칙(12회차 g2, R12C-1·R12F-3).
@@ -69,6 +69,11 @@ export interface IConsentRules {
   notice?: string;
   /** 몇 번 거절·창 닫기면 멈출지(채널·팀 넣기 2: 처음 닫은 뒤 다시 누르면 한 번 더 묻는다) */
   declineStops: number;
+  /**
+   * 창이 팝업 차단에 막혔을 때 이 묶음만의 글(없으면 부르는 쪽 popupBlockedText). 있으면 오류에 묶음과 종류 'blocked'를 붙여
+   * 화면이 창 안 다시 단추를 둘 수 있게 한다(팀 넣기 창, R15U-1). 멈춤으로 세지 않는다
+   */
+  blocked?: string;
 }
 
 /**
@@ -79,7 +84,15 @@ export interface IConsentRules {
  * inTeams: 창 앞 안내를 팀즈 판으로(브라우저 팝업 이야기 없이)
  */
 export function teamMemberConsentRules(inTeams = false): IConsentRules {
-  return { admin: teamConsentText, stopped: teamStoppedText, declined: teamDeclinedText(), notice: inTeams ? TEAM_CONSENT_NOTICE_TEAMS : TEAM_CONSENT_NOTICE, declineStops: 2 };
+  return {
+    admin: teamConsentText,
+    stopped: teamStoppedText,
+    declined: teamDeclinedText(),
+    notice: inTeams ? TEAM_CONSENT_NOTICE_TEAMS : TEAM_CONSENT_NOTICE,
+    declineStops: 2,
+    // 팝업 차단도 창 안 '권한 확인 다시'로(해요체, 브라우저·팀즈 판, R15U-1)
+    blocked: teamPopupBlockedText(inTeams)
+  };
 }
 
 /** 묶음별 멈춤 상태(앱을 연 동안). 앱을 다시 열면 새로 만든다 */
@@ -110,6 +123,12 @@ export class ConsentGate {
   public notice(g: ConsentGroup): string | undefined {
     const r = this.rule(g);
     return r ? r.notice : undefined;
+  }
+
+  /** 이 묶음만의 팝업 차단 글(없으면 undefined: 부르는 쪽 기본 글, R15U-1) */
+  public blockedText(g: ConsentGroup): string | undefined {
+    const r = this.rule(g);
+    return r ? r.blocked : undefined;
   }
 
   /**
@@ -155,9 +174,10 @@ export interface IConsentDeps {
 
 /**
  * 동의 오류의 종류(화면이 단추를 고르게, R14U-5): admin = 승인 필요로 멈춤, stopped = 두 번 닫아 멈춤,
- * declined = 처음 닫음(멈추지 않음, 다시 띄울 수 있음), network = 연결이 끊겨 확인하지 못함
+ * declined = 처음 닫음(멈추지 않음, 다시 띄울 수 있음), network = 연결이 끊겨 확인하지 못함,
+ * blocked = 창이 팝업 차단에 막힘(멈추지 않음, 팝업을 허용한 뒤 다시, R15U-1)
  */
-export type ConsentKind = 'admin' | 'stopped' | 'declined' | 'network';
+export type ConsentKind = 'admin' | 'stopped' | 'declined' | 'network' | 'blocked';
 
 /** 화면에 그대로 보이는 오류(plain). consentGroup으로 어느 기능의 권한 문제인지, consentKind로 어떤 멈춤인지 알린다 */
 export function consentError(text: string, x: unknown, group: ConsentGroup, kind?: ConsentKind): Error {
@@ -200,8 +220,12 @@ export async function getTokenWithConsent(scopes: readonly string[], deps: ICons
     } catch (x) {
       // 거절·창 닫기: 로그인은 그대로 두고 이 기능만 멈춘다(안내 막대는 닫음, 오류 글이 까닭을 알림)
       if (note) deps.notify(undefined);
-      // 팝업 차단: 로그인이 끊긴 것이 아니라 [다시 로그인] 단추가 없으니 '같은 단추를 다시'로(R4U-2)
-      if (isPopupBlocked(x)) throw consentError(deps.popupBlockedText, x, 'other');
+      // 팝업 차단: 로그인이 끊긴 것이 아니라 [다시 로그인] 단추가 없으니 '같은 단추를 다시'로(R4U-2).
+      // 묶음만의 글이 있으면(팀 넣기) 묶음·종류를 붙여 창 안 '권한 확인 다시'로(R15U-1). 멈춤으로 세지 않는다
+      if (isPopupBlocked(x)) {
+        const own = deps.gate.blockedText(group);
+        throw own ? consentError(own, x, group, 'blocked') : consentError(deps.popupBlockedText, x, 'other');
+      }
       const text = deps.gate.failed(group, x);
       if (text) throw consentError(text, x, group, kindOf(deps.gate, group));
       // 채널·팀이 아닌 추가 권한 창을 닫거나 '동의'를 누르지 않음(R5U-6)

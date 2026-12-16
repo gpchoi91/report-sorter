@@ -97,6 +97,16 @@ export function nameBase(n: string): string {
 }
 
 /**
+ * 이름 뒤 '과/와'(괄호 이름이면 괄호 앞 이름 끝 받침으로 정함, R15U-6). '박민준(물리)' → '과', '김영수(물리)' → '와'.
+ * 한글이 아니면 '와'(roleGuard josa와 같은 규칙)
+ */
+export function gwaWa(n: string): '과' | '와' {
+  // 보이는 글자 그대로(괄호만 떼고): '가선생님(물리)'은 '님' 뒤라 '과'
+  const c = normName(n).replace(/\([^)]*\)/g, '').trim().slice(-1).charCodeAt(0);
+  return c >= 0xac00 && c <= 0xd7a3 && (c - 0xac00) % 28 > 0 ? '과' : '와';
+}
+
+/**
  * 칸을 사람 덩어리로: 괄호 밖의 쉼표·슬래시·가운뎃점, 그리고 괄호 뒤 공백 + 다음 이름('김영수(국어) 박철수(수학)')에서 나눈다.
  * 괄호 안의 쉼표·슬래시('김영수(국어/문학)')는 나누지 않는다. 전각 괄호는 반각으로 바꾼다.
  */
@@ -797,7 +807,7 @@ export function denyMessage(c: IPermCheck, entryName: string, what: 'manager' | 
   if (c.why === 'loading') return ACCOUNTS_LOADING_MSG;
   if (c.why === 'failed') return ACCOUNTS_FAILED_DENY_MSG;
   if (c.why === 'paren')
-    return `${where}의 '${nameKey(entryName)}'와 내 계정에 연결된 '${c.mine}'의 괄호가 다릅니다. 같은 분이면 관리자에게 관리 › 같은 이름 선생님에서 '${nameKey(entryName)}'도 내 계정에 연결해 달라고 부탁해 주세요.`;
+    return `${where}의 '${nameKey(entryName)}'${gwaWa(entryName)} 내 계정에 연결된 '${c.mine}'의 괄호가 다릅니다. 같은 분이면 관리자에게 관리 › 같은 이름 선생님에서 '${nameKey(entryName)}'도 내 계정에 연결해 달라고 부탁해 주세요.`;
   if (c.why === 'linkOnly')
     return `관리 › 같은 이름 선생님에 남아 있는 예전 연결 때문에 누구인지 확인하지 못했습니다. 떠난 분의 연결이면 관리자에게 그 연결을 지워 달라고 부탁해 주세요.`;
   if (what === 'homeroom')

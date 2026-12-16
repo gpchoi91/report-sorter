@@ -210,9 +210,11 @@ describe('R12C-1·R12F-3 팀 넣기 권한은 채널 동의 처리와 따로', (
     expect(m.popups).toHaveLength(2);
     const g2 = newGate();
     const blocked = msal(g2, () => Object.assign(new Error('popup_window_error'), { errorCode: 'popup_window_error' }));
-    expect((await caught(blocked.ask(TEAM_MEMBER_SCOPES))).message).toBe('POPUP-BLOCKED');
-    expect((await caught(blocked.ask(TEAM_MEMBER_SCOPES))).message).toBe('POPUP-BLOCKED');
-    expect(blocked.popups).toHaveLength(2);
+    // 15회차 R15U-1: 팀 넣기 묶음의 팝업 차단은 창 안 해요체 글('권한 확인 다시'), 멈춤으로 세지 않음은 그대로
+    expect((await caught(blocked.ask(TEAM_MEMBER_SCOPES))).message).toBe(teamMemberConsentRules().blocked);
+    expect((await caught(blocked.ask(TEAM_MEMBER_SCOPES))).message).toBe(teamMemberConsentRules().blocked);
+    expect((await caught(blocked.ask(CHANNEL_SCOPES))).message).toBe('POPUP-BLOCKED');
+    expect(blocked.popups).toHaveLength(3);
     expect(g2.stopOf('teamMember')).toBeUndefined();
   });
 
