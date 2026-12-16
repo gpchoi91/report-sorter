@@ -26,6 +26,14 @@ import { IExamPerson, isExamTitle } from './examProctor';
 /** 결과를 모르게 끝난 받는 곳에서 채널 게시를 가리키는 값(R18C-1) */
 export const EXAM_CHANNEL_KEY = 'channel';
 
+/** 이 화면에서 지금 보내기(게시)는 확실히 됐고 옛 예약 정리만 못 한 받는 곳 */
+export interface IExamSentUntidy {
+  /** 메일(소문자) 또는 EXAM_CHANNEL_KEY */
+  to: string;
+  /** 보낸 때(서버 ms) */
+  at: number;
+}
+
 /** 이 화면에서 결과를 모르게 끝난 받는 곳 하나(R18C-1) */
 export interface IExamUnsure {
   /** 메일(소문자) 또는 EXAM_CHANNEL_KEY */
@@ -111,6 +119,26 @@ export class ExamSender {
    * 잡은 옛 예약이 없어도(그 날 처음 보내기 등) 같은 화면에서 다시 누르면 CLAIM_FRESH_MIN분 동안 건너뛴다(두 번 가지 않게)
    */
   private unsure: { [key: string]: IExamUnsure } = {};
+
+  /**
+   * 이 화면에서 지금 보내기(채널 지금 게시)는 확실히 됐는데 옛 예약 정리('보냄' 적기)만 못 한 받는 곳('날짜|받는 곳' → 그때 서버 ms).
+   * 그 옛 예약은 잡힌 채('확인 필요')라 다시 읽어도 보내기 전 줄로 보이지 않는다: 같은 화면에서 다시 누르면 아무것도 막지 않아 두 번 간다.
+   * 이미 보낸 곳이니 이 화면이 열려 있는 동안 그 날은 다시 보내지 않는다(15분이 아니라 그날 그 화면 동안)
+   */
+  private sentUntidy: { [key: string]: IExamSentUntidy } = {};
+
+  /** 지금 보내기는 됐고 옛 예약 정리만 못 한 받는 곳을 적는다. to = 메일(대소문자 무시) 또는 EXAM_CHANNEL_KEY, at = 서버 시각(ms) */
+  public markSentUntidy(date: string, to: string, at: number): void {
+    const key = `${date}|${to.toLowerCase()}`;
+    if (!this.sentUntidy[key]) this.sentUntidy[key] = { to: to.toLowerCase(), at };
+  }
+
+  /** 이 날 이 화면에서 이미 지금 보냈고 옛 예약 정리만 못 한 받는 곳(그날 그 화면 동안 다시 보내지 않음) */
+  public sentUntidyOn(date: string): IExamSentUntidy[] {
+    return Object.keys(this.sentUntidy)
+      .filter((k) => k.indexOf(`${date}|`) === 0)
+      .map((k) => this.sentUntidy[k]);
+  }
 
   /** 결과를 모르게 끝난 받는 곳을 적는다(R18C-1). to = 메일(대소문자 무시) 또는 EXAM_CHANNEL_KEY, at = 서버 시각(ms) */
   public markUnsure(date: string, to: string, at: number, how: 'now' | 'morning'): void {
@@ -558,7 +586,8 @@ export async function replaceOldRows(
   const held: IExamItem[] = [];
   /**
    * 잡은 줄에 새 일을 했는지 모름(R17C-1: 같은 화면에서 다시 눌러도 15분 동안 건너뛰게). act가 된 뒤 마무리만 못 한 줄(unfinished)은
-   * 표시하지 않는다(R18C-3: 보낸 것은 확실 — 'idle'로 남아 기록에 '확인 필요', 다시 누르면 새 안내·새 예약 한 벌로 이어 감)
+   * 표시하지 않는다(R18C-3: 보낸 것은 확실 — 'idle'로 남아 기록에 '확인 필요'. 아침 예약은 다시 누르면 새 예약 한 벌로 이어 가고,
+   * 지금 보낸 곳은 runExamSend가 markSentUntidy로 기억해 같은 화면에서 그날 다시 보내지 않음)
    */
   const acted = (): void => held.forEach((x) => s.markActed && s.markActed(x.id));
   const undo = async (drop: boolean): Promise<void> => {

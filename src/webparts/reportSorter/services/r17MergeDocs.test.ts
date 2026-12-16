@@ -52,6 +52,20 @@ describe('감독 안내 바꾸기 문장 넷: 체크리스트·도움말·README
       expect([name, a >= 0 && b > a && b - a < 260]).toEqual([name, true]);
     }
   });
+  // 합치기: 이미 지금 보낸 곳은 옛 예약 정리만 못 했어도 같은 화면에서 그날 건너뜀(두 번 가지 않게). 아침 예약은 막지 않음
+  it('옛 예약 정리만 못 한 곳: 지금 보낸 분·채널은 그날 건너뛰고, 아침 예약은 건너뛰지 않음(세 곳 같은 자리)', () => {
+    for (const [name, t] of texts) {
+      const p = plain(t);
+      const a = p.indexOf('이전 예약 정리(지우기·보냄 적기)만 못 한 곳은 결과에 옛 예약 정리만 못 한 곳으로 알려');
+      const b = p.indexOf(
+        '그 가운데 지금 보낸 분·채널은 이미 갔으니 같은 화면에서는 그날 다시 눌러도 건너뛰고(확인 창과 결과에 이미 보낸 곳으로 알'
+      );
+      const c = p.indexOf('아침 예약을 건 곳은 건너뛰지 않습니다(다시 걸면 앞서 건 새 예약을 바꿔 한 벌만 남음).');
+      expect([name, a >= 0 && b > a && b - a < 120 && c > b && c - b < 100]).toEqual([name, true]);
+      // 정리만 못 한 곳을 통틀어 '건너뛰지 않음'이라 하지 않는다(지금 보낸 곳은 건너뜀)
+      expect([name, p.includes('정리(지우기·보냄 적기)만 못 한 곳은 건너뛰지 않고')]).toEqual([name, false]);
+    }
+  });
   it('체크리스트(배포 항목)·인수인계에도 같은 글(EXAM_REPLACE_NOTE를 그대로 씀)', () => {
     expect(CHANGES_NEXT_NOTE).toContain(EXAM_REPLACE_NOTE);
     expect(HANDOVER).toContain(EXAM_REPLACE_NOTE);

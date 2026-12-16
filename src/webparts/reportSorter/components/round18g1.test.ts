@@ -11,7 +11,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { CLAIM_MARK } from '../services/dutyRemind';
 import { EXAM_CHANNEL_KEY, ExamSender, IExamItem } from '../services/examSend';
-import { ExamWhen, IExamChannelRun, IExamRunPerson, IExamRunResult, IExamRunSender, runExamSend, selfSkipText } from '../services/examRun';
+import { ExamWhen, IExamChannelRun, IExamRunPerson, IExamRunResult, IExamRunSender, runExamSend, selfSkipText, sentSkipText } from '../services/examRun';
 import { Graph, GraphError } from '../services/graph';
 import { UPDATE_CHANGED_MSG, UPDATE_SENT_MSG, failedGroupText, shortCause } from '../services/remindQueue';
 
@@ -379,7 +379,10 @@ describe("R18C-2 잡으려던 옛 예약이 그사이 3번 실패로 멈추면 '
       add: (f, t, b) => A.add(f, t, b),
       cancel: (id, e, x) => A.cancel(id, e, x),
       markUnsure: (dt, to, at, how) => A.markUnsure(dt, to, at, how),
-      unsureOn: (dt, at) => A.unsureOn(dt, at)
+      unsureOn: (dt, at) => A.unsureOn(dt, at),
+      // 합치기: 이미 지금 보냈고 옛 예약 정리만 못 한 받는 곳 기억
+      markSentUntidy: (dt, to, at) => A.markSentUntidy(dt, to, at),
+      sentUntidyOn: (dt) => A.sentUntidyOn(dt)
     };
     const chats: string[] = [];
     const r = await press(wrap, chats, { now: at0735 });
@@ -458,6 +461,156 @@ describe("R18C-3 보낸 것은 확실하고 옛 예약 정리만 못 함: '보�
     });
     expect(r.text).toContain('보냈습니다: 개인 1명');
     expect(r.text).toContain('새 안내는 보냈지만 옛 예약 정리만 못 한 곳(가나)');
+    // 합치기: 이미 보낸 곳은 같은 화면에서 그날 다시 보내지 않는다고 첫 결과에서 알림
+    expect(r.text).toContain('이미 보낸 곳(가나)은 두 번 가지 않게 이 화면에서는 그날 다시 눌러도 보내지 않습니다.');
+    expect(A.sentUntidyOn(DAY).map((u) => u.to)).toEqual(['a@x']);
+  });
+});
+
+// ---------------------------------------------------------------- 합치기: 이미 보냈고 정리만 못 한 곳은 다시 보내지 않음
+
+/** 지금 보내기는 되고 옛 예약 1의 '보냄' 적기만 끊김 */
+const sendThenTidyFails = (s: FakeList, chats: string[], row = '1'): ((id: string) => Promise<void>) => async (id: string): Promise<void> => {
+  chats.push(id);
+  s.fault({ when: 'before', how: 'network', id: row });
+};
+
+describe("이미 지금 보냈고 옛 예약 정리만 못 한 곳: 같은 화면에서 다시 눌러도 그날은 보내지 않음(두 번 가지 않게)", () => {
+  for (const replaceOld of [true, false])
+    it(`개인 지금 보내기(${replaceOld ? '지우고 새로 걸기' : '그대로 두고 새로 더 걸기, 곧 갈 옛 예약'}) → 바로 다시: 채팅 한 번, '이미 보낸' 글`, async () => {
+      const s = useList();
+      // 그대로 두고 새로 더 걸기는 곧 갈(예약 시각이 된) 옛 예약만 잡음
+      s.add('1', { Title: EXAM, NotifyTime: '07:30' });
+      const A = s.sender();
+      const chats: string[] = [];
+      const now = (): Date => new Date(2026, 11, 17, 7, 35);
+      const r1 = await press(A, chats, { replaceOld, now, send: sendThenTidyFails(s, chats) });
+      expect(r1.n).toBe(1);
+      expect(s.items['1'].fields.SendError).toBe(CLAIM_MARK);
+      const r2 = await press(A, chats, { replaceOld, now });
+      expect(chats).toEqual(['id-a']);
+      expect(r2.n).toBe(0);
+      expect(r2.ok).toBe(false);
+      expect(r2.text).toContain(
+        "앞서 이 화면에서 이미 보낸 분(가나)께는 두 번 가지 않게 이번에 보내거나 걸지 않았습니다(이 화면에서는 그날 다시 눌러도 건너뜀). 옛 예약 정리(‘보냄’ 적기)만 못 했으니 아래 ‘📋 예약 확인·보낸 기록’에서 그분의 ‘확인 필요’ 줄을 확인해 지워 주세요(그 줄은 다시 보내지 마세요)."
+      );
+      // '보냈는지 모름'·'받는 분께 확인'으로 읽히지 않게
+      expect(r2.text).not.toContain('확인하지 못한');
+      expect(r2.text).not.toContain('알 수 없');
+      expect(r2.text).not.toContain('받는 분께');
+      expect(r2.text).not.toContain('받았는지');
+      // 남은 옛 예약은 건드리지 않음('확인 필요' 그대로)
+      expect(s.items['1'].fields).toMatchObject({ Sent: true, SendError: CLAIM_MARK });
+    });
+
+  it('15분이 지나도(서버 시각 +3시간) 그날 같은 화면에서는 건너뜀', async () => {
+    const s = useList();
+    s.add('1', { Title: EXAM });
+    const A = s.sender();
+    const chats: string[] = [];
+    await press(A, chats, { send: sendThenTidyFails(s, chats) });
+    const r2 = await press(A, chats, { now: () => new Date(Date.now() + 3 * 3600000) });
+    expect(chats).toEqual(['id-a']);
+    expect(r2.text).toContain('앞서 이 화면에서 이미 보낸 분(가나)께는');
+  });
+
+  it('시험 날 아침 예약으로 바꿔 눌러도 이미 보낸 분께는 걸지 않음', async () => {
+    const s = useList();
+    s.add('1', { Title: EXAM });
+    const A = s.sender();
+    const chats: string[] = [];
+    await press(A, chats, { send: sendThenTidyFails(s, chats) });
+    const before = Object.keys(s.items).length;
+    const r2 = await press(A, chats, { personal: 'morning' });
+    expect(r2.n).toBe(0);
+    expect(Object.keys(s.items)).toHaveLength(before);
+    expect(r2.text).toContain('앞서 이 화면에서 이미 보낸 분(가나)께는');
+  });
+
+  it('다른 분·다른 날은 막지 않음, 화면을 다시 열면(새 ExamSender) 기억 없음', async () => {
+    const s = useList();
+    s.add('1', { Title: EXAM });
+    const A = s.sender();
+    const chats: string[] = [];
+    await press(A, chats, { send: sendThenTidyFails(s, chats) });
+    const DARA: IExamRunPerson = { name: '다라', id: 'id-b', email: 'b@x', html: '<p>다라 새 안내</p>' };
+    await press(A, chats, { people: [GANA, DARA] });
+    expect(chats).toEqual(['id-a', 'id-b']);
+    expect(A.sentUntidyOn('2026-12-18')).toEqual([]);
+    const B = s.sender();
+    expect(B.sentUntidyOn(DAY)).toEqual([]);
+  });
+
+  it('채널 지금 게시 뒤 채널 옛 예약 정리만 실패 → 바로 다시: 게시 한 번, 채널 글', async () => {
+    const s = useList();
+    s.add('1', { Title: CH, ToEmail: CH_TO });
+    const A = s.sender();
+    const posts: string[] = [];
+    const ch = (): IExamChannelRun => ({
+      title: CH,
+      to: CH_TO,
+      make: async () => ({
+        html: '<p>채널 새 글</p>',
+        act: async () => {
+          posts.push('post');
+          s.fault({ when: 'before', how: 'network', id: '1' });
+        }
+      })
+    });
+    const r1 = await press(A, [], { personal: 'none', chWhen: 'now', channel: ch() });
+    expect(r1.text).toContain('새 안내는 보냈지만 옛 예약 정리만 못 한 곳(채널 게시)');
+    expect(r1.text).toContain('이미 보낸 곳(채널 게시)은 두 번 가지 않게');
+    const r2 = await press(A, [], { personal: 'none', chWhen: 'now', channel: ch() });
+    expect(posts).toHaveLength(1);
+    expect(r2.text).toContain('앞서 이 화면에서 이미 채널에 올렸으니 두 번 올라가지 않게 이번 채널 게시는 하지 않았습니다(이 화면에서는 그날 다시 눌러도 건너뜀).');
+    expect(r2.text).toContain('채널의 ‘확인 필요’ 줄을 확인해 지워 주세요');
+    expect(r2.text).not.toContain('확인하지 못한');
+    expect(r2.text).not.toContain('채널과 아래');
+  });
+
+  it('아침 예약 바꿔 걸기에서 정리만 못 한 곳은 기억하지 않음(다시 걸면 한 벌)', async () => {
+    const s = useList();
+    s.add('1', { Title: EXAM });
+    const A = s.sender();
+    s.failDelete = 1;
+    const r1 = await press(A, [], { personal: 'morning' });
+    expect(r1.text).not.toContain('이미 보낸 곳');
+    expect(A.sentUntidyOn(DAY)).toEqual([]);
+    await press(A, [], { personal: 'morning', people: [{ ...GANA, html: '<p>고친 안내</p>' }] });
+    expect(unsentTo(s, 'a@x').map((f) => f.Message)).toEqual(['<p>고친 안내</p>']);
+  });
+
+  it('나 자신(지금 보내기는 나에게 보내지 않음)의 옛 예약 정리 실패는 기억하지 않음', async () => {
+    const s = useList();
+    s.add('1', { Title: EXAM });
+    const A = s.sender();
+    s.failDelete = 1;
+    await press(A, [], { people: [{ ...GANA, id: 'me' }] });
+    expect(A.sentUntidyOn(DAY)).toEqual([]);
+  });
+
+  it('글 함수: 확인 창(아직 하지 않음)·결과', () => {
+    const t = sentSkipText(
+      [
+        { name: '가나', channel: false },
+        { name: '채널 게시', channel: true }
+      ],
+      false
+    );
+    expect(t).toHaveLength(2);
+    expect(t[0]).toContain('이미 보낸 분(가나)께는 두 번 가지 않게 이번에 보내거나 걸지 않습니다(');
+    expect(t[1]).toContain('이번 채널 게시는 하지 않습니다(');
+    for (const x of t) {
+      expect(x).not.toMatch(/받는 분께|받았는지|알 수 없|확인하지 못한/);
+      expect(x).toContain('다시 보내지 마세요');
+    }
+    expect(sentSkipText([], true)).toEqual([]);
+  });
+
+  it('확인 창(ExamView)도 이 기억을 읽어 같은 글 함수로 따로 알림', () => {
+    const v = fs.readFileSync(path.join(__dirname, '../../../../src/webparts/reportSorter/components/ExamView.tsx'), 'utf8');
+    expect(v).toContain('sender.sentUntidyOn(date)');
+    expect(v).toContain('sentSkipText(sentList, false)');
   });
 });
 

@@ -23,7 +23,7 @@ import {
   parseExamSheets
 } from '../services/examProctor';
 import { EXAM_CHANNEL_KEY, ExamSender, IExamItem, dueSoon, examBusy, examChannelStopText, examRowWho, examTargets } from '../services/examSend';
-import { IExamChannelRun, IExamSelfSkip, NAME_MAX, runExamSend, selfSkipText } from '../services/examRun';
+import { IExamChannelRun, IExamSelfSkip, IExamSentSkip, NAME_MAX, runExamSend, selfSkipText, sentSkipText } from '../services/examRun';
 import { dataImageTag, fitDataUrl } from '../services/chatImage';
 import { IBannerImage, announcementBody, askChannelConsent, prepareBannerImage } from '../services/enrollment';
 import { attachmentId } from '../services/teachers';
@@ -287,10 +287,18 @@ export function ExamView(props: IProps): React.ReactElement {
     // R17C-1·R18C-1: 앞서 이 화면이 보냈는지(걸었는지) 모르는 곳은 따로 알린다(15분 동안 건너뜀). 잡은 옛 예약이 없던 곳(결과 모름만 기억)도 넣고,
     // 한 일(지금 보내기·아침 예약·채널 게시)마다 할 일을 다르게 적는다(R18U-3)
     const acted = sender.actedClaims();
+    const forHere = (to: string): boolean => (to === EXAM_CHANNEL_KEY ? chWhen !== 'none' : personal !== 'none' && targetMails.indexOf(to) >= 0);
+    // 앞서 이 화면에서 이미 지금 보냈고(게시했고) 옛 예약 정리만 못 한 곳: 그날 이 화면에서는 건너뜀(보낸 것은 확실, 결과 모름과 따로 알림)
+    const sentHere = sender.sentUntidyOn(date).filter((u) => forHere(u.to));
+    const sentList: IExamSentSkip[] = sentHere.map((u) =>
+      u.to === EXAM_CHANNEL_KEY ? { name: '채널 게시', channel: true } : { name: examRowWho({ channel: false, to: u.to }, teachers), channel: false }
+    );
     const unsureHere = sender
       .unsureOn(date, serverNowOf(graph).getTime())
-      .filter((u) => (u.to === EXAM_CHANNEL_KEY ? chWhen !== 'none' : personal !== 'none' && targetMails.indexOf(u.to) >= 0));
-    const unsureTo = (x: IExamItem): boolean => unsureHere.some((u) => (x.channel ? u.to === EXAM_CHANNEL_KEY : u.to === x.to.toLowerCase()));
+      .filter((u) => forHere(u.to) && !sentHere.some((x) => x.to === u.to));
+    /** 결과 모름·이미 보냄으로 따로 알리는 받는 곳(아래 '바꾸는 중'·잡힌 줄 글에서 뺌) */
+    const skipTos = unsureHere.map((u) => u.to).concat(sentHere.map((u) => u.to));
+    const unsureTo = (x: IExamItem): boolean => skipTos.indexOf(x.channel ? EXAM_CHANNEL_KEY : x.to.toLowerCase()) >= 0;
     const selfHere = busyAll.filter((x) => acted.indexOf(x.id) >= 0 && !unsureTo(x));
     const busyHere = busyAll.filter((x) => acted.indexOf(x.id) < 0 && !unsureTo(x));
     const selfList: IExamSelfSkip[] = unsureHere
@@ -331,6 +339,9 @@ export function ExamView(props: IProps): React.ReactElement {
           ? `\n• 다른 화면이 바꾸는 중인 예약 ${busyHere.length}건(${allNames(busyHere.map((x) => examRowWho(x, teachers)), '건', NAME_MAX)})은 두 번 가지 않게 이번에 보내거나 걸지 않습니다.`
           : '') +
         selfSkipText(selfList, undefined, false)
+          .map((t) => `\n• ${t}`)
+          .join('') +
+        sentSkipText(sentList, false)
           .map((t) => `\n• ${t}`)
           .join('') +
         (old.length

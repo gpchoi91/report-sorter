@@ -291,7 +291,10 @@ describe('R17C-3 시험 감독 확인 뒤 일: 두 화면이 확인 창을 함�
       cancel: (id, e, x) => B.cancel(id, e, x),
       // 18회차(R18C-1): 결과를 모르게 끝난 받는 곳 기억
       markUnsure: (dt, to, at, how) => B.markUnsure(dt, to, at, how),
-      unsureOn: (dt, at) => B.unsureOn(dt, at)
+      unsureOn: (dt, at) => B.unsureOn(dt, at),
+      // 합치기: 이미 지금 보냈고 옛 예약 정리만 못 한 받는 곳 기억
+      markSentUntidy: (dt, to, at) => B.markSentUntidy(dt, to, at),
+      sentUntidyOn: (dt) => B.sentUntidyOn(dt)
     };
     const rb = await press(bSender, [], { personal: 'morning', first: firstB });
     expect(rb.text).toContain('확인 창을 보는 사이 다른 화면이 새 안내를 건 곳(가나)');
@@ -374,9 +377,9 @@ describe("R17C-1 같은 화면에서 다시 눌러도 '보냈는지 모름'이�
     expect(r2.text).not.toContain('다른 화면이 같은 옛 예약을 바꾸는 중');
   });
 
-  // 18회차(R18C-3): 보낸 것은 확실하고 옛 예약 정리만 못 한 경우는 '보냈는지 모름'으로 막지 않는다(첫 결과가 '보냈습니다'에 넣은 분을
-  // 다음 누름에서 '보냈는지 모름'이라 하지 않게). 다시 누르면 다른 받은 분들처럼 다시 감
-  it("보냈는데 옛 예약을 '보냄'으로 못 적음 → '옛 예약 정리만 못 한 곳'으로 알리고, 같은 화면에서 다시 누르면 막지 않음", async () => {
+  // 18회차(R18C-3)·합치기: 보낸 것은 확실하고 옛 예약 정리만 못 한 경우는 '보냈는지 모름'이 아니다(글을 따로). 다만 이미 보냈고
+  // 남은 옛 예약은 잡힌 채라 막을 줄이 없으니, 같은 화면에서 다시 눌러도 그날은 다시 보내지 않는다(두 번 가지 않게)
+  it("보냈는데 옛 예약을 '보냄'으로 못 적음 → '옛 예약 정리만 못 한 곳'으로 알리고, 같은 화면에서 다시 보내기: 채팅 한 번", async () => {
     const s = useList();
     s.add('1', { Title: EXAM });
     const A = s.sender();
@@ -391,8 +394,9 @@ describe("R17C-1 같은 화면에서 다시 눌러도 '보냈는지 모름'이�
     expect(s.items['1'].fields.SendError).toBe(CLAIM_MARK);
     expect(A.actedClaims()).toEqual([]);
     const r2 = await press(A, chats);
-    expect(chats).toEqual(['id-a', 'id-a']);
+    expect(chats).toEqual(['id-a']);
     expect(r2.text).not.toContain('확인하지 못한');
+    expect(r2.text).toContain('앞서 이 화면에서 이미 보낸 분(가나)께는 두 번 가지 않게');
     // 남은 잡힌 줄은 그대로 '확인 필요'(자동으로 가지 않음)
     expect(s.items['1'].fields.SendError).toBe(CLAIM_MARK);
   });
