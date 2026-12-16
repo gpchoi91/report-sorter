@@ -260,11 +260,11 @@ describe('R20F-1 pages.yml 배포 잡: 배포 잡만 다시 돌아도(Re-run fai
   it("안내 세 곳(README ②·체크리스트 ②·release 요약 ②): 'Re-run jobs'의 'Re-run failed jobs'(배포 잡만)도 멈춘다고 적고, 가리키는 단계가 배포 잡에 있음", () => {
     const echo = REL.split('\n').find((l) => l.indexOf('echo "- 운영 배포 순서:') >= 0)!;
     expect(echo).toContain('먼저 그 실행을 열어 Re-run jobs로 한 번 다시 돌리고');
-    expect(echo).toContain("Re-run failed jobs로 배포 잡만 다시 돌면 배포 잡의 '운영 버전 다시 확인'에서 멈춤");
+    expect(echo).toContain("그사이 운영 기록이 바뀐 옛 실행은 Re-run failed jobs로 배포 잡만 다시 돌려도 배포 잡의 '운영 버전 다시 확인'에서 멈춤");
     expect(README).toContain('`Re-run jobs`로 한 번 다시 돌립니다');
-    expect(README).toContain('`Re-run failed jobs`로 배포 잡만 다시 돌면 배포 잡의 `운영 버전 다시 확인` 단계에서 멈춤');
+    expect(README).toContain('그사이 운영 기록이 바뀐 옛 실행은 `Re-run failed jobs`로 배포 잡만 다시 돌려도 배포 잡의 `운영 버전 다시 확인` 단계에서 멈춤');
     expect(DEPLOY_ORDER).toContain('‘Re-run jobs’로 한 번 다시 돌립니다');
-    expect(DEPLOY_ORDER).toContain('‘Re-run failed jobs’로 배포 잡만 다시 돌면 배포 잡의 ‘운영 버전 다시 확인’ 단계에서 멈춤');
+    expect(DEPLOY_ORDER).toContain('그사이 운영 기록이 바뀐 옛 실행은 ‘Re-run failed jobs’로 배포 잡만 다시 돌려도 배포 잡의 ‘운영 버전 다시 확인’ 단계에서 멈춤');
     expect(PAGES).toContain('      - name: 운영 버전 다시 확인\n        env:');
     for (const t of [echo, DEPLOY_ORDER]) expect(t).not.toMatch(INTERNAL);
     expect(REL).not.toContain('손으로');

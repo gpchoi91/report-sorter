@@ -676,8 +676,10 @@ describe('3회차 검토 반영(B팀): 줄 출처 = (날짜, 종류, 출처 선�
     const choi = p.update.find((u) => u.email === 'choi@x')!;
     expect(linesOf(choi.fields)).toEqual(['1학년 2반 4교시 · 임다상 선생님 → 박하나 선생님 보강']);
     expect('Sent' in choi.fields).toBe(false);
-    // 빠진 김철수 항목은 지움, 새 박하나 항목은 보냄 = 예(다시 안 감)
-    expect(p.remove.map((x) => x.email)).toEqual(['kim@x']);
+    // 빠진 김철수 항목은 이미 갔으니 지우지도 고치지도 않고 직접 알릴 분으로 모음(보낸 기록을 남김), 새 박하나 항목은 보냄 = 예(다시 안 감)
+    expect(p.remove.length).toBe(0);
+    expect(p.update.find((u) => u.email === 'kim@x')).toBeUndefined();
+    expect(p.sentPruned.map((x) => x.email)).toEqual(['kim@x']);
     expect(p.add.map((a) => [a.email, a.quiet, a.fields.Sent])).toEqual([['park@x', true, true]]);
     // quiet가 아닌 날에는 보낸 항목을 고치지 않는다
     expect(plan(cov('임다상', '박하나', 4, D), q).update.length).toBe(0);

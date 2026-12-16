@@ -82,7 +82,7 @@ describe("R20U-1 덜어 내기 실패는 '못 건 알림'과 따로, 빠진 수�
     const branch = v.slice(i, v.indexOf('} else note(u.name, u.email, u.date, e);', i));
     expect(branch).not.toContain('failed.push(');
     expect(branch).toContain('pruneFailed.push(');
-    expect(count(v, 'pruneFailText(remindResult.pruneFailed, 10)')).toBe(2); // 보통 결과·다시 걸기가 멈춘 결과
+    expect(count(v, 'pruneFailText(remindResult.pruneFailed, 10, lateToday(new Date()))')).toBe(2); // 보통 결과·다시 걸기가 멈춘 결과
     expect(v).toContain('remindResult.failed || remindResult.pruneFailed || remindResult.notRemoved');
   });
 });
@@ -224,7 +224,7 @@ describe('다시 걸기의 덜어 내기 열쇠가 계획에 들지 않으면: �
   it('화면: 빈 계획이어도 남은 열쇠·이어 갈 할 일이 있으면 결과를 보임', () => {
     const v = readSrc('components/ClassChangeView.tsx');
     expect(v).toContain('pruneRetryLeft(pruneOnly, queued, plan)');
-    expect(v).toContain('if (empty.stale || empty.pruneAlready || empty.pruneFailed || empty.notRemoved || empty.sentBefore) show(r);');
+    expect(v).toContain('if (remindHasNews(withCarry(r, carry))) show(r);');
     // 이어 붙이기는 show 안에서 한 번만(두 번 더하면 '이미 보냄' 수·지우지 못한 줄이 겹침)
     const i = v.indexOf('const saveReminders = async');
     const body = v.slice(i, v.indexOf('const retryReminders = async', i));
