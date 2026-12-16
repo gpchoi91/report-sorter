@@ -1,4 +1,4 @@
-import { Graph, getAllPages, isStatus } from './graph';
+import { Graph, getAllPages, isStatus, serverNowOf } from './graph';
 import { IAppConfig } from './config';
 import { findRemindList } from './remindList';
 import {
@@ -274,9 +274,9 @@ export function logStatus(
   }
   if ((r.sentAt || '').trim() === QUIET_SENT_AT || (r.failed || '').trim() === QUIET_SENT_AT) return { state: 'quiet' };
   // 앱이 옛 예약을 바꾸다 멈춘 줄: 갔는지 알 수 없다(R12C-5)
-  // now를 주면 방금 잡힌 줄은 '다른 화면이 바꾸는 중'으로(R15U-5: 그 몇 분 사이에 받는 분께 쓸데없이 묻지 않게). 고친 때를 모르면 '확인 필요'
-  if (claimedItem(r))
-    return { state: 'failed', failures: 0, reason: CLAIM_MARK, unsure: true, ...(now && r.changedAt && freshClaim(r, now) ? { busy: true } : {}) };
+  // now를 주면 방금 잡힌 줄은 '다른 화면이 바꾸는 중'으로(R15U-5: 그 몇 분 사이에 받는 분께 쓸데없이 묻지 않게). 판정은 시험 감독 보내기와 같은
+  // freshClaim 하나(R16C-5: 고친 때를 모르면 바꾸는 중). now는 서버 시각으로 넘긴다(R16F-2)
+  if (claimedItem(r)) return { state: 'failed', failures: 0, reason: CLAIM_MARK, unsure: true, ...(now && freshClaim(r, now) ? { busy: true } : {}) };
   if (r.sentAt) return { state: 'sent', attempt: tries + 1 };
   if (r.failed && (tries <= 0 || tries >= MAX_TRIES)) return { state: 'failed', failures: tries || MAX_TRIES, reason: r.failed };
   return { state: 'sent', attempt: tries + 1, noTime: true };
@@ -309,29 +309,33 @@ export function statusText(s: ILogStatus): string {
   return `못 보냄 · ${s.failures || MAX_TRIES}번 실패${why ? `(${why})` : ''}`;
 }
 
-/** 거르기 칸. unsure = 앱이 바꾸다 멈춘 줄(확인 필요, R13U-3): 못 보냄(3번 실패)과 따로 센다 */
-export type LogTab = 'all' | LogState | 'unsure';
+/**
+ * 거르기 칸. unsure = 앱이 바꾸다 멈춘 줄(확인 필요, R13U-3): 못 보냄(3번 실패)과 따로 센다.
+ * busy = 다른 화면이 지금 바꾸는 중인 줄(15분 안, R16U-2): 멈춘 줄('확인 필요')과 따로 센다(받는 분께 묻거나 경고하지 않게)
+ */
+export type LogTab = 'all' | LogState | 'unsure' | 'busy';
 
 export const LOG_TABS: { key: LogTab; text: string }[] = [
   { key: 'all', text: '전체' },
   { key: 'waiting', text: '예약 중' },
   { key: 'sent', text: '보냄' },
   { key: 'failed', text: '못 보냄' },
-  /** 아래 셋은 화면에서 이 칸에 줄이 있을 때만 보인다 */
+  /** 아래 넷은 화면에서 이 칸에 줄이 있을 때만 보인다 */
   { key: 'missed', text: '안 감(자동 보내기 확인)' },
   { key: 'unsure', text: '확인 필요' },
+  { key: 'busy', text: '다른 화면이 바꾸는 중' },
   { key: 'quiet', text: '보내지 않음' }
 ];
 
-/** 한 줄이 들어갈 거르기 칸(확인 필요는 못 보냄과 따로) */
+/** 한 줄이 들어갈 거르기 칸(확인 필요는 못 보냄과 따로, 바꾸는 중은 확인 필요와 따로) */
 export function logTabOf(r: IRemindLogRow, now?: Date): Exclude<LogTab, 'all'> {
   const s = logStatus(r, now);
-  return s.unsure ? 'unsure' : s.state;
+  return s.busy ? 'busy' : s.unsure ? 'unsure' : s.state;
 }
 
-/** now를 주면 예약 시각이 한참 지난 줄을 missed로 센다 */
+/** now를 주면 예약 시각이 한참 지난 줄을 missed로, 방금 잡힌 줄을 busy로 센다(now는 서버 시각) */
 export function logCounts(rows: IRemindLogRow[], now?: Date): { [k in LogTab]: number } {
-  const out = { all: rows.length, waiting: 0, sent: 0, failed: 0, quiet: 0, missed: 0, unsure: 0 };
+  const out = { all: rows.length, waiting: 0, sent: 0, failed: 0, quiet: 0, missed: 0, unsure: 0, busy: 0 };
   rows.forEach((r) => out[logTabOf(r, now)]++);
   return out;
 }
@@ -344,7 +348,7 @@ export function filterLog(rows: IRemindLogRow[], tab: LogTab, now?: Date): IRemi
  * 관리 › 알림·자동화 '오늘 예약 알림' 한 줄(R11C-5·R11U-5). '보내지 않음'(오늘 한눈에만) 줄은 보낼 알림 수에 넣지 않고 따로 적고,
  * '아직 안 보낸 것이 정상' 안내는 예약 시각 전 줄이 있을 때만 붙인다
  */
-export function todayCountsText(c: { [k in Exclude<LogTab, 'unsure'>]: number } & { unsure?: number }): string {
+export function todayCountsText(c: { [k in Exclude<LogTab, 'unsure' | 'busy'>]: number } & { unsure?: number; busy?: number }): string {
   const total = c.all - c.quiet;
   if (!total) return c.quiet ? `오늘 보낼 알림이 없습니다(오늘 한눈에만 적은 줄 ${c.quiet}건).` : '오늘 보낼 알림이 없습니다.';
   return (
@@ -352,6 +356,8 @@ export function todayCountsText(c: { [k in Exclude<LogTab, 'unsure'>]: number } 
     (c.failed ? `, ⚠ ${c.failed}건 못 보냄(3번 실패, 흐름 실행 기록 확인)` : '') +
     // 앱이 옛 예약을 바꾸다 멈춘 줄은 흐름 잘못이 아니다(R13U-3): 따로 적고 받는 분께 확인하게
     (c.unsure ? `, ⚠ 앱이 바꾸다 멈춘 ${c.unsure}건(갔는지 모름, 받는 분께 확인)` : '') +
+    // 다른 화면이 지금 바꾸는 중(15분 안)은 멈춘 것이 아니다(R16U-2): 받는 분께 묻게 하지 않고 다시 보라고만
+    (c.busy ? `, 다른 화면이 바꾸는 중 ${c.busy}건(몇 분 뒤 다시 보기)` : '') +
     (c.missed ? `, ⚠ 예약 시각이 지났는데 보낸 기록이 없는 ${c.missed}건(흐름이 도는지 확인)` : '') +
     (c.waiting ? `, 예약 중 ${c.waiting}건(예약 시각 전이면 정상)` : '') +
     (c.quiet ? `. 그 밖에 오늘 한눈에만 적은 줄 ${c.quiet}건` : '') +
@@ -412,8 +418,10 @@ const dutyDayOf = (r: Pick<IRemindLogRow, 'kind' | 'title'>): { date: string; be
 
 /** 다시 보낼 수 있는 상태: 못 보냄(3번 실패해 멈춤), 안 감(예약 시각이 한참 지났는데 보낸 기록 없음, R11F-2) */
 const resendable = (r: IRemindLogRow, now: Date): boolean => {
-  const st = logStatus(r, now).state;
-  return st === 'failed' || st === 'missed';
+  const s = logStatus(r, now);
+  // 다른 화면이 지금 바꾸는 중인 줄(15분 안)은 멈춘 줄이 아니다: 다시 보낼 대상도, '멈춰 갔는지 모름' 수도 아님(R16U-2)
+  if (s.busy) return false;
+  return s.state === 'failed' || s.state === 'missed';
 };
 
 /** 번호가 뒤인 줄(같은 알림이 여럿일 때 가장 새로 건 줄 하나만 다시 보낸다) */
@@ -494,7 +502,12 @@ export function recheckResend(planned: string[], fresh: IRemindLogRow[], now: Da
  *  - 보내기 전으로 골랐는데 그사이 보냄 = 예가 된 줄은 지우지 않는다(changed): 보낸 기록이 사라지면 당번표 저장 등이 같은 알림을 다시 건다
  *  - 보낸 기록은 bulk(시험 감독) 화면에서만
  */
-export function recheckCancel(picked: IRemindLogRow[], fresh: IRemindLogRow[], bulk: boolean): { targets: IRemindLogRow[]; gone: number; changed: number } {
+export function recheckCancel(
+  picked: IRemindLogRow[],
+  fresh: IRemindLogRow[],
+  bulk: boolean,
+  now?: Date
+): { targets: IRemindLogRow[]; gone: number; changed: number } {
   const targets: IRemindLogRow[] = [];
   let gone = 0;
   let changed = 0;
@@ -502,6 +515,8 @@ export function recheckCancel(picked: IRemindLogRow[], fresh: IRemindLogRow[], b
     const f = fresh.find((x) => x.id === p.id);
     if (!f) gone++;
     else if ((!p.sent && f.sent) || (f.sent && !bulk)) changed++;
+    // 확인 창을 보는 사이 다른 화면이 잡은 줄(바꾸는 중)은 지우지 않는다(R16U-1: 되돌릴 줄이 없어져 알림을 잃지 않게)
+    else if (now && logStatus(f, now).busy) changed++;
     else targets.push(f);
   }
   return { targets, gone, changed };
@@ -597,10 +612,11 @@ export class RemindLogStore {
     return r.value.map(toLogRow).filter((x) => x.notifyDate === date);
   }
 
-  /** 이 날 칸마다 건수(관리 화면 '오늘 예약 알림'). 목록이 없으면 undefined */
-  public async countsOn(date: string, now: Date = new Date()): Promise<{ [k in LogTab]: number } | undefined> {
+  /** 이 날 칸마다 건수(관리 화면 '오늘 예약 알림'). 목록이 없으면 undefined. now를 주지 않으면 서버 시각(R16F-2) */
+  public async countsOn(date: string, now?: Date): Promise<{ [k in LogTab]: number } | undefined> {
     if (!(await this.list())) return undefined;
-    return logCounts(await this.rowsOn(date), now);
+    const rows = await this.rowsOn(date);
+    return logCounts(rows, now || serverNowOf(this.graph));
   }
 
   /**

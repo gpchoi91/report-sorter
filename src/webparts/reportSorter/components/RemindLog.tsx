@@ -2,10 +2,10 @@ import * as React from 'react';
 import { Checkbox, DefaultButton, MessageBar, MessageBarType, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { IAppConfig } from '../services/config';
-import { Graph, friendlyError } from '../services/graph';
+import { Graph, clockSkewOf, friendlyError, serverNowOf } from '../services/graph';
 import { isoDate } from '../services/dates';
 import { audit } from '../services/audit';
-import { KeptCounts, isKept, keptSentence, keptTotal } from '../services/dutyRemind';
+import { KeptCounts, claimFreeAt, claimUntilLabel, isKept, keptSentence, keptTotal } from '../services/dutyRemind';
 import {
   IRemindLogRow,
   LOG_TABS,
@@ -98,13 +98,26 @@ function isSentRecord(r: IRemindLogRow): boolean {
 export const UNSURE_WHERE = '시험 감독 › 📋 예약 확인·보낸 기록';
 
 /**
+ * '다른 화면이 바꾸는 중' 줄의 설명(R16U-3·R16F-7): 언제까지인지(잡힌 때 + 15분, 이 PC 시계로) 적고, 끝을 단정하지 않는다.
+ * 다른 화면이 지금 보내기로 끝내면 '보냄', 새 예약을 걸면 지워짐, 못 하면 원래대로, 결과를 모르면 15분 뒤 '확인 필요'
+ */
+export function busyText(r: { changedAt?: number }, skew?: number): string {
+  const at = claimFreeAt(r);
+  return (
+    `다른 화면이 이 예약을 바꾸는 중입니다${at ? `(${claimUntilLabel(at, skew)}까지)` : ''}. ` +
+    "끝나면 지워지거나 '보냄'으로 바뀌거나 원래대로 돌아오고, 그때까지 남아 있으면 '확인 필요'로 바뀝니다."
+  );
+}
+
+/**
  * 고를 수 없는 줄(선생님 화면의 보냄 = 예 줄)의 체크칸 설명(R14U-6): 줄 상태에 맞춘다.
  * '확인 필요' 줄은 어디서 정리하는지 적는다(R15F-3: 관리 화면에서는 고를 수 없음). now를 주면 방금 잡힌 줄은 '다른 화면이 바꾸는 중'(R15U-5)
  */
-export function lockedTitle(r: IRemindLogRow, now?: Date): string {
+export function lockedTitle(r: IRemindLogRow, now?: Date, skew?: number): string {
   const t = logTabOf(r, now);
+  // 다른 화면이 일하는 중인 줄은 시험 감독 화면에서도 고르지 못한다(R16U-1). 끝을 단정하지 않는다(R16F-7)
+  if (t === 'busy') return `${busyText(r, skew)} 그동안은 고를 수 없습니다.`;
   if (t === 'unsure') {
-    if (now && logStatus(r, now).busy) return '다른 화면이 바꾸는 중인 줄입니다. 그 화면이 끝나면 지우거나 원래대로 돌려 둡니다';
     return `'확인 필요' 줄은 받는 분께 받았는지 확인한 뒤 ${UNSURE_WHERE}에서 골라 지웁니다`;
   }
   if (t === 'failed') return "못 보낸 줄은 '못 보낸 분께 다시 보내기'로 다시 겁니다";
@@ -155,7 +168,9 @@ export function RemindLog(p: IRemindLogProps): React.ReactElement {
   React.useEffect(load, [load]);
 
   const all = Array.isArray(rows) ? rows : [];
-  const at0 = now();
+  // 15분 판정은 서버 시각으로(R16F-2: 잡기·기록이 같은 함수·같은 시계). 시험은 p.now로 정함
+  const at0 = p.now ? p.now() : serverNowOf(graph);
+  const skew = clockSkewOf(graph);
   const counts = logCounts(all, at0);
   const shown = filterLog(all, tab, at0);
   const rp = resendPlan(all, at0);
@@ -168,7 +183,7 @@ export function RemindLog(p: IRemindLogProps): React.ReactElement {
    */
   const sentIds = all.filter((r) => r.sent && isSentRecord(r)).map((r) => r.id);
   /** 고를 수 있는 줄: 보내기 전 줄, 그리고 시험 감독(bulk)에서만 보낸 기록도(R10X-3) */
-  const pickable = (r: IRemindLogRow): boolean => !r.sent || !!p.bulk;
+  const pickable = (r: IRemindLogRow): boolean => (!r.sent || !!p.bulk) && !logStatus(r, at0).busy;
   const shownIds = shown.filter(pickable).map((r) => r.id);
   const pickedNow = picked.filter((id) => all.some((r) => r.id === id && pickable(r)));
   const pickedRecs = all.filter((r) => r.sent && pickedNow.indexOf(r.id) >= 0);
@@ -212,7 +227,7 @@ export function RemindLog(p: IRemindLogProps): React.ReactElement {
     const kept: KeptCounts = {};
     let total = picked.length;
     try {
-      const re = recheckCancel(picked, await fresh(), !!p.bulk);
+      const re = recheckCancel(picked, await fresh(), !!p.bulk, p.now ? p.now() : serverNowOf(graph));
       changed = re.changed;
       total = re.targets.length;
       for (const r of re.targets) {
@@ -310,10 +325,12 @@ export function RemindLog(p: IRemindLogProps): React.ReactElement {
 
   const tag = (r: IRemindLogRow): React.ReactElement => {
     const s = logStatus(r, at0);
-    const cls = s.state === 'failed' || s.state === 'missed' ? styles.roleFailed : s.state === 'sent' ? styles.roleHomeroom : '';
+    // 다른 화면이 바꾸는 중(15분 안)은 정상인 몇 분이라 빨간 경고 모양으로 보이지 않는다(R16U-2)
+    const warn = !s.busy && (s.state === 'failed' || s.state === 'missed');
+    const cls = warn ? styles.roleFailed : s.state === 'sent' ? styles.roleHomeroom : '';
     return (
       <span className={`${styles.roleTag} ${cls}`}>
-        {s.state === 'failed' || s.state === 'missed' ? '⚠ ' : ''}
+        {warn ? '⚠ ' : s.busy ? '⏳ ' : ''}
         {statusText(s)}
       </span>
     );
@@ -322,7 +339,7 @@ export function RemindLog(p: IRemindLogProps): React.ReactElement {
   const why = (r: IRemindLogRow): string => {
     const s = logStatus(r, at0);
     // 방금 잡힌 줄은 다른 화면이 일하는 몇 분 사이라 받는 분께 묻지 않게(R15U-5)
-    if (s.busy) return '다른 화면이 이 예약을 새 예약·지금 보내기로 바꾸는 중입니다. 몇 분 뒤 다시 보면 지워졌거나 원래대로 돌아와 있습니다.';
+    if (s.busy) return busyText(r, skew);
     if (s.unsure)
       return `앱이 이 예약을 새 예약·지금 보내기로 바꾸다 멈춰 갔는지 알 수 없습니다. 받는 분께 확인해 주세요(다시 보내기에서 뺌). 확인한 뒤 ${UNSURE_WHERE}에서 골라 지웁니다.`;
     if (s.state === 'failed') return '관리자가 Power Automate 실행 기록에서 까닭을 볼 수 있습니다.';
@@ -333,7 +350,7 @@ export function RemindLog(p: IRemindLogProps): React.ReactElement {
     return '';
   };
   const Head = `h${p.level || 3}` as 'h3' | 'h4' | 'h5';
-  const showTab = (k: LogTab): boolean => (k !== 'quiet' && k !== 'missed' && k !== 'unsure') || counts[k] > 0 || tab === k;
+  const showTab = (k: LogTab): boolean => (k !== 'quiet' && k !== 'missed' && k !== 'unsure' && k !== 'busy') || counts[k] > 0 || tab === k;
 
   return (
     <div className={styles.section}>
@@ -441,7 +458,7 @@ export function RemindLog(p: IRemindLogProps): React.ReactElement {
                       <td className={styles.logPick}>
                         <Checkbox
                           ariaLabel={`${name(r)} 고르기`}
-                          title={pickable(r) ? undefined : lockedTitle(r, at0)}
+                          title={pickable(r) ? undefined : lockedTitle(r, at0, skew)}
                           disabled={!pickable(r)}
                           checked={pickedNow.indexOf(r.id) >= 0}
                           onChange={(_, c) => setPicked((v) => (c ? v.filter((y) => y !== r.id).concat(r.id) : v.filter((y) => y !== r.id)))}

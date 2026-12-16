@@ -5,7 +5,8 @@ import { IStudent } from './classify';
 import { sameStudentName } from './studentName';
 import { IClubEdit, IClubEditChange, IClubMember, applyClubEdits, badClubNames, canonicalClub, clubNameError } from './clubEdit';
 import { splitClubCell } from './roster';
-import { loadWorkbook, loadExcelJS, sheetToRows } from './excelSplit';
+import { loadWorkbook, loadExcelJS, sameBookContent, sheetToRows } from './excelSplit';
+import { PUT_CONFLICT, putIfSame } from './guardedPut';
 import type { Worksheet } from 'exceljs';
 import { IClubRoster, IClubRosterRead, IClubSheetRow, clubMembersOf, idList, planClubCells } from './clubRoster';
 import {
@@ -356,12 +357,10 @@ export async function saveDetail(
   const buf = await detailBook(students, counsels, keep);
   if (base && base.id) {
     if (!base.eTag) throw new Error('학생 정보 파일의 버전 정보(eTag)를 받지 못해 덮어쓰지 않았습니다. 다시 해 주세요.');
-    try {
-      return await graph.call<IDriveItem>('PUT', `/drives/${loc.driveId}/items/${base.id}/content`, buf, base.eTag ? { 'If-Match': base.eTag } : undefined);
-    } catch (e) {
-      if (isStatus(e, 412)) throw new Error('그사이 다른 곳에서 학생 정보 파일을 고쳤습니다. 창을 닫고 다시 열어 주세요.');
-      throw e;
-    }
+    // 저절로 다시 보내지 않고, 412·결과 모름이면 다시 읽어 내 저장이 들어갔는지 본다(R16C-3: 들어간 저장을 '그사이 고침'으로 알리지 않게)
+    const r = await putIfSame(graph, loc.driveId, base.id, buf, base.eTag, (now) => sameBookContent(now, buf));
+    if (r === PUT_CONFLICT) throw new Error('그사이 다른 곳에서 학생 정보 파일을 고쳤습니다. 창을 닫고 다시 열어 주세요.');
+    return r;
   }
   // 새로 만들 때는 같은 이름 파일이 생겼으면 덮지 않는다(공동 담임이 동시에 처음 저장하는 경우 등)
   try {
@@ -979,12 +978,9 @@ export async function mergeDetails(o: {
 async function writeGuarded(graph: Graph, loc: IStoreLocation, rel: string, label: string, base: IDriveItem | undefined, buf: ArrayBuffer): Promise<void> {
   if (base) {
     if (!base.eTag) throw new Error(`${label} 파일의 버전 정보(eTag)를 받지 못해 덮어쓰지 않았습니다. 다시 해 주세요.`);
-    try {
-      await graph.call<IDriveItem>('PUT', `/drives/${loc.driveId}/items/${base.id}/content`, buf, { 'If-Match': base.eTag });
-    } catch (e) {
-      if (isStatus(e, 412)) throw new Error(`그사이 다른 곳에서 ${label} 파일을 고쳤습니다. 다시 해 주세요.`);
-      throw e;
-    }
+    // saveDetail과 같은 틀(R16C-3)
+    const r = await putIfSame(graph, loc.driveId, base.id, buf, base.eTag, (now) => sameBookContent(now, buf));
+    if (r === PUT_CONFLICT) throw new Error(`그사이 다른 곳에서 ${label} 파일을 고쳤습니다. 다시 해 주세요.`);
     return;
   }
   try {

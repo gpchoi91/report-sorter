@@ -422,11 +422,13 @@ describe('R15U-11 글·모양 작은 것들', () => {
     const names = Array.from({ length: 15 }, (_, i) => `교사${i + 1}`);
     const t = notRemovedText(names.map((who) => ({ who, why: 'changed' as const })));
     expect(t).toContain('15건');
-    expect(t).toContain('교사10(그사이 바뀜) 외 5건');
+    // 16회차(R16U-5): 이름 뒤 까닭은 ' · 그사이 바뀜'으로, 확인 못 한 까닭은 묶음 앞에 한 번만
+    expect(t).toContain('교사10 · 그사이 바뀜 외 5건');
     expect(t).not.toContain('교사11');
     const u = notRemovedGroups(names.map((who) => ({ who, why: 'unread' as const, err: '연결이 끊겼습니다.' })));
     expect(u.unread).toBe(15);
-    expect(u.unreadNames).toBe(`${names.slice(0, 10).join(', ')} 외 5건(연결이 끊겼습니다)`);
+    expect(u.unreadNames).toBe(`${names.slice(0, 10).join(', ')} 외 5건`);
+    expect(u.unreadCause).toBe('연결이 끊겼습니다');
     const exam = readRoot('src/webparts/reportSorter/components/ExamView.tsx');
     for (const v of ['sentOld', 'notRemoved', 'unreadOld', 'busyOld']) expect(exam).toContain(`allNames(${v}, '건', NAME_MAX)`);
     expect(exam).toContain("allNames(busyNames, '곳', NAME_MAX)");

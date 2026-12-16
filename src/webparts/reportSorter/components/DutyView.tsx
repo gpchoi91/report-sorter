@@ -28,7 +28,7 @@ import { CountPanel, Draft, KindTeachersButton, OffDayCell, PlanExcelTools, useN
 import { offDayOf, WORK_DAY } from '../services/holidays';
 import { DEFAULT_CONFIG, IAppConfig, IAppData, IAppSettings, IPerson, firstDenial, isAdmin, managerWho, peekSettings, saveSettingsAs } from '../services/config';
 import { Graph } from '../services/graph';
-import { shortName } from '../services/classify';
+import { allNames, shortName } from '../services/classify';
 import { ITeacher, loadTeacherList, teacherSource } from '../services/teachers';
 import { dutyManagerDenied, dutyManagerPending } from '../services/dutyPoolSync';
 import { useSchoolAccounts } from './useSchoolAccounts';
@@ -1970,7 +1970,8 @@ const keptNote = (r: Pick<ICancelTally, 'kept' | 'why'>, then: string = '예약 
  * '이 날 예약 알림 n건은 …'으로 바로 말한다
  */
 export function offDayCancelNote(r: ICancelTally): string {
-  const then = '안내 보내기 탭의 예약 현황에서 취소해 주세요.';
+  // 확인하지 못한 알림은 이미 지워졌을 수도 있어 '남아 있으면'(R16U-6: keptNote 기본 글·다른 화면과 같게)
+  const then = '안내 보내기 탭의 예약 현황에서 남아 있으면 취소해 주세요.';
   if (r.removed) return ` 이 날 예약 알림 ${r.removed}건도 취소했습니다.${sentMeanwhile(r.sent)}${keptNote(r, then)}`;
   return (
     (r.sent ? ` 이 날 예약 알림 ${r.sent}건은 그사이 자동 보내기가 보냈거나 이미 없어져 건드리지 않았습니다.` : '') +
@@ -1989,7 +1990,8 @@ export function offDayGone(all: IRemindItem[]): IRemindItem[] {
 /** 그 안내 글. names = 받는 분 이름(같은 분은 한 번) */
 export function offDayGoneNote(names: string[]): string {
   const u = names.filter((v, i, a) => a.indexOf(v) === i);
-  return u.length ? ` 이 날 당번 알림 ${names.length}건(${u.join(', ')})은 이미 갔습니다. 당번이 없다고 따로 알려 주세요.` : '';
+  // 이름은 10명까지 + ' 외 n명'(R16U-6: R15U-11 규칙. 지도 여러 개가 겹치는 날에도 막대가 길어지지 않게)
+  return u.length ? ` 이 날 당번 알림 ${names.length}건(${allNames(u, '명', 10)})은 이미 갔습니다. 당번이 없다고 따로 알려 주세요.` : '';
 }
 
 function PlanTab(ctx: ICtx): React.ReactElement {
@@ -2104,13 +2106,15 @@ function PlanTab(ctx: ICtx): React.ReactElement {
       let goneNote = '';
       if (note !== undefined && note !== WORK_DAY && date >= ctx.today) {
         let waiting: IRemindItem[] | undefined;
+        const who = (x: IRemindItem): string => {
+          const t = (ctx.teachers || []).find((y) => y.email.toLowerCase() === (x.to || '').toLowerCase());
+          return t ? t.name : x.to;
+        };
+        const dayItems = async (): Promise<IRemindItem[]> =>
+          (await ctx.reminders.itemsOn(notifyWindow([date], ctx.today, 5, ctx.offDay))).filter((x) => x.date === date);
         try {
-          const all = (await ctx.reminders.itemsOn(notifyWindow([date], ctx.today, 5, ctx.offDay))).filter((x) => x.date === date);
+          const all = await dayItems();
           waiting = all.filter((x) => !x.sent);
-          const who = (x: IRemindItem): string => {
-            const t = (ctx.teachers || []).find((y) => y.email.toLowerCase() === (x.to || '').toLowerCase());
-            return t ? t.name : x.to;
-          };
           goneNote = offDayGoneNote(offDayGone(all).map(who));
         } catch (e) {
           remindNote = ` 이 날 걸린 예약 알림은 확인하지 못했습니다(${friendlyError(e)}). 안내 보내기 탭의 예약 현황에서 확인해 주세요.`;
@@ -2130,6 +2134,14 @@ function PlanTab(ctx: ICtx): React.ReactElement {
             // 확인 창을 보는 사이 자동 보내기가 보낸 알림도 이미 간 것(R15U-10: 초록 막대로 보이지 않게)
             remindSentMeanwhile = r.sent;
             remindDone = true;
+            // 확인 창을 보는 사이 보낸 알림도 이름과 함께 '이미 갔습니다… 따로 알려 주세요'에 넣는다(R16F-7). 다시 못 읽으면 그 말만 붙임
+            if (r.sent) {
+              try {
+                goneNote = offDayGoneNote(offDayGone(await dayItems()).map(who));
+              } catch {
+                goneNote += ' 그사이 간 알림이 있으면 그 당번 선생님께 당번이 없다고 따로 알려 주세요.';
+              }
+            }
           } catch (e) {
             remindNote = ` 예약 알림 ${waiting.length}건 중 ${n}건만 취소하고 멈췄습니다(${friendlyError(e)}). 안내 보내기 탭의 예약 현황에서 남은 것을 취소해 주세요.`;
             remindKept = waiting.length - n;

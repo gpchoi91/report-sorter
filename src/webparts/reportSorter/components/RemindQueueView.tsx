@@ -4,7 +4,7 @@ import styles from './ReportSorter.module.scss';
 import { IAppConfig, IAppData } from '../services/config';
 import { Graph, friendlyError } from '../services/graph';
 import { refreshDigests } from '../services/todayDigest';
-import { INotRemoved, IQueued, RemindQueue, notRemovedGroups } from '../services/remindQueue';
+import { INotRemoved, IQueued, RemindQueue, notRemovedGroups, shortCause, unreadCauseText } from '../services/remindQueue';
 import { isKept } from '../services/dutyRemind';
 import { isoDate } from '../services/dates';
 import { dayLabel } from '../services/duty';
@@ -77,7 +77,7 @@ export function RemindQueueView(props: {
         else if (isKept(r)) failed.push({ who: t.name, why: r });
       } catch (e) {
         // 예외는 지웠는지 알 수 없다(결과를 모르고 다시 읽기도 실패 등): '아직 갈 수 있음'으로 단정하지 않는다(R15U-4)
-        failed.push({ who: t.name, why: 'unread', err: friendlyError(e) });
+        failed.push({ who: t.name, why: 'unread', err: shortCause(e) });
       }
     }
     // 오늘 한눈에 아침 채팅을 신청한 분은 지운 알림이 빠지도록 다시 맞춘다
@@ -95,8 +95,8 @@ export function RemindQueueView(props: {
       ok: !failed.length && !sentBefore,
       text:
         `${n}건을 지웠습니다.${sentNote}` +
-        (g.kept ? ` 지우지 못한 알림(아직 갈 수 있음): ${g.keptNames}.` : '') +
-        (g.unread ? ` 지웠는지 확인하지 못한 알림 ${g.unread}건: ${g.unreadNames}.` : '') +
+        (g.kept ? ` 지우지 못한 알림 ${g.kept}건(아직 갈 수 있음): ${g.keptNames}.` : '') +
+        (g.unread ? ` 지웠는지 확인하지 못한 알림 ${g.unread}건${unreadCauseText(g.unreadCause)}: ${g.unreadNames}.` : '') +
         (failed.length ? ' 목록을 다시 읽었으니 남아 있으면 다시 골라 지워 주세요.' : '')
     });
     load();

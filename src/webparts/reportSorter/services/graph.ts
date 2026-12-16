@@ -74,6 +74,28 @@ export interface ICallOpts {
   noRetry?: boolean;
 }
 
+/** 서버 시계 차이로 받아들일 범위(반나절). 그보다 크게 어긋난 값은 시각이 아닌 것(옛 응답·시험 가짜)으로 본다 */
+const SKEW_SANE_MS = 12 * 3600 * 1000;
+
+/** 응답의 고친 시각이 곧 서버의 지금인 쓰기: 파일 내용 올리기(PUT …/content), 목록 줄·폴더 만들기(POST …/items·…/children) */
+function freshStampWrite(method: string, url: string): boolean {
+  const m = method.toUpperCase();
+  const p = url.split('?')[0];
+  return (m === 'PUT' && /\/content$/.test(p)) || (m === 'POST' && /\/(items|children)$/.test(p));
+}
+
+/** g가 서버 시각을 알면 그것, 아니면 이 PC 시계(시험의 가짜 graph도 받음, R16C-5) */
+export function serverNowOf(g: unknown, pc: Date = new Date()): Date {
+  const x = g as { serverNow?: (pc?: Date) => Date } | undefined;
+  return x && typeof x.serverNow === 'function' ? x.serverNow(pc) : pc;
+}
+
+/** g가 잰 서버 − PC 시계 차이(ms). 모르면 undefined */
+export function clockSkewOf(g: unknown): number | undefined {
+  const v = g ? (g as { clockSkewMs?: unknown }).clockSkewMs : undefined;
+  return typeof v === 'number' && isFinite(v) ? v : undefined;
+}
+
 /**
  * 다시 보내기 전 기다릴 시간(ms).
  * Retry-After(초 또는 HTTP 날짜)가 있으면 그대로 따르되 maxSec(기본 120초)까지, 없으면 2^attempt초(30초까지).
@@ -216,8 +238,25 @@ export class Graph {
   /** 요청 과다·잠김으로 잠시 기다릴 때 알림(진행 표시용, 초·상태 번호) */
   public onWait: ((sec: number, status: number) => void) | undefined;
 
+  /**
+   * Microsoft 서버 시계 − 이 PC 시계(ms, R16C-5·R16F-2). 응답의 Date 머리글(읽을 수 있을 때)이나 쓰기 응답의 고친 시각(lastModifiedDateTime)으로
+   * 잰다. 모르면 undefined(그때 serverNow는 PC 시계). 잡힌 예약이 '다른 화면이 바꾸는 중'(15분 안)인지 볼 때 PC 시계가 틀려도 흔들리지 않게 쓴다
+   */
+  public clockSkewMs: number | undefined;
+
   constructor(private tokenProvider: ITokenProvider, limits?: Partial<IGraphLimits>) {
     this.limits = { ...DEFAULT_GRAPH_LIMITS, ...(limits || {}) };
+  }
+
+  /** 서버 시각으로 본 지금(차이를 모르면 이 PC 시계 그대로) */
+  public serverNow(pc: Date = new Date()): Date {
+    return new Date(pc.getTime() + (this.clockSkewMs || 0));
+  }
+
+  /** 서버가 알려 준 시각(serverMs)을 받은 때(gotAt, PC 시계)로 차이를 적는다. 반나절 넘게 어긋난 값(시험 가짜 응답 등)은 버린다 */
+  private noteServerTime(serverMs: number, gotAt: number): void {
+    const d = serverMs - gotAt;
+    if (isFinite(d) && Math.abs(d) < SKEW_SANE_MS) this.clockSkewMs = d;
   }
 
   private testGuard(): TestGuard {
@@ -397,6 +436,14 @@ export class Graph {
         }
         throw new GraphError(0, NETWORK_MSG, 'network');
       }
+      // 서버 시각(R16C-5): Date 머리글은 초 단위로 잘려 오니 0.5초를 더한다. 머리글을 읽지 못하는 환경이면 아래 쓰기 응답으로 잰다
+      try {
+        const dh = res.headers && typeof res.headers.get === 'function' ? res.headers.get('Date') : null;
+        const dms = dh ? Date.parse(dh) : NaN;
+        if (!isNaN(dms)) this.noteServerTime(dms + 500, Date.now());
+      } catch {
+        /* 시각을 못 읽어도 요청은 그대로 */
+      }
       // 로그인이 만료됐으면 토큰을 새로 받아 한 번만 다시
       if (res.status === 401 && !refreshed && !scopes) {
         refreshed = true;
@@ -444,6 +491,12 @@ export class Graph {
       if (res.status === 204) return undefined as unknown as T;
       const ct = res.headers.get('Content-Type') || '';
       const out = (!raw && ct.indexOf('json') >= 0 ? await res.json() : await res.arrayBuffer()) as T;
+      // 방금 만들거나 내용을 올린 항목의 고친 시각은 그 순간의 서버 시각이다(R16C-5: Date 머리글을 읽지 못하는 브라우저에서도 시계 차이를 알게).
+      // 고친 시각을 바꾸지 않을 수 있는 다른 쓰기(PATCH 등)는 재지 않는다
+      if (freshStampWrite(method, url) && out && typeof out === 'object' && !(out instanceof ArrayBuffer)) {
+        const lm = Date.parse(String((out as { lastModifiedDateTime?: unknown }).lastModifiedDateTime || ''));
+        if (!isNaN(lm)) this.noteServerTime(lm, Date.now());
+      }
       // 파일 내용을 올렸으면(항목 id·경로 어느 쪽이든) 그 판과 내용을 기억한다(downloadItem이 옛 내용을 받지 않게)
       if (method.toUpperCase() === 'PUT' && /\/content(\?|$)/.test(url) && !raw) this.rememberWrite(out, body);
       return out;

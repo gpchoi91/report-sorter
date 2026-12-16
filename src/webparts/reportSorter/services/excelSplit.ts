@@ -632,3 +632,23 @@ export async function createLogWorkbook(title: string, rows: (string | number)[]
   wb.title = title;
   return toArrayBuffer((await wb.xlsx.writeBuffer()) as unknown as ArrayBufferView);
 }
+
+/** 두 엑셀 내용이 같은가(바이트가 같거나, 시트 이름·칸 값이 모두 같으면 같음. SharePoint가 문서 속성만 고쳐 바이트가 다를 수 있음) */
+export async function sameBookContent(a: ArrayBuffer, b: ArrayBuffer): Promise<boolean> {
+  if (a.byteLength === b.byteLength) {
+    const x = new Uint8Array(a);
+    const y = new Uint8Array(b);
+    let eq = true;
+    for (let i = 0; i < x.length && eq; i++) if (x[i] !== y[i]) eq = false;
+    if (eq) return true;
+  }
+  try {
+    const [wa, wb] = await Promise.all([loadWorkbook('a.xlsx', a), loadWorkbook('b.xlsx', b)]);
+    const na = wa.worksheets.map((w) => w.name);
+    const nb = wb.worksheets.map((w) => w.name);
+    if (JSON.stringify(na) !== JSON.stringify(nb)) return false;
+    return wa.worksheets.every((w, i) => JSON.stringify(sheetToRows(w)) === JSON.stringify(sheetToRows(wb.worksheets[i])));
+  } catch {
+    return false;
+  }
+}

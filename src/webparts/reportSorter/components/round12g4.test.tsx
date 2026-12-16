@@ -254,7 +254,8 @@ describe('R12C-5 시험 감독 옛 예약 바꾸기(잡기 → 새 일 → 마�
 
   it("잡다 멈춘 줄은 '확인 필요(바꾸다 멈춤)', 다시 보내기에서 빠지고 같은 알림의 다른 줄도 막는다", () => {
     const now = at(14, 0);
-    const held = row({ Title: '감독|2026-12-15|a@x', Sent: true, SendError: CLAIM_MARK }, '21');
+    // 16회차(R16C-5): 고친 때를 모르면 '바꾸는 중'이라, 멈춘 줄은 15분 넘게 지난 고친 때를 준다
+    const held = row({ Title: '감독|2026-12-15|a@x', Sent: true, SendError: CLAIM_MARK }, '21', { lastModifiedDateTime: at(13, 0).toISOString() });
     const s = logStatus(held, now);
     expect(s.state).toBe('failed');
     expect(statusText(s)).toBe('확인 필요(바꾸다 멈춤)');

@@ -2,7 +2,7 @@ import * as React from 'react';
 import { Checkbox, ChoiceGroup, DefaultButton, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { DEFAULT_CONFIG, IAppConfig, IAppData, IAppSettings, isAdmin, saveSettingsAs } from '../services/config';
-import { Graph, friendlyError } from '../services/graph';
+import { Graph, clockSkewOf, friendlyError, serverNowOf } from '../services/graph';
 import { offDayNote } from '../services/classChange';
 import { allNames, shortName } from '../services/classify';
 import { ITeacher, loadTeacherList, teacherSource } from '../services/teachers';
@@ -23,7 +23,21 @@ import {
   examTitle,
   parseExamSheets
 } from '../services/examProctor';
-import { ExamSender, stuckSentNow, IExamItem, dueSoon, examBusy, examChannelStopText, examRowWho, examTargets, madeNewRow, replaceOldRows } from '../services/examSend';
+import {
+  ExamSender,
+  stuckSentNow,
+  IExamItem,
+  IExamRecheck,
+  busyUntilLabel,
+  dueSoon,
+  examBusy,
+  examChannelStopText,
+  examRowWho,
+  examTargets,
+  madeNewRow,
+  recheckDay,
+  replaceOldRows
+} from '../services/examSend';
 import { dataImageTag, fitDataUrl } from '../services/chatImage';
 import { IBannerImage, announcementBody, askChannelConsent, prepareBannerImage } from '../services/enrollment';
 import { attachmentId } from '../services/teachers';
@@ -35,6 +49,7 @@ import { canReserve, earliestReserve, noTimeLeftText, reserveBlockedText } from 
 import { safeChatHtml } from './safeHtml';
 import { REMIND_LOG_TITLE, RemindLog } from './RemindLog';
 import { isExamRow } from '../services/remindLog';
+import { CLAIM_FRESH_MIN } from '../services/dutyRemind';
 
 interface IProps {
   data: IAppData;
@@ -51,6 +66,8 @@ const MESSAGE_MAX = 60000;
 const DEFAULT_TIME = '07:30';
 /** 경고 한 줄에 적는 이름 수(넘으면 ' 외 n건', 좁은 팀즈 탭에서 결과 막대가 너무 길지 않게, R15U-11) */
 const NAME_MAX = 10;
+/** 이 컴퓨터 시계가 서버 시각과 이만큼 넘게 다르면 확인 창에 알린다(R16F-2) */
+const CLOCK_WARN_MS = 5 * 60000;
 
 /** 시각은 24시간으로('07:30', '13:10') — 브라우저·언어에 따라 오전/오후가 섞이지 않게(2회차 D 낮음) */
 const timeLabel = (t: string): string => {
@@ -277,13 +294,14 @@ export function ExamView(props: IProps): React.ReactElement {
       .join(', ');
     if (!what) return;
     // R15F-1: 다른 화면이 방금 잡은 옛 예약(CLAIM_MARK, 15분 안). 잡힌 줄은 보냄 = 예라 위 old에서 빠지므로, 그대로 두면 이 화면은 잡을 줄도
-    // 'busy'도 없이 새 예약을 걸거나 지금 보내 같은 분께 두 번 간다. 그 분·채널은 이번에 보내거나 걸지 않고 이름을 알린다(오래된 잡힘은 '확인 필요')
-    const busy = examBusy(dayItems);
-    const freshBusy = busy.rows;
-    const busyMail = busy.mail;
-    const busyChannel = busy.channel;
+    // 'busy'도 없이 새 예약을 걸거나 지금 보내 같은 분께 두 번 간다. 그 분·채널은 이번에 보내거나 걸지 않고 이름을 알린다(오래된 잡힘은 '확인 필요').
+    // 15분은 서버 시각으로 잰다(R16F-2). 이 화면이 잡았다 마무리를 확인하지 못한 줄은 빼고 센다(R16C-2). 여기서 센 것은 확인 창 글에만 쓰고,
+    // '보내기'를 누른 뒤 목록을 다시 읽어 다시 센다(R16C-1)
     const targetMails = targets.filter((x) => !!x.t).map((x) => x.t!.email.toLowerCase());
-    const busyHere = freshBusy.filter((x) => (x.channel ? chWhen !== 'none' : personal !== 'none' && targetMails.indexOf(x.to.toLowerCase()) >= 0));
+    const busyHere = examBusy(dayItems, serverNowOf(graph), sender.ownClaims()).rows.filter((x) =>
+      x.channel ? chWhen !== 'none' : personal !== 'none' && targetMails.indexOf(x.to.toLowerCase()) >= 0
+    );
+    const skew = clockSkewOf(graph);
     // 옛 예약 가운데 이번에 잡아 바꿀 줄(R12C-5): 바꿔 걸기면 받는 분·채널의 보내기 전 줄 모두, 아니면 지금 보내기가 대신할 곧 갈 줄만
     const nowMails = targets.filter((x) => !!x.t).map((x) => x.t!.email.toLowerCase());
     const oldOf = (mail?: string): IExamItem[] => old.filter((x) => (mail ? !x.channel && x.to.toLowerCase() === mail : x.channel));
@@ -294,6 +312,13 @@ export function ExamView(props: IProps): React.ReactElement {
         (chWhen === 'now' ? oldOf().filter((x) => dueSoon(x)).length : 0);
     /** 바꿔 잡을 이전 예약 가운데 예약 시각이 다 된 줄(자동 보내기가 막 보내는 중일 수 있음, R13F-10) */
     const nearN = replaceOld ? old.filter((x) => dueSoon(x)).length : dueN;
+    const meT = targets.find((x) => !!x.t && x.t.id === data.me.id);
+    const myMail = meT && meT.t ? meT.t.email.toLowerCase() : '';
+    /** 지금 보내는 분·채널의 바꿔 잡을 옛 예약: 지우지 않고 '보냄'으로 바꾼다(R16F-1: 다른 화면이 같은 옛 예약으로 또 보내지 않게) */
+    const nowOldN = replaceOld
+      ? (personal === 'now' ? old.filter((x) => !x.channel && nowMails.indexOf(x.to.toLowerCase()) >= 0 && x.to.toLowerCase() !== myMail).length : 0) +
+        (chWhen === 'now' ? oldOf().length : 0)
+      : 0;
     const ok = await ask(
       `${examDayLabel(date)} ${examName} 감독 안내를 보냅니다: ${what}.` +
         // 10회차: 예약 알림 흐름이 매일(토·일 포함) 돌아서 주말·쉬는 날 예약도 그대로 간다(막지 않고 날짜만 확인)
@@ -307,13 +332,18 @@ export function ExamView(props: IProps): React.ReactElement {
           : '') +
         (old.length
           ? replaceOld
-            ? `\n• 이 날 이미 걸어 둔 감독 예약 ${old.length}건(보내기 전)은 새로 건 뒤에 지웁니다.`
+            ? `\n• 이 날 이미 걸어 둔 감독 예약 ${old.length}건(보내기 전)은 새로 건 뒤에 지웁니다.` +
+              (nowOldN ? ` 그 가운데 지금 보내는 분·채널의 ${nowOldN}건은 지우지 않고 '보냄'으로 바꿉니다(두 번 가지 않게).` : '')
             : `\n• 이 날 이미 걸어 둔 감독 예약 ${old.length}건(보내기 전)은 그대로 두고 새로 더 겁니다.`
           : '') +
         (dueN ? `\n• 그 가운데 지금 보내는 분·채널의, 예약 시각이 다 된 ${dueN}건은 두 번 가지 않게 '보냄'으로 바꿉니다.` : '') +
         // R13F-10: 자동 보내기가 목록을 읽고 보내는 사이(10분마다 도는 때 바로 뒤 몇 분)는 앱이 막지 못한다
         (nearN
           ? `\n• 다만 예약 시각이 다 된 이전 예약 ${nearN}건은 자동 보내기가 막 보내는 중(10분마다 도는 때 바로 뒤 몇 분)이면 막지 못해 두 번 갈 수 있습니다. 예약 시각 10분 전부터 10분 뒤까지는 기다렸다가 하면 안전합니다.`
+          : '') +
+        // R16F-2: 시계 차이가 크면 알린다(다른 화면이 바꾸는 중인지는 서버 시각으로 보니 판정은 그대로)
+        (skew !== undefined && Math.abs(skew) > CLOCK_WARN_MS
+          ? `\n• 이 컴퓨터 시계가 Microsoft 서버 시각과 약 ${Math.round(Math.abs(skew) / 60000)}분 ${skew > 0 ? '늦습니다' : '빠릅니다'}. 예약 시각 안내가 어긋날 수 있으니 시계를 맞춰 주세요.`
           : ''),
       off || noAccount.length || twins.length ? '그래도 보내기' : '보내기'
     );
@@ -353,6 +383,28 @@ export function ExamView(props: IProps): React.ReactElement {
             );
           }
       }
+      // R16C-1·R16F-1: 확인 창을 보는 사이 다른 화면이 같은 옛 예약을 바꿔 끝냈을 수 있다. '보내기'를 누른 뒤 이 날 줄을 다시 읽어
+      // 옛 예약·바꾸는 중을 다시 센다(recheckDay). 다시 읽지 못하면 아무것도 보내거나 걸지 않는다
+      let re: IExamRecheck;
+      try {
+        re = await recheckDay(sender, date, dayItems, old, serverNowOf(graph));
+      } catch (e) {
+        setResult({
+          ok: false,
+          text: `이 날 걸어 둔 감독 예약을 다시 읽지 못해 멈췄습니다(${friendlyError(e)}). 같은 알림이 두 번 가지 않게 아무것도 보내거나 걸지 않았습니다${
+            uploaded ? '(감독배정표 파일은 채널에 올렸습니다)' : ''
+          }. 잠시 뒤 다시 해 주세요.`
+        });
+        return;
+      }
+      // 다시 센 옛 예약으로 바꾼다(앞서 만든 oldOf 등이 같은 배열을 보므로 내용만 갈아 끼움)
+      old.splice(0, old.length, ...re.old);
+      dayItems = re.day;
+      /** 처음 읽은 줄과 다시 읽은 줄 모두(이 밖의 같은 제목·받는 곳 줄이 새로 걸린 줄) */
+      const knownIds = re.knownIds;
+      const busy = re.busy;
+      const busyMail = busy.mail;
+      const busyChannel = busy.channel;
       let n = 0;
       let self = false;
       /** 지금 바로 보내기로 방금 받은 분(이메일) */
@@ -373,11 +425,16 @@ export function ExamView(props: IProps): React.ReactElement {
        * 시간 초과 뒤 새 예약이 실제로 걸렸는지 다시 읽어 본다(이 날 처음 읽은 줄이 아닌, 같은 제목·받는 곳 줄).
        * 그사이 자동 보내기가 그 새 줄을 이미 보냈어도 걸린 것이다(R14C-3: '안 걸림'으로 보면 옛 예약을 되돌려 두 번 감)
        */
-      const knownIds = dayItems.map((x) => x.id);
       const madeNew = (title: string, to: string): (() => Promise<boolean>) => async (): Promise<boolean> =>
         madeNewRow(await sender.itemsOn(date), knownIds, title, to);
+      /** 잡으려던 옛 예약이 없어졌을 때 그사이 다른 화면이 그 분·채널에 새 줄을 걸었는지(R16C-1·R16F-1) */
+      const otherMade = async (x: IExamItem): Promise<boolean> => madeNewRow(await sender.itemsOn(date), knownIds, x.title, x.to);
       /** 다른 화면이 같은 옛 예약을 바꾸는 중이라 이번에 하지 않은 분(R14C-1) */
       const busyNames: string[] = [];
+      /** 잡기가 '바꾸는 중'(412)으로 끝난 곳이 있음: 끝날 때를 몰라 지금부터 15분으로 알린다(R16U-3) */
+      let busyLate = false;
+      /** 확인 창을 보는 사이 다른 화면이 새 안내를 걸어 이번에 하지 않은 곳(R16C-1·R16F-1) */
+      const otherNames: string[] = [];
       /** 받는 분 이메일 → 이름(모르면 이메일). 채널 줄은 '채널 게시'(R14U-7) */
       const whoOf = (x: IExamItem): string => examRowWho(x, teachers);
       let channelDone = chWhen === 'none';
@@ -406,9 +463,12 @@ export function ExamView(props: IProps): React.ReactElement {
                 await sender.add({ Title: examTitle(date, t.email), NotifyDate: date, ToEmail: t.email, Message: html, Sent: false, Sender: myName }, personalTime);
               else if (!mine) await graph.sendOneOnOne(data.me.id, t.id, html);
             },
-            replaceOld ? 'delete' : 'sent',
+            // 바꿔 걸기의 옛 예약은 지운다. 다만 지금 보내기가 대신한 옛 예약은 '보냄'으로 남긴다(R16F-1: 확인 창을 띄워 둔 다른 화면이
+            // 그 옛 예약을 잡으려 하면 '보냄'으로 보여 두 번 보내지 않음). 내 옛 예약(나에게는 보내지 않음)은 지운다
+            replaceOld && (personal === 'morning' || mine) ? 'delete' : 'sent',
             new Date(),
-            personal === 'morning' ? madeNew(examTitle(date, t.email), t.email) : undefined
+            personal === 'morning' ? madeNew(examTitle(date, t.email), t.email) : undefined,
+            otherMade
           );
           stuckOld += res.unfinished + res.unreleased + res.unknown;
           if (res.unknownAct) {
@@ -417,6 +477,11 @@ export function ExamView(props: IProps): React.ReactElement {
           }
           if (res.busy) {
             busyNames.push(p.name);
+            busyLate = true;
+            continue;
+          }
+          if (res.otherNew) {
+            otherNames.push(p.name);
             continue;
           }
           if (res.raced) {
@@ -489,16 +554,24 @@ export function ExamView(props: IProps): React.ReactElement {
         const rows = claimOf(oldOf(), chWhen);
         rows.forEach((x) => handled.push(x.id));
         const chVerify = chWhen === 'morning' ? madeNew(examChannelTitle(date), channelTarget(channel.teamId, channel.channelId)) : undefined;
-        const res = await replaceOldRows(sender, rows, chAct, replaceOld ? 'delete' : 'sent', new Date(), chVerify);
+        const res = await replaceOldRows(sender, rows, chAct, replaceOld && chWhen === 'morning' ? 'delete' : 'sent', new Date(), chVerify, otherMade);
         stuckOld += res.unfinished + res.unreleased + res.unknown;
         if (res.ok) channelDone = true;
         else if (res.unknownAct)
           warn.push(
             `채널 게시가 연결이 끊기거나 시간이 넘어 ${chWhen === 'morning' ? '예약됐는지' : '올라갔는지'} 알 수 없습니다(${friendlyError(res.error)}). 두 번 가지 않게 다시 하지 않았으니 채널과 아래 ‘${REMIND_LOG_TITLE}’을 확인해 주세요.`
           );
-        else if (res.busy) busyNames.push('채널 게시');
-        else if (res.raced) warn.push('그사이 자동 보내기가 채널 옛 예약을 먼저 올려, 두 번 가지 않게 이번 채널 게시는 하지 않았습니다(내용이 바뀌었으면 다시 해 주세요).');
-        else warn.push(`채널 게시를 하지 못했습니다(${friendlyError(res.error)}). 채널의 이전 예약은 그대로 두었습니다.`);
+        else if (res.busy) {
+          busyNames.push('채널 게시');
+          busyLate = true;
+        } else if (res.otherNew) otherNames.push('채널 게시');
+        else if (res.raced)
+          warn.push('그사이 자동 보내기나 다른 화면이 채널 옛 예약을 먼저 올려, 두 번 가지 않게 이번 채널 게시는 하지 않았습니다(내용이 바뀌었으면 다시 해 주세요).');
+        else
+          warn.push(
+            // R16C-2: 되돌리지 못한 옛 예약은 '그대로'가 아니다(아래 '확인 필요' 안내)
+            `채널 게시를 하지 못했습니다(${friendlyError(res.error)}). ${res.unreleased ? "채널의 이전 예약은 되돌렸는지 확인하지 못했습니다(아래 '확인 필요' 안내)." : '채널의 이전 예약은 그대로 두었습니다.'}`
+          );
         // 채널이 끝나지 않았으면 아래 '나머지 지우기'에서 채널 옛 예약을 건드리지 않는다
         if (!res.ok) channelDone = false;
       }
@@ -533,7 +606,9 @@ export function ExamView(props: IProps): React.ReactElement {
         if (notRemoved.length)
           warn.push(`이전 예약(${allNames(notRemoved, '건', NAME_MAX)})은 그사이 바뀌어 지우지 못했습니다(아직 갈 수 있음). 아래 ‘${REMIND_LOG_TITLE}’에서 확인하고 지워 주세요.`);
         if (unreadOld.length)
-          warn.push(`이전 예약(${allNames(unreadOld, '건', NAME_MAX)})은 지웠는지 확인하지 못했습니다. 아래 ‘${REMIND_LOG_TITLE}’을 다시 읽어 남아 있으면 지워 주세요.`);
+          warn.push(
+            `이전 예약(${allNames(unreadOld, '건', NAME_MAX)})은 지웠는지 확인하지 못했습니다. 아래 ‘${REMIND_LOG_TITLE}’에서 ‘🔄 새로 고침’을 누른 뒤 남아 있으면 지워 주세요.`
+          );
         if (busyOld.length)
           warn.push(`이전 예약(${allNames(busyOld, '건', NAME_MAX)})은 다른 화면이 바꾸는 중이라 지우지 않았습니다. 그 화면이 끝난 뒤 아래 ‘${REMIND_LOG_TITLE}’을 확인해 주세요.`);
       }
@@ -556,9 +631,17 @@ export function ExamView(props: IProps): React.ReactElement {
         warn.push(
           `옛 예약 ${stuckOld}건은 바꾸다 멈춰 아래 ‘${REMIND_LOG_TITLE}’에 '확인 필요'로 남았습니다. 갔는지 알 수 없어 다시 보내기에서 빠지니 받는 분께 확인해 주세요.`
         );
-      if (busyNames.length)
+      if (busyNames.length) {
+        // R16U-3: 건너뛰기는 잡힌 때부터 15분 동안이라 언제 다시 하면 되는지 시각으로 알린다(그 전에 다시 보내면 또 건너뜀)
+        const late = serverNowOf(graph).getTime() + CLAIM_FRESH_MIN * 60000;
+        const freeAt = busyLate ? Math.max(late, busy.freeAt || 0) : busy.freeAt || late;
         warn.push(
-          `다른 화면이 같은 옛 예약을 바꾸는 중이라 이번에 보내거나 걸지 않은 곳(${allNames(busyNames, '곳', NAME_MAX)}): 두 번 가지 않게 그대로 두었습니다. 몇 분 뒤 아래 ‘${REMIND_LOG_TITLE}’에서 그분께 새 안내가 걸렸는지(예약 중·보냄) 보고, 없으면 다시 보내 주세요.`
+          `다른 화면이 같은 옛 예약을 바꾸는 중이라 이번에 보내거나 걸지 않은 곳(${allNames(busyNames, '곳', NAME_MAX)}): 두 번 가지 않게 그대로 두었습니다. 다른 화면이 끝나면 아래 ‘${REMIND_LOG_TITLE}’에 그분·채널의 새 안내(예약 중·보냄)가 보입니다. ${busyUntilLabel(freeAt, clockSkewOf(graph))}이 지나도 없으면 다시 보내 주세요(그때부터는 건너뛰지 않습니다).`
+        );
+      }
+      if (otherNames.length)
+        warn.push(
+          `확인 창을 보는 사이 다른 화면이 새 안내를 건 곳(${allNames(otherNames, '곳', NAME_MAX)}): 두 번 가지 않게 이번에 보내거나 걸지 않았습니다. 아래 ‘${REMIND_LOG_TITLE}’에서 ‘🔄 새로 고침’을 눌러 그 안내를 확인하고, 내용이 다르면 다시 보내 주세요.`
         );
       audit('exam', personal === 'morning' ? '감독 안내 예약' : '감독 안내 보냄', n, `${date} ${examName}`);
       setResult({
@@ -574,7 +657,7 @@ export function ExamView(props: IProps): React.ReactElement {
             ? ` 연결이 끊기거나 시간이 넘어 ${personal === 'morning' ? '예약됐는지' : '보냈는지'} 알 수 없는 분(${unsure.join(', ')}): 두 번 가지 않게 다시 하지 않았습니다(이전 예약이 있으면 '확인 필요'로 남김). 받는 분께 확인해 주세요.`
             : '') +
           (raced.length
-            ? ` 그사이 자동 보내기가 옛 예약을 먼저 보낸 분(${raced.join(', ')})께는 두 번 가지 않게 이번에 ${personal === 'morning' ? '새로 걸지' : '보내지'} 않았습니다(내용이 바뀌었으면 다시 해 주세요).`
+            ? ` 그사이 자동 보내기나 다른 화면이 옛 예약을 먼저 보낸 분(${raced.join(', ')})께는 두 번 가지 않게 이번에 ${personal === 'morning' ? '새로 걸지' : '보내지'} 않았습니다(내용이 바뀌었으면 다시 해 주세요).`
             : '') +
           (marked ? ` 자동 보내기가 못 보내고 멈춰 있던 같은 분·채널의 옛 예약 ${marked}건은 '보냄'으로 바꿨습니다(두 번 가지 않게).` : '') +
           (warn.length ? ` ${warn.join(' ')}` : '')

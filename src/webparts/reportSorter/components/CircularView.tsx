@@ -527,9 +527,10 @@ function SentTab({ ctx }: { ctx: ICtx }): React.ReactElement {
       const want = !s.c.closed;
       let already = false;
       // 저장 직전 다시 읽어, 그사이 바뀐 다른 내용(다시 알림 등)을 지우지 않는다
-      const fresh = await ctx.store.patch(s.c.id, (c) => {
+      const fresh = await ctx.store.patch(s.c.id, (c, again) => {
         if (!!c.closed === want) {
-          already = true;
+          // 결과를 모른 앞 저장 뒤라면 내 마감이 들어간 것일 수 있다(R16C-8): '다른 화면에서 이미'라고 하지 않는다
+          already = !again;
           return undefined;
         }
         return { ...c, closed: want };
@@ -559,9 +560,10 @@ function SentTab({ ctx }: { ctx: ICtx }): React.ReactElement {
     setMsg(undefined);
     try {
       let already = false;
-      const fresh = await ctx.store.patch(s.c.id, (c) => {
+      const fresh = await ctx.store.patch(s.c.id, (c, again) => {
         const next = exclude ? excludeRecipient(c, p.email, ctx.myName) : includeRecipient(c, p.email);
-        if (!next) already = true;
+        // 결과를 모른 앞 저장 뒤의 다시 적용이면 이미 됨은 내 저장일 수 있다(R16C-8)
+        if (!next) already = !again;
         return next;
       });
       ctx.update(fresh);

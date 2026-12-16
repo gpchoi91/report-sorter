@@ -615,7 +615,9 @@ describe('R15F-1 두 화면이 거의 동시에 감독 안내를 보낼 때', ()
   });
   it('ExamView: 읽은 줄로 examBusy를 구해 그 분·채널은 잡기·보내기 전에 건너뛰고 확인 창에 알린다', () => {
     const v = readSrc('components/ExamView.tsx');
-    expect(v).toContain('const busy = examBusy(dayItems);');
+    // 16회차(R16C-1·R16F-2): 확인 창 전에는 서버 시각으로, 누른 뒤에는 목록을 다시 읽은 recheckDay의 busy로
+    expect(v).toContain('examBusy(dayItems, serverNowOf(graph), sender.ownClaims())');
+    expect(v).toContain('const busy = re.busy;');
     const loop = v.slice(v.indexOf('if (busyMail(mail)) {'), v.indexOf('const mine = personal ==='));
     expect(loop).toContain('busyNames.push(p.name);');
     expect(loop).toContain('continue;');
@@ -655,20 +657,21 @@ describe('R15U-4 수업 변경·예약 알림 지우기 결과 글', () => {
       { who: '사아 12/17(목)', why: 'unread', err: '연결이 끊겼습니다.' }
     ]);
     expect(t).toBe(
-      '이번 엑셀에서 빠졌지만 지우지 못한 알림 2건(아직 갈 수 있음): 가나 12/17(목)(그사이 바뀜), 다라 12/17(목)(다른 화면이 바꾸는 중). ' +
-        '이번 엑셀에서 빠져 지우려 했지만 지웠는지 확인하지 못한 알림 2건: 마바 12/17(목), 사아 12/17(목)(연결이 끊겼습니다). ' +
-        '위 ‘📬 예약된 당일 알림’에서 남아 있으면 지워 주세요.'
+      // 16회차(R16U-5): 날짜 괄호와 겹치지 않게 ' · 까닭', 확인 못 한 까닭은 수 바로 뒤에 한 번
+      '이번 엑셀에서 빠졌지만 지우지 못한 알림 2건(아직 갈 수 있음): 가나 12/17(목) · 그사이 바뀜, 다라 12/17(목) · 다른 화면이 바꾸는 중. ' +
+        '이번 엑셀에서 빠져 지우려 했지만 지웠는지 확인하지 못한 알림 2건(까닭: 연결이 끊겼습니다): 마바 12/17(목), 사아 12/17(목). ' +
+        '남아 있으면 위 ‘📬 예약된 당일 알림’에서 지워 주세요.'
     );
     expect(t).not.toContain('.)');
     expect(t).not.toContain('..');
     expect(t).not.toContain('아래');
   });
   it('notRemovedGroups: 확인 못 함만', () => {
-    expect(notRemovedGroups([{ who: '가', why: 'unread' }])).toEqual({ kept: 0, keptNames: '', unread: 1, unreadNames: '가' });
+    expect(notRemovedGroups([{ who: '가', why: 'unread' }])).toEqual({ kept: 0, keptNames: '', unread: 1, unreadNames: '가', unreadCause: '' });
   });
   it('예약 알림 화면도 두 묶음으로 알린다', () => {
     const v = readSrc('components/RemindQueueView.tsx');
-    expect(v).toContain('지우지 못한 알림(아직 갈 수 있음)');
+    expect(v).toContain('지우지 못한 알림 ${g.kept}건(아직 갈 수 있음)'); // 16회차(R16U-5): 수를 적는다
     expect(v).toContain('지웠는지 확인하지 못한 알림');
   });
 });
@@ -712,6 +715,7 @@ describe("R15F-3 '확인 필요' 줄을 어디서 정리하는지", () => {
     const r = toLogRow({ id: '1', eTag: '"e,1"', fields: { Title: EXAM, NotifyDate: '2026-12-17', ToEmail: 'a@x', Sent: true, SendError: CLAIM_MARK } as never });
     expect(lockedTitle(r)).toContain('시험 감독 › 📋 예약 확인·보낸 기록에서 골라 지웁니다');
     const now = new Date();
-    expect(lockedTitle({ ...r, changedAt: now.getTime() - 60000 }, now)).toContain('다른 화면이 바꾸는 중');
+    // 16회차(R16U-1·R16U-3): '다른 화면이 이 예약을 바꾸는 중입니다(HH:MM까지)'
+    expect(lockedTitle({ ...r, changedAt: now.getTime() - 60000 }, now)).toContain('다른 화면이 이 예약을 바꾸는 중입니다(');
   });
 });
