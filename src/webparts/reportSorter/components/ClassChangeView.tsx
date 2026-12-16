@@ -30,8 +30,8 @@ import {
   saveSettingsAs
 } from '../services/config';
 import { Graph, IChatAttachment, friendlyError, isStatus } from '../services/graph';
-import { INotRemoved, IQueued, RemindQueue, notRemovedGroups, shortCause, unreadCauseText } from '../services/remindQueue';
-import { allNames, shortName } from '../services/classify';
+import { IFailedRemind, INotRemoved, IQueued, RemindQueue, failedGroupText, notRemovedGroups, shortCause, unreadCauseText } from '../services/remindQueue';
+import { shortName } from '../services/classify';
 import { ACCOUNTS_LOADING_MSG, denyMessage, managerDenyMsg, HOMONYM_CELL_MSG, ambiguousName, appHomonyms, homonymEmail, homonymKnown, homonymMissingMsg, nameBase, nameKey, nameParen, sharedEmails } from '../services/names';
 import { loadWorkbook, sheetToRows } from '../services/excelSplit';
 import { useSchoolAccounts } from './useSchoolAccounts';
@@ -191,7 +191,8 @@ export function ClassChangeView(props: IProps): React.ReactElement {
         url?: string;
         /** 이 엑셀에 없는 날의 예전 알림(3회차 C2: 지우지 않고 알리기만) */
         stale?: { name: string; date: string }[];
-        failed?: string[];
+        /** 못 건 알림(받는 분·날짜와 짧은 까닭). 까닭별로 묶어 보인다(R18U-1) */
+        failed?: IFailedRemind[];
         /** 이번 엑셀에서 빠져 지우려 했지만 지우지 못한 알림(까닭별, R14U-3: '못 건 알림'과 따로, R15U-4) */
         notRemoved?: INotRemoved[];
         retry?: IRecipient[];
@@ -480,11 +481,11 @@ export function ClassChangeView(props: IProps): React.ReactElement {
       let updated = 0;
       let removed = 0;
       let todayFixed = 0;
-      const failed: string[] = [];
+      const failed: IFailedRemind[] = [];
       const badEmails: string[] = [];
       const note = (name: string, email: string, d: string, e: unknown): void => {
-        // 날짜 괄호 뒤에 까닭 괄호가 겹치지 않게 가운뎃점과 짧은 까닭으로(R16U-5와 같은 모양)
-        failed.push(`${name} ${dateLabel(d)} · ${shortCause(e)}`);
+        // 까닭은 짧게(R16U-5). 같은 까닭끼리 묶어 한 번만 적는다(R18U-1: 앞 알림이 간 분·아직 안 간 분을 가려 읽게)
+        failed.push({ who: `${name} ${dateLabel(d)}`, cause: shortCause(e) });
         if (badEmails.indexOf(email.toLowerCase()) < 0) badEmails.push(email.toLowerCase());
       };
       // 조용히 적는 줄은 보낸 시각(SentAt)에 '보내지 않음'을 남긴다(R10X-4). 열이 없던 목록이면 먼저 더해 보고, 그래도 안 되면
@@ -1030,7 +1031,7 @@ export function ClassChangeView(props: IProps): React.ReactElement {
               ) : (
                 <>
                   {remindResultText(remindResult)}
-                  {remindResult.failed && ` 못 건 알림 ${remindResult.failed.length}건: ${allNames(remindResult.failed, '건', 10)}`}{' '}
+                  {remindResult.failed && ` 못 건 알림 ${remindResult.failed.length}건. ${failedGroupText(remindResult.failed, 10)}`}{' '}
                   {remindResult.url && (
                     <ExternalFluentLink href={remindResult.url}>
                       예약 목록 열기
