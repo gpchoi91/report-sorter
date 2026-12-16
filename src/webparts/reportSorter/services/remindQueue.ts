@@ -35,7 +35,7 @@ export interface IQueued {
   etag?: string;
 }
 
-export interface IRaw {
+interface IRaw {
   id: string;
   eTag?: string;
   '@odata.etag'?: string;
@@ -105,21 +105,6 @@ export function toQueued(items: IRaw[], today?: string, keepSentOn?: string): IQ
     const k = `${q.email.toLowerCase()}|${q.date}`;
     if (seen[k]) q.dup = true;
     seen[k] = true;
-  });
-  return out;
-}
-
-/**
- * from~to 날짜(포함)에 수업 변경 당일 알림을 받았거나 걸린 분 메일(소문자, 한 번씩). 이미 보낸 줄·지난날 줄·멈춘 줄도 센다.
- * 받는 사람에서 끈 분이 그 주에 앞서 안내받았는지만 보는 읽기다(덜어 내기·고치기·보낸 날 판단은 pending을 그대로 쓴다)
- */
-export function notifiedEmails(items: IRaw[], from: string, to: string): string[] {
-  const out: string[] = [];
-  items.forEach((x) => {
-    const d = dayOf(x.fields.NotifyDate);
-    const e = (x.fields.ToEmail || '').trim().toLowerCase();
-    if (!e || d < from || d > to || isOtherReminder(x.fields.Title) || out.indexOf(e) >= 0) return;
-    out.push(e);
   });
   return out;
 }
@@ -463,35 +448,24 @@ export class RemindQueue {
   public readAll = false;
 
   public async pending(from: string, pastDays = 0, keepSentOn?: string): Promise<IQueued[]> {
+    const l = await this.list();
+    if (!l) return [];
     const since = pastDays > 0 ? shiftDay(from, -pastDays) : from;
-    const raw = await this.readSince(since);
+    const base = `/sites/${l.siteId}/lists/${l.listId}/items?$expand=fields($select=Title,NotifyDate,ToEmail,Message,Sent,Sender,SendError,Tries)&$top=500`;
+    let raw: IRaw[];
+    try {
+      raw = await this.all(`${base}&$filter=fields/NotifyDate ge '${since}'`);
+      this.readAll = false;
+    } catch {
+      // 비교 거르기가 안 되는 목록이면 모두 읽어 앱에서 거른다. 해가 지나 목록이 커지면 느려지므로 화면에서 알린다(D-37)
+      raw = await this.all(base);
+      this.readAll = true;
+    }
     return toQueued(
       raw.filter((x) => dayOf(x.fields.NotifyDate) >= since),
       from,
       keepSentOn
     );
-  }
-
-  /** from~to에 수업 변경 알림을 받았거나 걸린 분 메일(notifiedEmails, 보낸 줄 포함). 읽기만 한다 */
-  public async notifiedIn(from: string, to: string): Promise<string[]> {
-    return notifiedEmails(await this.readSince(from, ',Sent'), from, to);
-  }
-
-  /** since 날짜(포함)부터의 목록 줄. 날짜로 거르지 못하는 목록이면 모두 읽는다(readAll) */
-  private async readSince(since: string, cols = ',Message,Sent,Sender,SendError,Tries'): Promise<IRaw[]> {
-    const l = await this.list();
-    if (!l) return [];
-    const base = `/sites/${l.siteId}/lists/${l.listId}/items?$expand=fields($select=Title,NotifyDate,ToEmail${cols})&$top=500`;
-    try {
-      const raw = await this.all(`${base}&$filter=fields/NotifyDate ge '${since}'`);
-      this.readAll = false;
-      return raw;
-    } catch {
-      // 비교 거르기가 안 되는 목록이면 모두 읽어 앱에서 거른다. 해가 지나 목록이 커지면 느려지므로 화면에서 알린다(D-37)
-      const raw = await this.all(base);
-      this.readAll = true;
-      return raw;
-    }
   }
 
   /**

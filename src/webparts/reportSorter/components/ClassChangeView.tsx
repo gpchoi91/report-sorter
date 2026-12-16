@@ -107,7 +107,6 @@ import { RemindQueueView } from './RemindQueueView';
 import { RemindLog } from './RemindLog';
 import { isClassChangeRow } from '../services/remindLog';
 import { ensureRemindColumns, isKept } from '../services/dutyRemind';
-import { mondayOf } from '../services/rooms';
 
 import { featureLink } from '../services/enrollment';
 import { ExternalFluentLink } from './ExternalLink';
@@ -461,16 +460,11 @@ export function ClassChangeView(props: IProps): React.ReactElement {
     return remindDates(n, at).filter((d) => q.indexOf(d) < 0);
   };
 
-  /** 이미 걸린 수업 변경 알림(같은 사람·같은 날이면 새로 더하지 않고 고쳐 쓴다). 7:20 뒤면 오늘 보낸 것도. 못 읽으면 [] */
-  /** strict: 예약 목록을 읽지 못하면 오류를 던진다(이미 걸린 알림을 못 본 채 또 걸어 두 통 가는 것을 막음) */
-  const readQueued = async (at: Date, strict?: boolean): Promise<IQueued[]> => {
-    try {
-      return await new RemindQueue(graph, config).pending(dateKey(at), 0, quietDates(at)[0]);
-    } catch (e) {
-      if (strict) throw e;
-      return [];
-    }
-  };
+  /**
+   * 이미 걸린 수업 변경 알림(같은 사람·같은 날이면 새로 더하지 않고 고쳐 쓴다). 7:20 뒤면 오늘 보낸 것도.
+   * 예약 목록을 읽지 못하면 오류를 던진다(저장은 이미 걸린 알림을 못 본 채 또 걸어 두 통 가는 것을 막고, 확인 창은 못 읽었다고 알린다)
+   */
+  const readQueued = async (at: Date): Promise<IQueued[]> => new RemindQueue(graph, config).pending(dateKey(at), 0, quietDates(at)[0]);
   /**
    * 당일 알림 계획(2회차 C1): 같은 결강 선생님(출처)의 옛 줄은 새 줄로 바꾸고 다른 결강 건 줄은 둔다.
    * 흐름이 3번 실패해 멈춘 알림에는 합치지 않고 새로 건다. prune이면 이번 엑셀에서 빠진 분의 같은 출처 옛 줄도 지운다
@@ -478,28 +472,14 @@ export function ClassChangeView(props: IProps): React.ReactElement {
   /** 이번 엑셀에 있지만 받는 사람에서 끈 분(그분 알림은 덜어 내지 않고, 남은 취소된 수업만 알린다) */
   const protectItems = (): { notice: INotice; email: string }[] =>
     recipients.filter((r) => r.teacher && off[r.notice.name]).map((r) => ({ notice: r.notice, email: r.teacher!.email }));
-  /**
-   * 그 주(이번 엑셀 첫 날의 월요일부터 끝 날까지)에 수업 변경 알림을 받았거나 걸린 분(지난날·이미 보낸 줄 포함): 끈 분이 앞서 안내받았는지 보는
-   * 읽기만(쓰기·덜어 내기 판단은 readQueued 그대로). 끈 분이 없으면 읽지 않고, 못 읽으면 'unknown'(끈 분 안내를 놓치지 않게 띄움)
-   */
-  const readTold = async (): Promise<string[] | 'unknown'> => {
-    const days = coveredDates(changes, weeks);
-    if (!days.length || !protectItems().length) return [];
-    try {
-      return await new RemindQueue(graph, config).notifiedIn(mondayOf(days[0]), days[days.length - 1]);
-    } catch {
-      return 'unknown';
-    }
-  };
-  /** 받는 사람에서 끈 분의 알림에 남은 취소된 수업·바뀐 변경(덜어 내기와 같은 날짜·출처, 처음 보낼 때만) */
-  const protectGoneOf = (queued: IQueued[], at: Date, told: string[] | 'unknown'): IProtectGone[] =>
+  /** 받는 사람에서 끈 분의 알림에 남은 취소된 수업·바뀐 변경·알림 없는 날(덜어 내기와 같은 날짜·출처, 처음 보낼 때만) */
+  const protectGoneOf = (queued: IQueued[], at: Date): IProtectGone[] =>
     protectedGoneReminders(
       queued,
       protectItems(),
       changeSources(changes, weeks),
       coveredDates(changes, weeks).filter((d) => d >= dateKey(at)),
-      quietDates(at),
-      told
+      quietDates(at)
     );
   const remindPlan = (list: IRecipient[], at: Date, queued: IQueued[], prune: boolean, pruneOnly?: string[]): IRemindPlan => {
     const day = dateKey(at);
@@ -562,12 +542,12 @@ export function ClassChangeView(props: IProps): React.ReactElement {
     /** 다시 하지 않는 덜어 내기 결과(목록에 없음·이미 안내받은 분). 목록 열기 등에서 멈춰도 오류 막대에 남긴다 */
     const leftFailed: IPruneFail[] = [];
     try {
-      const queued = await readQueued(at, true);
+      const queued = await readQueued(at);
       const plan = remindPlan(items, at, queued, prune, pruneOnly);
       const stale = prune ? staleReminders(queued, changes, undefined, weeks) : [];
       // 이번 계획을 쓴 뒤의 줄로 '함께 적힌 알림'을 가린다
       const goneSrc = prune ? goneSourceReminders(queued, changes, dateKey(at), { weeks, update: plan.update }) : [];
-      const protectGone = prune ? protectGoneOf(queued, at, await readTold()) : [];
+      const protectGone = prune ? protectGoneOf(queued, at) : [];
       const quiet = quietDates(at);
       const etagOf = (id: string): string | undefined => (queued.find((q) => q.id === id) || { etag: undefined }).etag;
       /** 읽을 때의 내용: 고치다 412가 나면 내용이 그대로인지(흐름이 실패 표시만 고침) 견준다(R13C-9) */
@@ -786,12 +766,19 @@ export function ClassChangeView(props: IProps): React.ReactElement {
     let sentPruned: IRemindPlan['sentPruned'] = [];
     let pruned: IPrunedRemind[] = [];
     let protectGone: IProtectGone[] = [];
+    let protectUnread = false;
     if (remind && !retry) {
-      const queued = await readQueued(at);
+      // 확인 창은 예약 목록을 못 읽어도 연다(저장은 엄격하게 다시 읽어 멈춘다). 못 읽었으면 끈 분 알림은 견주지 않고 한 줄로만 알린다
+      let unread = false;
+      const queued = await readQueued(at).catch(() => {
+        unread = true;
+        return [] as IQueued[];
+      });
       const plan = remindPlan(remindList, at, queued, true);
       // 덜어 내기(지움·그 수업 줄만 뺌, 받는 분 알림에서 빠지는 수업 변경 줄 포함)는 '바꿉니다'와 나눠 이름·날짜로 보인다
       ({ already, replaced, pruned } = planConfirmCounts(plan));
-      protectGone = protectGoneOf(queued, at, await readTold());
+      protectUnread = unread && protectItems().length > 0;
+      protectGone = unread ? [] : protectGoneOf(queued, at);
       same = plan.same;
       stale = staleReminders(queued, changes, undefined, weeks);
       goneSrc = goneSourceReminders(queued, changes, dateKey(at), { weeks, update: plan.update });
@@ -810,6 +797,7 @@ export function ClassChangeView(props: IProps): React.ReactElement {
         same,
         pruned,
         protectGone,
+        protectUnread,
         goneSrc,
         stale,
         sentPruned,
@@ -1224,21 +1212,29 @@ export function ClassChangeView(props: IProps): React.ReactElement {
                   {remindResult.pruneFailed && ` ${pruneFailText(remindResult.pruneFailed, 10, lateToday(new Date()), !(remindResult.goneSrc && remindResult.goneSrc.length))}`}
                 </>
               ) : (
-                <>
-                  {[
+                (() => {
+                  const head = [
                     remindResultText(remindResult),
                     remindResult.failed ? `못 건 알림 ${remindResult.failed.length}건. ${failedGroupText(remindResult.failed, 10)}` : '',
                     // '다른 엑셀로 나눠 올린 것이면 그대로'는 한 번만(아래 아직 안 간 알림 줄 끝에)
                     remindResult.pruneFailed ? pruneFailText(remindResult.pruneFailed, 10, lateToday(new Date()), !(remindResult.goneSrc && remindResult.goneSrc.length)) : ''
                   ]
                     .filter((t) => !!t)
-                    .join(' ')}{' '}
-                  {remindResult.url && (
-                    <ExternalFluentLink href={remindResult.url}>
-                      예약 목록 열기
-                    </ExternalFluentLink>
-                  )}
-                </>
+                    .join(' ');
+                  // 첫 줄에 적을 것이 없으면(끈 분 줄만 있는 등) 빈 줄로 시작하지 않게 아무것도 두지 않는다
+                  if (!head && !remindResult.url) return undefined;
+                  return (
+                    <>
+                      {head}
+                      {head && remindResult.url ? ' ' : ''}
+                      {remindResult.url && (
+                        <ExternalFluentLink href={remindResult.url}>
+                          예약 목록 열기
+                        </ExternalFluentLink>
+                      )}
+                    </>
+                  );
+                })()
               )}
               {remindResult.notRemoved && (
                 <div style={{ marginTop: 4 }}>

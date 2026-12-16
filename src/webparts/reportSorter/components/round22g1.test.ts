@@ -396,6 +396,6 @@ describe('(참고) 목록을 읽은 뒤 멈춘 오류 막대에도 직접 알림
   it('화면: catch가 leftFailed를 pruneFailed로 넘김(try 밖에서 만듦)', () => {
     const v = readSrc('components/ClassChangeView.tsx');
     expect(v).toContain('...(leftFailed.length ? { pruneFailed: leftFailed } : {}),');
-    expect(v.indexOf('const leftFailed: IPruneFail[] = [];')).toBeLessThan(v.indexOf('const queued = await readQueued(at, true);'));
+    expect(v.indexOf('const leftFailed: IPruneFail[] = [];')).toBeLessThan(v.indexOf('const queued = await readQueued(at);'));
   });
 });

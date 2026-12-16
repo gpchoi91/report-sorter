@@ -1,11 +1,11 @@
 /**
  * 28회차 g1 시험(수업변경 시간표·보강 엑셀 당일 알림 안내. 실제 학교 시스템에는 보내지 않는다. 이름·메일은 지어낸 값).
  * 입력은 모두 실제 파서(parseChangeWorkbook)로 읽은 실제 모양: 학기 시간표 칸을 채운 주간 수업변경 시간표(학교 전체 그 주 누적 블록),
- * 보강수업 현황(결강 선생님 한 분에 파일 하나). 화면과 같은 인자(받는 분 전원 present·끈 분 protect·그 주 알림 읽기 told·planConfirmCounts)로
+ * 보강수업 현황(결강 선생님 한 분에 파일 하나). 화면과 같은 인자(받는 분 전원 present·끈 분 protect·planConfirmCounts)로
  * 계획을 세워 가짜 목록에 그대로 적용하고 7:30 흐름은 그날 안 간 줄을 보냄.
  *  (가) 한 선생님 변경의 줄 일부만 취소돼도(보충 둘 중 하나, 같은 날 옮김의 '들어감'만) 그 줄을 안내받은 받는 분을 이름·날짜로
- *  (나) 받는 사람에서 끈 분의 예약 알림이 이번 엑셀과 다르면 예전 내용이 그날 아침 간다고, 지우고 직접 알리라고
- *  (다) 끈 분이 앞서 안내받았는지는 그 주 지난날·이미 보낸 알림까지 보고 판단(읽기만), 못 읽으면 안내를 띄움
+ *  (나) 받는 사람에서 끈 분의 예약 알림이 이번 엑셀과 다르면 예전 내용이 그날 아침 간다고, 직접 알리라고
+ *  (다) 끈 분께 이번 엑셀 수업 변경이 있는데 그날 알림이 없으면 직접 알리라고(29회차부터 앞서 안내받았는지 가리지 않음)
  *  (라) 끈 분 글은 갈래마다 줄을 나누고, '켜고 보내면'은 한 번, 한 줄에 같은 분을 두 번 적지 않음
  *  (마) 보강 엑셀의 '가장 최근 판' 줄은 같은 결강 선생님 파일끼리
  */
@@ -36,8 +36,7 @@ import {
   staleReminders,
   todayTooLate
 } from '../services/classChange';
-import { notifiedEmails, pruneFailText, sentTodayFail, tellWarns, toQueued } from '../services/remindQueue';
-import { mondayOf } from '../services/rooms';
+import { pruneFailText, sentTodayFail, tellWarns, toQueued } from '../services/remindQueue';
 import { noticeLines, htmlToText } from '../services/today';
 import { IScheduleGrid } from '../services/schedule';
 
@@ -131,7 +130,7 @@ class FakeList {
    * 화면(ClassChangeView remindPlan·saveReminders·send)과 같은 인자로 계획을 세우고 목록에 그대로 적용.
    * off = 받는 사람에서 끈 분(이름): 그분께는 걸지 않고(protect) 남은 취소된 수업만 알림
    */
-  public upload(set: IChangeSet, when: Date, o: { off?: string[]; toldFails?: boolean } = {}): IUpload {
+  public upload(set: IChangeSet, when: Date, o: { off?: string[] } = {}): IUpload {
     const off = o.off || [];
     const weeks = set.weeks;
     const changes = set.changes;
@@ -166,10 +165,7 @@ class FakeList {
     });
     const stale = staleReminders(queued, changes, undefined, weeks);
     const goneSrc = goneSourceReminders(queued, changes, day, { weeks, update: plan.update });
-    // 화면 readTold: 그 주(첫 날의 월요일 ~ 끝 날) 알림을 받았거나 걸린 분(보낸 줄 포함). 끈 분이 없으면 읽지 않음, 못 읽으면 'unknown'
-    const all = coveredDates(changes, weeks);
-    const told = !protect.length ? [] : o.toldFails ? 'unknown' : notifiedEmails(this.rows, mondayOf(all[0]), all[all.length - 1]);
-    const protectGone = protectedGoneReminders(queued, protect, sources, dates, quiet, told);
+    const protectGone = protectedGoneReminders(queued, protect, sources, dates, quiet);
     const { already, replaced, pruned } = planConfirmCounts(plan);
     const confirm = sendConfirmText({
       n: items.length,
@@ -346,18 +342,19 @@ describe('(가) 한 선생님 변경의 줄 일부만 취소돼도 그 줄을 �
 
 // ---------------------------------------------------------------- (나) 끈 분의 바뀐 알림
 
-describe('(나) 끈 분의 예약 알림이 이번 엑셀과 다르면 예전 내용이 그날 아침 간다고, 지우고 직접 알리라고', () => {
+describe('(나) 끈 분의 예약 알림이 이번 엑셀과 다르면 예전 내용이 그날 아침 간다고, 직접 알리라고', () => {
   const v1 = (): IChangeSet => book({ 선생A: { 3: { 3: '', 5: '102 국어' } }, 선생B: { 3: { 5: '', 6: '102 수학' } } });
   const v2 = (on: Date = WED_1600): IChangeSet => book({ 선생A: { 3: { 3: '', 7: '102 국어' } }, 선생B: { 3: { 5: '', 6: '102 수학' } } }, undefined, WEEK, on);
 
-  it('담임J를 끈 채 교시가 바뀐 판: 확인 창·결과 막대 모두 예전 내용이 7:30에 간다, 지우고 직접 알리라고(쓰기 없음)', () => {
+  it('담임J를 끈 채 교시가 바뀐 판: 확인 창·결과 막대 모두 예전 내용이 7:30에 간다, 맞는 선생B 줄이 있어 지우지 말고 직접 알리라고(쓰기 없음)', () => {
     const l = new FakeList();
     l.upload(v1(), WED_1500);
     const before = l.lines(mail.담임J, THU);
     const u = l.upload(v2(), WED_1600, { off: ['담임J', '선생B'] });
     expect(u.protectGone.map((x) => `${x.email}|${!!x.changed}`)).toEqual([`${mail.담임J}|true`]);
-    const line = "받는 사람에서 끈 선생님의 예약 알림 1건(12/10 담임J)은 이번 엑셀과 달라 예전 내용 그대로 그날 아침 7시 30분에 갑니다. 그 알림을 '📬 예약된 당일 알림'에서 지우고 그분께 직접 알려 주세요.";
-    expect(u.confirm).toContain(`• ${line} 받는 사람에서 켜고 보내면 그분 알림을 이번 엑셀대로 맞춥니다(그분께 채팅도 갑니다).`);
+    const line =
+      '받는 사람에서 끈 선생님의 예약 알림 1건(12/10 담임J)에는 이번 엑셀과 맞는 줄과 달라진 줄이 함께 적혀 예전 내용 그대로 그날 아침 7시 30분에 갑니다. 지우면 맞는 안내도 가지 않으니 알림은 두고, 바뀐 수업은 알림과 다르다고 그분께 직접 알려 주세요.';
+    expect(u.confirm).toContain(`• ${line} 직접 하는 대신 받는 사람에서 켜고 보내면 그분 알림을 이번 엑셀대로 맞춥니다(그분께 채팅도 갑니다).`);
     expect(u.bar).toContain(line);
     expect(u.bar).not.toContain('켜고 보내');
     // 실제 판단('예약된 알림과 다름')대로: '이번 엑셀에서 바뀌거나'라고 하지 않음
@@ -379,7 +376,7 @@ describe('(나) 끈 분의 예약 알림이 이번 엑셀과 다르면 예전 �
 
 // ---------------------------------------------------------------- (다) 그 주 지난날 알림까지 보고 '앞서 안내받음'
 
-describe("(다) 끈 분이 앞서 안내받았는지는 그 주 지난날·이미 보낸 알림까지 보고 판단(읽기만)", () => {
+describe('(다) 끈 분께 이번 엑셀 수업 변경이 있는데 그날 알림이 없으면 직접 알리라고', () => {
   /** 월: 선생A 화 4교시 102반 보충, 선생D 목 1교시 104반 → 3교시 */
   const v1 = (): IChangeSet => book({ 선생A: { 1: { 4: '102 국어' } }, 선생D: { 3: { 1: '', 3: '104 과학' } } }, undefined, WEEK, MON_0900);
   /** 목 누적 판: + 선생B 금 3→4교시(102반), + 선생A 금 2→5교시(104반) */
@@ -401,37 +398,14 @@ describe("(다) 끈 분이 앞서 안내받았는지는 그 주 지난날·이�
     expect(u.plan.remove).toEqual([]);
   });
 
-  it('그 주에 알림이 하나도 없던 분(처음부터 안내하지 않음)은 세지 않음, 목록을 못 읽으면 놓치지 않게 띄움', () => {
+  it('그 주에 알림이 하나도 없던 분을 끔: 그날은 채팅도 알림도 가지 않으니 이름·날짜로(이미 알렸으면 그대로)', () => {
     const l = new FakeList();
     l.upload(v1(), MON_0900);
     l.flow(TUE);
-    // 선생B는 월요일에 안내받지 않음
-    const ok = l.upload(v2(), THU_0710, { off: ['선생B'] });
-    expect(ok.protectGone).toEqual([]);
-    const l2 = new FakeList();
-    l2.upload(v1(), MON_0900);
-    l2.flow(TUE);
-    const failed = l2.upload(v2(), THU_0710, { off: ['선생B'], toldFails: true });
-    expect(failed.protectGone.map((x) => `${x.email}|${x.date}|${!!x.added}`)).toEqual([`${k('선생B', FRI)}|true`]);
-  });
-
-  it('그 주 읽기는 보낸 줄·지난날 줄도 세고, 다른 알림(당번 등)·그 주 밖 날짜는 세지 않음', () => {
-    const raw = (id: string, title: string, d: string, to: string, sent: boolean): Parameters<typeof notifiedEmails>[0][0] => ({
-      id,
-      fields: { Title: title, NotifyDate: `${d}T00:00:00Z`, ToEmail: to, Sent: sent }
-    });
-    const got = notifiedEmails(
-      [
-        raw('1', `선생A ${TUE}`, TUE, 'A@x', true),
-        raw('2', `당번|선생C ${TUE}`, TUE, 'c@x', false),
-        raw('3', `선생D ${THU}`, THU, 'd@x', false),
-        raw('4', '선생E 2026-12-14', '2026-12-14', 'e@x', false),
-        raw('5', `선생A ${THU}`, THU, 'a@x', false)
-      ],
-      '2026-12-07',
-      FRI
-    );
-    expect(got).toEqual(['a@x', 'd@x']);
+    const u = l.upload(v2(), THU_0710, { off: ['선생B'] });
+    expect(u.protectGone.map((x) => `${x.email}|${x.date}|${!!x.added}`)).toEqual([`${k('선생B', FRI)}|true`]);
+    expect(u.confirm).toContain('아직 당일 알림이 없는 날 1건(12/11 선생B)이 있습니다.');
+    expect(u.confirm).toContain('(이미 알렸으면 그대로 두셔도 됩니다)');
   });
 });
 
@@ -445,7 +419,8 @@ describe("(라) 끈 분 글은 갈래마다 줄을 나누고 '켜고 보내면'�
     const u = l.upload(book({ 선생A: { 4: { 2: '', 4: '104 국어' } }, 선생B: { 3: b }, 선생C: { 3: { 6: '', 5: '104 영어' } } }), WED_1500, { off: ['담임J', '담임K', '선생C'] });
     const mine = u.confirm.split('\n').filter((x) => x.indexOf('• 받는 사람에서 끈') === 0);
     expect(mine.length).toBe(2);
-    expect(mine[0]).toContain('예약 알림 2건(12/10 담임K, 12/10 선생C)은 이번 엑셀과 달라 예전 내용 그대로');
+    // 6교시 빠짐 줄은 그대로 맞아 지우라고 하지 않음
+    expect(mine[0]).toContain('예약 알림 2건(12/10 담임K, 12/10 선생C)에는 이번 엑셀과 맞는 줄과 달라진 줄이 함께 적혀 예전 내용 그대로');
     expect(mine[1]).toContain('예약 알림 1건(12/10 담임J)에는 이번 엑셀에서 취소된 수업 변경(선생A 선생님)이 남아 그날 아침 그대로 갑니다. 그 알림에는 다른 수업 안내도 적혀 있어');
     expect(count(u.confirm, '받는 사람에서 켜고 보내면')).toBe(1);
     expect(protectGoneLines(u.protectGone, false).length).toBe(2);
@@ -508,15 +483,14 @@ describe("(마) 보강 엑셀의 '가장 최근 판' 줄은 같은 결강 선생
 
 describe('화면 연결·글', () => {
   const v = readSrc('components/ClassChangeView.tsx');
-  it('그 주 알림 읽기를 끈 분 판단에 넘기고, 결과 막대는 끈 분 갈래마다 줄, 보강이면 결강 선생님을 확인 창에', () => {
-    expect(v).toContain('return await new RemindQueue(graph, config).notifiedIn(mondayOf(days[0]), days[days.length - 1]);');
-    expect(v).toContain('if (!days.length || !protectItems().length) return [];');
-    expect(v).toContain('const protectGone = prune ? protectGoneOf(queued, at, await readTold()) : [];');
-    expect(v).toContain('protectGone = protectGoneOf(queued, at, await readTold());');
+  it('끈 분 판단은 예약 목록 하나로, 결과 막대는 끈 분 갈래마다 줄, 보강이면 결강 선생님을 확인 창에', () => {
+    expect(v).not.toContain('notifiedIn');
+    expect(v).toContain('const protectGone = prune ? protectGoneOf(queued, at) : [];');
+    expect(v).toContain('protectGone = unread ? [] : protectGoneOf(queued, at);');
     expect(v).toContain('protectGoneLines(remindResult.protectGone, false).map((t, i, all) => (');
     expect(v).toContain("coverOf: set && set.format === 'cover' ? set.absent : undefined");
     // 덜어 내기·고치기 판단에 쓰는 예약 목록 읽기는 그대로(오늘부터)
-    expect(v).toContain('return await new RemindQueue(graph, config).pending(dateKey(at), 0, quietDates(at)[0]);');
+    expect(v).toContain('new RemindQueue(graph, config).pending(dateKey(at), 0, quietDates(at)[0]);');
   });
   it('화면 글에 내부 번호 없음', () => {
     const texts = [

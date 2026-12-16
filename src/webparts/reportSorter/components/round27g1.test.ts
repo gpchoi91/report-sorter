@@ -431,27 +431,29 @@ describe('(라) 받는 사람에서 끈 분께 바뀌거나 새로 더해진 수
     expect([...u.plan.update, ...u.plan.remove].some((x) => x.email === mail.담임J)).toBe(false);
     expect(u.protectGone.map((x) => `${x.email}|${x.date}|${!!x.changed}|${x.from.length}`)).toEqual([`${k('담임J', THU)}|true|0`]);
     expect(u.confirm).toContain(
-      "• 받는 사람에서 끈 선생님의 예약 알림 1건(12/10 담임J)은 이번 엑셀과 달라 예전 내용 그대로 그날 아침 7시 30분에 갑니다. 그 알림을 '📬 예약된 당일 알림'에서 지우고 그분께 직접 알려 주세요. 받는 사람에서 켜고 보내면 그분 알림을 이번 엑셀대로 맞춥니다(그분께 채팅도 갑니다)."
+      // 담임J 알림에는 그대로 맞는 선생B 줄도 있어 지우라고 하지 않음
+      '• 받는 사람에서 끈 선생님의 예약 알림 1건(12/10 담임J)에는 이번 엑셀과 맞는 줄과 달라진 줄이 함께 적혀 예전 내용 그대로 그날 아침 7시 30분에 갑니다. 지우면 맞는 안내도 가지 않으니 알림은 두고, 바뀐 수업은 알림과 다르다고 그분께 직접 알려 주세요. 직접 하는 대신 받는 사람에서 켜고 보내면 그분 알림을 이번 엑셀대로 맞춥니다(그분께 채팅도 갑니다).'
     );
-    expect(u.bar).toContain('1건(12/10 담임J)은 이번 엑셀과 달라 예전 내용 그대로');
+    expect(u.bar).toContain('1건(12/10 담임J)에는 이번 엑셀과 맞는 줄과 달라진 줄이 함께 적혀 예전 내용 그대로');
     expect(u.bar).not.toContain('켜고 보내');
     expect(count(u.confirm, '받는 사람에서 끈')).toBe(1);
     expect(tellWarns(u.result)).toBe(true);
     expect(l.lines(mail.담임J, THU)).toEqual(before);
   });
 
-  it('맞춰진 뒤 같은 판을 끄고 다시 올리면 아무 말 없음, 처음부터 안내하지 않은 분은 세지 않음', () => {
+  it('맞춰진 뒤 같은 판을 끄고 다시 올리면 아무 말 없음, 처음 끈 분도 알림이 없는 날은 직접 알리라고(놓치지 않음)', () => {
     const l = new FakeList();
     l.upload(v1(), WED_1500);
     l.upload(v2(), WED_1600);
     const again = l.upload(v2(WED_1700), WED_1700, { off: ['담임J', '선생A', '선생B'] });
     expect(noWrites(again.plan)).toBe(true);
     expect(again.protectGone).toEqual([]);
-    // 새로 더해진 선생C·담임K를 끔(그 주에 걸린 알림이 없는 분 = 앞서 안내받지 않음)
+    // 새로 더해진 선생C·담임K를 끔: 그날 채팅도 알림도 가지 않으니 앞서 안내받았는지와 상관없이 이름·날짜로(이미 알렸으면 그대로)
     const fresh = l.upload(book({ 선생A: { 3: { 3: '', 7: '102 국어' } }, 선생B: { 3: { 5: '', 6: '102 수학' } }, 선생C: { 3: { 6: '', 7: '104 영어' } } }, undefined, WEEK, WED_1700), WED_1700, {
       off: ['선생C', '담임K']
     });
-    expect(fresh.protectGone).toEqual([]);
+    expect(fresh.protectGone.map((x) => `${x.email}|${x.date}|${!!x.added}`).sort()).toEqual([`${k('선생C', THU)}|true`, `${k('담임K', THU)}|true`]);
+    expect(fresh.confirm).toContain('(이미 알렸으면 그대로 두셔도 됩니다)');
   });
 
   it('앞서 안내받아 끈 선생A께 금 변경이 새로 더해짐: 그 날을 이름·날짜로(담임K는 켜 둬 새로 걸림)', () => {
