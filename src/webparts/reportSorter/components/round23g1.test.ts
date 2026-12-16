@@ -363,8 +363,8 @@ describe('R23F-1 오늘 날짜는 남았는데 한 선생님의 바뀐 수업이
 
   it('화면: 확인 창·결과에 goneSourceReminders를 넘기고 결과 막대에 예약 목록 링크와 함께 보임', () => {
     const v = readSrc('components/ClassChangeView.tsx');
-    expect(v).toContain('const goneSrc = prune ? goneSourceReminders(queued, changes, dateKey(at)) : [];');
-    expect(v).toContain('goneSrc = goneSourceReminders(queued, changes, dateKey(at));');
+    expect(v).toContain('const goneSrc = prune ? goneSourceReminders(queued, changes, dateKey(at), { weeks, update: plan.update }) : [];');
+    expect(v).toContain('goneSrc = goneSourceReminders(queued, changes, dateKey(at), { weeks, update: plan.update });');
     expect(v).toMatch(/goneSrc,\s+stale,\s+sentPruned,\s+todaySkipped/);
     expect((v.match(/goneSrc: goneSrc\.length \? goneSrc : undefined,/g) || []).length).toBe(2);
     expect(v).toContain('{goneSourceRemindText(remindResult.goneSrc)}');

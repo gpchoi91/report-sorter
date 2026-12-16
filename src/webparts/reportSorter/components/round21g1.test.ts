@@ -213,7 +213,7 @@ describe('R21C-1 7:20 뒤 고친 엑셀: 이번 엑셀에서 빠진 분의 이�
     expect(v).toContain('const pruneFailed: IPruneFail[] = [...leftFailed];');
     expect(v).toContain('sentPruned = plan.sentPruned;');
     expect(v).toMatch(/stale,\s+sentPruned,\s+todaySkipped/);
-    expect(count(v, 'pruneFailText(remindResult.pruneFailed, 10, lateToday(new Date()))')).toBe(2);
+    expect(count(v, 'pruneFailText(remindResult.pruneFailed, 10, lateToday(new Date())')).toBe(2);
   });
 });
 

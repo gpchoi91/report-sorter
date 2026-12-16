@@ -164,7 +164,7 @@ describe('R22F-1 7:20 뒤 고친 엑셀에 오늘 날짜가 아예 없음', () =
 
   it('화면: 덜어 내기에 엑셀에 없는 quiet 날짜(sentDates)를 넘기고 dayGone을 결과 줄로 넘김', () => {
     const v = readSrc('components/ClassChangeView.tsx');
-    expect(v).toContain('sentDates: quietDates(at).filter((d) => changeDates(changes).indexOf(d) < 0),');
+    expect(v).toContain('sentDates: weeks ? [] : quietDates(at).filter((d) => changeDates(changes).indexOf(d) < 0),');
     // 23회차: sentPruned 항목을 그대로 넘김(dayGone·otherDay·srcGone)
     expect(v).toContain('sentTodayFail(`${x.name} ${dateLabel(x.date)}`, remindKey(x.email, x.date), x)');
   });

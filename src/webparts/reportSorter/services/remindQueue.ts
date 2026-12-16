@@ -248,9 +248,10 @@ export function pruneWarns(list: IPruneFail[] | undefined): boolean {
 
 /**
  * 덜어 내기 실패 글(R20U-1). '못 건 알림'(새로 걸 알림을 못 검)으로 읽히면 이번 엑셀에서 일부러 뺀 분이라 그냥 둘 수 있어
- * 무엇이 안 됐는지(빠진 수업이 그대로 적혀 있음)와 할 일을 함께 적는다. 다시 할 수 없는 것(그사이 감·목록에 없음)은 까닭 글 그대로
+ * 무엇이 안 됐는지(빠진 수업이 그대로 적혀 있음)와 할 일을 함께 적는다. 다시 할 수 없는 것(그사이 감·목록에 없음)은 까닭 글 그대로.
+ * splitOk = false면 srcGone 줄 끝의 '나눠 올린 것이면 그대로'를 뺀다(같은 막대의 아직 안 간 알림 줄 끝에 한 번만 나올 때)
  */
-export function pruneFailText(list: IPruneFail[], max = 10, lateDay?: string): string {
+export function pruneFailText(list: IPruneFail[], max = 10, lateDay?: string, splitOk = true): string {
   const again = list.filter((x) => x.retry);
   const today = list.filter((x) => !x.retry && x.sentToday && !x.dayGone && !x.srcGone);
   const gone = list.filter((x) => !x.retry && x.sentToday && x.dayGone && !x.otherDay);
@@ -279,7 +280,7 @@ export function pruneFailText(list: IPruneFail[], max = 10, lateDay?: string): s
     const keys: string[] = [];
     src.forEach((x) => (x.srcGone || []).forEach((k) => keys.indexOf(k) < 0 && keys.push(k)));
     parts.push(
-      `이번 엑셀에 없는 ${goneSourceText(keys)}의 오늘 수업 변경을 오늘 알림이나 앞서 보낸 채팅으로 이미 안내받은 ${src.length}명(${allNames(src.map((x) => x.who), '명', max)}): 그 ${goneSourceKind(keys)}이 취소됐으면 그분께 직접 알려 주세요. ${SPLIT_OK_MSG}`
+      `이번 엑셀에 없는 ${goneSourceText(keys)}의 오늘 수업 변경을 오늘 알림이나 앞서 보낸 채팅으로 이미 안내받은 ${src.length}명(${allNames(src.map((x) => x.who), '명', max)}): 그 ${goneSourceKind(keys)}이 취소됐으면 그분께 직접 알려 주세요.${splitOk ? ` ${SPLIT_OK_MSG}` : ''}`
     );
   }
   if (done.length) parts.push(failedGroupText(done, max));
