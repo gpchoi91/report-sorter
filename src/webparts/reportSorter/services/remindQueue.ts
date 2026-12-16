@@ -169,6 +169,13 @@ export function shortCause(e: unknown): string {
   return noEndDot(noEndDot(friendlyError(e)).replace(/\s*\([^()]*\)$/, ''));
 }
 
+/** 덜어 내기가 다른 화면이 그 알림을 바꿔 실패한 까닭(짧은 판, R20U-1) */
+export const PRUNE_CHANGED_SHORT = '그사이 다른 화면에서 바뀜';
+/** 덜어 낼 알림이 다시 읽은 예약 목록에 없음(R20U-2 참고: 그사이 갔거나 지워짐). 다시 할 것이 없어 직접 알리라고 한다 */
+export const PRUNE_GONE_MSG = '빠진 수업을 덜어 내려던 알림이 예약 목록에 없습니다. 그사이 갔다면 빠진 수업이 적힌 알림이 갔을 수 있으니 그분께 직접 알려 주세요.';
+/** 덜어 내기 실패 뒤 할 일(R20U-1). 까닭이 여럿이어도 한 번만 붙인다 */
+export const PRUNE_AGAIN_MSG = "그대로 두면 그 수업이 적힌 알림이 가니 '못 건 알림 다시 걸기'를 눌러 주세요.";
+
 /**
  * 이번 엑셀에서 빠진 분의 알림 고치기(prune)가 실패한 까닭(R19C-2). retry = '못 건 알림 다시 걸기'가 그 알림을 다시 읽어 다시 덜어 낸다
  * (그사이 다른 화면이 바꿈·연결 오류 등 아직 안 간 알림). 그사이 보낸 알림은 다시 할 것이 없어 retry가 아니고 직접 알리라고 한다
@@ -176,7 +183,77 @@ export function shortCause(e: unknown): string {
 export function pruneFailCause(e: unknown): { cause: string; retry: boolean } {
   const msg = e && typeof (e as { message?: unknown }).message === 'string' ? (e as { message: string }).message : '';
   if (msg === UPDATE_SENT_MSG) return { cause: noEndDot(PRUNE_SENT_MSG), retry: false };
+  // R20U-1: 다른 화면이 바꿈도 짧은 까닭으로. 할 일('못 건 알림 다시 걸기')은 pruneFailText가 끝에 한 번만 붙인다
+  if (msg === UPDATE_CHANGED_MSG) return { cause: PRUNE_CHANGED_SHORT, retry: true };
   return { cause: shortCause(e), retry: true };
+}
+
+/**
+ * 이번 엑셀에서 빠진 분의 알림 덜어 내기(prune)에 실패한 알림 한 건(R20U-1: '못 건 알림'과 따로 센다).
+ * retry = '못 건 알림 다시 걸기'가 다시 덜어 냄, key = remindKey(받는 분|날짜)
+ */
+export interface IPruneFail extends IFailedRemind {
+  retry: boolean;
+  key: string;
+}
+
+/**
+ * 덜어 내기 실패 글(R20U-1). '못 건 알림'(새로 걸 알림을 못 검)으로 읽히면 이번 엑셀에서 일부러 뺀 분이라 그냥 둘 수 있어
+ * 무엇이 안 됐는지(빠진 수업이 그대로 적혀 있음)와 할 일을 함께 적는다. 다시 할 수 없는 것(그사이 감·목록에 없음)은 까닭 글 그대로
+ */
+export function pruneFailText(list: IPruneFail[], max = 10): string {
+  const again = list.filter((x) => x.retry);
+  const done = list.filter((x) => !x.retry);
+  const parts: string[] = [];
+  if (again.length) parts.push(`이번 엑셀에서 빠진 수업을 덜어 내지 못한 알림 ${again.length}건. ${failedGroupText(again, max)} ${PRUNE_AGAIN_MSG}`);
+  if (done.length) parts.push(failedGroupText(done, max));
+  return parts.join(' ');
+}
+
+/** 다시 걸기가 다시 하지 않는 앞 결과의 할 일(R20U-2): 다시 걸기 결과에 이어 붙여 사라지지 않게 */
+export interface IRemindCarry {
+  /** 지우려던 알림을 그사이 자동 보내기가 이미 보냄(받은 분께 알려야 함) */
+  sentBefore?: number;
+  /** 지우지 못한 알림(아직 갈 수 있음·확인 못 함) */
+  notRemoved?: INotRemoved[];
+  /** 이 엑셀에 없는 날의 예전 알림 */
+  stale?: { name: string; date: string }[];
+  /** 덜어 내기 실패 전부(다시 할 것은 이름을 찾는 데만 쓰고, 다시 하지 않는 것은 그대로 이어 붙임) */
+  pruneFailed?: IPruneFail[];
+}
+
+/** 앞 결과에서 이어 갈 할 일(R20U-2) */
+export function remindCarry(prev: IRemindCarry | undefined): IRemindCarry {
+  if (!prev) return {};
+  const c: IRemindCarry = {};
+  if (prev.sentBefore) c.sentBefore = prev.sentBefore;
+  if (prev.notRemoved && prev.notRemoved.length) c.notRemoved = prev.notRemoved;
+  if (prev.stale && prev.stale.length) c.stale = prev.stale;
+  if (prev.pruneFailed && prev.pruneFailed.length) c.pruneFailed = prev.pruneFailed;
+  return c;
+}
+
+/**
+ * 다시 걸기 결과(next)에 앞 결과의 할 일(carry)을 이어 붙인다(R20U-2). 다시 걸기로 해결된 줄만 빠진다:
+ *  - 지우려다 이미 보냄·지우지 못함: 다시 걸기는 이 알림을 다시 다루지 않으므로(덜어 내기 열쇠와 겹치지 않음) 더한다
+ *  - 이 엑셀에 없는 날 예전 알림: 다시 걸기가 새로 셌으면(처음처럼 다시 함) 그것을, 아니면 앞의 것
+ *  - 덜어 내기 실패: 다시 하지 않는 것(그사이 감)은 그대로. 다시 한 것은 이번 결과만(된 것은 빠지고 또 실패한 것은 새로 들어감).
+ *    다시 걸기가 쓰기 전에 멈췄으면(error) 아무것도 하지 못했으니 앞의 것 모두
+ */
+export function withCarry<T extends IRemindCarry & { error?: string }>(next: T, carry: IRemindCarry | undefined): T {
+  if (!carry) return next;
+  const out: T = { ...next };
+  const sent = (next.sentBefore || 0) + (carry.sentBefore || 0);
+  if (sent) out.sentBefore = sent;
+  const nr = [...(carry.notRemoved || []), ...(next.notRemoved || [])];
+  if (nr.length) out.notRemoved = nr;
+  const stale = next.stale && next.stale.length ? next.stale : carry.stale;
+  if (stale && stale.length) out.stale = stale;
+  const mine = next.pruneFailed || [];
+  const kept = (carry.pruneFailed || []).filter((x) => (next.error || !x.retry) && !mine.some((y) => y.key === x.key));
+  const pf = [...kept, ...mine];
+  if (pf.length) out.pruneFailed = pf;
+  return out;
 }
 
 /** 지우지 못한 알림 한 줄(R15U-4·R15U-5): 누구(이름·날짜), 까닭, 예외로 끝났으면 그 까닭(shortCause 짧은 판) */
