@@ -70,6 +70,7 @@ import {
   sharedNote,
   splitSharedNotice,
   changeDates,
+  coveredDates,
   dateKey,
   dateLabel,
   lateToday,
@@ -314,6 +315,14 @@ export function ClassChangeView(props: IProps): React.ReactElement {
   const todayKey = dateKey(now);
   const offDays = data.settings.duty && data.settings.duty.offDays;
   const changes = React.useMemo(() => (set ? remapDates(set.changes, dateMap) : []), [set, dateMap]);
+  /**
+   * 수업변경 시간표의 선생님 블록이 다루는 그 주 날짜(그날 바뀐 칸이 없어도 '그날 변경 없음'). 날짜를 손으로 고쳤으면 파일의 주를 믿을 수
+   * 없어 쓰지 않는다(바뀐 칸이 있는 날만 보는 예전 동작)
+   */
+  const weeks = React.useMemo(
+    () => (set && set.weeks && !Object.keys(dateMap).some((d) => dateMap[d] !== d) ? set.weeks : undefined),
+    [set, dateMap]
+  );
 
   const recipients: IRecipient[] = React.useMemo(() => {
     if (!set || !teachers) return [];
@@ -459,18 +468,19 @@ export function ClassChangeView(props: IProps): React.ReactElement {
     return planReminders({
       items: list.filter((r) => r.teacher).map((r) => ({ notice: r.notice, email: r.teacher!.email, dates: remindDates(r.notice, at) })),
       queued,
-      sources: changeSources(changes),
+      sources: changeSources(changes, weeks),
       sender: myName,
       link: ccLink,
       quiet: quietDates(at),
       prune:
         prune || (pruneOnly && pruneOnly.length)
           ? {
-              dates: changeDates(changes).filter((d) => d >= day),
+              dates: coveredDates(changes, weeks).filter((d) => d >= day),
               // 이번 엑셀에 있지만 받는 사람에서 끈 분의 알림은 건드리지 않는다
               protect: recipients.filter((r) => r.teacher && off[r.notice.name]).map((r) => r.teacher!.email),
-              // R22F-1: 7:20 뒤 오늘 날짜가 이번 엑셀에 아예 없으면 그날 이미 간 줄만 '직접 알려 주세요'로(아직 안 간 줄은 '남은 예전 알림')
-              sentDates: quietDates(at).filter((d) => changeDates(changes).indexOf(d) < 0),
+              // R22F-1: 7:20 뒤 오늘 날짜가 이번 엑셀에 아예 없으면 그날 이미 간 줄만 '직접 알려 주세요'로(아직 안 간 줄은 '남은 예전 알림').
+              // 수업변경 시간표(weeks)는 오늘이 그 주 안이면 위 날짜로 덜어 내고, 그 주 밖(다음 주 파일 등)이면 오늘 것을 말하지 않는 파일이라 비움
+              sentDates: weeks ? [] : quietDates(at).filter((d) => changeDates(changes).indexOf(d) < 0),
               // R19C-2: 다시 걸기는 덜어 내기에 실패한 알림만 다시(다른 분 알림은 처음 보낼 때 이미 고침)
               ...(prune ? {} : { only: pruneOnly })
             }
@@ -514,8 +524,9 @@ export function ClassChangeView(props: IProps): React.ReactElement {
     try {
       const queued = await readQueued(at, true);
       const plan = remindPlan(items, at, queued, prune, pruneOnly);
-      const stale = prune ? staleReminders(queued, changes) : [];
-      const goneSrc = prune ? goneSourceReminders(queued, changes, dateKey(at)) : [];
+      const stale = prune ? staleReminders(queued, changes, undefined, weeks) : [];
+      // 이번 계획을 쓴 뒤의 줄로 '함께 적힌 알림'을 가린다
+      const goneSrc = prune ? goneSourceReminders(queued, changes, dateKey(at), { weeks, update: plan.update }) : [];
       const quiet = quietDates(at);
       const etagOf = (id: string): string | undefined => (queued.find((q) => q.id === id) || { etag: undefined }).etag;
       /** 읽을 때의 내용: 고치다 412가 나면 내용이 그대로인지(흐름이 실패 표시만 고침) 견준다(R13C-9) */
@@ -723,8 +734,8 @@ export function ClassChangeView(props: IProps): React.ReactElement {
       already = plan.update.length + plan.remove.length;
       replaced = plan.replaced;
       same = plan.same;
-      stale = staleReminders(queued, changes);
-      goneSrc = goneSourceReminders(queued, changes, dateKey(at));
+      stale = staleReminders(queued, changes, undefined, weeks);
+      goneSrc = goneSourceReminders(queued, changes, dateKey(at), { weeks, update: plan.update });
       sentPruned = plan.sentPruned;
     }
     const hasToday = changes.some((c) => c.date === dateKey(at));
@@ -736,7 +747,7 @@ export function ClassChangeView(props: IProps): React.ReactElement {
         remindCount,
         already,
         replaced,
-        appendOnly: !changeSources(changes).length,
+        appendOnly: !changeSources(changes, weeks).length,
         same,
         goneSrc,
         stale,
@@ -1147,14 +1158,15 @@ export function ClassChangeView(props: IProps): React.ReactElement {
                 <>
                   당일 알림을 예약하지 못했습니다: {remindResult.error}
                   {remindResult.sentBefore ? ` ${sentBeforeText(remindResult.sentBefore)}` : ''}
-                  {remindResult.pruneFailed && ` ${pruneFailText(remindResult.pruneFailed, 10, lateToday(new Date()))}`}
+                  {remindResult.pruneFailed && ` ${pruneFailText(remindResult.pruneFailed, 10, lateToday(new Date()), !(remindResult.goneSrc && remindResult.goneSrc.length))}`}
                 </>
               ) : (
                 <>
                   {[
                     remindResultText(remindResult),
                     remindResult.failed ? `못 건 알림 ${remindResult.failed.length}건. ${failedGroupText(remindResult.failed, 10)}` : '',
-                    remindResult.pruneFailed ? pruneFailText(remindResult.pruneFailed, 10, lateToday(new Date())) : ''
+                    // '다른 엑셀로 나눠 올린 것이면 그대로'는 한 번만(아래 아직 안 간 알림 줄 끝에)
+                    remindResult.pruneFailed ? pruneFailText(remindResult.pruneFailed, 10, lateToday(new Date()), !(remindResult.goneSrc && remindResult.goneSrc.length)) : ''
                   ]
                     .filter((t) => !!t)
                     .join(' ')}{' '}
