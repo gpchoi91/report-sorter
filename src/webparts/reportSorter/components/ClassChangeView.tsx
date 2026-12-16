@@ -94,7 +94,7 @@ import {
   IProtectGone,
   IPrunedRemind,
   protectedGoneReminders,
-  protectGoneText,
+  protectGoneLines,
   prunedRemindText,
   todayTooLate
 } from '../services/classChange';
@@ -107,6 +107,7 @@ import { RemindQueueView } from './RemindQueueView';
 import { RemindLog } from './RemindLog';
 import { isClassChangeRow } from '../services/remindLog';
 import { ensureRemindColumns, isKept } from '../services/dutyRemind';
+import { mondayOf } from '../services/rooms';
 
 import { featureLink } from '../services/enrollment';
 import { ExternalFluentLink } from './ExternalLink';
@@ -477,14 +478,28 @@ export function ClassChangeView(props: IProps): React.ReactElement {
   /** 이번 엑셀에 있지만 받는 사람에서 끈 분(그분 알림은 덜어 내지 않고, 남은 취소된 수업만 알린다) */
   const protectItems = (): { notice: INotice; email: string }[] =>
     recipients.filter((r) => r.teacher && off[r.notice.name]).map((r) => ({ notice: r.notice, email: r.teacher!.email }));
-  /** 받는 사람에서 끈 분의 알림에 남은 취소된 수업(덜어 내기와 같은 날짜·출처, 처음 보낼 때만) */
-  const protectGoneOf = (queued: IQueued[], at: Date): IProtectGone[] =>
+  /**
+   * 그 주(이번 엑셀 첫 날의 월요일부터 끝 날까지)에 수업 변경 알림을 받았거나 걸린 분(지난날·이미 보낸 줄 포함): 끈 분이 앞서 안내받았는지 보는
+   * 읽기만(쓰기·덜어 내기 판단은 readQueued 그대로). 끈 분이 없으면 읽지 않고, 못 읽으면 'unknown'(끈 분 안내를 놓치지 않게 띄움)
+   */
+  const readTold = async (): Promise<string[] | 'unknown'> => {
+    const days = coveredDates(changes, weeks);
+    if (!days.length || !protectItems().length) return [];
+    try {
+      return await new RemindQueue(graph, config).notifiedIn(mondayOf(days[0]), days[days.length - 1]);
+    } catch {
+      return 'unknown';
+    }
+  };
+  /** 받는 사람에서 끈 분의 알림에 남은 취소된 수업·바뀐 변경(덜어 내기와 같은 날짜·출처, 처음 보낼 때만) */
+  const protectGoneOf = (queued: IQueued[], at: Date, told: string[] | 'unknown'): IProtectGone[] =>
     protectedGoneReminders(
       queued,
       protectItems(),
       changeSources(changes, weeks),
       coveredDates(changes, weeks).filter((d) => d >= dateKey(at)),
-      quietDates(at)
+      quietDates(at),
+      told
     );
   const remindPlan = (list: IRecipient[], at: Date, queued: IQueued[], prune: boolean, pruneOnly?: string[]): IRemindPlan => {
     const day = dateKey(at);
@@ -552,7 +567,7 @@ export function ClassChangeView(props: IProps): React.ReactElement {
       const stale = prune ? staleReminders(queued, changes, undefined, weeks) : [];
       // 이번 계획을 쓴 뒤의 줄로 '함께 적힌 알림'을 가린다
       const goneSrc = prune ? goneSourceReminders(queued, changes, dateKey(at), { weeks, update: plan.update }) : [];
-      const protectGone = prune ? protectGoneOf(queued, at) : [];
+      const protectGone = prune ? protectGoneOf(queued, at, await readTold()) : [];
       const quiet = quietDates(at);
       const etagOf = (id: string): string | undefined => (queued.find((q) => q.id === id) || { etag: undefined }).etag;
       /** 읽을 때의 내용: 고치다 412가 나면 내용이 그대로인지(흐름이 실패 표시만 고침) 견준다(R13C-9) */
@@ -628,7 +643,7 @@ export function ClassChangeView(props: IProps): React.ReactElement {
           await queue.update(u.id, u.fields, etagOf(u.id), msgOf(u.id));
           if (u.pruned) prunedDone.push({ name: u.name, date: u.date });
           else {
-            // 받는 분 알림에서 수업 변경이 통째로 빠짐: 덜어 낸 알림처럼 이름·날짜로(빠지기만 했으면 '고쳤습니다'·'맞췄습니다'에 세지 않음)
+            // 받는 분 알림에서 수업 변경의 줄이 빠짐(통째로 또는 일부): 덜어 낸 알림처럼 이름·날짜로(빠지기만 했으면 '고쳤습니다'·'맞췄습니다'에 세지 않음)
             if (u.dropped) prunedDone.push({ name: u.name, date: u.date });
             if (u.dropped !== 'only') {
               if (quiet.indexOf(u.date) >= 0) todayFixed++;
@@ -774,9 +789,9 @@ export function ClassChangeView(props: IProps): React.ReactElement {
     if (remind && !retry) {
       const queued = await readQueued(at);
       const plan = remindPlan(remindList, at, queued, true);
-      // 덜어 내기(지움·그 수업 줄만 뺌, 받는 분 알림에서 통째로 빠지는 수업 변경 포함)는 '바꿉니다'와 나눠 이름·날짜로 보인다
+      // 덜어 내기(지움·그 수업 줄만 뺌, 받는 분 알림에서 빠지는 수업 변경 줄 포함)는 '바꿉니다'와 나눠 이름·날짜로 보인다
       ({ already, replaced, pruned } = planConfirmCounts(plan));
-      protectGone = protectGoneOf(queued, at);
+      protectGone = protectGoneOf(queued, at, await readTold());
       same = plan.same;
       stale = staleReminders(queued, changes, undefined, weeks);
       goneSrc = goneSourceReminders(queued, changes, dateKey(at), { weeks, update: plan.update });
@@ -798,7 +813,8 @@ export function ClassChangeView(props: IProps): React.ReactElement {
         goneSrc,
         stale,
         sentPruned,
-        todaySkipped: remind && !retry && hasToday && todayTooLate(at)
+        todaySkipped: remind && !retry && hasToday && todayTooLate(at),
+        coverOf: set && set.format === 'cover' ? set.absent : undefined
       }) + (nShared ? `\n• 같은 이름 선생님 ${nShared}분께는 칸에 기본 이름만 적혀 함께 보냅니다(메시지 끝에 안내 한 줄).` : ''),
       n ? `${n}명께 보내기` : '알림만 예약하기'
     );
@@ -1242,12 +1258,18 @@ export function ClassChangeView(props: IProps): React.ReactElement {
                   {canManage && <Link onClick={scrollToQueue}>예약된 당일 알림 보기</Link>}
                 </div>
               )}
-              {remindResult.protectGone && (
-                <div style={{ marginTop: 4 }}>
-                  {protectGoneText(remindResult.protectGone, false)}{' '}
-                  {canManage && <Link onClick={scrollToQueue}>예약된 당일 알림 보기</Link>}
-                </div>
-              )}
+              {remindResult.protectGone &&
+                protectGoneLines(remindResult.protectGone, false).map((t, i, all) => (
+                  <div key={i} style={{ marginTop: 4 }}>
+                    {t}
+                    {i === all.length - 1 && canManage && (
+                      <>
+                        {' '}
+                        <Link onClick={scrollToQueue}>예약된 당일 알림 보기</Link>
+                      </>
+                    )}
+                  </div>
+                ))}
               {(remindResult.retry || remindResult.pruneRetry) && phase === 'done' && (
                 <>
                   {' '}

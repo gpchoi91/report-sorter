@@ -463,7 +463,7 @@ describe('(다) 받는 사람에서 끈 분의 알림에 남은 취소된 수업
     expect([...u.plan.update, ...u.plan.remove].some((x) => x.email === mail.담임J)).toBe(false);
     expect(u.protectGone.map((x) => `${x.email}|${x.date}|${x.from.join(',')}|${!!x.only}|${!!x.sent}`)).toEqual([`${k('담임J', THU)}|변경|선생A|false|false`]);
     expect(u.confirm).toContain(
-      '• 받는 사람에서 끈 선생님의 예약 알림 1건(12/10 담임J)에는 이번 엑셀에서 취소된 수업 변경(선생A 선생님)이 남아 그날 아침 그대로 갑니다. 받는 사람에서 켜고 보내면 그 줄을 뺍니다(그분께 채팅도 갑니다). 그 알림에는 다른 수업 안내도 적혀 있어 지우면 함께 가지 않으니, 필요하면 그분께 직접 알려 주세요.'
+      '• 받는 사람에서 끈 선생님의 예약 알림 1건(12/10 담임J)에는 이번 엑셀에서 취소된 수업 변경(선생A 선생님)이 남아 그날 아침 그대로 갑니다. 그 알림에는 다른 수업 안내도 적혀 있어 지우면 함께 가지 않으니, 필요하면 그분께 직접 알려 주세요. 받는 사람에서 켜고 보내면 그분 알림을 이번 엑셀대로 맞춥니다(그분께 채팅도 갑니다).'
     );
     expect(count(u.confirm, '받는 사람에서 끈')).toBe(1);
     expect(count(u.bar, '받는 사람에서 끈')).toBe(1);
@@ -571,14 +571,14 @@ describe('화면 연결·글', () => {
   const v = readSrc('components/ClassChangeView.tsx');
   it("확인 창은 '바꿉니다'와 덜어 내기를 나누고 끈 분 줄을 넘김, 결과 막대는 덜어 낸 알림 이름·끈 분 줄", () => {
     expect(v).toContain('({ already, replaced, pruned } = planConfirmCounts(plan));');
-    expect(v).toContain('protectGone = protectGoneOf(queued, at);');
-    expect(v).toContain('const protectGone = prune ? protectGoneOf(queued, at) : [];');
+    expect(v).toContain('protectGone = protectGoneOf(queued, at, await readTold());');
+    expect(v).toContain('const protectGone = prune ? protectGoneOf(queued, at, await readTold()) : [];');
     expect(v).toContain('protect: protectItems().map((x) => x.email),');
     expect(v).toContain('if (u.pruned) prunedDone.push({ name: u.name, date: u.date });');
     expect(v).toContain("prunedDone.push({ name: x.name, date: x.date, removed: true });");
     expect(v).toContain('pruned: prunedDone.length ? prunedDone : undefined,');
     expect(v).toContain('remindResult.sentBefore || tellWarns(remindResult)');
-    expect(v).toContain('protectGoneText(remindResult.protectGone, false)');
+    expect(v).toContain('protectGoneLines(remindResult.protectGone, false)');
     expect(v).toMatch(/pruned,\s+protectGone,\s+goneSrc,\s+stale,\s+sentPruned,\s+todaySkipped/);
   });
   it('화면 글에 내부 번호 없음', () => {

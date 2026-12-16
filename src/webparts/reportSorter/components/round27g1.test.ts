@@ -392,12 +392,13 @@ describe("(다) '가장 최근 판이 아니면 취소'는 예전 줄을 지우�
     expect(lastLine(u.confirm)).toBe(`• ${PRUNE_LATEST_TEXT}`);
   });
 
-  it('7:20 전 앞 판이 받는 분 알림의 새 줄만 지움(덜어 내기 없음): 끝에 한 번', () => {
+  it('7:20 전 앞 판이 받는 분 알림의 새 줄만 지움: 빠지는 보충 줄은 이름·날짜로, 끝에 한 번', () => {
     const l = new FakeList();
     l.upload(book({ 선생B: { 3: { 5: '', 6: '102 수학' } } }), WED_1500);
     l.upload(book({ 선생B: { 3: { 5: '', 6: '102 수학', 7: '102 수학' } } }), WED_1600);
     const u = l.upload(book({ 선생B: { 3: { 5: '', 6: '102 수학' } } }, undefined, WEEK, WED_1700), WED_1700);
-    expect(u.pruned).toEqual([]);
+    // 같은 선생님 변경의 줄 일부(7교시 보충)만 빠져도 그 줄을 안내받은 분께 직접 알리게 이름·날짜로
+    expect(u.pruned.map((x) => x.name).sort()).toEqual(['담임J', '선생B']);
     expect(ids(u.plan.update)).toEqual([k('선생B', THU), k('담임J', THU)].sort());
     expect(count(u.confirm, PRUNE_LATEST_TEXT)).toBe(1);
     expect(lastLine(u.confirm)).toBe(`• ${PRUNE_LATEST_TEXT}`);
@@ -430,9 +431,9 @@ describe('(라) 받는 사람에서 끈 분께 바뀌거나 새로 더해진 수
     expect([...u.plan.update, ...u.plan.remove].some((x) => x.email === mail.담임J)).toBe(false);
     expect(u.protectGone.map((x) => `${x.email}|${x.date}|${!!x.changed}|${x.from.length}`)).toEqual([`${k('담임J', THU)}|true|0`]);
     expect(u.confirm).toContain(
-      '• 받는 사람에서 끈 선생님께 이번 엑셀에서 바뀌거나 새로 더해진 수업 변경 1건(12/10 담임J)이 있습니다. 그분께는 채팅도 가지 않고 당일 알림도 새로 걸리거나 고쳐지지 않습니다. 받는 사람에서 켜고 보내거나 그분께 직접 알려 주세요.'
+      "• 받는 사람에서 끈 선생님의 예약 알림 1건(12/10 담임J)은 이번 엑셀과 달라 예전 내용 그대로 그날 아침 7시 30분에 갑니다. 그 알림을 '📬 예약된 당일 알림'에서 지우고 그분께 직접 알려 주세요. 받는 사람에서 켜고 보내면 그분 알림을 이번 엑셀대로 맞춥니다(그분께 채팅도 갑니다)."
     );
-    expect(u.bar).toContain('1건(12/10 담임J)이 있습니다.');
+    expect(u.bar).toContain('1건(12/10 담임J)은 이번 엑셀과 달라 예전 내용 그대로');
     expect(u.bar).not.toContain('켜고 보내');
     expect(count(u.confirm, '받는 사람에서 끈')).toBe(1);
     expect(tellWarns(u.result)).toBe(true);
@@ -459,7 +460,7 @@ describe('(라) 받는 사람에서 끈 분께 바뀌거나 새로 더해진 수
     const u = l.upload(book({ 선생A: { 3: { 3: '', 5: '102 국어' }, 4: { 2: '', 4: '104 국어' } } }), WED_1500, { off: ['선생A', '담임J'] });
     expect(u.protectGone.map((x) => `${x.email}|${x.date}|${!!x.added}`)).toEqual([`${k('선생A', FRI)}|true`]);
     expect(ids(u.plan.add)).toEqual([k('담임K', FRI)]);
-    expect(u.confirm).toContain('수업 변경 1건(12/11 선생A)이 있습니다.');
+    expect(u.confirm).toContain('아직 당일 알림이 없는 날 1건(12/11 선생A)이 있습니다.');
     expect(l.on(FRI)).toEqual([k('담임K', FRI)]);
   });
 
@@ -532,7 +533,7 @@ describe('화면 연결·글', () => {
     expect(v).toContain('({ already, replaced, pruned } = planConfirmCounts(plan));');
     expect(v).toContain('if (u.dropped) prunedDone.push({ name: u.name, date: u.date });');
     expect(v).toContain("if (u.dropped !== 'only') {");
-    expect(v).toContain('protectGoneText(remindResult.protectGone, false)');
+    expect(v).toContain('protectGoneLines(remindResult.protectGone, false)');
   });
   it('화면 글에 내부 번호 없음', () => {
     const texts = [
