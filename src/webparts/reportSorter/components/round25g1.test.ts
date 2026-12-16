@@ -393,16 +393,18 @@ describe('(가) 고친 시간표에서 한 선생님의 하루가 학기 시간�
     expect([...u2.plan.update, ...u2.plan.remove].filter((x) => x.date === THU)).toEqual([]);
   });
 
-  it('이 주 밖의 날은 지금처럼 이 엑셀에 없는 날 예전 알림(바뀐 선생님만), 그 주 날짜와 겹치지 않음', () => {
+  it('이 주 밖의 날(다른 주 파일이 건 맞는 알림)은 이 엑셀에 없는 날 예전 알림으로 세지 않음, 그 주 날짜와도 겹치지 않음', () => {
     const l = new FakeList();
     // 다음 주 시간표를 먼저 올림(선생A 다음 주 월 1→2교시, 선생E 다음 주 월 2→3교시)
     l.upload(book({ 선생A: { 0: { 1: '', 2: '102 국어' } }, 선생E: { 0: { 2: '', 3: '104 체육' } } }, undefined, WEEK_NEXT, WED_1500), WED_1500);
     expect(l.on(NEXT_MON)).toEqual([k('선생A', NEXT_MON), k('선생E', NEXT_MON), k('담임J', NEXT_MON), k('담임K', NEXT_MON)].sort());
-    // 이번 주 시간표(선생A 목 변경): 다음 주 월 알림은 이 엑셀에 없는 날 → 바뀐 선생님(선생A) 줄이 있는 것만
+    // 이번 주 시간표(선생A 목 변경): 다음 주 월 알림은 이 파일이 말하지 않는 주라 세지 않음(지우라고 하지 않음)
     const u = l.upload(book({ 선생A: { 3: { 3: '', 5: '102 국어' } } }), WED_1600);
-    expect(ids(u.stale)).toEqual([k('선생A', NEXT_MON), k('담임J', NEXT_MON)].sort());
+    expect(u.stale).toEqual([]);
+    expect(u.confirm).not.toContain('이 엑셀에 없는 날 예전 알림');
     expect(u.plan.remove).toEqual([]);
     expect(u.goneSrc).toEqual([]);
+    expect(l.on(NEXT_MON)).toEqual([k('선생A', NEXT_MON), k('선생E', NEXT_MON), k('담임J', NEXT_MON), k('담임K', NEXT_MON)].sort());
   });
 
   it('보강수업 현황 동작은 그대로(그 주 날짜 없음, 덜어 내기 날짜는 바뀐 날만)', () => {

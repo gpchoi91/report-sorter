@@ -6,7 +6,7 @@ import { htmlToText, noticeLines } from './today';
 import { isExamTitle } from './examProctor';
 import { QUIET_SENT_AT, gaveUp } from './remindLog';
 import { allNames } from './classify';
-import { SPLIT_OK_TEXT, goneSourceKind, goneSourceText } from './classChange';
+import { IProtectGone, IPrunedRemind, SPLIT_OK_TEXT, goneSourceKind, goneSourceText } from './classChange';
 
 /** '예약 알림' 목록에 걸려 있는(아직 안 간) 수업 변경 당일 알림. 당번 알림은 지도 당번 화면에서 다룬다 */
 
@@ -247,6 +247,14 @@ export function pruneWarns(list: IPruneFail[] | undefined): boolean {
 }
 
 /**
+ * 결과 막대를 경고로 올릴 '직접 알릴' 할 일: 덜어 내기로 지우거나 줄을 뺀 알림(앞서 보낸 채팅으로 안내받은 분께 취소를 알림), 받는 사람에서 끈
+ * 분의 이미 간 오늘 알림에 남은 취소된 수업(7:20 뒤와 같은 수위)
+ */
+export function tellWarns(r: { pruned?: unknown[]; protectGone?: { sent?: boolean }[] }): boolean {
+  return !!(r.pruned && r.pruned.length) || !!(r.protectGone && r.protectGone.some((x) => !!x.sent));
+}
+
+/**
  * 덜어 내기 실패 글(R20U-1). '못 건 알림'(새로 걸 알림을 못 검)으로 읽히면 이번 엑셀에서 일부러 뺀 분이라 그냥 둘 수 있어
  * 무엇이 안 됐는지(빠진 수업이 그대로 적혀 있음)와 할 일을 함께 적는다. 다시 할 수 없는 것(그사이 감·목록에 없음)은 까닭 글 그대로.
  * splitOk = false면 srcGone 줄 끝의 '나눠 올린 것이면 그대로'를 뺀다(같은 막대의 아직 안 간 알림 줄 끝에 한 번만 나올 때)
@@ -289,7 +297,16 @@ export function pruneFailText(list: IPruneFail[], max = 10, lateDay?: string, sp
 
 /** 결과 막대에 보일 것(이번 것이나 이어 갈 할 일)이 있는지(빈 결과로 막대를 띄우지 않게, 이어 갈 할 일은 잃지 않게) */
 export function remindHasNews(r: IRemindCarry & { pruneAlready?: number }): boolean {
-  return !!(r.stale && r.stale.length) || !!(r.goneSrc && r.goneSrc.length) || !!r.pruneAlready || !!(r.pruneFailed && r.pruneFailed.length) || !!(r.notRemoved && r.notRemoved.length) || !!r.sentBefore;
+  return (
+    !!(r.stale && r.stale.length) ||
+    !!(r.goneSrc && r.goneSrc.length) ||
+    !!(r.protectGone && r.protectGone.length) ||
+    !!(r.pruned && r.pruned.length) ||
+    !!r.pruneAlready ||
+    !!(r.pruneFailed && r.pruneFailed.length) ||
+    !!(r.notRemoved && r.notRemoved.length) ||
+    !!r.sentBefore
+  );
 }
 
 /** 다시 걸기가 다시 하지 않는 앞 결과의 할 일(R20U-2): 다시 걸기 결과에 이어 붙여 사라지지 않게 */
@@ -302,6 +319,10 @@ export interface IRemindCarry {
   stale?: { name: string; date: string }[];
   /** 이번 엑셀에 없는 수업 변경의 아직 안 간 예약 알림(R23F-1, 참고. 수업변경 시간표만 R24C-1, mixed = 다른 수업 안내도 적힘 R24U-2) */
   goneSrc?: { name: string; date: string; from: string[]; mixed?: boolean }[];
+  /** 받는 사람에서 끈 분의 알림에 남은 취소된 수업(쓰기 없음, 알리기만) */
+  protectGone?: IProtectGone[];
+  /** 덜어 내기로 지우거나 그 수업 줄만 뺀 알림(받는 분께 직접 알릴 할 일이 남음) */
+  pruned?: IPrunedRemind[];
   /** 덜어 내기 실패 전부(다시 할 것은 이름을 찾는 데만 쓰고, 다시 하지 않는 것은 그대로 이어 붙임) */
   pruneFailed?: IPruneFail[];
 }
@@ -314,6 +335,8 @@ export function remindCarry(prev: IRemindCarry | undefined): IRemindCarry {
   if (prev.notRemoved && prev.notRemoved.length) c.notRemoved = prev.notRemoved;
   if (prev.stale && prev.stale.length) c.stale = prev.stale;
   if (prev.goneSrc && prev.goneSrc.length) c.goneSrc = prev.goneSrc;
+  if (prev.protectGone && prev.protectGone.length) c.protectGone = prev.protectGone;
+  if (prev.pruned && prev.pruned.length) c.pruned = prev.pruned;
   if (prev.pruneFailed && prev.pruneFailed.length) c.pruneFailed = prev.pruneFailed;
   return c;
 }
@@ -336,6 +359,11 @@ export function withCarry<T extends IRemindCarry & { error?: string }>(next: T, 
   if (stale && stale.length) out.stale = stale;
   const goneSrc = next.goneSrc && next.goneSrc.length ? next.goneSrc : carry.goneSrc;
   if (goneSrc && goneSrc.length) out.goneSrc = goneSrc;
+  const protectGone = next.protectGone && next.protectGone.length ? next.protectGone : carry.protectGone;
+  if (protectGone && protectGone.length) out.protectGone = protectGone;
+  // 덜어 낸 알림은 이미 쓴 것이라 앞의 것과 이번 것을 모두(같은 알림은 한 번)
+  const pruned = [...(carry.pruned || []), ...(next.pruned || []).filter((x) => !(carry.pruned || []).some((y) => y.name === x.name && y.date === x.date))];
+  if (pruned.length) out.pruned = pruned;
   const mine = next.pruneFailed || [];
   const kept = (carry.pruneFailed || []).filter((x) => (next.error || !x.retry) && !mine.some((y) => y.key === x.key));
   const pf = [...kept, ...mine];
