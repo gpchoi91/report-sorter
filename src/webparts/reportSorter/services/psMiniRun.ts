@@ -546,6 +546,8 @@ export function netRegexSource(src: string): { source: string; unicodeClass: boo
       continue;
     }
     if (inClass) {
+      // 문자 묶음 빼기 [a-z-[aeiou]]: JS는 오류 없이 다른 뜻으로 맞추므로 다루지 않음(16회차 R16C-7)
+      if (c === '-' && src[i + 1] === '[') throw new Error(`다루지 않는 .NET 정규식: 문자 묶음 빼기 ${src.slice(i, i + 6)}`);
       if (c === ']') inClass = false;
       out += c;
       continue;
@@ -559,8 +561,12 @@ export function netRegexSource(src: string): { source: string; unicodeClass: boo
     }
     if (c === '(' && src[i + 1] === '?') {
       const rest = src.slice(i + 2);
-      // 안쪽 선택 (?i) (?i:…), 주석 (?#…), 따옴표 이름 (?'이름'…)은 JS에 없거나 뜻이 다름
-      if (/^[imnsx-]+[):]/.test(rest) || rest[0] === '#' || rest[0] === "'") throw new Error(`다루지 않는 .NET 정규식: ${src.slice(i, i + 6)}`);
+      // 안쪽 선택 (?i) (?i:…), 주석 (?#…), 따옴표 이름 (?'이름'…)은 JS에 없거나 뜻이 다름.
+      // 원자 그룹 (?>…), 조건 그룹 (?(…)…), 짝 맞추기 그룹 (?<이름-이름>…)·(?<-이름>…)도 JS에 없음:
+      // JS가 '잘못된 정규식'(PsError)으로 던지면 .NET에서 맞는 무늬를 시험이 무효로 보므로 다루지 않는다고 오류(16회차 R16C-7)
+      if (/^[imnsx-]+[):]/.test(rest) || /^[#'>(]/.test(rest) || /^<[A-Za-z0-9_]*-/.test(rest)) {
+        throw new Error(`다루지 않는 .NET 정규식: ${src.slice(i, i + 6)}`);
+      }
     }
     // .NET의 $(여러 줄 아님)는 끝 또는 마지막 줄바꿈 바로 앞
     out += c === '$' ? '(?=\\n?$)' : c;

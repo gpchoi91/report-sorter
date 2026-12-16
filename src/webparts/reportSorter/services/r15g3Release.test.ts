@@ -98,6 +98,8 @@ function release(dir: string, input: string, extraEnv: { [k: string]: string } =
     TOP_VER: d.vars.top_ver,
     TOP_SHA: d.vars.top_sha,
     ROLLED: d.vars.rolled,
+    PREV_VER: d.vars.prev_ver,
+    PREV_SHA: d.vars.prev_sha,
     SKIP_API: 'false',
     GH_TOKEN: 'x',
     ...extraEnv
@@ -132,12 +134,13 @@ describe('R15F-2 실행 요약: 실행기 버전이 바뀐 배포에만 ‘다�
     setDeploy(a.dir, [['v2.4.1', a.shas[0]]], ['v2.4.1', a.shas[0]]);
     expect(release(a.dir, '', { sha: a.shas[0] }).sum).toContain('- 실행기 v26: 운영에 올린 가장 새 버전(v2.4.1)과 같은 실행기');
   });
-  itRun('되돌린 동안(운영 2.4.1, 가장 새 2.4.2)에도 가장 새 버전과 비교: 2.4.2 다시 올리기는 다시 준비하기 없음', () => {
+  // 16회차 R16F-4: 이번 버전이 가장 새 버전이면 그 바로 앞 운영 버전과 비교(아직 안 했으면 한 번). 자세한 것은 r16g3Release
+  itRun('되돌린 동안(운영 2.4.1, 가장 새 2.4.2) 2.4.2 다시 올리기: 그 앞 운영 버전(2.4.1)과 비교', () => {
     const a = fakeRepo([{ pkg: '2.4.1', rb: 26 }, { pkg: '2.4.2', rb: 27 }]);
     setDeploy(a.dir, [['v2.4.1', a.shas[0]], ['v2.4.2', a.shas[1]], ['v2.4.1', a.shas[0]]], ['v2.4.1', a.shas[0]]);
     const re = release(a.dir, 'v2.4.2');
     expect(re.mode).toBe('redeploy');
-    expect(re.sum).toContain('- 실행기 v27: 운영에 올린 가장 새 버전(v2.4.2)과 같은 실행기');
+    expect(re.sum).toContain('- 실행기 v27(그 앞 운영 버전 v2.4.1는 v26): v2.4.2을(를) 처음 올린 뒤');
   });
   it('release.yml에 실행기 버전을 박아 둔 요약 줄이 없음(주석만 지금 버전)', () => {
     const run = runOf(REL, '배포 시작');
@@ -234,7 +237,8 @@ describe('R15F-6 pages.yml: main 테스트가 실패해도 되돌리기·다시 
     const sum = path.join(bin, 'sum');
     fs.writeFileSync(out, '');
     fs.writeFileSync(sum, '');
-    const r = bash(t.run, a.dir, { PATH: `${bin}:${process.env.PATH}`, GITHUB_OUTPUT: out, GITHUB_STEP_SUMMARY: sum, EVENT: event, PROD_REF: a.shas[0] });
+    // 16회차 R16F-6: 운영 커밋으로 계속하는 길은 release.yml이 부른 실행(release=1)만. 손으로 돌린 실행은 r16g3Release
+    const r = bash(t.run, a.dir, { PATH: `${bin}:${process.env.PATH}`, GITHUB_OUTPUT: out, GITHUB_STEP_SUMMARY: sum, EVENT: event, FROM_RELEASE: '1', PROD_REF: a.shas[0] });
     return { status: r.status, ok: fs.readFileSync(out, 'utf8').trim(), sum: fs.readFileSync(sum, 'utf8') };
   }
   itRun('테스트 통과: ok=1. 실패: push는 멈춤, 코드가 같으면 멈춤, 손으로 돌린 되돌리기(코드가 다름)는 ok=0으로 계속', () => {

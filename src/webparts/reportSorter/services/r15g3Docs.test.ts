@@ -39,7 +39,8 @@ describe('R15F-7·R14U-7 배포 전 Entra 상태 칸 확인(⓪-1), ⓪-2는 ③
     expect(TEAM_CONSENT_NOTE).toContain('추가 로그인·연결 문제일 수 있습니다');
     expect(TEAM_CONSENT_NOTE).toContain('첫 등록을 마친 뒤');
     expect(DEPLOY_ORDER).toContain(TEAM_CONSENT_NOTE);
-    expect(NO_STUDENT_FIRST_NOTE).toContain('⓪-1에서 이미 조직 전체 동의가 돼 있었으면 ③-2는 ② 운영 배포 바로 뒤');
+    // 16회차 R16F-3: ③ 확인보다 먼저는 할 수 없어 ‘② 끝나는 대로 곧바로 ③ 다시 열고 다른 일보다 먼저 ③-2’
+    expect(NO_STUDENT_FIRST_NOTE).toContain('⓪-1에서 이미 조직 전체 동의가 돼 있었으면 ② 운영 배포가 끝나는 대로 곧바로');
     expect(README).toContain('**⓪-1 배포 전에 먼저 Entra `상태` 칸 확인**');
     expect(README).toContain('**번호는 앞이지만 ③-2를 먼저 하고 돌아와서** 함');
     expect(README.indexOf('**⓪-1 배포 전에 먼저')).toBeLessThan(README.indexOf('**⓪-2 Entra 권한**'));
@@ -74,7 +75,8 @@ describe('R15F-9 문서 작은 것', () => {
     const lines = guideDef('exam')!.lines.map((l) => l.text);
     const send = lines.find((l) => l.includes('**지우고 새로 걸기** 또는 **그대로 두고 새로 더 걸기**'))!;
     const log = lines.find((l) => l.includes('**📋 예약 확인·보낸 기록**에서 날을 고르면'))!;
-    expect(send).toContain('**지금 바로 보내기**나 **지우고 새로 걸기** 때 다른 화면이 같은 날 옛 예약을 막 바꾸는 중(15분 안)이면');
+    // 16회차 R16F-7: 그대로 두고 새로 더 걸기도 건너뛰므로 모든 방법
+    expect(send).toContain('어느 방법으로 보내든(지금 바로 보내기·지우고 새로 걸기·그대로 두고 새로 더 걸기) 다른 화면이 같은 날 옛 예약을 막 바꾸는 중(15분 안)이면');
     expect(log).not.toContain('옛 예약을 막 바꾸는 중');
     expect(log).not.toContain('다른 화면이 같은 옛 예약을 바꾸는 중');
   });

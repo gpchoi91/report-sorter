@@ -136,8 +136,8 @@ maybe('release.yml 셸 시뮬레이션(가짜 저장소, R10C-6·R10C-7·R10F-9)
     bin = path.join(dir, 'bin');
     fs.mkdirSync(repo);
     fs.mkdirSync(bin);
-    // gh: 늘 실패(성공 기록을 찾지 못함 → 경고만)
-    fs.writeFileSync(path.join(bin, 'gh'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    // gh: 지금 main 커밋의 pages 성공 기록 1건(16회차 R16F-8: 새 코드는 기록이 없으면 멈춤. 없을 때는 r16g3Release)
+    fs.writeFileSync(path.join(bin, 'gh'), '#!/bin/sh\necho 1\n', { mode: 0o755 });
     execFileSync('git', ['init', '-q', '--bare', path.join(dir, 'origin.git')]);
     execFileSync('git', ['init', '-q', '-b', 'main', repo]);
     git('config', 'user.name', 'test');

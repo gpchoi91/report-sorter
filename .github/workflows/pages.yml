@@ -6,14 +6,20 @@ name: Deploy web version to GitHub Pages
 # 운영 배포·되돌리기 = release.yml(Actions › 운영 배포 / 되돌리기)이 deploy/production-version 을 바꾼다.
 # main 단위 테스트가 실패하면(15회차 R15F-6):
 #  - main에 올린 것(push)·운영 코드가 main과 같을 때: 테스트·운영 모두 배포하지 않음(전과 같음)
-#  - 손으로·release.yml로 돌린 실행(workflow_dispatch)에서 운영 커밋 코드가 main과 다를 때(되돌리기·다시 올리기):
+#  - release.yml이 부른 실행(release=1)에서 운영 커밋 코드가 main과 다를 때(되돌리기·다시 올리기):
 #    운영은 기록된 커밋(이미 그때 테스트를 통과한 코드)으로 계속 만들고, 테스트 주소도 운영 커밋으로 만든 뒤 실행은 빨갛게 끝남
 #    (되돌릴 때 main이 빨개도 운영 웹이 멈추고 API만 옛 버전이 되지 않게)
+#  - 손으로 Run workflow를 눌러 돌린 실행(release 칸 비움)은 push와 같이 멈춤: 테스트 주소가 말없이 운영 버전으로 바뀌지 않음(16회차 R16F-6)
 
 on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      release:
+        description: '운영 배포 / 되돌리기가 부른 실행 표시(손으로 돌릴 때는 비워 둠)'
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -52,6 +58,7 @@ jobs:
         id: test
         env:
           EVENT: ${{ github.event_name }}
+          FROM_RELEASE: ${{ github.event.inputs.release }}
           PROD_REF: ${{ steps.prod.outputs.ref }}
         run: |
           if npx heft test --clean; then
@@ -59,10 +66,13 @@ jobs:
             exit 0
           fi
           echo "ok=0" >> "$GITHUB_OUTPUT"
-          if [ "$EVENT" = workflow_dispatch ] && ! git diff --quiet "$PROD_REF" HEAD -- . ':(exclude)deploy'; then
+          if [ "$EVENT" = workflow_dispatch ] && [ "$FROM_RELEASE" = 1 ] && ! git diff --quiet "$PROD_REF" HEAD -- . ':(exclude)deploy'; then
             echo "::warning::main 단위 테스트가 실패했습니다. 운영($PROD_REF)은 기록된 커밋으로 계속 만들고, 테스트 주소도 운영 커밋으로 만듭니다. main을 고쳐 주세요."
-            echo "- ⚠️ main 단위 테스트 실패: 운영은 기록된 커밋으로 올리고 테스트 주소(staging)도 운영 커밋으로 만들었습니다. main을 고친 뒤 다시 돌려 주세요(이 실행은 빨갛게 끝납니다)." >> "$GITHUB_STEP_SUMMARY"
+            echo "- ⚠️ main 단위 테스트 실패: 운영은 기록된 커밋으로 올리고 테스트 주소(staging)도 운영 커밋으로 만들었습니다(테스트 주소 앱의 체크리스트에도 새 안내가 없으니 되돌리기 안내는 README를 봅니다). main을 고친 뒤 다시 돌려 주세요(이 실행은 빨갛게 끝납니다)." >> "$GITHUB_STEP_SUMMARY"
             exit 0
+          fi
+          if [ "$EVENT" = workflow_dispatch ] && [ "$FROM_RELEASE" != 1 ]; then
+            echo "::error::main 단위 테스트가 실패해 아무것도 배포하지 않았습니다(테스트·운영 주소 모두 그대로). 되돌리기·다시 올리기는 Actions › 운영 배포 / 되돌리기로 합니다."
           fi
           exit 1
       - name: 테스트 버전 만들기(main)
