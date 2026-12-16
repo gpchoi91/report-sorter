@@ -175,6 +175,13 @@ export const PRUNE_CHANGED_SHORT = '그사이 다른 화면에서 바뀜';
 export const PRUNE_GONE_MSG = '빠진 수업을 덜어 내려던 알림이 예약 목록에 없습니다. 그사이 갔다면 빠진 수업이 적힌 알림이 갔을 수 있으니 그분께 직접 알려 주세요.';
 /** 덜어 내기 실패 뒤 할 일(R20U-1). 까닭이 여럿이어도 한 번만 붙인다 */
 export const PRUNE_AGAIN_MSG = "그대로 두면 그 수업이 적힌 알림이 가니 '못 건 알림 다시 걸기'를 눌러 주세요.";
+/** 다시 할 덜어 내기에 오늘 알림이 있고 7:20이 지남(R21C-1): 다시 걸어도 아침 알림은 이미 갔을 수 있다 */
+export const PRUNE_AGAIN_LATE_MSG = '오늘 알림은 아침 7시 30분에 이미 갔을 수 있으니 그분께 직접 알려 주세요.';
+/**
+ * 이번 엑셀에서 빠진 분의 오늘 알림이 이미 감(7:20 뒤, R21C-1). 지우거나 고치지 않고(보낸 기록을 남김) 직접 알리라고 한다.
+ * PRUNE_SENT_MSG(그사이 감)와 같은 뜻이라 같은 묶음(pruneFailed, 다시 하지 않음)에 넣는다
+ */
+export const PRUNE_TODAY_SENT_MSG = '오늘 아침 알림이 이미 가 빠진 수업이 적힌 알림을 받았습니다. 그분께 직접 알려 주세요.';
 
 /**
  * 이번 엑셀에서 빠진 분의 알림 고치기(prune)가 실패한 까닭(R19C-2). retry = '못 건 알림 다시 걸기'가 그 알림을 다시 읽어 다시 덜어 낸다
@@ -195,19 +202,37 @@ export function pruneFailCause(e: unknown): { cause: string; retry: boolean } {
 export interface IPruneFail extends IFailedRemind {
   retry: boolean;
   key: string;
+  /** 오늘 알림이 이미 가서 덜어 내지 않음(R21C-1, retry 아님). 글은 '오늘 아침 알림이 이미 간 n명(…)'으로 묶는다 */
+  sentToday?: boolean;
+}
+
+/** 이번 엑셀에서 빠진 분의 이미 간 오늘 알림 한 건(R21C-1: planReminders의 sentPruned) → 결과 줄 */
+export function sentTodayFail(who: string, key: string): IPruneFail {
+  return { who, cause: PRUNE_TODAY_SENT_MSG, retry: false, key, sentToday: true };
 }
 
 /**
  * 덜어 내기 실패 글(R20U-1). '못 건 알림'(새로 걸 알림을 못 검)으로 읽히면 이번 엑셀에서 일부러 뺀 분이라 그냥 둘 수 있어
  * 무엇이 안 됐는지(빠진 수업이 그대로 적혀 있음)와 할 일을 함께 적는다. 다시 할 수 없는 것(그사이 감·목록에 없음)은 까닭 글 그대로
  */
-export function pruneFailText(list: IPruneFail[], max = 10): string {
+export function pruneFailText(list: IPruneFail[], max = 10, lateDay?: string): string {
   const again = list.filter((x) => x.retry);
-  const done = list.filter((x) => !x.retry);
+  const today = list.filter((x) => !x.retry && x.sentToday);
+  const done = list.filter((x) => !x.retry && !x.sentToday);
   const parts: string[] = [];
-  if (again.length) parts.push(`이번 엑셀에서 빠진 수업을 덜어 내지 못한 알림 ${again.length}건. ${failedGroupText(again, max)} ${PRUNE_AGAIN_MSG}`);
+  if (again.length) {
+    // R21C-1: 7:20이 지났고 다시 할 것에 오늘 알림이 있으면 다시 걸어도 아침 알림은 이미 갔을 수 있다
+    const late = !!lateDay && again.some((x) => x.key.split('|')[1] === lateDay);
+    parts.push(`이번 엑셀에서 빠진 수업을 덜어 내지 못한 알림 ${again.length}건. ${failedGroupText(again, max)} ${PRUNE_AGAIN_MSG}${late ? ` ${PRUNE_AGAIN_LATE_MSG}` : ''}`);
+  }
+  if (today.length) parts.push(`오늘 아침 알림이 이미 간 ${today.length}명(${allNames(today.map((x) => x.who), '명', max)}): 빠진 수업을 그분께 직접 알려 주세요.`);
   if (done.length) parts.push(failedGroupText(done, max));
   return parts.join(' ');
+}
+
+/** 결과 막대에 보일 것(이번 것이나 이어 갈 할 일)이 있는지(빈 결과로 막대를 띄우지 않게, 이어 갈 할 일은 잃지 않게) */
+export function remindHasNews(r: IRemindCarry & { pruneAlready?: number }): boolean {
+  return !!(r.stale && r.stale.length) || !!r.pruneAlready || !!(r.pruneFailed && r.pruneFailed.length) || !!(r.notRemoved && r.notRemoved.length) || !!r.sentBefore;
 }
 
 /** 다시 걸기가 다시 하지 않는 앞 결과의 할 일(R20U-2): 다시 걸기 결과에 이어 붙여 사라지지 않게 */
