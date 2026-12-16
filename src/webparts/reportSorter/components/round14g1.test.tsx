@@ -470,7 +470,7 @@ describe('R14U-7 글', () => {
   });
   it('팀 넣기 결과 줄: 마침표 뒤에 괄호만 따로 남지 않는다', () => {
     expect(resultLine({ ok: 0, already: 1, failed: [{ email: 'x', why: '권한 없음' }], stopped: true })).toBe(
-      '넣지 못했어요(권한 없음). 이미 팀에 있는 학생 1명은 그대로예요.'
+      '넣지 못했어요(권한 없음). 이미 팀에 있던 학생 1명은 그대로예요.'
     );
     expect(resultLine({ ok: 0, already: 0, failed: [{ email: 'x', why: '권한 없음' }], stopped: true })).toBe('넣지 못했어요(권한 없음).');
   });

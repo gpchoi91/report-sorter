@@ -465,7 +465,7 @@ export async function addTeamMembers(
 export function resultLine(r: IAddResult): string {
   if (r.stopped) {
     // 마침표 뒤에 괄호만 따로 남지 않게 문장으로(R14U-7)
-    const al = r.already ? ` 이미 팀에 있는 학생 ${r.already}명은 그대로예요.` : '';
+    const al = r.already ? ` 이미 팀에 있던 학생 ${r.already}명은 그대로예요.` : '';
     if (!r.ok) return `넣지 못했어요(권한 없음).${al}`;
     return `${r.ok}명은 넣었고, 남은 ${r.failed.length}명은 권한이 없어 넣지 못했어요.${al}`;
   }

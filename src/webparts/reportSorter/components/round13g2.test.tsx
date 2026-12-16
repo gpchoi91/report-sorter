@@ -313,7 +313,7 @@ describe('팀 넣기 창', () => {
   it('R13U-2 일부만 넣고 권한으로 멈춤: 넣은 수와 남은 수, 이어서 넣는 법', async () => {
     expect(resultLine({ ok: 0, already: 0, failed: [{ email: mail(1), why: '권한 없음' }], stopped: true })).toBe('넣지 못했어요(권한 없음).');
     expect(resultLine({ ok: 20, already: 2, failed: [{ email: mail(1), why: '권한 없음' }, { email: mail(2), why: '권한 없음' }], stopped: true })).toBe(
-      '20명은 넣었고, 남은 2명은 권한이 없어 넣지 못했어요. 이미 팀에 있는 학생 2명은 그대로예요.'
+      '20명은 넣었고, 남은 2명은 권한이 없어 넣지 못했어요. 이미 팀에 있던 학생 2명은 그대로예요.'
     );
     const src = readRoot('src/webparts/reportSorter/components/CourseTeamTools.tsx');
     expect(src).toContain('data-resume="1"');
