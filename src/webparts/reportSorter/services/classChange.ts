@@ -890,10 +890,14 @@ export interface IQueuedRemind extends IPrevRemind {
   sent?: boolean;
 }
 
+/** 당일 알림 하나를 가리키는 열쇠(받는 분 메일 소문자|날짜). planReminders의 prune.only와 같은 모양(R19C-2) */
+export const remindKey = (email: string, d: string): string => `${email.toLowerCase()}|${d}`;
+
 export interface IRemindPlan {
   /** quiet = 7:20 뒤 오늘 항목: 보냄 = 예·보낸 시각 = '보내지 않음'으로 적어 다시 보내지 않고 '오늘 한눈에'에만 보인다 */
   add: { notice: INotice; email: string; date: string; fields: Record<string, unknown>; quiet?: boolean }[];
-  update: { id: string; name: string; email: string; date: string; fields: Record<string, unknown> }[];
+  /** pruned = 이번 엑셀에서 빠진 분의 알림에서 빠진 수업만 덜어 내는 고치기(R19C-2: 실패하면 다시 걸기가 이 열쇠로 다시 함) */
+  update: { id: string; name: string; email: string; date: string; fields: Record<string, unknown>; pruned?: boolean }[];
   /** 이번 엑셀에서 빠져 줄이 하나도 안 남는 알림 */
   remove: { id: string; name: string; email: string; date: string }[];
   /** 이미 같은 내용으로 걸려 있는 알림 수 */
@@ -907,7 +911,8 @@ export interface IRemindPlan {
  * @param items 이번에 걸 알림(받는 분·날짜들)
  * @param queued 이미 걸린 수업 변경 알림(quiet 날짜는 이미 보낸 것도)
  * @param sources changeSources()의 '날짜|종류|선생님' 목록. 같은 키의 옛 줄만 바꾼다
- * @param prune 이번 엑셀에 다시 없는 분의 같은 출처 옛 줄도 지울지(처음 보낼 때만. pruneDates 날짜, protect 이메일은 빼고)
+ * @param prune 이번 엑셀에 다시 없는 분의 같은 출처 옛 줄도 지울지(처음 보낼 때만. pruneDates 날짜, protect 이메일은 빼고).
+ *   only를 주면 그 열쇠(remindKey)의 알림만(R19C-2: '못 건 알림 다시 걸기'가 덜어 내기에 실패한 알림만 다시 읽어 다시 함)
  * @param quiet 다시 보내지 않을 날짜(7:20 뒤 오늘): 있던 항목은 내용만 고치고, 없으면 보냄 = 예로 새로 적는다
  */
 export function planReminders(o: {
@@ -916,10 +921,10 @@ export function planReminders(o: {
   sources: string[];
   sender: string;
   link?: string;
-  prune?: { dates: string[]; protect: string[] };
+  prune?: { dates: string[]; protect: string[]; only?: string[] };
   quiet?: string[];
 }): IRemindPlan {
-  const key = (email: string, d: string): string => `${email.toLowerCase()}|${d}`;
+  const key = remindKey;
   const quiet = o.quiet || [];
   const have: { [k: string]: IQueuedRemind } = {};
   o.queued.forEach((x) => {
@@ -953,12 +958,13 @@ export function planReminders(o: {
     Object.keys(have).forEach((k) => {
       const q = have[k];
       if (touched[k] || o.prune!.dates.indexOf(q.date) < 0 || protect.indexOf(q.email.toLowerCase()) >= 0) return;
+      if (o.prune!.only && o.prune!.only.indexOf(k) < 0) return;
       const m = mergedLines(q, q.name || '', [], sourcesOn(o.sources, q.date));
       if (!m) return;
       plan.replaced += m.replaced;
       const name = q.name || q.email;
       if (!m.lines.length) plan.remove.push({ id: q.id, name, email: q.email, date: q.date });
-      else plan.update.push({ id: q.id, name, email: q.email, date: q.date, fields: mergedFields(name, q.date, o.sender, q, m.lines, [], o.link) });
+      else plan.update.push({ id: q.id, name, email: q.email, date: q.date, fields: mergedFields(name, q.date, o.sender, q, m.lines, [], o.link), pruned: true });
     });
   }
   return plan;

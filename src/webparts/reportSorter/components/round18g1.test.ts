@@ -263,13 +263,14 @@ describe('R18C-1 결과를 모르는 받는 곳은 잡은 옛 예약이 없어�
     s.postLost = 1;
     const r1 = await press(A, [], { personal: 'morning' });
     expect(r1.text).toContain('예약됐는지 알 수 없는 분(가나)');
-    expect(r1.text).toContain('그분의 새 예약(예약 중)이 있는지 확인해 주세요');
+    // 19회차: 볼 곳은 그분 '예약 중' 줄 가운데 이번 내용인 줄
+    expect(r1.text).toContain('그분 ‘예약 중’ 줄 가운데 ‘메시지 보기’가 이번 내용인 줄이 있는지 확인해 주세요');
     expect(r1.text).not.toContain('받는 분께');
     expect(unsentTo(s, 'a@x')).toHaveLength(1);
     const r2 = await press(A, [], { personal: 'morning', replaceOld: false });
     expect(unsentTo(s, 'a@x')).toHaveLength(1);
     expect(r2.text).toContain('앞서 이 화면에서 시험 날 아침 예약이 걸렸는지 확인하지 못한 곳(가나)은 두 번 걸리지 않게 이번에 보내거나 걸지 않았습니다');
-    expect(r2.text).toContain('새 예약(예약 중)이 있으면 다시 걸지 않아도 됩니다');
+    expect(r2.text).toContain('‘메시지 보기’가 이번 내용인 줄이 있으면 다시 걸지 않아도 됩니다');
     expect(r2.text).toMatch(/\d\d:\d\d이 지난 뒤 ‘지우고 새로 걸기’로 다시 걸어 주세요/);
     expect(r2.text).not.toContain('받는 분께 받았는지');
   });
@@ -462,7 +463,8 @@ describe("R18C-3 보낸 것은 확실하고 옛 예약 정리만 못 함: '보�
     expect(r.text).toContain('보냈습니다: 개인 1명');
     expect(r.text).toContain('새 안내는 보냈지만 옛 예약 정리만 못 한 곳(가나)');
     // 합치기: 이미 보낸 곳은 같은 화면에서 그날 다시 보내지 않는다고 첫 결과에서 알림
-    expect(r.text).toContain('이미 보낸 곳(가나)은 두 번 가지 않게 이 화면에서는 그날 다시 눌러도 보내지 않습니다.');
+    // 19회차: 건너뛰는 것은 다시 지금 보내기로 누를 때만(시험 날 예약은 걸림)
+    expect(r.text).toContain('이미 보낸 곳(가나)은 두 번 가지 않게 이 화면에서는 그날 다시 지금 바로 보내기(올리기)로 눌러도 보내지 않습니다(‘시험 날 예약’은 걸 수 있음).');
     expect(A.sentUntidyOn(DAY).map((u) => u.to)).toEqual(['a@x']);
   });
 });
@@ -492,7 +494,7 @@ describe("이미 지금 보냈고 옛 예약 정리만 못 한 곳: 같은 화�
       expect(r2.n).toBe(0);
       expect(r2.ok).toBe(false);
       expect(r2.text).toContain(
-        "앞서 이 화면에서 이미 보낸 분(가나)께는 두 번 가지 않게 이번에 보내거나 걸지 않았습니다(이 화면에서는 그날 다시 눌러도 건너뜀). 옛 예약 정리(‘보냄’ 적기)만 못 했으니 아래 ‘📋 예약 확인·보낸 기록’에서 그분의 ‘확인 필요’ 줄을 확인해 지워 주세요(그 줄은 다시 보내지 마세요)."
+        "앞서 이 화면에서 이미 보낸 분(가나)께는 두 번 가지 않게 이번에 지금 보내지 않았습니다(이 화면에서는 그날 다시 ‘지금 바로 보내기’로 눌러도 건너뜀. ‘시험 날 예약’은 그대로 걸 수 있음). 옛 예약 정리(‘보냄’ 적기)만 못 했으니 아래 ‘📋 예약 확인·보낸 기록’에서 그분의 ‘확인 필요’ 줄을 확인해 지워 주세요(그 줄은 다시 보내지 마세요)."
       );
       // '보냈는지 모름'·'받는 분께 확인'으로 읽히지 않게
       expect(r2.text).not.toContain('확인하지 못한');
@@ -514,7 +516,8 @@ describe("이미 지금 보냈고 옛 예약 정리만 못 한 곳: 같은 화�
     expect(r2.text).toContain('앞서 이 화면에서 이미 보낸 분(가나)께는');
   });
 
-  it('시험 날 아침 예약으로 바꿔 눌러도 이미 보낸 분께는 걸지 않음', async () => {
+  // 19회차: 시험 날 아침 예약은 지금 보낸 것과 다른 안내라 막지 않음(잡힌 옛 줄은 건드리지 않아 새 예약 한 벌)
+  it('시험 날 아침 예약으로 누르면 이미 보낸 분께도 새 예약 한 벌(지금 보내기만 건너뜀)', async () => {
     const s = useList();
     s.add('1', { Title: EXAM });
     const A = s.sender();
@@ -522,9 +525,11 @@ describe("이미 지금 보냈고 옛 예약 정리만 못 한 곳: 같은 화�
     await press(A, chats, { send: sendThenTidyFails(s, chats) });
     const before = Object.keys(s.items).length;
     const r2 = await press(A, chats, { personal: 'morning' });
-    expect(r2.n).toBe(0);
-    expect(Object.keys(s.items)).toHaveLength(before);
-    expect(r2.text).toContain('앞서 이 화면에서 이미 보낸 분(가나)께는');
+    expect(r2.n).toBe(1);
+    expect(Object.keys(s.items)).toHaveLength(before + 1);
+    expect(unsentTo(s, 'a@x')).toHaveLength(1);
+    expect(r2.text).not.toContain('앞서 이 화면에서 이미 보낸 분(가나)께는');
+    expect(chats).toEqual(['id-a']);
   });
 
   it('다른 분·다른 날은 막지 않음, 화면을 다시 열면(새 ExamSender) 기억 없음', async () => {
@@ -562,7 +567,7 @@ describe("이미 지금 보냈고 옛 예약 정리만 못 한 곳: 같은 화�
     expect(r1.text).toContain('이미 보낸 곳(채널 게시)은 두 번 가지 않게');
     const r2 = await press(A, [], { personal: 'none', chWhen: 'now', channel: ch() });
     expect(posts).toHaveLength(1);
-    expect(r2.text).toContain('앞서 이 화면에서 이미 채널에 올렸으니 두 번 올라가지 않게 이번 채널 게시는 하지 않았습니다(이 화면에서는 그날 다시 눌러도 건너뜀).');
+    expect(r2.text).toContain('앞서 이 화면에서 이미 채널에 올렸으니 두 번 올라가지 않게 이번 채널 게시는 하지 않았습니다(이 화면에서는 그날 다시 ‘지금 바로 올리기’로 눌러도 건너뜀.');
     expect(r2.text).toContain('채널의 ‘확인 필요’ 줄을 확인해 지워 주세요');
     expect(r2.text).not.toContain('확인하지 못한');
     expect(r2.text).not.toContain('채널과 아래');
@@ -598,7 +603,7 @@ describe("이미 지금 보냈고 옛 예약 정리만 못 한 곳: 같은 화�
       false
     );
     expect(t).toHaveLength(2);
-    expect(t[0]).toContain('이미 보낸 분(가나)께는 두 번 가지 않게 이번에 보내거나 걸지 않습니다(');
+    expect(t[0]).toContain('이미 보낸 분(가나)께는 두 번 가지 않게 이번에 지금 보내지 않습니다(');
     expect(t[1]).toContain('이번 채널 게시는 하지 않습니다(');
     for (const x of t) {
       expect(x).not.toMatch(/받는 분께|받았는지|알 수 없|확인하지 못한/);
@@ -609,7 +614,7 @@ describe("이미 지금 보냈고 옛 예약 정리만 못 한 곳: 같은 화�
 
   it('확인 창(ExamView)도 이 기억을 읽어 같은 글 함수로 따로 알림', () => {
     const v = fs.readFileSync(path.join(__dirname, '../../../../src/webparts/reportSorter/components/ExamView.tsx'), 'utf8');
-    expect(v).toContain('sender.sentUntidyOn(date)');
+    expect(v).toContain('.sentUntidyOn(date)');
     expect(v).toContain('sentSkipText(sentList, false)');
   });
 });
@@ -632,7 +637,7 @@ describe('R18U-3 앞서 이 화면에서 확인하지 못한 곳: 한 일마다 
     expect(t[0]).toContain('보냈는지 확인하지 못한 분(가나)께는');
     expect(t[0]).toContain('받는 분께 받았는지 먼저 확인하고, 받지 못했으면 08:42이 지난 뒤 다시 보내 주세요.');
     expect(t[1]).toContain('아침 예약이 걸렸는지 확인하지 못한 곳(다라, 채널 게시)');
-    expect(t[1]).toContain('새 예약(예약 중)이 있으면 다시 걸지 않아도 됩니다. 없거나 내용을 고치려면 08:42이 지난 뒤 ‘지우고 새로 걸기’로 다시 걸어 주세요');
+    expect(t[1]).toContain('‘예약 중’ 줄 가운데 ‘메시지 보기’가 이번 내용인 줄이 있으면 다시 걸지 않아도 됩니다. 없거나 내용을 고치려면 08:42이 지난 뒤 ‘지우고 새로 걸기’로 다시 걸어 주세요');
     expect(t[1]).not.toContain('받는 분께');
     expect(t[2]).toContain('채널과 아래');
     expect(t[2]).toContain('올라가지 않았으면 08:42이 지난 뒤 다시 올려 주세요.');
@@ -641,7 +646,7 @@ describe('R18U-3 앞서 이 화면에서 확인하지 못한 곳: 한 일마다 
     const t = selfSkipText([{ name: '가나', channel: false, how: 'morning' }], undefined, false);
     expect(t).toHaveLength(1);
     expect(t[0]).toContain('이번에 보내거나 걸지 않습니다.');
-    expect(t[0]).toContain('새 예약(예약 중)이 있으면 다시 걸지 않아도 됩니다.');
+    expect(t[0]).toContain('이번 내용인 줄이 있으면 다시 걸지 않아도 됩니다.');
     expect(t[0]).not.toMatch(/\d\d:\d\d/);
   });
   it('확인 창(ExamView)은 결과 모름 기억도 함께 보고 같은 글 함수를 씀', () => {

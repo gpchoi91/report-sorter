@@ -42,6 +42,11 @@ export interface IExamUnsure {
   at: number;
   /** 지금 보내기(게시)였는지, 시험 날 아침 예약이었는지(다시 누를 때 할 일 안내가 다름, R18U-3) */
   how: 'now' | 'morning';
+  /**
+   * '그대로 두고 새로 더 걸기'로 했는지(R19U-2). 아침 예약이면 이전 예약이 '예약 중'으로 그대로 남아 새 줄과 섞여 보이고,
+   * 다시 걸 때도 같은 방법이어야 남겨 둔 예약을 지우지 않는다
+   */
+  keep?: boolean;
 }
 
 /** 감독배정표를 올릴 채널 파일 폴더 안 하위 폴더 */
@@ -123,7 +128,7 @@ export class ExamSender {
   /**
    * 이 화면에서 지금 보내기(채널 지금 게시)는 확실히 됐는데 옛 예약 정리('보냄' 적기)만 못 한 받는 곳('날짜|받는 곳' → 그때 서버 ms).
    * 그 옛 예약은 잡힌 채('확인 필요')라 다시 읽어도 보내기 전 줄로 보이지 않는다: 같은 화면에서 다시 누르면 아무것도 막지 않아 두 번 간다.
-   * 이미 보낸 곳이니 이 화면이 열려 있는 동안 그 날은 다시 보내지 않는다(15분이 아니라 그날 그 화면 동안)
+   * 이미 보낸 곳이니 이 화면이 열려 있는 동안 그 날은 다시 지금 보내지 않는다(15분이 아니라 그날 그 화면 동안. 시험 날 아침 예약은 다른 안내라 막지 않음, R19C-1)
    */
   private sentUntidy: { [key: string]: IExamSentUntidy } = {};
 
@@ -140,9 +145,9 @@ export class ExamSender {
       .map((k) => this.sentUntidy[k]);
   }
 
-  /** 결과를 모르게 끝난 받는 곳을 적는다(R18C-1). to = 메일(대소문자 무시) 또는 EXAM_CHANNEL_KEY, at = 서버 시각(ms) */
-  public markUnsure(date: string, to: string, at: number, how: 'now' | 'morning'): void {
-    this.unsure[`${date}|${to.toLowerCase()}`] = { to: to.toLowerCase(), at, how };
+  /** 결과를 모르게 끝난 받는 곳을 적는다(R18C-1). to = 메일(대소문자 무시) 또는 EXAM_CHANNEL_KEY, at = 서버 시각(ms), keep = 그대로 두고 새로 더 걸기(R19U-2) */
+  public markUnsure(date: string, to: string, at: number, how: 'now' | 'morning', keep?: boolean): void {
+    this.unsure[`${date}|${to.toLowerCase()}`] = { to: to.toLowerCase(), at, how, ...(keep ? { keep: true } : {}) };
   }
 
   /** 이 날 결과를 모르게 끝난 지 CLAIM_FRESH_MIN분이 지나지 않은 받는 곳(now = 서버 ms, R18C-1) */

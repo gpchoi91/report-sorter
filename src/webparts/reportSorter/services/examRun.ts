@@ -29,14 +29,29 @@ export interface IExamSelfSkip {
   channel: boolean;
   /** 앞서 한 일: 지금 보내기(게시)인지 시험 날 아침 예약인지(할 일 안내가 다름) */
   how: 'now' | 'morning';
+  /** 앞서 '그대로 두고 새로 더 걸기'로 했음(아침 예약: 이전 예약도 '예약 중'으로 남고, 다시 걸 때도 같은 방법, R19U-2) */
+  keep?: boolean;
 }
+
+/** 시험 날 아침 예약이 걸렸는지 볼 곳(R19U-2): 그분·채널의 '예약 중' 줄 가운데 '메시지 보기'가 이번 내용인 줄(뒤에 '이 있으면' 등을 붙여 씀) */
+const morningLook = (whose: string): string =>
+  `아래 ‘${REMIND_LOG_TITLE}’에서 ‘🔄 새로 고침’을 누른 뒤 ${whose} ‘예약 중’ 줄 가운데 ‘메시지 보기’가 이번 내용인 줄`;
+/** '그대로 두고 새로 더 걸기'였으면 이전 예약도 '예약 중'으로 남아 있어 새 줄과 섞여 보인다(R19U-2) */
+const KEEP_LOOK = '(그대로 두고 새로 더 걸기라 이전 예약도 ‘예약 중’으로 남아 있으니 내용으로 가려 보세요)';
+/** 아침 예약을 다시 거는 방법(R19U-2): 처음 고른 방법 그대로(그대로 두고 새로 더 걸기였으면 남겨 둔 예약을 지우지 않게) */
+const morningAgain = (keep: boolean): string =>
+  keep
+    ? '같은 ‘그대로 두고 새로 더 걸기’로 다시 걸어 주세요(‘지우고 새로 걸기’는 남겨 둔 이전 예약까지 지움)'
+    : '‘지우고 새로 걸기’로 다시 걸어 주세요(그대로 두고 새로 더 걸기면 두 벌이 될 수 있음)';
 
 /**
  * 앞서 이 화면에서 보냈는지(걸었는지) 확인하지 못해 이번에 건너뛰는 곳의 안내(R18U-3). 무엇을 했는지에 따라 할 일이 다르다.
  *  - 개인 지금 보내기: 받는 분께 받았는지 확인
- *  - 시험 날 아침 예약(개인·채널): 아직 받을 것이 없으니 기록에서 새 예약(예약 중) 줄을 확인, 다시 걸 때는 '지우고 새로 걸기'(두 벌이 되지 않게)
+ *  - 시험 날 아침 예약(개인·채널): 아직 받을 것이 없으니 기록에서 '예약 중' 줄 가운데 이번 내용인 줄을 확인. 다시 걸 때는 처음 고른 방법 그대로
+ *    ('지우고 새로 걸기'면 한 벌로 바뀜, '그대로 두고 새로 더 걸기'면 이전 예약도 '예약 중'으로 남아 있고 남겨 둔 예약을 지우지 않게, R19U-2)
  *  - 채널 지금 게시: 채널과 기록을 확인
- * until = 다시 해도 되는 시각('HH:mm'). 없으면(확인 창) 시각 없이. done = 결과 글('않았습니다')인지 확인 창('않습니다')인지
+ * until = 다시 해도 되는 시각('HH:mm'). 없으면(확인 창) '잠시 뒤'. done = 결과 글('않았습니다')인지 확인 창('않습니다')인지.
+ * 확인 창에서도 '받지 못했으면'·'올라가지 않았으면' 조건을 남긴다(R19U-3: 받았어도 다시 보내라는 뜻으로 읽히지 않게)
  */
 export function selfSkipText(list: IExamSelfSkip[], until: string | undefined, done: boolean): string[] {
   const out: string[] = [];
@@ -48,19 +63,24 @@ export function selfSkipText(list: IExamSelfSkip[], until: string | undefined, d
   const chNow = list.filter((x) => x.channel && x.how === 'now');
   if (now.length)
     out.push(
-      `앞서 이 화면에서 보냈는지 확인하지 못한 분(${names(now)})께는 두 번 가지 않게 이번에 보내거나 걸지 ${did}. 받는 분께 받았는지 먼저 확인하고` +
-        (done ? `, 받지 못했으면 ${after('다시 보내 주세요')}.` : ' 다시 보내 주세요.')
+      `앞서 이 화면에서 보냈는지 확인하지 못한 분(${names(now)})께는 두 번 가지 않게 이번에 보내거나 걸지 ${did}. 받는 분께 받았는지 먼저 확인하고, 받지 못했으면 ${after(
+        '다시 보내 주세요'
+      )}.`
     );
-  if (morning.length)
-    out.push(
-      `앞서 이 화면에서 시험 날 아침 예약이 걸렸는지 확인하지 못한 곳(${names(morning)})은 두 번 걸리지 않게 이번에 보내거나 걸지 ${did}. ` +
-        `아래 ‘${REMIND_LOG_TITLE}’에서 ‘🔄 새로 고침’을 누른 뒤 그곳의 새 예약(예약 중)이 있으면 다시 걸지 않아도 됩니다` +
-        (done ? `. 없거나 내용을 고치려면 ${after('‘지우고 새로 걸기’로 다시 걸어 주세요')}(그대로 두고 새로 더 걸기면 두 벌이 될 수 있음).` : '.')
-    );
+  for (const keep of [false, true]) {
+    const m = morning.filter((x) => !!x.keep === keep);
+    if (m.length)
+      out.push(
+        `앞서 이 화면에서 시험 날 아침 예약이 걸렸는지 확인하지 못한 곳(${names(m)})은 두 번 걸리지 않게 이번에 보내거나 걸지 ${did}. ` +
+          `${morningLook('그곳')}이 있으면 다시 걸지 않아도 됩니다${keep ? KEEP_LOOK : ''}` +
+          (done ? `. ${keep ? '없으면' : '없거나 내용을 고치려면'} ${after(morningAgain(keep))}.` : '.')
+      );
+  }
   if (chNow.length)
     out.push(
-      `앞서 이 화면에서 채널 게시가 올라갔는지 확인하지 못해 두 번 올라가지 않게 이번 채널 게시는 하지 ${did}. 채널과 아래 ‘${REMIND_LOG_TITLE}’을 확인하고` +
-        (done ? `, 올라가지 않았으면 ${after('다시 올려 주세요')}.` : ' 다시 올려 주세요.')
+      `앞서 이 화면에서 채널 게시가 올라갔는지 확인하지 못해 두 번 올라가지 않게 이번 채널 게시는 하지 ${did}. 채널과 아래 ‘${REMIND_LOG_TITLE}’을 확인하고, 올라가지 않았으면 ${after(
+        '다시 올려 주세요'
+      )}.`
     );
   return out;
 }
@@ -75,6 +95,7 @@ export interface IExamSentSkip {
 /**
  * 앞서 이 화면에서 이미 지금 보냈는데(채널에 올렸는데) 옛 예약 정리('보냄' 적기)만 못 해 이번에 건너뛰는 곳의 안내.
  * 보낸 것은 확실하니 '보냈는지 모름'·'받는 분께 확인'이 아니라, 남은 옛 예약('확인 필요' 줄)을 기록에서 확인해 지우라고 한다.
+ * 건너뛰는 것은 이번 누름이 지금 바로 보내기(올리기)일 때뿐이다(R19C-1: 시험 날 예약은 다른 안내라 그대로 걸림).
  * done = 결과 글('않았습니다')인지 확인 창('않습니다')인지
  */
 export function sentSkipText(list: IExamSentSkip[], done: boolean): string[] {
@@ -89,10 +110,16 @@ export function sentSkipText(list: IExamSentSkip[], done: boolean): string[] {
         people.map((x) => x.name),
         '곳',
         NAME_MAX
-      )})께는 두 번 가지 않게 이번에 보내거나 걸지 ${did}(이 화면에서는 그날 다시 눌러도 건너뜀). ${tidyAsk('그분의')}`
+      )})께는 두 번 가지 않게 이번에 지금 보내지 ${did}(이 화면에서는 그날 다시 ‘지금 바로 보내기’로 눌러도 건너뜀. ‘시험 날 예약’은 그대로 걸 수 있음). ${tidyAsk(
+        '그분의'
+      )} 고친 안내를 꼭 다시 보내야 하면 그 줄을 지운 뒤 화면을 다시 열어 보내 주세요.`
     );
   if (list.some((x) => x.channel))
-    out.push(`앞서 이 화면에서 이미 채널에 올렸으니 두 번 올라가지 않게 이번 채널 게시는 하지 ${did}(이 화면에서는 그날 다시 눌러도 건너뜀). ${tidyAsk('채널의')}`);
+    out.push(
+      `앞서 이 화면에서 이미 채널에 올렸으니 두 번 올라가지 않게 이번 채널 게시는 하지 ${did}(이 화면에서는 그날 다시 ‘지금 바로 올리기’로 눌러도 건너뜀. ‘시험 날 예약’은 그대로 걸 수 있음). ${tidyAsk(
+        '채널의'
+      )} 고친 글을 꼭 다시 올려야 하면 그 줄을 지운 뒤 화면을 다시 열어 올려 주세요.`
+    );
   return out;
 }
 
@@ -212,8 +239,19 @@ export async function runExamSend(d: IExamRunDeps, o: IExamRunInput): Promise<IE
   const failed: string[] = [];
   /** 그사이 흐름이 옛 예약을 먼저 보내 이번에 보내지 않은 분(두 번 가지 않게, R12C-5) */
   const raced: string[] = [];
-  /** 바꾸다 멈춰 '확인 필요'로 남은 옛 예약 수 */
+  /** 지금 보내기로 바꾸다 멈춰 '확인 필요'로 남은 옛 예약 수(개인. 내 옛 예약 지우기 실패 포함) */
   let stuckOld = 0;
+  /**
+   * 시험 날 아침 예약(개인·채널)으로 바꾸려다 되돌리지 못한 옛 예약 수(R19U-1: 아침 전이라 받는 분께 물을 것이 없음 — 기록에서 확인하고 다시 걸기),
+   * 채널 지금 게시로 바꾸다 멈춘 채널 옛 예약 수(채널에는 받는 분이 없음)
+   */
+  let stuckMorning = 0;
+  let stuckCh = 0;
+  /**
+   * 새 일의 결과를 모르게 끝나 '확인 필요'로 남긴 개인 옛 예약 수(R19U-1). 바꾸다 멈춘 줄 글(받는 분께 확인)과 따로, 그 결과 모름 글에 붙인다
+   * (같은 받는 곳에 할 일이 둘로 나뉘어 서로 다른 말을 하지 않게)
+   */
+  let unsureHeld = 0;
   /** 새로 못 건(보내지 못한) 분의, 되돌려 그대로 둔 옛 예약 수 */
   let keptOld = 0;
   /** 이번에 잡아 바꾼(또는 되돌린·건너뛴) 옛 예약. 나머지만 아래에서 지운다 */
@@ -243,7 +281,8 @@ export async function runExamSend(d: IExamRunDeps, o: IExamRunInput): Promise<IE
   let unsureAt = 0;
   /**
    * 앞서 이 화면에서 이미 지금 보냈는데(채널에 올렸는데) 옛 예약 정리만 못 한 받는 곳(R18C-3 합치기). 그 옛 예약은 잡힌 채라 다시 읽어도
-   * 막을 줄이 없어, 그대로 두면 같은 화면에서 다시 누를 때 두 번 간다. 이 화면에서는 그날 건너뛴다(아침 예약은 다시 걸면 한 벌로 바뀌어 막지 않음)
+   * 막을 줄이 없어, 그대로 두면 같은 화면에서 다시 누를 때 두 번 간다. 이 화면에서는 그날 다시 지금 보내기(올리기)로 누를 때 건너뛴다
+   * (아침 예약을 바꿔 걸다 정리만 못 한 곳은 다시 걸면 한 벌로 바뀌어 기억하지 않고, 지금 보낸 뒤 시험 날 아침 예약을 거는 것도 막지 않음, R19C-1)
    */
   const sentBefore: IExamSentUntidy[] = sender.sentUntidyOn(date);
   const sentBeforeOf = (to: string): boolean => sentBefore.some((x) => x.to === to);
@@ -262,8 +301,9 @@ export async function runExamSend(d: IExamRunDeps, o: IExamRunInput): Promise<IE
     for (const t of o.people) {
       const mail = t.email.toLowerCase();
       const bRows = busyRowsOf(mail);
-      // 앞서 이 화면에서 이 분께 이미 지금 보냈고 옛 예약 정리만 못 함: 두 번 가지 않게 그날 이 화면에서는 보내거나 걸지 않는다
-      if (sentBeforeOf(mail)) {
+      // 앞서 이 화면에서 이 분께 이미 지금 보냈고 옛 예약 정리만 못 함: 두 번 가지 않게 그날 이 화면에서는 다시 지금 보내지 않는다.
+      // 시험 날 아침 예약은 지금 보낸 것과 다른 안내라 막지 않는다(R19C-1: 남은 옛 줄은 잡힌 채라 old·busy에 들지 않아 새 예약 한 벌만 생김)
+      if (personal === 'now' && sentBeforeOf(mail)) {
         sentSkips.push({ name: t.name, channel: false });
         oldOf(mail).forEach((x) => handled.push(x.id));
         continue;
@@ -271,7 +311,7 @@ export async function runExamSend(d: IExamRunDeps, o: IExamRunInput): Promise<IE
       // 앞서 이 화면에서 이 분께 보냈는지(걸었는지) 모름(R18C-1): 잡은 줄이 없어도 15분 동안 이번에 보내거나 걸지 않는다
       const u = unsureOf(mail);
       if (u) {
-        selfSkips.push({ name: t.name, channel: false, how: u.how });
+        selfSkips.push({ name: t.name, channel: false, how: u.how, ...(u.keep ? { keep: true } : {}) });
         selfRows.push(...bRows);
         oldOf(mail).forEach((x) => handled.push(x.id));
         continue;
@@ -311,13 +351,16 @@ export async function runExamSend(d: IExamRunDeps, o: IExamRunInput): Promise<IE
         // R17U-5: '보냄'으로 남기는 옛 예약의 메시지 칸에는 이번에 간 새 안내를 적는다
         { racedDrop: replaceOld, ...(mine ? {} : { sentMessage: t.html }) }
       );
-      stuckOld += res.unreleased + res.unknown;
+      // R19U-1: 결과 모름으로 남긴 옛 예약(res.unknown)은 바꾸다 멈춘 줄 글에 세지 않고 결과 모름 글에 붙인다
+      if (personal === 'morning') stuckMorning += res.unreleased;
+      else stuckOld += res.unreleased;
+      unsureHeld += res.unknown;
       if (res.stuck) stuckSeen.push(...res.stuck);
       if (res.unknownAct) {
         unsure.push(t.name);
-        // R18C-1: 잡은 옛 예약이 없어도 같은 화면에서 다시 누르면 15분 동안 건너뛴다
+        // R18C-1: 잡은 옛 예약이 없어도 같은 화면에서 다시 누르면 15분 동안 건너뛴다(R19U-2: 고른 방법도 기억해 다시 걸 방법을 맞춤)
         const at = d.serverNow().getTime();
-        sender.markUnsure(date, mail, at, personal === 'morning' ? 'morning' : 'now');
+        sender.markUnsure(date, mail, at, personal === 'morning' ? 'morning' : 'now', !replaceOld);
         unsureAt = Math.max(unsureAt, at);
         continue;
       }
@@ -344,8 +387,8 @@ export async function runExamSend(d: IExamRunDeps, o: IExamRunInput): Promise<IE
       if (res.unfinished && mine && personal === 'now') stuckOld += res.unfinished;
       else if (res.unfinished) {
         tidy.push({ name: t.name, how: personal === 'morning' ? 'morning' : 'now', n: res.unfinished });
-        // 지금 보낸 분: 남은 옛 예약은 잡힌 채라 다시 누를 때 막을 줄이 없다. 이 화면에서는 그날 다시 보내지 않게 기억한다
-        // (아침 예약은 다시 걸면 앞서 건 새 예약을 잡아 바꿔 한 벌만 남으니 막지 않음)
+        // 지금 보낸 분: 남은 옛 예약은 잡힌 채라 다시 누를 때 막을 줄이 없다. 이 화면에서는 그날 다시 지금 보내지 않게 기억한다
+        // (아침 예약은 다시 걸면 앞서 건 새 예약을 잡아 바꿔 한 벌만 남으니 기억하지 않음. 지금 보낸 뒤 아침 예약을 거는 것도 막지 않음, R19C-1)
         if (personal === 'now') sender.markSentUntidy(date, mail, d.serverNow().getTime());
       }
       if (mine) {
@@ -357,13 +400,14 @@ export async function runExamSend(d: IExamRunDeps, o: IExamRunInput): Promise<IE
     }
   const chBusy = busyRowsOf();
   const chU = unsureOf(EXAM_CHANNEL_KEY);
-  if (chWhen !== 'none' && o.channel && sentBeforeOf(EXAM_CHANNEL_KEY)) {
-    // 앞서 이 화면에서 이미 채널에 올렸고 옛 예약 정리만 못 함: 두 번 올라가지 않게 그날 이 화면에서는 하지 않는다. 채널 옛 예약도 건드리지 않음
+  if (chWhen === 'now' && o.channel && sentBeforeOf(EXAM_CHANNEL_KEY)) {
+    // 앞서 이 화면에서 이미 채널에 올렸고 옛 예약 정리만 못 함: 두 번 올라가지 않게 그날 이 화면에서는 다시 지금 올리지 않는다. 채널 옛 예약도 건드리지 않음.
+    // 시험 날 아침 게시 예약은 막지 않는다(R19C-1)
     sentSkips.push({ name: '채널 게시', channel: true });
     channelDone = false;
   } else if (chWhen !== 'none' && o.channel && chU) {
     // 앞서 이 화면의 채널 게시가 올라갔는지(예약됐는지) 모름(R18C-1): 잡은 줄이 없어도 15분 동안 하지 않는다. 채널 옛 예약도 건드리지 않음
-    selfSkips.push({ name: '채널 게시', channel: true, how: chU.how });
+    selfSkips.push({ name: '채널 게시', channel: true, how: chU.how, ...(chU.keep ? { keep: true } : {}) });
     selfRows.push(...chBusy);
     channelDone = false;
   } else if (chWhen !== 'none' && o.channel && chBusy.length) {
@@ -383,7 +427,9 @@ export async function runExamSend(d: IExamRunDeps, o: IExamRunInput): Promise<IE
       racedDrop: replaceOld,
       ...(made.html !== undefined ? { sentMessage: made.html } : {})
     });
-    stuckOld += res.unreleased + res.unknown;
+    // R19U-1: 채널에는 받는 분이 없고, 아침 예약은 아직 갈 것이 없다. 결과 모름으로 남긴 줄(res.unknown)은 아래 결과 모름 글에 붙인다
+    if (chWhen === 'morning') stuckMorning += res.unreleased;
+    else stuckCh += res.unreleased;
     if (res.stuck) stuckSeen.push(...res.stuck);
     if (res.ok) {
       channelDone = true;
@@ -395,11 +441,17 @@ export async function runExamSend(d: IExamRunDeps, o: IExamRunInput): Promise<IE
     } else if (res.unknownAct) {
       // R18C-1: 같은 화면에서 다시 눌러도 15분 동안 채널 게시를 하지 않는다
       const at = d.serverNow().getTime();
-      sender.markUnsure(date, EXAM_CHANNEL_KEY, at, chWhen === 'morning' ? 'morning' : 'now');
+      sender.markUnsure(date, EXAM_CHANNEL_KEY, at, chWhen === 'morning' ? 'morning' : 'now', !replaceOld);
+      const until = busyUntilLabel(at + CLAIM_FRESH_MIN * 60000, d.skew());
       warn.push(
         chWhen === 'morning'
-          ? `채널 게시 예약이 연결이 끊기거나 시간이 넘어 걸렸는지 알 수 없습니다(${friendlyError(res.error)}). 두 번 걸리지 않게 다시 하지 않았으니 아래 ‘${REMIND_LOG_TITLE}’에서 ‘🔄 새로 고침’을 누른 뒤 채널 새 예약(예약 중)이 있는지 확인해 주세요. 같은 화면에서 다시 눌러도 ${busyUntilLabel(at + CLAIM_FRESH_MIN * 60000, d.skew())}까지는 채널 게시를 걸지 않습니다.`
-          : `채널 게시가 연결이 끊기거나 시간이 넘어 올라갔는지 알 수 없습니다(${friendlyError(res.error)}). 두 번 올라가지 않게 다시 하지 않았으니 채널과 아래 ‘${REMIND_LOG_TITLE}’을 확인해 주세요. 같은 화면에서 다시 눌러도 ${busyUntilLabel(at + CLAIM_FRESH_MIN * 60000, d.skew())}까지는 채널에 올리지 않습니다.`
+          ? `채널 게시 예약이 연결이 끊기거나 시간이 넘어 걸렸는지 알 수 없습니다(${friendlyError(res.error)}). 두 번 걸리지 않게 다시 하지 않았으니 ${morningLook('채널')}이 있는지 확인해 주세요${
+              replaceOld ? '' : KEEP_LOOK
+            }. 같은 화면에서 다시 눌러도 ${until}까지는 채널 게시를 걸지 않으니, 없으면 그 뒤 ${morningAgain(!replaceOld)}.` +
+              (res.unknown ? ` 채널 이전 예약 ${res.unknown}건은 '확인 필요'로 남아 자동으로 가지 않으니 확인한 뒤 지워 주세요.` : '')
+          : `채널 게시가 연결이 끊기거나 시간이 넘어 올라갔는지 알 수 없습니다(${friendlyError(res.error)}). 두 번 올라가지 않게 다시 하지 않았으니 채널과 아래 ‘${REMIND_LOG_TITLE}’을 확인해 주세요${
+              res.unknown ? `(채널 이전 예약 ${res.unknown}건은 '확인 필요'로 남김)` : ''
+            }. 같은 화면에서 다시 눌러도 ${until}까지는 채널에 올리지 않습니다.`
       );
     } else if (res.busy) {
       busyNames.push('채널 게시');
@@ -502,13 +554,22 @@ export async function runExamSend(d: IExamRunDeps, o: IExamRunInput): Promise<IE
               tidy.filter((x) => x.how === 'now').map((x) => x.name),
               '곳',
               NAME_MAX
-            )})은 두 번 가지 않게 이 화면에서는 그날 다시 눌러도 보내지 않습니다.`
+            )})은 두 번 가지 않게 이 화면에서는 그날 다시 지금 바로 보내기(올리기)로 눌러도 보내지 않습니다(‘시험 날 예약’은 걸 수 있음).`
           : '')
     );
   }
   if (stuckOld)
     warn.push(
       `옛 예약 ${stuckOld}건은 바꾸다 멈춰 아래 ‘${REMIND_LOG_TITLE}’에 '확인 필요'로 남았습니다. 갔는지 알 수 없어 다시 보내기에서 빠지니 받는 분께 확인해 주세요.`
+    );
+  // R19U-1: 아침 예약으로 바꾸려다 되돌리지 못한 줄은 잡힌 채라 자동으로 가지 않고, 시험 날 아침 전이라 받는 분께 물을 것도 없다(새로 걸지 못한 곳은 '실패'에 나옴)
+  if (stuckMorning)
+    warn.push(
+      `시험 날 예약으로 바꾸려던 옛 예약 ${stuckMorning}건은 되돌리지 못해 아래 ‘${REMIND_LOG_TITLE}’에 '확인 필요'로 남았습니다. 그 줄은 자동으로 가지 않으니 그분·채널께 다시 걸고, 그 ‘확인 필요’ 줄은 지워 주세요.`
+    );
+  if (stuckCh)
+    warn.push(
+      `채널 옛 예약 ${stuckCh}건은 바꾸다 멈춰 아래 ‘${REMIND_LOG_TITLE}’에 '확인 필요'로 남았습니다. 그 줄은 자동으로 올라가지 않으니 채널에 이번 게시가 없으면 다시 올리고, 그 ‘확인 필요’ 줄은 지워 주세요.`
     );
   const nowMs = d.serverNow().getTime();
   if (busyNames.length) {
@@ -545,8 +606,14 @@ export async function runExamSend(d: IExamRunDeps, o: IExamRunInput): Promise<IE
       (failed.length ? ` 실패: ${failed.join(', ')}.` : '') +
       (unsure.length
         ? personal === 'morning'
-          ? ` 연결이 끊기거나 시간이 넘어 예약됐는지 알 수 없는 분(${unsure.join(', ')}): 두 번 걸리지 않게 다시 하지 않았습니다(이전 예약이 있으면 '확인 필요'로 남김). 아래 ‘${REMIND_LOG_TITLE}’에서 ‘🔄 새로 고침’을 누른 뒤 그분의 새 예약(예약 중)이 있는지 확인해 주세요. 같은 화면에서 다시 눌러도 ${busyUntilLabel(unsureAt + CLAIM_FRESH_MIN * 60000, d.skew())}까지는 이분께 걸지 않습니다.`
-          : ` 연결이 끊기거나 시간이 넘어 보냈는지 알 수 없는 분(${unsure.join(', ')}): 두 번 가지 않게 다시 하지 않았습니다(이전 예약이 있으면 '확인 필요'로 남김). 받는 분께 받았는지 확인해 주세요. 같은 화면에서 다시 눌러도 ${busyUntilLabel(unsureAt + CLAIM_FRESH_MIN * 60000, d.skew())}까지는 이분께 보내지 않습니다.`
+          ? // R19U-1·R19U-2: 할 일은 하나(기록에서 이번 내용인 '예약 중' 줄 확인). 받는 분께 묻지 않음. 다시 거는 방법은 고른 방법 그대로
+            ` 연결이 끊기거나 시간이 넘어 예약됐는지 알 수 없는 분(${unsure.join(', ')}): 두 번 걸리지 않게 다시 하지 않았습니다. ${morningLook('그분')}이 있는지 확인해 주세요${
+              replaceOld ? '' : KEEP_LOOK
+            }. 같은 화면에서 다시 눌러도 ${busyUntilLabel(unsureAt + CLAIM_FRESH_MIN * 60000, d.skew())}까지는 이분께 걸지 않으니, 없으면 그 뒤 ${morningAgain(!replaceOld)}.` +
+            (unsureHeld ? ` 이전 예약 ${unsureHeld}건은 '확인 필요'로 남아 자동으로 가지 않으니 확인한 뒤 지워 주세요.` : '')
+          : ` 연결이 끊기거나 시간이 넘어 보냈는지 알 수 없는 분(${unsure.join(', ')}): 두 번 가지 않게 다시 하지 않았습니다${
+              unsureHeld ? `(이전 예약 ${unsureHeld}건은 '확인 필요'로 남김)` : ''
+            }. 받는 분께 받았는지 확인해 주세요. 같은 화면에서 다시 눌러도 ${busyUntilLabel(unsureAt + CLAIM_FRESH_MIN * 60000, d.skew())}까지는 이분께 보내지 않습니다.`
         : '') +
       (raced.length
         ? ` 그사이 자동 보내기나 다른 화면이 옛 예약을 먼저 보낸 분(${raced.join(', ')})께는 두 번 가지 않게 이번에 ${personal === 'morning' ? '새로 걸지' : '보내지'} 않았습니다(내용이 바뀌었으면 다시 해 주세요).`

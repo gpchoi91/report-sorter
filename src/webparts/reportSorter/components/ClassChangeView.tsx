@@ -30,12 +30,12 @@ import {
   saveSettingsAs
 } from '../services/config';
 import { Graph, IChatAttachment, friendlyError, isStatus } from '../services/graph';
-import { IFailedRemind, INotRemoved, IQueued, RemindQueue, failedGroupText, notRemovedGroups, shortCause, unreadCauseText } from '../services/remindQueue';
+import { IFailedRemind, INotRemoved, IQueued, RemindQueue, failedGroupText, notRemovedGroups, pruneFailCause, shortCause, unreadCauseText } from '../services/remindQueue';
 import { shortName } from '../services/classify';
 import { ACCOUNTS_LOADING_MSG, denyMessage, managerDenyMsg, HOMONYM_CELL_MSG, ambiguousName, appHomonyms, homonymEmail, homonymKnown, homonymMissingMsg, nameBase, nameKey, nameParen, sharedEmails } from '../services/names';
 import { loadWorkbook, sheetToRows } from '../services/excelSplit';
 import { useSchoolAccounts } from './useSchoolAccounts';
-import { homeroomLabeler, quietWithoutSentAt } from '../services/classChange';
+import { homeroomLabeler, quietWithoutSentAt, remindKey } from '../services/classChange';
 import { IScheduleGrid } from '../services/schedule';
 import { loadSchedule } from '../services/scheduleSource';
 import { localAccounts } from '../services/access';
@@ -196,6 +196,13 @@ export function ClassChangeView(props: IProps): React.ReactElement {
         /** 이번 엑셀에서 빠져 지우려 했지만 지우지 못한 알림(까닭별, R14U-3: '못 건 알림'과 따로, R15U-4) */
         notRemoved?: INotRemoved[];
         retry?: IRecipient[];
+        /**
+         * 이번 엑셀에서 빠진 분의 알림에서 빠진 수업을 덜어 내지 못한 알림(remindKey, R19C-2). '못 건 알림 다시 걸기'가 이 알림만 다시 읽어
+         * 다시 덜어 낸다(그대로 두면 취소된 수업 변경이 적힌 알림이 아침에 감)
+         */
+        pruneRetry?: string[];
+        /** 예약 목록을 읽거나 열지 못해 아무것도 하지 못함: 다시 걸 때 빠진 분의 알림 덜어 내기(prune)도 처음처럼 다시 한다(R19C-2) */
+        pruneAll?: boolean;
       }
     | undefined
   >();
@@ -417,7 +424,7 @@ export function ClassChangeView(props: IProps): React.ReactElement {
    * 당일 알림 계획(2회차 C1): 같은 결강 선생님(출처)의 옛 줄은 새 줄로 바꾸고 다른 결강 건 줄은 둔다.
    * 흐름이 3번 실패해 멈춘 알림에는 합치지 않고 새로 건다. prune이면 이번 엑셀에서 빠진 분의 같은 출처 옛 줄도 지운다
    */
-  const remindPlan = (list: IRecipient[], at: Date, queued: IQueued[], prune: boolean): IRemindPlan => {
+  const remindPlan = (list: IRecipient[], at: Date, queued: IQueued[], prune: boolean, pruneOnly?: string[]): IRemindPlan => {
     const day = dateKey(at);
     return planReminders({
       items: list.filter((r) => r.teacher).map((r) => ({ notice: r.notice, email: r.teacher!.email, dates: remindDates(r.notice, at) })),
@@ -426,13 +433,16 @@ export function ClassChangeView(props: IProps): React.ReactElement {
       sender: myName,
       link: ccLink,
       quiet: quietDates(at),
-      prune: prune
-        ? {
-            dates: changeDates(changes).filter((d) => d >= day),
-            // 이번 엑셀에 있지만 받는 사람에서 끈 분의 알림은 건드리지 않는다
-            protect: recipients.filter((r) => r.teacher && off[r.notice.name]).map((r) => r.teacher!.email)
-          }
-        : undefined
+      prune:
+        prune || (pruneOnly && pruneOnly.length)
+          ? {
+              dates: changeDates(changes).filter((d) => d >= day),
+              // 이번 엑셀에 있지만 받는 사람에서 끈 분의 알림은 건드리지 않는다
+              protect: recipients.filter((r) => r.teacher && off[r.notice.name]).map((r) => r.teacher!.email),
+              // R19C-2: 다시 걸기는 덜어 내기에 실패한 알림만 다시(다른 분 알림은 처음 보낼 때 이미 고침)
+              ...(prune ? {} : { only: pruneOnly })
+            }
+          : undefined
     });
   };
 
@@ -454,13 +464,13 @@ export function ClassChangeView(props: IProps): React.ReactElement {
    * 같은 선생님·같은 날 알림이 이미 있으면 새로 더하지 않고 고쳐 쓴다(같은 결강 선생님의 옛 줄은 새 내용으로,
    * 다른 결강의 줄은 그대로. 같은 엑셀을 다시 올리면 바뀌는 것이 없다).
    */
-  const saveReminders = async (list: IRecipient[], at: Date, prune: boolean): Promise<void> => {
+  const saveReminders = async (list: IRecipient[], at: Date, prune: boolean, pruneOnly?: string[]): Promise<void> => {
     const items = list.filter((r) => r.teacher && remindDates(r.notice, at).length);
-    if (!items.length && !prune) return;
+    if (!items.length && !prune && !(pruneOnly && pruneOnly.length)) return;
     setStepText('당일 알림 예약하는 중...');
     try {
       const queued = await readQueued(at, true);
-      const plan = remindPlan(items, at, queued, prune);
+      const plan = remindPlan(items, at, queued, prune, pruneOnly);
       const stale = prune ? staleReminders(queued, changes) : [];
       const quiet = quietDates(at);
       const etagOf = (id: string): string | undefined => (queued.find((q) => q.id === id) || { etag: undefined }).etag;
@@ -483,6 +493,9 @@ export function ClassChangeView(props: IProps): React.ReactElement {
       let todayFixed = 0;
       const failed: IFailedRemind[] = [];
       const badEmails: string[] = [];
+      /** 이번 엑셀에서 빠진 분의 알림 덜어 내기(prune)에 실패한 알림 열쇠, 그 가운데 다시 걸기가 다시 할 것(R19C-2) */
+      const pruneFailed: string[] = [];
+      const pruneRetry: string[] = [];
       const note = (name: string, email: string, d: string, e: unknown): void => {
         // 까닭은 짧게(R16U-5). 같은 까닭끼리 묶어 한 번만 적는다(R18U-1: 앞 알림이 간 분·아직 안 간 분을 가려 읽게)
         failed.push({ who: `${name} ${dateLabel(d)}`, cause: shortCause(e) });
@@ -514,7 +527,14 @@ export function ClassChangeView(props: IProps): React.ReactElement {
           if (quiet.indexOf(u.date) >= 0) todayFixed++;
           else updated++;
         } catch (e) {
-          note(u.name, u.email, u.date, e);
+          if (u.pruned) {
+            // R19C-2: 이번 엑셀에서 빠진 분(items에 없음)의 알림 고치기. 받는 분 다시 걸기 목록(retry)에 들지 않으니 열쇠로 따로 모아
+            // '못 건 알림 다시 걸기'가 이 알림을 다시 읽어 다시 덜어 내게 한다(그사이 보낸 알림은 다시 할 것이 없어 직접 알리라고 함)
+            const f = pruneFailCause(e);
+            failed.push({ who: `${u.name} ${dateLabel(u.date)}`, cause: f.cause });
+            pruneFailed.push(remindKey(u.email, u.date));
+            if (f.retry) pruneRetry.push(remindKey(u.email, u.date));
+          } else note(u.name, u.email, u.date, e);
         }
       }
       /** 지우려던 알림을 그사이 흐름이 이미 보냄(옛 선생님께 이미 감, R13C-1) */
@@ -549,7 +569,8 @@ export function ClassChangeView(props: IProps): React.ReactElement {
         stale: stale.length ? stale : undefined,
         failed: failed.length ? failed : undefined,
         notRemoved: notRemoved.length ? notRemoved : undefined,
-        retry: retry.length ? retry : undefined
+        retry: retry.length ? retry : undefined,
+        pruneRetry: pruneRetry.length ? pruneRetry : undefined
       });
       setRemindVer((v) => v + 1);
       // 오늘 한눈에 아침 채팅을 신청한 분은 그날 것에 바뀐 수업을 다시 넣는다
@@ -560,7 +581,7 @@ export function ClassChangeView(props: IProps): React.ReactElement {
         alertDates(r.notice, at).forEach((d) => days.indexOf(d) < 0 && days.push(d));
       });
       [...plan.update, ...plan.remove].forEach((x: { email: string; date: string }) => {
-        if (badEmails.indexOf(x.email.toLowerCase()) >= 0) return;
+        if (badEmails.indexOf(x.email.toLowerCase()) >= 0 || pruneFailed.indexOf(remindKey(x.email, x.date)) >= 0) return;
         if (emails.indexOf(x.email) < 0) emails.push(x.email);
         if (days.indexOf(x.date) < 0) days.push(x.date);
       });
@@ -571,19 +592,27 @@ export function ClassChangeView(props: IProps): React.ReactElement {
         error: isStatus(e, 403)
           ? `'${REMIND_LIST}' 목록을 만들거나 쓸 권한이 없습니다. 관리자에게 목록을 먼저 만들어 달라고 해 주세요.`
           : friendlyError(e),
-        retry: items
+        retry: items,
+        // R19C-2: 쓰기 전에 멈췄다(목록 읽기·열기). 처음 보낼 때였으면 다시 걸 때 빠진 분 알림 덜어 내기도 처음처럼 다시 한다
+        ...(prune ? { pruneAll: true } : {}),
+        ...(pruneOnly && pruneOnly.length ? { pruneRetry: pruneOnly } : {})
       });
       setRemindVer((v) => v + 1);
     }
   };
 
-  /** 못 건 당일 알림만 다시 걸기(이미 걸린 것은 바꿔 쓰므로 두 번 걸리지 않는다) */
+  /**
+   * 못 건 당일 알림만 다시 걸기(이미 걸린 것은 바꿔 쓰므로 두 번 걸리지 않는다). 이번 엑셀에서 빠진 분의 알림 덜어 내기에 실패한 알림도
+   * 그 알림만 다시 읽어 다시 덜어 낸다(R19C-2). 아무것도 못 한 채 멈췄던 처음 보내기면 덜어 내기도 처음처럼(받는 분 목록이 같음)
+   */
   const retryReminders = async (): Promise<void> => {
-    if (!remindResult || !remindResult.retry) return;
-    const list = remindResult.retry;
+    if (!remindResult || (!remindResult.retry && !remindResult.pruneRetry)) return;
+    const list = remindResult.retry || [];
+    const pruneAll = !!remindResult.pruneAll;
+    const pruneOnly = remindResult.pruneRetry;
     setPhase('sending');
     setRemindResult(undefined);
-    await saveReminders(list, new Date(), false);
+    await saveReminders(list, new Date(), pruneAll, pruneAll ? undefined : pruneOnly);
     setStepText('');
     setPhase('done');
   };
@@ -1051,7 +1080,7 @@ export function ClassChangeView(props: IProps): React.ReactElement {
                   {canManage && <Link onClick={scrollToQueue}>예약된 당일 알림 보기</Link>}
                 </div>
               )}
-              {remindResult.retry && phase === 'done' && (
+              {(remindResult.retry || remindResult.pruneRetry) && phase === 'done' && (
                 <>
                   {' '}
                   <Link onClick={() => retryReminders().catch(() => undefined)}>못 건 알림 다시 걸기</Link>
