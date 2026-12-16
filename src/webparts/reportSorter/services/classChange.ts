@@ -1008,16 +1008,46 @@ export function staleExamples(list: { name: string; date: string }[]): string {
 }
 
 /** 당일 알림 결과 한 줄(2회차 C1·C13: 바뀐 게 없으면 '0건 예약' 대신 '이미 같은 내용') */
-export function remindResultText(r: { ok: number; updated?: number; removed?: number; sentBefore?: number; same?: number; today?: number }): string {
+export function remindResultText(r: {
+  ok: number;
+  updated?: number;
+  removed?: number;
+  sentBefore?: number;
+  same?: number;
+  today?: number;
+  pruneAlready?: number;
+}): string {
   const parts: string[] = [];
   if (r.ok) parts.push(`당일 알림 ${r.ok}건을 예약했습니다.`);
   if (r.updated) parts.push(`이미 걸린 알림 ${r.updated}건을 새 내용으로 고쳤습니다.`);
   if (r.removed) parts.push(`이번 엑셀에서 빠진 알림 ${r.removed}건을 지웠습니다.`);
-  // 지우려던 알림을 그사이 자동 보내기가 먼저 보냄: 옛 안내가 이미 갔으니 필요하면 받은 분께 알린다(R13C-1)
-  if (r.sentBefore) parts.push(`이번 엑셀에서 빠진 알림 ${r.sentBefore}건은 그사이 자동 보내기가 이미 보내 지우지 못했습니다(받은 분께 바뀐 것을 알려 주세요).`);
+  if (r.sentBefore) parts.push(sentBeforeText(r.sentBefore));
   if (r.today) parts.push(`오늘 한눈에 '바뀐 수업' ${r.today}건을 새 내용으로 맞췄습니다(알림은 다시 가지 않습니다).`);
   if (r.same) parts.push(`이미 같은 내용으로 예약돼 있습니다 ${r.same}건.`);
+  // 다시 걸기로 덜어 내려던 알림이 그사이 이미 고쳐져 있음(빈 결과로 말없이 끝나지 않게)
+  if (r.pruneAlready) parts.push(`이번 엑셀에서 빠진 수업은 이미 덜어 내져 있습니다 ${r.pruneAlready}건.`);
   return parts.join(' ') || '예약할 당일 알림이 없습니다.';
+}
+
+/** 지우려던 알림을 그사이 자동 보내기가 먼저 보냄: 옛 안내가 이미 갔으니 필요하면 받은 분께 알린다(R13C-1). 다시 걸기가 멈춰도 이어 보인다 */
+export function sentBeforeText(n: number): string {
+  return `이번 엑셀에서 빠진 알림 ${n}건은 그사이 자동 보내기가 이미 보내 지우지 못했습니다(받은 분께 바뀐 것을 알려 주세요).`;
+}
+
+/**
+ * '못 건 알림 다시 걸기'의 덜어 내기 열쇠(only) 가운데 이번 계획(plan)에 들지 않은 것을 가린다(참고: 빈 결과로 말없이 끝나지 않게).
+ *  - already: 아직 안 간 알림이 목록에 있는데 덜어 낼 것이 없음(그사이 고쳐짐)
+ *  - gone: 덜어 낼 알림이 목록에 없음(그사이 갔거나 지워짐: 빠진 수업이 적힌 알림이 갔을 수 있어 직접 알려야 함)
+ */
+export function pruneRetryLeft(only: string[], queued: IQueuedRemind[], plan: IRemindPlan): { already: string[]; gone: string[] } {
+  const inPlan = [...plan.update, ...plan.remove].map((x) => remindKey(x.email, x.date));
+  const out = { already: [] as string[], gone: [] as string[] };
+  only.forEach((k) => {
+    if (inPlan.indexOf(k) >= 0) return;
+    const live = queued.some((q) => remindKey(q.email, q.date) === k && !q.sent && !q.gaveUp);
+    (live ? out.already : out.gone).push(k);
+  });
+  return out;
 }
 
 /** 아침 알림 시각(7:30)에 가까우면(7:20부터) 오늘 알림은 걸지 않는다. at = '보내기'를 누른 시각(C18) */

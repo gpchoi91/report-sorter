@@ -13,7 +13,7 @@ import { ExamSender, IExamItem } from '../services/examSend';
 import { ExamWhen, IExamChannelRun, IExamRunPerson, IExamRunResult, IExamRunSender, runExamSend, selfSkipText, sentSkipText } from '../services/examRun';
 import { IChange, buildNotices, changeSources, planReminders, remindKey } from '../services/classChange';
 import { Graph, GraphError } from '../services/graph';
-import { PRUNE_SENT_MSG, UPDATE_CHANGED_MSG, UPDATE_SENT_MSG, pruneFailCause, shortCause, toQueued } from '../services/remindQueue';
+import { PRUNE_CHANGED_SHORT, PRUNE_SENT_MSG, UPDATE_CHANGED_MSG, UPDATE_SENT_MSG, pruneFailCause, toQueued } from '../services/remindQueue';
 
 const DAY = '2026-12-17';
 
@@ -549,7 +549,8 @@ describe("R19C-2 수업 변경: 이번 엑셀에서 빠진 분의 알림 덜어 
 
   it("그사이 다른 화면이 바꿔(UPDATE_CHANGED) 실패 → 다시 걸기 대상, 다시 걸기(only)가 새로 읽은 알림에서 다시 덜어 냄", () => {
     const f = pruneFailCause(new GraphError(412, UPDATE_CHANGED_MSG));
-    expect(f).toEqual({ cause: shortCause(new GraphError(412, UPDATE_CHANGED_MSG)), retry: true });
+    // 20회차(R20U-1): 까닭은 짧게, 할 일('못 건 알림 다시 걸기')은 결과 글(pruneFailText)이 한 번만 붙임
+    expect(f).toEqual({ cause: PRUNE_CHANGED_SHORT, retry: true });
     // 다른 화면이 내용을 바꾼 뒤(판이 바뀜)의 알림을 다시 읽음: 이번 엑셀 출처 줄은 아직 있음
     const again = kimRow();
     again.etag = '"{x},9"';
@@ -578,10 +579,11 @@ describe("R19C-2 수업 변경: 이번 엑셀에서 빠진 분의 알림 덜어 
   it('화면: 덜어 내기 실패를 열쇠로 모아 다시 걸기 링크·다시 걸기에 넘김(받는 분 목록이 비어도)', () => {
     const v = readSrc('components/ClassChangeView.tsx');
     expect(v).toContain('const f = pruneFailCause(e);');
-    expect(v).toContain('if (f.retry) pruneRetry.push(remindKey(u.email, u.date));');
+    expect(v).toContain('const key = remindKey(u.email, u.date);');
+    expect(v).toContain('if (f.retry) pruneRetry.push(key);');
     expect(v).toContain('pruneRetry: pruneRetry.length ? pruneRetry : undefined');
     expect(v).toContain('{(remindResult.retry || remindResult.pruneRetry) && phase === \'done\' && (');
-    expect(v).toContain('await saveReminders(list, new Date(), pruneAll, pruneAll ? undefined : pruneOnly);');
+    expect(v).toContain('await saveReminders(list, new Date(), pruneAll, pruneAll ? undefined : pruneOnly, carry);');
     expect(v).toContain('...(prune ? {} : { only: pruneOnly })');
     // 덜어 내기 실패는 받는 분 다시 걸기 목록(badEmails)에 넣지 않음
     const i = v.indexOf('if (u.pruned) {');
