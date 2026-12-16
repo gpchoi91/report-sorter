@@ -115,7 +115,8 @@ function lines(id: string): string[] {
 describe('R15C-7·R15C-6 문서·실행기 v27', () => {
   it('학생 계정 모양은 실행기 모든 작업이 한 규칙, studentPattern은 더하기만', () => {
     expect(STUDENT_UPN_NOTE).toContain('그룹 넣기 막기·AU·졸업생 정리·학생 명단 맞추기의 계정 찾기');
-    expect(STUDENT_UPN_NOTE).toContain('앱이 보는 학생 모양을 빼지 않습니다');
+    // 16회차 합치기: 앱의 막기·AU·별칭 표시도 같은 판정을 쓰게 되어(R16C-6) '앱 판정을 바꾸지 않는다'는 글을 뺌
+    expect(STUDENT_UPN_NOTE).toContain('studentPattern은 학생 모양을 더할 뿐 빼지 않습니다');
     expect(RUNNER_NO_STUDENT_NOTE).toContain('모양을 더할 뿐 빼지 않습니다');
     expect(README).toContain('실행기의 모든 작업(그룹 넣기 막기·AU·졸업생 정리·학생 명단 맞추기의 계정 찾기)이 이 모양을 늘 학생으로 보고');
   });
