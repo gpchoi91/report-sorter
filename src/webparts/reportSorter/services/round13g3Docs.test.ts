@@ -102,7 +102,11 @@ describe('R13F-3 되돌리기 요약·안내', () => {
     const end = yml.indexOf('\n          fi', e);
     expect(i).toBeGreaterThan(0);
     const mainPart = yml.slice(i, e);
-    const backPart = yml.slice(e, end);
+    // 16회차 R16C-4: 되돌린 동안 할 일은 back_lines 함수 하나(되돌리기·되돌린 운영 그대로 mode=same이 같이 씀)
+    expect(yml.slice(e, end)).toContain('back_lines "되돌리기($VER)"');
+    const f = yml.indexOf('          back_lines() {');
+    expect(f).toBeGreaterThan(0);
+    const backPart = yml.slice(f, yml.indexOf('\n          }\n', f));
     // 15회차 R15F-2: 실행기 줄(rb_line)은 실행기 버전이 바뀔 때만 다시 준비하기를 찍음
     expect(mainPart).toContain('echo "$rb_line"');
     expect(mainPart).toContain('운영 확인(바깥 링크)');
