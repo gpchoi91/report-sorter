@@ -460,9 +460,12 @@ describe('(라) 받는 사람에서 끈 분께 바뀌거나 새로 더해진 수
     const l = new FakeList();
     l.upload(book({ 선생A: { 3: { 3: '', 5: '102 국어' } } }, undefined, WEEK, MON_0900), MON_0900);
     const u = l.upload(book({ 선생A: { 3: { 3: '', 5: '102 국어' }, 4: { 2: '', 4: '104 국어' } } }), WED_1500, { off: ['선생A', '담임J'] });
-    expect(u.protectGone.map((x) => `${x.email}|${x.date}|${!!x.added}`)).toEqual([`${k('선생A', FRI)}|true`]);
+    // 월요일에 걸린 선생A 목 알림이 목록에 있어 앞서 안내된 분(told): 무조건 직접 알리라고
+    expect(u.protectGone.map((x) => `${x.email}|${x.date}|${!!x.added}|${!!x.told}`)).toEqual([`${k('선생A', FRI)}|true|true`]);
     expect(ids(u.plan.add)).toEqual([k('담임K', FRI)]);
-    expect(u.confirm).toContain('받는 사람에서 끈 선생님 1명(12/11 선생A)은 이번 엑셀의 수업 변경을 채팅으로도 당일 알림으로도 받지 않습니다.');
+    expect(u.confirm).toContain(
+      '받는 사람에서 끈 선생님 1명(12/11 선생A)은 앞서 이 앱으로 수업 변경이 안내된 분인데, 적힌 날의 이번 엑셀 수업 변경은 채팅으로도 당일 알림으로도 받지 않습니다. 그분께 직접 알려 주세요.'
+    );
     expect(l.on(FRI)).toEqual([k('담임K', FRI)]);
   });
 

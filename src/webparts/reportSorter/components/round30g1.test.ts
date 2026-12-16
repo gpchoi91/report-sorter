@@ -299,7 +299,7 @@ describe("(가) 받지 않게 일부러 끈 분의 '알림 없는 날'은 사실
     expect(count(all, '담임K')).toBe(1);
   });
 
-  it('바뀐 알림(앞서 받은 분의 알림이 이번 엑셀과 다름)이 함께면 노랑, 켜고 보내면은 바뀜 줄 끝에 한 번, 알림 없는 날 줄은 맨 끝', () => {
+  it('바뀐 알림(앞서 받은 분의 알림이 이번 엑셀과 다름)이 함께면 노랑, 켜고 보내면은 아직 안 간 갈래 끝에 한 번', () => {
     const l = new FakeList();
     l.upload(v1(), MON_0900);
     // 수 판: 선생A 목 3→7교시로 고침(담임J·선생A 알림이 달라짐) + 선생D 목 1→3교시(104반: 끈 담임K는 목 알림이 없음)
@@ -311,8 +311,13 @@ describe("(가) 받지 않게 일부러 끈 분의 '알림 없는 날'은 사실
     expect(tellWarns(u.result)).toBe(true);
     expect(count(u.confirm, '켜고 보내면')).toBe(1);
     const mine = offLines(u.confirm);
-    expect(mine[mine.length - 1]).toBe(`• 받는 사람에서 끈 선생님 1명(12/10 담임K)은 이번 엑셀의 수업 변경을 채팅으로도 당일 알림으로도 받지 않습니다. ${ADDED_TODO}`);
+    // 담임K는 월요일 판의 금 알림이 목록에 있어 앞서 안내된 분: 따로 맨 앞 줄(조건 없는 할 일)
+    expect(mine[0]).toBe(
+      '• 받는 사람에서 끈 선생님 1명(12/10 담임K)은 앞서 이 앱으로 수업 변경이 안내된 분인데, 적힌 날의 이번 엑셀 수업 변경은 채팅으로도 당일 알림으로도 받지 않습니다. 그분께 직접 알려 주세요.'
+    );
+    expect(u.confirm).not.toContain(ADDED_TODO);
     expect(mine.filter((t) => t.indexOf(ON) >= 0).length).toBe(1);
+    expect(mine[mine.length - 1]).toContain(ON);
   });
 
   it('이미 간 오늘 알림이 이번 엑셀과 다르면 여전히 노랑(알림 없는 날이 함께여도)', () => {

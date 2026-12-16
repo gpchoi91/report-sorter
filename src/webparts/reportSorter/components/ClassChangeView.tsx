@@ -95,6 +95,7 @@ import {
   IPrunedRemind,
   protectedGoneReminders,
   protectGoneLines,
+  protectGoneLinkAt,
   confirmProtect,
   prunedRemindText,
   todayTooLate
@@ -1257,7 +1258,7 @@ export function ClassChangeView(props: IProps): React.ReactElement {
                 protectGoneLines(remindResult.protectGone, false).map((t, i, all) => (
                   <div key={i} style={{ marginTop: 4 }}>
                     {t}
-                    {i === all.length - 1 && canManage && (
+                    {i === protectGoneLinkAt(all) && canManage && (
                       <>
                         {' '}
                         <Link onClick={scrollToQueue}>예약된 당일 알림 보기</Link>

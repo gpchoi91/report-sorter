@@ -367,9 +367,11 @@ describe('(나) 끈 분의 예약 알림이 이번 엑셀과 다르면 예전 �
     const l = new FakeList();
     l.upload(book({ 선생A: { 3: { 3: '', 5: '102 국어' } } }, undefined, WEEK, MON_0900), MON_0900);
     const u = l.upload(book({ 선생A: { 3: { 3: '', 5: '102 국어' }, 4: { 2: '', 4: '104 국어' } } }), WED_1500, { off: ['선생A', '담임J'] });
-    expect(u.protectGone.map((x) => `${x.email}|${x.date}|${!!x.added}`)).toEqual([`${k('선생A', FRI)}|true`]);
-    expect(u.confirm).toContain('받는 사람에서 끈 선생님 1명(12/11 선생A)은 이번 엑셀의 수업 변경을 채팅으로도 당일 알림으로도 받지 않습니다.');
-    expect(u.confirm).toContain('앞서 채팅으로 수업 변경을 안내한 분이면 바뀐 내용을 그분께 직접 알려 주세요.');
+    // 월요일에 걸린 선생A 목 알림이 목록에 있어 앞서 안내된 분: 조건 없이 직접 알리라고
+    expect(u.protectGone.map((x) => `${x.email}|${x.date}|${!!x.added}|${!!x.told}`)).toEqual([`${k('선생A', FRI)}|true|true`]);
+    expect(u.confirm).toContain(
+      '받는 사람에서 끈 선생님 1명(12/11 선생A)은 앞서 이 앱으로 수업 변경이 안내된 분인데, 적힌 날의 이번 엑셀 수업 변경은 채팅으로도 당일 알림으로도 받지 않습니다. 그분께 직접 알려 주세요.'
+    );
     expect(u.confirm).not.toContain('예전 내용 그대로');
   });
 });
@@ -390,9 +392,12 @@ describe('(다) 끈 분께 이번 엑셀 수업 변경이 있는데 그날 알�
     expect(l.flow(TUE)).toEqual([k('선생A', TUE), k('담임J', TUE)].sort());
     const u = l.upload(v2(), THU_0710, { off });
     expect(u.protectGone.filter((x) => x.added).map((x) => `${x.email}|${x.date}`).sort()).toEqual([k('선생A', FRI), k('담임J', FRI), k('담임K', FRI)].sort());
-    expect(u.confirm).toContain('받는 사람에서 끈 선생님 3명(12/11 담임J, 12/11 담임K, 12/11 선생A)은 이번 엑셀의 수업 변경을 채팅으로도 당일 알림으로도 받지 않습니다.');
-    // 알림 없는 날만이라 막대는 파랑(줄은 보임)
-    expect(tellWarns(u.result)).toBe(false);
+    // 오늘(목) 알림이 목록에 있는 담임K는 앞서 안내된 분(따로 앞줄, 노랑). 화요일 알림만 받은 선생A·담임J는 지난날 알림이라 읽는 목록에
+    // 근거가 없어 사실 안내 줄(이름·날짜는 나옴)
+    const mine = u.confirm.split('\n').filter((x) => x.indexOf('• 받는 사람에서 끈') === 0);
+    expect(mine[0]).toContain('받는 사람에서 끈 선생님 1명(12/11 담임K)은 앞서 이 앱으로 수업 변경이 안내된 분인데,');
+    expect(mine[mine.length - 1]).toContain('받는 사람에서 끈 선생님 2명(12/11 담임J, 12/11 선생A)은 이번 엑셀의 수업 변경을 채팅으로도 당일 알림으로도 받지 않습니다.');
+    expect(tellWarns(u.result)).toBe(true);
     // 쓰기는 켠 선생B 금 알림 하나뿐(끈 분 알림은 건드리지 않음)
     expect(ids(u.plan.add)).toEqual([k('선생B', FRI)]);
     expect(u.plan.update).toEqual([]);
