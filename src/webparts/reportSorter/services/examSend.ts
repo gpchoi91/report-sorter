@@ -23,6 +23,19 @@ import { IBannerImage, IChannelRef, PostResult, postToChannel } from './enrollme
 import { attachmentId } from './teachers';
 import { IExamPerson, isExamTitle } from './examProctor';
 
+/** 결과를 모르게 끝난 받는 곳에서 채널 게시를 가리키는 값(R18C-1) */
+export const EXAM_CHANNEL_KEY = 'channel';
+
+/** 이 화면에서 결과를 모르게 끝난 받는 곳 하나(R18C-1) */
+export interface IExamUnsure {
+  /** 메일(소문자) 또는 EXAM_CHANNEL_KEY */
+  to: string;
+  /** 결과를 모르게 끝난 때(서버 ms). 이때부터 CLAIM_FRESH_MIN분 동안 건너뜀 */
+  at: number;
+  /** 지금 보내기(게시)였는지, 시험 날 아침 예약이었는지(다시 누를 때 할 일 안내가 다름, R18U-3) */
+  how: 'now' | 'morning';
+}
+
 /** 감독배정표를 올릴 채널 파일 폴더 안 하위 폴더 */
 export const EXAM_FOLDER = '감독배정표';
 
@@ -89,17 +102,34 @@ export class ExamSender {
   /**
    * 이 화면이 잡았거나(결과 모름 포함) 잡았을 수 있는데 아직 마무리·되돌리기를 확인하지 못한 줄(R16C-2).
    *  - 'idle': 새 일(act)은 하지 않음(되돌리기만 실패). 다시 보낼 때 '다른 화면이 바꾸는 중'으로 보고 건너뛰지 않는다(새 안내가 한 번 감)
-   *  - 'acted': 새 일을 했거나 했을 수 있음(보냈는지 모름·보냈는데 '보냄'으로 못 적음, R17C-1). 다시 누르면 두 번 갈 수 있어
-   *    예전처럼 15분 동안 건너뛴다(잡힌 줄로 막음)
+   *  - 'acted': 새 일을 했는지 모름(보냈는지·걸었는지 모름, R17C-1). 다시 누르면 두 번 갈 수 있어 예전처럼 15분 동안 건너뛴다(잡힌 줄로 막음).
+   *    새 일은 됐고 마무리만 못 한 줄은 'idle'로 둔다(R18C-3: 보낸 것은 확실)
    */
   private mine: { [id: string]: 'idle' | 'acted' } = {};
+  /**
+   * 이 화면에서 새 일(지금 보내기·새 예약·채널 게시)의 결과를 모르게 끝난 받는 곳(R18C-1). '날짜|받는 곳' → 그때(서버 ms)·어떤 일.
+   * 잡은 옛 예약이 없어도(그 날 처음 보내기 등) 같은 화면에서 다시 누르면 CLAIM_FRESH_MIN분 동안 건너뛴다(두 번 가지 않게)
+   */
+  private unsure: { [key: string]: IExamUnsure } = {};
+
+  /** 결과를 모르게 끝난 받는 곳을 적는다(R18C-1). to = 메일(대소문자 무시) 또는 EXAM_CHANNEL_KEY, at = 서버 시각(ms) */
+  public markUnsure(date: string, to: string, at: number, how: 'now' | 'morning'): void {
+    this.unsure[`${date}|${to.toLowerCase()}`] = { to: to.toLowerCase(), at, how };
+  }
+
+  /** 이 날 결과를 모르게 끝난 지 CLAIM_FRESH_MIN분이 지나지 않은 받는 곳(now = 서버 ms, R18C-1) */
+  public unsureOn(date: string, now: number): IExamUnsure[] {
+    return Object.keys(this.unsure)
+      .filter((k) => k.indexOf(`${date}|`) === 0 && now < this.unsure[k].at + CLAIM_FRESH_MIN * 60000)
+      .map((k) => this.unsure[k]);
+  }
 
   /** 이 화면이 잡았다 되돌리지 못했는데 새 일은 하지 않은 줄 id(R16C-2·R17C-1): 다시 보낼 때 건너뛰지 않는다 */
   public ownClaims(): string[] {
     return Object.keys(this.mine).filter((id) => this.mine[id] === 'idle');
   }
 
-  /** 이 화면이 잡고 새 일을 했거나 했을 수 있는데 마무리를 확인하지 못한 줄 id(R17C-1): 15분 동안 건너뛴다 */
+  /** 이 화면이 잡고 새 일을 했는지 모르는 줄 id(R17C-1·R18C-3): 15분 동안 건너뛴다 */
   public actedClaims(): string[] {
     return Object.keys(this.mine).filter((id) => this.mine[id] === 'acted');
   }
@@ -109,7 +139,7 @@ export class ExamSender {
     return Object.keys(this.mine);
   }
 
-  /** 잡은 줄에 새 일을 했거나 했을 수 있음(R17C-1). replaceOldRows가 act를 부른 뒤(결과 모름·성공) 표시한다 */
+  /** 잡은 줄에 새 일을 했는지 모름(R17C-1). replaceOldRows가 act가 결과 모름으로 끝났을 때 표시한다(R18C-3: 성공 뒤 마무리 실패는 표시 안 함) */
   public markActed(id: string): void {
     if (this.mine[id]) this.mine[id] = 'acted';
   }
@@ -144,7 +174,8 @@ export class ExamSender {
 
   /**
    * 옛 예약 잡기(R12C-5): 보냄 = 예 + 못 보냄 = CLAIM_MARK로 바꿔 흐름이 더는 집지 않게 한다. 읽은 판(If-Match)을 건다.
-   * 그사이 흐름이 고쳤으면(412) 다시 읽어, 흐름이 이미 보냈으면 'sent', 지워졌으면 'gone', 다른 화면이 잡고 있으면 'busy'(R14C-1),
+   * 그사이 흐름이 고쳤으면(412) 다시 읽어, 흐름이 이미 보냈으면 'sent', 3번 실패해 멈췄으면 'stuck'(R18C-2: 안 간 것이라 '먼저 보냄'이 아님),
+   * 지워졌으면 'gone', 다른 화면이 잡고 있으면 'busy'(R14C-1),
    * 아직 보내기 전이면(실패 한 번 적힘 등) 그 판으로 다시 잡는다.
    * 결과를 모르는 실패(5xx·끊김·시간 초과, R14C-1)는 잠깐 쉬고 다시 읽어: 판이 그대로면 닿지 않은 것이라 다시 잡고, 판이 바뀌어 잡힌 줄이면
    * 내가 잡은 것으로 보고 이어 간다. SharePoint가 첫 잡기를 늦게(다시 읽은 뒤) 적용하면 다시 잡기가 412가 되는데(R15C-1), 그때 잡힌 줄을
@@ -152,7 +183,7 @@ export class ExamSender {
    * 기억해 그 뒤의 412는 내용으로 판정한다(잡힌 줄이면 내 잡기). 판이 바뀌었는데 잡힌 줄이 아니면 내 늦은 잡기는 더는 적용될 수 없다(판이 다름).
    * 결과 모름만 이어져 못 잡으면 그 오류를 그대로 던진다(R15C-10: 412 '계속 바뀜'으로 말하지 않게)
    */
-  public async claim(x: IExamItem): Promise<'ok' | 'sent' | 'gone' | 'busy'> {
+  public async claim(x: IExamItem): Promise<'ok' | 'sent' | 'gone' | 'busy' | 'stuck'> {
     const { siteId, listId } = await this.list.list();
     const path = `/sites/${siteId}/lists/${listId}/items/${x.id}`;
     let cur: IExamItem = x;
@@ -197,6 +228,8 @@ export class ExamSender {
         }
         return 'busy';
       }
+      // 흐름이 3번 실패해 멈춘 줄(보냄 = 예 + 실패 표시, R18C-2)은 보낸 것이 아니다: '먼저 보냄'으로 세지 않게 따로 알린다(잡지는 않음)
+      if (stuckItem(again)) return 'stuck';
       if (again.sent) return 'sent';
       // 판이 바뀌었고 잡힌 줄이 아니다: 앞의 잡기(옛 판)는 더는 적용될 수 없다
       mayHave = false;
@@ -473,8 +506,16 @@ export interface IReplaceOutcome {
    * 두 번 가지 않게 act를 하지 않았다(그 화면의 새 안내가 감)
    */
   otherNew?: number;
-  /** act는 했는데 잡은 옛 예약을 지우거나 '보냄'으로 못 적음(기록에 '확인 필요'로 남고 다시 보내기에서 빠짐) */
+  /**
+   * act는 했는데(확실히 감·걸림) 잡은 옛 예약을 지우거나 '보냄'으로 못 적음(기록에 '확인 필요'로 남고 다시 보내기에서 빠짐).
+   * 보낸 것은 확실하니 같은 화면에서 다시 눌러도 '보냈는지 모름'으로 막지 않는다(R18C-3)
+   */
   unfinished: number;
+  /**
+   * 잡으려던 옛 예약이 그사이 흐름의 3번째 실패로 멈춘 줄(R18C-2). 보낸 것이 아니라 raced로 세지 않고 act를 이어 간다.
+   * 부른 쪽이 지금 보내기면 그 줄을 '보냄'으로 바꾸고(다시 보내기로 두 번 가지 않게), 아침 예약이면 그대로 둔다
+   */
+  stuck?: IExamItem[];
   /** act가 실패했는데 잡은 옛 예약을 되돌리지 못함(기록에 '확인 필요'로 남음) */
   unreleased: number;
   /**
@@ -495,7 +536,7 @@ export { outcomeUnknown };
  *  - act가 실패하면 잡은 옛 예약을 원래대로 되돌린다(예약을 잃지 않게). 시간 초과처럼 됐는지 모르는 실패면 verify로 확인하고,
  *    알 수 없으면 되돌리지 않고 '확인 필요'로 둔다(R13C-3: 두 번 가지 않게)
  *  - 잡기 전에 흐름이 옛 예약을 이미 보냈으면(raced) act를 하지 않는다(두 번 가지 않게). 잡은 다른 줄은 opts.racedDrop(기본: 바꿔 걸기)이면
- *    지우고, 아니면 되돌린다
+ *    지우고, 아니면 되돌린다. 흐름이 3번 실패해 멈춘 줄은 보낸 것이 아니라 raced가 아니다(stuck, R18C-2)
  *  - 잡기가 실패하면 act를 하지 않고 잡은 줄을 되돌린다(옛 예약 그대로)
  * 흐름은 판(If-Match)을 보지 않아, 흐름이 목록을 읽은 바로 뒤 보내는 몇 초 사이는 막을 수 없다
  */
@@ -515,7 +556,10 @@ export async function replaceOldRows(
 ): Promise<IReplaceOutcome> {
   const out: IReplaceOutcome = { ok: false, raced: 0, unfinished: 0, unreleased: 0, unknown: 0 };
   const held: IExamItem[] = [];
-  /** 잡은 줄에 새 일을 했거나 했을 수 있음(R17C-1: 같은 화면에서 다시 눌러도 15분 동안 건너뛰게) */
+  /**
+   * 잡은 줄에 새 일을 했는지 모름(R17C-1: 같은 화면에서 다시 눌러도 15분 동안 건너뛰게). act가 된 뒤 마무리만 못 한 줄(unfinished)은
+   * 표시하지 않는다(R18C-3: 보낸 것은 확실 — 'idle'로 남아 기록에 '확인 필요', 다시 누르면 새 안내·새 예약 한 벌로 이어 감)
+   */
   const acted = (): void => held.forEach((x) => s.markActed && s.markActed(x.id));
   const undo = async (drop: boolean): Promise<void> => {
     for (const x of held) {
@@ -528,7 +572,7 @@ export async function replaceOldRows(
     }
   };
   for (const x of rows) {
-    let r: 'ok' | 'sent' | 'gone' | 'busy';
+    let r: 'ok' | 'sent' | 'gone' | 'busy' | 'stuck';
     try {
       r = await s.claim(x);
     } catch (e) {
@@ -539,6 +583,7 @@ export async function replaceOldRows(
     }
     if (r === 'ok') held.push(x);
     else if (r === 'sent') out.raced++;
+    else if (r === 'stuck') out.stuck = (out.stuck || []).concat(x);
     else if (r === 'busy') out.busy = (out.busy || 0) + 1;
     else if (r === 'gone' && gone) {
       let other: boolean;
@@ -587,7 +632,6 @@ export async function replaceOldRows(
       return { ...out, error: e };
     }
   }
-  acted();
   for (const x of held) {
     try {
       if (done === 'delete') await s.remove(x.id);

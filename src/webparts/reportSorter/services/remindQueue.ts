@@ -109,9 +109,9 @@ export function toQueued(items: IRaw[], today?: string, keepSentOn?: string): IQ
 }
 
 /** 고치려던 알림을 그사이 흐름이 보냄(R13C-9) */
-export const UPDATE_SENT_MSG = "그사이 자동 보내기가 앞 알림을 보내 고치지 않았습니다. '다시 시도'하면 새 알림으로 겁니다.";
+export const UPDATE_SENT_MSG = "그사이 자동 보내기가 앞 알림을 보내 고치지 않았습니다. '못 건 알림 다시 걸기'를 누르면 새 알림으로 겁니다.";
 /** 고치려던 알림이 그사이 다른 화면에서 바뀜(아직 안 감, R13C-9) */
-export const UPDATE_CHANGED_MSG = "그사이 다른 화면에서 이 알림이 바뀌어 고치지 않았습니다(아직 가지 않았습니다). '다시 시도'해 주세요.";
+export const UPDATE_CHANGED_MSG = "그사이 다른 화면에서 이 알림이 바뀌어 고치지 않았습니다(아직 가지 않았습니다). '못 건 알림 다시 걸기'를 눌러 주세요.";
 /** 지우려던 알림을 지우지 못함(아직 갈 수 있음, R13C-1). 문장으로 따로 쓸 때 */
 export const REMOVE_KEPT_MSG = '그사이 바뀌어 지우지 못했습니다. 아직 갈 수 있으니 다시 지워 주세요';
 /**
@@ -123,6 +123,25 @@ export { KEPT_SHORT };
 
 /** 괄호 안에 넣을 까닭 글의 끝 마침표를 뗀다(R15U-4: '…주세요.).'처럼 문장부호가 겹치지 않게) */
 export const noEndDot = (t: string): string => (t || '').trim().replace(/[.。]+\s*$/, '');
+
+/** 못 건 알림 한 건(받는 분·날짜, 짧은 까닭 shortCause) */
+export interface IFailedRemind {
+  who: string;
+  cause: string;
+}
+
+/**
+ * 못 건 알림을 까닭별로 묶은 글(R18U-1). 같은 까닭은 한 번만 적어 앞 알림이 이미 간 분(다시 걸면 한 번 더 감)과 아직 안 간 분을
+ * 가려 읽게 한다: '학생1 12/17(목), 학생3 12/18(금): 그사이 자동 보내기가 … 겁니다. 학생2 12/17(목): 오류 502.'
+ * 까닭은 처음 나온 차례대로, 한 까닭에 이름은 max까지(넘으면 ' 외 n건')
+ */
+export function failedGroupText(list: IFailedRemind[], max = 10): string {
+  const causes: string[] = [];
+  list.forEach((x) => causes.indexOf(x.cause) < 0 && causes.push(x.cause));
+  return causes
+    .map((c) => `${allNames(list.filter((x) => x.cause === c).map((x) => x.who), '건', max)}: ${noEndDot(c)}.`)
+    .join(' ');
+}
 
 /**
  * 까닭 글의 짧은 판(R16U-5: teamPickErrorText와 같은 방법). 괄호 안에 넣어도 괄호·마침표가 겹치지 않는다.

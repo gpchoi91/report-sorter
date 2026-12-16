@@ -828,7 +828,8 @@ describe('R16U-6·R16F-7 당번 없는 날·수업 변경 글', () => {
   });
   it('수업 변경 못 건 알림도 10건까지, 까닭은 짧게', () => {
     const v = readSrc('components/ClassChangeView.tsx');
-    expect(v).toContain("못 건 알림 ${remindResult.failed.length}건: ${allNames(remindResult.failed, '건', 10)}");
-    expect(v).toContain('failed.push(`${name} ${dateLabel(d)} · ${shortCause(e)}`);');
+    // 18회차(R18U-1): 까닭별로 묶어 한 번만(동작 시험은 round18g1 failedGroupText)
+    expect(v).toContain("못 건 알림 ${remindResult.failed.length}건. ${failedGroupText(remindResult.failed, 10)}");
+    expect(v).toContain('failed.push({ who: `${name} ${dateLabel(d)}`, cause: shortCause(e) });');
   });
 });

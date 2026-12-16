@@ -22,8 +22,8 @@ import {
   partnerText,
   parseExamSheets
 } from '../services/examProctor';
-import { ExamSender, IExamItem, dueSoon, examBusy, examChannelStopText, examRowWho, examTargets } from '../services/examSend';
-import { IExamChannelRun, NAME_MAX, runExamSend } from '../services/examRun';
+import { EXAM_CHANNEL_KEY, ExamSender, IExamItem, dueSoon, examBusy, examChannelStopText, examRowWho, examTargets } from '../services/examSend';
+import { IExamChannelRun, IExamSelfSkip, NAME_MAX, runExamSend, selfSkipText } from '../services/examRun';
 import { dataImageTag, fitDataUrl } from '../services/chatImage';
 import { IBannerImage, announcementBody, askChannelConsent, prepareBannerImage } from '../services/enrollment';
 import { attachmentId } from '../services/teachers';
@@ -284,15 +284,29 @@ export function ExamView(props: IProps): React.ReactElement {
     const busyAll = examBusy(dayItems, serverNowOf(graph), sender.ownClaims()).rows.filter((x) =>
       x.channel ? chWhen !== 'none' : personal !== 'none' && targetMails.indexOf(x.to.toLowerCase()) >= 0
     );
-    // R17C-1: 앞서 이 화면이 보냈는지(걸었는지) 모르는 줄은 따로 알린다(15분 동안 건너뜀)
+    // R17C-1·R18C-1: 앞서 이 화면이 보냈는지(걸었는지) 모르는 곳은 따로 알린다(15분 동안 건너뜀). 잡은 옛 예약이 없던 곳(결과 모름만 기억)도 넣고,
+    // 한 일(지금 보내기·아침 예약·채널 게시)마다 할 일을 다르게 적는다(R18U-3)
     const acted = sender.actedClaims();
-    const selfHere = busyAll.filter((x) => acted.indexOf(x.id) >= 0);
-    const busyHere = busyAll.filter((x) => acted.indexOf(x.id) < 0);
+    const unsureHere = sender
+      .unsureOn(date, serverNowOf(graph).getTime())
+      .filter((u) => (u.to === EXAM_CHANNEL_KEY ? chWhen !== 'none' : personal !== 'none' && targetMails.indexOf(u.to) >= 0));
+    const unsureTo = (x: IExamItem): boolean => unsureHere.some((u) => (x.channel ? u.to === EXAM_CHANNEL_KEY : u.to === x.to.toLowerCase()));
+    const selfHere = busyAll.filter((x) => acted.indexOf(x.id) >= 0 && !unsureTo(x));
+    const busyHere = busyAll.filter((x) => acted.indexOf(x.id) < 0 && !unsureTo(x));
+    const selfList: IExamSelfSkip[] = unsureHere
+      .map((u): IExamSelfSkip =>
+        u.to === EXAM_CHANNEL_KEY ? { name: '채널 게시', channel: true, how: u.how } : { name: examRowWho({ channel: false, to: u.to }, teachers), channel: false, how: u.how }
+      )
+      .concat(
+        selfHere
+          .filter((x, i) => selfHere.findIndex((y) => y.channel === x.channel && y.to.toLowerCase() === x.to.toLowerCase()) === i)
+          .map((x) => ({ name: examRowWho(x, teachers), channel: x.channel, how: 'now' as const }))
+      );
     const skew = clockSkewOf(graph);
     // 옛 예약 가운데 이번에 잡아 바꿀 줄(R12C-5): 바꿔 걸기면 받는 분·채널의 보내기 전 줄 모두, 아니면 지금 보내기가 대신할 곧 갈 줄만
     const nowMails = targets.filter((x) => !!x.t).map((x) => x.t!.email.toLowerCase());
     const oldOf = (mail?: string): IExamItem[] => old.filter((x) => (mail ? !x.channel && x.to.toLowerCase() === mail : x.channel));
-        const dueN = replaceOld
+    const dueN = replaceOld
       ? 0
       : (personal === 'now' ? old.filter((x) => !x.channel && nowMails.indexOf(x.to.toLowerCase()) >= 0 && dueSoon(x, serverNowOf(graph))).length : 0) +
         (chWhen === 'now' ? oldOf().filter((x) => dueSoon(x, serverNowOf(graph))).length : 0);
@@ -316,9 +330,9 @@ export function ExamView(props: IProps): React.ReactElement {
         (busyHere.length
           ? `\n• 다른 화면이 바꾸는 중인 예약 ${busyHere.length}건(${allNames(busyHere.map((x) => examRowWho(x, teachers)), '건', NAME_MAX)})은 두 번 가지 않게 이번에 보내거나 걸지 않습니다.`
           : '') +
-        (selfHere.length
-          ? `\n• 앞서 이 화면에서 보냈는지(걸었는지) 확인하지 못한 예약 ${selfHere.length}건(${allNames(selfHere.map((x) => examRowWho(x, teachers)), '건', NAME_MAX)})은 두 번 가지 않게 이번에 보내거나 걸지 않습니다.`
-          : '') +
+        selfSkipText(selfList, undefined, false)
+          .map((t) => `\n• ${t}`)
+          .join('') +
         (old.length
           ? replaceOld
             ? `\n• 이 날 이미 걸어 둔 감독 예약 ${old.length}건(보내기 전)은 새로 건 뒤에 지웁니다.` +

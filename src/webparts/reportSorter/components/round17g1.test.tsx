@@ -288,7 +288,10 @@ describe('R17C-3 시험 감독 확인 뒤 일: 두 화면이 확인 창을 함�
       markSentNow: (id, n, e, m) => B.markSentNow(id, n, e, m),
       markActed: (id) => B.markActed(id),
       add: (f, t, b) => B.add(f, t, b),
-      cancel: (id, e, x) => B.cancel(id, e, x)
+      cancel: (id, e, x) => B.cancel(id, e, x),
+      // 18회차(R18C-1): 결과를 모르게 끝난 받는 곳 기억
+      markUnsure: (dt, to, at, how) => B.markUnsure(dt, to, at, how),
+      unsureOn: (dt, at) => B.unsureOn(dt, at)
     };
     const rb = await press(bSender, [], { personal: 'morning', first: firstB });
     expect(rb.text).toContain('확인 창을 보는 사이 다른 화면이 새 안내를 건 곳(가나)');
@@ -365,12 +368,15 @@ describe("R17C-1 같은 화면에서 다시 눌러도 '보냈는지 모름'이�
     expect(A.actedClaims()).toEqual(['1']);
     const r2 = await press(A, chats);
     expect(chats).toEqual(['id-a']);
-    expect(r2.text).toContain('앞서 이 화면에서 보냈는지(걸었는지) 확인하지 못한 곳(가나)은 두 번 가지 않게 이번에 보내거나 걸지 않았습니다');
+    // 18회차(R18U-3): 한 일마다 안내를 나눔(개인 지금 보내기는 받는 분께 확인)
+    expect(r2.text).toContain('앞서 이 화면에서 보냈는지 확인하지 못한 분(가나)께는 두 번 가지 않게 이번에 보내거나 걸지 않았습니다');
     expect(r2.text).toContain('받는 분께 받았는지 먼저 확인하고');
     expect(r2.text).not.toContain('다른 화면이 같은 옛 예약을 바꾸는 중');
   });
 
-  it("보냈는데 옛 예약을 '보냄'으로 못 적음 → 같은 화면에서 다시 보내기: 채팅 한 번", async () => {
+  // 18회차(R18C-3): 보낸 것은 확실하고 옛 예약 정리만 못 한 경우는 '보냈는지 모름'으로 막지 않는다(첫 결과가 '보냈습니다'에 넣은 분을
+  // 다음 누름에서 '보냈는지 모름'이라 하지 않게). 다시 누르면 다른 받은 분들처럼 다시 감
+  it("보냈는데 옛 예약을 '보냄'으로 못 적음 → '옛 예약 정리만 못 한 곳'으로 알리고, 같은 화면에서 다시 누르면 막지 않음", async () => {
     const s = useList();
     s.add('1', { Title: EXAM });
     const A = s.sender();
@@ -383,8 +389,12 @@ describe("R17C-1 같은 화면에서 다시 눌러도 '보냈는지 모름'이�
       }
     });
     expect(s.items['1'].fields.SendError).toBe(CLAIM_MARK);
-    await press(A, chats);
-    expect(chats).toEqual(['id-a']);
+    expect(A.actedClaims()).toEqual([]);
+    const r2 = await press(A, chats);
+    expect(chats).toEqual(['id-a', 'id-a']);
+    expect(r2.text).not.toContain('확인하지 못한');
+    // 남은 잡힌 줄은 그대로 '확인 필요'(자동으로 가지 않음)
+    expect(s.items['1'].fields.SendError).toBe(CLAIM_MARK);
   });
 
   it('채널 지금 게시가 들어간 뒤 504 → 같은 화면에서 다시: 게시 한 번', async () => {
@@ -406,7 +416,8 @@ describe("R17C-1 같은 화면에서 다시 눌러도 '보냈는지 모름'이�
     await press(A, [], { personal: 'none', chWhen: 'now', channel: ch() });
     const r2 = await press(A, [], { personal: 'none', chWhen: 'now', channel: ch() });
     expect(posts).toHaveLength(1);
-    expect(r2.text).toContain('앞서 이 화면에서 보냈는지(걸었는지) 확인하지 못한 곳(채널 게시)');
+    // 18회차(R18U-3): 채널은 채널과 기록을 확인
+    expect(r2.text).toContain('앞서 이 화면에서 채널 게시가 올라갔는지 확인하지 못해 두 번 올라가지 않게 이번 채널 게시는 하지 않았습니다. 채널과 아래');
   });
 
   it('잡기 결과 모름 뒤 되돌리지 못했고 새 일은 하지 않음 → 같은 화면에서 다시 누르면 한 번 감(예전처럼 막지 않음)', async () => {
