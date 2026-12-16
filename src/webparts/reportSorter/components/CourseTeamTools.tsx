@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { DefaultButton, Dialog, DialogFooter, Dropdown, IButton, IDropdownStyles, MessageBar, MessageBarType, PrimaryButton, Spinner, TextField } from '@fluentui/react';
+import { DefaultButton, Dialog, DialogFooter, Dropdown, IButton, IDropdown, IDropdownStyles, MessageBar, MessageBarType, PrimaryButton, Spinner, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { Graph } from '../services/graph';
 import { audit } from '../services/audit';
@@ -12,7 +12,7 @@ import {
   TEAM_ADMIN_COPY_LABEL,
   TEAM_CONSENT_RETRY_LABEL,
   TEAM_MEMBER_SCOPES,
-  TeamReadError,
+  TEAM_REREAD_LABEL,
   addTeamMembers,
   listClassTeams,
   planAdd,
@@ -22,7 +22,8 @@ import {
   teamAdminText,
   teamErrorActions,
   teamErrorText,
-  teamMemberMails
+  teamMemberMails,
+  teamPickError
 } from '../services/teamMembers';
 import { latestNoStudentTeamIds } from '../services/noStudentGroups';
 import { ExternalButton, ExternalLink } from './ExternalLink';
@@ -69,7 +70,9 @@ export function GroupChatButtons(props: { emails: (string | undefined)[]; me?: s
 
 /**
  * '관리자에게 보낼 글 복사'(R14U-2): 창 안 글은 짧게 두고, 관리자에게 전할 Entra 경로·클라이언트 ID·두 권한 이름은 이 글로 복사한다.
- * 복사 결과는 role=status로 알리고(화면 읽기), 복사가 막히면 글을 보여 직접 골라 복사하게 한다
+ * 복사 결과는 role=status로 알리고(화면 읽기), 복사가 막히면 글을 보여 직접 골라 복사하게 한다.
+ * 오류 막대(role=alert) 안에 두지 않고 막대 바로 아래에 둔다(알림 안 알림으로 두 번 읽히지 않게). 오류 글이 바뀌면 key로 새로 그려
+ * 앞 오류에서 복사한 결과가 남지 않게 한다(R15U-3)
  */
 export function AdminRequestCopy(): React.ReactElement {
   const [copied, setCopied] = React.useState<boolean | undefined>();
@@ -145,13 +148,18 @@ export function TeamAddButton(props: {
   const [plan, setPlan] = React.useState<IAddPlan | undefined>();
   const [loading, setLoading] = React.useState<string | undefined>();
   const [err, setErr] = React.useState<string | undefined>();
-  /** 오류 막대의 단추(권한 확인 다시·관리자에게 보낼 글 복사, R14U-2·R14U-5) */
-  const [errActs, setErrActs] = React.useState<{ retry: boolean; copy: boolean }>({ retry: false, copy: false });
+  /** 오류 막대의 단추(권한 확인 다시·관리자에게 보낼 글 복사, R14U-2·R14U-5, 고른 팀 다시 읽기 R15U-2) */
+  const [errActs, setErrActs] = React.useState<{ retry: boolean; copy: boolean; reread?: boolean }>({ retry: false, copy: false });
   const [busy, setBusy] = React.useState<number | undefined>();
   const [result, setResult] = React.useState<IAddResult | undefined>();
   const alive = React.useRef(true);
   const req = React.useRef(0);
   const closeBtn = React.useRef<IButton>(null);
+  /** 다시 하기 단추를 누른 뒤 포커스 옮길 곳(R15U-3): 읽는 동안 Spinner, 끝나면 새 오류 막대의 첫 단추·팀 고르기 칸·닫기 */
+  const refocus = React.useRef(false);
+  const spinBox = React.useRef<HTMLDivElement>(null);
+  const errBox = React.useRef<HTMLDivElement>(null);
+  const dropRef = React.useRef<IDropdown>(null);
   React.useEffect(
     () => () => {
       alive.current = false;
@@ -167,6 +175,24 @@ export function TeamAddButton(props: {
   React.useEffect(() => {
     if (result && closeBtn.current) closeBtn.current.focus();
   }, [result]);
+  // 다시 하기를 누르면 그 단추가 든 막대가 사라진다: 포커스를 body로 잃지 않게 읽는 동안은 Spinner, 끝나면 다음 할 곳으로(R15U-3)
+  React.useEffect(() => {
+    if (!refocus.current) return;
+    if (loading) {
+      if (spinBox.current) spinBox.current.focus();
+      return;
+    }
+    refocus.current = false;
+    const errBtn = errBox.current ? (errBox.current.querySelector('button:not([disabled])') as HTMLButtonElement | null) : null;
+    if (errBtn) errBtn.focus();
+    else if (dropRef.current) dropRef.current.focus();
+    else if (closeBtn.current) closeBtn.current.focus();
+  });
+  /** 다시 하기 단추: 포커스를 옮길 표시를 하고 fn */
+  const again = (fn: () => void): void => {
+    refocus.current = true;
+    fn();
+  };
 
   /**
    * 팀 목록 읽기. 막힌 팀은 앱을 열 때 목록에 설정 파일을 다시 읽은 최신 목록까지 더해 거른다
@@ -227,7 +253,11 @@ export function TeamAddButton(props: {
         if (alive.current && my === req.current) setPlan(planAdd(props.emails, m, props.gone));
       })
       .catch((e) => {
-        if (alive.current && my === req.current) fail(e);
+        if (!alive.current || my !== req.current) return;
+        // 잠시 오류면 해요체 글과 '다시 읽기'(같은 팀을 다시 골라도 Dropdown이 부르지 않음, R15U-2). 권한 문제는 다른 오류와 같게
+        const v = teamPickError(e);
+        setErr(v.text);
+        setErrActs(v.actions);
       })
       .then(() => {
         if (alive.current && my === req.current) setLoading(undefined);
@@ -254,7 +284,8 @@ export function TeamAddButton(props: {
         if (!alive.current || my !== req.current) return;
         // 넣기 직전 확인에서 수업 팀이 아니거나 막힌(보관한) 팀으로 나오면: 그 팀을 고르기 칸에서 빼고 고른 것을 비운다
         // (같은 팀이 고른 채 남아 'M명 넣기'를 눌러도 같은 오류만 되풀이되지 않게, R13U-10). 잠시 읽기 오류(TeamReadError)는 그대로 둠
-        const notClass = !(e instanceof TeamReadError) && !!e && (e as { notClassTeam?: boolean }).notClassTeam === true;
+        // 표시로 판정(instanceof 대신, R15C-8): TeamReadError는 teamRead 표시만 있고 notClassTeam은 없다
+        const notClass = !!e && (e as { notClassTeam?: boolean }).notClassTeam === true && (e as { teamRead?: boolean }).teamRead !== true;
         if (notClass && teamId) {
           const gone = teamId;
           setTeams((list) => (list ? list.filter((t) => t.id !== gone) : list));
@@ -305,6 +336,7 @@ export function TeamAddButton(props: {
               {CLASS_TEAM_NOTE}
             </p>
             <Dropdown
+              componentRef={dropRef}
               label="내가 소유자인 수업 팀"
               placeholder="팀을 고르세요"
               options={teams.map((t) => ({ key: t.id, text: t.displayName }))}
@@ -334,12 +366,17 @@ export function TeamAddButton(props: {
           <MessageBar
             messageBarType={MessageBarType.warning}
             isMultiline
-            actions={<DefaultButton text="다시 확인" disabled={busy !== undefined || !!loading} onClick={() => loadTeams(true)} />}
+            actions={<DefaultButton text="다시 확인" disabled={busy !== undefined || !!loading} onClick={() => again(() => loadTeams(true))} />}
           >
             {`잠시 오류로 수업 팀인지 확인하지 못한 팀이 ${unknown}개 있어요. 그 팀에 넣으려면 '다시 확인'을 눌러 주세요.`}
           </MessageBar>
         )}
-        {loading && <Spinner label={loading} style={{ marginTop: 12 }} />}
+        {loading && (
+          // 다시 하기를 누른 뒤 포커스를 받는 자리(R15U-3). 글은 Spinner가 role=status로 알린다
+          <div ref={spinBox} tabIndex={-1} data-loading-box="1" style={{ outline: 'none' }}>
+            <Spinner label={loading} style={{ marginTop: 12 }} />
+          </div>
+        )}
         {plan && (
           <div role="status" data-plan-line="1">
             {team && (
@@ -356,7 +393,6 @@ export function TeamAddButton(props: {
           <MessageBar messageBarType={ok ? MessageBarType.success : MessageBarType.warning} isMultiline>
             {resultLine(result)}
             {result.stopped && !result.ok && <div>{teamAdminText()}</div>}
-            {result.stopped && !result.ok && <AdminRequestCopy />}
             {result.stopped && result.ok > 0 && (
               <div data-resume="1">
                 남은 학생은 잠시 뒤 이 창을 다시 열어 같은 팀을 고르면 이어서 넣을 수 있어요(이미 넣은 학생은 &apos;이미 있음&apos;으로 세요). 계속 안 되면 관리자에게 알려 주세요.
@@ -370,20 +406,28 @@ export function TeamAddButton(props: {
             )}
           </MessageBar>
         )}
+        {/* 복사 단추는 결과 막대 밖, 바로 아래(R15U-3) */}
+        {result && result.stopped && !result.ok && <AdminRequestCopy key="result" />}
         {err && (
-          <MessageBar
-            messageBarType={MessageBarType.error}
-            isMultiline
-            actions={
-              // 권한 확인 창을 처음 닫았거나 연결이 끊김: 창 뒤 페이지 단추를 찾지 않고 여기서 바로 다시(R14U-5). 두 번 닫아 멈춘 뒤에는 없음
-              errActs.retry ? (
-                <DefaultButton text={TEAM_CONSENT_RETRY_LABEL} disabled={!!loading || busy !== undefined} onClick={() => loadTeams(false)} />
-              ) : undefined
-            }
-          >
-            {err}
-            {errActs.copy && <AdminRequestCopy />}
-          </MessageBar>
+          <div ref={errBox} data-err-box="1">
+            <MessageBar
+              messageBarType={MessageBarType.error}
+              isMultiline
+              actions={
+                // 권한 확인 창을 처음 닫았거나 연결이 끊기거나 팝업이 막힘: 창 뒤 페이지 단추를 찾지 않고 여기서 바로 다시(R14U-5·R15U-1).
+                // 두 번 닫아 멈춘 뒤에는 없음. 고른 팀 구성원 읽기가 잠시 실패하면 '다시 읽기'(R15U-2)
+                errActs.retry ? (
+                  <DefaultButton text={TEAM_CONSENT_RETRY_LABEL} disabled={!!loading || busy !== undefined} onClick={() => again(() => loadTeams(false))} />
+                ) : errActs.reread && teamId ? (
+                  <DefaultButton text={TEAM_REREAD_LABEL} disabled={!!loading || busy !== undefined} onClick={() => again(() => pick(teamId))} />
+                ) : undefined
+              }
+            >
+              {err}
+            </MessageBar>
+            {/* 오류 막대(role=alert) 밖에 두고, 오류 글이 바뀌면 새로 그린다(앞 오류의 '복사했어요'가 남지 않게, R15U-3) */}
+            {errActs.copy && <AdminRequestCopy key={err} />}
+          </div>
         )}
         <DialogFooter styles={dialogFooterStyles}>
           {!result && !nothing && <PrimaryButton key="add" text={plan ? `${m}명 넣기` : '넣기'} disabled={!canAdd} onClick={add} />}

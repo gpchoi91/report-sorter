@@ -31,7 +31,7 @@ import {
 } from '../services/config';
 import { Graph, IChatAttachment, friendlyError, isStatus } from '../services/graph';
 import { IQueued, RemindQueue } from '../services/remindQueue';
-import { shortName } from '../services/classify';
+import { allNames, shortName } from '../services/classify';
 import { ACCOUNTS_LOADING_MSG, denyMessage, managerDenyMsg, HOMONYM_CELL_MSG, ambiguousName, appHomonyms, homonymEmail, homonymKnown, homonymMissingMsg, nameBase, nameKey, nameParen, sharedEmails } from '../services/names';
 import { loadWorkbook, sheetToRows } from '../services/excelSplit';
 import { useSchoolAccounts } from './useSchoolAccounts';
@@ -105,7 +105,7 @@ const scrollToQueue = (): void => {
  * (옆의 '못 건 알림 다시 걸기'가 이 줄을 다시 거는 것처럼 읽히지 않게)
  */
 export function notRemovedText(list: string[]): string {
-  return `이번 엑셀에서 빠졌지만 지우지 못한 알림 ${list.length}건(아직 갈 수 있음): ${list.join(', ')}. 아래 ‘📬 예약된 당일 알림’에서 지워 주세요.`;
+  return `이번 엑셀에서 빠졌지만 지우지 못한 알림 ${list.length}건(아직 갈 수 있음): ${allNames(list, '건', 10)}. 아래 ‘📬 예약된 당일 알림’에서 지워 주세요.`;
 }
 
 const GROUPS: { key: Role; label: string; desc: string }[] = [

@@ -34,10 +34,13 @@ const isDefault = (id: string): boolean => ALWAYS_BLOCKED_TEAMS.some((d) => d.to
 
 const GROUP_ID_RE = /[?&]groupId=([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i;
 const TENANT_ID_RE = /[?&]tenantId=([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i;
+const ANY_ID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 
 /**
  * 칸에 붙여 넣은 글에서 팀 id 뽑기(R12U-12·R13U-5): 팀즈 '팀 링크 가져오기' 주소를 통째로 붙여도 groupId= 뒤 값만 쓴다
- * (같은 주소의 tenantId= 값은 학교(테넌트) id라 팀이 아님, R13F-7). 주소가 아니면 앞뒤 공백만 뗀 그대로
+ * (같은 주소의 tenantId= 값은 학교(테넌트) id라 팀이 아님, R13F-7).
+ * groupId=가 없으면(Teams 관리 센터 › 팀 › 팀 관리 주소 …/teams/manage/{id} 등, R15F-4) tenantId= 값을 뺀 id 모양이 정확히 하나일 때 그것을 쓴다.
+ * 둘 이상이거나 없으면 앞뒤 공백만 뗀 그대로(칸이 '팀 id 모양이 아님'으로 알림)
  */
 export function teamIdFromText(v: string): string {
   let t = String(v || '');
@@ -47,7 +50,16 @@ export function teamIdFromText(v: string): string {
     /* 깨진 % 글자는 그대로 */
   }
   const m = GROUP_ID_RE.exec(t);
-  return m ? m[1] : t.trim();
+  if (m) return m[1];
+  const tenant = TENANT_ID_RE.exec(t);
+  const ids = (t.match(ANY_ID_RE) || []).map((x) => x.toLowerCase()).filter((x) => !tenant || x !== tenant[1].toLowerCase());
+  const uniq = ids.filter((x, i) => ids.indexOf(x) === i);
+  if (uniq.length === 1) {
+    // 원래 대소문자 그대로 돌려준다(붙여 넣은 글 안의 그 id)
+    const at = t.toLowerCase().indexOf(uniq[0]);
+    return t.slice(at, at + uniq[0].length);
+  }
+  return t.trim();
 }
 
 /** 붙여 넣은 팀 링크의 tenantId= 값(없으면 undefined) */
@@ -67,7 +79,7 @@ export function teamIdError(id: string, touched: boolean): string | undefined {
   const t = id.trim();
   if (!t || isTeamId(t)) return undefined;
   if (!touched && t.length <= 36) return undefined;
-  return "팀 id 모양(8-4-4-4-12자리)이 아닙니다. 팀즈 '팀 링크 가져오기' 주소를 통째로 붙여 넣어도 됩니다";
+  return "팀 id 모양(8-4-4-4-12자리)이 아닙니다. 팀즈 '팀 링크 가져오기' 주소나 Teams 관리 센터의 팀 주소를 통째로 붙여 넣어도 됩니다";
 }
 
 /** 더하기 전 확인 결과(R13F-7): 실제 팀(그룹)인지 읽어 본다 */
@@ -198,6 +210,7 @@ export function AdminNoStudentTeams(props: { graph: Graph; data: IAppData; onSet
       </p>
       <p className={styles.muted}>
         팀 이름이 아니라 팀 id로 막으므로 이름이 바뀌어도 막힙니다. 팀즈에서 팀 이름 옆 … › &apos;팀 링크 가져오기&apos;로 복사한 주소를 아래 칸에 그대로 붙여 넣으면 groupId= 뒤 값을 씁니다.
+        관리자가 구성원이 아닌 팀은 Teams 관리 센터 › 팀 › 팀 관리에서 그 팀을 연 주소를 통째로 붙여 넣어도 됩니다(주소 끝의 팀 id를 씀).
       </p>
       <div className={styles.tableWrap}>
         <table className={styles.table}>

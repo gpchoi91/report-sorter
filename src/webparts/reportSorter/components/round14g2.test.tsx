@@ -176,7 +176,7 @@ describe('R14U-1·R14C-8 점검 표: 이 계정 기준, 동의 아닌 실패는 
     expect(body()).not.toContain('✅ 있음');
     const note = document.body.querySelector('[data-entra-status]') as HTMLElement;
     expect(note.textContent).toContain('지금 로그인한 계정 기준');
-    expect(note.textContent).toContain("'상태' 칸이 '…에 대해 부여됨'");
+    expect(note.textContent).toContain('‘상태’ 칸이 ‘…에 대해 부여됨’');
     expect(note.textContent).toContain('자기만 동의했으면');
     expect(note.textContent).toContain('API 사용 권한');
   });

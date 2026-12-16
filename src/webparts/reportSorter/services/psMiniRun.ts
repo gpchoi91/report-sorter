@@ -458,7 +458,7 @@ export class PsError extends Error {
   public readonly isPsError: boolean = true;
   public constructor(message?: string) {
     super(message);
-    // ES5로 빌드하면 Error를 이어받은 클래스의 instanceof가 깨지므로 프로토타입을 다시 잇는다(heft 빌드)
+    // ES5로 빌드하면 Error를 이어받은 클래스의 instanceof가 깨지므로 프로토타입을 다시 잇는다(heft 빌드·jest, R15C-8)
     Object.setPrototypeOf(this, PsError.prototype);
   }
 }

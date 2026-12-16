@@ -90,7 +90,7 @@ export function RemindQueueView(props: {
     setDone({
       ok: !failed.length && !sentBefore,
       text: failed.length
-        ? `${n}건을 지웠습니다.${sentNote} 지우지 못한 알림(아직 갈 수 있음): ${failed.join(', ')}. 목록을 다시 읽었으니 다시 골라 지워 주세요.`
+        ? `${n}건을 지웠습니다.${sentNote} 지우지 못한 알림(아직 갈 수 있음): ${allNames(failed, '건', 10)}. 목록을 다시 읽었으니 다시 골라 지워 주세요.`
         : `${n}건을 지웠습니다.${sentNote}`
     });
     load();

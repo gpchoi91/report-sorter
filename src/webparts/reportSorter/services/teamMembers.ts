@@ -111,6 +111,8 @@ export class NotClassTeamError extends Error {
   constructor() {
     super(`이 팀에는 학생을 넣지 않았어요. ${CLASS_TEAM_NOTE} 학교 전체 팀이나 관리자가 막은 팀에는 넣을 수 없어요.`);
     this.name = 'NotClassTeamError';
+    // es5(SPFx·jest)에서도 instanceof가 맞게(다른 Error 하위 클래스와 같이, R15C-8)
+    Object.setPrototypeOf(this, NotClassTeamError.prototype);
   }
 }
 
@@ -145,11 +147,12 @@ export async function listClassTeams(graph: G, myId: string, blocked: readonly s
 /** 보관한 팀이라 넣지 않았을 때(R12U-15) */
 export class ArchivedTeamError extends Error {
   public readonly notClassTeam = true;
-  /** 보관한 팀(화면이 instanceof 없이 가리게: 컴파일 대상 es5에서는 Error 하위 클래스 instanceof가 늘 거짓) */
+  /** 보관한 팀(화면은 instanceof 대신 이 표시로 가린다. setPrototypeOf로 instanceof도 맞지만 표시 하나로 판정, R15C-8) */
   public readonly archivedTeam = true;
   constructor() {
     super("보관한 팀이라 구성원을 넣을 수 없어요. 팀즈에서 팀 보관을 풀거나 다른 수업 팀을 골라 주세요.");
     this.name = 'ArchivedTeamError';
+    Object.setPrototypeOf(this, ArchivedTeamError.prototype);
   }
 }
 
@@ -162,6 +165,7 @@ export class TeamReadError extends Error {
   constructor(cause: unknown) {
     super(`팀이 수업 팀인지 잠시 확인하지 못해 넣지 않았어요. 잠시 뒤 다시 눌러 주세요. (${friendlyError(cause)})`);
     this.name = 'TeamReadError';
+    Object.setPrototypeOf(this, TeamReadError.prototype);
   }
 }
 
@@ -288,7 +292,7 @@ export function teamAdminRequest(clientId?: string): string {
   return (
     "편의 기능 웹 버전의 '팀에 구성원 넣기'를 쓰려면 학교 관리자 동의가 필요해요. " +
     `${entraAppWhere(clientId, true)}에서 Microsoft Graph 위임 권한 ${TEAM_MEMBER_PERM_NAMES}(없으면 '권한 추가')에 '관리자 동의 허용'을 눌러 주세요. ` +
-    `${TEAM_MEMBER_PERM}은 선생님이 직접 동의할 수 없는 권한이고, 창이 두 권한을 함께 받으므로 둘 다 동의해야 해요. ` +
+    `${TEAM_MEMBER_PERM}은 선생님이 직접 동의할 수 없는 권한이고, 앱의 권한 확인 창이 두 권한을 함께 받으므로 둘 다 동의해야 해요. ` +
     "동의한 뒤 같은 화면의 '상태' 칸이 '…에 대해 부여됨'(학교 전체 동의)인지 확인해 주세요."
   );
 }
@@ -347,12 +351,56 @@ export function teamAdminText(): string {
   );
 }
 
+/**
+ * 권한 확인 창이 팝업 차단에 막혔을 때(팀 넣기 창 안 해요체 판, R15U-1. 채널 쪽 글은 web/auth scopePopupBlockedText).
+ * '같은 단추'(창 뒤 페이지의 '팀에 구성원 넣기')가 아니라 창 안 '권한 확인 다시'를 가리킨다(누르는 순간 창을 띄우므로 허용 뒤 바로 됨).
+ * inTeams: 팀즈가 창을 띄우는 판(브라우저 팝업 이야기 없이)
+ */
+export function teamPopupBlockedText(inTeams: boolean): string {
+  return inTeams
+    ? `팀즈가 권한 확인 창을 띄우지 못했어요. 아래 '${TEAM_CONSENT_RETRY_LABEL}'를 눌러 주세요. 계속되면 팀즈를 완전히 닫았다 다시 열어 주세요.`
+    : `권한 확인 창이 팝업 차단에 막혔어요. 주소창 오른쪽에서 이 사이트의 팝업을 허용한 뒤 아래 '${TEAM_CONSENT_RETRY_LABEL}'를 눌러 주세요.`;
+}
+
+/** 팀을 고른 뒤 구성원 읽기가 잠시 실패했을 때 창 안 다시 단추(R15U-2) */
+export const TEAM_REREAD_LABEL = '다시 읽기';
+
+/**
+ * 팀 구성원 읽기가 잠시 실패했을 때 창 안 글(해요체, R15U-2). 까닭은 짧게 괄호 하나로만(합니다체 friendlyError 문장을 겹쳐 넣지 않게):
+ * 상태 번호가 있으면 '(오류 502)', 연결 끊김·시간 초과는 '(연결이 끊겼거나 응답이 늦음)', 요청이 많아 막힘(429·503·504)은 1~2분 뒤
+ */
+export function teamPickErrorText(e: unknown): string {
+  const err = (e || {}) as { status?: number; code?: string };
+  const st = typeof err.status === 'number' ? err.status : undefined;
+  const again = `아래 '${TEAM_REREAD_LABEL}'를 눌러 주세요.`;
+  if (st === 429 || st === 503 || st === 504) return `요청이 많아 Microsoft가 팀 구성원 읽기를 잠시 막았어요. 1~2분 뒤 ${again} (오류 ${st})`;
+  const why =
+    st && st > 0 ? `오류 ${st}` : st === 0 || err.code === 'timeout' || err.code === 'network' ? '연결이 끊겼거나 응답이 늦음' : friendlyError(e).replace(/\.\s*$/, '');
+  return `팀 구성원을 읽지 못했어요. 잠시 뒤 ${again} (${why})`;
+}
+
 /** 권한을 확인하다 인터넷 연결이 끊겼을 때(팀 넣기 창 안 해요체 판, R14U-2. 채널 쪽 글은 scopeConsent CONSENT_NETWORK_TEXT) */
 export const TEAM_CONSENT_NETWORK_TEXT = `인터넷 연결이 끊겨 권한을 확인하지 못했어요. 연결을 확인한 뒤 아래 '${TEAM_CONSENT_RETRY_LABEL}'를 눌러 주세요.`;
 
-/** 웹 버전 동의 처리(services/scopeConsent)가 팀 넣기 권한 문제로 멈춘 오류인지 */
+/** 권한 확인 창이 팝업 차단에 막힌 오류인지(팀 넣기 묶음, 멈춤이 아님, R15U-1) */
+function isConsentBlocked(e: unknown): boolean {
+  return !!e && (e as { consentKind?: string }).consentKind === 'blocked';
+}
+
+/**
+ * 웹 버전 동의 처리(services/scopeConsent)가 팀 넣기 권한 문제로 멈춘 오류인지.
+ * 팝업 차단(blocked)은 권한 문제가 아니라 창을 못 띄운 것이라 넣지 않는다(넣기 중이면 '권한 없음'으로 세지 않게, R15U-1)
+ */
 function isTeamConsentStop(e: unknown): boolean {
-  return !!e && (e as { consentGroup?: string }).consentGroup === 'teamMember';
+  return !!e && (e as { consentGroup?: string }).consentGroup === 'teamMember' && !isConsentBlocked(e);
+}
+
+/**
+ * 권한 확인이 끊긴 오류(팝업 차단·연결 끊김): 넣기 도중에 나면 남은 학생을 한 명씩 해 보지 않고 멈춘다
+ * (모두 같은 까닭으로 실패하므로, R15U-1). 넣지 않은 것은 같다
+ */
+export function isConsentInterrupt(e: unknown): boolean {
+  return isConsentBlocked(e) || isConsentNetwork(e);
 }
 
 /** 동의 처리가 권한을 확인하다 연결이 끊긴 오류인지(scopeConsent consentError의 consentNetwork) */
@@ -362,16 +410,32 @@ function isConsentNetwork(e: unknown): boolean {
 
 /**
  * 오류 막대에 둘 단추(R14U-2·R14U-5).
- * retry: 권한 확인 창을 처음 닫음(아직 멈추지 않음)·연결 끊김 → '권한 확인 다시'(창 안에서 바로 다시). 두 번 닫아 멈춘 뒤에는 없음.
+ * retry: 권한 확인 창을 처음 닫음(아직 멈추지 않음)·연결 끊김·팝업 차단(R15U-1) → '권한 확인 다시'(창 안에서 바로 다시). 두 번 닫아 멈춘 뒤에는 없음.
  * copy: 관리자 동의가 필요할 수 있는 오류(승인 필요·두 번 닫음·첫 닫기·403) → '관리자에게 보낼 글 복사'
  */
 export function teamErrorActions(e: unknown): { retry: boolean; copy: boolean } {
-  if (isConsentNetwork(e)) return { retry: true, copy: false };
+  if (isConsentNetwork(e) || isConsentBlocked(e)) return { retry: true, copy: false };
   if (isTeamConsentStop(e)) return { retry: (e as { consentKind?: string }).consentKind === 'declined', copy: true };
-  // instanceof 대신 표시(컴파일 대상 es5에서는 Error 하위 클래스 instanceof가 늘 거짓)
+  // 표시로 판정(instanceof와 결과가 같고, 다른 모듈에서 만든 같은 표시 오류도 같게, R15C-8)
   const flags = (e || {}) as { teamRead?: boolean; notClassTeam?: boolean };
   if (flags.teamRead === true || flags.notClassTeam === true) return { retry: false, copy: false };
   return { retry: false, copy: isTeamPermError(e) };
+}
+
+/** 창 오류 막대의 글과 단추. reread = 고른 팀 구성원 다시 읽기(R15U-2) */
+export interface ITeamErrorView {
+  text: string;
+  actions: { retry: boolean; copy: boolean; reread: boolean };
+}
+
+/**
+ * 팀을 고른 뒤 구성원 읽기가 실패했을 때(R15U-2): 권한·동의 문제는 다른 오류와 같은 글·단추,
+ * 그 밖(429·5xx·시간 초과 등 잠시 오류)은 해요체 글과 '다시 읽기'(같은 팀을 다시 골라도 Dropdown이 onChange를 부르지 않으므로)
+ */
+export function teamPickError(e: unknown): ITeamErrorView {
+  const a = teamErrorActions(e);
+  if (a.retry || a.copy || isTeamPermError(e) || isConsentBlocked(e)) return { text: teamErrorText(e), actions: { ...a, reread: false } };
+  return { text: teamPickErrorText(e), actions: { retry: false, copy: false, reread: true } };
 }
 
 /** 권한(동의) 문제로 보이는 오류인지: 403, 동의 필요 오류 코드, 팀 넣기 동의 멈춤, 앱이 만든 '관리자 동의' 글 */
@@ -384,10 +448,11 @@ export function isTeamPermError(e: unknown): boolean {
 /** 창에 보일 오류 글 */
 export function teamErrorText(e: unknown): string {
   if (isConsentNetwork(e)) return TEAM_CONSENT_NETWORK_TEXT;
-  if (e instanceof TeamReadError) return e.message;
-  if (e instanceof NotClassTeamError || (!!e && (e as { notClassTeam?: boolean }).notClassTeam === true)) return (e as Error).message;
-  // 동의 처리가 만든 글(어느 권한을 누구에게 부탁할지, 창을 다시 띄우지 않는다는 것)은 그대로
-  if (isTeamConsentStop(e)) return (e as Error).message;
+  // 수업 팀 확인 실패·수업 팀 아님·보관한 팀: 서비스가 만든 해요체 글 그대로(instanceof 대신 표시 하나로, R15C-8)
+  const flags = (e || {}) as { teamRead?: boolean; notClassTeam?: boolean };
+  if (flags.teamRead === true || flags.notClassTeam === true) return (e as Error).message;
+  // 동의 처리가 만든 글(어느 권한을 누구에게 부탁할지, 창을 다시 띄우지 않는다는 것, 팝업 차단)은 그대로
+  if (isTeamConsentStop(e) || isConsentBlocked(e)) return (e as Error).message;
   if (isTeamPermError(e)) return teamAdminText();
   return friendlyError(e);
 }
@@ -408,6 +473,9 @@ export function addFailReason(code: string | undefined, status?: number): string
   if (status === 0 || c === 'timeout' || c === 'network') return '연결이 끊김 · 잠시 뒤 다시';
   return `Microsoft 오류${code ? ` ${code}` : status ? ` ${status}` : ''}`;
 }
+
+/** 넣는 도중 권한 확인이 끊겨(팝업 차단·연결 끊김) 해 보지 못한 학생의 까닭(R15U-1) */
+export const INTERRUPT_REASON = '권한 확인이 끊김 · 잠시 뒤 다시';
 
 export interface IAddResult {
   ok: number;
@@ -459,6 +527,17 @@ export async function addTeamMembers(
     tell();
     return res;
   };
+  /**
+   * 권한 확인이 끊김(팝업 차단·연결 끊김, R15U-1): 남은 학생도 같은 까닭이라 한 명씩 해 보지 않는다.
+   * 아직 아무것도 하지 않았으면 그 오류 그대로(창이 해요체 글과 '권한 확인 다시'), 몇 명 넣은 뒤면 남은 학생을 실패로 돌려준다(넣은 수를 잃지 않게)
+   */
+  const interrupt = (from: number, e: unknown): IAddResult => {
+    if (!res.ok && !res.already && !res.failed.length) throw e;
+    upns.slice(from).forEach((email) => res.failed.push({ email, why: INTERRUPT_REASON }));
+    done = upns.length;
+    tell();
+    return res;
+  };
   for (let i = 0; i < upns.length; i += ADD_CHUNK) {
     const chunk = upns.slice(i, i + ADD_CHUNK);
     let retry = false;
@@ -480,6 +559,7 @@ export async function addTeamMembers(
       } else res.ok += chunk.length;
     } catch (e) {
       if (isTeamPermError(e)) return stop(i);
+      if (isConsentInterrupt(e)) return interrupt(i, e);
       retry = true;
       const st = (e as { status?: number }).status;
       mayHaveAdded = !st || st >= 500;
@@ -492,6 +572,8 @@ export async function addTeamMembers(
           res.ok++;
         } catch (x) {
           if (isTeamPermError(x)) return stop(i + k);
+          // 권한 확인이 끊김(팝업 차단·연결 끊김): 남은 학생도 같은 까닭이라 멈춘다. 넣은 학생은 다음에 '이미 있음'으로 셈
+          if (isConsentInterrupt(x)) return interrupt(i + k, x);
           const st = (x as { status?: number }).status;
           const code = (x as { code?: string }).code;
           // 앞 요청으로 들어갔으면 성공, 아무도 안 들어간 요청 뒤라면 원래 팀에 있던 학생(메일·계정이 다른 학생 등)

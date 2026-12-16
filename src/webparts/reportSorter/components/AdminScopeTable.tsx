@@ -88,7 +88,10 @@ export function AdminScopeTable(props: { graph: Pick<Graph, 'grantedScopes' | 'c
                     {has(r.scope) ? (
                       <span className={styles.okText}>✅ 이 계정에 있음</span>
                     ) : adminUnknown ? (
-                      <span className={styles.muted}>❔ 확인하지 못함(추가 로그인 확인·연결 끊김 등 동의가 아닌 까닭일 수 있음 · 아래 Entra ‘상태’ 칸으로 확인하거나 관리 화면을 다시 열어 주세요)</span>
+                      // 관리 화면은 조용히만 받아 추가 로그인이 까닭이면 다시 열어도 같다: 창을 띄우는 길(앱 다시 열어 로그인·팀에 구성원 넣기 창)을 안내(R15U-7)
+                      <span className={styles.muted} data-admin-unknown="1">
+                        ❔ 확인하지 못함(추가 로그인·연결 문제일 수 있음 · 앱을 닫았다 다시 열어 로그인하거나 ‘팀에 구성원 넣기’ 창을 한 번 연 뒤 다시 보고, 아래 Entra ‘상태’ 칸으로도 확인)
+                      </span>
                     ) : (
                       <span className={styles.badText}>⚠️ 관리자 동의 없음 · {r.missing}</span>
                     )}
@@ -99,15 +102,13 @@ export function AdminScopeTable(props: { graph: Pick<Graph, 'grantedScopes' | 'c
           </table>
         </div>
       )}
+      {/* Entra 경로는 한 번만(좁은 팀즈 탭에서 같은 긴 경로가 두 번 나오지 않게), 따옴표는 ‘ ’ 한 가지로(R15U-7) */}
       <p className={styles.muted} data-entra-status="1">
-        ‘✅ 이 계정에 있음’은 지금 로그인한 계정 기준입니다. 학교 전체 동의인지는 {entraAppWhere()}의 &apos;상태&apos; 칸이 &apos;…에 대해 부여됨&apos;인지로
-        확인합니다. 관리자가 자기만 동의했으면 여기는 ✅인데 선생님은 막힐 수 있습니다.
+        위치: {entraAppWhere()}. ❌ 없음이 있으면 여기서 위임 권한을 추가하고 ‘관리자 동의 허용’을 누른 뒤, Teams를 완전히 닫았다 다시 열어 주세요.
+        팀에 구성원 넣기는 같은 창이 두 권한({TEAM_MEMBER_PERM_NAMES})을 함께 받으므로 둘 다 관리자 동의가 있어야 합니다. ‘✅ 이 계정에 있음’은 지금 로그인한 계정
+        기준이니, 학교 전체 동의인지는 같은 화면 ‘상태’ 칸이 ‘…에 대해 부여됨’인지로 확인합니다. 관리자가 자기만 동의했으면 여기는 ✅인데 선생님은 막힐 수 있습니다.
       </p>
-      <p className={styles.muted}>
-        ❌ 없음이 있으면 {entraAppWhere()}에서 위임 권한을 추가하고 &apos;관리자 동의 허용&apos;을 누른 뒤, Teams를 완전히 닫았다 다시 열어 주세요.
-        팀에 구성원 넣기는 같은 창이 두 권한({TEAM_MEMBER_PERM_NAMES})을 함께 받으므로 둘 다 관리자 동의가 있어야 합니다.
-        (예전 SharePoint 웹 파트를 쓰는 경우에만: 그 앱(sppkg)의 권한은 SharePoint 관리 센터 › API 액세스에서 승인합니다.)
-      </p>
+      <p className={styles.muted}>(예전 SharePoint 웹 파트를 쓰는 경우에만: 그 앱(sppkg)의 권한은 SharePoint 관리 센터 › API 액세스에서 승인합니다.)</p>
     </>
   );
 }
