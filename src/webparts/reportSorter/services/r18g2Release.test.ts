@@ -152,18 +152,18 @@ describe('R18F-2 pages.yml: 그 뒤 운영 기록이 바뀐 옛 실행은 다시
     const { a, c241, c250, d, e } = rolledBack();
     const back = readProd(a, e, e);
     expect([back.status, back.out]).toEqual([0, expect.stringContaining('운영: v2.4.1')]);
-    expect(back.vars).toBe(`ref=${c241}\nver=v2.4.1\n`);
+    expect(back.vars).toBe(`ref=${c241}\nver=v2.4.1\ncommit=${c241}\n`);
     // 되돌리기 전, 운영 배포가 막 부른 실행(D가 main 끝)
     const up = readProd(a, d, d);
     expect(up.status).toBe(0);
-    expect(up.vars).toBe(`ref=${c250}\nver=v2.5.0\n`);
+    expect(up.vars).toBe(`ref=${c250}\nver=v2.5.0\ncommit=${c250}\n`);
   });
   itRun('평소 main push: 운영 기록을 바꾸지 않은 커밋은 통과, 그사이 운영 배포가 있었던 옛 push 실행은 멈춤', () => {
     const { a, c241, before, d, e } = rolledBack();
     const x = a.code('2.4.2-dev');
     const push = readProd(a, x, x);
     expect(push.status).toBe(0);
-    expect(push.vars).toBe(`ref=${c241}\nver=v2.4.1\n`);
+    expect(push.vars).toBe(`ref=${c241}\nver=v2.4.1\ncommit=${c241}\n`);
     // main에 더 올라간 뒤 옛 push 실행(운영 기록 같음)을 다시 돌려도 운영 버전은 맞으니 통과
     expect(readProd(a, e, x).status).toBe(0);
     // 운영 배포(D) 전 push 실행을 D가 main일 때 다시 돌림 → 멈춤

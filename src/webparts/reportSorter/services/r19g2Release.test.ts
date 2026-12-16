@@ -155,17 +155,17 @@ describe('R19F-1 pages.yml: Re-run 때 checkout이 origin/main을 옛 커밋으�
     // 운영 배포가 막 부른 실행(D = main)
     r.setMain(d);
     const up = runStep(checkoutLike(r.remote, d).dir);
-    expect([up.status, up.vars]).toEqual([0, `ref=${c}\nver=v2.5.0\n`]);
+    expect([up.status, up.vars]).toEqual([0, `ref=${c}\nver=v2.5.0\ncommit=${c}\n`]);
     // 되돌리기가 부른 실행(E = main)
     r.setMain(e);
     const back = runStep(checkoutLike(r.remote, e).dir);
-    expect([back.status, back.vars]).toEqual([0, `ref=${base}\nver=v2.4.1\n`]);
+    expect([back.status, back.vars]).toEqual([0, `ref=${base}\nver=v2.4.1\ncommit=${base}\n`]);
     expect(back.out).toContain('운영: v2.4.1');
     // 평소 main push(운영 기록을 바꾸지 않은 커밋)
     const p = r.plain('next');
     r.setMain(p);
     const push = runStep(checkoutLike(r.remote, p).dir);
-    expect([push.status, push.vars]).toEqual([0, `ref=${base}\nver=v2.4.1\n`]);
+    expect([push.status, push.vars]).toEqual([0, `ref=${base}\nver=v2.4.1\ncommit=${base}\n`]);
     // main이 더 나아간 뒤의 옛 실행이라도 운영 기록이 같으면 통과(운영 웹은 맞게 만듦)
     const q = r.plain('later');
     r.setMain(q);
