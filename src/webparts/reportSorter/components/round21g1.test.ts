@@ -207,7 +207,8 @@ describe('R21C-1 7:20 뒤 고친 엑셀: 이번 엑셀에서 빠진 분의 이�
 
   it('화면: sentPruned를 직접 알림 줄로 바꿔 덜어 내기 결과에 넣고, 확인 창에 넘기며, 결과 글에 7:20 뒤 오늘 날짜를 넘김', () => {
     const v = readSrc('components/ClassChangeView.tsx');
-    expect(v).toContain('const sentToday = plan.sentPruned.map((x) => sentTodayFail(`${x.name} ${dateLabel(x.date)}`, remindKey(x.email, x.date), x.dayGone));');
+    // 23회차(R23C-1·R23F-1): sentPruned 항목(dayGone·otherDay·srcGone)을 그대로 넘김
+    expect(v).toContain('const sentToday = plan.sentPruned.map((x) => sentTodayFail(`${x.name} ${dateLabel(x.date)}`, remindKey(x.email, x.date), x));');
     expect(v).toContain('leftFailed.push(...sentToday);');
     expect(v).toContain('const pruneFailed: IPruneFail[] = [...leftFailed];');
     expect(v).toContain('sentPruned = plan.sentPruned;');

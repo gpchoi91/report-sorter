@@ -6,6 +6,7 @@ import { htmlToText, noticeLines } from './today';
 import { isExamTitle } from './examProctor';
 import { QUIET_SENT_AT, gaveUp } from './remindLog';
 import { allNames } from './classify';
+import { goneSourceKind, goneSourceText } from './classChange';
 
 /** '예약 알림' 목록에 걸려 있는(아직 안 간) 수업 변경 당일 알림. 당번 알림은 지도 당번 화면에서 다룬다 */
 
@@ -185,6 +186,12 @@ export const PRUNE_AGAIN_LATE_MSG = '오늘 알림은 아침 7시 30분에 이�
 export const PRUNE_TODAY_SENT_MSG = '오늘 알림이나 앞서 보낸 채팅으로 빠진 수업을 이미 안내받았습니다. 그분께 직접 알려 주세요.';
 /** 이번 엑셀에 오늘 날짜가 아예 없는데 오늘 수업 변경을 이미 안내받은 분(R22F-1). 취소인지 알 수 없어 '취소됐으면' */
 export const PRUNE_TODAY_GONE_MSG = '이번 엑셀에 없는 오늘 수업 변경을 오늘 알림이나 앞서 보낸 채팅으로 이미 안내받았습니다. 오늘 것이 취소됐으면 그분께 직접 알려 주세요.';
+/** 다른 날 엑셀만 올린 것이면 할 일이 아님(R23C-1·R23F-1 참고 줄 끝) */
+export const OTHER_DAY_OK_MSG = '다른 날 엑셀만 올린 것이면 그대로 두셔도 됩니다.';
+/** 결강을 다른 엑셀로 나눠 올린 것이면 할 일이 아님(R23F-1 참고 줄 끝) */
+export const SPLIT_OK_MSG = '다른 엑셀로 나눠 올린 것이면 그대로 두셔도 됩니다.';
+/** 오늘 날짜는 이번 엑셀에 있는데 이미 간 줄의 결강이 이번 엑셀에 통째로 없음(R23F-1). 취소인지 알 수 없어 '취소됐으면' */
+export const PRUNE_SRC_GONE_MSG = '이번 엑셀에 없는 결강의 오늘 수업 변경을 오늘 알림이나 앞서 보낸 채팅으로 이미 안내받았습니다. 그 결강이 취소됐으면 그분께 직접 알려 주세요.';
 
 /**
  * 이번 엑셀에서 빠진 분의 알림 고치기(prune)가 실패한 까닭(R19C-2). retry = '못 건 알림 다시 걸기'가 그 알림을 다시 읽어 다시 덜어 낸다
@@ -209,14 +216,31 @@ export interface IPruneFail extends IFailedRemind {
   sentToday?: boolean;
   /** 이번 엑셀에 오늘 날짜가 아예 없음(R22F-1). '취소됐으면 직접 알려 주세요'로 따로 묶는다 */
   dayGone?: boolean;
+  /** dayGone인데 고친 엑셀이라는 근거가 없음(R23C-1: 다음 날 엑셀만 올린 평소 작업일 수 있음) */
+  otherDay?: boolean;
+  /** 이번 엑셀에 통째로 없는 결강('종류|이름', R23F-1) */
+  srcGone?: string[];
+  /** 참고 줄: 결과 막대를 경고로 올리지 않는다(R23C-1·R23F-1: 앱이 할 일인지 가릴 수 없어 '…이면 그대로 두셔도 됩니다') */
+  note?: boolean;
   /** 그 알림의 빠진 줄에 (취소) 표시를 붙임(R22C-2: '오늘 한눈에'에 취소로 보임) */
   marked?: boolean;
 }
 
-/** 오늘 수업이 이번 엑셀에서 빠진 분의 이미 간 오늘 알림 한 건(R21C-1: planReminders의 sentPruned) → 결과 줄 */
-export function sentTodayFail(who: string, key: string, dayGone?: boolean): IPruneFail {
-  if (dayGone) return { who, cause: PRUNE_TODAY_GONE_MSG, retry: false, key, sentToday: true, dayGone: true };
+/**
+ * 오늘 수업이 이번 엑셀에서 빠진 분의 이미 간 오늘 알림 한 건(R21C-1: planReminders의 sentPruned) → 결과 줄.
+ * why = dayGone(불린, 예전 모양) 또는 sentPruned 항목의 dayGone·otherDay·srcGone
+ */
+export function sentTodayFail(who: string, key: string, why?: boolean | { dayGone?: boolean; otherDay?: boolean; srcGone?: string[] }): IPruneFail {
+  const w = typeof why === 'object' ? why : { dayGone: !!why };
+  if (w.dayGone)
+    return { who, cause: PRUNE_TODAY_GONE_MSG, retry: false, key, sentToday: true, dayGone: true, ...(w.otherDay ? { otherDay: true, note: true } : {}) };
+  if (w.srcGone && w.srcGone.length) return { who, cause: PRUNE_SRC_GONE_MSG, retry: false, key, sentToday: true, srcGone: w.srcGone, note: true };
   return { who, cause: PRUNE_TODAY_SENT_MSG, retry: false, key, sentToday: true };
+}
+
+/** 결과 막대를 경고로 올릴 덜어 내기 줄이 있는지(R23C-1: 참고 줄만이면 경고가 아님) */
+export function pruneWarns(list: IPruneFail[] | undefined): boolean {
+  return !!list && list.some((x) => !x.note);
 }
 
 /**
@@ -225,8 +249,10 @@ export function sentTodayFail(who: string, key: string, dayGone?: boolean): IPru
  */
 export function pruneFailText(list: IPruneFail[], max = 10, lateDay?: string): string {
   const again = list.filter((x) => x.retry);
-  const today = list.filter((x) => !x.retry && x.sentToday && !x.dayGone);
-  const gone = list.filter((x) => !x.retry && x.sentToday && x.dayGone);
+  const today = list.filter((x) => !x.retry && x.sentToday && !x.dayGone && !x.srcGone);
+  const gone = list.filter((x) => !x.retry && x.sentToday && x.dayGone && !x.otherDay);
+  const goneRef = list.filter((x) => !x.retry && x.sentToday && x.dayGone && x.otherDay);
+  const src = list.filter((x) => !x.retry && x.sentToday && !x.dayGone && x.srcGone);
   const done = list.filter((x) => !x.retry && !x.sentToday);
   const parts: string[] = [];
   if (again.length) {
@@ -240,15 +266,26 @@ export function pruneFailText(list: IPruneFail[], max = 10, lateDay?: string): s
     const mark = !marked ? '' : marked === today.length ? " '오늘 한눈에'에는 그 수업을 (취소)로 표시했습니다." : ` 그 가운데 ${marked}명의 '오늘 한눈에'에는 그 수업을 (취소)로 표시했습니다.`;
     parts.push(`오늘 알림이나 앞서 보낸 채팅으로 빠진 수업을 이미 안내받은 ${today.length}명(${allNames(today.map((x) => x.who), '명', max)}): 그분께 직접 알려 주세요.${mark}`);
   }
-  if (gone.length)
-    parts.push(`이번 엑셀에 없는 오늘 수업 변경을 오늘 알림이나 앞서 보낸 채팅으로 이미 안내받은 ${gone.length}명(${allNames(gone.map((x) => x.who), '명', max)}): 오늘 것이 취소됐으면 그분께 직접 알려 주세요.`);
+  const goneText = (g: IPruneFail[]): string =>
+    `이번 엑셀에 없는 오늘 수업 변경을 오늘 알림이나 앞서 보낸 채팅으로 이미 안내받은 ${g.length}명(${allNames(g.map((x) => x.who), '명', max)}): 오늘 것이 취소됐으면 그분께 직접 알려 주세요.`;
+  if (gone.length) parts.push(goneText(gone));
+  // R23C-1: 고친 엑셀이라는 근거가 없으면 참고로(다음 날 엑셀만 올린 평소 작업이면 할 일이 아님)
+  if (goneRef.length) parts.push(`${goneText(goneRef)} ${OTHER_DAY_OK_MSG}`);
+  if (src.length) {
+    // R23F-1: 오늘 날짜는 있는데 그 결강이 이번 엑셀에 통째로 없음
+    const keys: string[] = [];
+    src.forEach((x) => (x.srcGone || []).forEach((k) => keys.indexOf(k) < 0 && keys.push(k)));
+    parts.push(
+      `이번 엑셀에 없는 ${goneSourceText(keys)}의 오늘 수업 변경을 오늘 알림이나 앞서 보낸 채팅으로 이미 안내받은 ${src.length}명(${allNames(src.map((x) => x.who), '명', max)}): 그 ${goneSourceKind(keys)}이 취소됐으면 그분께 직접 알려 주세요. ${SPLIT_OK_MSG}`
+    );
+  }
   if (done.length) parts.push(failedGroupText(done, max));
   return parts.join(' ');
 }
 
 /** 결과 막대에 보일 것(이번 것이나 이어 갈 할 일)이 있는지(빈 결과로 막대를 띄우지 않게, 이어 갈 할 일은 잃지 않게) */
 export function remindHasNews(r: IRemindCarry & { pruneAlready?: number }): boolean {
-  return !!(r.stale && r.stale.length) || !!r.pruneAlready || !!(r.pruneFailed && r.pruneFailed.length) || !!(r.notRemoved && r.notRemoved.length) || !!r.sentBefore;
+  return !!(r.stale && r.stale.length) || !!(r.goneSrc && r.goneSrc.length) || !!r.pruneAlready || !!(r.pruneFailed && r.pruneFailed.length) || !!(r.notRemoved && r.notRemoved.length) || !!r.sentBefore;
 }
 
 /** 다시 걸기가 다시 하지 않는 앞 결과의 할 일(R20U-2): 다시 걸기 결과에 이어 붙여 사라지지 않게 */
@@ -259,6 +296,8 @@ export interface IRemindCarry {
   notRemoved?: INotRemoved[];
   /** 이 엑셀에 없는 날의 예전 알림 */
   stale?: { name: string; date: string }[];
+  /** 이번 엑셀에 없는 결강의 아직 안 간 예약 알림(R23F-1, 참고) */
+  goneSrc?: { name: string; date: string; from: string[] }[];
   /** 덜어 내기 실패 전부(다시 할 것은 이름을 찾는 데만 쓰고, 다시 하지 않는 것은 그대로 이어 붙임) */
   pruneFailed?: IPruneFail[];
 }
@@ -270,6 +309,7 @@ export function remindCarry(prev: IRemindCarry | undefined): IRemindCarry {
   if (prev.sentBefore) c.sentBefore = prev.sentBefore;
   if (prev.notRemoved && prev.notRemoved.length) c.notRemoved = prev.notRemoved;
   if (prev.stale && prev.stale.length) c.stale = prev.stale;
+  if (prev.goneSrc && prev.goneSrc.length) c.goneSrc = prev.goneSrc;
   if (prev.pruneFailed && prev.pruneFailed.length) c.pruneFailed = prev.pruneFailed;
   return c;
 }
@@ -277,7 +317,7 @@ export function remindCarry(prev: IRemindCarry | undefined): IRemindCarry {
 /**
  * 다시 걸기 결과(next)에 앞 결과의 할 일(carry)을 이어 붙인다(R20U-2). 다시 걸기로 해결된 줄만 빠진다:
  *  - 지우려다 이미 보냄·지우지 못함: 다시 걸기는 이 알림을 다시 다루지 않으므로(덜어 내기 열쇠와 겹치지 않음) 더한다
- *  - 이 엑셀에 없는 날 예전 알림: 다시 걸기가 새로 셌으면(처음처럼 다시 함) 그것을, 아니면 앞의 것
+ *  - 이 엑셀에 없는 날 예전 알림·이번 엑셀에 없는 결강의 예약 알림: 다시 걸기가 새로 셌으면(처음처럼 다시 함) 그것을, 아니면 앞의 것
  *  - 덜어 내기 실패: 다시 하지 않는 것(그사이 감)은 그대로. 다시 한 것은 이번 결과만(된 것은 빠지고 또 실패한 것은 새로 들어감).
  *    다시 걸기가 쓰기 전에 멈췄으면(error) 아무것도 하지 못했으니 앞의 것 모두
  */
@@ -290,6 +330,8 @@ export function withCarry<T extends IRemindCarry & { error?: string }>(next: T, 
   if (nr.length) out.notRemoved = nr;
   const stale = next.stale && next.stale.length ? next.stale : carry.stale;
   if (stale && stale.length) out.stale = stale;
+  const goneSrc = next.goneSrc && next.goneSrc.length ? next.goneSrc : carry.goneSrc;
+  if (goneSrc && goneSrc.length) out.goneSrc = goneSrc;
   const mine = next.pruneFailed || [];
   const kept = (carry.pruneFailed || []).filter((x) => (next.error || !x.retry) && !mine.some((y) => y.key === x.key));
   const pf = [...kept, ...mine];
