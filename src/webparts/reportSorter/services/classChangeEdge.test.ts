@@ -1,7 +1,7 @@
 /**
  * 수업 변경·시험 감독 안내(classChange) 오류 상황 회귀 테스트(1.61.0 점검에서 찾은 것).
  */
-import { IChange, absentFromTitle, buildNotices, changeSources, lineSource, planReminders, staleReminders, staleExamples, remindResultText, changeDates, dateLabel, mergeRemindFields, nearestDate, parseChangeWorkbook, parseClassSummary, parseCover, parseDiff, remindFields, reminderHtml, noticeHtml, parseRoomClass, sendConfirmText, todayTooLate } from './classChange';
+import { IChange, absentFromTitle, buildNotices, changeSources, lineSource, planReminders, staleReminders, staleExamples, remindResultText, changeDates, dateLabel, mergeRemindFields, nearestDate, parseChangeWorkbook, parseClassSummary, parseCover, parseDiff, remindFields, reminderHtml, noticeHtml, parseRoomClass, sendConfirmText, todayTooLate, PRUNE_LATEST_TEXT } from './classChange';
 import { examDate, examDayLabel, parseExamSheets, numberMap } from './examProctor';
 import { toQueued, RemindQueue, isOtherReminder } from './remindQueue';
 import { offDayOf, holidayTableCovers } from './holidays';
@@ -542,9 +542,10 @@ describe('2회차 검토 반영(B팀): 수업 변경 당일 알림 합치기', (
     expect(p.update.length + p.remove.length).toBe(0);
   });
 
-  it('C1 확인창: 첫 줄 + • 줄 4개까지(첨부는 첫 줄에)', () => {
+  it('C1 확인창: 첫 줄 + • 줄(첨부는 첫 줄에), 예전 줄을 바꾸면 끝에 가장 최근 판 줄 한 번', () => {
     const t = sendConfirmText({ n: 3, attach: true, remindCount: 2, already: 1, replaced: 2, stale: [{ name: '박하나', date: '2026-12-11' }], todaySkipped: true }).split('\n');
-    expect(t.length).toBe(5);
+    expect(t.length).toBe(6);
+    expect(t[5]).toBe(`• ${PRUNE_LATEST_TEXT}`);
     expect(t[0]).toContain('엑셀 파일 첨부');
     expect(t).toContain('• 예전 줄 2개를 새 내용으로 바꿉니다. 다른 변경 줄은 그대로 둡니다.');
   });

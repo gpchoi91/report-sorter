@@ -248,10 +248,10 @@ export function pruneWarns(list: IPruneFail[] | undefined): boolean {
 
 /**
  * 결과 막대를 경고로 올릴 '직접 알릴' 할 일: 덜어 내기로 지우거나 줄을 뺀 알림(앞서 보낸 채팅으로 안내받은 분께 취소를 알림), 받는 사람에서 끈
- * 분의 이미 간 오늘 알림에 남은 취소된 수업(7:20 뒤와 같은 수위)
+ * 분의 알림에 남은 취소된 수업·바뀌거나 새로 더해진 변경(아직 안 간 것은 그대로 두면 틀린 안내가 가고, 이미 간 것은 7:20 뒤와 같은 수위)
  */
-export function tellWarns(r: { pruned?: unknown[]; protectGone?: { sent?: boolean }[] }): boolean {
-  return !!(r.pruned && r.pruned.length) || !!(r.protectGone && r.protectGone.some((x) => !!x.sent));
+export function tellWarns(r: { pruned?: unknown[]; protectGone?: unknown[] }): boolean {
+  return !!(r.pruned && r.pruned.length) || !!(r.protectGone && r.protectGone.length);
 }
 
 /**

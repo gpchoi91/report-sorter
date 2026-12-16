@@ -80,6 +80,7 @@ import {
   parseChangeWorkbook,
   remapDates,
   changeSources,
+  planConfirmCounts,
   planReminders,
   remindResultText,
   IRemindPlan,
@@ -500,6 +501,8 @@ export function ClassChangeView(props: IProps): React.ReactElement {
               dates: coveredDates(changes, weeks).filter((d) => d >= day),
               // 이번 엑셀에 있지만 받는 사람에서 끈 분의 알림은 건드리지 않는다
               protect: protectItems().map((x) => x.email),
+              // 이번 엑셀의 받는 분 전원(원래 선생님처럼 당일 알림 대상이 아닌 분도): 그분 예전 알림에 그대로 있는 맞는 줄은 덜어 내지 않는다
+              present: recipients.filter((r) => r.teacher).map((r) => ({ notice: r.notice, email: r.teacher!.email })),
               // R22F-1: 7:20 뒤 오늘 날짜가 이번 엑셀에 아예 없으면 그날 이미 간 줄만 '직접 알려 주세요'로(아직 안 간 줄은 '남은 예전 알림').
               // 수업변경 시간표(weeks)는 오늘이 그 주 안이면 위 날짜로 덜어 내고, 그 주 밖(다음 주 파일 등)이면 오늘 것을 말하지 않는 파일이라 비움
               sentDates: weeks ? [] : quietDates(at).filter((d) => changeDates(changes).indexOf(d) < 0),
@@ -624,8 +627,14 @@ export function ClassChangeView(props: IProps): React.ReactElement {
           // 읽은 판(If-Match)으로: 그사이 흐름이 보낸 줄에 새 내용을 덮어쓰지 않게(12회차)
           await queue.update(u.id, u.fields, etagOf(u.id), msgOf(u.id));
           if (u.pruned) prunedDone.push({ name: u.name, date: u.date });
-          else if (quiet.indexOf(u.date) >= 0) todayFixed++;
-          else updated++;
+          else {
+            // 받는 분 알림에서 수업 변경이 통째로 빠짐: 덜어 낸 알림처럼 이름·날짜로(빠지기만 했으면 '고쳤습니다'·'맞췄습니다'에 세지 않음)
+            if (u.dropped) prunedDone.push({ name: u.name, date: u.date });
+            if (u.dropped !== 'only') {
+              if (quiet.indexOf(u.date) >= 0) todayFixed++;
+              else updated++;
+            }
+          }
         } catch (e) {
           if (u.pruned) {
             // R19C-2: 이번 엑셀에서 빠진 분(items에 없음)의 알림 고치기. 받는 분 다시 걸기 목록(retry)에 들지 않으니 열쇠로 따로 모아
@@ -765,10 +774,8 @@ export function ClassChangeView(props: IProps): React.ReactElement {
     if (remind && !retry) {
       const queued = await readQueued(at);
       const plan = remindPlan(remindList, at, queued, true);
-      // 덜어 내기(지움·그 수업 줄만 뺌)는 '바꿉니다'와 나눠 이름·날짜로 보인다
-      already = plan.update.filter((u) => !u.pruned).length;
-      replaced = plan.replaced - (plan.pruneReplaced || 0);
-      pruned = [...plan.remove.map((x) => ({ name: x.name, date: x.date, removed: true })), ...plan.update.filter((u) => u.pruned).map((u) => ({ name: u.name, date: u.date }))];
+      // 덜어 내기(지움·그 수업 줄만 뺌, 받는 분 알림에서 통째로 빠지는 수업 변경 포함)는 '바꿉니다'와 나눠 이름·날짜로 보인다
+      ({ already, replaced, pruned } = planConfirmCounts(plan));
       protectGone = protectGoneOf(queued, at);
       same = plan.same;
       stale = staleReminders(queued, changes, undefined, weeks);

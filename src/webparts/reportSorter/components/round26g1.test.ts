@@ -22,6 +22,7 @@ import {
   goneSourceReminders,
   goneSourceRemindText,
   parseChangeWorkbook,
+  planConfirmCounts,
   planReminders,
   protectedGoneReminders,
   protectGoneText,
@@ -157,18 +158,23 @@ class FakeList {
       sources,
       sender: '담당',
       quiet,
-      prune: { dates, protect: protect.map((x) => x.email), sentDates: weeks ? [] : quiet.filter((d) => changeDates(changes).indexOf(d) < 0) }
+      prune: {
+        dates,
+        protect: protect.map((x) => x.email),
+        sentDates: weeks ? [] : quiet.filter((d) => changeDates(changes).indexOf(d) < 0),
+        present: buildNotices(changes, hr).map((n) => ({ notice: n, email: mail[n.name] }))
+      }
     });
     const stale = staleReminders(queued, changes, undefined, weeks);
     const goneSrc = goneSourceReminders(queued, changes, day, { weeks, update: plan.update });
     const protectGone = protectedGoneReminders(queued, protect, sources, dates, quiet);
-    const pruned = [...plan.remove.map((x) => ({ name: x.name, date: x.date, removed: true })), ...plan.update.filter((u) => u.pruned).map((u) => ({ name: u.name, date: u.date }))];
+    const { already, replaced, pruned } = planConfirmCounts(plan);
     const confirm = sendConfirmText({
       n: items.length,
       attach: false,
       remindCount: plan.add.filter((a) => !a.quiet).length,
-      already: plan.update.filter((u) => !u.pruned).length,
-      replaced: plan.replaced - (plan.pruneReplaced || 0),
+      already,
+      replaced,
       same: plan.same,
       pruned,
       protectGone,
@@ -178,7 +184,7 @@ class FakeList {
       todaySkipped: false
     });
     const fails = plan.sentPruned.map((x) => sentTodayFail(`${x.name} ${dateLabel(x.date)}`, remindKey(x.email, x.date), x));
-    const touched = plan.update.filter((u) => !u.pruned);
+    const touched = plan.update.filter((u) => !u.pruned && u.dropped !== 'only');
     const bar = [
       remindResultText({
         ok: plan.add.filter((a) => !a.quiet).length,
@@ -392,13 +398,14 @@ describe('(나) 7:20 전 덜어 내기로 지우거나 줄을 뺄 알림은 이�
     expect(l.lines(mail.담임J, THU).some((x) => x.indexOf('선생A') >= 0)).toBe(false);
   });
 
-  it('받는 분 고치기만 있으면 예전 글 그대로(바꿉니다), 덜어 내기 줄·취소 줄 없음', () => {
+  it("받는 분 고치기만 있으면 예전 글 그대로(바꿉니다), 덜어 내기 줄 없음, 예전 줄을 바꾸므로 '가장 최근 판' 줄은 끝에 한 번", () => {
     const l = new FakeList();
     l.upload(book({ 선생A: { 3: { 3: '', 5: '102 국어' } } }), WED_1500);
     const u = l.upload(book({ 선생A: { 3: { 3: '', 6: '102 국어' } } }), WED_1600);
     expect(u.pruned).toEqual([]);
     expect(u.confirm).toContain('• 예전 줄 2개를 새 내용으로 바꿉니다. 다른 변경 줄은 그대로 둡니다.');
-    expect(u.confirm).not.toContain(PRUNE_LATEST_TEXT);
+    expect(count(u.confirm, PRUNE_LATEST_TEXT)).toBe(1);
+    expect(u.confirm.split('\n').pop()).toBe(`• ${PRUNE_LATEST_TEXT}`);
     expect(u.confirm).not.toContain(PRUNED_TELL_TEXT);
     expect(tellWarns(u.result)).toBe(false);
   });
@@ -415,13 +422,14 @@ describe('(나) 7:20 전 덜어 내기로 지우거나 줄을 뺄 알림은 이�
     expect(u.bar).toContain('이미 걸린 알림 2건을 새 내용으로 고쳤습니다.');
   });
 
-  it('7:20 뒤(이미 간 오늘 알림)는 예전처럼 (취소) 표시·직접 알림이고 덜어 내기 줄은 나오지 않음', () => {
+  it("7:20 뒤(이미 간 오늘 알림)는 예전처럼 (취소) 표시·직접 알림이고 덜어 내기 줄은 나오지 않음, (취소) 표시를 쓰므로 '가장 최근 판' 줄은 끝에 한 번", () => {
     const l = new FakeList();
     l.upload(v1(), WED_1500);
     l.flow(THU);
     const u = l.upload(v2(), THU_0750);
     expect(u.pruned).toEqual([]);
-    expect(u.confirm).not.toContain(PRUNE_LATEST_TEXT);
+    expect(count(u.confirm, PRUNE_LATEST_TEXT)).toBe(1);
+    expect(u.confirm.split('\n').pop()).toBe(`• ${PRUNE_LATEST_TEXT}`);
     expect(u.confirm).toContain('오늘 수업이 이번 엑셀에서 빠진 2명');
   });
 
@@ -460,8 +468,8 @@ describe('(다) 받는 사람에서 끈 분의 알림에 남은 취소된 수업
     expect(count(u.confirm, '받는 사람에서 끈')).toBe(1);
     expect(count(u.bar, '받는 사람에서 끈')).toBe(1);
     expect(u.bar).not.toContain('켜고 보내면');
-    // 쓰기를 늘리지 않음: 담임J 알림은 그대로 가고, 막대는 참고(경고 아님)
-    expect(tellWarns({ protectGone: u.protectGone })).toBe(false);
+    // 쓰기를 늘리지 않음: 담임J 알림은 그대로 감. 그대로 두면 취소된 수업이 가므로 막대는 경고
+    expect(tellWarns({ protectGone: u.protectGone })).toBe(true);
     expect(l.flow(THU)).toEqual([k('선생B', THU), k('담임J', THU)].sort());
     expect(l.lines(mail.담임J, THU).some((x) => x.indexOf('선생A') >= 0)).toBe(true);
     // 다른 알림 줄과 겹치지 않음
@@ -562,8 +570,7 @@ describe('(라) 누적 시간표를 그대로·더해서 다시 올리면 지우
 describe('화면 연결·글', () => {
   const v = readSrc('components/ClassChangeView.tsx');
   it("확인 창은 '바꿉니다'와 덜어 내기를 나누고 끈 분 줄을 넘김, 결과 막대는 덜어 낸 알림 이름·끈 분 줄", () => {
-    expect(v).toContain('already = plan.update.filter((u) => !u.pruned).length;');
-    expect(v).toContain('replaced = plan.replaced - (plan.pruneReplaced || 0);');
+    expect(v).toContain('({ already, replaced, pruned } = planConfirmCounts(plan));');
     expect(v).toContain('protectGone = protectGoneOf(queued, at);');
     expect(v).toContain('const protectGone = prune ? protectGoneOf(queued, at) : [];');
     expect(v).toContain('protect: protectItems().map((x) => x.email),');
