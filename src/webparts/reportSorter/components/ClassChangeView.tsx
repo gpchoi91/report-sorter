@@ -30,7 +30,7 @@ import {
   saveSettingsAs
 } from '../services/config';
 import { Graph, IChatAttachment, friendlyError, isStatus } from '../services/graph';
-import { IQueued, REMOVE_KEPT_MSG, RemindQueue } from '../services/remindQueue';
+import { IQueued, RemindQueue } from '../services/remindQueue';
 import { shortName } from '../services/classify';
 import { ACCOUNTS_LOADING_MSG, denyMessage, managerDenyMsg, HOMONYM_CELL_MSG, ambiguousName, appHomonyms, homonymEmail, homonymKnown, homonymMissingMsg, nameBase, nameKey, nameParen, sharedEmails } from '../services/names';
 import { loadWorkbook, sheetToRows } from '../services/excelSplit';
@@ -93,6 +93,20 @@ type Status = { state: 'wait' | 'sending' | 'ok' | 'fail' | 'skip'; error?: stri
 const CHAT_FOLDER = 'Microsoft Teams 채팅 파일';
 /** 결과 안내의 '예약된 당일 알림 보기'가 내려갈 곳 */
 const REMIND_QUEUE_ANCHOR = 'rs-remind-queue';
+
+/** '예약된 당일 알림'으로 내려가기 */
+const scrollToQueue = (): void => {
+  const el = document.getElementById(REMIND_QUEUE_ANCHOR);
+  if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+};
+
+/**
+ * 이번 엑셀에서 빠져 지우려 했지만 지우지 못한 알림 안내(R14U-3). '못 건 알림'과 따로, 한 번만 말한다
+ * (옆의 '못 건 알림 다시 걸기'가 이 줄을 다시 거는 것처럼 읽히지 않게)
+ */
+export function notRemovedText(list: string[]): string {
+  return `이번 엑셀에서 빠졌지만 지우지 못한 알림 ${list.length}건(아직 갈 수 있음): ${list.join(', ')}. 아래 ‘📬 예약된 당일 알림’에서 지워 주세요.`;
+}
 
 const GROUPS: { key: Role; label: string; desc: string }[] = [
   { key: 'original', label: '🔴 원래 선생님', desc: '출장·결강 등으로 수업이 빠지는 선생님' },
@@ -166,6 +180,8 @@ export function ClassChangeView(props: IProps): React.ReactElement {
         /** 이 엑셀에 없는 날의 예전 알림(3회차 C2: 지우지 않고 알리기만) */
         stale?: { name: string; date: string }[];
         failed?: string[];
+        /** 이번 엑셀에서 빠져 지우려 했지만 지우지 못한 알림(아직 갈 수 있음, R14U-3: '못 건 알림'과 따로) */
+        notRemoved?: string[];
         retry?: IRecipient[];
       }
     | undefined
@@ -489,15 +505,18 @@ export function ClassChangeView(props: IProps): React.ReactElement {
       }
       /** 지우려던 알림을 그사이 흐름이 이미 보냄(옛 선생님께 이미 감, R13C-1) */
       let sentBefore = 0;
+      /** 지우지 못한 알림(아직 갈 수 있음). 새로 못 건 알림(failed)과 섞지 않는다(R14U-3) */
+      const notRemoved: string[] = [];
       for (const x of plan.remove) {
         try {
-          // 412면 다시 읽어 보냈는지·아직 안 갔는지 가린다. 안 갔으면 새 판으로 다시 지우고, 못 지우면 '지우지 못함'으로 알린다(R13C-1)
-          const r = await queue.remove(x.id, etagOf(x.id));
+          // 412면 다시 읽어 보냈는지·아직 안 갔는지 가린다. 안 갔고 내용이 읽을 때 그대로면 새 판으로 다시 지우고,
+          // 못 지우면(그사이 다른 화면이 새로 고침 등, R14C-2) '지우지 못함'으로 알린다(R13C-1)
+          const r = await queue.remove(x.id, etagOf(x.id), { to: x.email, notifyDate: x.date, message: msgOf(x.id) });
           if (r === 'removed') removed++;
           else if (r === 'sent') sentBefore++;
-          else failed.push(`${x.name} ${dateLabel(x.date)}(${REMOVE_KEPT_MSG} — 아래 '예약된 당일 알림'에서 지워 주세요)`);
+          else notRemoved.push(`${x.name} ${dateLabel(x.date)}`);
         } catch (e) {
-          note(x.name, x.email, x.date, e);
+          notRemoved.push(`${x.name} ${dateLabel(x.date)}(${friendlyError(e)})`);
         }
       }
       const isBad = (r: IRecipient): boolean => badEmails.indexOf(r.teacher!.email.toLowerCase()) >= 0;
@@ -513,6 +532,7 @@ export function ClassChangeView(props: IProps): React.ReactElement {
         url: l.webUrl,
         stale: stale.length ? stale : undefined,
         failed: failed.length ? failed : undefined,
+        notRemoved: notRemoved.length ? notRemoved : undefined,
         retry: retry.length ? retry : undefined
       });
       setRemindVer((v) => v + 1);
@@ -980,7 +1000,13 @@ export function ClassChangeView(props: IProps): React.ReactElement {
           )}
           {remindResult && (
             <MessageBar
-              messageBarType={remindResult.error ? MessageBarType.error : remindResult.failed || remindResult.sentBefore ? MessageBarType.warning : MessageBarType.info}
+              messageBarType={
+                remindResult.error
+                  ? MessageBarType.error
+                  : remindResult.failed || remindResult.notRemoved || remindResult.sentBefore
+                  ? MessageBarType.warning
+                  : MessageBarType.info
+              }
               isMultiline
               styles={{ root: { marginTop: 8 } }}
             >
@@ -997,19 +1023,16 @@ export function ClassChangeView(props: IProps): React.ReactElement {
                   )}
                 </>
               )}
+              {remindResult.notRemoved && (
+                <div style={{ marginTop: 4 }}>
+                  {notRemovedText(remindResult.notRemoved)}{' '}
+                  {canManage && <Link onClick={scrollToQueue}>예약된 당일 알림 보기</Link>}
+                </div>
+              )}
               {remindResult.stale && (
                 <div style={{ marginTop: 4 }}>
                   이 엑셀에 없는 날 예전 알림 {remindResult.stale.length}건({staleExamples(remindResult.stale)})이 남아 있습니다. 필요하면 지워 주세요.{' '}
-                  {canManage && (
-                    <Link
-                      onClick={() => {
-                        const el = document.getElementById(REMIND_QUEUE_ANCHOR);
-                        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                      }}
-                    >
-                      예약된 당일 알림 보기
-                    </Link>
-                  )}
+                  {canManage && <Link onClick={scrollToQueue}>예약된 당일 알림 보기</Link>}
                 </div>
               )}
               {remindResult.retry && phase === 'done' && (

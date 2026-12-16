@@ -16,6 +16,7 @@ import {
   failReason,
   logCounts,
   logStatus,
+  logTabOf,
   recheckCancel,
   recheckResend,
   recipientLabel,
@@ -86,6 +87,20 @@ export interface IRemindLogProps {
 /** 기록 머리(모든 화면이 같은 이름, R12U-13). ⏰는 예약을 거는 곳에만 쓴다 */
 export const REMIND_LOG_TITLE = '📋 예약 확인·보낸 기록';
 
+/** 정말 보낸 기록인지(보냄·보내지 않음). '못 보냄'·'확인 필요'는 보냄 = 예라도 보낸 기록이 아니다(R14U-6) */
+function isSentRecord(r: IRemindLogRow): boolean {
+  const t = logTabOf(r);
+  return t === 'sent' || t === 'quiet';
+}
+
+/** 고를 수 없는 줄(선생님 화면의 보냄 = 예 줄)의 체크칸 설명(R14U-6): 줄 상태에 맞춘다 */
+export function lockedTitle(r: IRemindLogRow): string {
+  const t = logTabOf(r);
+  if (t === 'unsure') return "'확인 필요' 줄은 받는 분께 받았는지 확인한 뒤 관리자가 정리합니다";
+  if (t === 'failed') return "못 보낸 줄은 '못 보낸 분께 다시 보내기'로 다시 겁니다";
+  return '보낸 기록이라 여기서 지우지 않습니다';
+}
+
 /**
  * 예약 확인·보낸 기록(10회차, 예약 알림 목록에 줄을 넣는 모든 화면이 함께 씀).
  * 고른 날짜의 줄을 전체 / 예약 중 / 보냄 / 못 보냄으로 걸러 보이고(칸마다 건수),
@@ -137,13 +152,20 @@ export function RemindLog(p: IRemindLogProps): React.ReactElement {
   const failedIds = rp.targets.map((r) => r.id);
   const skippedN = skipTotal(rp.skipped);
   const openIds = all.filter((r) => !r.sent).map((r) => r.id);
-  const sentIds = all.filter((r) => r.sent).map((r) => r.id);
+  /**
+   * '보낸 기록 모두 지우기'는 정말 보낸 줄(보냄·보내지 않음)만(R14U-6). '못 보냄'·'확인 필요' 줄도 보냄 = 예지만 실제로는 안 갔거나
+   * 갔는지 모르는 줄이라 '보낸 기록'으로 세지 않는다(골라서는 지울 수 있음)
+   */
+  const sentIds = all.filter((r) => r.sent && isSentRecord(r)).map((r) => r.id);
   /** 고를 수 있는 줄: 보내기 전 줄, 그리고 시험 감독(bulk)에서만 보낸 기록도(R10X-3) */
   const pickable = (r: IRemindLogRow): boolean => !r.sent || !!p.bulk;
   const shownIds = shown.filter(pickable).map((r) => r.id);
   const pickedNow = picked.filter((id) => all.some((r) => r.id === id && pickable(r)));
-  const pickedSent = pickedNow.filter((id) => sentIds.indexOf(id) >= 0).length;
+  const pickedRecs = all.filter((r) => r.sent && pickedNow.indexOf(r.id) >= 0);
+  const pickedSent = pickedRecs.length;
   const pickedOpen = pickedNow.length - pickedSent;
+  /** 고른 기록 줄을 부르는 말: 모두 보낸 줄이면 '보낸 기록', 못 보냄·확인 필요가 섞이면 '기록'(R14U-6) */
+  const recWord = pickedRecs.every(isSentRecord) ? '보낸 기록' : '기록';
   const name = (r: IRemindLogRow): string => recipientLabel(r, p.teachers);
 
   /** 지금 목록을 다시 읽는다(이 화면의 종류만) */
@@ -160,16 +182,17 @@ export function RemindLog(p: IRemindLogProps): React.ReactElement {
     const picked = all.filter((r) => ids.indexOf(r.id) >= 0);
     const s = picked.filter((r) => r.sent).length;
     const o = picked.length - s;
+    const word = picked.filter((r) => r.sent).every(isSentRecord) ? '보낸 기록' : '기록';
     const again = p.cancelNote || (p.bulk ? '' : '표를 다시 저장하거나 다시 예약하면 다시 걸릴 수 있습니다.');
     const ok = o
       ? await ask(
           `보내기 전 ${p.what} ${o}건을 취소합니다. 취소한 예약은 가지 않습니다.` +
             (again ? `\n• ${again}` : '') +
-            (s ? `\n• 보낸 기록 ${s}건은 목록에서 지웁니다(이미 간 채팅·채널 글은 Teams에 그대로 남습니다).` : ''),
+            (s ? `\n• ${word} ${s}건은 목록에서 지웁니다(이미 간 채팅·채널 글은 Teams에 그대로 남습니다).` : ''),
           '예약 취소하기',
           { cancelText: '닫기' }
         )
-      : await ask(`${p.what} 보낸 기록 ${s}건을 목록에서 지웁니다.\n• 이미 간 채팅·채널 글은 Teams에 그대로 남습니다.`, '지우기');
+      : await ask(`${p.what} ${word} ${s}건을 목록에서 지웁니다.\n• 이미 간 채팅·채널 글은 Teams에 그대로 남습니다.`, '지우기');
     if (!ok) return;
     setBusy(true);
     setMsg(undefined);
@@ -185,7 +208,8 @@ export function RemindLog(p: IRemindLogProps): React.ReactElement {
       for (const r of re.targets) {
         // 보내기 전 줄: 412는 '흐름이 한 번 못 보냄(아직 안 감)'일 수도 있어 다시 읽어 가리고, 안 갔으면 새 판으로 다시 지운다(R13C-1)
         if (!r.sent && own.cancel) {
-          const c = await own.cancel(r.id, r.etag);
+          // 읽을 때의 내용도 넘겨, 그사이 다른 화면이 새로 고친 줄은 지우지 않는다(R14C-2)
+          const c = await own.cancel(r.id, r.etag, r);
           if (c === 'removed') done++;
           else if (c === 'sent') changed++;
           else kept++;
@@ -319,7 +343,7 @@ export function RemindLog(p: IRemindLogProps): React.ReactElement {
                   : pickedSent && pickedOpen
                     ? `고른 ${pickedNow.length}건 취소·지우기`
                     : pickedSent
-                      ? `고른 보낸 기록 ${pickedSent}건 지우기`
+                      ? `고른 ${recWord} ${pickedSent}건 지우기`
                       : `고른 ${pickedOpen}건 취소`
               }
               disabled={busy || !pickedNow.length}
@@ -399,7 +423,7 @@ export function RemindLog(p: IRemindLogProps): React.ReactElement {
                       <td className={styles.logPick}>
                         <Checkbox
                           ariaLabel={`${name(r)} 고르기`}
-                          title={pickable(r) ? undefined : '보낸 기록이라 여기서 지우지 않습니다'}
+                          title={pickable(r) ? undefined : lockedTitle(r)}
                           disabled={!pickable(r)}
                           checked={pickedNow.indexOf(r.id) >= 0}
                           onChange={(_, c) => setPicked((v) => (c ? v.filter((y) => y !== r.id).concat(r.id) : v.filter((y) => y !== r.id)))}

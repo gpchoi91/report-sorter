@@ -204,7 +204,7 @@ describe('R11C-1 RemindLogStore: If-Match로 그사이 바뀐 줄은 건드리�
   it('지우기: 읽은 판을 If-Match로 걸고, 412면 지우지 않고 false, 404면 이미 없는 것으로 true', async () => {
     const call = jest.fn(async () => undefined);
     expect(await make(call).remove('7', '"e1,3"')).toBe(true);
-    expect(call).toHaveBeenCalledWith('DELETE', '/sites/s/lists/l/items/7', undefined, { 'If-Match': '"e1,3"' });
+    expect(call).toHaveBeenCalledWith('DELETE', '/sites/s/lists/l/items/7', undefined, { 'If-Match': '"e1,3"' }, undefined, undefined, { noRetry: true });
     const c412 = jest.fn(async () => {
       throw err(412);
     });
@@ -230,7 +230,7 @@ describe('R11C-1 RemindLogStore: If-Match로 그사이 바뀐 줄은 건드리�
     const ok = jest.fn(async () => undefined);
     const res = await make(ok).resend(r, at(9, 3));
     expect(res.changed).toBeUndefined();
-    expect(ok).toHaveBeenCalledWith('PATCH', '/sites/s/lists/l/items/8/fields', expect.objectContaining({ Sent: false, NotifyTime: '09:10' }), { 'If-Match': '"e2,5"' });
+    expect(ok).toHaveBeenCalledWith('PATCH', '/sites/s/lists/l/items/8/fields', expect.objectContaining({ Sent: false, NotifyTime: '09:10' }), { 'If-Match': '"e2,5"' }, undefined, undefined, { noRetry: true });
     const c412 = jest.fn(async () => {
       throw err(412);
     });
@@ -541,7 +541,8 @@ describe('R11C-1·R11C-10 지도 당번 예약 현황 취소(동작)', () => {
     await click(button('예약 알림 취소하기'));
     expect(reminders.cancel).toHaveBeenCalledTimes(1);
     // 12회차(R12C-10): 다시 읽은 줄의 판(etag)을 넘긴다(가짜 줄은 판이 없어 undefined)
-    expect(reminders.cancel).toHaveBeenCalledWith('w2', undefined);
+    // 14회차(R14C-2): 읽을 때의 줄(내용)도 넘긴다
+    expect(reminders.cancel).toHaveBeenCalledWith('w2', undefined, expect.objectContaining({ id: 'w2' }));
     expect(text()).toContain('예약 알림 1건을 취소했습니다. 그사이 자동 보내기가 보냈거나 이미 없어진 1건은 건드리지 않았습니다.');
   });
 
