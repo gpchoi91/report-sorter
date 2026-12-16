@@ -399,7 +399,9 @@ describe('R13U-3·R13U-4 기록 세기·글', () => {
   });
   const row = (f: IRawRemind['fields'], id: string, more: Partial<IRawRemind> = {}): IRemindLogRow => toLogRow(raw(f, id, more));
   it("바꾸다 멈춘 줄은 '확인 필요' 칸에 따로 세고 '못 보냄'에 넣지 않는다. 관리 한 줄도 따로", () => {
-    const rows = [row({ Sent: true, SendError: CLAIM_MARK }, '1'), row({ Sent: true, SendError: '실패 07:50', Tries: 3 }, '2'), row({ Sent: true, SentAt: '2026-12-15 07:30' }, '3')];
+    // 16회차(R16C-5): 고친 때를 모르는 잡힌 줄은 '바꾸는 중'이라, 멈춘 줄은 15분 넘게 지난 고친 때를 준다
+    const stale = { lastModifiedDateTime: new Date(at(13, 0).getTime()).toISOString() };
+    const rows = [row({ Sent: true, SendError: CLAIM_MARK }, '1', stale), row({ Sent: true, SendError: '실패 07:50', Tries: 3 }, '2'), row({ Sent: true, SentAt: '2026-12-15 07:30' }, '3')];
     const c = logCounts(rows, at(14, 0));
     expect(c).toMatchObject({ all: 3, failed: 1, unsure: 1, sent: 1 });
     expect(filterLog(rows, 'unsure').map((r) => r.id)).toEqual(['1']);

@@ -30,8 +30,8 @@ import {
   saveSettingsAs
 } from '../services/config';
 import { Graph, IChatAttachment, friendlyError, isStatus } from '../services/graph';
-import { INotRemoved, IQueued, RemindQueue, notRemovedGroups } from '../services/remindQueue';
-import { shortName } from '../services/classify';
+import { INotRemoved, IQueued, RemindQueue, notRemovedGroups, shortCause, unreadCauseText } from '../services/remindQueue';
+import { allNames, shortName } from '../services/classify';
 import { ACCOUNTS_LOADING_MSG, denyMessage, managerDenyMsg, HOMONYM_CELL_MSG, ambiguousName, appHomonyms, homonymEmail, homonymKnown, homonymMissingMsg, nameBase, nameKey, nameParen, sharedEmails } from '../services/names';
 import { loadWorkbook, sheetToRows } from '../services/excelSplit';
 import { useSchoolAccounts } from './useSchoolAccounts';
@@ -111,10 +111,12 @@ export function notRemovedText(list: INotRemoved[]): string {
   return (
     [
       g.kept ? `이번 엑셀에서 빠졌지만 지우지 못한 알림 ${g.kept}건(아직 갈 수 있음): ${g.keptNames}.` : '',
-      g.unread ? `이번 엑셀에서 빠져 지우려 했지만 지웠는지 확인하지 못한 알림 ${g.unread}건: ${g.unreadNames}.` : ''
+      g.unread
+        ? `이번 엑셀에서 빠져 지우려 했지만 지웠는지 확인하지 못한 알림 ${g.unread}건${unreadCauseText(g.unreadCause)}: ${g.unreadNames}.`
+        : ''
     ]
       .filter(Boolean)
-      .join(' ') + ' 위 ‘📬 예약된 당일 알림’에서 남아 있으면 지워 주세요.'
+      .join(' ') + ' 남아 있으면 위 ‘📬 예약된 당일 알림’에서 지워 주세요.'
   );
 }
 
@@ -481,7 +483,8 @@ export function ClassChangeView(props: IProps): React.ReactElement {
       const failed: string[] = [];
       const badEmails: string[] = [];
       const note = (name: string, email: string, d: string, e: unknown): void => {
-        failed.push(`${name} ${dateLabel(d)}(${friendlyError(e)})`);
+        // 날짜 괄호 뒤에 까닭 괄호가 겹치지 않게 가운뎃점과 짧은 까닭으로(R16U-5와 같은 모양)
+        failed.push(`${name} ${dateLabel(d)} · ${shortCause(e)}`);
         if (badEmails.indexOf(email.toLowerCase()) < 0) badEmails.push(email.toLowerCase());
       };
       // 조용히 적는 줄은 보낸 시각(SentAt)에 '보내지 않음'을 남긴다(R10X-4). 열이 없던 목록이면 먼저 더해 보고, 그래도 안 되면
@@ -528,7 +531,7 @@ export function ClassChangeView(props: IProps): React.ReactElement {
           else if (r === 'sent') sentBefore++;
           else if (isKept(r)) notRemoved.push({ who, why: r });
         } catch (e) {
-          notRemoved.push({ who, why: 'unread', err: friendlyError(e) });
+          notRemoved.push({ who, why: 'unread', err: shortCause(e) });
         }
       }
       const isBad = (r: IRecipient): boolean => badEmails.indexOf(r.teacher!.email.toLowerCase()) >= 0;
@@ -1027,7 +1030,7 @@ export function ClassChangeView(props: IProps): React.ReactElement {
               ) : (
                 <>
                   {remindResultText(remindResult)}
-                  {remindResult.failed && ` 못 건 알림 ${remindResult.failed.length}건: ${remindResult.failed.join(', ')}`}{' '}
+                  {remindResult.failed && ` 못 건 알림 ${remindResult.failed.length}건: ${allNames(remindResult.failed, '건', 10)}`}{' '}
                   {remindResult.url && (
                     <ExternalFluentLink href={remindResult.url}>
                       예약 목록 열기

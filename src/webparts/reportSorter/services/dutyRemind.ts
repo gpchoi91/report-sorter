@@ -420,12 +420,29 @@ export const CLAIM_FRESH_MIN = 15;
 
 /**
  * 다른 화면이 지금 바꾸는 중인 잡힌 줄(R15F-1): CLAIM_MARK이고 마지막으로 고친 때(changedAt, ms)가 CLAIM_FRESH_MIN분 안.
- * 고친 때를 모르면 바꾸는 중으로 본다(두 번 가지 않게: 그 분께는 보내거나 걸지 않고 이름을 알림)
+ * 고친 때를 모르면 바꾸는 중으로 본다(두 번 가지 않게: 그 분께는 보내거나 걸지 않고 이름을 알림).
+ * 시험 감독 보내기·예약 기록·관리 '오늘 예약 알림'이 모두 이 함수 하나로 판정한다(R16C-5). changedAt은 서버가 적은 시각이니
+ * now도 서버 시각으로 넘긴다(serverNowOf(graph), R16F-2: PC 시계가 틀려도 15분 판정이 흔들리지 않게)
  */
 export function freshClaim(x: { sent?: boolean; failed?: string; changedAt?: number }, now: Date = new Date()): boolean {
   if (!claimedItem(x)) return false;
   if (!x.changedAt) return true;
   return now.getTime() - x.changedAt < CLAIM_FRESH_MIN * 60000;
+}
+
+/** 잡힌 줄을 더는 '다른 화면이 바꾸는 중'으로 보지 않는 때(서버 시각 ms, R16U-3). 고친 때를 모르면 undefined */
+export function claimFreeAt(x: { changedAt?: number }): number | undefined {
+  return x.changedAt ? x.changedAt + CLAIM_FRESH_MIN * 60000 : undefined;
+}
+
+/**
+ * 서버 시각(ms)을 이 PC 시계의 'HH:mm'으로(R16U-3: '08:42가 지나도 …'). skew = 서버 − PC(모르면 0).
+ * 분은 올려서 적는다(그 시각이 지나면 확실히 풀림)
+ */
+export function claimUntilLabel(serverMs: number, skew?: number): string {
+  const d = new Date(serverMs - (skew || 0) + 59999);
+  const p = (n: number): string => (n < 10 ? `0${n}` : String(n));
+  return `${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
 const sameKey = (x: IRemindItem, f: IRemindFields): boolean =>

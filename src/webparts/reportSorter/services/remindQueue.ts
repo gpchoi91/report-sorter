@@ -1,6 +1,6 @@
 import { IAppConfig } from './config';
 import { findRemindList } from './remindList';
-import { Graph, GraphError, isStatus } from './graph';
+import { Graph, GraphError, friendlyError, isStatus } from './graph';
 import { CancelResult, IRowExpect, KEPT_SHORT, KeptWhy, cancelRow, ifMatchCall, outcomeUnknown, pauseBeforeReread, readRowNow, rowNowState, sameEtag } from './dutyRemind';
 import { htmlToText, noticeLines } from './today';
 import { isExamTitle } from './examProctor';
@@ -124,7 +124,19 @@ export { KEPT_SHORT };
 /** 괄호 안에 넣을 까닭 글의 끝 마침표를 뗀다(R15U-4: '…주세요.).'처럼 문장부호가 겹치지 않게) */
 export const noEndDot = (t: string): string => (t || '').trim().replace(/[.。]+\s*$/, '');
 
-/** 지우지 못한 알림 한 줄(R15U-4·R15U-5): 누구(이름·날짜), 까닭, 예외로 끝났으면 그 글 */
+/**
+ * 까닭 글의 짧은 판(R16U-5: teamPickErrorText와 같은 방법). 상태 번호가 있으면 '오류 502', 연결 끊김·시간 초과는
+ * '연결이 끊겼거나 응답이 늦음', 그 밖은 friendlyError에서 끝 괄호·마침표를 뗀 글. 괄호 안에 넣어도 괄호·마침표가 겹치지 않는다
+ */
+export function shortCause(e: unknown): string {
+  const err = (e || {}) as { status?: number; code?: string };
+  const st = typeof err.status === 'number' ? err.status : undefined;
+  if (st && st > 0) return `오류 ${st}`;
+  if (st === 0 || err.code === 'timeout' || err.code === 'network') return '연결이 끊겼거나 응답이 늦음';
+  return noEndDot(noEndDot(friendlyError(e)).replace(/\s*\([^()]*\)$/, ''));
+}
+
+/** 지우지 못한 알림 한 줄(R15U-4·R15U-5): 누구(이름·날짜), 까닭, 예외로 끝났으면 그 까닭(shortCause 짧은 판) */
 export interface INotRemoved {
   who: string;
   why: KeptWhy;
@@ -132,11 +144,16 @@ export interface INotRemoved {
 }
 
 /**
- * 지우지 못한 알림을 두 무리로(R15U-4): 아직 갈 수 있는 알림(그사이 바뀜·다른 화면이 바꾸는 중, 이름 뒤 괄호에 까닭)과
- * 지웠는지 확인하지 못한 알림(예외·결과 모름: 실제로는 지워졌을 수도 있어 '아직 갈 수 있음'으로 단정하지 않음, 까닭 글은 한 번만).
+ * 지우지 못한 알림을 두 무리로(R15U-4): 아직 갈 수 있는 알림(그사이 바뀜·다른 화면이 바꾸는 중)과
+ * 지웠는지 확인하지 못한 알림(예외·결과 모름: 실제로는 지워졌을 수도 있어 '아직 갈 수 있음'으로 단정하지 않음).
+ * R16U-5: 이름 뒤 까닭은 괄호가 아니라 가운뎃점('김OO 12월 16일(화) · 그사이 바뀜')으로 붙여 날짜 괄호와 겹치지 않게 하고,
+ * 확인 못 한 까닭은 마지막 이름에 붙이지 않고 unreadCause로 따로 돌려 화면이 수 바로 뒤에 둔다.
  * 이름은 max(10)개까지 + ' 외 n건'(R15U-11). 문장은 화면마다 붙인다
  */
-export function notRemovedGroups(list: INotRemoved[], max = 10): { kept: number; keptNames: string; unread: number; unreadNames: string } {
+export function notRemovedGroups(
+  list: INotRemoved[],
+  max = 10
+): { kept: number; keptNames: string; unread: number; unreadNames: string; unreadCause: string } {
   const kept = list.filter((x) => x.why !== 'unread');
   const unread = list.filter((x) => x.why === 'unread');
   const errs = unread
@@ -144,11 +161,15 @@ export function notRemovedGroups(list: INotRemoved[], max = 10): { kept: number;
     .filter((v, i, a) => !!v && a.indexOf(v) === i);
   return {
     kept: kept.length,
-    keptNames: allNames(kept.map((x) => `${x.who}(${KEPT_SHORT[x.why]})`), '건', max),
+    keptNames: allNames(kept.map((x) => `${x.who} · ${KEPT_SHORT[x.why]}`), '건', max),
     unread: unread.length,
-    unreadNames: allNames(unread.map((x) => x.who), '건', max) + (errs.length ? `(${errs.join(' / ')})` : '')
+    unreadNames: allNames(unread.map((x) => x.who), '건', max),
+    unreadCause: errs.join(' / ')
   };
 }
+
+/** '지웠는지 확인하지 못한 알림 2건(까닭: 오류 502)'의 괄호 부분(R16U-5). 까닭을 모르면 빈 글 */
+export const unreadCauseText = (cause: string): string => (cause ? `(까닭: ${cause})` : '');
 
 export class RemindQueue {
   private ref: { siteId: string; listId: string; webUrl: string } | undefined;

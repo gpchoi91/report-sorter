@@ -524,7 +524,8 @@ describe('R14U-7 글', () => {
   it("당번 없는 날 취소: 하나도 못 지웠으면 '0건도 취소했습니다'를 쓰지 않는다", () => {
     // 15회차(R15U-5): 까닭 낱말을 '그사이 바뀜'으로 맞춤
     expect(offDayCancelNote({ removed: 0, sent: 0, kept: 2 })).toBe(
-      ' 이 날 예약 알림 2건은 그사이 바뀌어 취소하지 못했습니다(아직 갈 수 있음). 안내 보내기 탭의 예약 현황에서 취소해 주세요.'
+      // 16회차(R16U-6): 그사이 지워졌을 수 있어 '남아 있으면'
+      ' 이 날 예약 알림 2건은 그사이 바뀌어 취소하지 못했습니다(아직 갈 수 있음). 안내 보내기 탭의 예약 현황에서 남아 있으면 취소해 주세요.'
     );
     expect(offDayCancelNote({ removed: 0, sent: 1, kept: 0 })).toContain('이 날 예약 알림 1건은 그사이 자동 보내기가 보냈거나');
     expect(offDayCancelNote({ removed: 0, sent: 1, kept: 1 })).not.toContain('0건');
@@ -542,7 +543,8 @@ describe('R14U-3 수업 변경: 지우지 못한 옛 알림은 못 건 알림과
   it('글', () => {
     // 15회차(R15U-4·5): 까닭을 붙이고, 예약된 당일 알림은 결과 막대보다 위
     const t = notRemovedText([{ who: '가나 12/16(수)', why: 'changed' }]);
-    expect(t).toBe('이번 엑셀에서 빠졌지만 지우지 못한 알림 1건(아직 갈 수 있음): 가나 12/16(수)(그사이 바뀜). 위 ‘📬 예약된 당일 알림’에서 남아 있으면 지워 주세요.');
+    // 16회차(R16U-5): 날짜 괄호와 겹치지 않게 ' · 까닭'
+    expect(t).toBe('이번 엑셀에서 빠졌지만 지우지 못한 알림 1건(아직 갈 수 있음): 가나 12/16(수) · 그사이 바뀜. 남아 있으면 위 ‘📬 예약된 당일 알림’에서 지워 주세요.');
     expect(t.split('지워 주세요').length).toBe(2);
     expect(REMOVE_KEPT_SHORT).toBe('그사이 바뀜');
   });
@@ -615,7 +617,8 @@ describe('화면', () => {
     await click(button('고른 1건 지우기'));
     await click(buttons().filter((b) => (b.textContent || '').trim() === '지우기').pop()!);
     expect(s.items['1']).toBeDefined();
-    expect(text()).toContain('지우지 못한 알림(아직 갈 수 있음): 가나(그사이 바뀜). 목록을 다시 읽었으니 남아 있으면 다시 골라 지워 주세요.');
+    // 16회차(R16U-5): 수를 적고 ' · 까닭'
+    expect(text()).toContain('지우지 못한 알림 1건(아직 갈 수 있음): 가나 · 그사이 바뀜. 목록을 다시 읽었으니 남아 있으면 다시 골라 지워 주세요.');
     expect(text().split('지우지 못').length).toBe(2);
   });
 
@@ -716,6 +719,8 @@ describe('화면', () => {
       mk('b', { Sent: true, SendError: CLAIM_MARK }),
       mk('c', { Sent: true, SendError: '실패 07:50', Tries: 3 })
     ];
+    // 16회차(R16C-5): 고친 때를 모르는 잡힌 줄은 '다른 화면이 바꾸는 중'(고를 수 없음)이라, 멈춘 줄은 15분 넘게 지난 고친 때를 준다
+    rows[1].changedAt = new Date(2026, 11, 15, 13, 0).getTime();
     const store = { rowsOn: jest.fn(async () => rows), remove: jest.fn(async () => true), cancel: jest.fn(), resend: jest.fn() };
     root = createRoot(host);
     await act(async () => {
@@ -752,6 +757,6 @@ describe('화면', () => {
     expect(lockedTitle(r({ Sent: true, SendError: CLAIM_MARK }))).toContain('확인 필요');
     expect(lockedTitle(r({ Sent: true, SendError: '실패 07:50', Tries: 3 }))).toContain('다시 보내기');
     expect(lockedTitle(r({ Sent: true, SentAt: '2026-12-15 07:30' }))).toBe('보낸 기록이라 여기서 지우지 않습니다');
-    expect(readSrc('components/RemindLog.tsx')).toContain('title={pickable(r) ? undefined : lockedTitle(r, at0)}');
+    expect(readSrc('components/RemindLog.tsx')).toContain('title={pickable(r) ? undefined : lockedTitle(r, at0, skew)}'); // 16회차(R16U-3): 시각을 PC 시계로
   });
 });

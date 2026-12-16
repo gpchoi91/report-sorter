@@ -343,8 +343,10 @@ export class CircularStore {
   /**
    * 저장 직전 최신 회람을 다시 읽어 fn으로 바꾼 뒤 저장(그사이 다른 화면이 바꾼 것을 되돌리지 않게).
    * fn이 undefined를 주면 저장하지 않고 최신 상태만 돌려준다.
+   * fn의 두 번째 값(afterUnknown)이 참이면 앞 저장이 결과를 모르게 끝난 뒤의 다시 적용이다: 이미 바뀌어 있어도
+   * 내 앞 저장이 늦게 들어간 것일 수 있으니 '그사이 다른 화면이 이미 함'으로 알리지 않는다(R16C-8)
    */
-  public async patch(id: string, fn: (latest: ICircular) => ICircular | undefined): Promise<ICircularState> {
+  public async patch(id: string, fn: (latest: ICircular, afterUnknown: boolean) => ICircular | undefined): Promise<ICircularState> {
     const rel = `${CIRCULAR_DIR}/${id}/${META}`;
     /**
      * 앞 저장이 결과를 모르게 끝남(R15C-4): 판(If-Match)을 건 저장은 Graph가 저절로 다시 보내지 않고, 늦게라도 들어갔으면
@@ -359,7 +361,8 @@ export class CircularStore {
       const cur = await this.reload(id);
       if (!cur) throw goneError();
       if (pending !== undefined && JSON.stringify(cur.c) === pending) return cur;
-      const next = fn(cur.c);
+      // afterUnknown(R16C-8): 앞 저장이 결과를 모르게 끝난 뒤 다시 적용함. '이미 됨'이 내 앞 저장 때문일 수 있다
+      const next = fn(cur.c, pending !== undefined);
       if (!next) return cur;
       try {
         let guarded = !!meta.eTag;

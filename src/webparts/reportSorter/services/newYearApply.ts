@@ -7,7 +7,7 @@ import { parseSchedule } from './schedule';
 import { buildTimetable, enrollSheetYear, findLabelValue } from './timetable';
 import { isTestEnv } from './env';
 import { pathMarked } from './testGuard';
-import { loadExcelJS, loadWorkbook, sheetToRows } from './excelSplit';
+import { loadExcelJS, loadWorkbook, sameBookContent, sheetToRows } from './excelSplit';
 import { CLUB_LIST_FILE, CLUB_LIST_HEADERS, CLUB_MEMBER_FILE, CLUB_MEMBER_HEADERS, DETAIL_FOLDER, DETAIL_HEADERS, colOf, fillBlankClubs, getDetailWriter, targetHeader } from './newYear';
 import { ISenPlan, ISenRow, planSenColumn } from './midYear';
 import { CLUB_LIST_SHEET, CLUB_MEMBER_SHEET, clubListRows, rosterSheetYearOf } from './myClass';
@@ -656,25 +656,8 @@ export function rosterOverlap(oldList: Pick<IClubSheetRow, 'id' | 'name'>[], new
   return same / Math.min(oldList.length, newList.length);
 }
 
-/** 두 엑셀 내용이 같은가(바이트가 같거나, 시트 이름·칸 값이 모두 같으면 같음. SharePoint가 문서 속성만 고쳐 바이트가 다를 수 있음) */
-export async function sameBookContent(a: ArrayBuffer, b: ArrayBuffer): Promise<boolean> {
-  if (a.byteLength === b.byteLength) {
-    const x = new Uint8Array(a);
-    const y = new Uint8Array(b);
-    let eq = true;
-    for (let i = 0; i < x.length && eq; i++) if (x[i] !== y[i]) eq = false;
-    if (eq) return true;
-  }
-  try {
-    const [wa, wb] = await Promise.all([loadWorkbook('a.xlsx', a), loadWorkbook('b.xlsx', b)]);
-    const na = wa.worksheets.map((w) => w.name);
-    const nb = wb.worksheets.map((w) => w.name);
-    if (JSON.stringify(na) !== JSON.stringify(nb)) return false;
-    return wa.worksheets.every((w, i) => JSON.stringify(sheetToRows(w)) === JSON.stringify(sheetToRows(wb.worksheets[i])));
-  } catch {
-    return false;
-  }
-}
+/** 두 엑셀 내용이 같은가: excelSplit으로 옮김(R16C-3: 우리 반·동아리 저장도 씀). 예전 이름 그대로 내보냄 */
+export { sameBookContent } from './excelSplit';
 
 /**
  * 바꾸기. 순서: 두 파일이 그사이 바뀌었는지 확인 → 바꾸는 파일마다 보관본 → '바꾸는 중' 기록 저장
