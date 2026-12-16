@@ -1,4 +1,4 @@
-import { Graph, IDriveItem, isStatus } from './graph';
+import { Graph, IDriveItem, isStatus, outcomeUnknown, readbackSleep } from './graph';
 import { IStoreLocation, writeJson } from './store';
 import { isoDate } from './dates';
 import { pool } from './pool';
@@ -346,19 +346,28 @@ export class CircularStore {
    */
   public async patch(id: string, fn: (latest: ICircular) => ICircular | undefined): Promise<ICircularState> {
     const rel = `${CIRCULAR_DIR}/${id}/${META}`;
+    /**
+     * 앞 저장이 결과를 모르게 끝남(R15C-4): 판(If-Match)을 건 저장은 Graph가 저절로 다시 보내지 않고, 늦게라도 들어갔으면
+     * 다시 읽은 회람이 그 값과 같다 → fn을 한 번 더 적용하지 않는다('다시 알린 때'가 두 번 붙지 않게)
+     */
+    let pending: string | undefined;
+    let lastUnknown: unknown;
     for (let attempt = 0; attempt < 5; attempt++) {
       // 읽기 전에 판(eTag)을 먼저 잡는다: 그 뒤에 누가 고치면 저장이 412로 막혀 다시 읽는다
       const meta = await this.item(rel);
       if (!meta) throw goneError();
       const cur = await this.reload(id);
       if (!cur) throw goneError();
+      if (pending !== undefined && JSON.stringify(cur.c) === pending) return cur;
       const next = fn(cur.c);
       if (!next) return cur;
       try {
         let guarded = !!meta.eTag;
         if (guarded)
           try {
-            await this.graph.call('PUT', `/drives/${this.loc.driveId}/items/${meta.id}/content`, jsonBuf(next), { 'If-Match': meta.eTag as string });
+            await this.graph.call('PUT', `/drives/${this.loc.driveId}/items/${meta.id}/content`, jsonBuf(next), { 'If-Match': meta.eTag as string }, undefined, undefined, {
+              noRetry: true
+            });
           } catch (e) {
             // If-Match를 받지 않는 환경(400)이면 예전처럼 그대로 쓴다
             if (!isStatus(e, 400)) throw e;
@@ -367,14 +376,23 @@ export class CircularStore {
         if (!guarded) await writeJson(this.graph, this.loc, rel, next);
         return { ...cur, c: next };
       } catch (e) {
+        // 결과 모름(5xx·끊김·시간 초과): 잠깐 쉬고 다시 읽어 판정(들어갔으면 위에서 끝, 판이 그대로면 같은 판으로 다시)
+        if (meta.eTag && outcomeUnknown(e)) {
+          pending = JSON.stringify(next);
+          lastUnknown = e;
+          await readbackSleep(0);
+          continue;
+        }
         // 412: 그사이 다른 화면이 고침 → 다시 읽어 되풀이(상대가 바꾼 것을 되돌리지 않게)
         if (isStatus(e, 412)) {
+          lastUnknown = undefined;
           await new Promise((resolve) => setTimeout(resolve, 100 + Math.random() * 300));
           continue;
         }
         throw e;
       }
     }
+    if (lastUnknown) throw lastUnknown;
     throw new Error('다른 화면에서 같은 회람을 동시에 고치고 있습니다. 잠시 뒤 다시 해 주세요.');
   }
 

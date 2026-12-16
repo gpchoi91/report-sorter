@@ -1,4 +1,4 @@
-import { Graph, GraphError, ICallOpts, friendlyError, getAllPages, isStatus } from './graph';
+import { Graph, GraphError, ICallOpts, IN_UNIT_TEST, friendlyError, getAllPages, isStatus, outcomeUnknown } from './graph';
 import { offDayOf } from './holidays';
 import { homonymSentNote } from './names';
 import { openRemindList } from './remindList';
@@ -169,11 +169,17 @@ export function sameEtag(a: string | undefined, b: string | undefined): boolean 
 /** 판(If-Match)을 건 쓰기의 Graph 선택: 서버가 처리했을 수도 있는 실패에 저절로 다시 보내지 않는다(R14C-1) */
 export const IF_MATCH_OPTS: ICallOpts = { noRetry: true };
 
-/** 요청이 서버에 닿아 실제로 됐는지 알 수 없는 실패(시간 초과·연결 끊김·5xx, R13C-3·R14C-1) */
-export function outcomeUnknown(e: unknown): boolean {
-  const x = (e || {}) as { status?: number; code?: string };
-  return (x.status === 0 && (x.code === 'timeout' || x.code === 'network')) || (typeof x.status === 'number' && x.status >= 500);
-}
+/** 요청이 서버에 닿아 실제로 됐는지 알 수 없는 실패(시간 초과·연결 끊김·5xx, R13C-3·R14C-1). graph.ts로 옮김(R15C-2: 요청 과다는 뺌) */
+export { outcomeUnknown };
+
+/**
+ * 결과를 모르는 쓰기 뒤 줄을 다시 읽기 전에 잠깐 쉰다(R15C-1·R15C-2). SharePoint가 쓰기를 늦게(응답을 준 뒤) 적용하면 곧바로 다시 읽은 판이
+ * 그대로라 '닿지 않음'으로 보고 다시 쓰게 되고, 그 사이 늦은 쓰기가 적용돼 다시 쓴 것이 412가 된다. 쉬면 그런 일이 줄어든다(없어지지는 않아
+ * 부른 쪽이 '내가 썼을 수도 있음'을 다음 바퀴까지 기억한다). 시험에서는 기다리지 않는다
+ */
+export const rereadPause = { ms: IN_UNIT_TEST ? 0 : 1500 };
+export const pauseBeforeReread = (): Promise<void> =>
+  rereadPause.ms > 0 ? new Promise((resolve) => setTimeout(resolve, rereadPause.ms)) : Promise.resolve();
 
 /**
  * If-Match(읽은 판)를 걸어 목록 한 줄을 고치거나 지운다(R11C-1·R12C-10). 그사이 흐름·다른 화면이 고쳤으면 412.
@@ -198,7 +204,8 @@ export async function ifMatchCall<T>(
     const cur = await graph.call<{ eTag?: string; '@odata.etag'?: string } | undefined>('GET', `${itemPath}?$select=id,eTag`);
     const now = cur && (cur.eTag || cur['@odata.etag']);
     if (!sameEtag(now, etag)) throw new GraphError(412, '그사이 다른 곳에서 이 줄을 고쳤습니다.');
-    return fn();
+    // 판 없이 보내는 대신 쓰기도 저절로 다시 보내지 않는다(R15C-2 덤: 결과를 모르면 부른 쪽이 다시 읽어 판정)
+    return fn(undefined, IF_MATCH_OPTS);
   }
 }
 
@@ -206,9 +213,56 @@ export async function ifMatchCall<T>(
  * 예약 알림 한 줄을 판을 걸어 지운 결과(R13C-1).
  *  - removed: 지웠다(이미 없던 줄 포함)
  *  - sent: 그사이 자동 보내기가 보냈다(보낸 기록이라 지우지 않고 둠. 알림은 이미 감)
- *  - kept: 지우지 못했다(다른 화면이 바꾸는 중이거나 계속 바뀜). 아직 갈 수 있으니 화면이 '취소 못 함'으로 알려야 한다
+ *  - 지우지 못함(아직 갈 수 있음, 화면이 '취소 못 함'으로 알린다). 까닭을 나눠 화면·문서가 같은 낱말로 알린다(R15U-5):
+ *    - changed: 그사이 다른 곳에서 받는 분·날짜·시각·글을 바꿨거나 다시 보내기로 다시 걸었다(또는 계속 바뀜) → '그사이 바뀜'
+ *    - busy: 다른 화면이 바꾸는 중(시험 감독 옛 예약을 잡은 줄) → '다른 화면이 바꾸는 중'
+ *    - unread: 지웠는지 알 수 없다(결과를 모르는 실패가 이어지거나 다시 읽지 못함, R15C-2) → '확인하지 못함'
  */
-export type CancelResult = 'removed' | 'sent' | 'kept';
+export type CancelResult = 'removed' | 'sent' | KeptWhy;
+
+/** 지우지 못한 까닭(R15U-5) */
+export type KeptWhy = 'changed' | 'busy' | 'unread';
+
+/** 지우지 못한 결과인지 */
+export const isKept = (r: CancelResult): r is KeptWhy => r === 'changed' || r === 'busy' || r === 'unread';
+
+/** 까닭의 짧은 판(괄호 안·목록 칸). 모든 예약 알림 화면·문서가 이 세 낱말을 쓴다(R15U-5) */
+export const KEPT_SHORT: { [k in KeptWhy]: string } = {
+  changed: '그사이 바뀜',
+  busy: '다른 화면이 바꾸는 중',
+  unread: '확인하지 못함'
+};
+
+/** 까닭별 수 */
+export type KeptCounts = { [k in KeptWhy]?: number };
+
+/**
+ * 지우지 못한 알림의 문장 판(R15U-5). 앞에 빈칸 하나, 끝은 마침표. 없으면 ''.
+ * 예: ' 2건은 그사이 바뀌어, 1건은 다른 화면이 바꾸는 중이라 취소하지 못했습니다(아직 갈 수 있음). 1건은 취소됐는지 확인하지 못했습니다.'
+ * verb = '취소'(예약 취소) 또는 '지우기'(목록에서 지우기)
+ */
+export function keptSentence(c: KeptCounts, verb: '취소' | '지우기' = '취소'): string {
+  const n = (k: KeptWhy): number => c[k] || 0;
+  const not = verb === '취소' ? '취소하지' : '지우지';
+  const parts: string[] = [];
+  if (n('changed')) parts.push(`${n('changed')}건은 그사이 바뀌어`);
+  if (n('busy')) parts.push(`${n('busy')}건은 다른 화면이 바꾸는 중이라`);
+  const head = parts.length ? ` ${parts.join(', ')} ${not} 못했습니다(아직 갈 수 있음).` : '';
+  const unread = n('unread') ? ` ${n('unread')}건은 ${verb === '취소' ? '취소됐는지' : '지워졌는지'} 확인하지 못했습니다.` : '';
+  return head + unread;
+}
+
+/** 결과를 까닭별로 센다 */
+export function countKept(list: CancelResult[]): KeptCounts {
+  const out: KeptCounts = {};
+  list.forEach((r) => {
+    if (isKept(r)) out[r] = (out[r] || 0) + 1;
+  });
+  return out;
+}
+
+/** 까닭별 수의 합 */
+export const keptTotal = (c: KeptCounts): number => (c.changed || 0) + (c.busy || 0) + (c.unread || 0);
 
 /** 412 뒤 다시 읽은 줄의 지금 모습 */
 export interface IRowNow {
@@ -220,6 +274,8 @@ export interface IRowNow {
   message?: string;
   to?: string;
   notifyDate?: string;
+  /** 알림 시각(NotifyTime). 열이 없는 옛 목록이면 undefined(견주지 않음) */
+  time?: string;
 }
 
 /**
@@ -232,24 +288,53 @@ export interface IRowExpect {
   to?: string;
   notifyDate?: string;
   message?: string;
+  /** 알림 시각(R15C-5). 비면 07:30 */
+  time?: string;
+  /** 읽을 때의 실패 표시·횟수(R15C-5): 그 뒤 표시가 지워지거나 횟수가 줄었으면 다른 화면이 '다시 보내기'로 다시 건 것 */
+  failed?: string;
+  tries?: number;
 }
 
-/** 다시 읽은 줄의 내용이 읽을 때(x)와 같은지(R14C-2). x가 없으면 견주지 않는다 */
-export function sameContent(now: Pick<IRowNow, 'title' | 'to' | 'notifyDate' | 'message'>, x?: IRowExpect): boolean {
+/** 시각 견주기: 비면 07:30(흐름의 기본) */
+const timePart = (v: string | undefined): string => ((v || '').trim() || '07:30').slice(0, 5);
+
+/**
+ * 다시 읽은 줄의 내용이 읽을 때(x)와 같은지(R14C-2). x가 없으면 견주지 않는다.
+ * 흐름은 실패 표시를 적고 횟수를 올리기만 한다. 실패 표시가 지워졌거나(아직 안 감) 횟수가 줄었거나 시각이 바뀌었으면 다른 화면이
+ * '다시 보내기'로 다시 건 것이라 내용이 바뀐 것으로 본다(R15C-5: 낡은 취소가 방금 다시 보낸 줄을 지우지 않게)
+ */
+export function sameContent(
+  now: Pick<IRowNow, 'title' | 'to' | 'notifyDate' | 'message'> & Partial<Pick<IRowNow, 'time' | 'failed' | 'tries' | 'sent'>>,
+  x?: IRowExpect
+): boolean {
   if (!x) return true;
   if (x.title !== undefined && (now.title || '').trim() !== x.title.trim()) return false;
   if (x.to !== undefined && (now.to || '').trim().toLowerCase() !== x.to.trim().toLowerCase()) return false;
   if (x.notifyDate !== undefined && dayPart(now.notifyDate || '') !== dayPart(x.notifyDate)) return false;
   if (x.message !== undefined && now.message !== undefined && now.message !== x.message) return false;
+  if (x.time !== undefined && now.time !== undefined && timePart(now.time) !== timePart(x.time)) return false;
+  if ((x.failed || '').trim() && !(now.failed || '').trim() && !now.sent) return false;
+  if ((x.tries || 0) > 0 && (now.tries || 0) < (x.tries || 0)) return false;
   return true;
 }
 
-/** 한 줄의 지금 판·보냄·실패 표시를 다시 읽는다(없으면 'gone'). 다른 오류는 던진다 */
+/**
+ * 한 줄의 지금 판·보냄·실패 표시를 다시 읽는다(없으면 'gone'). 다른 오류는 던진다.
+ * 알림 시각(NotifyTime)도 읽는다(R15C-5). 그 열이 없는 옛 목록이라 400이면 시각 없이 다시 읽는다(시각은 견주지 않음)
+ */
 export async function readRowNow(graph: Graph, itemPath: string): Promise<IRowNow | 'gone'> {
-  type F = { Title?: string; Message?: string; Sent?: boolean; SendError?: string; Tries?: number; ToEmail?: string; NotifyDate?: string };
-  let r: { eTag?: string; '@odata.etag'?: string; fields?: F } | undefined;
+  type F = { Title?: string; Message?: string; Sent?: boolean; SendError?: string; Tries?: number; ToEmail?: string; NotifyDate?: string; NotifyTime?: string };
+  type R = { eTag?: string; '@odata.etag'?: string; fields?: F } | undefined;
+  const base = 'Title,Message,Sent,SendError,Tries,ToEmail,NotifyDate';
+  const get = (sel: string): Promise<R> => graph.call<R>('GET', `${itemPath}?$select=id,eTag&$expand=fields($select=${sel})`);
+  let r: R;
   try {
-    r = await graph.call('GET', `${itemPath}?$select=id,eTag&$expand=fields($select=Title,Message,Sent,SendError,Tries,ToEmail,NotifyDate)`);
+    try {
+      r = await get(`${base},NotifyTime`);
+    } catch (e) {
+      if (!isStatus(e, 400)) throw e;
+      r = await get(base);
+    }
   } catch (e) {
     if (isStatus(e, 404)) return 'gone';
     throw e;
@@ -264,7 +349,9 @@ export async function readRowNow(graph: Graph, itemPath: string): Promise<IRowNo
     title: f.Title,
     message: typeof f.Message === 'string' ? f.Message : undefined,
     to: f.ToEmail,
-    notifyDate: f.NotifyDate
+    notifyDate: f.NotifyDate,
+    // 열이 있으면(빈 칸이어도) 견준다. 빈 칸은 07:30
+    ...('NotifyTime' in f ? { time: f.NotifyTime || '' } : {})
   };
 }
 
@@ -285,12 +372,16 @@ export function rowNowState(x: Pick<IRowNow, 'sent' | 'failed' | 'tries'>): 'cla
 /**
  * 예약 알림 한 줄을 읽은 판(If-Match)으로 지운다(R13C-1). 412가 나면 줄을 다시 읽어
  * 흐름이 보냈으면 'sent'(보낸 기록은 남김), 아직 안 갔고 내용(expect)이 그대로면(흐름이 실패 횟수만 올림) 새 판으로 다시 지운다.
- * 다른 화면이 바꾸는 중이거나 내용을 새로 고쳤거나(R14C-2) 세 번 해도 못 지우면 'kept'(아직 갈 수 있음). 판이 없으면 그냥 지운다.
- * 결과를 모르는 실패(5xx·끊김·시간 초과, R14C-1)도 다시 읽어: 없으면 'removed', 판이 그대로면 닿지 않은 것이라 같은 판으로 다시 지운다.
- * 이미 없으면 'removed'. 412·404·결과 모름 밖의 오류는 던진다(다시 읽기 오류는 'kept')
+ * 못 지우면 까닭을 돌려준다(R15U-5): 다른 화면이 바꾸는 중이면 'busy', 내용을 새로 고쳤거나(R14C-2·R15C-5) 세 번 해도 계속 바뀌면 'changed',
+ * 다시 읽지 못했거나 결과를 모르는 실패만 이어졌으면 'unread'(R15C-2: 서버 문제를 '그사이 바뀜'으로 말하지 않게). 판이 없으면 그냥 지운다.
+ * 결과를 모르는 실패(5xx·끊김·시간 초과, R14C-1)는 잠깐 쉬고 다시 읽어: 없으면 'removed', 판이 그대로면 닿지 않은 것이라 같은 판으로 다시 지운다.
+ * 늦게 적용된 지우기(R15C-1)는 줄이 없어지므로 다음 바퀴의 404·다시 읽기에서 'removed'가 된다.
+ * 이미 없으면 'removed'. 412·404·결과 모름 밖의 오류(요청 과다 포함)는 던진다
  */
 export async function cancelRow(graph: Graph, itemPath: string, etag: string | undefined, expect?: IRowExpect): Promise<CancelResult> {
   let tag = etag;
+  /** 마지막 바퀴가 결과 모름으로 끝남 */
+  let lastUnknown = false;
   for (let i = 0; i < 3; i++) {
     let unknown = false;
     try {
@@ -302,21 +393,39 @@ export async function cancelRow(graph: Graph, itemPath: string, etag: string | u
       unknown = outcomeUnknown(e);
       if (!unknown && !isStatus(e, 412)) throw e;
     }
+    lastUnknown = unknown;
+    if (unknown) await pauseBeforeReread();
     let now: IRowNow | 'gone';
     try {
       now = await readRowNow(graph, itemPath);
     } catch {
-      return 'kept';
+      return 'unread';
     }
     if (now === 'gone') return 'removed';
     // 결과를 모르는 실패 뒤 판이 그대로면 지우기가 닿지 않았다: 같은 판으로 한 번 더
     if (unknown && sameEtag(now.etag, tag)) continue;
+    lastUnknown = false;
     const st = rowNowState(now);
     if (st === 'sent') return 'sent';
-    if (st === 'claimed' || !now.etag || !sameContent(now, expect)) return 'kept';
+    if (st === 'claimed') return 'busy';
+    if (!now.etag) return 'unread';
+    if (!sameContent(now, expect)) return 'changed';
     tag = now.etag;
   }
-  return 'kept';
+  return lastUnknown ? 'unread' : 'changed';
+}
+
+/** 앱이 잡은 줄(CLAIM_MARK)을 '다른 화면이 바꾸는 중'으로 볼 시간(분). 그보다 오래되면 멈춘 줄('확인 필요')로 본다(R15F-1·R15U-5) */
+export const CLAIM_FRESH_MIN = 15;
+
+/**
+ * 다른 화면이 지금 바꾸는 중인 잡힌 줄(R15F-1): CLAIM_MARK이고 마지막으로 고친 때(changedAt, ms)가 CLAIM_FRESH_MIN분 안.
+ * 고친 때를 모르면 바꾸는 중으로 본다(두 번 가지 않게: 그 분께는 보내거나 걸지 않고 이름을 알림)
+ */
+export function freshClaim(x: { sent?: boolean; failed?: string; changedAt?: number }, now: Date = new Date()): boolean {
+  if (!claimedItem(x)) return false;
+  if (!x.changedAt) return true;
+  return now.getTime() - x.changedAt < CLAIM_FRESH_MIN * 60000;
 }
 
 const sameKey = (x: IRemindItem, f: IRemindFields): boolean =>
@@ -825,13 +934,18 @@ export class DutyReminders {
     if (etag) return (await this.cancel(id, etag, expect)) === 'removed';
     const { siteId, listId } = await this.list();
     const path = `/sites/${siteId}/lists/${listId}/items/${id}`;
-    await ifMatchCall(this.graph, path, undefined, (h) => this.graph.call('DELETE', path, undefined, h));
+    try {
+      await ifMatchCall(this.graph, path, undefined, (h) => this.graph.call('DELETE', path, undefined, h));
+    } catch (e) {
+      // 지운 뒤 502가 와 저절로 다시 보낸 DELETE가 404면 이미 지운 것이다(R15C-3: '확인 필요'로 잘못 세지 않게)
+      if (!isStatus(e, 404)) throw e;
+    }
     return true;
   }
 
   /**
    * 예약 취소(R13C-1): 읽은 판으로 지우고, 412면 다시 읽어 흐름이 보냈는지(sent)·아직 안 갔는지(새 판으로 다시 지움) 가린다.
-   * 지우지 못하면 'kept'(아직 갈 수 있음). 결과로 화면이 취소한 수·그사이 간 수·취소 못 한 수를 나눠 알린다
+   * 지우지 못하면 까닭('changed'·'busy'·'unread', 아직 갈 수 있음). 결과로 화면이 취소한 수·그사이 간 수·취소 못 한 수를 나눠 알린다
    */
   public async cancel(id: string, etag?: string, expect?: IRowExpect): Promise<CancelResult> {
     const { siteId, listId } = await this.list();

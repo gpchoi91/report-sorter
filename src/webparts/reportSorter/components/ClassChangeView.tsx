@@ -30,8 +30,8 @@ import {
   saveSettingsAs
 } from '../services/config';
 import { Graph, IChatAttachment, friendlyError, isStatus } from '../services/graph';
-import { IQueued, RemindQueue } from '../services/remindQueue';
-import { allNames, shortName } from '../services/classify';
+import { INotRemoved, IQueued, RemindQueue, notRemovedGroups } from '../services/remindQueue';
+import { shortName } from '../services/classify';
 import { ACCOUNTS_LOADING_MSG, denyMessage, managerDenyMsg, HOMONYM_CELL_MSG, ambiguousName, appHomonyms, homonymEmail, homonymKnown, homonymMissingMsg, nameBase, nameKey, nameParen, sharedEmails } from '../services/names';
 import { loadWorkbook, sheetToRows } from '../services/excelSplit';
 import { useSchoolAccounts } from './useSchoolAccounts';
@@ -74,7 +74,7 @@ import { useConfirm } from './Confirm';
 import { RemindQueueView } from './RemindQueueView';
 import { RemindLog } from './RemindLog';
 import { isClassChangeRow } from '../services/remindLog';
-import { ensureRemindColumns } from '../services/dutyRemind';
+import { ensureRemindColumns, isKept } from '../services/dutyRemind';
 
 import { featureLink } from '../services/enrollment';
 import { ExternalFluentLink } from './ExternalLink';
@@ -94,7 +94,7 @@ const CHAT_FOLDER = 'Microsoft Teams 채팅 파일';
 /** 결과 안내의 '예약된 당일 알림 보기'가 내려갈 곳 */
 const REMIND_QUEUE_ANCHOR = 'rs-remind-queue';
 
-/** '예약된 당일 알림'으로 내려가기 */
+/** '예약된 당일 알림'으로 가기(이 화면 위쪽에 있다, R15U-4) */
 const scrollToQueue = (): void => {
   const el = document.getElementById(REMIND_QUEUE_ANCHOR);
   if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -102,10 +102,20 @@ const scrollToQueue = (): void => {
 
 /**
  * 이번 엑셀에서 빠져 지우려 했지만 지우지 못한 알림 안내(R14U-3). '못 건 알림'과 따로, 한 번만 말한다
- * (옆의 '못 건 알림 다시 걸기'가 이 줄을 다시 거는 것처럼 읽히지 않게)
+ * (옆의 '못 건 알림 다시 걸기'가 이 줄을 다시 거는 것처럼 읽히지 않게).
+ * R15U-4: '예약된 당일 알림'은 결과 막대보다 위에 있다('위'). 예외로 끝난 줄은 지워졌을 수도 있어 '확인하지 못한 알림'으로 따로 모으고
+ * 까닭 글은 한 번만, 끝 마침표를 떼어 괄호에 넣는다. 지우지 못한 줄은 까닭(그사이 바뀜·다른 화면이 바꾸는 중)을 붙인다(R15U-5)
  */
-export function notRemovedText(list: string[]): string {
-  return `이번 엑셀에서 빠졌지만 지우지 못한 알림 ${list.length}건(아직 갈 수 있음): ${allNames(list, '건', 10)}. 아래 ‘📬 예약된 당일 알림’에서 지워 주세요.`;
+export function notRemovedText(list: INotRemoved[]): string {
+  const g = notRemovedGroups(list);
+  return (
+    [
+      g.kept ? `이번 엑셀에서 빠졌지만 지우지 못한 알림 ${g.kept}건(아직 갈 수 있음): ${g.keptNames}.` : '',
+      g.unread ? `이번 엑셀에서 빠져 지우려 했지만 지웠는지 확인하지 못한 알림 ${g.unread}건: ${g.unreadNames}.` : ''
+    ]
+      .filter(Boolean)
+      .join(' ') + ' 위 ‘📬 예약된 당일 알림’에서 남아 있으면 지워 주세요.'
+  );
 }
 
 const GROUPS: { key: Role; label: string; desc: string }[] = [
@@ -180,8 +190,8 @@ export function ClassChangeView(props: IProps): React.ReactElement {
         /** 이 엑셀에 없는 날의 예전 알림(3회차 C2: 지우지 않고 알리기만) */
         stale?: { name: string; date: string }[];
         failed?: string[];
-        /** 이번 엑셀에서 빠져 지우려 했지만 지우지 못한 알림(아직 갈 수 있음, R14U-3: '못 건 알림'과 따로) */
-        notRemoved?: string[];
+        /** 이번 엑셀에서 빠져 지우려 했지만 지우지 못한 알림(까닭별, R14U-3: '못 건 알림'과 따로, R15U-4) */
+        notRemoved?: INotRemoved[];
         retry?: IRecipient[];
       }
     | undefined
@@ -506,17 +516,19 @@ export function ClassChangeView(props: IProps): React.ReactElement {
       /** 지우려던 알림을 그사이 흐름이 이미 보냄(옛 선생님께 이미 감, R13C-1) */
       let sentBefore = 0;
       /** 지우지 못한 알림(아직 갈 수 있음). 새로 못 건 알림(failed)과 섞지 않는다(R14U-3) */
-      const notRemoved: string[] = [];
+      const notRemoved: INotRemoved[] = [];
       for (const x of plan.remove) {
+        const who = `${x.name} ${dateLabel(x.date)}`;
         try {
           // 412면 다시 읽어 보냈는지·아직 안 갔는지 가린다. 안 갔고 내용이 읽을 때 그대로면 새 판으로 다시 지우고,
           // 못 지우면(그사이 다른 화면이 새로 고침 등, R14C-2) '지우지 못함'으로 알린다(R13C-1)
-          const r = await queue.remove(x.id, etagOf(x.id), { to: x.email, notifyDate: x.date, message: msgOf(x.id) });
+          const q = queued.find((y) => y.id === x.id);
+          const r = await queue.remove(x.id, etagOf(x.id), { to: x.email, notifyDate: x.date, message: msgOf(x.id), failed: q && q.failed, tries: q && q.tries });
           if (r === 'removed') removed++;
           else if (r === 'sent') sentBefore++;
-          else notRemoved.push(`${x.name} ${dateLabel(x.date)}`);
+          else if (isKept(r)) notRemoved.push({ who, why: r });
         } catch (e) {
-          notRemoved.push(`${x.name} ${dateLabel(x.date)}(${friendlyError(e)})`);
+          notRemoved.push({ who, why: 'unread', err: friendlyError(e) });
         }
       }
       const isBad = (r: IRecipient): boolean => badEmails.indexOf(r.teacher!.email.toLowerCase()) >= 0;

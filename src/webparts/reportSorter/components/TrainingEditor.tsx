@@ -163,8 +163,13 @@ export function TrainingEditor(p: { ctx: ICtx; depts: ITrainDept[]; dept: string
           }
           up.push(u);
         }
+        // 이미 붙은 첨부(같은 주소)는 다시 붙이지 않는다(R15C-4: 저장 결과를 모른 채 다시 적용돼도 한 번만)
         // eslint-disable-next-line require-atomic-updates
-        s = await ctx.store.patch(s.t, (l) => ({ ...l, files: (l.files || []).concat(up) }));
+        s = await ctx.store.patch(s.t, (l) => {
+          const have = (l.files || []).map((f) => f.url);
+          const more = up.filter((f) => have.indexOf(f.url) < 0);
+          return more.length ? { ...l, files: (l.files || []).concat(more) } : undefined;
+        });
         setFiles([]);
         if (!p.orig) setMade(s.t);
       }

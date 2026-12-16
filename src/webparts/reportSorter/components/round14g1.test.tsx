@@ -197,7 +197,8 @@ describe('R14C-1 판을 건 쓰기는 Graph가 저절로 다시 보내지 않는
         ok: s >= 200 && s < 300,
         status: s,
         statusText: '',
-        headers: { get: (k: string) => (k === 'Retry-After' ? '0' : k === 'Content-Type' ? 'application/json' : null) },
+        // 15회차(R15C-2): Retry-After가 붙은 503은 조절(처리 안 됨)이라 noRetry여도 다시 보낸다. 여기 503은 Retry-After 없는 서버 오류
+        headers: { get: (k: string) => (k === 'Retry-After' ? (s === 503 ? null : '0') : k === 'Content-Type' ? 'application/json' : null) },
         json: async () => ({}),
         arrayBuffer: async () => new ArrayBuffer(0)
       } as unknown as Response;
@@ -386,14 +387,14 @@ describe('R14C-1 수업 변경 고치기·기록 다시 보내기·지우기: �
 });
 
 describe('R14C-2 취소: 다시 읽은 줄의 내용이 바뀌었으면 지우지 않는다', () => {
-  it('다른 화면이 같은 줄을 새 내용으로 고쳤으면 kept(새 알림을 지우지 않음)', async () => {
+  it("다른 화면이 같은 줄을 새 내용으로 고쳤으면 'changed'(새 알림을 지우지 않음, 15회차 R15U-5: 까닭을 나눔)", async () => {
     const s = useSp();
     s.add('1', { Title: '가나 2026-12-16', NotifyDate: '2026-12-16', Message: '<p>옛</p>' });
     const read = { tag: s.etag('1'), message: '<p>옛</p>' };
     s.items['1'].fields.Message = '<p>새 엑셀</p>';
     s.items['1'].v++;
     const q = new RemindQueue(s.graph(), { siteUrl: 'x' } as never);
-    expect(await q.remove('1', read.tag, { to: 'a@x', notifyDate: '2026-12-16', message: read.message })).toBe('kept');
+    expect(await q.remove('1', read.tag, { to: 'a@x', notifyDate: '2026-12-16', message: read.message })).toBe('changed');
     expect(s.items['1'].fields.Message).toBe('<p>새 엑셀</p>');
   });
   it('흐름이 실패 횟수·표시만 바꿨으면(내용 그대로) 예전처럼 다시 지운다', async () => {
@@ -404,7 +405,7 @@ describe('R14C-2 취소: 다시 읽은 줄의 내용이 바뀌었으면 지우�
     s.items['1'].v++;
     expect(await cancelRow(s.graph(), P('1'), tag, { to: 'A@X', notifyDate: '2026-12-15T00:00:00Z', message: '<p>옛</p>' })).toBe('removed');
   });
-  it('받는 곳·알림 날·제목이 바뀌어도 kept', async () => {
+  it("받는 곳·알림 날·제목이 바뀌어도 'changed'", async () => {
     for (const change of [{ ToEmail: 'b@x' }, { NotifyDate: '2026-12-17' }, { Title: '당번|lunch|2026-12-18|1|지도 2' }]) {
       const s = useSp();
       s.add('1', { Title: '당번|lunch|2026-12-18|1|지도 1' });
@@ -412,7 +413,7 @@ describe('R14C-2 취소: 다시 읽은 줄의 내용이 바뀌었으면 지우�
       const tag = s.etag('1');
       s.items['1'].fields = { ...s.items['1'].fields, ...change };
       s.items['1'].v++;
-      expect(await cancelRow(s.graph(), P('1'), tag, x)).toBe('kept');
+      expect(await cancelRow(s.graph(), P('1'), tag, x)).toBe('changed');
     }
   });
   it('sameContent: 준 칸만 견주고, 메시지를 못 읽은 줄은 메시지를 견주지 않는다', () => {
@@ -435,18 +436,23 @@ describe('R14C-2 취소: 다시 읽은 줄의 내용이 바뀌었으면 지우�
     };
     const x = { title: '감독|2026-12-15|a@x', to: 'a@x', notifyDate: '2026-12-15', message: '<p>옛</p>' };
     let s = mk();
-    expect(await new DutyReminders(s.graph(), { siteUrl: 'x' } as never).cancel('1', change(s), x)).toBe('kept');
+    expect(await new DutyReminders(s.graph(), { siteUrl: 'x' } as never).cancel('1', change(s), x)).toBe('changed');
     s = mk();
-    expect(await new ExamSender(s.graph(), { siteUrl: 'x' } as never).cancel('1', change(s), x)).toBe('kept');
+    expect(await new ExamSender(s.graph(), { siteUrl: 'x' } as never).cancel('1', change(s), x)).toBe('changed');
     s = mk();
-    expect(await new RemindLogStore(s.graph(), { siteUrl: 'x' } as never).cancel('1', change(s), x)).toBe('kept');
+    expect(await new RemindLogStore(s.graph(), { siteUrl: 'x' } as never).cancel('1', change(s), x)).toBe('changed');
   });
   it('화면이 읽을 때의 내용을 넘긴다(수업 변경 지우기·예약된 당일 알림·당번·기록·시험 감독)', () => {
-    expect(readSrc('components/ClassChangeView.tsx')).toContain('queue.remove(x.id, etagOf(x.id), { to: x.email, notifyDate: x.date, message: msgOf(x.id) })');
-    expect(readSrc('components/RemindQueueView.tsx')).toContain('store.remove(t.id, t.etag, { to: t.email, notifyDate: t.date, message: t.message })');
+    // 15회차(R15C-5): 실패 표시·횟수도 넘긴다
+    expect(readSrc('components/ClassChangeView.tsx')).toContain(
+      'queue.remove(x.id, etagOf(x.id), { to: x.email, notifyDate: x.date, message: msgOf(x.id), failed: q && q.failed, tries: q && q.tries })'
+    );
+    expect(readSrc('components/RemindQueueView.tsx')).toContain(
+      'store.remove(t.id, t.etag, { to: t.email, notifyDate: t.date, message: t.message, failed: t.failed, tries: t.tries })'
+    );
     expect(readSrc('components/DutyView.tsx')).toContain('store.cancel(x.id, x.etag, x)');
     expect(readSrc('components/RemindLog.tsx')).toContain('own.cancel(r.id, r.etag, r)');
-    expect(readSrc('components/ExamView.tsx')).toContain('sender.cancel(x.id, x.etag, x)');
+    expect(readSrc('components/ExamView.tsx')).toContain("sender.cancel(x.id, x.etag, { ...x, time: x.time || '07:30' })");
   });
 });
 
@@ -506,17 +512,19 @@ describe('R14U-7·R14C-10 시험 감독 경고에 이름, 다른 화면이 바�
     const src = readSrc('components/ExamView.tsx');
     // 15회차 R15U-11: 이름은 10개까지 + ' 외 n건'
     expect(src).toContain("이전 예약(${allNames(sentOld, '건', NAME_MAX)})은 그사이 자동 보내기가 먼저 보내 지우지 못했습니다");
-    expect(src).toContain("이전 예약(${allNames(notRemoved, '건', NAME_MAX)})을 지우지 못했습니다(아직 갈 수 있음)");
+    // 15회차(R15U-5): 취소가 까닭을 돌려줘 다시 읽지 않고 나눈다
+    expect(src).toContain("이전 예약(${allNames(notRemoved, '건', NAME_MAX)})은 그사이 바뀌어 지우지 못했습니다(아직 갈 수 있음)");
     expect(src).toContain('다른 화면이 바꾸는 중이라 지우지 않았습니다');
-    expect(src).toContain('if (now && claimedItem(now)) busyOld.push(whoOf(x));');
+    expect(src).toContain("else if (r === 'busy') busyOld.push(whoOf(x));");
     expect(src).toContain('if (res.busy) {');
   });
 });
 
 describe('R14U-7 글', () => {
   it("당번 없는 날 취소: 하나도 못 지웠으면 '0건도 취소했습니다'를 쓰지 않는다", () => {
+    // 15회차(R15U-5): 까닭 낱말을 '그사이 바뀜'으로 맞춤
     expect(offDayCancelNote({ removed: 0, sent: 0, kept: 2 })).toBe(
-      ' 이 날 예약 알림 2건은 그사이 다른 곳에서 바뀌어 취소하지 못했습니다(아직 갈 수 있음). 안내 보내기 탭의 예약 현황에서 취소해 주세요.'
+      ' 이 날 예약 알림 2건은 그사이 바뀌어 취소하지 못했습니다(아직 갈 수 있음). 안내 보내기 탭의 예약 현황에서 취소해 주세요.'
     );
     expect(offDayCancelNote({ removed: 0, sent: 1, kept: 0 })).toContain('이 날 예약 알림 1건은 그사이 자동 보내기가 보냈거나');
     expect(offDayCancelNote({ removed: 0, sent: 1, kept: 1 })).not.toContain('0건');
@@ -532,14 +540,15 @@ describe('R14U-7 글', () => {
 
 describe('R14U-3 수업 변경: 지우지 못한 옛 알림은 못 건 알림과 따로, 한 번만', () => {
   it('글', () => {
-    const t = notRemovedText(['가나 12/16(수)']);
-    expect(t).toBe('이번 엑셀에서 빠졌지만 지우지 못한 알림 1건(아직 갈 수 있음): 가나 12/16(수). 아래 ‘📬 예약된 당일 알림’에서 지워 주세요.');
+    // 15회차(R15U-4·5): 까닭을 붙이고, 예약된 당일 알림은 결과 막대보다 위
+    const t = notRemovedText([{ who: '가나 12/16(수)', why: 'changed' }]);
+    expect(t).toBe('이번 엑셀에서 빠졌지만 지우지 못한 알림 1건(아직 갈 수 있음): 가나 12/16(수)(그사이 바뀜). 위 ‘📬 예약된 당일 알림’에서 남아 있으면 지워 주세요.');
     expect(t.split('지워 주세요').length).toBe(2);
     expect(REMOVE_KEPT_SHORT).toBe('그사이 바뀜');
   });
   it('ClassChangeView: 지우기 실패를 failed(못 건 알림)에 넣지 않고, 보기 링크를 늘 붙인다', () => {
     const src = readSrc('components/ClassChangeView.tsx');
-    expect(src).toContain('else notRemoved.push(`${x.name} ${dateLabel(x.date)}`);');
+    expect(src).toContain('else if (isKept(r)) notRemoved.push({ who, why: r });');
     expect(src).not.toContain("REMOVE_KEPT_MSG} — 아래 '예약된 당일 알림'에서 지워 주세요");
     expect(src).toContain('{notRemovedText(remindResult.notRemoved)}');
   });
@@ -606,7 +615,7 @@ describe('화면', () => {
     await click(button('고른 1건 지우기'));
     await click(buttons().filter((b) => (b.textContent || '').trim() === '지우기').pop()!);
     expect(s.items['1']).toBeDefined();
-    expect(text()).toContain('지우지 못한 알림(아직 갈 수 있음): 가나(그사이 바뀜). 목록을 다시 읽었으니 다시 골라 지워 주세요.');
+    expect(text()).toContain('지우지 못한 알림(아직 갈 수 있음): 가나(그사이 바뀜). 목록을 다시 읽었으니 남아 있으면 다시 골라 지워 주세요.');
     expect(text().split('지우지 못').length).toBe(2);
   });
 
@@ -743,6 +752,6 @@ describe('화면', () => {
     expect(lockedTitle(r({ Sent: true, SendError: CLAIM_MARK }))).toContain('확인 필요');
     expect(lockedTitle(r({ Sent: true, SendError: '실패 07:50', Tries: 3 }))).toContain('다시 보내기');
     expect(lockedTitle(r({ Sent: true, SentAt: '2026-12-15 07:30' }))).toBe('보낸 기록이라 여기서 지우지 않습니다');
-    expect(readSrc('components/RemindLog.tsx')).toContain('title={pickable(r) ? undefined : lockedTitle(r)}');
+    expect(readSrc('components/RemindLog.tsx')).toContain('title={pickable(r) ? undefined : lockedTitle(r, at0)}');
   });
 });

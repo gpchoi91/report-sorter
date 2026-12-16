@@ -5,6 +5,7 @@ import { IAppConfig } from '../services/config';
 import { Graph, friendlyError } from '../services/graph';
 import { isoDate } from '../services/dates';
 import { audit } from '../services/audit';
+import { KeptCounts, isKept, keptSentence, keptTotal } from '../services/dutyRemind';
 import {
   IRemindLogRow,
   LOG_TABS,
@@ -93,10 +94,19 @@ function isSentRecord(r: IRemindLogRow): boolean {
   return t === 'sent' || t === 'quiet';
 }
 
-/** 고를 수 없는 줄(선생님 화면의 보냄 = 예 줄)의 체크칸 설명(R14U-6): 줄 상태에 맞춘다 */
-export function lockedTitle(r: IRemindLogRow): string {
-  const t = logTabOf(r);
-  if (t === 'unsure') return "'확인 필요' 줄은 받는 분께 받았는지 확인한 뒤 관리자가 정리합니다";
+/** '확인 필요' 줄을 정리하는 곳(R15F-3): 보낸 기록을 고를 수 있는 화면은 시험 감독뿐이다(앱이 잡는 줄은 시험 감독 옛 예약뿐) */
+export const UNSURE_WHERE = '시험 감독 › 📋 예약 확인·보낸 기록';
+
+/**
+ * 고를 수 없는 줄(선생님 화면의 보냄 = 예 줄)의 체크칸 설명(R14U-6): 줄 상태에 맞춘다.
+ * '확인 필요' 줄은 어디서 정리하는지 적는다(R15F-3: 관리 화면에서는 고를 수 없음). now를 주면 방금 잡힌 줄은 '다른 화면이 바꾸는 중'(R15U-5)
+ */
+export function lockedTitle(r: IRemindLogRow, now?: Date): string {
+  const t = logTabOf(r, now);
+  if (t === 'unsure') {
+    if (now && logStatus(r, now).busy) return '다른 화면이 바꾸는 중인 줄입니다. 그 화면이 끝나면 지우거나 원래대로 돌려 둡니다';
+    return `'확인 필요' 줄은 받는 분께 받았는지 확인한 뒤 ${UNSURE_WHERE}에서 골라 지웁니다`;
+  }
   if (t === 'failed') return "못 보낸 줄은 '못 보낸 분께 다시 보내기'로 다시 겁니다";
   return '보낸 기록이라 여기서 지우지 않습니다';
 }
@@ -198,8 +208,8 @@ export function RemindLog(p: IRemindLogProps): React.ReactElement {
     setMsg(undefined);
     let done = 0;
     let changed = 0;
-    /** 보내기 전 줄인데 지우지 못해 아직 갈 수 있음(R13C-1) */
-    let kept = 0;
+    /** 보내기 전 줄인데 지우지 못함(R13C-1). 까닭별(R15U-5: 그사이 바뀜·다른 화면이 바꾸는 중·확인하지 못함) */
+    const kept: KeptCounts = {};
     let total = picked.length;
     try {
       const re = recheckCancel(picked, await fresh(), !!p.bulk);
@@ -212,20 +222,25 @@ export function RemindLog(p: IRemindLogProps): React.ReactElement {
           const c = await own.cancel(r.id, r.etag, r);
           if (c === 'removed') done++;
           else if (c === 'sent') changed++;
-          else kept++;
+          else if (isKept(c)) kept[c] = (kept[c] || 0) + 1;
         } else if ((await own.remove(r.id, r.etag)) === false) changed++;
         else done++;
       }
       audit(p.feature, s && !o ? `${p.what} 보낸 기록 지우기` : `${p.what} 취소`, done, date);
-      const keptText = kept ? ` ${kept}건은 그사이 다른 곳에서 바뀌어 취소하지 못했습니다(아직 갈 수 있음). 다시 골라 취소해 주세요.` : '';
-      if (changed || re.gone || kept)
+      const nKept = keptTotal(kept);
+      const keptText = nKept ? `${keptSentence(kept)} 목록을 다시 읽었으니 남은 것을 다시 골라 취소해 주세요.` : '';
+      if (changed || re.gone || nKept)
         setMsg({
-          ok: !changed && !kept,
-          text: `${done}건을 ${o ? '취소' : '지우기'}했습니다.${changedText(changed, '건드리지 않았습니다')}${keptText}${re.gone ? ` ${re.gone}건은 이미 없었습니다.` : ''}`
+          ok: !changed && !nKept,
+          // R15U-9: '지우기했습니다'가 아니라 '지웠습니다'
+          text: `${done}건을 ${o ? '취소했습니다' : '지웠습니다'}.${changedText(changed, '건드리지 않았습니다')}${keptText}${re.gone ? ` ${re.gone}건은 이미 없었습니다.` : ''}`
         });
     } catch (e) {
       // 일부만 됐을 수 있다: 몇 건까지 됐는지 알리고 다시 읽는다(D-24)
-      setMsg({ ok: false, text: `${total}건 중 ${done}건만 ${o ? '취소' : '지우기'}하고 멈췄습니다(${friendlyError(e)}). 목록을 다시 읽었으니 남은 것을 다시 골라 주세요.` });
+      setMsg({
+        ok: false,
+        text: `${total}건 중 ${done}건만 ${o ? '취소하고' : '지우고'} 멈췄습니다(${friendlyError(e).replace(/[.。]+\s*$/, '')}). 목록을 다시 읽었으니 남은 것을 다시 골라 주세요.`
+      });
     } finally {
       setBusy(false);
       load();
@@ -306,7 +321,10 @@ export function RemindLog(p: IRemindLogProps): React.ReactElement {
   /** 상태 칸 아래 작은 글: 마우스를 올리지 않아도(터치 화면) 보이게(R11U-12) */
   const why = (r: IRemindLogRow): string => {
     const s = logStatus(r, at0);
-    if (s.unsure) return '앱이 이 예약을 새 예약·지금 보내기로 바꾸다 멈춰 갔는지 알 수 없습니다. 받는 분께 확인해 주세요(다시 보내기에서 뺌).';
+    // 방금 잡힌 줄은 다른 화면이 일하는 몇 분 사이라 받는 분께 묻지 않게(R15U-5)
+    if (s.busy) return '다른 화면이 이 예약을 새 예약·지금 보내기로 바꾸는 중입니다. 몇 분 뒤 다시 보면 지워졌거나 원래대로 돌아와 있습니다.';
+    if (s.unsure)
+      return `앱이 이 예약을 새 예약·지금 보내기로 바꾸다 멈춰 갔는지 알 수 없습니다. 받는 분께 확인해 주세요(다시 보내기에서 뺌). 확인한 뒤 ${UNSURE_WHERE}에서 골라 지웁니다.`;
     if (s.state === 'failed') return '관리자가 Power Automate 실행 기록에서 까닭을 볼 수 있습니다.';
     if (s.state === 'missed') return '자동 보내기가 보낸 기록이 없습니다.';
     if (s.failures) return `자동 보내기가 한 번 못 보냈습니다(${failReason(r.failed) || '실패'}). 곧 다시 보냅니다.`;
@@ -423,7 +441,7 @@ export function RemindLog(p: IRemindLogProps): React.ReactElement {
                       <td className={styles.logPick}>
                         <Checkbox
                           ariaLabel={`${name(r)} 고르기`}
-                          title={pickable(r) ? undefined : lockedTitle(r)}
+                          title={pickable(r) ? undefined : lockedTitle(r, at0)}
                           disabled={!pickable(r)}
                           checked={pickedNow.indexOf(r.id) >= 0}
                           onChange={(_, c) => setPicked((v) => (c ? v.filter((y) => y !== r.id).concat(r.id) : v.filter((y) => y !== r.id)))}

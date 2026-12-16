@@ -8,8 +8,10 @@ import {
   cancelRow,
   claimedItem,
   ensureRemindColumns,
+  freshClaim,
   ifMatchCall,
   outcomeUnknown,
+  pauseBeforeReread,
   readRowNow,
   sameDayClosed,
   sameEtag
@@ -191,6 +193,8 @@ export interface ILogStatus {
   due?: boolean;
   /** 못 보냄: 앱이 옛 예약을 바꾸다 멈춰 갔는지 알 수 없는 줄(CLAIM_MARK, R12C-5) */
   unsure?: boolean;
+  /** unsure 가운데 방금 잡힌 줄: 다른 화면이 지금 바꾸는 중(R15U-5, CLAIM_FRESH_MIN분 안). 지나면 '확인 필요' */
+  busy?: boolean;
 }
 
 /** 흐름 '예약 알림 보내기'가 도는 간격(분). 매일 0~23시 10분마다 */
@@ -270,7 +274,9 @@ export function logStatus(
   }
   if ((r.sentAt || '').trim() === QUIET_SENT_AT || (r.failed || '').trim() === QUIET_SENT_AT) return { state: 'quiet' };
   // 앱이 옛 예약을 바꾸다 멈춘 줄: 갔는지 알 수 없다(R12C-5)
-  if (claimedItem(r)) return { state: 'failed', failures: 0, reason: CLAIM_MARK, unsure: true };
+  // now를 주면 방금 잡힌 줄은 '다른 화면이 바꾸는 중'으로(R15U-5: 그 몇 분 사이에 받는 분께 쓸데없이 묻지 않게). 고친 때를 모르면 '확인 필요'
+  if (claimedItem(r))
+    return { state: 'failed', failures: 0, reason: CLAIM_MARK, unsure: true, ...(now && r.changedAt && freshClaim(r, now) ? { busy: true } : {}) };
   if (r.sentAt) return { state: 'sent', attempt: tries + 1 };
   if (r.failed && (tries <= 0 || tries >= MAX_TRIES)) return { state: 'failed', failures: tries || MAX_TRIES, reason: r.failed };
   return { state: 'sent', attempt: tries + 1, noTime: true };
@@ -295,7 +301,7 @@ export function statusText(s: ILogStatus): string {
     return s.failures ? `예약 중 · 다시 시도 중(${s.failures}/${MAX_TRIES})` : s.due ? '예약 중 · 곧 감' : '예약 중';
   // 선생님 화면에도 보이므로 Power Automate '흐름' 대신 '자동 보내기'(R12U-14)
   if (s.state === 'missed') return `안 감(자동 보내기 확인)${s.failures ? ` · 실패 ${s.failures}번` : ''}`;
-  if (s.state === 'failed' && s.unsure) return '확인 필요(바꾸다 멈춤)';
+  if (s.state === 'failed' && s.unsure) return s.busy ? '다른 화면이 바꾸는 중' : '확인 필요(바꾸다 멈춤)';
   // 시도 횟수는 2번째 이상일 때만(R11U-3). 보낸 시각이 없는 줄은 정말 갔는지 확실하지 않음을 보인다
   if (s.state === 'sent') return `보냄${(s.attempt || 1) >= 2 ? ` · ${s.attempt}번째 시도` : ''}${s.noTime ? '(보낸 시각 기록 없음)' : ''}`;
   if (s.state === 'quiet') return '보내지 않음(오늘 한눈에만)';
@@ -614,6 +620,7 @@ export class RemindLogStore {
         if (isStatus(e, 404)) return true;
         // 결과를 모르는 실패(R14C-1): 다시 읽어 없으면 지운 것, 판이 그대로면 닿지 않은 것이라 한 번 더, 바뀌었으면 412처럼
         if (!etag || !outcomeUnknown(e) || i >= 2) throw e;
+        await pauseBeforeReread();
         const now = await readRowNow(this.graph, url).catch(() => undefined);
         if (now === 'gone') return true;
         if (!now) throw e;
@@ -624,9 +631,14 @@ export class RemindLogStore {
 
   /**
    * 보내기 전 예약 취소(R13C-1). 읽은 판으로 지우고, 412면 다시 읽어 흐름이 보냈으면 'sent'(보낸 기록은 남김),
-   * 아직 안 갔으면(흐름이 한 번 못 보내 실패 횟수만 올림) 새 판으로 다시 지운다. 그래도 못 지우면 'kept'(아직 갈 수 있음)
+   * 아직 안 갔으면(흐름이 한 번 못 보내 실패 횟수만 올림) 새 판으로 다시 지운다. 그래도 못 지우면 까닭('changed'·'busy'·'unread', 아직 갈 수 있음).
+   * 읽을 때의 시각·실패 표시·횟수도 넘겨, 그사이 다른 화면이 '다시 보내기'로 다시 건 줄은 지우지 않는다(R15C-5)
    */
-  public async cancel(id: string, etag?: string, expect?: Pick<IRemindLogRow, 'title' | 'to' | 'notifyDate' | 'message'>): Promise<CancelResult> {
+  public async cancel(
+    id: string,
+    etag?: string,
+    expect?: Pick<IRemindLogRow, 'title' | 'to' | 'notifyDate' | 'message'> & Partial<Pick<IRemindLogRow, 'time' | 'failed' | 'tries'>>
+  ): Promise<CancelResult> {
     const l = await this.list();
     if (!l) return 'removed';
     return cancelRow(this.graph, `/sites/${l.siteId}/lists/${l.listId}/items/${id}`, etag, expect);
@@ -634,7 +646,9 @@ export class RemindLogStore {
 
   /**
    * 못 보낸 줄 다시 예약. r.etag가 있으면 If-Match로 걸어, 읽은 뒤 흐름이 보냈거나 다른 화면이 고친 줄(412)은
-   * 건드리지 않고 changed를 돌려준다(R11C-1: 오래된 화면에서 다시 보내 두 번 가지 않게)
+   * 건드리지 않고 changed를 돌려준다(R11C-1: 오래된 화면에서 다시 보내 두 번 가지 않게).
+   * 결과를 모르면(R14C-1) 잠깐 쉬고 다시 읽어 판이 그대로면 한 번 더. 그 뒤 412가 나도 앞 다시 걸기가 늦게 적용됐을 수 있어(R15C-1)
+   * 다시 읽어 내가 건 모습(실패 표시 없음, 잡힌 줄 아님, 보내기 전이면 시각도 같음)이면 성공으로 본다
    */
   public async resend(r: IRemindLogRow, now: Date = new Date()): Promise<{ date: string; time: string; moved: boolean; changed?: boolean }> {
     const l = await this.list();
@@ -642,25 +656,36 @@ export class RemindLogStore {
     const x = resendFields(r, now);
     const item = `/sites/${l.siteId}/lists/${l.listId}/items/${r.id}`;
     const changed = { date: x.date, time: x.time, moved: x.moved, changed: true };
+    /** 내가 다시 건 모습인지: 실패 표시가 지워졌고(흐름이 그 뒤 보냈어도 같음) 잡힌 줄이 아님. 아직 보내기 전이면 시각도 내가 적은 값 */
+    const mine = (cur: Exclude<Awaited<ReturnType<typeof readRowNow>>, 'gone'>): boolean =>
+      !cur.failed && !claimedItem(cur) && (cur.sent || cur.time === undefined || (cur.time || '07:30').slice(0, 5) === String(x.fields.NotifyTime || '07:30').slice(0, 5));
+    /** 앞 다시 걸기가 결과를 모르게 끝남(R15C-1) */
+    let mayHave = false;
     for (let i = 0; ; i++) {
       try {
         await ifMatchCall(this.graph, item, r.etag, (h, o) => this.graph.call('PATCH', `${item}/fields`, x.fields, h, undefined, undefined, o));
         break;
       } catch (e) {
         // 412: 그사이 바뀜. 404: 그사이 지워짐(판을 쥐고 있을 때만 — 다시 걸지 않음)
-        if (isStatus(e, 412) || (r.etag && isStatus(e, 404))) return changed;
+        if (isStatus(e, 412) || (r.etag && isStatus(e, 404))) {
+          if (!mayHave || !isStatus(e, 412)) return changed;
+          const cur = await readRowNow(this.graph, item).catch(() => undefined);
+          if (cur && cur !== 'gone' && mine(cur)) break;
+          return changed;
+        }
         // 결과를 모르는 실패(R14C-1): 다시 읽어 판이 그대로면 닿지 않은 것이라 한 번 더. 판이 바뀌었고 실패 표시가 지워졌으면
         // 내가 다시 건 것(그 뒤 흐름이 보냈어도 같음). 그 밖은 그사이 바뀐 것
         if (!r.etag || !outcomeUnknown(e) || i >= 2) throw e;
+        mayHave = true;
+        await pauseBeforeReread();
         const cur = await readRowNow(this.graph, item).catch(() => undefined);
         if (!cur) throw e;
         if (cur === 'gone') return changed;
         if (sameEtag(cur.etag, r.etag)) continue;
-        if (!cur.failed && !claimedItem(cur)) break;
+        if (mine(cur)) break;
         return changed;
       }
     }
     return { date: x.date, time: x.time, moved: x.moved };
   }
 }
-

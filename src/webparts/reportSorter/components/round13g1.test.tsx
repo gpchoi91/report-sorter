@@ -144,20 +144,20 @@ describe('R13C-1·R13C-13 412의 두 뜻(흐름은 실패해도 판을 바꾼다
     expect(f.items['1']).toBeDefined();
     expect(f.deletes()).toBe(1);
   });
-  it("다른 화면이 바꾸는 중(잡기 표시)인 줄은 건드리지 않고 'kept'(취소 못 함)", async () => {
+  it("다른 화면이 바꾸는 중(잡기 표시)인 줄은 건드리지 않고 'busy'(취소 못 함, 15회차 R15U-5: 까닭을 나눔)", async () => {
     const f = new FakeList();
     f.add('1', {});
     const read = f.etag('1');
     f.items['1'].fields = { ...f.items['1'].fields, Sent: true, SendError: CLAIM_MARK };
     f.items['1'].v++;
-    expect(await cancelRow(f.graph(), path('1'), read)).toBe('kept');
+    expect(await cancelRow(f.graph(), path('1'), read)).toBe('busy');
     expect(f.items['1']).toBeDefined();
   });
-  it("흐름이 지울 때마다 또 바꾸면 세 번까지만 해 보고 'kept'", async () => {
+  it("흐름이 지울 때마다 또 바꾸면 세 번까지만 해 보고 'changed'(그사이 바뀜)", async () => {
     const f = new FakeList();
     f.add('1', {});
     f.beforeWrite = (id) => f.flowFail(id);
-    expect(await cancelRow(f.graph(), path('1'), f.etag('1'))).toBe('kept');
+    expect(await cancelRow(f.graph(), path('1'), f.etag('1'))).toBe('changed');
     expect(f.items['1']).toBeDefined();
     expect(f.deletes()).toBe(3);
   });
@@ -170,7 +170,7 @@ describe('R13C-1·R13C-13 412의 두 뜻(흐름은 실패해도 판을 바꾼다
     expect(await cancelRow(f.graph(), path('1'), read)).toBe('removed');
     expect(await cancelRow(f.graph(), path('9'), '"x,1"')).toBe('removed');
   });
-  it('다시 읽기가 실패하면 지웠다고 하지 않는다(kept)', async () => {
+  it("다시 읽기가 실패하면 지웠다고 하지 않는다('unread' 확인하지 못함, R15U-5)", async () => {
     const f = new FakeList();
     f.add('1', {});
     const read = f.etag('1');
@@ -181,7 +181,7 @@ describe('R13C-1·R13C-13 412의 두 뜻(흐름은 실패해도 판을 바꾼다
       if (m === 'GET') throw new GraphError(503, '잠시 오류');
       return (orig as (...a: unknown[]) => Promise<unknown>)(m, u, ...rest);
     };
-    expect(await cancelRow(g as never, path('1'), read)).toBe('kept');
+    expect(await cancelRow(g as never, path('1'), read)).toBe('unread');
   });
   it('rowNowState: 잡기 표시 > 보냄 > 안 감', () => {
     expect(rowNowState({ sent: true, failed: CLAIM_MARK })).toBe('claimed');
@@ -205,7 +205,7 @@ describe('R13C-1·R13C-13 412의 두 뜻(흐름은 실패해도 판을 바꾼다
     expect(f.items['2']).toBeDefined();
   });
 
-  it("수업 변경 RemindQueue.remove: 412를 성공으로 삼키지 않고 결과('removed'·'sent'·'kept')를 돌려준다", async () => {
+  it("수업 변경 RemindQueue.remove: 412를 성공으로 삼키지 않고 결과('removed'·'sent'·'changed')를 돌려준다", async () => {
     const f = new FakeList();
     f.add('1', { Title: '가나 2026-12-15' });
     f.add('2', { Title: '다라 2026-12-15' });
@@ -217,7 +217,7 @@ describe('R13C-1·R13C-13 412의 두 뜻(흐름은 실패해도 판을 바꾼다
     f.beforeWrite = (id) => id === '3' && f.flowFail('3');
     expect(await q.remove('1', t1)).toBe('removed');
     expect(await q.remove('2', t2)).toBe('sent');
-    expect(await q.remove('3', t3)).toBe('kept');
+    expect(await q.remove('3', t3)).toBe('changed');
     expect(Object.keys(f.items).sort()).toEqual(['2', '3']);
   });
 
@@ -530,7 +530,8 @@ describe('화면: 취소에서 412의 두 뜻', () => {
     await click(button('예약 알림 취소하기'));
     expect(Object.keys(f.items).sort()).toEqual(['1', '2']);
     expect(text()).toContain('예약 알림 0건을 취소했습니다. 그사이 자동 보내기가 보냈거나 이미 없어진 1건은 건드리지 않았습니다.');
-    expect(text()).toContain('1건은 그사이 다른 곳에서 바뀌어 취소하지 못했습니다(아직 갈 수 있음)');
+    // R15U-5: 잡힌 줄은 '다른 화면이 바꾸는 중'으로 따로 센다
+    expect(text()).toContain('1건은 다른 화면이 바꾸는 중이라 취소하지 못했습니다(아직 갈 수 있음)');
   });
   it("R13U-8 '날마다 받는 분 보기'를 펼쳐 골라 취소해도 다시 읽은 뒤 펼친 채, 단추 설명은 펼치라고 말한다", async () => {
     const f = dutyList();
@@ -592,7 +593,7 @@ describe('화면: 취소에서 412의 두 뜻', () => {
     const store = {
       rowsOn: jest.fn(async () => rows),
       remove: jest.fn(),
-      cancel: jest.fn(async (id: string) => (id === '41' ? ('removed' as const) : ('kept' as const))),
+      cancel: jest.fn(async (id: string) => (id === '41' ? ('removed' as const) : ('changed' as const))),
       resend: jest.fn()
     };
     root = createRoot(host);
@@ -624,6 +625,6 @@ describe('화면: 취소에서 412의 두 뜻', () => {
     expect(store.cancel).toHaveBeenCalledWith('41', '"a1"', expect.objectContaining({ id: '41' }));
     expect(store.remove).not.toHaveBeenCalled();
     expect(text()).toContain('1건을 취소했습니다.');
-    expect(text()).toContain('1건은 그사이 다른 곳에서 바뀌어 취소하지 못했습니다(아직 갈 수 있음)');
+    expect(text()).toContain('1건은 그사이 바뀌어 취소하지 못했습니다(아직 갈 수 있음)');
   });
 });

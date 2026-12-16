@@ -24,6 +24,7 @@ import { AdminScopeTable } from './AdminScopeTable';
 import { teamIdError, teamIdFromText } from './AdminNoStudentTeams';
 import { lockedFieldStyles } from './MyClassView';
 import { notRemovedText } from './ClassChangeView';
+import { notRemovedGroups } from '../services/remindQueue';
 import { CHANNEL_SCOPES } from '../services/enrollment';
 import { GraphError } from '../services/graph';
 import { entraAppWhere } from '../services/env';
@@ -415,16 +416,21 @@ describe('R15U-11 글·모양 작은 것들', () => {
     expect(src).toContain('styles={props.gone ? (p) => ({ ...lockedFieldStyles(p), root: { width: 160 } }) : { root: { width: 160 } }}');
   });
   it("이름 목록은 10개까지 + ' 외 n건'(수업 변경 지우지 못한 알림, 시험 감독 경고, 예약된 당일 알림 지우기)", () => {
+    // 합칠 때(15회차): g1이 notRemovedText를 까닭별(INotRemoved)로 바꿔, 이름 줄이기는 두 화면이 함께 쓰는 notRemovedGroups에 둠
     const names = Array.from({ length: 15 }, (_, i) => `교사${i + 1}`);
-    const t = notRemovedText(names);
+    const t = notRemovedText(names.map((who) => ({ who, why: 'changed' as const })));
     expect(t).toContain('15건');
-    expect(t).toContain('교사10 외 5건');
+    expect(t).toContain('교사10(그사이 바뀜) 외 5건');
     expect(t).not.toContain('교사11');
+    const u = notRemovedGroups(names.map((who) => ({ who, why: 'unread' as const, err: '연결이 끊겼습니다.' })));
+    expect(u.unread).toBe(15);
+    expect(u.unreadNames).toBe(`${names.slice(0, 10).join(', ')} 외 5건(연결이 끊겼습니다)`);
     const exam = readRoot('src/webparts/reportSorter/components/ExamView.tsx');
-    for (const v of ['sentOld', 'notRemoved', 'busyOld']) expect(exam).toContain(`allNames(${v}, '건', NAME_MAX)`);
+    for (const v of ['sentOld', 'notRemoved', 'unreadOld', 'busyOld']) expect(exam).toContain(`allNames(${v}, '건', NAME_MAX)`);
     expect(exam).toContain("allNames(busyNames, '곳', NAME_MAX)");
     expect(exam).toContain('const NAME_MAX = 10;');
-    expect(readRoot('src/webparts/reportSorter/components/RemindQueueView.tsx')).toContain("allNames(failed, '건', 10)");
+    expect(readRoot('src/webparts/reportSorter/components/RemindQueueView.tsx')).toContain('const g = notRemovedGroups(failed);');
+    expect(readRoot('src/webparts/reportSorter/services/remindQueue.ts')).toContain("allNames(unread.map((x) => x.who), '건', max)");
   });
 });
 
