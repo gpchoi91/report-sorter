@@ -195,7 +195,7 @@ function nextNoteStale(history: string, nextAfter: string, app: string): string 
   const newest = vers.reduce((a, b) => (cmpVer(a, b) >= 0 ? a : b));
   if (cmpVer(newest, nextAfter) > 0 && cmpVer(app, newest) > 0)
     return (
-      `운영에 올린 v${newest}의 ‘다음 버전’ 글(yearChecklist.ts의 CHANGES_NEXT_NOTE·ROLLBACK_241_NOTE·TEAM_CONSENT_NOTE 등, README ‘다음 버전에서 바뀐 것’)을 ` +
+      `운영에 올린 v${newest}의 ‘다음 버전’ 글(yearChecklist.ts의 CHANGES_NEXT_NOTE·ROLLBACK_241_NOTE·TEAM_CONSENT_NOTE 등, README ‘${newest}에서 바뀐 것’ 제목)을 ` +
       `CHANGES_241_NOTE처럼 v${newest} 이름과 운영 반영 날짜로 굳히고 NEXT_AFTER_VERSION을 '${newest}'로 바꾼 뒤 ${app}을 올리세요.`
     );
   return undefined;

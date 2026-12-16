@@ -15,6 +15,9 @@ name: Deploy web version to GitHub Pages
 # 지금 main은 그 단계에서 따로 받아 온다(refs/remotes/live/main). checkout은 Re-run 때 origin/main을 그 실행의 옛 커밋으로
 # 다시 맞춰 두므로 origin/main과 비교하면 늘 자기 자신과 같아 막지 못한다(19회차 R19F-1). 받지 못하면 까닭을 찍고 멈춘다
 # (Re-run은 그 실행 커밋의 이 파일로 돌므로, 이 받기가 들어가기 전 커밋의 실행을 다시 돌리면 막지 못함 — 안내대로 가장 최근 실행만 다시 돌림)
+# 'Re-run failed jobs'(실패한 잡만 다시 실행)로 배포 잡만 다시 돌면 빌드 잡(과 그 '운영 버전 읽기')은 다시 돌지 않고 그 실행의 옛 빌드 결과를 올린다.
+# 그래서 배포 잡도 deploy-pages 앞 '운영 버전 다시 확인'에서 같은 비교를 한 번 더 한다: 빌드 잡이 넘긴 운영 버전·커밋(빌드 출력 ver·commit)을
+# 그 단계에서 따로 받은 지금 main의 운영 기록과 비교해 다르면(그 뒤 되돌리기·다른 운영 배포) 올리지 않고 멈춘다. 받지 못해도 멈춘다
 
 on:
   push:
@@ -40,6 +43,9 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       tests: ${{ steps.test.outputs.ok }}
+      # 배포 잡의 '운영 버전 다시 확인'이 비교할 값: 이 실행이 만든 운영 버전과 그 커밋(전체 커밋 번호)
+      ver: ${{ steps.prod.outputs.ver }}
+      commit: ${{ steps.prod.outputs.commit }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -83,6 +89,7 @@ jobs:
           fi
           echo "ref=$sha" >> "$GITHUB_OUTPUT"
           echo "ver=$ver" >> "$GITHUB_OUTPUT"
+          echo "commit=$here" >> "$GITHUB_OUTPUT"
           echo "운영: $ver ($sha) / 테스트: $(git rev-parse --short HEAD)"
 
       - run: npm ci
@@ -163,6 +170,45 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
+      # 이 단계에서 지금 main을 받으려고 꺼냄(꺼낸 코드는 쓰지 않음. 인증만 남김)
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: 운영 버전 다시 확인
+        env:
+          BUILT_VER: ${{ needs.build.outputs.ver }}
+          BUILT_COMMIT: ${{ needs.build.outputs.commit }}
+        run: |
+          # 'Re-run failed jobs'로 이 잡만 다시 돌면 빌드 잡의 '운영 버전 읽기'는 다시 돌지 않고 그때 만든 빌드 결과를 그대로 올리게 된다.
+          # 그사이 되돌리기·다른 운영 배포가 있었으면 운영 웹만 옛 버전으로 덮으므로, 올리기 직전에 지금 main의 운영 기록과 다시 비교한다.
+          # 지금 main은 '운영 버전 읽기'처럼 따로 받는다(checkout은 Re-run 때 origin/main을 그 실행의 옛 커밋으로 맞춰 둠). 받지 못하면 멈춘다.
+          if [ -z "${BUILT_VER:-}" ] || [ -z "${BUILT_COMMIT:-}" ]; then
+            echo "::error::빌드 잡이 넘긴 운영 버전을 읽지 못해 이 실행이 가장 최근 운영 기록과 같은지 확인할 수 없어 올리지 않았습니다(운영 웹·테스트 주소 모두 그대로). Actions › 운영 배포 / 되돌리기로 올려 주세요."
+            echo "- ⛔ 빌드 잡이 넘긴 운영 버전이 없어 배포 잡에서 멈춤. 운영 웹·테스트 주소는 그대로입니다. Actions › 운영 배포 / 되돌리기로 올립니다." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          if ! fetch_err="$(git fetch --no-tags --quiet --refmap= origin +refs/heads/main:refs/remotes/live/main 2>&1)"; then
+            printf '%s\n' "$fetch_err"
+            why="$(printf '%s' "$fetch_err" | grep -v '^[[:space:]]*$' | head -n 1 | tr -d '\r' || true)"
+            echo "::error::지금 main을 받아 오지 못해(${why:-까닭 모름}) 이 실행이 가장 최근 운영 기록과 같은지 확인할 수 없어 운영 웹을 올리지 않았습니다(운영 웹·테스트 주소 모두 그대로). 잠시 뒤 다시 돌리거나 Actions › 운영 배포 / 되돌리기로 올려 주세요."
+            echo "- ⛔ 배포 직전에 지금 main을 받아 오지 못해 멈춤(${why:-까닭 모름}). 운영 웹·테스트 주소는 그대로입니다. 잠시 뒤 다시 돌리거나 Actions › 운영 배포 / 되돌리기로 올립니다." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          main_line="$(git show refs/remotes/live/main:deploy/production-version 2>/dev/null || true)"
+          read -r main_ver main_sha <<< "$main_line" || true
+          if [ -z "${main_ver:-}" ] || [ -z "${main_sha:-}" ]; then
+            echo "::error::main의 운영 기록(deploy/production-version)을 읽지 못해 운영 웹을 올리지 않았습니다. 잠시 뒤 다시 돌리거나 Actions › 운영 배포 / 되돌리기로 올려 주세요."
+            exit 1
+          fi
+          want="$(git rev-parse -q --verify "$main_sha^{commit}" 2>/dev/null || echo "$main_sha")"
+          if [ "$main_ver" != "$BUILT_VER" ] || [ "$want" != "$BUILT_COMMIT" ]; then
+            this="$BUILT_VER (${BUILT_COMMIT:0:7})"
+            now="$main_ver (${want:0:7})"
+            echo "::error::이 실행이 만든 운영 버전은 $this인데 지금 main의 운영 기록은 $now입니다. 이 실행 뒤 되돌리기나 다른 운영 배포가 있었으니 옛 빌드 결과를 올리지 않고 멈춥니다(운영 웹·테스트 주소 모두 그대로). 운영 웹을 다시 올리려면 Actions › 운영 배포 / 되돌리기로 합니다."
+            echo "- ⛔ 옛 실행이라 배포 잡에서 멈춤: 이 실행이 만든 운영 버전 $this, 지금 main의 운영 기록 $now. 운영 웹·테스트 주소는 그대로입니다. 가장 최근 Deploy web version to GitHub Pages 실행의 결과를 먼저 보고, 운영 웹을 다시 올리려면 Actions › 운영 배포 / 되돌리기로 합니다." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          echo "올림: $BUILT_VER (${BUILT_COMMIT:0:7}) — 지금 main의 운영 기록과 같음"
       - id: deployment
         uses: actions/deploy-pages@v4
   # main 단위 테스트가 실패했는데 운영 커밋으로 배포한 실행은 빨갛게 끝낸다(release.yml '버전 확인'이 성공 기록으로 세지 않게, R15F-6)
