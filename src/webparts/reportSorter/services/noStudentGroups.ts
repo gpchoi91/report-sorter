@@ -30,15 +30,75 @@ const idKey = (v: unknown): string =>
 /**
  * 학생 계정 주소 모양(14회차 R14C-6): 학번(3~5자리) 또는 '학년도2자리_학번'으로 시작. 앱(isStudentUpn)과 실행기 No-Student-Rule이
  * 이 정규식 하나를 쓴다(graphRunbook이 글로 넣음). 학생 계정 모양이 바뀌면 여기 한 곳을 고치고 실행기를 다시 준비한다.
- * 실행기 설정의 studentPattern은 실행기 쪽에서 막는 계정을 더할 뿐 이 판정을 넓히거나 좁히지 않는다
+ * 실행기 설정의 studentPattern은 학생으로 볼 모양을 더할 뿐 빼지 않는다(앱에서 그 값을 쓰는 곳은 studentUpnRe 설명)
  */
 export const STUDENT_UPN_RE = /^(?:\d{2}_)?\d{3,5}@/;
 
+/** 앱 모양만(대소문자 무시, PowerShell -match처럼) */
+// eslint-disable-next-line @rushstack/security/no-unsafe-regexp -- 코드에 박은 상수(STUDENT_UPN_RE)에 대소문자 무시만 더함
+const APP_STUDENT_RE = new RegExp(STUDENT_UPN_RE.source, 'i');
+
+/** JavaScript와 .NET(실행기 PowerShell)에서 뜻이 같은 영문자 이스케이프(\d \w \s \b 등). 그 밖의 \A \z \p \k \e 등은 뜻이 다르거나 .NET이 거절 */
+const SAME_ESCAPES = 'dDwWsSbBnrtfvxuc';
+
 /**
- * 학생 계정인지(13회차 g2, R13C-5 — 앱 전체에서 이 함수 하나로 판정). 숫자로 시작해도 위 모양이 아니면(교직원 별칭 등) 학생이 아니다
+ * 실행기 설정 studentPattern을 앱(JavaScript)과 실행기(.NET)가 같은 뜻으로 읽는지(16회차 R16C-6). 쓸 수 없으면 그 까닭, 괜찮으면 undefined.
+ * 빈 값·앱 모양 그대로는 괜찮음. JavaScript가 못 읽는 모양, 인라인 옵션 '(?i)'·원자 그룹 '(?>…)'·조건 그룹 등 '(?' 뒤 낯선 것,
+ * 문자 묶음 빼기 '[a-z-[aeiou]]', 빈 문자 묶음 '[]'·'[^]', 뜻이 다른 이스케이프(\A \z \Z \G \p \k \e 등)는 거절한다
  */
-export function isStudentUpn(upn: string | undefined): boolean {
-  return STUDENT_UPN_RE.test(String(upn || '').trim().toLowerCase());
+export function studentPatternProblem(pattern?: string): string | undefined {
+  const p = String(pattern || '').trim();
+  if (!p || p === STUDENT_UPN_RE.source) return undefined;
+  // 먼저 앱·실행기에서 뜻이 다른 구문을 본다('(?i)'처럼 .NET에서만 맞는 모양에 '정규식이 아님'보다 분명한 까닭을 주려고)
+  let inClass = false;
+  for (let i = 0; i < p.length; i++) {
+    const c = p[i];
+    if (c === '\\') {
+      const n = p[i + 1] || '';
+      if (/[A-Za-z]/.test(n) && SAME_ESCAPES.indexOf(n) < 0) return `'\\${n}'는 앱(JavaScript)과 실행기(.NET)에서 뜻이 달라 쓸 수 없습니다`;
+      i++;
+    } else if (inClass) {
+      if (c === ']') inClass = false;
+      else if (c === '-' && p[i + 1] === '[') return "문자 묶음 빼기('[a-z-[aeiou]]' 꼴)는 앱(JavaScript)에서 뜻이 달라 쓸 수 없습니다";
+    } else if (c === '[') {
+      inClass = true;
+      const rest = p.slice(i + 1);
+      if (/^\^?\]/.test(rest)) return "'[]'·'[^]'는 앱(JavaScript)과 실행기(.NET)에서 뜻이 달라 쓸 수 없습니다";
+      if (rest[0] === '^') i++;
+    } else if (c === '(' && p[i + 1] === '?' && !/^(?::|=|!|<=|<!|<[A-Za-z])/.test(p.slice(i + 2)))
+      return "'(?' 뒤 옵션·원자 그룹·조건 그룹(예: '(?i)'·'(?>')은 앱(JavaScript)에서 쓸 수 없습니다";
+  }
+  try {
+    // eslint-disable-next-line @rushstack/security/no-unsafe-regexp -- 관리자가 정한 모양이 읽히는지만 본다
+    new RegExp(p).test('');
+  } catch {
+    return '올바른 정규식이 아닙니다';
+  }
+  return undefined;
+}
+
+/**
+ * 학생 계정 판정 정규식(16회차 R16C-6: 앱의 학생 판정은 이 함수와 isStudentUpn 하나로). 실행기 Is-Student-Upn과 같은 규칙:
+ * 앱 모양(STUDENT_UPN_RE)은 늘 학생이고, pattern(실행기 설정 studentPattern)은 학생으로 볼 모양을 더할 뿐이다(좁히지 않음).
+ * pattern이 studentPatternProblem에 걸리면(잘못됐거나 앱·실행기에서 뜻이 다름) 앱 모양만. 대소문자는 가리지 않는다.
+ * 앱에서 pattern을 넘기는 곳: 학생을 넣을 수 없는 팀 막기(M365 관리 센터 그룹 넣기·되돌리기의 다시 넣기), 담임 비밀번호 AU 맞추기,
+ * M365 가입 별칭 표시. 그 밖(졸업생·계정 만들기·명단 찾기 등)은 실행기와 같은 일을 하지 않아 앱 모양만 본다.
+ * 팀에 구성원 넣기는 학생인지 가리지 않고 수업 팀(educationClass)·막히지 않은 팀에만 넣는다
+ */
+export function studentUpnRe(pattern?: string): RegExp {
+  const p = String(pattern || '').trim();
+  if (!p || p === STUDENT_UPN_RE.source || studentPatternProblem(p)) return APP_STUDENT_RE;
+  // 앱 모양에 '또는'으로 붙인다(앱 모양에는 잡는 괄호가 없어 뒤 모양의 \1 번호가 그대로)
+  // eslint-disable-next-line @rushstack/security/no-unsafe-regexp -- 관리자가 실행기 설정에 정한 모양을 실행기(PowerShell)와 똑같이 쓴다
+  return new RegExp(`(?:${STUDENT_UPN_RE.source})|(?:${p})`, 'i');
+}
+
+/**
+ * 학생 계정인지(13회차 g2, R13C-5 — 앱 전체에서 이 함수 하나로 판정). 숫자로 시작해도 위 모양이 아니면(교직원 별칭 등) 학생이 아니다.
+ * pattern = 실행기 설정 studentPattern(넘기는 곳은 studentUpnRe 설명, R16C-6)
+ */
+export function isStudentUpn(upn: string | undefined, pattern?: string): boolean {
+  return studentUpnRe(pattern).test(String(upn || '').trim().toLowerCase());
 }
 
 /** 팀 id 모양(GUID)인지 */

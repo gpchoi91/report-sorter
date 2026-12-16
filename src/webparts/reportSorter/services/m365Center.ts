@@ -4,7 +4,7 @@ import { NEW_DOMAIN_HEADER } from './graphRunner';
 import { IMailOp, RESERVED_ALIASES } from './exoRunner';
 import { checkPassword } from './classPassword';
 import { ISaSku, isStudentUpn, isTeamGroup, skuName, sortSkus } from './studentAccounts';
-import { isNoStudentGroup, latestNoStudentTeamIds, noStudentGroupText, studentGroupBlock } from './noStudentGroups';
+import { isNoStudentGroup, latestNoStudentTeamIds, noStudentGroupText, studentGroupBlock, studentUpnRe } from './noStudentGroups';
 import {
   CENTER_LOCK_MS,
   CENTER_MAX_TARGETS,
@@ -225,16 +225,36 @@ export interface ICDeps {
   parallel?: number;
   /** 앱을 열 때 읽은 '학생을 넣을 수 없는 팀' id(noStudentTeamIds). 학생 계정을 그룹에 넣기 직전에 설정을 다시 읽어 더한다(12회차 g1) */
   noStudentTeams?: readonly string[];
+  /**
+   * 실행기 설정 studentPattern 읽기(16회차 R16C-6). 있으면 그룹에 넣기 직전에 읽어 실행기(Is-Student-Upn)와 같은 학생 판정으로
+   * 학생을 넣을 수 없는 팀을 막는다(앱 모양 + 더한 모양). 못 읽으면 앱 모양만
+   */
+  studentPattern?: () => Promise<string | undefined>;
+}
+
+/** 학생을 넣을 수 없는 팀 막기에 쓸 것: 최신 금지 팀 id와 학생 판정(R16C-6) */
+interface INoStudentCheck {
+  ids: string[];
+  isStudent: (upn: string | undefined) => boolean;
+}
+
+/** 넣기 직전 학생 판정: 실행기 설정 studentPattern을 다시 읽어 앱 모양에 더한다(못 읽으면 앱 모양만, R16C-6) */
+async function studentCheck(d: ICDeps): Promise<(upn: string | undefined) => boolean> {
+  const p = d.studentPattern ? await d.studentPattern().catch(() => undefined) : undefined;
+  const re = studentUpnRe(p);
+  return (upn) => re.test(String(upn || '').trim().toLowerCase());
 }
 
 /** 학생 계정을 그룹에 넣는 단계가 있으면 최신 금지 목록(없으면 빈 목록: 읽지 않음) */
-async function noStudentFor(d: ICDeps, rows: { upn: string; steps: { kind: CStepKind }[] }[], kind: CStepKind, student?: boolean): Promise<string[]> {
-  const need = rows.some((r) => (student || isStudentUpn(r.upn)) && r.steps.some((x) => x.kind === kind));
-  return need ? latestNoStudentTeamIds(d.noStudentTeams) : [];
+async function noStudentFor(d: ICDeps, rows: { upn: string; steps: { kind: CStepKind }[] }[], kind: CStepKind, student?: boolean): Promise<INoStudentCheck> {
+  const has = rows.some((r) => r.steps.some((x) => x.kind === kind));
+  const isStudent = has ? await studentCheck(d) : (upn: string | undefined): boolean => isStudentUpn(upn);
+  const need = has && rows.some((r) => (student || isStudent(r.upn)) && r.steps.some((x) => x.kind === kind));
+  return { ids: need ? await latestNoStudentTeamIds(d.noStudentTeams) : [], isStudent };
 }
 /** 이 단계가 학생 계정을 학생을 넣을 수 없는 팀(그룹)에 넣는 것이면 그 까닭 */
-function studentAddBlocked(upn: string, s: ICRunStep, noStudent: string[], student?: boolean): string | undefined {
-  if (!(student || isStudentUpn(upn)) || !isNoStudentGroup(s.ref, noStudent)) return undefined;
+function studentAddBlocked(upn: string, s: ICRunStep, noStudent: INoStudentCheck, student?: boolean): string | undefined {
+  if (!(student || noStudent.isStudent(upn)) || !isNoStudentGroup(s.ref, noStudent.ids)) return undefined;
   return noStudentGroupText(s.label.replace(/^그룹 넣기 · /, '').replace(/^\?$/, ''));
 }
 
@@ -571,8 +591,8 @@ interface IUndoOpts {
   guard?: string;
   /** 지금 그룹(다시 넣을 그룹이 앱에서 바꾸면 안 되는 그룹인지) */
   groups?: { [id: string]: ICGroup };
-  /** 학생을 넣을 수 없는 팀 id(최신, 12회차 g1) */
-  noStudent?: string[];
+  /** 학생을 넣을 수 없는 팀 id(최신, 12회차 g1)와 학생 판정(실행기 설정 studentPattern까지, R16C-6) */
+  noStudent?: INoStudentCheck;
 }
 
 async function hasLicense(d: ICDeps, id: string, sku: string): Promise<boolean | undefined> {
@@ -616,7 +636,7 @@ async function undoStep(d: ICDeps, row: ICRunRow, s: ICRunStep, opts: IUndoOpts)
     }
     case 'groupRemove': {
       // 학생 계정은 학생을 넣을 수 없는 팀(그룹)에 다시 넣지 않는다(빠진 그대로가 맞는 상태, 12회차 g1)
-      if (opts.noStudent && isStudentUpn(row.upn) && isNoStudentGroup(s.ref, opts.noStudent)) {
+      if (opts.noStudent && opts.noStudent.isStudent(row.upn) && isNoStudentGroup(s.ref, opts.noStudent.ids)) {
         const g = opts.groups && opts.groups[s.ref || ''];
         return done('none', `다시 넣지 않음: ${noStudentGroupText(g ? g.displayName : '')}`);
       }

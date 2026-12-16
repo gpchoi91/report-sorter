@@ -12,7 +12,6 @@ import { useConfirm } from './Confirm';
 import { DetailText } from './ViewBoundary';
 import { readJson } from '../services/store';
 import { ITaskConfig, TASK_FILE } from '../services/graphRunner';
-import { auStudentRe } from '../services/auWant';
 import { clearEnrollTodoCache } from './EnrollTodoBox';
 import { classOfGroupName, idOfUpn, isStudentUpn, skuName, splitKoreanName } from '../services/studentAccounts';
 import { checkPassword } from '../services/classPassword';
@@ -69,7 +68,7 @@ import { ClubInput, clubPlaceText, useClubDir } from './ClubInput';
 import { cleanClubs } from '../services/clubEdit';
 import { clubSaveCountText, clubSaveCounts, clubSaveText, clubSaveTone, editClubs } from '../services/myClassStore';
 import { clubRosterOf } from '../services/clubRoster';
-import { isNoStudentGroup, studentGroupBlock } from '../services/noStudentGroups';
+import { isNoStudentGroup, studentGroupBlock, studentUpnRe } from '../services/noStudentGroups';
 import { ExternalButton } from './ExternalLink';
 
 type Prefill = Omit<IChangePreset, 'n'>;
@@ -182,8 +181,9 @@ export function EnrollTab(p: IProps): React.ReactElement {
       live = false;
     };
   }, [graph, app.settingsLoc]);
+  // 앱의 학생 판정 한 곳(noStudentGroups.studentUpnRe, R16C-6)
   const isStudentAlias = React.useMemo(() => {
-    const re = auStudentRe(studentPattern);
+    const re = studentUpnRe(studentPattern);
     return (upn: string): boolean => re.test(String(upn || '').trim().toLowerCase());
   }, [studentPattern]);
   const [marksErr, setMarksErr] = React.useState<string | undefined>();

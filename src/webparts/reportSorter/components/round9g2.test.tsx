@@ -262,7 +262,7 @@ describe('배포·되돌리기 안내(R9F-1·R9F-9·R9F-10·R9F-11·R9F-13·R9U-
     const av = read('components/AdminScopeTable.tsx');
     expect(read('components/AdminView.tsx')).toContain('<AdminScopeTable graph={graph} />');
     // 15회차 R15U-7: Entra 경로를 한 번만 쓰고 '여기서'로 가리킴
-    expect(av).toContain('위치: {entraAppWhere()}. ❌ 없음이 있으면 여기서 위임 권한을 추가하고');
+    expect(av).toContain('위치: {entraAppWhere()}. ❌ 없음이나 ⚠️ 관리자 동의 없음이 있으면 여기서 위임 권한을 추가하고'); // R16U-6
     expect(av).toContain('(예전 SharePoint 웹 파트를 쓰는 경우에만');
   });
 });

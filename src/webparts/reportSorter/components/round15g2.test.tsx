@@ -374,17 +374,19 @@ describe("R15U-7 점검 표 '❔ 확인하지 못함'·Entra 경로 한 번", ()
     });
     const cell = document.body.querySelector('[data-admin-unknown]') as HTMLElement;
     expect(cell.textContent).toContain('❔ 확인하지 못함');
-    expect(cell.textContent).toContain('앱을 닫았다 다시 열어 로그인');
-    expect(cell.textContent).toContain('‘팀에 구성원 넣기’ 창을 한 번 연 뒤');
-    expect(cell.textContent).toContain('Entra ‘상태’ 칸');
-    expect(cell.textContent).not.toContain('관리 화면을 다시 열어');
+    // 16회차 R16U-6: 할 일은 칸 안이 아니라 표 아래 문단에 한 번
+    const todo = document.body.querySelector('[data-admin-unknown-note]') as HTMLElement;
+    expect(todo.textContent).toContain('앱을 닫았다 다시 열어 로그인');
+    expect(todo.textContent).toContain('‘팀에 구성원 넣기’ 창을 한 번 연 뒤');
+    expect(todo.textContent).toContain('Entra ‘상태’ 칸');
+    expect(body()).not.toContain('관리 화면을 다시 열어');
   });
   it('Entra 경로는 화면에 한 번, 따옴표는 ‘ ’ 한 가지, 두 문단을 하나로', async () => {
     await draw(async () => ['TeamMember.ReadWrite.All']);
     const where = entraAppWhere();
     expect(body().split(where).length - 1).toBe(1);
     const note = document.body.querySelector('[data-entra-status]') as HTMLElement;
-    expect(note.textContent).toContain('❌ 없음이 있으면 여기서 위임 권한을 추가하고');
+    expect(note.textContent).toContain('❌ 없음이나 ⚠️ 관리자 동의 없음이 있으면 여기서 위임 권한을 추가하고');
     expect(note.textContent).toContain('같은 화면 ‘상태’ 칸이 ‘…에 대해 부여됨’');
     expect(note.textContent).toContain('지금 로그인한 계정');
     expect(note.textContent).not.toMatch(/'상태'|'관리자 동의 허용'/);

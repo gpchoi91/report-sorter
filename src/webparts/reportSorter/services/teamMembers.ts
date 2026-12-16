@@ -365,6 +365,15 @@ export function teamPopupBlockedText(inTeams: boolean): string {
 /** 팀을 고른 뒤 구성원 읽기가 잠시 실패했을 때 창 안 다시 단추(R15U-2) */
 export const TEAM_REREAD_LABEL = '다시 읽기';
 
+/** 고른 팀이 그사이 지워져 구성원을 읽지 못함(404, R16U-6): 다시 읽어도 같으니 창을 다시 열어 팀 목록부터 */
+export const TEAM_GONE_TEXT = '이 팀을 찾지 못했어요. 창을 닫았다 다시 열어 팀 목록을 새로 읽어 주세요.';
+
+/** 팀 구성원 읽기 오류가 '다시 읽기'로 풀릴 수 있는지(로그인 만료 401·팀 없음 404는 아님, R16U-6) */
+function rereadHelps(e: unknown): boolean {
+  const st = ((e || {}) as { status?: number }).status;
+  return st !== 401 && st !== 404;
+}
+
 /**
  * 팀 구성원 읽기가 잠시 실패했을 때 창 안 글(해요체, R15U-2). 까닭은 짧게 괄호 하나로만(합니다체 friendlyError 문장을 겹쳐 넣지 않게):
  * 상태 번호가 있으면 '(오류 502)', 연결 끊김·시간 초과는 '(연결이 끊겼거나 응답이 늦음)', 요청이 많아 막힘(429·503·504)은 1~2분 뒤
@@ -372,6 +381,9 @@ export const TEAM_REREAD_LABEL = '다시 읽기';
 export function teamPickErrorText(e: unknown): string {
   const err = (e || {}) as { status?: number; code?: string };
   const st = typeof err.status === 'number' ? err.status : undefined;
+  // 로그인 만료(401)는 다시 읽어도 같다: 앱을 다시 여는 길을 알리는 friendlyError 글 그대로. 그사이 지워진 팀(404)은 목록부터 새로(R16U-6)
+  if (st === 401) return friendlyError(e);
+  if (st === 404) return TEAM_GONE_TEXT;
   const again = `아래 '${TEAM_REREAD_LABEL}'를 눌러 주세요.`;
   if (st === 429 || st === 503 || st === 504) return `요청이 많아 Microsoft가 팀 구성원 읽기를 잠시 막았어요. 1~2분 뒤 ${again} (오류 ${st})`;
   const why =
@@ -435,7 +447,7 @@ export interface ITeamErrorView {
 export function teamPickError(e: unknown): ITeamErrorView {
   const a = teamErrorActions(e);
   if (a.retry || a.copy || isTeamPermError(e) || isConsentBlocked(e)) return { text: teamErrorText(e), actions: { ...a, reread: false } };
-  return { text: teamPickErrorText(e), actions: { retry: false, copy: false, reread: true } };
+  return { text: teamPickErrorText(e), actions: { retry: false, copy: false, reread: rereadHelps(e) } };
 }
 
 /** 권한(동의) 문제로 보이는 오류인지: 403, 동의 필요 오류 코드, 팀 넣기 동의 멈춤, 앱이 만든 '관리자 동의' 글 */
@@ -474,8 +486,31 @@ export function addFailReason(code: string | undefined, status?: number): string
   return `Microsoft 오류${code ? ` ${code}` : status ? ` ${status}` : ''}`;
 }
 
-/** 넣는 도중 권한 확인이 끊겨(팝업 차단·연결 끊김) 해 보지 못한 학생의 까닭(R15U-1) */
-export const INTERRUPT_REASON = '권한 확인이 끊김 · 잠시 뒤 다시';
+/**
+ * 넣는 도중 권한 확인이 끊겨(팝업 차단·연결 끊김) 해 보지 못한 학생의 까닭(R15U-1).
+ * 결과 줄에서 구분 점과 섞이지 않게 가운뎃점 없이 한 낱말로, 할 일은 결과 막대에 따로 한 줄(interruptResumeText, R16U-4)
+ */
+export const INTERRUPT_REASON = '권한 확인이 끊김';
+
+/** 넣는 도중 권한 확인이 끊긴 까닭(R16U-4): popup = 브라우저 팝업 차단, teams = 팀즈가 창을 띄우지 못함, network = 연결 끊김 */
+export type TeamInterrupt = 'popup' | 'teams' | 'network';
+
+/** 끊긴 오류의 까닭(팀즈 판 팝업 글이면 teams) */
+export function interruptKind(e: unknown): TeamInterrupt {
+  if (isConsentNetwork(e)) return 'network';
+  return !!e && (e as Error).message === teamPopupBlockedText(true) ? 'teams' : 'popup';
+}
+
+/**
+ * 몇 명 넣은 뒤 권한 확인이 끊겼을 때 결과 막대의 할 일 한 줄(R16U-4). '권한 확인 다시'는 결과 막대에 있는 단추로,
+ * 누르면 권한을 다시 받고 같은 팀 구성원을 다시 읽어 남은 학생만 넣을 계획을 보인다
+ */
+export function interruptResumeText(k: TeamInterrupt): string {
+  const tail = `아래 '${TEAM_CONSENT_RETRY_LABEL}'를 누르면 같은 팀에 이어서 넣을 수 있어요(이미 넣은 학생은 ‘이미 있음’으로 세요).`;
+  if (k === 'network') return `남은 학생은 연결을 확인한 뒤 ${tail}`;
+  if (k === 'teams') return `남은 학생은 ${tail} 계속되면 팀즈를 완전히 닫았다 다시 열어 주세요.`;
+  return `남은 학생은 주소창 오른쪽에서 이 사이트의 팝업을 허용한 뒤 ${tail}`;
+}
 
 export interface IAddResult {
   ok: number;
@@ -484,6 +519,8 @@ export interface IAddResult {
   failed: { email: string; why: string }[];
   /** 권한이 없어 중간에 멈췄는지 */
   stopped: boolean;
+  /** 몇 명 넣은 뒤 권한 확인이 끊겨(팝업 차단·연결 끊김) 남은 학생을 해 보지 못했으면 그 까닭(R16U-4) */
+  interrupted?: TeamInterrupt;
 }
 
 /** 한 명 넣기 본문. 공식 예시대로 대량 추가(members/add)는 '#' 없이, 한 명 추가(members)는 '#'를 붙인다 */
@@ -533,6 +570,7 @@ export async function addTeamMembers(
    */
   const interrupt = (from: number, e: unknown): IAddResult => {
     if (!res.ok && !res.already && !res.failed.length) throw e;
+    res.interrupted = interruptKind(e);
     upns.slice(from).forEach((email) => res.failed.push({ email, why: INTERRUPT_REASON }));
     done = upns.length;
     tell();
