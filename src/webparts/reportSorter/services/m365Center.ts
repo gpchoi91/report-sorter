@@ -263,6 +263,8 @@ export function runnerRefusedText(m: string): string {
   if (/bad userPrincipalName/.test(why)) return '실행기가 막았습니다: 계정 주소 모양이 맞지 않습니다(영문 소문자·숫자·._-만).';
   if (/app admin or manager/.test(why)) return '실행기가 막았습니다: 앱 관리자·담당자 계정은 대신 바꾸지 않습니다.';
   if (/students may not join/.test(why)) return "실행기가 막았습니다: 학생을 넣을 수 없는 팀입니다(학교 전체 팀과 관리 › 파일·연결 '학생을 넣을 수 없는 팀'에 적은 팀).";
+  if (/no-student team list unreadable/.test(why))
+    return "실행기가 '학생을 넣을 수 없는 팀' 목록(설정 파일)을 읽지 못해 학생 계정을 팀에 넣지 않았습니다(메일 그룹은 그대로 넣음). 잠시 뒤 다시 해 주세요.";
   if (/member unreadable/.test(why)) return '실행기가 넣을 계정을 읽지 못해 넣지 않았습니다. 잠시 뒤 다시 해 주세요.';
   if (/not found/.test(why)) return '계정이나 그룹을 찾지 못했습니다(그사이 지워졌을 수 있음).';
   return `실행기가 막았습니다: ${why}`;

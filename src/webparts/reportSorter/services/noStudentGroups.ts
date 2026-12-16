@@ -27,15 +27,21 @@ const idKey = (v: unknown): string =>
     .trim()
     .toLowerCase();
 
-/** 팀 id 모양(GUID)인지 */
 /**
- * 학생 계정 모양(13회차 g2, R13C-5 — 앱 전체에서 이 함수 하나로 판정): 학번(3~5자리) 또는 '학년도2자리_학번'으로 시작하는 주소.
- * 숫자로 시작해도 이 모양이 아니면(교직원 별칭 등) 학생이 아니다. 실행기(graphRunbook)의 학생 판정과 같은 모양
+ * 학생 계정 주소 모양(14회차 R14C-6): 학번(3~5자리) 또는 '학년도2자리_학번'으로 시작. 앱(isStudentUpn)과 실행기 No-Student-Rule이
+ * 이 정규식 하나를 쓴다(graphRunbook이 글로 넣음). 학생 계정 모양이 바뀌면 여기 한 곳을 고치고 실행기를 다시 준비한다.
+ * 실행기 설정의 studentPattern은 실행기 쪽에서 막는 계정을 더할 뿐 이 판정을 넓히거나 좁히지 않는다
+ */
+export const STUDENT_UPN_RE = /^(?:\d{2}_)?\d{3,5}@/;
+
+/**
+ * 학생 계정인지(13회차 g2, R13C-5 — 앱 전체에서 이 함수 하나로 판정). 숫자로 시작해도 위 모양이 아니면(교직원 별칭 등) 학생이 아니다
  */
 export function isStudentUpn(upn: string | undefined): boolean {
-  return /^(?:\d{2}_)?\d{3,5}@/.test(String(upn || '').trim().toLowerCase());
+  return STUDENT_UPN_RE.test(String(upn || '').trim().toLowerCase());
 }
 
+/** 팀 id 모양(GUID)인지 */
 export function isTeamId(v: string): boolean {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test((v || '').trim());
 }

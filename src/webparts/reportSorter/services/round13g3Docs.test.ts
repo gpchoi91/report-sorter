@@ -93,18 +93,18 @@ describe('R13F-2 학생을 넣을 수 없는 팀 첫 등록(③-2)', () => {
 });
 
 describe('R13F-3 되돌리기 요약·안내', () => {
-  it('release 요약: 되돌리기(mode=version)면 v25 다시 준비하기를 찍지 않음', () => {
+  it('release 요약: 되돌리기(mode=version)면 실행기 다시 준비하기를 찍지 않음', () => {
     const yml = readRoot('.github/workflows/release.yml');
     expect(yml).toContain('MODE: ${{ steps.v.outputs.mode }}');
-    const i = yml.indexOf('if [ "$MODE" = main ]; then');
+    const i = yml.indexOf('if [ "$MODE" = main ] || [ "$MODE" = redeploy ]; then');
     const e = yml.indexOf('          else', i);
     const end = yml.indexOf('\n          fi', e);
     expect(i).toBeGreaterThan(0);
     const mainPart = yml.slice(i, e);
     const backPart = yml.slice(e, end);
-    expect(mainPart).toContain('실행기 v25');
+    expect(mainPart).toContain('실행기 v26');
     expect(mainPart).toContain('운영 확인(바깥 링크)');
-    expect(backPart).not.toContain('실행기 v25');
+    expect(backPart).not.toContain('실행기 v2');
     expect(backPart).toContain("'자동 작업 다시 준비하기'는 누르지 않습니다");
     expect(backPart).toContain('if [ "$VER" = v2.4.1 ]');
     for (const w of ["'앱이 바꾸는 중'", "'추가 그룹'", "'그룹 넣기'", '실행기 설정도 바꾸지 않습니다']) expect(backPart).toContain(w);
