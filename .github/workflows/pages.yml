@@ -4,6 +4,11 @@ name: Deploy web version to GitHub Pages
 #  - 테스트: https://gpchoi91.github.io/report-sorter/staging/  ← main의 최신 코드(올리면 바로 바뀜)
 #  - 운영:   https://gpchoi91.github.io/report-sorter/          ← deploy/production-version 에 적힌 커밋('v1.2.3 <커밋>')
 # 운영 배포·되돌리기 = release.yml(Actions › 운영 배포 / 되돌리기)이 deploy/production-version 을 바꾼다.
+# main 단위 테스트가 실패하면(15회차 R15F-6):
+#  - main에 올린 것(push)·운영 코드가 main과 같을 때: 테스트·운영 모두 배포하지 않음(전과 같음)
+#  - 손으로·release.yml로 돌린 실행(workflow_dispatch)에서 운영 커밋 코드가 main과 다를 때(되돌리기·다시 올리기):
+#    운영은 기록된 커밋(이미 그때 테스트를 통과한 코드)으로 계속 만들고, 테스트 주소도 운영 커밋으로 만든 뒤 실행은 빨갛게 끝남
+#    (되돌릴 때 main이 빨개도 운영 웹이 멈추고 API만 옛 버전이 되지 않게)
 
 on:
   push:
@@ -22,6 +27,8 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      tests: ${{ steps.test.outputs.ok }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -41,23 +48,45 @@ jobs:
           echo "운영: $ver ($sha) / 테스트: $(git rev-parse --short HEAD)"
 
       - run: npm ci
-      - name: 단위 테스트(실패하면 테스트·운영 모두 배포하지 않음)
-        run: npx heft test --clean
+      - name: 단위 테스트(실패하면 배포하지 않음. 되돌리기·다시 올리기는 운영 커밋으로 계속)
+        id: test
+        env:
+          EVENT: ${{ github.event_name }}
+          PROD_REF: ${{ steps.prod.outputs.ref }}
+        run: |
+          if npx heft test --clean; then
+            echo "ok=1" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "ok=0" >> "$GITHUB_OUTPUT"
+          if [ "$EVENT" = workflow_dispatch ] && ! git diff --quiet "$PROD_REF" HEAD -- . ':(exclude)deploy'; then
+            echo "::warning::main 단위 테스트가 실패했습니다. 운영($PROD_REF)은 기록된 커밋으로 계속 만들고, 테스트 주소도 운영 커밋으로 만듭니다. main을 고쳐 주세요."
+            echo "- ⚠️ main 단위 테스트 실패: 운영은 기록된 커밋으로 올리고 테스트 주소(staging)도 운영 커밋으로 만들었습니다. main을 고친 뒤 다시 돌려 주세요(이 실행은 빨갛게 끝납니다)." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          exit 1
       - name: 테스트 버전 만들기(main)
+        if: ${{ steps.test.outputs.ok == '1' }}
         run: |
           VITE_APP_ENV=test npm run web:build
           mv web-dist "$RUNNER_TEMP/staging"
+          git rev-parse --short HEAD > "$RUNNER_TEMP/staging/version.txt"
 
       - name: 운영 버전 만들기(${{ steps.prod.outputs.ver }})
         run: |
           git worktree add "$RUNNER_TEMP/prod" "${{ steps.prod.outputs.ref }}"
           cd "$RUNNER_TEMP/prod"
           npm ci
+          if [ ! -d "$RUNNER_TEMP/staging" ]; then
+            # main 단위 테스트가 실패한 되돌리기·다시 올리기: 테스트 주소도 운영 커밋으로 만든다(15회차 R15F-6)
+            VITE_APP_ENV=test npm run web:build
+            mv web-dist "$RUNNER_TEMP/staging"
+            echo "$(git rev-parse --short HEAD) (main 테스트 실패로 운영 커밋)" > "$RUNNER_TEMP/staging/version.txt"
+          fi
           npm run web:build
           rm -rf web-dist/staging
           cp -r "$RUNNER_TEMP/staging" web-dist/staging
           echo "${{ steps.prod.outputs.ver }} ${{ steps.prod.outputs.ref }}" > web-dist/version.txt
-          echo "$(git -C "$GITHUB_WORKSPACE" rev-parse --short HEAD)" > web-dist/staging/version.txt
 
       # W-47: 배포하면 사이트가 통째로 바뀌어 옛 조각(assets/*.js)이 사라진다. 오래 열어 둔 탭이 Word 만들기 같은
       # 나중에 받는 조각을 못 찾지 않게, 지금 배포된 조각 중 새 빌드에 없는 것을 한 번(다음 배포까지) 더 남긴다.
@@ -94,3 +123,13 @@ jobs:
     steps:
       - id: deployment
         uses: actions/deploy-pages@v4
+  # main 단위 테스트가 실패했는데 운영 커밋으로 배포한 실행은 빨갛게 끝낸다(release.yml '버전 확인'이 성공 기록으로 세지 않게, R15F-6)
+  tests-failed:
+    needs: [build, deploy]
+    if: ${{ always() && needs.build.outputs.tests == '0' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: main 단위 테스트 실패
+        run: |
+          echo "::error::main 단위 테스트가 실패했습니다. 운영은 기록된 커밋으로 올렸지만 main을 고쳐야 합니다."
+          exit 1

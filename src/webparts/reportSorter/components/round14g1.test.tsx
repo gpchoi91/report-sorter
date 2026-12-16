@@ -41,12 +41,16 @@ type Fail = 502 | 503 | 504 | 'network';
 /**
  * '예약 알림' 목록을 흉내 내는 fetch. 줄마다 판(eTag)이 있고 If-Match가 다르면 412.
  * failNext: 다음 쓰기(PATCH·DELETE)를 적용한 뒤(after) 또는 적용하기 전에(before) 실패로 돌려준다(502·503·504·연결 끊김).
+ * late(15회차 g3, R15C-9): 실패로 돌려주고 그때는 적용하지 않다가, 그다음 쓰기 요청이 오기 바로 전에 적용한다(SharePoint가 첫 쓰기를
+ * 늦게 적용하는 경우: 그사이 다시 읽으면 옛 판이 보이고, 같은 판으로 다시 쓰면 412).
  * Graph.call이 다시 보내면 requests에 그대로 남는다
  */
 class SpList {
   public items: { [id: string]: { v: number; fields: Fields } } = {};
   public requests: { m: string; id?: string; ifMatch?: string }[] = [];
-  public failNext?: { when: 'after' | 'before'; how: Fail; id?: string };
+  public failNext?: { when: 'after' | 'before' | 'late'; how: Fail; id?: string };
+  /** late로 실패시킨 쓰기(다음 쓰기 요청 바로 전에 적용) */
+  private pending?: { m: string; id: string; ifMatch?: string; body?: string };
   /** 쓰기 바로 전에 다른 화면·흐름이 한 일 */
   public beforeWrite?: (id: string) => void;
   private seq = 200;
@@ -58,7 +62,7 @@ class SpList {
     return `"{ab12cd34-0000-4000-8000-0000000000${id.padStart(2, '0').slice(-2)}},${this.items[id].v}"`;
   }
   /** 다음 쓰기를 실패로(속성 대신 함수로: 시험 코드의 await 뒤 대입 경고를 피함) */
-  public fail(f: { when: 'after' | 'before'; how: Fail; id?: string }): void {
+  public fail(f: { when: 'after' | 'before' | 'late'; how: Fail; id?: string }): void {
     this.failNext = f;
   }
   public writes(m?: string): number {
@@ -94,6 +98,7 @@ class SpList {
       return this.res(200, { value: Object.keys(this.items).filter((k) => !day || this.items[k].fields.NotifyDate === day[1]).map((k) => this.raw(k)) });
     }
     if (m === 'GET') return this.items[id!] ? this.res(200, this.raw(id!)) : this.res(404, { error: { code: 'itemNotFound', message: 'nf' } });
+    this.applyPending();
     const fail = this.failNext && (!this.failNext.id || this.failNext.id === id) ? this.failNext : undefined;
     if (fail) this.failNext = undefined;
     const failOut = (): Response => {
@@ -101,6 +106,10 @@ class SpList {
       return this.res(fail!.how, { error: { message: 'Bad Gateway' } });
     };
     if (fail && fail.when === 'before') return failOut();
+    if (fail && fail.when === 'late') {
+      this.pending = { m, id: id!, ifMatch: h['If-Match'], body: init.body === undefined ? undefined : String(init.body) };
+      return failOut();
+    }
     if (this.beforeWrite) this.beforeWrite(id!);
     if (!this.items[id!]) return this.res(404, { error: { code: 'itemNotFound', message: 'nf' } });
     if (h['If-Match'] && h['If-Match'] !== this.etag(id!)) return this.res(412, { error: { message: 'Precondition Failed' } });
@@ -112,6 +121,18 @@ class SpList {
     if (fail) return failOut();
     return this.res(m === 'DELETE' ? 204 : 200, m === 'DELETE' ? undefined : {});
   };
+  /** late로 미뤄 둔 쓰기를 지금 적용(그 쓰기의 If-Match가 지금 판과 다르면 적용하지 않음) */
+  private applyPending(): void {
+    const p = this.pending;
+    this.pending = undefined;
+    if (!p || !this.items[p.id]) return;
+    if (p.ifMatch && p.ifMatch !== this.etag(p.id)) return;
+    if (p.m === 'DELETE') delete this.items[p.id];
+    else if (p.m === 'PATCH') {
+      this.items[p.id].fields = { ...this.items[p.id].fields, ...(JSON.parse(String(p.body)) as Fields) };
+      this.items[p.id].v++;
+    }
+  }
   /** 진짜 Graph(사이트·목록 찾기만 가짜) */
   public graph(): Graph {
     const g = new Graph({ getToken: async () => 't' });
@@ -131,6 +152,38 @@ const useSp = (): SpList => {
 };
 afterAll(() => {
   global.fetch = realFetch;
+});
+
+describe('R15C-9 가짜 목록의 늦은 적용(late): 결과 모름 뒤 다시 읽으면 옛 판, 같은 판으로 다시 쓰면 412', () => {
+  it('첫 PATCH는 504로 돌려주고 적용하지 않다가 다음 쓰기 바로 전에 적용', async () => {
+    const s = new SpList();
+    s.add('1', { Title: 't' });
+    const v1 = s.etag('1');
+    const req = (m: string, ifMatch?: string, body?: unknown): Promise<Response> =>
+      s.fetch(`https://graph.microsoft.com/v1.0${P('1')}/fields`, { method: m, headers: ifMatch ? { 'If-Match': ifMatch } : {}, body: body === undefined ? undefined : JSON.stringify(body) });
+    s.fail({ when: 'late', how: 504 });
+    expect((await req('PATCH', v1, { SendError: '앱이 바꾸는 중' })).status).toBe(504);
+    // 다시 읽으면 아직 옛 판·옛 내용
+    expect((await req('GET')).status).toBe(200);
+    expect([s.etag('1'), s.items['1'].fields.SendError]).toEqual([v1, undefined]);
+    // 같은 판으로 다시 쓰면: 그 바로 전에 첫 쓰기가 적용되어 412, 내용은 첫 쓰기
+    expect((await req('PATCH', v1, { SendError: '앱이 바꾸는 중' })).status).toBe(412);
+    expect(s.items['1'].fields.SendError).toBe('앱이 바꾸는 중');
+    expect(s.etag('1')).not.toBe(v1);
+    expect(s.requests.map((r) => r.m)).toEqual(['PATCH', 'GET', 'PATCH']);
+  });
+  it('미룬 쓰기의 판이 그사이 바뀌었으면 적용하지 않음(늦게 와도 SharePoint가 판을 봄)', async () => {
+    const s = new SpList();
+    s.add('1', { Title: 't' });
+    s.add('2', { Title: 'u' });
+    const v1 = s.etag('1');
+    s.fail({ when: 'late', how: 'network', id: '1' });
+    await expect(s.fetch(`https://graph.microsoft.com/v1.0${P('1')}`, { method: 'DELETE', headers: { 'If-Match': v1 } })).rejects.toThrow('Failed to fetch');
+    expect(s.items['1']).toBeDefined();
+    s.items['1'].v++;
+    expect((await s.fetch(`https://graph.microsoft.com/v1.0${P('2')}/fields`, { method: 'PATCH', headers: {}, body: JSON.stringify({ Sent: true }) })).status).toBe(200);
+    expect(s.items['1']).toBeDefined();
+  });
 });
 
 describe('R14C-1 판을 건 쓰기는 Graph가 저절로 다시 보내지 않는다', () => {

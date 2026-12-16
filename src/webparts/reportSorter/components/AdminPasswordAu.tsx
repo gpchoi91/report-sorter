@@ -81,7 +81,7 @@ export function AdminPasswordAu(props: { data: IAppData; graph: Graph }): React.
     setBusy('관리 단위를 읽는 중...');
     try {
       const now = await loadAus(graph);
-      // 실행기와 같은 학생 계정 모양(실행기 설정에 정한 것, 없으면 기본)
+      // 실행기와 같은 학생 계정 판정(앱 모양 + 실행기 설정이 더한 모양, R15C-7)
       const tc = await readJson<ITaskConfig>(graph, data.settingsLoc, TASK_FILE).catch(() => undefined);
       const studentRe = auStudentRe(tc && tc.studentPattern);
       let admins: { [userId: string]: boolean };

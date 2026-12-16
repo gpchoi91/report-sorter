@@ -5,9 +5,16 @@
  * 실제 흐름으로 확인하려고 둔다. 앱 코드는 이 파일을 불러오지 않는다(시험만).
  *
  * 다루는 문법만(그 밖은 바로 오류를 던져 잘못 해석한 채 통과하지 않게): function(형식 붙은 매개변수), if/elseif/else, try/catch,
- * foreach, return, = / +=, ;·줄바꿈, @(…), '글'(''), 숫자, $null/$true/$false, $script:이름, .속성, [색인], .Trim()/.ToLower(),
- * [string] 바꾸기, -is [string], -not -and -or -eq -ne -ge -gt -lt -le -match -notmatch -contains -notcontains, +, 명령 모양 부르기(이름 인자 인자).
- * PowerShell처럼: 함수 결과는 내보낸 것들(0개 = $null, 1개 = 그 값, 여럿 = 배열), @()는 늘 배열, 글 비교·-match·-contains는 대소문자를 가리지 않음.
+ * foreach, return(,$배열 포함), = / +=, ;·줄바꿈, @(…), @{ 이름 = 값; … }, '글'(''), 숫자, $null/$true/$false, $script:이름, $_(catch 안),
+ * .속성·.'글 속성'·.$변수 속성, [색인], 속성·색인에 넣기, .Trim()/.ToLower()/.ToUpper(), .ContainsKey()/.Contains()(표),
+ * [regex]::Match/IsMatch(.Success·.Groups[n].Value), [DateTime]::UtcNow/Parse(…).ToUniversalTime()와 두 시각 빼기(.TotalDays),
+ * [string] 바꾸기, -is [string], -not -and -or -eq -ne -ge -gt -lt -le -match -notmatch -contains -notcontains, + -, 명령 모양 부르기(이름 인자 인자).
+ * PowerShell처럼: 함수 결과는 내보낸 것들(0개 = $null, 1개 = 그 값, 여럿 = 배열), @()는 늘 배열, 글 비교·-match·-contains는 대소문자를 가리지 않음,
+ * 배열 -eq/-ne/-match/-notmatch는 맞는 것만 거른 배열([regex]::Match는 대소문자를 가림).
+ * 15회차 g3(R15C-9): try/catch는 PowerShell 예외(PsError: throw, 시험 가짜가 던진 PsError, 잘못된 정규식·날짜)만 잡는다. 해석기 자체 오류
+ * (없는 함수·다루지 않는 메서드·문법)는 catch가 삼키지 않고 시험을 실패시킨다(스텁이 빠졌는데 PS 예외처럼 보여 엉뚱하게 통과하지 않게).
+ * .NET 정규식은 JS와 다른 곳을 바꾸거나(\A → ^, \z → 끝, \Z·$ → 끝 또는 마지막 줄바꿈 앞) 다루지 않는다고 오류를 낸다((?i) 같은 안쪽 선택,
+ * \G, \p{…}, (?'이름'…), (?#…), 그리고 ASCII가 아닌 글에 \d·\w·\b — .NET은 유니코드 숫자·글자로 본다).
  */
 
 type Tok = { t: string; v: string; sp: boolean };
@@ -72,6 +79,14 @@ function tokenize(src: string): Tok[] {
       push('@(', '@(', 2);
       continue;
     }
+    if (c === '@' && src[i + 1] === '{') {
+      push('@{', '@{', 2);
+      continue;
+    }
+    if (c === ':' && src[i + 1] === ':') {
+      push('::', '::', 2);
+      continue;
+    }
     if (c === '+' && src[i + 1] === '=') {
       push('+=', '+=', 2);
       continue;
@@ -82,7 +97,24 @@ function tokenize(src: string): Tok[] {
         push('op', m[0].toLowerCase(), m[0].length);
         continue;
       }
+      if (!m && (src[i + 1] === ' ' || src[i + 1] === '\t')) {
+        // 빼기(띄어 쓴 것만: -1 같은 음수·모르는 -연산자는 다루지 않음)
+        push('-', '-', 1);
+        continue;
+      }
       throw new Error(`알 수 없는 연산자: ${src.slice(i, i + 12)}`);
+    }
+    if (c === '.' && !sp && ends() && src[i + 1] === "'") {
+      // .'@odata.id' 처럼 글로 쓴 속성 이름
+      const e = src.indexOf("'", i + 2);
+      if (e < 0) throw new Error('끝나지 않은 속성 이름');
+      push('member', src.slice(i + 2, e), e + 1 - i);
+      continue;
+    }
+    if (c === '.' && !sp && ends() && src[i + 1] === '$') {
+      // .$k 처럼 변수로 고르는 속성(뒤의 변수는 따로 읽음)
+      push('dyn', '.', 1);
+      continue;
     }
     if (c === '.' && !sp && ends()) {
       const m = /^\.([A-Za-z_][A-Za-z0-9_]*)/.exec(src.slice(i));
@@ -245,13 +277,13 @@ class Parser {
       const op = this.next().t;
       return { k: 'assign', v, op, e: this.pipeline() };
     }
-    if (this.peek().t === 'var' && this.peek(1).t === '[') {
-      // $script:x[$k] = …
+    if (this.peek().t === 'var' && (this.peek(1).t === '[' || this.peek(1).t === 'member')) {
+      // $script:x[$k] = … / $t.source = …
       const save = this.p;
       const target = this.postfix();
-      if (this.peek().t === '=' && target.k === 'index') {
+      if (this.peek().t === '=' && (target.k === 'index' || target.k === 'member')) {
         this.next();
-        return { k: 'setIndex', target, e: this.pipeline() };
+        return { k: target.k === 'index' ? 'setIndex' : 'setMember', target, e: this.pipeline() };
       }
       this.p = save;
     }
@@ -295,9 +327,9 @@ class Parser {
   }
   private add(): Node {
     let l = this.unary();
-    while (this.peek().t === '+') {
-      this.next();
-      l = { k: 'bin', op: '+', l, r: this.unary() };
+    while (this.peek().t === '+' || this.peek().t === '-') {
+      const op = this.next().t;
+      l = { k: 'bin', op, l, r: this.unary() };
     }
     return l;
   }
@@ -307,7 +339,7 @@ class Parser {
       this.next();
       return { k: 'not', e: this.unary() };
     }
-    if (x.t === 'type') {
+    if (x.t === 'type' && this.peek(1).t !== '::') {
       this.next();
       return { k: 'cast', type: x.v, e: this.unary() };
     }
@@ -329,6 +361,11 @@ class Parser {
           this.eat(')');
           e = { k: 'method', o: e, name: x.v.toLowerCase(), args };
         } else e = { k: 'member', o: e, name: x.v };
+        continue;
+      }
+      if (x.t === 'dyn') {
+        this.next();
+        e = { k: 'member', o: e, name: '', dyn: { k: 'var', v: this.eat('var').v } };
         continue;
       }
       if (x.t === '[') {
@@ -357,6 +394,39 @@ class Parser {
       this.eat(')');
       return { k: 'paren', e };
     }
+    if (x.t === 'type' && this.peek().t === '::') {
+      // [regex]::Match(…) · [DateTime]::UtcNow
+      this.next();
+      const name = this.eat('word').v.toLowerCase();
+      if (this.peek().t === '(' && !this.peek().sp) {
+        this.next();
+        const args: Node[] = [];
+        while (this.peek().t !== ')') {
+          args.push(this.expr());
+          if (this.peek().t === ',') this.next();
+        }
+        this.eat(')');
+        return { k: 'static', type: x.v, name, args };
+      }
+      return { k: 'static', type: x.v, name };
+    }
+    if (x.t === ',') {
+      // 한 개짜리 배열(return ,$list: 배열을 풀지 않고 하나로 내보냄)
+      return { k: 'wrap', e: this.unary() };
+    }
+    if (x.t === '@{') {
+      const pairs: { key: string; e: Node }[] = [];
+      this.skipNl();
+      while (this.peek().t !== '}') {
+        const kt = this.next();
+        if (kt.t !== 'word' && kt.t !== 'str') throw new Error(`표 이름이 와야 함, 받은 것: '${kt.v}'`);
+        this.eat('=');
+        pairs.push({ key: kt.v, e: this.pipeline() });
+        this.skipNl();
+      }
+      this.eat('}');
+      return { k: 'hash', pairs };
+    }
     if (x.t === '@(') {
       const items: Node[] = [];
       this.skipNl();
@@ -383,7 +453,15 @@ class ReturnSignal {
   public constructor(public items: unknown[]) {}
 }
 /** PowerShell throw(시험 가짜 함수도 이것을 던지면 실행기 오류처럼 catch로 감) */
-export class PsError extends Error {}
+/** PowerShell이 던지는 오류(throw·잘못된 값). 시험 해석기 자체의 오류(Error)와 나눈다 */
+export class PsError extends Error {
+  public readonly isPsError: boolean = true;
+  public constructor(message?: string) {
+    super(message);
+    // ES5로 빌드하면 Error를 이어받은 클래스의 instanceof가 깨지므로 프로토타입을 다시 잇는다(heft 빌드)
+    Object.setPrototypeOf(this, PsError.prototype);
+  }
+}
 
 const collapse = (v: unknown): unknown => {
   if (v instanceof Out) return v.items.length === 0 ? null : v.items.length === 1 ? v.items[0] : v.items.slice();
@@ -439,6 +517,71 @@ const memberOf = (o: unknown, name: string): unknown => {
   }
   return null;
 };
+
+/** [DateTime] 값(밀리초) */
+class PsDate {
+  public constructor(public readonly ms: number) {}
+}
+
+/**
+ * .NET 정규식 글을 JS 정규식 글로(R15C-9). 뜻이 같은 것만 바꾸고, 다르게 도는 것은 다루지 않는다고 오류를 낸다(PsError 아님: catch가 삼키지 않음).
+ * unicodeClass: \d·\w·\b(와 대문자)를 썼는지 — ASCII가 아닌 글에 쓰면 .NET(유니코드)과 JS(ASCII)가 달라 그때 오류
+ */
+export function netRegexSource(src: string): { source: string; unicodeClass: boolean } {
+  let out = '';
+  let unicodeClass = false;
+  let inClass = false;
+  for (let i = 0; i < src.length; i++) {
+    const c = src[i];
+    if (c === '\\') {
+      const n = src[i + 1];
+      if (n === undefined) return { source: src, unicodeClass }; // 끝의 \ 는 JS도 오류(잘못된 정규식)
+      if ('dDwWbB'.indexOf(n) >= 0) unicodeClass = true;
+      if (!inClass && n === 'A') out += '^';
+      else if (!inClass && n === 'z') out += '$';
+      else if (!inClass && n === 'Z') out += '(?=\\n?$)';
+      else if (n === 'G' || n === 'p' || n === 'P' || n === 'k') throw new Error(`다루지 않는 .NET 정규식: \\${n}`);
+      else out += c + n;
+      i++;
+      continue;
+    }
+    if (inClass) {
+      if (c === ']') inClass = false;
+      out += c;
+      continue;
+    }
+    if (c === '[') {
+      inClass = true;
+      out += c;
+      if (src[i + 1] === '^') out += src[++i];
+      if (src[i + 1] === ']') out += src[++i]; // .NET도 맨 앞 ]는 글자
+      continue;
+    }
+    if (c === '(' && src[i + 1] === '?') {
+      const rest = src.slice(i + 2);
+      // 안쪽 선택 (?i) (?i:…), 주석 (?#…), 따옴표 이름 (?'이름'…)은 JS에 없거나 뜻이 다름
+      if (/^[imnsx-]+[):]/.test(rest) || rest[0] === '#' || rest[0] === "'") throw new Error(`다루지 않는 .NET 정규식: ${src.slice(i, i + 6)}`);
+    }
+    // .NET의 $(여러 줄 아님)는 끝 또는 마지막 줄바꿈 바로 앞
+    out += c === '$' ? '(?=\\n?$)' : c;
+  }
+  return { source: out, unicodeClass };
+}
+
+/** .NET 정규식으로 맞춰 보기(ignoreCase: -match는 true, [regex]::Match는 false) */
+function netExec(pattern: string, subject: string, ignoreCase: boolean): RegExpExecArray | undefined {
+  const t = netRegexSource(pattern);
+  // eslint-disable-next-line no-control-regex
+  if (t.unicodeClass && /[^\x00-\x7f]/.test(subject)) throw new Error('다루지 않음: ASCII가 아닌 글에 \\d·\\w·\\b(.NET은 유니코드로 봄)');
+  let re: RegExp;
+  try {
+    // eslint-disable-next-line @rushstack/security/no-unsafe-regexp -- 시험이 runbook 글의 모양을 그대로 돌린다
+    re = new RegExp(t.source, ignoreCase ? 'i' : '');
+  } catch {
+    throw new PsError(`잘못된 정규식: ${pattern}`);
+  }
+  return re.exec(subject) || undefined;
+}
 
 export type PsStub = (...args: unknown[]) => unknown;
 
@@ -525,7 +668,9 @@ export class PsMini {
         try {
           this.exec(s.body, local, out);
         } catch (e) {
-          if (e instanceof ReturnSignal) throw e;
+          // PowerShell 예외만 잡는다. 해석기 자체 오류(없는 함수·다루지 않는 문법)와 시험의 expect 실패는 그대로 올려 시험을 실패시킨다(R15C-9)
+          if (!(e instanceof PsError)) throw e;
+          this.setVar('_', { Exception: { Message: e.message } }, local);
           this.exec(s.handler, local, out);
         }
         return;
@@ -546,6 +691,13 @@ export class PsMini {
         const r = collapse(this.ev(s.e, local));
         if (s.op === '=') this.setVar(s.v, Array.isArray(r) ? r.slice() : r, local);
         else this.setVar(s.v, this.plus(this.getVar(s.v, local), r), local);
+        return;
+      }
+      case 'setMember': {
+        const o = collapse(this.ev(s.target.o, local)) as Record<string, unknown>;
+        if (!o || typeof o !== 'object' || Array.isArray(o) || o instanceof PsDate) throw new Error('속성에 쓸 수 없음');
+        const name = this.memberName(s.target, local);
+        o[keyOf(o, name) || name] = collapse(this.ev(s.e, local));
         return;
       }
       case 'setIndex': {
@@ -579,6 +731,31 @@ export class PsMini {
     throw new Error('더할 수 없는 값');
   }
 
+  /** .이름 · .'글' · .$변수 */
+  private memberName(e: Node, local: Record<string, unknown> | undefined): string {
+    return e.dyn ? asString(this.ev(e.dyn, local)) : e.name;
+  }
+
+  /** [regex]::Match/IsMatch(대소문자를 가림), [DateTime]::UtcNow/Parse */
+  private staticCall(e: Node, local: Record<string, unknown> | undefined): unknown {
+    const args: unknown[] = (e.args || []).map((a: Node) => collapse(this.ev(a, local)));
+    const kind = `${e.type}::${e.name}${e.args ? '()' : ''}`;
+    if (kind === 'regex::match()' && args.length === 2) {
+      const m = netExec(asString(args[1]), asString(args[0]), false);
+      const groups = m ? Array.from(m, (g) => ({ Success: g !== undefined, Value: g === undefined ? '' : g })) : [{ Success: false, Value: '' }];
+      return { Success: !!m, Value: m ? m[0] : '', Groups: groups };
+    }
+    if (kind === 'regex::ismatch()' && args.length === 2) return !!netExec(asString(args[1]), asString(args[0]), false);
+    if (kind === 'datetime::utcnow') return new PsDate(Date.now());
+    if (kind === 'datetime::parse()' && args.length === 1) {
+      const t = asString(args[0]).trim();
+      const ms = t ? Date.parse(t) : NaN;
+      if (isNaN(ms)) throw new PsError(`String was not recognized as a valid DateTime: ${t}`);
+      return new PsDate(ms);
+    }
+    throw new Error(`다루지 않는 정적 부르기: [${e.type}]::${e.name}`);
+  }
+
   private ev(e: Node, local: Record<string, unknown> | undefined): unknown {
     switch (e.k) {
       case 'lit':
@@ -587,7 +764,15 @@ export class PsMini {
         return this.getVar(e.v, local);
       case 'paren':
         return collapse(this.ev(e.e, local));
+      case 'wrap':
+        return new Out([collapse(this.ev(e.e, local))]);
       case 'array': {
+        if (e.items.length === 1) {
+          // @(f) 에서 f가 배열 하나를 내보냈으면(return ,$list) 그 배열 그대로(PowerShell처럼 감싸지 않음)
+          const v = this.ev(e.items[0], local);
+          if (v instanceof Out && v.items.length === 1 && Array.isArray(v.items[0])) return (v.items[0] as unknown[]).slice();
+          return toItems(v);
+        }
         const r: unknown[] = [];
         e.items.forEach((x: Node) => toItems(this.ev(x, local)).forEach((y) => r.push(y)));
         return r;
@@ -598,7 +783,14 @@ export class PsMini {
           e.args.map((a: Node) => collapse(this.ev(a, local)))
         );
       case 'member':
-        return memberOf(collapse(this.ev(e.o, local)), e.name);
+        return memberOf(collapse(this.ev(e.o, local)), this.memberName(e, local));
+      case 'hash': {
+        const o: Record<string, unknown> = {};
+        e.pairs.forEach((p: { key: string; e: Node }) => (o[p.key] = collapse(this.ev(p.e, local))));
+        return o;
+      }
+      case 'static':
+        return this.staticCall(e, local);
       case 'index': {
         const o = collapse(this.ev(e.o, local));
         const i = collapse(this.ev(e.i, local));
@@ -613,8 +805,13 @@ export class PsMini {
       }
       case 'method': {
         const o = collapse(this.ev(e.o, local));
-        if (typeof o === 'string' && e.name === 'trim' && !e.args.length) return o.trim();
-        if (typeof o === 'string' && e.name === 'tolower' && !e.args.length) return o.toLowerCase();
+        const args = e.args.map((a: Node) => collapse(this.ev(a, local)));
+        if (typeof o === 'string' && e.name === 'trim' && !args.length) return o.trim();
+        if (typeof o === 'string' && e.name === 'tolower' && !args.length) return o.toLowerCase();
+        if (typeof o === 'string' && e.name === 'toupper' && !args.length) return o.toUpperCase();
+        if (o instanceof PsDate && e.name === 'touniversaltime' && !args.length) return o;
+        if (o && typeof o === 'object' && !Array.isArray(o) && !(o instanceof PsDate) && (e.name === 'containskey' || e.name === 'contains') && args.length === 1)
+          return keyOf(o as Record<string, unknown>, asString(args[0])) !== undefined;
         throw new Error(`다루지 않는 메서드: ${e.name}`);
       }
       case 'cast':
@@ -636,10 +833,15 @@ export class PsMini {
         switch (e.op) {
           case '+':
             return this.plus(l, r);
+          case '-':
+            if (l instanceof PsDate && r instanceof PsDate) return { TotalDays: (l.ms - r.ms) / 86400000 };
+            if (typeof l === 'number' && typeof r === 'number') return l - r;
+            throw new Error('뺄 수 없는 값');
           case '-eq':
-            return eqPs(l, r);
           case '-ne':
-            return !eqPs(l, r);
+            // 배열 왼쪽은 맞는(-ne는 다른) 것만 거른 배열(PowerShell처럼, R15C-9)
+            if (Array.isArray(l)) return l.filter((x) => eqPs(x, r) === (e.op === '-eq'));
+            return eqPs(l, r) === (e.op === '-eq');
           case '-ge':
           case '-gt':
           case '-lt':
@@ -651,16 +853,9 @@ export class PsMini {
           }
           case '-match':
           case '-notmatch': {
-            if (Array.isArray(l)) throw new Error('배열 -match는 다루지 않음');
-            let re: RegExp;
-            try {
-              // eslint-disable-next-line @rushstack/security/no-unsafe-regexp -- 시험이 runbook 글의 모양을 그대로 돌린다
-              re = new RegExp(asString(r), 'i');
-            } catch {
-              throw new PsError(`잘못된 정규식: ${asString(r)}`);
-            }
-            const hit = re.test(asString(l));
-            return e.op === '-match' ? hit : !hit;
+            const want = e.op === '-match';
+            if (Array.isArray(l)) return l.filter((x) => !!netExec(asString(r), asString(x), true) === want);
+            return !!netExec(asString(r), asString(l), true) === want;
           }
           case '-contains':
           case '-notcontains': {

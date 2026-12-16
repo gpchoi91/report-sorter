@@ -111,7 +111,8 @@ describe('R14F-2 release.yml: 지금 main 버전을 버전 칸으로 다시 올�
     expect(re).toContain('- 다시 올리기(v2.4.2)');
     expect(re).toContain('되돌리기 아님');
     expect(re).toContain('- 운영 배포 순서:');
-    expect(re).toContain(`실행기 v${GRAPH_RUNBOOK_VERSION}`);
+    // 15회차 R15F-2: 실행기 줄은 버전을 코드에서 읽음(여기는 git 저장소가 아니라 ‘읽지 못함’ 조건 문장). 자세한 것은 r15g3Release
+    expect(re).toContain('- 실행기: 지난 운영 버전의 실행기 버전을 읽지 못했습니다');
     expect(re).toContain('운영 확인(바깥 링크)');
     expect(re).not.toContain('- 되돌리기(');
     const main = summary('main', 'v2.4.2');
@@ -161,7 +162,8 @@ describe('R14F-3 실행기 v26: ‘이미 v25로 준비했다면’ 글을 모�
       expect(t).not.toContain('실행기(v25)');
     }
     expect(RUNNER_NO_STUDENT_NOTE.startsWith(`실행기 v${GRAPH_RUNBOOK_VERSION}:`)).toBe(true);
-    expect(RUNNER_NO_STUDENT_NOTE).toContain('잠시 읽지 못하면 그동안 학생 계정은 팀에 넣지 않고');
+    // 15회차 R15C-6: 보호값을 못 읽어도 같음, 팀이 아닌 메일 그룹은 그대로
+    expect(RUNNER_NO_STUDENT_NOTE).toContain('권한 명단 보호값을 잠시 읽지 못하면 그동안 학생 계정은 팀(팀인지 알 수 없는 그룹 포함)에 넣지 않고');
     expect(RUNNER_REPREPARE_NOTE).toContain(`v24에서 v${GRAPH_RUNBOOK_VERSION}`);
     expect(readRoot('README.md')).toContain(`**실행기 v${GRAPH_RUNBOOK_VERSION}**`);
     expect(YML).toContain(`실행기 v${GRAPH_RUNBOOK_VERSION}:`);
