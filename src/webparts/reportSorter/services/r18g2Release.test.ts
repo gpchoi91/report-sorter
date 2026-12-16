@@ -1,6 +1,6 @@
 /**
  * 18회차 g2 시험.
- *  R18F-2  pages.yml '운영 버전 읽기': 꺼낸 커밋의 운영 기록이 지금 main(origin/main)의 운영 기록과 다르면 멈춤
+ *  R18F-2  pages.yml '운영 버전 읽기': 꺼낸 커밋의 운영 기록이 지금 main(그 단계에서 따로 받은 main)의 운영 기록과 다르면 멈춤
  *          (되돌리기·다른 배포 뒤 옛 실행을 Re-run해도 운영 웹만 옛 운영 버전으로 덮지 않게). 안내 세 곳(release 요약 ②·README ②·체크리스트 ②)
  *  R18U-2  실행기 studentPattern이 아예 읽히지 않는 정규식이어도 저장을 막는 글에 고칠 곳(STUDENT_PATTERN_FIX)이 붙음
  * pages.yml의 run 셸을 그대로 잘라 임시 폴더(가짜 git 저장소)에서 bash로 돌려 본다(16·17회차 g2·g3 시험과 같은 틀).
@@ -43,14 +43,19 @@ function bash(script: string, cwd: string, env: { [k: string]: string }): { stat
   return { status: r.status === null ? -1 : r.status, out: `${r.stdout}${r.stderr}` };
 }
 
-/** 가짜 저장소: 코드 커밋을 만들고, 운영 기록 커밋을 이어 붙이며, origin/main 위치를 따로 정함 */
+/**
+ * 가짜 저장소: 코드 커밋을 만들고, 운영 기록 커밋을 이어 붙임. 커밋은 로컬 bare 저장소(remote)에도 올리고,
+ * 그 저장소의 main 위치(지금 main)는 readProd가 따로 정함(origin/main을 손으로 옮기지 않고 checkout 순서를 흉내 냄)
+ */
 function fakeRepo(): {
   dir: string;
+  remote: string;
   g: (args: string) => string;
   code: (v: string) => string;
   record: (ver: string, sha: string) => string;
 } {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'r18g2-pages-'));
+  const remote = fs.mkdtempSync(path.join(os.tmpdir(), 'r18g2-remote-'));
   const g = (args: string): string => {
     const r = bash(`${GIT} ${args}`, dir, {});
     if (r.status !== 0) throw new Error(r.out);
@@ -59,13 +64,16 @@ function fakeRepo(): {
   const commit = (msg: string): string => {
     g('add -A');
     g(`commit -q -m '${msg}'`);
+    g(`push -q --force ${remote} HEAD:refs/heads/work`);
     return g('rev-parse HEAD');
   };
   g('init -q');
+  g(`init -q --bare ${remote}`);
   fs.mkdirSync(path.join(dir, 'deploy'));
   fs.mkdirSync(path.join(dir, 'src'));
   return {
     dir,
+    remote,
     g,
     code: (v: string): string => {
       fs.writeFileSync(path.join(dir, 'src/a.ts'), `${v}\n`);
@@ -78,17 +86,40 @@ function fakeRepo(): {
   };
 }
 
-/** checkout(그 실행의 커밋)과 origin/main(실행할 때의 main)을 정해 '운영 버전 읽기'를 돌림 */
+/**
+ * actions/checkout@v4(fetch-depth: 0, ref refs/heads/main, 그 실행의 커밋 runSha)의 꺼내기 순서 흉내:
+ * 모든 가지·태그 받기 → origin/main이 runSha가 아니면(Re-run 등) '+runSha:refs/remotes/origin/main'으로 다시 받아 덮기 → checkout -B main.
+ * 그래서 Re-run이면 origin/main도 옛 커밋이 됨(아래 expect로 확인). 새 빈 폴더에 꺼냄
+ */
+function checkoutLike(remote: string, runSha: string): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'r18g2-run-'));
+  const g = (args: string): string => {
+    const r = bash(`${GIT} ${args}`, dir, {});
+    if (r.status !== 0) throw new Error(r.out);
+    return r.out.trim();
+  };
+  g('init -q');
+  g(`remote add origin ${remote}`);
+  g("fetch -q --prune --no-recurse-submodules origin '+refs/heads/*:refs/remotes/origin/*' '+refs/tags/*:refs/tags/*'");
+  const at = bash(`${GIT} rev-parse -q --verify refs/remotes/origin/main`, dir, {}).out.trim();
+  if (at !== runSha) g(`fetch -q --no-tags origin +${runSha}:refs/remotes/origin/main`);
+  g('checkout -q --force -B main refs/remotes/origin/main');
+  expect(g('rev-parse HEAD')).toBe(runSha);
+  expect(g('rev-parse refs/remotes/origin/main')).toBe(runSha);
+  return dir;
+}
+
+/** 지금 main(원격 main 위치)을 정하고, 그 실행의 커밋을 checkout 순서대로 꺼내 '운영 버전 읽기'를 돌림. mainSha가 없으면 원격에 main이 없음 */
 function readProd(a: ReturnType<typeof fakeRepo>, runSha: string, mainSha: string | undefined): { status: number; out: string; vars: string; sum: string } {
-  if (mainSha) a.g(`update-ref refs/remotes/origin/main ${mainSha}`);
-  else bash('git update-ref -d refs/remotes/origin/main || true', a.dir, {});
-  a.g(`checkout -q --detach ${runSha}`);
+  if (mainSha) a.g(`--git-dir=${a.remote} update-ref refs/heads/main ${mainSha}`);
+  else bash(`git --git-dir=${a.remote} update-ref -d refs/heads/main || true`, a.dir, {});
+  const run = checkoutLike(a.remote, runSha);
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'r18g2-out-'));
   const out = path.join(tmp, 'out');
   const sum = path.join(tmp, 'sum');
   fs.writeFileSync(out, '');
   fs.writeFileSync(sum, '');
-  const r = bash(runOf(PAGES, '운영 버전 읽기'), a.dir, { GITHUB_OUTPUT: out, GITHUB_STEP_SUMMARY: sum });
+  const r = bash(runOf(PAGES, '운영 버전 읽기'), run, { GITHUB_OUTPUT: out, GITHUB_STEP_SUMMARY: sum });
   return { ...r, vars: fs.readFileSync(out, 'utf8'), sum: fs.readFileSync(sum, 'utf8') };
 }
 
@@ -151,12 +182,14 @@ describe('R18F-2 pages.yml: 그 뒤 운영 기록이 바뀐 옛 실행은 다시
     const short = a.record('v2.4.1', c2.slice(0, 10));
     expect(readProd(a, r2, short).status).toBe(0);
   });
-  itRun('main의 운영 기록을 읽지 못하면(origin/main 없음) 멈추고 까닭을 찍음', () => {
+  itRun('지금 main을 받지 못하면(원격에 main 없음) 멈추고 까닭을 찍음', () => {
     const { a, e } = rolledBack();
     const r = readProd(a, e, undefined);
     expect(r.status).toBe(1);
     expect(r.vars).toBe('');
-    expect(r.out).toContain('main의 운영 기록(deploy/production-version)을 읽지 못해 운영 웹을 만들지 않았습니다');
+    // 지금 main은 그 단계에서 따로 받으므로 받기 실패로 멈춤(까닭 = git 첫 줄)
+    expect(r.out).toContain('::error::지금 main을 받아 오지 못해(fatal:');
+    expect(r.out).toContain('운영 웹을 만들지 않았습니다');
   });
   it('YAML: 운영 버전 읽기는 테스트·빌드보다 앞, checkout은 fetch-depth 0, 모든 run 셸 bash -n', () => {
     const yr = childProcess.spawnSync(
@@ -171,7 +204,7 @@ describe('R18F-2 pages.yml: 그 뒤 운영 기록이 바뀐 옛 실행은 다시
     const iProd = steps.findIndex((s) => s.id === 'prod');
     expect(iProd).toBeGreaterThan(0);
     expect(steps.findIndex((s) => s.id === 'test')).toBeGreaterThan(iProd);
-    expect(steps[iProd].run).toContain('git show origin/main:deploy/production-version');
+    expect(steps[iProd].run).toContain('git show refs/remotes/live/main:deploy/production-version');
     for (const s of steps.filter((x) => x.run)) {
       const r = childProcess.spawnSync('bash', ['-n'], { input: String(s.run).replace(/\$\{\{[^}]*\}\}/g, 'X'), encoding: 'utf8' });
       expect([s.name, r.status, r.stderr]).toEqual([s.name, 0, '']);

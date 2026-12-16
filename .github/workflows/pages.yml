@@ -12,6 +12,9 @@ name: Deploy web version to GitHub Pages
 #  - 손으로 Run workflow를 눌러 돌린 실행(release 칸 비움)은 push와 같이 멈춤: 테스트 주소가 말없이 운영 버전으로 바뀌지 않음(16회차 R16F-6)
 # 옛 실행을 Re-run하면 그 실행의 원래 커밋으로 다시 돈다. 꺼낸 커밋의 운영 기록이 지금 main의 운영 기록과 다르면(그 뒤 되돌리기·다른 배포)
 # '운영 버전 읽기'에서 멈춘다: 운영 웹만 옛 운영 버전으로 덮어 API·운영 기록과 어긋나지 않게(18회차 R18F-2)
+# 지금 main은 그 단계에서 따로 받아 온다(refs/remotes/live/main). checkout은 Re-run 때 origin/main을 그 실행의 옛 커밋으로
+# 다시 맞춰 두므로 origin/main과 비교하면 늘 자기 자신과 같아 막지 못한다(19회차 R19F-1). 받지 못하면 까닭을 찍고 멈춘다
+# (Re-run은 그 실행 커밋의 이 파일로 돌므로, 이 받기가 들어가기 전 커밋의 실행을 다시 돌리면 막지 못함 — 안내대로 가장 최근 실행만 다시 돌림)
 
 on:
   push:
@@ -53,8 +56,17 @@ jobs:
           git cat-file -e "$sha^{commit}" 2>/dev/null || { echo "::error::운영 버전 커밋 '$sha'를 찾을 수 없습니다"; exit 1; }
           # 이 실행이 꺼낸 커밋의 운영 기록이 지금 main의 운영 기록과 같아야 함(18회차 R18F-2).
           # 옛 실행을 Re-run하면 그 실행의 원래 커밋으로 다시 돌아, 그 뒤 되돌리기·다른 운영 배포가 있었으면 운영 웹만 옛 운영 버전으로 덮게 됨.
-          # checkout(fetch-depth: 0)이 실행할 때의 origin/main을 받아 오므로 Re-run에서도 지금 main과 비교한다.
-          main_line="$(git show origin/main:deploy/production-version 2>/dev/null || true)"
+          # 지금 main은 여기서 따로 받는다: checkout은 Re-run 때 origin/main을 그 실행의 옛 커밋으로 다시 맞춰 두므로(Re-run은 처음과 같은 커밋으로 돎)
+          # origin/main을 읽으면 늘 꺼낸 커밋과 같다. checkout이 남긴 인증으로 받고(--refmap=: origin/main 등 checkout이 맞춘 것은 건드리지 않음),
+          # 받지 못하면 까닭을 찍고 멈춘다(운영 웹·테스트 주소 그대로).
+          if ! fetch_err="$(git fetch --no-tags --quiet --refmap= origin +refs/heads/main:refs/remotes/live/main 2>&1)"; then
+            printf '%s\n' "$fetch_err"
+            why="$(printf '%s' "$fetch_err" | grep -v '^[[:space:]]*$' | head -n 1 | tr -d '\r' || true)"
+            echo "::error::지금 main을 받아 오지 못해(${why:-까닭 모름}) 이 실행이 가장 최근 운영 기록과 같은지 확인할 수 없어 운영 웹을 만들지 않았습니다(운영 웹·테스트 주소 모두 그대로). 잠시 뒤 다시 돌리거나 Actions › 운영 배포 / 되돌리기로 올려 주세요."
+            echo "- ⛔ 지금 main을 받아 오지 못해 멈춤(${why:-까닭 모름}). 운영 웹·테스트 주소는 그대로입니다. 잠시 뒤 다시 돌리거나 Actions › 운영 배포 / 되돌리기로 올립니다." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          main_line="$(git show refs/remotes/live/main:deploy/production-version 2>/dev/null || true)"
           read -r main_ver main_sha <<< "$main_line" || true
           if [ -z "${main_ver:-}" ] || [ -z "${main_sha:-}" ]; then
             echo "::error::main의 운영 기록(deploy/production-version)을 읽지 못해 운영 웹을 만들지 않았습니다. 잠시 뒤 다시 돌리거나 Actions › 운영 배포 / 되돌리기로 올려 주세요."
