@@ -429,10 +429,11 @@ describe('R15U-11 글·모양 작은 것들', () => {
     expect(u.unread).toBe(15);
     expect(u.unreadNames).toBe(`${names.slice(0, 10).join(', ')} 외 5건`);
     expect(u.unreadCause).toBe('연결이 끊겼습니다');
-    const exam = readRoot('src/webparts/reportSorter/components/ExamView.tsx');
+    // 17회차(R17C-3): 감독 확인 뒤 일은 services/examRun.ts로 옮김
+    const exam = readRoot('src/webparts/reportSorter/services/examRun.ts');
     for (const v of ['sentOld', 'notRemoved', 'unreadOld', 'busyOld']) expect(exam).toContain(`allNames(${v}, '건', NAME_MAX)`);
     expect(exam).toContain("allNames(busyNames, '곳', NAME_MAX)");
-    expect(exam).toContain('const NAME_MAX = 10;');
+    expect(exam).toContain('export const NAME_MAX = 10;');
     expect(readRoot('src/webparts/reportSorter/components/RemindQueueView.tsx')).toContain('const g = notRemovedGroups(failed);');
     expect(readRoot('src/webparts/reportSorter/services/remindQueue.ts')).toContain("allNames(unread.map((x) => x.who), '건', max)");
   });

@@ -11,6 +11,7 @@ import {
   LOG_TABS,
   LogTab,
   REMIND_KIND_LABEL,
+  REMIND_LOG_TITLE,
   RemindLogStore,
   filterLog,
   ResendSkipCounts,
@@ -83,10 +84,15 @@ export interface IRemindLogProps {
     noSentAt?: boolean;
   };
   now?: () => Date;
+  /**
+   * 이 화면(시험 감독)이 잡았다 마무리를 확인하지 못한 줄 id(R17C-2). 15분 안이라도 '다른 화면이 바꾸는 중'이 아닌 '확인 필요'로 보인다
+   * (결과 글이 '확인 필요'로 남았다고 알리므로 같게)
+   */
+  ownClaims?: string[];
 }
 
-/** 기록 머리(모든 화면이 같은 이름, R12U-13). ⏰는 예약을 거는 곳에만 쓴다 */
-export const REMIND_LOG_TITLE = '📋 예약 확인·보낸 기록';
+/** 기록 머리(모든 화면이 같은 이름, R12U-13). 시험 감독 보내기(services/examRun)도 쓰게 서비스에 둠(R17C-3) */
+export { REMIND_LOG_TITLE };
 
 /** 정말 보낸 기록인지(보냄·보내지 않음). '못 보냄'·'확인 필요'는 보냄 = 예라도 보낸 기록이 아니다(R14U-6) */
 function isSentRecord(r: IRemindLogRow): boolean {
@@ -167,9 +173,14 @@ export function RemindLog(p: IRemindLogProps): React.ReactElement {
   }, [own, date, p.refreshKey, p.matchKey]);
   React.useEffect(load, [load]);
 
-  const all = Array.isArray(rows) ? rows : [];
-  // 15분 판정은 서버 시각으로(R16F-2: 잡기·기록이 같은 함수·같은 시계). 시험은 p.now로 정함
-  const at0 = p.now ? p.now() : serverNowOf(graph);
+  /** 이 화면이 남긴 잡힌 줄은 mine 표시(R17C-2: '다른 화면이 바꾸는 중'이 아닌 '확인 필요') */
+  const ownIds = p.ownClaims || [];
+  const markOwn = (list: IRemindLogRow[]): IRemindLogRow[] =>
+    ownIds.length ? list.map((r) => (ownIds.indexOf(r.id) >= 0 ? { ...r, mine: true } : r)) : list;
+  const all = markOwn(Array.isArray(rows) ? rows : []);
+  /** 지금(서버 시각). 15분 판정·다시 보내기 계획을 서버 시각으로(R16F-2·R17U-4: 단추 수와 누른 뒤 계획이 같은 시계). 시험은 p.now로 정함 */
+  const serverNow = (): Date => (p.now ? p.now() : serverNowOf(graph));
+  const at0 = serverNow();
   const skew = clockSkewOf(graph);
   const counts = logCounts(all, at0);
   const shown = filterLog(all, tab, at0);
@@ -194,7 +205,7 @@ export function RemindLog(p: IRemindLogProps): React.ReactElement {
   const name = (r: IRemindLogRow): string => recipientLabel(r, p.teachers);
 
   /** 지금 목록을 다시 읽는다(이 화면의 종류만) */
-  const fresh = async (): Promise<IRemindLogRow[]> => (await own.rowsOn(date)).filter((r) => matchRef.current(r));
+  const fresh = async (): Promise<IRemindLogRow[]> => markOwn((await own.rowsOn(date)).filter((r) => matchRef.current(r)));
   /** 그사이 바뀐 줄 안내 */
   const changedText = (n: number, what: string): string => (n ? ` 그사이 자동 보내기가 보냈거나 다른 화면에서 바뀐 ${n}건은 ${what}(두 번 가거나 보낸 기록이 사라지지 않게).` : '');
 
@@ -227,7 +238,7 @@ export function RemindLog(p: IRemindLogProps): React.ReactElement {
     const kept: KeptCounts = {};
     let total = picked.length;
     try {
-      const re = recheckCancel(picked, await fresh(), !!p.bulk, p.now ? p.now() : serverNowOf(graph));
+      const re = recheckCancel(picked, await fresh(), !!p.bulk, serverNow());
       changed = re.changed;
       total = re.targets.length;
       for (const r of re.targets) {
@@ -268,10 +279,14 @@ export function RemindLog(p: IRemindLogProps): React.ReactElement {
    * 읽은 판(If-Match)을 걸어 그 짧은 사이에 바뀐 줄도 건드리지 않는다(R11C-1·R11C-9)
    */
   const resend = async (): Promise<void> => {
-    const at = now();
+    const at = serverNow();
     const plan = resendPlan(all, at);
     const list = plan.targets;
-    if (!list.length) return;
+    // 단추를 그린 뒤 시각이 지나(밤 11시 50분·저녁 9시 등) 다시 보낼 줄이 없어지면 조용히 끝내지 않고 알린다(R17U-4)
+    if (!list.length) {
+      setMsg({ ok: false, text: "그사이 시각이 지나 다시 보낼 줄이 없어졌습니다. '🔄 새로 고침'을 눌러 다시 확인해 주세요." });
+      return;
+    }
     const plans = list.map((r) => ({ r, x: resendFields(r, at) }));
     const moved = plans.filter((x) => x.x.moved);
     const when = moved.length ? `${moved[0].x.date === isoDate(at) ? '오늘' : moved[0].x.date} ${moved[0].x.time}` : '';
@@ -293,7 +308,7 @@ export function RemindLog(p: IRemindLogProps): React.ReactElement {
     let whenNow = '';
     try {
       // 확인 창을 보는 사이 시간이 흐르고 흐름·다른 화면이 고쳤을 수 있어 다시 읽고 지금 시각으로 다시 세운다
-      const at2 = now();
+      const at2 = serverNow();
       const re = recheckResend(
         list.map((r) => r.id),
         await fresh(),

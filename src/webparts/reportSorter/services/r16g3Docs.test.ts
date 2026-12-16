@@ -122,9 +122,11 @@ describe('R16F-7 문서 작은 것', () => {
     }
     expect(send).not.toContain('**지금 바로 보내기**나 **지우고 새로 걸기** 때 다른 화면이');
     // 코드도 어느 방법이든 건너뜀(그대로 두고 새로 더 걸기 = replace 아님에서도 busyMail을 봄)
-    const view = readRoot('src/webparts/reportSorter/components/ExamView.tsx');
-    const loop = view.slice(view.indexOf('for (const { p, t, shared } of targets)'));
-    expect(loop.slice(0, loop.indexOf('if (busyMail(mail))'))).not.toMatch(/replace|오래된|keepOld/);
+    // 17회차: 감독 확인 뒤 일은 services/examRun.ts로 옮김
+    const view = readRoot('src/webparts/reportSorter/services/examRun.ts');
+    const loop = view.slice(view.indexOf('for (const t of o.people)'));
+    expect(loop.indexOf('if (bRows.length)')).toBeGreaterThan(0);
+    expect(loop.slice(0, loop.indexOf('if (bRows.length)'))).not.toMatch(/replace|오래된|keepOld/);
   });
   it('R16F-8 체크리스트 ①도 테스트 성공 기록이 없으면 멈춘다고 적음(경고만이라는 옛 글 없음)', () => {
     expect(DEPLOY_ORDER).not.toContain('성공 기록이 없으면 실행 요약에 경고가 남습니다');

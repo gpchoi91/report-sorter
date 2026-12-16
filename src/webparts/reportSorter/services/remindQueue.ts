@@ -125,12 +125,19 @@ export { KEPT_SHORT };
 export const noEndDot = (t: string): string => (t || '').trim().replace(/[.。]+\s*$/, '');
 
 /**
- * 까닭 글의 짧은 판(R16U-5: teamPickErrorText와 같은 방법). 상태 번호가 있으면 '오류 502', 연결 끊김·시간 초과는
- * '연결이 끊겼거나 응답이 늦음', 그 밖은 friendlyError에서 끝 괄호·마침표를 뗀 글. 괄호 안에 넣어도 괄호·마침표가 겹치지 않는다
+ * 까닭 글의 짧은 판(R16U-5: teamPickErrorText와 같은 방법). 괄호 안에 넣어도 괄호·마침표가 겹치지 않는다.
+ *  - 앱이 쓴 한국어 안내(UPDATE_SENT_MSG '그사이 자동 보내기가 앞 알림을 보내…' 등, R17U-1)는 그대로(끝 마침표만 뗌): 다시 걸어도 되는지
+ *    가리는 정보라 '오류 412'로 줄이지 않는다
+ *  - 서버 원문만 있으면 상태 번호로('오류 502'). 권한(403)·요청 과다(429)는 뜻을 붙인다
+ *  - 연결 끊김·시간 초과는 '연결이 끊겼거나 응답이 늦음', 그 밖은 friendlyError에서 끝 괄호·마침표를 뗀 글
  */
 export function shortCause(e: unknown): string {
-  const err = (e || {}) as { status?: number; code?: string };
+  const err = (e || {}) as { status?: number; code?: string; message?: string; fromServer?: boolean; throttled?: boolean };
   const st = typeof err.status === 'number' ? err.status : undefined;
+  const msg = typeof err.message === 'string' ? err.message : '';
+  if (st && st > 0 && !err.fromServer && /[가-힣]/.test(msg)) return noEndDot(msg);
+  if (st === 403) return '권한 없음(오류 403)';
+  if (st === 429 || err.throttled) return `요청이 많아 잠시 쉬어야 함(오류 ${st})`;
   if (st && st > 0) return `오류 ${st}`;
   if (st === 0 || err.code === 'timeout' || err.code === 'network') return '연결이 끊겼거나 응답이 늦음';
   return noEndDot(noEndDot(friendlyError(e)).replace(/\s*\([^()]*\)$/, ''));

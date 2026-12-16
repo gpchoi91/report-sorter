@@ -189,6 +189,10 @@ export class GraphError extends Error {
    * 처리되지 않은 것이 분명하니 outcomeUnknown(결과 모름)이 아니다
    */
   public throttled?: boolean;
+  /**
+   * 글이 서버가 돌려준 원문(영어나 SharePoint 지역 글)인지(R17U-1). 아니면 앱이 쓴 안내라 짧은 까닭(shortCause)에 그대로 보인다
+   */
+  public fromServer?: boolean;
   constructor(status: number, message: string, code?: string) {
     super(message);
     // TypeScript가 ES5로 컴파일하면 Error 상속 시 instanceof가 깨지므로 프로토타입을 바로잡는다
@@ -313,7 +317,9 @@ export class Graph {
       } catch {
         /* 본문 없음 */
       }
-      throw new GraphError(res.status, String(msg));
+      const err = new GraphError(res.status, String(msg));
+      err.fromServer = true;
+      throw err;
     }
     const ct = res.headers.get('Content-Type') || '';
     return (res.status !== 204 && ct.indexOf('json') >= 0 ? await res.json() : undefined) as T;
@@ -485,6 +491,7 @@ export class Graph {
           continue;
         }
         const err = new GraphError(res.status, msg, code);
+        err.fromServer = true;
         if (throttledRes(res)) err.throttled = true;
         throw err;
       }
