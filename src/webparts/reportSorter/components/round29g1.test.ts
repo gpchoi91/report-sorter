@@ -346,8 +346,9 @@ describe('(나) 끈 분께 이번 엑셀 변경이 있는데 그날 알림이 �
     l.rows = l.rows.filter((r) => [mail.선생A, mail.담임J].indexOf(String(r.fields.ToEmail)) < 0);
     const u = l.upload(book({ 선생A: { 3: { 3: '', 7: '102 국어' }, 4: { 2: '', 4: '104 국어' } } }, undefined, WEEK, THU_0710), THU_0710, { off });
     expect(u.protectGone.filter((x) => x.added).map((x) => `${x.email}|${x.date}`).sort()).toEqual([k('선생A', THU), k('선생A', FRI), k('담임J', THU)].sort());
-    expect(u.confirm).toContain('아직 당일 알림이 없는 날 3건(');
-    expect(tellWarns(u.result)).toBe(true);
+    expect(u.confirm).toContain('받는 사람에서 끈 선생님 2명(12/10 담임J, 12/10·12/11 선생A)은 이번 엑셀의 수업 변경을 채팅으로도 당일 알림으로도 받지 않습니다.');
+    // 알림 없는 날만이라 막대는 파랑(줄은 보임)
+    expect(tellWarns(u.result)).toBe(false);
   });
 
   it('월요일에 채팅만 받은 원래 선생님을 끔: 그분 본인의 새 수업(금)도 이름·날짜로', () => {
@@ -359,8 +360,8 @@ describe('(나) 끈 분께 이번 엑셀 변경이 있는데 그날 알림이 �
     const u = l.upload(book({ 선생D: { 3: { 1: '' }, 4: { 4: '102 과학' } }, 선생C: { 3: { 1: '104 과학' } } }), WED_1500, { off: ['선생D', '선생C', '담임K'] });
     // 이제 변경된 선생님이기도 해 목(월요일 채팅으로 안내받음)도 함께: 글이 '이미 알렸으면 그대로'라 함
     expect(u.protectGone.filter((x) => x.added).map((x) => `${x.email}|${x.date}`)).toEqual([k('선생D', THU), k('선생D', FRI)]);
-    expect(u.confirm).toContain('아직 당일 알림이 없는 날 2건(12/10 선생D, 12/11 선생D)이 있습니다.');
-    expect(u.confirm).toContain('(이미 알렸으면 그대로 두셔도 됩니다)');
+    expect(u.confirm).toContain('받는 사람에서 끈 선생님 1명(12/10·12/11 선생D)은 이번 엑셀의 수업 변경을 채팅으로도 당일 알림으로도 받지 않습니다.');
+    expect(u.confirm).toContain('앞서 채팅으로 수업 변경을 안내한 분이면 바뀐 내용을 그분께 직접 알려 주세요.');
     // 쓰기는 켠 담임J 금 알림 하나뿐
     expect(ids(u.plan.add)).toEqual([k('담임J', FRI)]);
   });
@@ -437,7 +438,9 @@ describe('(다) 끈 분의 바뀐 알림은 맞는 줄이 남는지에 따라 �
     );
     expect(lines.length).toBe(4);
     expect(count(lines.join('\n'), '켜고 보내면')).toBe(1);
-    expect(lines[3]).toContain(ON);
+    // '켜고 보내면'은 아직 안 간 갈래 끝(더해지기만 줄)에, 알림 없는 날 줄은 맨 끝에 사실만
+    expect(lines[2]).toContain(ON);
+    expect(lines[3]).not.toContain('켜고 보내면');
     ['선생E', '담임J', '담임K', '선생A'].forEach((n) => expect(count(lines.join('\n'), n)).toBe(1));
   });
 });
@@ -462,8 +465,8 @@ describe('(라) 확인 창에서 예약 목록을 읽지 못하면 끈 분은 �
   it('화면: 확인 창은 읽기 실패를 받아 끈 분이 있을 때만 한 줄, 저장은 그대로 멈춤', () => {
     const v = readSrc('components/ClassChangeView.tsx');
     expect(v).toContain('const queued = await readQueued(at).catch(() => {');
-    expect(v).toContain('protectUnread = unread && protectItems().length > 0;');
-    expect(v).toContain('protectGone = unread ? [] : protectGoneOf(queued, at);');
+    expect(v).toContain('protect = confirmProtect(unread, protectItems().length, () => protectGoneOf(queued, at));');
+    expect(v).toMatch(/pruned,\s+\.\.\.protect,\s+goneSrc,/);
     expect(v).toContain('const readQueued = async (at: Date): Promise<IQueued[]> => new RemindQueue(graph, config).pending(');
     // 저장(saveReminders)은 못 읽으면 던져 오류 막대로
     expect(v).toMatch(/const leftFailed: IPruneFail\[\] = \[\];\s+try \{\s+const queued = await readQueued\(at\);/);

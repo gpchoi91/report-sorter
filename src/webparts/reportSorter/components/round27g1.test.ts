@@ -453,7 +453,7 @@ describe('(라) 받는 사람에서 끈 분께 바뀌거나 새로 더해진 수
       off: ['선생C', '담임K']
     });
     expect(fresh.protectGone.map((x) => `${x.email}|${x.date}|${!!x.added}`).sort()).toEqual([`${k('선생C', THU)}|true`, `${k('담임K', THU)}|true`]);
-    expect(fresh.confirm).toContain('(이미 알렸으면 그대로 두셔도 됩니다)');
+    expect(fresh.confirm).toContain('앞서 채팅으로 수업 변경을 안내한 분이면 바뀐 내용을 그분께 직접 알려 주세요.');
   });
 
   it('앞서 안내받아 끈 선생A께 금 변경이 새로 더해짐: 그 날을 이름·날짜로(담임K는 켜 둬 새로 걸림)', () => {
@@ -462,7 +462,7 @@ describe('(라) 받는 사람에서 끈 분께 바뀌거나 새로 더해진 수
     const u = l.upload(book({ 선생A: { 3: { 3: '', 5: '102 국어' }, 4: { 2: '', 4: '104 국어' } } }), WED_1500, { off: ['선생A', '담임J'] });
     expect(u.protectGone.map((x) => `${x.email}|${x.date}|${!!x.added}`)).toEqual([`${k('선생A', FRI)}|true`]);
     expect(ids(u.plan.add)).toEqual([k('담임K', FRI)]);
-    expect(u.confirm).toContain('아직 당일 알림이 없는 날 1건(12/11 선생A)이 있습니다.');
+    expect(u.confirm).toContain('받는 사람에서 끈 선생님 1명(12/11 선생A)은 이번 엑셀의 수업 변경을 채팅으로도 당일 알림으로도 받지 않습니다.');
     expect(l.on(FRI)).toEqual([k('담임K', FRI)]);
   });
 
@@ -485,7 +485,7 @@ describe("(마) 끈 분의 취소된 수업 안내: '그 줄만 있는 알림'�
     expect(u.protectGone.map((x) => `${x.email}|${x.date}|${!!x.only}|${!!x.changed}`).sort()).toEqual([`${k('선생A', THU)}|true|false`, `${k('담임J', THU)}|false|false`].sort());
     const text = protectGoneText(u.protectGone, false);
     expect(text).toContain(
-      "필요하면 그 줄만 있는 1건(12/10 선생A)은 '📬 예약된 당일 알림'에서 지우고, 다른 수업 안내도 적힌 1건(12/10 담임J)은 지우면 그 안내도 가지 않으니 그분께 직접 알려 주세요."
+      "그 줄만 있는 1건(12/10 선생A)은 '📬 예약된 당일 알림'에서 지우고 앞서 채팅으로 안내받은 분이면 취소됐다고 직접 알려 주시고, 다른 수업 안내도 적힌 1건(12/10 담임J)은 지우면 그 안내도 가지 않으니 그분께 직접 알려 주세요."
     );
     expect(count(u.confirm, '받는 사람에서 켜고 보내면')).toBe(1);
     expect(tellWarns({ protectGone: u.protectGone })).toBe(true);
@@ -499,7 +499,8 @@ describe("(마) 끈 분의 취소된 수업 안내: '그 줄만 있는 알림'�
     expect(withCarry<IRemindCarry & { ok: number }>({ ok: 0 }, c).protectGone).toEqual(pg);
     expect(remindHasNews(c)).toBe(true);
     expect(remindResultText({ ok: 0, protectGone: pg })).toBe('');
-    expect(tellWarns({ protectGone: pg })).toBe(true);
+    // 알림 없는 날(added)만이면 사실 안내라 막대를 노랑으로 올리지 않음(줄은 보임)
+    expect(tellWarns({ protectGone: pg })).toBe(false);
   });
 });
 

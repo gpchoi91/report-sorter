@@ -368,8 +368,8 @@ describe('(나) 끈 분의 예약 알림이 이번 엑셀과 다르면 예전 �
     l.upload(book({ 선생A: { 3: { 3: '', 5: '102 국어' } } }, undefined, WEEK, MON_0900), MON_0900);
     const u = l.upload(book({ 선생A: { 3: { 3: '', 5: '102 국어' }, 4: { 2: '', 4: '104 국어' } } }), WED_1500, { off: ['선생A', '담임J'] });
     expect(u.protectGone.map((x) => `${x.email}|${x.date}|${!!x.added}`)).toEqual([`${k('선생A', FRI)}|true`]);
-    expect(u.confirm).toContain('받는 사람에서 끈 선생님께 수업 변경이 있는데 아직 당일 알림이 없는 날 1건(12/11 선생A)이 있습니다.');
-    expect(u.confirm).toContain('(이미 알렸으면 그대로 두셔도 됩니다)');
+    expect(u.confirm).toContain('받는 사람에서 끈 선생님 1명(12/11 선생A)은 이번 엑셀의 수업 변경을 채팅으로도 당일 알림으로도 받지 않습니다.');
+    expect(u.confirm).toContain('앞서 채팅으로 수업 변경을 안내한 분이면 바뀐 내용을 그분께 직접 알려 주세요.');
     expect(u.confirm).not.toContain('예전 내용 그대로');
   });
 });
@@ -390,8 +390,9 @@ describe('(다) 끈 분께 이번 엑셀 수업 변경이 있는데 그날 알�
     expect(l.flow(TUE)).toEqual([k('선생A', TUE), k('담임J', TUE)].sort());
     const u = l.upload(v2(), THU_0710, { off });
     expect(u.protectGone.filter((x) => x.added).map((x) => `${x.email}|${x.date}`).sort()).toEqual([k('선생A', FRI), k('담임J', FRI), k('담임K', FRI)].sort());
-    expect(u.confirm).toContain('아직 당일 알림이 없는 날 3건(');
-    expect(tellWarns(u.result)).toBe(true);
+    expect(u.confirm).toContain('받는 사람에서 끈 선생님 3명(12/11 담임J, 12/11 담임K, 12/11 선생A)은 이번 엑셀의 수업 변경을 채팅으로도 당일 알림으로도 받지 않습니다.');
+    // 알림 없는 날만이라 막대는 파랑(줄은 보임)
+    expect(tellWarns(u.result)).toBe(false);
     // 쓰기는 켠 선생B 금 알림 하나뿐(끈 분 알림은 건드리지 않음)
     expect(ids(u.plan.add)).toEqual([k('선생B', FRI)]);
     expect(u.plan.update).toEqual([]);
@@ -404,8 +405,8 @@ describe('(다) 끈 분께 이번 엑셀 수업 변경이 있는데 그날 알�
     l.flow(TUE);
     const u = l.upload(v2(), THU_0710, { off: ['선생B'] });
     expect(u.protectGone.map((x) => `${x.email}|${x.date}|${!!x.added}`)).toEqual([`${k('선생B', FRI)}|true`]);
-    expect(u.confirm).toContain('아직 당일 알림이 없는 날 1건(12/11 선생B)이 있습니다.');
-    expect(u.confirm).toContain('(이미 알렸으면 그대로 두셔도 됩니다)');
+    expect(u.confirm).toContain('받는 사람에서 끈 선생님 1명(12/11 선생B)은 이번 엑셀의 수업 변경을 채팅으로도 당일 알림으로도 받지 않습니다.');
+    expect(u.confirm).toContain('앞서 채팅으로 수업 변경을 안내한 분이면 바뀐 내용을 그분께 직접 알려 주세요.');
   });
 });
 
@@ -486,7 +487,7 @@ describe('화면 연결·글', () => {
   it('끈 분 판단은 예약 목록 하나로, 결과 막대는 끈 분 갈래마다 줄, 보강이면 결강 선생님을 확인 창에', () => {
     expect(v).not.toContain('notifiedIn');
     expect(v).toContain('const protectGone = prune ? protectGoneOf(queued, at) : [];');
-    expect(v).toContain('protectGone = unread ? [] : protectGoneOf(queued, at);');
+    expect(v).toContain('protect = confirmProtect(unread, protectItems().length, () => protectGoneOf(queued, at));');
     expect(v).toContain('protectGoneLines(remindResult.protectGone, false).map((t, i, all) => (');
     expect(v).toContain("coverOf: set && set.format === 'cover' ? set.absent : undefined");
     // 덜어 내기·고치기 판단에 쓰는 예약 목록 읽기는 그대로(오늘부터)

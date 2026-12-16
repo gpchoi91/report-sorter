@@ -95,6 +95,7 @@ import {
   IPrunedRemind,
   protectedGoneReminders,
   protectGoneLines,
+  confirmProtect,
   prunedRemindText,
   todayTooLate
 } from '../services/classChange';
@@ -765,8 +766,8 @@ export function ClassChangeView(props: IProps): React.ReactElement {
     let goneSrc: { name: string; date: string; from: string[]; mixed?: boolean }[] = [];
     let sentPruned: IRemindPlan['sentPruned'] = [];
     let pruned: IPrunedRemind[] = [];
-    let protectGone: IProtectGone[] = [];
-    let protectUnread = false;
+    // 끈 분 몫(못 읽음 한 줄 또는 견준 결과)은 한 덩어리로 확인 창에 넘긴다(confirmProtect)
+    let protect = confirmProtect(false, 0, () => []);
     if (remind && !retry) {
       // 확인 창은 예약 목록을 못 읽어도 연다(저장은 엄격하게 다시 읽어 멈춘다). 못 읽었으면 끈 분 알림은 견주지 않고 한 줄로만 알린다
       let unread = false;
@@ -777,8 +778,7 @@ export function ClassChangeView(props: IProps): React.ReactElement {
       const plan = remindPlan(remindList, at, queued, true);
       // 덜어 내기(지움·그 수업 줄만 뺌, 받는 분 알림에서 빠지는 수업 변경 줄 포함)는 '바꿉니다'와 나눠 이름·날짜로 보인다
       ({ already, replaced, pruned } = planConfirmCounts(plan));
-      protectUnread = unread && protectItems().length > 0;
-      protectGone = unread ? [] : protectGoneOf(queued, at);
+      protect = confirmProtect(unread, protectItems().length, () => protectGoneOf(queued, at));
       same = plan.same;
       stale = staleReminders(queued, changes, undefined, weeks);
       goneSrc = goneSourceReminders(queued, changes, dateKey(at), { weeks, update: plan.update });
@@ -796,8 +796,7 @@ export function ClassChangeView(props: IProps): React.ReactElement {
         appendOnly: !changeSources(changes, weeks).length,
         same,
         pruned,
-        protectGone,
-        protectUnread,
+        ...protect,
         goneSrc,
         stale,
         sentPruned,
