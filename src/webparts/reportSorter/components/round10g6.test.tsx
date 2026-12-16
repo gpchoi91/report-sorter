@@ -466,16 +466,16 @@ describe('R10X-1 인수인계: 배포 순서 맨 앞 ⓪, 네 곳에 맞게', ()
   });
 });
 
-describe('버전 2.4.1', () => {
-  it('네 곳이 같은 2.4.1', () => {
-    expect(APP_VERSION).toBe('2.4.1');
+describe('버전 2.4.2', () => {
+  it('네 곳이 같은 2.4.2', () => {
+    expect(APP_VERSION).toBe('2.4.2');
     const pkg = JSON.parse(readRoot('package.json'));
     const lock = JSON.parse(readRoot('package-lock.json'));
     const sol = JSON.parse(readRoot('config/package-solution.json'));
-    expect(pkg.version).toBe('2.4.1');
-    expect(lock.version).toBe('2.4.1');
-    expect(lock.packages[''].version).toBe('2.4.1');
-    expect(sol.solution.version).toBe('2.4.1.0');
-    expect(sol.solution.features.map((f: { version: string }) => f.version)).toEqual(['2.4.1.0']);
+    expect(pkg.version).toBe('2.4.2');
+    expect(lock.version).toBe('2.4.2');
+    expect(lock.packages[''].version).toBe('2.4.2');
+    expect(sol.solution.version).toBe('2.4.2.0');
+    expect(sol.solution.features.map((f: { version: string }) => f.version)).toEqual(['2.4.2.0']);
   });
 });

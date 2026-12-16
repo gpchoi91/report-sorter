@@ -82,7 +82,7 @@ describe('R13F-2 학생을 넣을 수 없는 팀 첫 등록(③-2)', () => {
     expect(readRoot('README.md')).toContain('**③-2 학생을 넣을 수 없는 팀 첫 등록**');
     const yml = readRoot('.github/workflows/release.yml');
     expect(yml).toContain("③-2 (학생을 넣을 수 없는 팀 첫 등록");
-    expect(yml).toContain("#  ③-2 (다음 버전 운영 배포 날, ⓪-2 관리자 동의 전)");
+    expect(yml).toContain(`#  ③-2 (${NEXT_VERSION} 운영 배포 날, ⓪-2 관리자 동의 전)`);
     expect(facts().find((f) => f.label === '운영 배포 기록(확인 줄)')!.value).toContain('학생을 넣을 수 없는 팀 첫 등록(운영 배포 순서 ③-2');
     expect(YEAR_STEPS.find((x) => x.id === 'noStudentTeams')!.when).toContain('③-2');
   });

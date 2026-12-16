@@ -45,6 +45,7 @@ import { dutyRemindSummary } from './DutyView';
 import { IRemindItem } from '../services/dutyRemind';
 import {
   CHANGES_NEXT_NOTE,
+  NEXT_VERSION,
   DEPLOY_ORDER,
   EXTRA_SCOPES,
   FLOW_FIRST_NOTE,
@@ -340,15 +341,23 @@ describe('문서(12회차 g5)', () => {
   it('R12F-2 다음 버전에서 바뀐 것: 버전 숫자 없이, 체크리스트·인수인계·README에', () => {
     for (const w of ['‘; ’', '단체 채팅', '팀에 구성원 넣기', '‘수업’ 형식', '대진고등학교', '새 창으로', '바깥 링크', '🚫 학생을 넣을 수 없는 팀', '바꾼 칸만 저장', 'confirm'])
       expect(CHANGES_NEXT_NOTE).toContain(w);
-    // 이번 버전 숫자는 아직 적지 않음(되돌릴 곳 2.4.1만)
-    expect(Array.from(new Set(CHANGES_NEXT_NOTE.match(/\d+\.\d+\.\d+/g)))).toEqual(['2.4.1']);
+    // 버전 숫자는 되돌릴 곳 2.4.1과, 버전 숫자를 올렸으면 그 숫자(NEXT_VERSION)만
+    expect(Array.from(new Set(CHANGES_NEXT_NOTE.match(/\d+\.\d+\.\d+/g))).sort()).toEqual(
+      (NEXT_VERSION === '다음 버전' ? ['2.4.1'] : ['2.4.1', NEXT_VERSION]).sort()
+    );
     const deploy = YEAR_STEPS.find((x) => x.id === 'deploy')!;
     expect(deploy.cautions).toContain(CHANGES_NEXT_NOTE);
     const facts = handoverFacts({ rootFolder: '보고서', dataFolder: 'D', appRootFolder: 'R' });
-    expect(facts.find((f) => f.label === '다음 버전에서 바뀐 것')!.value).toBe(CHANGES_NEXT_NOTE);
+    expect(facts.find((f) => f.label === `${NEXT_VERSION}에서 바뀐 것`)!.value).toBe(CHANGES_NEXT_NOTE);
     const readme = readRoot('README.md');
-    expect(readme).toContain('### 다음 버전에서 바뀐 것(짧게, 버전 숫자는 올릴 때 적음)');
-    expect(readme.indexOf('### 다음 버전에서 바뀐 것')).toBeLessThan(readme.indexOf('### 2.4.1에서 바뀐 것'));
+    // 버전 숫자를 올리면 README 제목도 손으로 그 숫자로 고침(운영 배포 순서 ①)
+    expect(readme).toContain(
+      NEXT_VERSION === '다음 버전'
+        ? '### 다음 버전에서 바뀐 것(짧게, 버전 숫자는 올릴 때 적음)'
+        : `### ${NEXT_VERSION}에서 바뀐 것(짧게, `
+    );
+    expect(readme.indexOf(`### ${NEXT_VERSION}에서 바뀐 것`)).toBeGreaterThan(-1);
+    expect(readme.indexOf(`### ${NEXT_VERSION}에서 바뀐 것`)).toBeLessThan(readme.indexOf('### 2.4.1에서 바뀐 것'));
     expect(readme).toContain('`🤖 도우미에게 묻기`는 새 창으로 열림(Teams 안에서는 Teams가 기본 브라우저로 엶)');
   });
   it('R12F-4 보낸 시각 업데이트는 제목·보냄도 함께, 예약 시각 20분 뒤 실행 기록 성공까지 확인', () => {
@@ -386,7 +395,7 @@ describe('문서(12회차 g5)', () => {
     expect(ROLLBACK_241_NOTE).toContain('‘못 보낸 분께 다시 보내기’를 누르지 않습니다');
     expect(ROLLBACK_241_NOTE).toContain('‘팀에 구성원 넣기’ 단추');
     expect(CHANGES_NEXT_NOTE).toContain(ROLLBACK_241_NOTE);
-    expect(readRoot('README.md')).toContain('다음 버전에서 2.4.1로 되돌린 동안에는 수업 변경 기록의 `못 보냄`(까닭 `보내지 않음`) 줄을');
+    expect(readRoot('README.md')).toContain(`${NEXT_VERSION}에서 2.4.1로 되돌린 동안에는 수업 변경 기록의 \`못 보냄\`(까닭 \`보내지 않음\`) 줄을`);
   });
   it('R11U-9·R12U-18 예약 시각 표기, 관리 안내 할 일은 번호 목록', () => {
     const yc = readSrc('services/yearChecklist.ts');
