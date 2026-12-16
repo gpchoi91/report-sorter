@@ -288,8 +288,11 @@ export function ExamView(props: IProps): React.ReactElement {
     // 한 일(지금 보내기·아침 예약·채널 게시)마다 할 일을 다르게 적는다(R18U-3)
     const acted = sender.actedClaims();
     const forHere = (to: string): boolean => (to === EXAM_CHANNEL_KEY ? chWhen !== 'none' : personal !== 'none' && targetMails.indexOf(to) >= 0);
-    // 앞서 이 화면에서 이미 지금 보냈고(게시했고) 옛 예약 정리만 못 한 곳: 그날 이 화면에서는 건너뜀(보낸 것은 확실, 결과 모름과 따로 알림)
-    const sentHere = sender.sentUntidyOn(date).filter((u) => forHere(u.to));
+    // 앞서 이 화면에서 이미 지금 보냈고(게시했고) 옛 예약 정리만 못 한 곳: 그날 이 화면에서는 다시 지금 보내기(올리기)로 누를 때만 건너뜀
+    // (보낸 것은 확실, 결과 모름과 따로 알림). 시험 날 아침 예약은 다른 안내라 막지 않는다(R19C-1: runExamSend와 같은 조건)
+    const sentHere = sender
+      .sentUntidyOn(date)
+      .filter((u) => forHere(u.to) && (u.to === EXAM_CHANNEL_KEY ? chWhen === 'now' : personal === 'now'));
     const sentList: IExamSentSkip[] = sentHere.map((u) =>
       u.to === EXAM_CHANNEL_KEY ? { name: '채널 게시', channel: true } : { name: examRowWho({ channel: false, to: u.to }, teachers), channel: false }
     );
@@ -303,7 +306,12 @@ export function ExamView(props: IProps): React.ReactElement {
     const busyHere = busyAll.filter((x) => acted.indexOf(x.id) < 0 && !unsureTo(x));
     const selfList: IExamSelfSkip[] = unsureHere
       .map((u): IExamSelfSkip =>
-        u.to === EXAM_CHANNEL_KEY ? { name: '채널 게시', channel: true, how: u.how } : { name: examRowWho({ channel: false, to: u.to }, teachers), channel: false, how: u.how }
+        ({
+          ...(u.to === EXAM_CHANNEL_KEY ? { name: '채널 게시', channel: true } : { name: examRowWho({ channel: false, to: u.to }, teachers), channel: false }),
+          how: u.how,
+          // R19U-2: 앞서 고른 방법(그대로 두고 새로 더 걸기)에 맞춰 아침 예약 안내를 나눔
+          ...(u.keep ? { keep: true } : {})
+        })
       )
       .concat(
         selfHere

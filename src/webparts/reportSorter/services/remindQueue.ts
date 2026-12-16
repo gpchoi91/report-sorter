@@ -112,6 +112,13 @@ export function toQueued(items: IRaw[], today?: string, keepSentOn?: string): IQ
 export const UPDATE_SENT_MSG = "그사이 자동 보내기가 앞 알림을 보내 고치지 않았습니다. '못 건 알림 다시 걸기'를 누르면 새 알림으로 겁니다.";
 /** 고치려던 알림이 그사이 다른 화면에서 바뀜(아직 안 감, R13C-9) */
 export const UPDATE_CHANGED_MSG = "그사이 다른 화면에서 이 알림이 바뀌어 고치지 않았습니다(아직 가지 않았습니다). '못 건 알림 다시 걸기'를 눌러 주세요.";
+/**
+ * 이번 엑셀에서 빠진 분의 알림에서 빠진 수업을 덜어 내려는데(prune) 그사이 흐름이 그 알림을 보냄(R19C-2). 다시 걸 알림이 없어
+ * '못 건 알림 다시 걸기'로 고칠 수 없다: 빠진 수업이 적힌 알림이 갔을 수 있으니 직접 알리게 한다
+ */
+export const PRUNE_SENT_MSG =
+  '그사이 자동 보내기가 앞 알림을 보내 이번 엑셀에서 빠진 수업을 덜어 내지 못했습니다. 빠진 수업이 적힌 알림이 이미 갔을 수 있으니 그분께 직접 알려 주세요.';
+
 /** 지우려던 알림을 지우지 못함(아직 갈 수 있음, R13C-1). 문장으로 따로 쓸 때 */
 export const REMOVE_KEPT_MSG = '그사이 바뀌어 지우지 못했습니다. 아직 갈 수 있으니 다시 지워 주세요';
 /**
@@ -160,6 +167,16 @@ export function shortCause(e: unknown): string {
   if (st && st > 0) return `오류 ${st}`;
   if (st === 0 || err.code === 'timeout' || err.code === 'network') return '연결이 끊겼거나 응답이 늦음';
   return noEndDot(noEndDot(friendlyError(e)).replace(/\s*\([^()]*\)$/, ''));
+}
+
+/**
+ * 이번 엑셀에서 빠진 분의 알림 고치기(prune)가 실패한 까닭(R19C-2). retry = '못 건 알림 다시 걸기'가 그 알림을 다시 읽어 다시 덜어 낸다
+ * (그사이 다른 화면이 바꿈·연결 오류 등 아직 안 간 알림). 그사이 보낸 알림은 다시 할 것이 없어 retry가 아니고 직접 알리라고 한다
+ */
+export function pruneFailCause(e: unknown): { cause: string; retry: boolean } {
+  const msg = e && typeof (e as { message?: unknown }).message === 'string' ? (e as { message: string }).message : '';
+  if (msg === UPDATE_SENT_MSG) return { cause: noEndDot(PRUNE_SENT_MSG), retry: false };
+  return { cause: shortCause(e), retry: true };
 }
 
 /** 지우지 못한 알림 한 줄(R15U-4·R15U-5): 누구(이름·날짜), 까닭, 예외로 끝났으면 그 까닭(shortCause 짧은 판) */
