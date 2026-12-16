@@ -8,6 +8,15 @@ import { ADMIN_CONSENT_SCOPES, REQUIRED_SCOPES } from '../services/version';
 import { isConsentError } from '../services/scopeConsent';
 import { TEAM_MEMBER_PERM, TEAM_MEMBER_PERM_NAMES } from '../services/teamMembers';
 
+/** 관리자 동의 권한을 동의가 아닌 까닭으로 확인하지 못했을 때 표 칸(짧게, R16U-6) */
+export const ADMIN_UNKNOWN_CELL = '❔ 확인하지 못함(추가 로그인·연결 문제일 수 있음, 아래 안내)';
+
+/** ❔ 줄의 할 일(표 아래 한 번만, R16U-6). '팀에 구성원 넣기' 창은 내 수업 분반·우리 반에만 있어 수업·담임이 없으면 열 수 없다 */
+export const ADMIN_UNKNOWN_NOTE =
+  '‘❔ 확인하지 못함’이면 동의가 아니라 추가 로그인·연결 문제일 수 있습니다. 관리 화면은 권한 확인 창을 띄우지 않으므로 앱을 닫았다 다시 열어 로그인한 뒤 ' +
+  '다시 보세요. 수업이나 담임 반이 있으면 내 수업 분반·우리 반의 ‘팀에 구성원 넣기’ 창을 한 번 연 뒤 다시 봐도 됩니다. 그래도 같으면 위 Entra ‘상태’ 칸으로 확인하고, ' +
+  '계속 그러면 학교 네트워크(방화벽·프록시)를 확인합니다.';
+
 /**
  * 관리 › 점검·정보 '🔑 앱 권한(지금 로그인 기준)' 표(AdminView에서 뺌, 13회차 g2).
  * 평소 권한(REQUIRED_SCOPES)과, 기능을 쓸 때 받는 권한 가운데 관리자 동의가 꼭 있어야 하는 것(ADMIN_CONSENT_SCOPES:
@@ -88,9 +97,9 @@ export function AdminScopeTable(props: { graph: Pick<Graph, 'grantedScopes' | 'c
                     {has(r.scope) ? (
                       <span className={styles.okText}>✅ 이 계정에 있음</span>
                     ) : adminUnknown ? (
-                      // 관리 화면은 조용히만 받아 추가 로그인이 까닭이면 다시 열어도 같다: 창을 띄우는 길(앱 다시 열어 로그인·팀에 구성원 넣기 창)을 안내(R15U-7)
+                      // 칸 안은 짧게(좁은 팀즈 탭), 할 일은 표 아래 문단에 한 번만(R16U-6)
                       <span className={styles.muted} data-admin-unknown="1">
-                        ❔ 확인하지 못함(추가 로그인·연결 문제일 수 있음 · 앱을 닫았다 다시 열어 로그인하거나 ‘팀에 구성원 넣기’ 창을 한 번 연 뒤 다시 보고, 아래 Entra ‘상태’ 칸으로도 확인)
+                        {ADMIN_UNKNOWN_CELL}
                       </span>
                     ) : (
                       <span className={styles.badText}>⚠️ 관리자 동의 없음 · {r.missing}</span>
@@ -104,10 +113,17 @@ export function AdminScopeTable(props: { graph: Pick<Graph, 'grantedScopes' | 'c
       )}
       {/* Entra 경로는 한 번만(좁은 팀즈 탭에서 같은 긴 경로가 두 번 나오지 않게), 따옴표는 ‘ ’ 한 가지로(R15U-7) */}
       <p className={styles.muted} data-entra-status="1">
-        위치: {entraAppWhere()}. ❌ 없음이 있으면 여기서 위임 권한을 추가하고 ‘관리자 동의 허용’을 누른 뒤, Teams를 완전히 닫았다 다시 열어 주세요.
-        팀에 구성원 넣기는 같은 창이 두 권한({TEAM_MEMBER_PERM_NAMES})을 함께 받으므로 둘 다 관리자 동의가 있어야 합니다. ‘✅ 이 계정에 있음’은 지금 로그인한 계정
-        기준이니, 학교 전체 동의인지는 같은 화면 ‘상태’ 칸이 ‘…에 대해 부여됨’인지로 확인합니다. 관리자가 자기만 동의했으면 여기는 ✅인데 선생님은 막힐 수 있습니다.
+        위치: {entraAppWhere()}. ❌ 없음이나 ⚠️ 관리자 동의 없음이 있으면 여기서 위임 권한을 추가하고 ‘관리자 동의 허용’을 누른 뒤, Teams를 완전히 닫았다 다시
+        열어 주세요. 팀에 구성원 넣기는 앱의 권한 확인 창이 두 권한({TEAM_MEMBER_PERM_NAMES})을 함께 받으므로 둘 다 관리자 동의가 있어야 합니다. ‘✅ 이 계정에 있음’은
+        지금 로그인한 계정 기준이니, 학교 전체 동의인지는 같은 화면 ‘상태’ 칸이 ‘…에 대해 부여됨’인지로 확인합니다. 관리자가 자기만 동의했으면 여기는 ✅인데 선생님은 막힐
+        수 있습니다.
       </p>
+      {scopes && adminUnknown && (
+        // ❔ 줄의 할 일(R16U-6): 관리 화면은 권한 창을 띄우지 않아 추가 로그인이 까닭이면 다시 열어도 같다. 팀 넣기 창은 수업·담임이 있어야 열 수 있음
+        <p className={styles.muted} data-admin-unknown-note="1">
+          {ADMIN_UNKNOWN_NOTE}
+        </p>
+      )}
       <p className={styles.muted}>(예전 SharePoint 웹 파트를 쓰는 경우에만: 그 앱(sppkg)의 권한은 SharePoint 관리 센터 › API 액세스에서 승인합니다.)</p>
     </>
   );

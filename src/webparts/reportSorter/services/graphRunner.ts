@@ -2,7 +2,7 @@ import { CENTER_FOLDER } from './centerFolder';
 import { hasKorean, withDetail } from './errorDetail';
 import { ARM, AUTOMATION_API, IRunnerConfig, IRunnerDeps, armBase, bufText, newJobId } from './exoRunner';
 import { GRAPH_RUNBOOK_NAME, GRAPH_RUNBOOK_VERSION, graphRunbookScript } from './graphRunbook';
-import { STUDENT_UPN_RE } from './noStudentGroups';
+import { STUDENT_UPN_RE, studentPatternProblem } from './noStudentGroups';
 
 /**
  * 실행기 자동 작업(2026-12-12 사용자 요청): 메일 그룹 실행기와 같은 Azure Automation 계정에 runbook을 하나 더(rs-graph-tasks) 두고
@@ -24,6 +24,8 @@ export const TASK_FILE = `${CENTER_FOLDER}/실행기 자동 작업.json`;
 export const resultFile = (task: TaskKey): string => `${CENTER_FOLDER}/실행기 결과 - ${task}.json`;
 /** 실행기 설정 studentPattern의 기본값 = 앱 학생 모양(noStudentGroups.STUDENT_UPN_RE 하나에서, 15회차 R15C-7). 실행기는 이 값과 상관없이 앱 모양을 늘 학생으로 본다 */
 export const DEFAULT_STUDENT_PATTERN = STUDENT_UPN_RE.source;
+/** studentPattern을 쓸 수 없을 때 고치는 곳(화면에 칸이 없어 파일에서 고침, R16C-6) */
+export const STUDENT_PATTERN_FIX = `앱 설정 사이트의 '${TASK_FILE}' 파일에서 studentPattern을 고치거나 지운 뒤 다시 저장해 주세요(지우면 앱 모양만 씁니다)`;
 /** Microsoft Graph 앱 */
 export const GRAPH_APP_ID = '00000003-0000-0000-c000-000000000000';
 /** Office 365 SharePoint Online 앱 */
@@ -464,11 +466,10 @@ export function taskConfigProblems(c: ITaskConfig, prev?: ITaskConfig): string[]
   const e: string[] = [];
   if (!c.driveId || !c.adminFolderId || !c.settingsFolderId) e.push('앱 설정 폴더를 찾지 못했습니다.');
   if (!c.admins.length) e.push('관리자 메일이 없습니다(관리 › 관리자에서 확인).');
-  try {
-    RegExp(c.studentPattern).test('');
-  } catch {
-    e.push('학생 계정 주소 모양이 올바른 정규식이 아닙니다.');
-  }
+  // 앱(JavaScript)과 실행기(.NET)가 같은 뜻으로 읽는 모양만(16회차 R16C-6: 한쪽만 맞는 모양이면 앱과 실행기의 학생 판정이 갈림)
+  const sp = studentPatternProblem(c.studentPattern);
+  if (sp === '올바른 정규식이 아닙니다') e.push('학생 계정 주소 모양이 올바른 정규식이 아닙니다.');
+  else if (sp) e.push(`학생 계정 주소 모양(studentPattern): ${sp}. ${STUDENT_PATTERN_FIX}`);
   TASK_META.forEach((m) => {
     const s = c.features[m.key];
     if (m.scheduled && s.on && !s.days.length) e.push(`${m.name}: 요일을 하나 이상 골라 주세요.`);

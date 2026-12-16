@@ -13,7 +13,9 @@ import {
   TEAM_CONSENT_RETRY_LABEL,
   TEAM_MEMBER_SCOPES,
   TEAM_REREAD_LABEL,
+  INTERRUPT_REASON,
   addTeamMembers,
+  interruptResumeText,
   listClassTeams,
   planAdd,
   planLine,
@@ -194,53 +196,6 @@ export function TeamAddButton(props: {
     fn();
   };
 
-  /**
-   * 팀 목록 읽기. 막힌 팀은 앱을 열 때 목록에 설정 파일을 다시 읽은 최신 목록까지 더해 거른다
-   * (앱을 연 뒤 관리자가 막은 팀도 고르기 칸에 나오지 않게, R13F-5).
-   * keep = 고른 팀을 그대로 둘지('다시 확인': 다시 읽은 목록에 그 팀이 있으면 고른 팀·계획을 남김, R13U-10)
-   */
-  const loadTeams = (keep: boolean): void => {
-    const my = ++req.current;
-    const kept = keep ? teamId : undefined;
-    if (!keep) {
-      setTeams(undefined);
-      setTeamId(undefined);
-      setPlan(undefined);
-    }
-    setErr(undefined);
-    setLoading(keep ? '팀 목록을 다시 확인하는 중...' : '팀 목록을 읽는 중...');
-    graph
-      .askScopes(TEAM_MEMBER_SCOPES)
-      .then(() => latestNoStudentTeamIds(props.blocked))
-      .then((blocked) => listClassTeams(graph, props.myId, blocked))
-      .then((t) => {
-        if (!alive.current || my !== req.current) return;
-        setTeams(t.teams);
-        setSkipped(t.skipped);
-        setUnknown(t.unknown.length);
-        if (kept && !t.teams.some((x) => x.id === kept)) {
-          setTeamId(undefined);
-          setPlan(undefined);
-        }
-      })
-      .catch((e) => {
-        if (alive.current && my === req.current) fail(e);
-      })
-      .then(() => {
-        if (alive.current && my === req.current) setLoading(undefined);
-      })
-      .catch(() => undefined);
-  };
-
-  const start = (): void => {
-    setOpen(true);
-    setSkipped(0);
-    setUnknown(0);
-    setResult(undefined);
-    setBusy(undefined);
-    loadTeams(false);
-  };
-
   const pick = (id: string): void => {
     const my = ++req.current;
     setTeamId(id);
@@ -263,6 +218,66 @@ export function TeamAddButton(props: {
         if (alive.current && my === req.current) setLoading(undefined);
       })
       .catch(() => undefined);
+  };
+
+  /**
+   * 팀 목록 읽기. 막힌 팀은 앱을 열 때 목록에 설정 파일을 다시 읽은 최신 목록까지 더해 거른다
+   * (앱을 연 뒤 관리자가 막은 팀도 고르기 칸에 나오지 않게, R13F-5).
+   * keep = 고른 팀을 그대로 둘지('다시 확인': 다시 읽은 목록에 그 팀이 있으면 고른 팀·계획을 남김, R13U-10).
+   * repick = 남은 고른 팀의 구성원을 다시 읽어 계획을 새로(권한 확인 다시·이어 넣기: 팀을 다시 고르지 않아도 되게, R16U-4)
+   */
+  const loadTeams = (keep: boolean, repick = false): void => {
+    const my = ++req.current;
+    const kept = keep ? teamId : undefined;
+    if (!keep) {
+      setTeams(undefined);
+      setTeamId(undefined);
+      setPlan(undefined);
+    }
+    setErr(undefined);
+    setLoading(keep ? '팀 목록을 다시 확인하는 중...' : '팀 목록을 읽는 중...');
+    graph
+      .askScopes(TEAM_MEMBER_SCOPES)
+      .then(() => latestNoStudentTeamIds(props.blocked))
+      .then((blocked) => listClassTeams(graph, props.myId, blocked))
+      .then((t) => {
+        if (!alive.current || my !== req.current) return;
+        setTeams(t.teams);
+        setSkipped(t.skipped);
+        setUnknown(t.unknown.length);
+        if (kept && !t.teams.some((x) => x.id === kept)) {
+          setTeamId(undefined);
+          setPlan(undefined);
+        } else if (kept && repick) {
+          pick(kept);
+          return;
+        }
+      })
+      .catch((e) => {
+        if (alive.current && my === req.current) fail(e);
+      })
+      .then(() => {
+        if (alive.current && my === req.current) setLoading(undefined);
+      })
+      .catch(() => undefined);
+  };
+
+  /**
+   * 권한 확인 다시(R16U-4): 누르는 순간 권한부터 받고(팝업 차단에 걸리지 않게), 고른 팀이 있으면 그 팀을 그대로 두고 구성원을 다시 읽는다.
+   * 넣는 도중 끊긴 뒤(결과 막대)에도 같은 길: 이미 넣은 학생은 '이미 있음'으로 세고 남은 학생만 넣을 계획이 된다
+   */
+  const consentAgain = (): void => {
+    setResult(undefined);
+    loadTeams(true, true);
+  };
+
+  const start = (): void => {
+    setOpen(true);
+    setSkipped(0);
+    setUnknown(0);
+    setResult(undefined);
+    setBusy(undefined);
+    loadTeams(false);
   };
 
   const team = teams && teamId ? teams.find((t) => t.id === teamId) : undefined;
@@ -312,6 +327,7 @@ export function TeamAddButton(props: {
   const nothing = !!plan && m === 0 && !result;
   const canAdd = !!plan && m > 0 && busy === undefined && !result && !loading;
   const ok = !!result && !result.failed.length && !result.stopped;
+  const failedOnly = result ? result.failed.filter((f) => f.why !== INTERRUPT_REASON) : [];
   return (
     <>
       {props.folder ? (
@@ -390,7 +406,16 @@ export function TeamAddButton(props: {
         )}
         {busy !== undefined && <Spinner label={`넣는 중... (${busy}/${m})`} style={{ marginTop: 8 }} />}
         {result && (
-          <MessageBar messageBarType={ok ? MessageBarType.success : MessageBarType.warning} isMultiline>
+          <MessageBar
+            messageBarType={ok ? MessageBarType.success : MessageBarType.warning}
+            isMultiline
+            actions={
+              // 넣는 도중 권한 확인이 끊김(팝업 차단·연결 끊김): 같은 팀에 이어서 넣는 단추(R16U-4)
+              result.interrupted ? (
+                <DefaultButton text={TEAM_CONSENT_RETRY_LABEL} disabled={!!loading} onClick={() => again(consentAgain)} />
+              ) : undefined
+            }
+          >
             {resultLine(result)}
             {result.stopped && !result.ok && <div>{teamAdminText()}</div>}
             {result.stopped && result.ok > 0 && (
@@ -398,10 +423,12 @@ export function TeamAddButton(props: {
                 남은 학생은 잠시 뒤 이 창을 다시 열어 같은 팀을 고르면 이어서 넣을 수 있어요(이미 넣은 학생은 &apos;이미 있음&apos;으로 세요). 계속 안 되면 관리자에게 알려 주세요.
               </div>
             )}
-            {result.failed.length > 0 && !result.stopped && (
+            {result.interrupted && <div data-resume="interrupt">{interruptResumeText(result.interrupted)}</div>}
+            {failedOnly.length > 0 && !result.stopped && (
+              // 권한 확인이 끊겨 해 보지 못한 학생은 실패한 계정으로 늘어놓지 않는다(이어 넣기로 넣음, R16U-4)
               <div className={styles.muted}>
-                실패한 계정: {result.failed.slice(0, 10).map((f) => f.email).join('; ')}
-                {result.failed.length > 10 ? ` 외 ${result.failed.length - 10}명` : ''}
+                실패한 계정: {failedOnly.slice(0, 10).map((f) => f.email).join('; ')}
+                {failedOnly.length > 10 ? ` 외 ${failedOnly.length - 10}명` : ''}
               </div>
             )}
           </MessageBar>
@@ -416,8 +443,9 @@ export function TeamAddButton(props: {
               actions={
                 // 권한 확인 창을 처음 닫았거나 연결이 끊기거나 팝업이 막힘: 창 뒤 페이지 단추를 찾지 않고 여기서 바로 다시(R14U-5·R15U-1).
                 // 두 번 닫아 멈춘 뒤에는 없음. 고른 팀 구성원 읽기가 잠시 실패하면 '다시 읽기'(R15U-2)
+                // 고른 팀·계획은 그대로 두고 그 팀 구성원을 다시 읽는다(넣기 전에 끊겨도 팀을 다시 고르지 않게, R16U-4)
                 errActs.retry ? (
-                  <DefaultButton text={TEAM_CONSENT_RETRY_LABEL} disabled={!!loading || busy !== undefined} onClick={() => again(() => loadTeams(false))} />
+                  <DefaultButton text={TEAM_CONSENT_RETRY_LABEL} disabled={!!loading || busy !== undefined} onClick={() => again(consentAgain)} />
                 ) : errActs.reread && teamId ? (
                   <DefaultButton text={TEAM_REREAD_LABEL} disabled={!!loading || busy !== undefined} onClick={() => again(() => pick(teamId))} />
                 ) : undefined

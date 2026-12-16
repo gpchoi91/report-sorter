@@ -66,7 +66,7 @@ import { GroupMakeDeleteTab } from './M365GroupDelete';
 import { IMailOp } from '../services/exoRunner';
 import { clearEnrollTodoCache } from './EnrollTodoBox';
 import { useCenterRunner } from './centerRunner';
-import { CENTER_OPS_PER_JOB, withoutAppHeaders } from '../services/graphRunner';
+import { CENTER_OPS_PER_JOB, ITaskConfig, TASK_FILE, withoutAppHeaders } from '../services/graphRunner';
 import { DetailText } from './ViewBoundary';
 import { noStudentTeamIds } from '../services/noStudentGroups';
 
@@ -210,7 +210,9 @@ export function M365CenterView(props: { data: IAppData; graph: Graph; manager: b
     onProgress,
     checkHistory,
     parallel: runner ? CENTER_OPS_PER_JOB : undefined,
-    noStudentTeams: noStudentTeamIds(data.settings)
+    noStudentTeams: noStudentTeamIds(data.settings),
+    // 실행기와 같은 학생 판정으로 학생을 넣을 수 없는 팀을 막는다(앱 모양 + 실행기 설정이 더한 모양, R16C-6)
+    studentPattern: () => readJson<ITaskConfig>(graph, loc, TASK_FILE).then((t) => (t && typeof t.studentPattern === 'string' ? t.studentPattern : undefined))
   });
   /** 믿을 수 없는 기록을 따로 남기고 새로 시작 */
   const resetHistory = async (): Promise<void> => {
