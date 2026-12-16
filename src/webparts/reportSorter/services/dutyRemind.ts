@@ -1,4 +1,4 @@
-import { Graph, GraphError, friendlyError, getAllPages, isStatus } from './graph';
+import { Graph, GraphError, ICallOpts, friendlyError, getAllPages, isStatus } from './graph';
 import { offDayOf } from './holidays';
 import { homonymSentNote } from './names';
 import { openRemindList } from './remindList';
@@ -166,16 +166,33 @@ export function sameEtag(a: string | undefined, b: string | undefined): boolean 
   return !!a && !!b && norm(a) === norm(b);
 }
 
+/** 판(If-Match)을 건 쓰기의 Graph 선택: 서버가 처리했을 수도 있는 실패에 저절로 다시 보내지 않는다(R14C-1) */
+export const IF_MATCH_OPTS: ICallOpts = { noRetry: true };
+
+/** 요청이 서버에 닿아 실제로 됐는지 알 수 없는 실패(시간 초과·연결 끊김·5xx, R13C-3·R14C-1) */
+export function outcomeUnknown(e: unknown): boolean {
+  const x = (e || {}) as { status?: number; code?: string };
+  return (x.status === 0 && (x.code === 'timeout' || x.code === 'network')) || (typeof x.status === 'number' && x.status >= 500);
+}
+
 /**
  * If-Match(읽은 판)를 걸어 목록 한 줄을 고치거나 지운다(R11C-1·R12C-10). 그사이 흐름·다른 화면이 고쳤으면 412.
  * If-Match가 400으로 거절되면(판 모양을 받지 않는 환경) 걸지 않고 바로 다시 보내지 않고, 그 줄의 지금 판을 다시 읽어
  * 읽은 판과 같을 때만 걸지 않고 한 번 더 보낸다. 다르거나 판을 알 수 없으면 412처럼(건드리지 않음) 던진다.
- * 줄이 이미 없으면 다시 읽기의 404를 그대로 던진다
+ * 줄이 이미 없으면 다시 읽기의 404를 그대로 던진다.
+ * 판을 건 쓰기는 IF_MATCH_OPTS(저절로 다시 보내지 않음)로 보낸다: fn이 받은 opts를 graph.call에 넘겨야 한다. 결과를 모르는 실패
+ * (outcomeUnknown)는 그대로 던지니, 부른 쪽이 줄을 다시 읽어 판이 그대로면 '닿지 않음', 바뀌었으면 내용으로 판정한다
  */
-export async function ifMatchCall<T>(graph: Graph, itemPath: string, etag: string | undefined, fn: (headers?: Record<string, string>) => Promise<T>): Promise<T> {
+export async function ifMatchCall<T>(
+  graph: Graph,
+  itemPath: string,
+  etag: string | undefined,
+  fn: (headers?: Record<string, string>, opts?: ICallOpts) => Promise<T>
+): Promise<T> {
   if (!etag) return fn();
   try {
-    return await fn({ 'If-Match': etag });
+    // 판을 건 쓰기는 Graph가 저절로 다시 보내지 않게(R14C-1): 처리된 뒤 502·끊김이면 다시 보낸 쓰기가 자기 판 때문에 412를 받는다
+    return await fn({ 'If-Match': etag }, IF_MATCH_OPTS);
   } catch (e) {
     if (!isStatus(e, 400)) throw e;
     const cur = await graph.call<{ eTag?: string; '@odata.etag'?: string } | undefined>('GET', `${itemPath}?$select=id,eTag`);
@@ -201,13 +218,38 @@ export interface IRowNow {
   tries?: number;
   title?: string;
   message?: string;
+  to?: string;
+  notifyDate?: string;
+}
+
+/**
+ * 읽을 때의 줄 내용(R14C-2). 지우다 412가 나 다시 읽었을 때 이 내용이 그대로일 때만 새 판으로 다시 지운다:
+ * 흐름은 실패 횟수·표시(Tries·SendError)만 바꾸므로, 제목·받는 곳·알림 날·메시지가 바뀌었으면 다른 화면이 새로 고친 알림이다
+ * (오래된 화면이 더 새 알림을 지우지 않게). 준 칸만 견준다
+ */
+export interface IRowExpect {
+  title?: string;
+  to?: string;
+  notifyDate?: string;
+  message?: string;
+}
+
+/** 다시 읽은 줄의 내용이 읽을 때(x)와 같은지(R14C-2). x가 없으면 견주지 않는다 */
+export function sameContent(now: Pick<IRowNow, 'title' | 'to' | 'notifyDate' | 'message'>, x?: IRowExpect): boolean {
+  if (!x) return true;
+  if (x.title !== undefined && (now.title || '').trim() !== x.title.trim()) return false;
+  if (x.to !== undefined && (now.to || '').trim().toLowerCase() !== x.to.trim().toLowerCase()) return false;
+  if (x.notifyDate !== undefined && dayPart(now.notifyDate || '') !== dayPart(x.notifyDate)) return false;
+  if (x.message !== undefined && now.message !== undefined && now.message !== x.message) return false;
+  return true;
 }
 
 /** 한 줄의 지금 판·보냄·실패 표시를 다시 읽는다(없으면 'gone'). 다른 오류는 던진다 */
 export async function readRowNow(graph: Graph, itemPath: string): Promise<IRowNow | 'gone'> {
-  let r: { eTag?: string; '@odata.etag'?: string; fields?: { Title?: string; Message?: string; Sent?: boolean; SendError?: string; Tries?: number } } | undefined;
+  type F = { Title?: string; Message?: string; Sent?: boolean; SendError?: string; Tries?: number; ToEmail?: string; NotifyDate?: string };
+  let r: { eTag?: string; '@odata.etag'?: string; fields?: F } | undefined;
   try {
-    r = await graph.call('GET', `${itemPath}?$select=id,eTag&$expand=fields($select=Title,Message,Sent,SendError,Tries)`);
+    r = await graph.call('GET', `${itemPath}?$select=id,eTag&$expand=fields($select=Title,Message,Sent,SendError,Tries,ToEmail,NotifyDate)`);
   } catch (e) {
     if (isStatus(e, 404)) return 'gone';
     throw e;
@@ -220,7 +262,9 @@ export async function readRowNow(graph: Graph, itemPath: string): Promise<IRowNo
     failed: (f.SendError || '').trim() || undefined,
     tries: Number(f.Tries) || undefined,
     title: f.Title,
-    message: typeof f.Message === 'string' ? f.Message : undefined
+    message: typeof f.Message === 'string' ? f.Message : undefined,
+    to: f.ToEmail,
+    notifyDate: f.NotifyDate
   };
 }
 
@@ -240,19 +284,23 @@ export function rowNowState(x: Pick<IRowNow, 'sent' | 'failed' | 'tries'>): 'cla
 
 /**
  * 예약 알림 한 줄을 읽은 판(If-Match)으로 지운다(R13C-1). 412가 나면 줄을 다시 읽어
- * 흐름이 보냈으면 'sent'(보낸 기록은 남김), 아직 안 갔으면(실패 횟수만 올라감) 새 판으로 다시 지운다.
- * 다른 화면이 바꾸는 중이거나 세 번 해도 못 지우면 'kept'(아직 갈 수 있음). 판이 없으면 그냥 지운다.
- * 이미 없으면 'removed'. 412·404 밖의 오류는 던진다(다시 읽기 오류는 'kept')
+ * 흐름이 보냈으면 'sent'(보낸 기록은 남김), 아직 안 갔고 내용(expect)이 그대로면(흐름이 실패 횟수만 올림) 새 판으로 다시 지운다.
+ * 다른 화면이 바꾸는 중이거나 내용을 새로 고쳤거나(R14C-2) 세 번 해도 못 지우면 'kept'(아직 갈 수 있음). 판이 없으면 그냥 지운다.
+ * 결과를 모르는 실패(5xx·끊김·시간 초과, R14C-1)도 다시 읽어: 없으면 'removed', 판이 그대로면 닿지 않은 것이라 같은 판으로 다시 지운다.
+ * 이미 없으면 'removed'. 412·404·결과 모름 밖의 오류는 던진다(다시 읽기 오류는 'kept')
  */
-export async function cancelRow(graph: Graph, itemPath: string, etag: string | undefined): Promise<CancelResult> {
+export async function cancelRow(graph: Graph, itemPath: string, etag: string | undefined, expect?: IRowExpect): Promise<CancelResult> {
   let tag = etag;
   for (let i = 0; i < 3; i++) {
+    let unknown = false;
     try {
-      await ifMatchCall(graph, itemPath, tag, (h) => graph.call('DELETE', itemPath, undefined, h));
+      await ifMatchCall(graph, itemPath, tag, (h, o) => graph.call('DELETE', itemPath, undefined, h, undefined, undefined, o));
       return 'removed';
     } catch (e) {
       if (isStatus(e, 404)) return 'removed';
-      if (!tag || !isStatus(e, 412)) throw e;
+      if (!tag) throw e;
+      unknown = outcomeUnknown(e);
+      if (!unknown && !isStatus(e, 412)) throw e;
     }
     let now: IRowNow | 'gone';
     try {
@@ -261,9 +309,11 @@ export async function cancelRow(graph: Graph, itemPath: string, etag: string | u
       return 'kept';
     }
     if (now === 'gone') return 'removed';
+    // 결과를 모르는 실패 뒤 판이 그대로면 지우기가 닿지 않았다: 같은 판으로 한 번 더
+    if (unknown && sameEtag(now.etag, tag)) continue;
     const st = rowNowState(now);
     if (st === 'sent') return 'sent';
-    if (st === 'claimed' || !now.etag) return 'kept';
+    if (st === 'claimed' || !now.etag || !sameContent(now, expect)) return 'kept';
     tag = now.etag;
   }
   return 'kept';
@@ -771,8 +821,8 @@ export class DutyReminders {
    * 한 줄 지우기. etag를 주면 If-Match로 걸어, 읽은 뒤 흐름이 보냈거나 다른 화면이 고친 줄(412)은 지우지 않고 false(R12C-10).
    * etag가 없으면 예전처럼 그냥 지운다(방금 건 새 알림 되돌리기 등)
    */
-  public async remove(id: string, etag?: string): Promise<boolean> {
-    if (etag) return (await this.cancel(id, etag)) === 'removed';
+  public async remove(id: string, etag?: string, expect?: IRowExpect): Promise<boolean> {
+    if (etag) return (await this.cancel(id, etag, expect)) === 'removed';
     const { siteId, listId } = await this.list();
     const path = `/sites/${siteId}/lists/${listId}/items/${id}`;
     await ifMatchCall(this.graph, path, undefined, (h) => this.graph.call('DELETE', path, undefined, h));
@@ -783,9 +833,9 @@ export class DutyReminders {
    * 예약 취소(R13C-1): 읽은 판으로 지우고, 412면 다시 읽어 흐름이 보냈는지(sent)·아직 안 갔는지(새 판으로 다시 지움) 가린다.
    * 지우지 못하면 'kept'(아직 갈 수 있음). 결과로 화면이 취소한 수·그사이 간 수·취소 못 한 수를 나눠 알린다
    */
-  public async cancel(id: string, etag?: string): Promise<CancelResult> {
+  public async cancel(id: string, etag?: string, expect?: IRowExpect): Promise<CancelResult> {
     const { siteId, listId } = await this.list();
-    return cancelRow(this.graph, `/sites/${siteId}/lists/${listId}/items/${id}`, etag);
+    return cancelRow(this.graph, `/sites/${siteId}/lists/${listId}/items/${id}`, etag, expect);
   }
 
   /**

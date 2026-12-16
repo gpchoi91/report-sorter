@@ -66,6 +66,12 @@ export interface ICallOpts {
   noLockRetry?: boolean;
   /** 이 요청만 응답 기다리는 시간(ms). 없으면 limits.requestMs */
   timeoutMs?: number;
+  /**
+   * 판(If-Match)을 건 쓰기(R14C-1): 서버가 이미 처리했을 수도 있는 실패(502·503·504·연결 끊김)에 저절로 다시 보내지 않고 그대로 던진다.
+   * 다시 보내면 방금 자기가 바꾼 판 때문에 412가 나 '그사이 다른 곳이 바꿈'으로 잘못 읽힌다. 부른 쪽이 줄을 다시 읽어 판정한다.
+   * 처리 전에 거절된 응답(요청 과다 429·잠김 423·로그인 만료 401)은 그대로 다시 보낸다
+   */
+  noRetry?: boolean;
 }
 
 /**
@@ -330,12 +336,13 @@ export class Graph {
     // 네트워크가 끊겼을 때 다시 보내도 안전한 요청.
     // POST(채팅·일정 만들기)와 '이름 바꿔 저장' 업로드는 두 번 처리되면 중복이 생겨 다시 보내지 않는다
     const isPost = method.toUpperCase() === 'POST';
-    const idempotent = !isPost && url.indexOf('conflictBehavior=rename') < 0;
+    const noRetry = !!(opts && opts.noRetry);
+    const idempotent = !isPost && !noRetry && url.indexOf('conflictBehavior=rename') < 0;
     // 서버가 처리했을 수도 있는 응답(502·504)은 다시 보내도 안전한 요청만 다시
     // 엑셀 세션 열기·닫기는 다시 보내지 않는다(못 열면 세션 없이 하면 되고, 잠김 안내가 두 배로 늦어지지 않게)
     const sessionOp = /\/workbook\/(createSession|closeSession)$/.test(url.split('?')[0]);
     const retryable = (st: number): boolean =>
-      !sessionOp && (idempotent ? RETRY_STATUS.indexOf(st) >= 0 : st === 423 || st === 429 || st === 503);
+      !sessionOp && (idempotent ? RETRY_STATUS.indexOf(st) >= 0 : st === 423 || st === 429 || (st === 503 && !noRetry));
     let refreshed = false;
     const L = this.limits;
     /** 요청 과다로 기다린 시간의 합(초) */

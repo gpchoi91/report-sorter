@@ -1,7 +1,19 @@
 import { Graph, getAllPages, isStatus } from './graph';
 import { IAppConfig } from './config';
 import { findRemindList } from './remindList';
-import { CLAIM_MARK, CancelResult, SAME_DAY_LAST_MIN, cancelRow, claimedItem, ensureRemindColumns, ifMatchCall, sameDayClosed } from './dutyRemind';
+import {
+  CLAIM_MARK,
+  CancelResult,
+  SAME_DAY_LAST_MIN,
+  cancelRow,
+  claimedItem,
+  ensureRemindColumns,
+  ifMatchCall,
+  outcomeUnknown,
+  readRowNow,
+  sameDayClosed,
+  sameEtag
+} from './dutyRemind';
 import { isoDate } from './dates';
 import { QUIET_SENT_AT } from './classChange';
 
@@ -593,13 +605,20 @@ export class RemindLogStore {
     const l = await this.list();
     if (!l) return true;
     const url = `/sites/${l.siteId}/lists/${l.listId}/items/${id}`;
-    try {
-      await ifMatchCall(this.graph, url, etag, (h) => this.graph.call('DELETE', url, undefined, h));
-      return true;
-    } catch (e) {
-      if (isStatus(e, 412)) return false;
-      if (!isStatus(e, 404)) throw e;
-      return true;
+    for (let i = 0; ; i++) {
+      try {
+        await ifMatchCall(this.graph, url, etag, (h, o) => this.graph.call('DELETE', url, undefined, h, undefined, undefined, o));
+        return true;
+      } catch (e) {
+        if (isStatus(e, 412)) return false;
+        if (isStatus(e, 404)) return true;
+        // 결과를 모르는 실패(R14C-1): 다시 읽어 없으면 지운 것, 판이 그대로면 닿지 않은 것이라 한 번 더, 바뀌었으면 412처럼
+        if (!etag || !outcomeUnknown(e) || i >= 2) throw e;
+        const now = await readRowNow(this.graph, url).catch(() => undefined);
+        if (now === 'gone') return true;
+        if (!now) throw e;
+        if (!sameEtag(now.etag, etag)) return false;
+      }
     }
   }
 
@@ -607,10 +626,10 @@ export class RemindLogStore {
    * 보내기 전 예약 취소(R13C-1). 읽은 판으로 지우고, 412면 다시 읽어 흐름이 보냈으면 'sent'(보낸 기록은 남김),
    * 아직 안 갔으면(흐름이 한 번 못 보내 실패 횟수만 올림) 새 판으로 다시 지운다. 그래도 못 지우면 'kept'(아직 갈 수 있음)
    */
-  public async cancel(id: string, etag?: string): Promise<CancelResult> {
+  public async cancel(id: string, etag?: string, expect?: Pick<IRemindLogRow, 'title' | 'to' | 'notifyDate' | 'message'>): Promise<CancelResult> {
     const l = await this.list();
     if (!l) return 'removed';
-    return cancelRow(this.graph, `/sites/${l.siteId}/lists/${l.listId}/items/${id}`, etag);
+    return cancelRow(this.graph, `/sites/${l.siteId}/lists/${l.listId}/items/${id}`, etag, expect);
   }
 
   /**
@@ -622,12 +641,24 @@ export class RemindLogStore {
     if (!l) throw new Error('예약 알림 목록을 찾지 못했습니다.');
     const x = resendFields(r, now);
     const item = `/sites/${l.siteId}/lists/${l.listId}/items/${r.id}`;
-    try {
-      await ifMatchCall(this.graph, item, r.etag, (h) => this.graph.call('PATCH', `${item}/fields`, x.fields, h));
-    } catch (e) {
-      // 412: 그사이 바뀜. 404: 그사이 지워짐(판을 쥐고 있을 때만 — 다시 걸지 않음)
-      if (isStatus(e, 412) || (r.etag && isStatus(e, 404))) return { date: x.date, time: x.time, moved: x.moved, changed: true };
-      throw e;
+    const changed = { date: x.date, time: x.time, moved: x.moved, changed: true };
+    for (let i = 0; ; i++) {
+      try {
+        await ifMatchCall(this.graph, item, r.etag, (h, o) => this.graph.call('PATCH', `${item}/fields`, x.fields, h, undefined, undefined, o));
+        break;
+      } catch (e) {
+        // 412: 그사이 바뀜. 404: 그사이 지워짐(판을 쥐고 있을 때만 — 다시 걸지 않음)
+        if (isStatus(e, 412) || (r.etag && isStatus(e, 404))) return changed;
+        // 결과를 모르는 실패(R14C-1): 다시 읽어 판이 그대로면 닿지 않은 것이라 한 번 더. 판이 바뀌었고 실패 표시가 지워졌으면
+        // 내가 다시 건 것(그 뒤 흐름이 보냈어도 같음). 그 밖은 그사이 바뀐 것
+        if (!r.etag || !outcomeUnknown(e) || i >= 2) throw e;
+        const cur = await readRowNow(this.graph, item).catch(() => undefined);
+        if (!cur) throw e;
+        if (cur === 'gone') return changed;
+        if (sameEtag(cur.etag, r.etag)) continue;
+        if (!cur.failed && !claimedItem(cur)) break;
+        return changed;
+      }
     }
     return { date: x.date, time: x.time, moved: x.moved };
   }

@@ -4,7 +4,7 @@ import styles from './ReportSorter.module.scss';
 import { IAppConfig, IAppData } from '../services/config';
 import { Graph, friendlyError } from '../services/graph';
 import { refreshDigests } from '../services/todayDigest';
-import { IQueued, REMOVE_KEPT_MSG, RemindQueue } from '../services/remindQueue';
+import { IQueued, REMOVE_KEPT_SHORT, RemindQueue } from '../services/remindQueue';
 import { isoDate } from '../services/dates';
 import { dayLabel } from '../services/duty';
 import { audit } from '../services/audit';
@@ -68,10 +68,11 @@ export function RemindQueueView(props: {
       setBusy(`지우는 중... (${n + sentBefore + failed.length + 1}/${targets.length})`);
       try {
         // 412면 다시 읽어 보냈는지·아직 안 갔는지(실패 횟수만 올라감) 가린다. 안 갔으면 새 판으로 다시 지운다(R13C-1)
-        const r = await store.remove(t.id, t.etag);
+        // 읽을 때의 내용도 넘겨, 그사이 다른 화면이 새로 고친 알림은 지우지 않는다(R14C-2)
+        const r = await store.remove(t.id, t.etag, { to: t.email, notifyDate: t.date, message: t.message });
         if (r === 'removed') n++;
         else if (r === 'sent') sentBefore++;
-        else failed.push(`${t.name}(${REMOVE_KEPT_MSG})`);
+        else failed.push(`${t.name}(${REMOVE_KEPT_SHORT})`);
       } catch (e) {
         failed.push(`${t.name}(${friendlyError(e)})`);
       }
@@ -88,7 +89,9 @@ export function RemindQueueView(props: {
     const sentNote = sentBefore ? ` ${sentBefore}건은 그사이 자동 보내기가 이미 보내 지우지 않았습니다.` : '';
     setDone({
       ok: !failed.length && !sentBefore,
-      text: failed.length ? `${n}건을 지웠습니다.${sentNote} 지우지 못한 알림(아직 갈 수 있음): ${failed.join(', ')}` : `${n}건을 지웠습니다.${sentNote}`
+      text: failed.length
+        ? `${n}건을 지웠습니다.${sentNote} 지우지 못한 알림(아직 갈 수 있음): ${failed.join(', ')}. 목록을 다시 읽었으니 다시 골라 지워 주세요.`
+        : `${n}건을 지웠습니다.${sentNote}`
     });
     load();
   };

@@ -1,7 +1,7 @@
 import { IAppConfig } from './config';
 import { findRemindList } from './remindList';
 import { Graph, GraphError, isStatus } from './graph';
-import { CancelResult, cancelRow, ifMatchCall, readRowNow, rowNowState } from './dutyRemind';
+import { CancelResult, IRowExpect, cancelRow, ifMatchCall, outcomeUnknown, readRowNow, rowNowState, sameEtag } from './dutyRemind';
 import { htmlToText, noticeLines } from './today';
 import { isExamTitle } from './examProctor';
 import { QUIET_SENT_AT, gaveUp } from './remindLog';
@@ -111,8 +111,10 @@ export function toQueued(items: IRaw[], today?: string, keepSentOn?: string): IQ
 export const UPDATE_SENT_MSG = "그사이 자동 보내기가 앞 알림을 보내 고치지 않았습니다. '다시 시도'하면 새 알림으로 겁니다.";
 /** 고치려던 알림이 그사이 다른 화면에서 바뀜(아직 안 감, R13C-9) */
 export const UPDATE_CHANGED_MSG = "그사이 다른 화면에서 이 알림이 바뀌어 고치지 않았습니다(아직 가지 않았습니다). '다시 시도'해 주세요.";
-/** 지우려던 알림을 지우지 못함(아직 갈 수 있음, R13C-1) */
+/** 지우려던 알림을 지우지 못함(아직 갈 수 있음, R13C-1). 문장으로 따로 쓸 때 */
 export const REMOVE_KEPT_MSG = '그사이 바뀌어 지우지 못했습니다. 아직 갈 수 있으니 다시 지워 주세요';
+/** 같은 뜻의 괄호 안 짧은 판(R14U-3): '지우지 못한 알림(아직 갈 수 있음): 김OO(그사이 바뀜)'처럼 앞말과 겹치지 않게 */
+export const REMOVE_KEPT_SHORT = '그사이 바뀜';
 
 export class RemindQueue {
   private ref: { siteId: string; listId: string; webUrl: string } | undefined;
@@ -184,27 +186,40 @@ export class RemindQueue {
    *  - 보냄: '다시 시도하면 새 알림으로 건다'는 오류(화면은 그분을 실패로 보이고 다시 시도로 새로 건다)
    *  - 아직 안 감이고 내용(before = 읽을 때의 Message)이 그대로면(흐름이 실패 표시만 고침) 새 판으로 한 번 더 고친다
    *  - 그 밖(다른 화면이 내용을 바꿈·바꾸는 중): '그사이 바뀌어 고치지 않았다, 다시 시도해 달라'는 오류
+   * 결과를 모르는 실패(5xx·끊김·시간 초과, R14C-1)는 다시 읽어: 판이 그대로면 닿지 않은 것이라 다시 고치고, 이미 새 내용이면 고친 것으로 본다.
+   * 다시 읽지 못하면 처음 오류를 그대로 던진다
    */
   public async update(id: string, fields: Record<string, unknown>, etag?: string, before?: string): Promise<void> {
     const l = await this.list();
     if (!l) throw new Error('예약 알림 목록을 찾지 못했습니다.');
     const item = `/sites/${l.siteId}/lists/${l.listId}/items/${id}`;
     let tag = etag;
-    for (let i = 0; i < 2; i++) {
+    for (let i = 0; i < 3; i++) {
+      let unknown: unknown;
       try {
-        await ifMatchCall(this.graph, item, tag, (h) => this.graph.call('PATCH', `${item}/fields`, fields, h));
+        await ifMatchCall(this.graph, item, tag, (h, o) => this.graph.call('PATCH', `${item}/fields`, fields, h, undefined, undefined, o));
         return;
       } catch (e) {
-        if (!tag || !(isStatus(e, 412) || isStatus(e, 404))) throw e;
-        if (isStatus(e, 404)) throw new GraphError(412, UPDATE_SENT_MSG);
+        if (tag && outcomeUnknown(e)) unknown = e;
+        else {
+          if (!tag || !(isStatus(e, 412) || isStatus(e, 404))) throw e;
+          if (isStatus(e, 404)) throw new GraphError(412, UPDATE_SENT_MSG);
+        }
       }
       let now: Awaited<ReturnType<typeof readRowNow>>;
       try {
         now = await readRowNow(this.graph, item);
       } catch {
+        if (unknown) throw unknown;
         throw new GraphError(412, UPDATE_CHANGED_MSG);
       }
       if (now === 'gone') throw new GraphError(412, UPDATE_SENT_MSG);
+      if (unknown) {
+        // 판이 그대로면 고치기가 닿지 않았다: 같은 판으로 다시. 판이 바뀌었고 새 내용이 들어 있으면 내가 고친 것
+        // (그 뒤 흐름이 새 내용으로 보냈어도 고친 것)
+        if (sameEtag(now.etag, tag)) continue;
+        if (typeof fields.Message === 'string' && now.message === fields.Message && rowNowState(now) !== 'claimed') return;
+      }
       const st = rowNowState(now);
       if (st === 'sent') throw new GraphError(412, UPDATE_SENT_MSG);
       if (st === 'claimed' || !now.etag || before === undefined || (now.message || '') !== before) throw new GraphError(412, UPDATE_CHANGED_MSG);
@@ -218,10 +233,10 @@ export class RemindQueue {
    * 흐름이 보냈으면 'sent'(보낸 기록은 지우지 않음: 옛 내용은 이미 갔다), 아직 안 갔으면(실패 횟수만 올라감) 새 판으로 다시 지운다.
    * 그래도 못 지우면 'kept'(아직 갈 수 있음: 화면이 '지우지 못함'으로 알린다). 이미 없으면(흐름·다른 담당자가 먼저 지움) 'removed'
    */
-  public async remove(id: string, etag?: string): Promise<CancelResult> {
+  public async remove(id: string, etag?: string, expect?: IRowExpect): Promise<CancelResult> {
     const l = await this.list();
     if (!l) return 'removed';
-    return cancelRow(this.graph, `/sites/${l.siteId}/lists/${l.listId}/items/${id}`, etag);
+    return cancelRow(this.graph, `/sites/${l.siteId}/lists/${l.listId}/items/${id}`, etag, expect);
   }
 }
 

@@ -219,7 +219,7 @@ describe('R12C-5 시험 감독 옛 예약 바꾸기(잡기 → 새 일 → 마�
   it('ExamSender.claim: 읽은 판을 걸어 보냄 = 예 + 잡음 표시', async () => {
     const call = jest.fn(async () => undefined);
     expect(await sender(call).claim(ex({ etag: '"e,1"' }))).toBe('ok');
-    expect(call).toHaveBeenCalledWith('PATCH', '/sites/s/lists/l/items/o1/fields', { Sent: true, SendError: CLAIM_MARK }, { 'If-Match': '"e,1"' });
+    expect(call).toHaveBeenCalledWith('PATCH', '/sites/s/lists/l/items/o1/fields', { Sent: true, SendError: CLAIM_MARK }, { 'If-Match': '"e,1"' }, undefined, undefined, { noRetry: true });
   });
   it("ExamSender.claim: 412면 다시 읽어 흐름이 보냈으면 'sent'(잡지 않음)", async () => {
     const call = jest.fn(async (m: string) => {
@@ -249,7 +249,7 @@ describe('R12C-5 시험 감독 옛 예약 바꾸기(잡기 → 새 일 → 마�
   it('ExamSender.release: 원래 실패 표시·횟수로 되돌린다(13회차: 다시 읽어 아직 잡힌 줄일 때만 그 판으로)', async () => {
     const call = jest.fn(async (m: string) => (m === 'GET' ? rawExam({ Sent: true, SendError: CLAIM_MARK, Tries: 3 }, '"e,5"') : undefined));
     await sender(call as unknown as jest.Mock).release(ex({ failed: '실패 07:50', tries: 3 }));
-    expect(call).toHaveBeenCalledWith('PATCH', '/sites/s/lists/l/items/o1/fields', { Sent: false, SendError: '실패 07:50', Tries: 3 }, { 'If-Match': '"e,5"' });
+    expect(call).toHaveBeenCalledWith('PATCH', '/sites/s/lists/l/items/o1/fields', { Sent: false, SendError: '실패 07:50', Tries: 3 }, { 'If-Match': '"e,5"' }, undefined, undefined, { noRetry: true });
   });
 
   it("잡다 멈춘 줄은 '확인 필요(바꾸다 멈춤)', 다시 보내기에서 빠지고 같은 알림의 다른 줄도 막는다", () => {
@@ -308,7 +308,7 @@ describe('R12C-10 If-Match(판) 걸기', () => {
   it('DutyReminders.remove: 판을 걸고, 412면 지우지 않고 false', async () => {
     const ok = jest.fn(async () => undefined);
     expect(await duty(ok).remove('7', '"e,1"')).toBe(true);
-    expect(ok).toHaveBeenCalledWith('DELETE', '/sites/s/lists/l/items/7', undefined, { 'If-Match': '"e,1"' });
+    expect(ok).toHaveBeenCalledWith('DELETE', '/sites/s/lists/l/items/7', undefined, { 'If-Match': '"e,1"' }, undefined, undefined, { noRetry: true });
     const c412 = jest.fn(async () => {
       throw err(412);
     });
@@ -322,7 +322,7 @@ describe('R12C-10 If-Match(판) 걸기', () => {
     };
     const ok = jest.fn(async () => undefined);
     expect(await s(ok).markSentNow('7', at(9, 5), '"e,1"')).toBe(true);
-    expect(ok).toHaveBeenCalledWith('PATCH', '/sites/s/lists/l/items/7/fields', { SentAt: '2026-12-15 09:05', SendError: '', Tries: 0, Sent: true }, { 'If-Match': '"e,1"' });
+    expect(ok).toHaveBeenCalledWith('PATCH', '/sites/s/lists/l/items/7/fields', { SentAt: '2026-12-15 09:05', SendError: '', Tries: 0, Sent: true }, { 'If-Match': '"e,1"' }, undefined, undefined, { noRetry: true });
     const c412 = jest.fn(async () => {
       throw err(412);
     });
@@ -337,7 +337,7 @@ describe('R12C-10 If-Match(판) 걸기', () => {
   it('수업 변경 RemindQueue.update: 판을 걸고, 412면 고치지 않고 알 수 있는 오류', async () => {
     const ok = jest.fn(async () => undefined);
     await queue(ok).update('7', { Message: '새' }, '"e,1"');
-    expect(ok).toHaveBeenCalledWith('PATCH', '/sites/s/lists/l/items/7/fields', { Message: '새' }, { 'If-Match': '"e,1"' });
+    expect(ok).toHaveBeenCalledWith('PATCH', '/sites/s/lists/l/items/7/fields', { Message: '새' }, { 'If-Match': '"e,1"' }, undefined, undefined, { noRetry: true });
     const c412 = jest.fn(async () => {
       throw err(412);
     });

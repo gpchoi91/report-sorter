@@ -620,7 +620,8 @@ describe('화면: 취소에서 412의 두 뜻', () => {
     for (const l of ['가나 고르기', '다라 고르기']) await click(document.body.querySelector(`input[aria-label="${l}"]`) as HTMLInputElement);
     await click(button('고른 2건 취소'));
     await click(button('예약 취소하기'));
-    expect(store.cancel).toHaveBeenCalledWith('41', '"a1"');
+    // 14회차(R14C-2): 읽을 때의 줄(내용)도 넘긴다
+    expect(store.cancel).toHaveBeenCalledWith('41', '"a1"', expect.objectContaining({ id: '41' }));
     expect(store.remove).not.toHaveBeenCalled();
     expect(text()).toContain('1건을 취소했습니다.');
     expect(text()).toContain('1건은 그사이 다른 곳에서 바뀌어 취소하지 못했습니다(아직 갈 수 있음)');

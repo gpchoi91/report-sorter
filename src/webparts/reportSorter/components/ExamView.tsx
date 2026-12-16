@@ -23,7 +23,8 @@ import {
   examTitle,
   parseExamSheets
 } from '../services/examProctor';
-import { ExamSender, stuckSentNow, IExamItem, dueSoon, examChannelStopText, examTargets, replaceOldRows } from '../services/examSend';
+import { ExamSender, stuckSentNow, IExamItem, dueSoon, examChannelStopText, examRowWho, examTargets, madeNewRow, replaceOldRows } from '../services/examSend';
+import { claimedItem } from '../services/dutyRemind';
 import { dataImageTag, fitDataUrl } from '../services/chatImage';
 import { IBannerImage, announcementBody, askChannelConsent, prepareBannerImage } from '../services/enrollment';
 import { attachmentId } from '../services/teachers';
@@ -356,10 +357,17 @@ export function ExamView(props: IProps): React.ReactElement {
       const handled: string[] = [];
       /** 연결이 끊기거나 시간이 넘어 보냈는지(걸렸는지) 알 수 없는 분(R13C-3: 두 번 가지 않게 옛 예약을 되돌리지 않음) */
       const unsure: string[] = [];
-      /** 시간 초과 뒤 새 예약이 실제로 걸렸는지 다시 읽어 본다(이 날 처음 읽은 줄이 아닌, 보내기 전 같은 제목·받는 곳 줄) */
+      /**
+       * 시간 초과 뒤 새 예약이 실제로 걸렸는지 다시 읽어 본다(이 날 처음 읽은 줄이 아닌, 같은 제목·받는 곳 줄).
+       * 그사이 자동 보내기가 그 새 줄을 이미 보냈어도 걸린 것이다(R14C-3: '안 걸림'으로 보면 옛 예약을 되돌려 두 번 감)
+       */
       const knownIds = dayItems.map((x) => x.id);
       const madeNew = (title: string, to: string): (() => Promise<boolean>) => async (): Promise<boolean> =>
-        (await sender.itemsOn(date)).some((y) => knownIds.indexOf(y.id) < 0 && !y.sent && y.title === title && y.to.toLowerCase() === to.toLowerCase());
+        madeNewRow(await sender.itemsOn(date), knownIds, title, to);
+      /** 다른 화면이 같은 옛 예약을 바꾸는 중이라 이번에 하지 않은 분(R14C-1) */
+      const busyNames: string[] = [];
+      /** 받는 분 이메일 → 이름(모르면 이메일). 채널 줄은 '채널 게시'(R14U-7) */
+      const whoOf = (x: IExamItem): string => examRowWho(x, teachers);
       let channelDone = chWhen === 'none';
       if (personal !== 'none')
         for (const { p, t, shared } of targets) {
@@ -386,6 +394,10 @@ export function ExamView(props: IProps): React.ReactElement {
           stuckOld += res.unfinished + res.unreleased + res.unknown;
           if (res.unknownAct) {
             unsure.push(p.name);
+            continue;
+          }
+          if (res.busy) {
+            busyNames.push(p.name);
             continue;
           }
           if (res.raced) {
@@ -461,6 +473,7 @@ export function ExamView(props: IProps): React.ReactElement {
           warn.push(
             `채널 게시가 연결이 끊기거나 시간이 넘어 ${chWhen === 'morning' ? '예약됐는지' : '올라갔는지'} 알 수 없습니다(${friendlyError(res.error)}). 두 번 가지 않게 다시 하지 않았으니 채널과 아래 기록을 확인해 주세요.`
           );
+        else if (res.busy) busyNames.push('채널 게시');
         else if (res.raced) warn.push('그사이 자동 보내기가 채널 옛 예약을 먼저 올려, 두 번 가지 않게 이번 채널 게시는 하지 않았습니다(내용이 바뀌었으면 다시 해 주세요).');
         else warn.push(`채널 게시를 하지 못했습니다(${friendlyError(res.error)}). 채널의 이전 예약은 그대로 두었습니다.`);
         // 채널이 끝나지 않았으면 아래 '나머지 지우기'에서 채널 옛 예약을 건드리지 않는다
@@ -470,21 +483,32 @@ export function ExamView(props: IProps): React.ReactElement {
       // 읽은 판(If-Match)을 걸어, 그사이 흐름이 보낸 줄은 보낸 기록으로 남긴다(R12C-10). 채널을 못 올렸으면 채널 옛 예약은 그대로
       if (replaceOld) {
         const notRemoved: string[] = [];
-        /** 지우려 했는데 그사이 자동 보내기가 먼저 보낸 이전 예약 */
-        let sentOld = 0;
+        /** 지우려 했는데 그사이 자동 보내기가 먼저 보낸 이전 예약(받는 분 이름, R14U-7) */
+        const sentOld: string[] = [];
+        /** 다른 화면이 바꾸는 중이라 지우지 못한 이전 예약(잡힌 줄: 자동 보내기는 보내지 않음, R14C-10) */
+        const busyOld: string[] = [];
         for (const x of old) {
           if (handled.indexOf(x.id) >= 0 || (x.channel && !channelDone)) continue;
           try {
-            // 412면 다시 읽어 보냈는지·아직 안 갔는지(실패 횟수만 올라감) 가리고, 안 갔으면 새 판으로 다시 지운다(R13C-1)
-            const r = await sender.cancel(x.id, x.etag);
-            if (r === 'sent') sentOld++;
-            else if (r === 'kept') notRemoved.push(x.channel ? '채널 게시' : x.to);
+            // 412면 다시 읽어 보냈는지·아직 안 갔는지(실패 횟수만 올라감) 가리고, 안 갔고 내용이 그대로면 새 판으로 다시 지운다(R13C-1·R14C-2)
+            const r = await sender.cancel(x.id, x.etag, x);
+            if (r === 'sent') sentOld.push(whoOf(x));
+            else if (r === 'kept') {
+              const now = await sender.item(x.id).catch(() => undefined);
+              if (now && claimedItem(now)) busyOld.push(whoOf(x));
+              else notRemoved.push(whoOf(x));
+            }
           } catch {
-            notRemoved.push(x.channel ? '채널 게시' : x.to);
+            notRemoved.push(whoOf(x));
           }
         }
-        if (sentOld) warn.push(`이전 예약 ${sentOld}건은 그사이 자동 보내기가 먼저 보내 지우지 못했습니다(이번에 빠진 분께 이전 안내가 갔을 수 있으니 확인해 주세요).`);
-        if (notRemoved.length) warn.push(`이전 예약 ${notRemoved.length}건을 지우지 못했습니다(아직 갈 수 있음). 아래 예약 목록에서 지워 주세요.`);
+        if (sentOld.length)
+          warn.push(
+            `이전 예약(${sentOld.join(', ')})은 그사이 자동 보내기가 먼저 보내 지우지 못했습니다. 이번에 빠진 분께 이전 안내가 갔을 수 있으니 확인해 주세요.`
+          );
+        if (notRemoved.length) warn.push(`이전 예약(${notRemoved.join(', ')})을 지우지 못했습니다(아직 갈 수 있음). 아래 예약 목록에서 지워 주세요.`);
+        if (busyOld.length)
+          warn.push(`이전 예약(${busyOld.join(', ')})은 다른 화면이 바꾸는 중이라 지우지 않았습니다. 그 화면이 끝난 뒤 아래 기록을 확인해 주세요.`);
       }
       if (keptOld) warn.push(`새로 걸지 못한 ${keptOld}건은 이전 예약을 그대로 두었습니다.`);
       // 지금 바로 보낸 분·채널의, 흐름이 3번 실패해 멈춘 옛 예약은 '보냄'으로 바꾼다: 그대로 두면 아래 기록의 '다시 보내기'로 한 번 더 간다(R11C-6).
@@ -502,6 +526,10 @@ export function ExamView(props: IProps): React.ReactElement {
       if (unmarked) warn.push(`멈춰 있던 옛 예약 ${unmarked}건을 '보냄'으로 바꾸지 못했습니다. 아래 기록에서 그 줄은 다시 보내지 마세요(두 번 갑니다).`);
       if (stuckOld)
         warn.push(`옛 예약 ${stuckOld}건은 바꾸다 멈춰 아래 기록에 '확인 필요'로 남았습니다. 갔는지 알 수 없어 다시 보내기에서 빠지니 받는 분께 확인해 주세요.`);
+      if (busyNames.length)
+        warn.push(
+          `다른 화면이 같은 옛 예약을 바꾸는 중이라 이번에 보내거나 걸지 않은 곳(${busyNames.join(', ')}): 두 번 가지 않게 그대로 두었습니다. 그 화면이 끝난 뒤 아래 기록을 확인하고, 멈췄으면('확인 필요') 받는 분께 확인해 주세요.`
+        );
       audit('exam', personal === 'morning' ? '감독 안내 예약' : '감독 안내 보냄', n, `${date} ${examName}`);
       setResult({
         ok: !failed.length && !missing.length && !warn.length && !raced.length && !unsure.length,
