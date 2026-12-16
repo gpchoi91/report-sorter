@@ -954,8 +954,9 @@ export interface IRemindPlan {
    *  - dayGone: 이번 엑셀에 오늘 날짜가 아예 없음(R22F-1). 그날 것이 취소됐는지 다른 날 엑셀만 올렸는지 알 수 없어 표시하지 않고 알리기만
    *  - otherDay: dayGone인데 고친 엑셀이라는 근거가 없음(R23C-1: 올리기 전 목록에 그 출처의 이번 엑셀 날짜 알림이 없음 = 앞 엑셀이 오늘과
    *    이번 날짜를 함께 담지 않았음). 여러 날 결강 중 다음 날 엑셀만 올리는 평소 작업이라 경고가 아닌 참고로 알린다
-   *  - srcGone: 오늘 날짜는 이번 엑셀에 있는데 이 알림 줄의 출처(결강·시간표가 바뀐 선생님, '종류|이름')가 이번 엑셀 어느 날에도 없음
-   *    (R23F-1: 그 결강이 취소됐거나 결강을 다른 엑셀로 나눠 올림). 표시하지 않고 참고로 알리기만
+   *  - srcGone: 오늘 날짜는 이번 엑셀에 있는데 이 알림 줄의 출처(시간표가 바뀐 선생님, '변경|이름')가 이번 엑셀 어느 날에도 없음
+   *    (R23F-1: 그 변경이 취소됐거나 다른 엑셀로 나눠 올림). 수업변경 시간표만(R24C-1: 보강수업 현황은 결강 한 분에 파일 하나라 다른
+   *    결강이 없는 것이 평소 모습). 표시하지 않고 참고로 알리기만
    */
   sentPruned: { id: string; name: string; email: string; date: string; message?: string; dayGone?: boolean; otherDay?: boolean; srcGone?: string[] }[];
 }
@@ -969,8 +970,8 @@ export interface IRemindPlan {
  *   only를 주면 그 열쇠(remindKey)의 알림만(R19C-2: '못 건 알림 다시 걸기'가 덜어 내기에 실패한 알림만 다시 읽어 다시 함).
  *   sentDates = 이번 엑셀에 없는 quiet 날짜(7:20 뒤 오늘, R22F-1): 그날의 이미 간 줄만, 이번 엑셀의 출처(종류·선생님)가 어느 날이든 같으면
  *   sentPruned(dayGone)로 알린다. 아직 안 간 줄은 예전처럼 '이 엑셀에 없는 날 예전 알림'(staleReminders)이 알린다.
- *   처음 보낼 때(only 없음) quiet 날짜가 이번 엑셀에 있으면, 출처가 이번 엑셀에 통째로 없는 이미 간 줄도 sentPruned(srcGone)로 알린다(R23F-1).
- *   아직 안 간 그런 줄은 goneSourceReminders가 참고로 알린다
+ *   처음 보낼 때(only 없음) quiet 날짜가 이번 엑셀에 있으면, 출처가 이번 엑셀에 통째로 없는 이미 간 줄도 sentPruned(srcGone)로 알린다(R23F-1,
+ *   수업변경 시간표 줄만 R24C-1). 아직 안 간 그런 줄은 goneSourceReminders가 참고로 알린다
  * @param quiet 다시 보내지 않을 날짜(7:20 뒤 오늘): 있던 항목은 내용만 고치고, 없으면 보냄 = 예로 새로 적는다
  */
 export function planReminders(o: {
@@ -1057,7 +1058,8 @@ export function planReminders(o: {
       if (!m.lines.length) plan.remove.push({ id: q.id, name, email: q.email, date: q.date });
       else plan.update.push({ id: q.id, name, email: q.email, date: q.date, fields: mergedFields(name, q.date, o.sender, q, m.lines, [], o.link), pruned: true });
     });
-    // R23F-1: 오늘(quiet) 날짜는 이번 엑셀에 있는데 이미 간 줄의 출처가 이번 엑셀에 통째로 없음(그 결강 취소, 또는 결강을 다른 엑셀로 나눠 올림).
+    // R23F-1: 오늘(quiet) 날짜는 이번 엑셀에 있는데 이미 간 줄의 출처가 이번 엑셀에 통째로 없음(그 변경 취소, 또는 다른 엑셀로 나눠 올림).
+    // R24C-1: 수업변경 시간표 줄만(goneSourceKeys). 보강수업 현황은 결강 한 분에 파일 하나라 다른 결강이 없는 것이 평소 모습.
     // 가릴 수 없어 지우거나 고치거나 표시하지 않고 알리기만(쓰기 없음). 이번 채팅을 받는 분(touched)도 이번 채팅에는 그 수업이 적히지 않는다.
     // 다시 걸기(only)는 다시 하지 않는다(앞 결과의 줄을 이어 붙임). 위에서 이미 알린 줄은 한 번만
     if (!o.prune.only) {
@@ -1074,17 +1076,26 @@ export function planReminders(o: {
 }
 
 /**
+ * '이번 엑셀에 없는 출처'를 세는 종류: 수업변경 시간표('변경')만(R24C-1). 보강수업 현황은 제목에서 결강 선생님을 한 분만 읽고 첫 보강 시트만
+ * 쓰므로(parseCover·parseChangeWorkbook) 결강 선생님 한 분에 파일 하나다. 결강마다 따로 올리는 평소 작업에서 다른 결강이 이번 엑셀에
+ * 없는 것은 늘 그런 것이라 취소의 근거가 아니다(그 결강의 취소는 같은 선생님 파일을 다시 올릴 때 덜어 내기·dayGone·stale이 다룬다)
+ */
+export const GONE_SOURCE_KIND = '변경';
+
+/**
  * 줄(lines) 가운데 출처('종류|이름')를 아는데 그 출처가 이번 엑셀(sources) 어느 날에도 없는 것의 출처 목록(R23F-1).
- * 이번 엑셀이 다루는 종류(보강 형식 = 보강, 수업변경 형식 = 변경)만 본다: 보강 엑셀을 올렸다고 수업변경 엑셀에서 온 줄을 '없음'으로 세지 않게.
+ * 수업변경 시간표 줄('변경|…')만, 이번 엑셀이 수업변경 시간표일 때만 센다(R24C-1, GONE_SOURCE_KIND). 보강 엑셀을 올렸다고 수업변경 엑셀에서 온
+ * 줄을, 수업변경 엑셀을 올렸다고 보강 엑셀에서 온 줄을 '없음'으로 세지 않는다.
  * (취소) 표시가 붙은 줄은 출처를 읽지 않으므로(lineSource) 세지 않는다
  */
 export function goneSourceKeys(lines: string[], recipient: string, sources: string[]): string[] {
   const anyDay = sources.map((s) => s.slice(s.indexOf('|') + 1));
-  const kinds = anyDay.map((s) => s.split('|')[0]);
+  const kindOf = (s: string): string => s.split('|')[0];
+  if (!anyDay.some((s) => kindOf(s) === GONE_SOURCE_KIND)) return [];
   const out: string[] = [];
   lines.forEach((l) => {
     const s = lineSource(l, recipient);
-    if (!s || anyDay.indexOf(s) >= 0 || kinds.indexOf(s.split('|')[0]) < 0 || out.indexOf(s) >= 0) return;
+    if (!s || kindOf(s) !== GONE_SOURCE_KIND || anyDay.indexOf(s) >= 0 || out.indexOf(s) >= 0) return;
     out.push(s);
   });
   return out;
@@ -1137,29 +1148,65 @@ export function staleReminders(queued: IQueuedRemind[], changes: IChange[], days
 }
 
 /**
- * 이번 엑셀에 없는 결강의 아직 안 간 예약 알림(R23F-1): 이번 엑셀 날짜(from부터)의 알림인데 출처를 아는 줄의 출처가 이번 엑셀 어느 날에도
- * 없는 것(같은 종류만, goneSourceKeys). 그 결강이 취소됐으면 그대로 두면 그날 아침 그 줄이 간다. 결강을 다른 엑셀로 나눠 올렸을 수도 있어
- * 자동으로 지우지 않고 확인 창·결과에서 참고로 알리기만 한다(이 엑셀에 없는 날은 staleReminders)
+ * 이번 엑셀에 없는 수업변경 시간표 변경의 아직 안 간 예약 알림(R23F-1, R24C-1: 수업변경 시간표만): 이번 엑셀 날짜(from부터)의 알림인데 출처를
+ * 아는 줄의 출처가 이번 엑셀 어느 날에도 없는 것(goneSourceKeys). 그 변경이 취소됐으면 그대로 두면 그날 아침 그 줄이 간다. 다른 엑셀로 나눠
+ * 올렸을 수도 있어 자동으로 지우지 않고 확인 창·결과에서 참고로 알리기만 한다(이 엑셀에 없는 날은 staleReminders).
+ * mixed = 그 알림에 다른 출처(또는 출처를 모르는) 줄도 함께 있음(R24U-2): 예약 목록의 지우기는 알림 한 건을 통째로 지워 그 줄도 가지 않으므로
+ * '지워 주세요'로 안내하지 않는다
  */
-export function goneSourceReminders(queued: IQueuedRemind[], changes: IChange[], from: string): { id: string; name: string; email: string; date: string; from: string[] }[] {
+export function goneSourceReminders(
+  queued: IQueuedRemind[],
+  changes: IChange[],
+  from: string
+): { id: string; name: string; email: string; date: string; from: string[]; mixed?: boolean }[] {
   const dates = changeDates(changes).filter((d) => d >= from);
   const sources = changeSources(changes);
   if (!dates.length || !sources.length) return [];
-  const out: { id: string; name: string; email: string; date: string; from: string[] }[] = [];
+  const out: { id: string; name: string; email: string; date: string; from: string[]; mixed?: boolean }[] = [];
   queued
     .filter((q) => !q.gaveUp && !q.sent && dates.indexOf(q.date) >= 0)
     .forEach((q) => {
       const keys = goneSourceKeys(q.lines, q.name || '', sources);
-      if (keys.length) out.push({ id: q.id, name: q.name || q.email, email: q.email, date: q.date, from: keys });
+      if (!keys.length) return;
+      const mixed = q.lines.some((l) => {
+        const s = lineSource(l, q.name || '');
+        return !s || keys.indexOf(s) < 0;
+      });
+      out.push({ id: q.id, name: q.name || q.email, email: q.email, date: q.date, from: keys, ...(mixed ? { mixed } : {}) });
     });
   return out;
 }
 
-/** goneSourceReminders 결과 글(확인 창·결과 막대): '이번 엑셀에 없는 결강(…)이 적힌 예약 알림 n건(…)은 그날 아침 그대로 갑니다. …' */
-export function goneSourceRemindText(list: { name: string; date: string; from: string[] }[]): string {
-  const keys: string[] = [];
-  list.forEach((x) => x.from.forEach((k) => keys.indexOf(k) < 0 && keys.push(k)));
-  return `이번 엑셀에 없는 ${goneSourceText(keys)}이 적힌 예약 알림 ${list.length}건(${staleExamples(list)})은 그날 아침 그대로 갑니다. 그 ${goneSourceKind(keys)}이 취소됐으면 '📬 예약된 당일 알림'에서 지워 주세요.`;
+/** 다른 엑셀로 나눠 올린 것이면 할 일이 아님(R23F-1 참고 줄 끝. remindQueue SPLIT_OK_MSG와 같은 글) */
+export const SPLIT_OK_TEXT = '다른 엑셀로 나눠 올린 것이면 그대로 두셔도 됩니다.';
+
+/**
+ * goneSourceReminders 결과 글(확인 창·결과 막대): '이번 엑셀에 없는 수업 변경(…)이 적힌 예약 알림 n건(…)은 그날 아침 그대로 갑니다. …'.
+ * 다른 수업 안내도 함께 적힌 알림(mixed, R24U-2)은 따로 묶어 지우지 말고 직접 알리라고 한다. 끝에 나눠 올린 것이면 그대로(R24C-1, 7:20 뒤 글과 같은 수위)
+ */
+export function goneSourceRemindText(list: { name: string; date: string; from: string[]; mixed?: boolean }[]): string {
+  const keysOf = (g: { from: string[] }[]): string[] => {
+    const keys: string[] = [];
+    g.forEach((x) => x.from.forEach((k) => keys.indexOf(k) < 0 && keys.push(k)));
+    return keys;
+  };
+  const only = list.filter((x) => !x.mixed);
+  const mixed = list.filter((x) => x.mixed);
+  const parts: string[] = [];
+  if (only.length) {
+    const k = keysOf(only);
+    parts.push(
+      `이번 엑셀에 없는 ${goneSourceText(k)}이 적힌 예약 알림 ${only.length}건(${staleExamples(only)})은 그날 아침 그대로 갑니다. 그 ${goneSourceKind(k)}이 취소됐으면 '📬 예약된 당일 알림'에서 지워 주세요.`
+    );
+  }
+  if (mixed.length) {
+    const k = keysOf(mixed);
+    parts.push(
+      `이번 엑셀에 없는 ${goneSourceText(k)}이 다른 수업 안내와 함께 적힌 예약 알림 ${mixed.length}건(${staleExamples(mixed)})${only.length ? '도' : '은'} 그날 아침 그대로 갑니다. 지우면 그 알림의 다른 수업 안내도 가지 않으니, 그 ${goneSourceKind(k)}이 취소됐으면 지우지 말고 그분께 직접 알려 주세요.`
+    );
+  }
+  if (parts.length) parts.push(SPLIT_OK_TEXT);
+  return parts.join(' ');
 }
 
 /** '12/10 박하나, 12/11 김철수' (셋까지, 더 있으면 ' 등') */
@@ -1244,8 +1291,9 @@ export function lateToday(at: Date): string | undefined {
  * sentPruned = 오늘 수업이 이번 엑셀에서 빠졌는데 오늘 알림이나 앞서 보낸 채팅으로 이미 안내받은 분(7:20 뒤, R21C-1).
  *   그분이 다른 날 수업 때문에 이번 채팅을 받더라도 그 채팅에는 빠진 오늘 수업이 적히지 않으니 직접 알려야 한다(R22C-1·R22U-2).
  *   dayGone = 이번 엑셀에 오늘 날짜가 아예 없음(R22F-1: 취소인지 알 수 없어 '취소됐으면'). otherDay = 고친 엑셀이라는 근거가 없음(R23C-1:
- *   다음 날 엑셀만 올린 것이면 그대로 둬도 된다고 덧붙임). srcGone = 이번 엑셀에 없는 결강의 이미 간 줄(R23F-1).
- * goneSrc = 이번 엑셀에 없는 결강의 아직 안 간 예약 알림(R23F-1, goneSourceReminders: 그대로 가니 취소됐으면 지워 달라고)
+ *   다음 날 엑셀만 올린 것이면 그대로 둬도 된다고 덧붙임). srcGone = 이번 엑셀에 없는 수업 변경의 이미 간 줄(R23F-1, 수업변경 시간표만 R24C-1).
+ * goneSrc = 이번 엑셀에 없는 수업변경 시간표 변경의 아직 안 간 예약 알림(R23F-1·R24C-1, goneSourceReminders: 그대로 가니 취소됐으면 지워 달라고,
+ *   다른 수업 안내도 적힌 알림은 지우지 말고 직접 알려 달라고 R24U-2)
  */
 export function sendConfirmText(o: {
   n: number;
@@ -1257,7 +1305,7 @@ export function sendConfirmText(o: {
   same?: number;
   stale?: { name: string; date: string }[];
   sentPruned?: { name: string; dayGone?: boolean; otherDay?: boolean; srcGone?: string[] }[];
-  goneSrc?: { name: string; date: string; from: string[] }[];
+  goneSrc?: { name: string; date: string; from: string[]; mixed?: boolean }[];
   todaySkipped: boolean;
 }): string {
   const lines = [
@@ -1301,12 +1349,12 @@ export function sendConfirmText(o: {
     );
   }
   if (src.length) {
-    // R23F-1: 오늘 날짜는 있는데 그 결강이 이번 엑셀에 통째로 없음(취소, 또는 다른 엑셀로 나눠 올림)
+    // R23F-1: 오늘 날짜는 있는데 그 수업 변경이 이번 엑셀에 통째로 없음(취소, 또는 다른 엑셀로 나눠 올림. 수업변경 시간표만 R24C-1)
     const keys: string[] = [];
     src.forEach((x) => (x.srcGone || []).forEach((k) => keys.indexOf(k) < 0 && keys.push(k)));
     const w = who(src);
     lines.push(
-      `• 이번 엑셀에 없는 ${goneSourceText(keys)}의 오늘 수업 변경을 오늘 알림이나 앞서 보낸 채팅으로 이미 안내받은 ${w.n}명(${w.ex})께는 그 ${goneSourceKind(keys)}이 취소됐으면 직접 알려야 합니다. 다른 엑셀로 나눠 올린 것이면 그대로 두셔도 됩니다.`
+      `• 이번 엑셀에 없는 ${goneSourceText(keys)}의 오늘 수업 변경을 오늘 알림이나 앞서 보낸 채팅으로 이미 안내받은 ${w.n}명(${w.ex})께는 그 ${goneSourceKind(keys)}이 취소됐으면 직접 알려야 합니다. ${SPLIT_OK_TEXT}`
     );
   }
   return lines.join('\n');

@@ -215,8 +215,8 @@ export function ClassChangeView(props: IProps): React.ReactElement {
         url?: string;
         /** 이 엑셀에 없는 날의 예전 알림(3회차 C2: 지우지 않고 알리기만) */
         stale?: { name: string; date: string }[];
-        /** 이번 엑셀에 없는 결강의 아직 안 간 예약 알림(R23F-1: 지우지 않고 참고로 알리기만) */
-        goneSrc?: { name: string; date: string; from: string[] }[];
+        /** 이번 엑셀에 없는 수업변경 시간표 변경의 아직 안 간 예약 알림(R23F-1·R24C-1: 지우지 않고 참고로 알리기만) */
+        goneSrc?: { name: string; date: string; from: string[]; mixed?: boolean }[];
         /** 못 건 알림(받는 분·날짜와 짧은 까닭). 까닭별로 묶어 보인다(R18U-1) */
         failed?: IFailedRemind[];
         /** 이번 엑셀에서 빠져 지우려 했지만 지우지 못한 알림(까닭별, R14U-3: '못 건 알림'과 따로, R15U-4) */
@@ -528,7 +528,7 @@ export function ClassChangeView(props: IProps): React.ReactElement {
       };
       leftFailed.push(...left.gone.map((k) => ({ who: whoOf(k), cause: PRUNE_GONE_MSG, retry: false, key: k })));
       // R21C-1: 오늘 수업이 이번 엑셀에서 빠진 분이 그 수업을 이미 안내받음(7:20 뒤). 지우지 않고 '그분께 직접 알려 주세요'로(다시 걸기도 같은 글)
-      // R23C-1·R23F-1: 다른 날 엑셀일 수 있는 줄·이번 엑셀에 없는 결강의 줄은 참고(경고 아님)로
+      // R23C-1·R23F-1: 다른 날 엑셀일 수 있는 줄·이번 엑셀에 없는 수업 변경의 줄은 참고(경고 아님)로
       const sentToday = plan.sentPruned.map((x) => sentTodayFail(`${x.name} ${dateLabel(x.date)}`, remindKey(x.email, x.date), x));
       leftFailed.push(...sentToday);
       /** R22C-2: 빠진 줄에 (취소) 표시를 붙일 이미 간 알림(메시지만 고침) */
@@ -715,7 +715,7 @@ export function ClassChangeView(props: IProps): React.ReactElement {
     let replaced = 0;
     let same = 0;
     let stale: { name: string; date: string }[] = [];
-    let goneSrc: { name: string; date: string; from: string[] }[] = [];
+    let goneSrc: { name: string; date: string; from: string[]; mixed?: boolean }[] = [];
     let sentPruned: IRemindPlan['sentPruned'] = [];
     if (remind && !retry) {
       const queued = await readQueued(at);
