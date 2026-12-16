@@ -6,6 +6,7 @@ import { IMyName, findSameName, homonymBases, mineOf, myNames } from './names';
 import { DUTY_KINDS, IDutyDay, IMyDuty, splitKey } from './duty';
 import { isoDate } from './dates';
 import { offDayOf } from './holidays';
+import { CANCEL_MARK, CANCEL_NOTE, isCancelledLine, uncancelled } from './classChange';
 
 /**
  * 처음 화면 '오늘 한눈에': 오늘(주말·공휴일이면 다음 평일) 내 수업, 수업 변경 알림, 당번.
@@ -110,6 +111,9 @@ export function htmlToText(html: string): string {
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 }
+
+/** (취소) 표시(R22C-2). 수업 변경 쪽(classChange)에 두고 여기서도 쓴다 */
+export { CANCEL_MARK, CANCEL_NOTE, isCancelledLine, uncancelled };
 
 /** 당일 알림 글에서 바뀐 수업 줄('· …')만. 그런 줄이 없으면 머리말·꼬리말을 뺀 나머지 */
 export function noticeLines(text: string): string[] {
