@@ -262,9 +262,13 @@ export function runnerRefusedText(m: string): string {
   if (/domain (use )?unreadable/.test(why)) return '실행기가 이 도메인을 확인하지 못해 만들지 않았습니다. 잠시 뒤 다시 해 주세요.';
   if (/bad userPrincipalName/.test(why)) return '실행기가 막았습니다: 계정 주소 모양이 맞지 않습니다(영문 소문자·숫자·._-만).';
   if (/app admin or manager/.test(why)) return '실행기가 막았습니다: 앱 관리자·담당자 계정은 대신 바꾸지 않습니다.';
-  if (/students may not join/.test(why)) return "실행기가 막았습니다: 학생을 넣을 수 없는 팀입니다(학교 전체 팀과 관리 › 파일·연결 '학생을 넣을 수 없는 팀'에 적은 팀).";
+  // 15회차 R15U-8: 목록에는 팀이 아닌 그룹도 넣을 수 있고, 목록을 못 읽으면 팀인지 모르는 그룹도 막으므로 그만큼만 말한다
+  if (/students may not join/.test(why))
+    return "실행기가 막았습니다: 학생을 넣을 수 없는 팀·그룹입니다(학교 전체 팀, ⚙️ 관리 › 파일·연결 '학생을 넣을 수 없는 팀'에 적은 팀·그룹, 권한 명단 보호값의 목록).";
   if (/no-student team list unreadable/.test(why))
-    return "실행기가 '학생을 넣을 수 없는 팀' 목록(설정 파일)을 읽지 못해 학생 계정을 팀에 넣지 않았습니다(메일 그룹은 그대로 넣음). 잠시 뒤 다시 해 주세요.";
+    return "실행기가 '학생을 넣을 수 없는 팀' 목록(설정 파일)을 읽지 못해, 팀(또는 팀인지 알 수 없는 그룹)에는 학생 계정을 넣지 않았습니다. 팀이 아닌 메일 그룹에는 그대로 넣습니다. 잠시 뒤 다시 해 주세요. 계속 그러면 관리자에게 ⚙️ 관리 › 파일·연결의 설정 파일(편의 기능 설정.json)을 확인해 달라고 하세요.";
+  if (/protected no-student list unreadable/.test(why))
+    return "실행기가 권한 명단(보호값)의 '학생을 넣을 수 없는 팀' 목록을 읽지 못해, 팀(또는 팀인지 알 수 없는 그룹)에는 학생 계정을 넣지 않았습니다. 팀이 아닌 메일 그룹에는 그대로 넣습니다. 잠시 뒤 다시 해 주세요. 계속 그러면 관리자에게 ⚙️ 관리 › 담당자·권한의 권한 명단을 확인해 달라고 하세요.";
   if (/member unreadable/.test(why)) return '실행기가 넣을 계정을 읽지 못해 넣지 않았습니다. 잠시 뒤 다시 해 주세요.';
   if (/not found/.test(why)) return '계정이나 그룹을 찾지 못했습니다(그사이 지워졌을 수 있음).';
   return `실행기가 막았습니다: ${why}`;

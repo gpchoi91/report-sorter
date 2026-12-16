@@ -171,7 +171,7 @@ export function EnrollTab(p: IProps): React.ReactElement {
   };
   /** 막은 날을 표시 파일에 남기지 못함(쓰기 권한 없음·저장 실패) */
   const [blockSaveErr, setBlockSaveErr] = React.useState(false);
-  // 실행기 설정의 학생 계정 모양(별칭을 믿는 기준을 실행기와 같게). 못 읽으면 기본 모양
+  // 실행기와 같은 학생 계정 판정(앱 모양 + 실행기 설정이 더한 모양, R15C-7). 설정을 못 읽으면 앱 모양만
   const [studentPattern, setStudentPattern] = React.useState<string | undefined>();
   React.useEffect(() => {
     let live = true;

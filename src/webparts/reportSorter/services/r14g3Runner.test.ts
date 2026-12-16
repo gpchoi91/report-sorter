@@ -142,7 +142,8 @@ describe('R14C-5 설정 파일 금지 목록을 못 읽으면 그 실행 동안 
     expect(SCRIPT).toContain('createdDateTime,resourceProvisioningOptions');
     const t = runnerRefusedText('runner refused: no-student team list unreadable');
     expect(t).toContain("'학생을 넣을 수 없는 팀' 목록(설정 파일)을 읽지 못해");
-    expect(t).toContain('메일 그룹은 그대로');
+    // 15회차 R15U-8: 팀(또는 팀인지 모르는 그룹)만 막고 팀이 아닌 메일 그룹에는 넣음
+    expect(t).toContain('팀이 아닌 메일 그룹에는 그대로 넣습니다');
   });
 });
 
@@ -173,10 +174,10 @@ describe('R14C-6 앱과 실행기의 학생 판정이 같은 규칙', () => {
   });
 });
 
-describe('R14F-3 실행 프로그램 v26', () => {
-  it('운영에 나간 적 없는 v25 대신 v26(개발 중 준비한 v25도 앱이 새 버전으로 알아봄)', () => {
-    expect(GRAPH_RUNBOOK_VERSION).toBe(26);
-    expect(SCRIPT).toContain('RS_RUNBOOK_VERSION=26');
+describe('R14F-3 실행 프로그램 v26(15회차에 v27)', () => {
+  it('운영에 나간 적 없는 v25 대신 v26, 15회차 R15C-7·R15C-6에서 v27(개발 중 준비한 v25·v26도 앱이 새 버전으로 알아봄)', () => {
+    expect(GRAPH_RUNBOOK_VERSION).toBe(27);
+    expect(SCRIPT).toContain('RS_RUNBOOK_VERSION=27');
     // runbook 글은 ASCII(PowerShell 5.1)
     expect(SCRIPT.split('').every((c) => c.charCodeAt(0) < 128)).toBe(true);
   });

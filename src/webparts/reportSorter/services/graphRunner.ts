@@ -2,6 +2,7 @@ import { CENTER_FOLDER } from './centerFolder';
 import { hasKorean, withDetail } from './errorDetail';
 import { ARM, AUTOMATION_API, IRunnerConfig, IRunnerDeps, armBase, bufText, newJobId } from './exoRunner';
 import { GRAPH_RUNBOOK_NAME, GRAPH_RUNBOOK_VERSION, graphRunbookScript } from './graphRunbook';
+import { STUDENT_UPN_RE } from './noStudentGroups';
 
 /**
  * 실행기 자동 작업(2026-12-12 사용자 요청): 메일 그룹 실행기와 같은 Azure Automation 계정에 runbook을 하나 더(rs-graph-tasks) 두고
@@ -21,7 +22,8 @@ import { GRAPH_RUNBOOK_NAME, GRAPH_RUNBOOK_VERSION, graphRunbookScript } from '.
 export const TASK_VARIABLE = 'RsTaskConfig';
 export const TASK_FILE = `${CENTER_FOLDER}/실행기 자동 작업.json`;
 export const resultFile = (task: TaskKey): string => `${CENTER_FOLDER}/실행기 결과 - ${task}.json`;
-export const DEFAULT_STUDENT_PATTERN = '^(?:\\d{2}_)?\\d{3,5}@';
+/** 실행기 설정 studentPattern의 기본값 = 앱 학생 모양(noStudentGroups.STUDENT_UPN_RE 하나에서, 15회차 R15C-7). 실행기는 이 값과 상관없이 앱 모양을 늘 학생으로 본다 */
+export const DEFAULT_STUDENT_PATTERN = STUDENT_UPN_RE.source;
 /** Microsoft Graph 앱 */
 export const GRAPH_APP_ID = '00000003-0000-0000-c000-000000000000';
 /** Office 365 SharePoint Online 앱 */

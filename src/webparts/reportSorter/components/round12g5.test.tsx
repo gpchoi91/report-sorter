@@ -331,7 +331,7 @@ describe('문서(12회차 g5)', () => {
     expect(readme).toContain('**`TeamMember.ReadWrite.All`**');
     expect(readme.indexOf('⓪-2 Entra 권한')).toBeLessThan(readme.indexOf('1. **버전 숫자 맞추기**'));
     const yml = readRoot('.github/workflows/release.yml');
-    expect(yml.split('TeamMember.ReadWrite.All').length - 1).toBe(2); // 맨 위 주석과 실행 요약
+    expect(yml.split('TeamMember.ReadWrite.All').length - 1).toBe(4); // 맨 위 주석과 실행 요약(15회차 R15F-7: 각각 ⓪-1 상태 칸 확인·⓪-2 동의)
     expect(readSrc('components/AdminGuide.tsx')).toContain('<b>TeamMember.ReadWrite.All</b>(관리자 동의 필요)');
     const rec = handoverFacts({ rootFolder: '보고서', dataFolder: 'D', appRootFolder: 'R' }).find((f) => f.label === '운영 배포 기록(확인 줄)')!;
     // 13회차 R13F-1: 두 권한·점검 표 확인까지 적음(14회차: 점검 표 이름 '✅ 이 계정에 있음'·Entra 상태 칸)

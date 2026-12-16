@@ -76,7 +76,8 @@ describe('R13F-1 관리자 동의: 창이 받는 권한 모두', () => {
 describe('R13F-2 학생을 넣을 수 없는 팀 첫 등록(③-2)', () => {
   it('운영 배포 순서 ③ 뒤, 체크리스트·README·release·인수인계 기록에', () => {
     expect(DEPLOY_ORDER).toContain(NO_STUDENT_FIRST_NOTE);
-    expect(DEPLOY_ORDER.indexOf('③-2')).toBeGreaterThan(DEPLOY_ORDER.indexOf('③ Teams를 완전히 닫았다'));
+    // 15회차 R15F-7: ⓪-1·⓪-2가 ‘③-2를 먼저’라고 앞에서 가리키므로 ③-2 글 머리로 찾음
+    expect(DEPLOY_ORDER.indexOf('③-2 (학생을 넣을 수 없는 팀 첫 등록')).toBeGreaterThan(DEPLOY_ORDER.indexOf('③ Teams를 완전히 닫았다'));
     for (const w of ['‘수업’ 형식', '배포 전에', '🚫 학생을 넣을 수 없는 팀', '대진고등학교', '코드가 늘 막']) expect(NO_STUDENT_FIRST_NOTE).toContain(w);
     expect(readRoot('README.md')).toContain('**③-2 학생을 넣을 수 없는 팀 첫 등록**');
     const yml = readRoot('.github/workflows/release.yml');
@@ -102,7 +103,8 @@ describe('R13F-3 되돌리기 요약·안내', () => {
     expect(i).toBeGreaterThan(0);
     const mainPart = yml.slice(i, e);
     const backPart = yml.slice(e, end);
-    expect(mainPart).toContain('실행기 v26');
+    // 15회차 R15F-2: 실행기 줄(rb_line)은 실행기 버전이 바뀔 때만 다시 준비하기를 찍음
+    expect(mainPart).toContain('echo "$rb_line"');
     expect(mainPart).toContain('운영 확인(바깥 링크)');
     expect(backPart).not.toContain('실행기 v2');
     expect(backPart).toContain("'자동 작업 다시 준비하기'는 누르지 않습니다");

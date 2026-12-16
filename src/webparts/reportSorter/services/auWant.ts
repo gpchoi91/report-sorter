@@ -3,7 +3,7 @@ import { IAppData } from './config';
 import { IStoreLocation, readJson, updateJson } from './store';
 import { CENTER_FOLDER } from './centerFolder';
 import { AU_WANT_FILE } from './graphRunbook';
-import { DEFAULT_STUDENT_PATTERN } from './graphRunner';
+import { STUDENT_UPN_RE } from './noStudentGroups';
 import { AU_SCOPES, IClassWant, IGraphLike, ROLES } from './classPassword';
 
 /**
@@ -64,18 +64,26 @@ export async function syncAuWant(
 
 // ---------------------------------------------------------------- 넣어도 되는 학생 거르기(수동 맞추기 = 실행기 Plan-Au와 같은 규칙)
 
-/** 실행기 기본 학생 계정 모양(graphRunner.DEFAULT_STUDENT_PATTERN과 같음, 시험으로 확인) */
-export const DEFAULT_AU_STUDENT_RE = /^(?:\d{2}_)?\d{3,5}@/i;
+/** 학생 계정 모양(noStudentGroups.STUDENT_UPN_RE 하나에서 만듦, 15회차 R15C-7). PowerShell -match처럼 대소문자를 가리지 않는다 */
+// eslint-disable-next-line @rushstack/security/no-unsafe-regexp -- 코드에 박은 상수(STUDENT_UPN_RE)에 대소문자 무시만 더함
+export const DEFAULT_AU_STUDENT_RE = new RegExp(STUDENT_UPN_RE.source, 'i');
 
-/** 실행기와 같은 학생 계정 모양(실행기 설정의 studentPattern, 없거나 잘못되면 기본 모양). PowerShell -match처럼 대소문자를 가리지 않는다 */
+/**
+ * 실행기(Is-Student-Upn)와 같은 학생 계정 판정: 앱 모양(STUDENT_UPN_RE)은 늘 학생이고, 실행기 설정의 studentPattern은 학생으로 볼 모양을
+ * 더할 뿐이다(좁히지 않음, 잘못된 모양이면 무시. 15회차 R15C-7 — 예전에는 studentPattern이 있으면 그것만 봐서 학생 모양이 바뀌면 어긋났음)
+ */
 export function auStudentRe(pattern?: string): RegExp {
   const p = String(pattern || '').trim();
-  if (p && p !== DEFAULT_STUDENT_PATTERN) {
+  if (p && p !== STUDENT_UPN_RE.source) {
     try {
+      // 그 모양만으로 맞는 정규식인지 먼저 본다(실행기도 그 모양만 -match에 넣어 봄)
       // eslint-disable-next-line @rushstack/security/no-unsafe-regexp -- 관리자가 실행기 설정에 정한 모양을 실행기(PowerShell)와 똑같이 쓴다
-      return new RegExp(p, 'i');
+      new RegExp(p).test('');
+      // 앱 모양에 '또는'으로 붙인다(앱 모양에는 잡는 괄호가 없어 뒤 모양의 \1 번호가 그대로)
+      // eslint-disable-next-line @rushstack/security/no-unsafe-regexp -- 위와 같은 모양
+      return new RegExp(`(?:${STUDENT_UPN_RE.source})|(?:${p})`, 'i');
     } catch {
-      /* 잘못된 모양이면 기본 */
+      /* 잘못된 모양이면 앱 모양만 */
     }
   }
   return DEFAULT_AU_STUDENT_RE;
