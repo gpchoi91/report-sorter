@@ -58,6 +58,7 @@ import {
   taskConfigProblems,
   taskErrorText,
   waitTaskJob,
+  withFileStudentPattern,
   writeTaskVariable
 } from '../services/graphRunner';
 import { GRAPH_RUNBOOK_VERSION } from '../services/graphRunbook';
@@ -299,7 +300,9 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
 
   /** 저장할 값(폴더·관리자·학사력 주소·보호 계정은 지금 값으로) */
   /** runbookVersion: 실제로 올린(권한까지 준) 실행 프로그램 버전. 저장만 할 때는 예전 값을 그대로 */
-  const build = async (base: ITaskConfig, runbookVersion: number | undefined): Promise<ITaskConfig> => {
+  const build = async (drafted: ITaskConfig, runbookVersion: number | undefined): Promise<ITaskConfig> => {
+    // studentPattern은 파일에서 고치므로 누를 때마다 파일 값을 다시 읽는다(고친 뒤 '새로 고치기' 없이 다시 눌러도 되게, R17U-3)
+    const base = await withFileStudentPattern(drafted, () => readJson<ITaskConfig>(graph, data.settingsLoc, TASK_FILE));
     let protect: string[];
     try {
       protect = await azurePeople();

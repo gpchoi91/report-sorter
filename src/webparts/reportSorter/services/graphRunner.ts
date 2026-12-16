@@ -24,8 +24,11 @@ export const TASK_FILE = `${CENTER_FOLDER}/실행기 자동 작업.json`;
 export const resultFile = (task: TaskKey): string => `${CENTER_FOLDER}/실행기 결과 - ${task}.json`;
 /** 실행기 설정 studentPattern의 기본값 = 앱 학생 모양(noStudentGroups.STUDENT_UPN_RE 하나에서, 15회차 R15C-7). 실행기는 이 값과 상관없이 앱 모양을 늘 학생으로 본다 */
 export const DEFAULT_STUDENT_PATTERN = STUDENT_UPN_RE.source;
-/** studentPattern을 쓸 수 없을 때 고치는 곳(화면에 칸이 없어 파일에서 고침, R16C-6) */
-export const STUDENT_PATTERN_FIX = `앱 설정 사이트의 '${TASK_FILE}' 파일에서 studentPattern을 고치거나 지운 뒤 다시 저장해 주세요(지우면 앱 모양만 씁니다)`;
+/**
+ * studentPattern을 쓸 수 없을 때 고치는 곳(화면에 칸이 없어 파일에서 고침, R16C-6).
+ * 저장·준비가 누를 때마다 파일의 studentPattern을 다시 읽으므로(withFileStudentPattern) 고친 뒤 같은 단추를 다시 누르면 된다(R17U-3)
+ */
+export const STUDENT_PATTERN_FIX = `앱 설정 사이트의 '${TASK_FILE}' 파일에서 studentPattern을 고치거나 지운 뒤 같은 단추를 다시 눌러 주세요(누를 때 파일을 다시 읽음. 지우면 앱 모양만 씁니다).`;
 /** Microsoft Graph 앱 */
 export const GRAPH_APP_ID = '00000003-0000-0000-c000-000000000000';
 /** Office 365 SharePoint Online 앱 */
@@ -485,6 +488,22 @@ export function taskConfigProblems(c: ITaskConfig, prev?: ITaskConfig): string[]
   if (c.features.calendar.on && !c.icsUrl && !c.calMailbox)
     e.push('학사력 파일 만들기: 학사력 계정(관리 › 학사력 일정 넣기)이나 학사력 공개 일정 주소(관리 › 파일·연결의 학교 학사력)가 없습니다.');
   return e;
+}
+
+/**
+ * 저장·준비 직전에 설정 파일의 studentPattern을 다시 읽어 쓴다(R17U-3). studentPattern은 화면에 칸이 없어 관리자가 파일에서 고치므로,
+ * 화면을 연 뒤 파일을 고치고 다시 눌러도 화면을 열 때 읽어 둔 옛 값으로 계속 막히지 않게 한다. 파일에서 지웠으면 기본값(앱 모양).
+ * 파일을 읽지 못했거나 아직 없으면 화면이 들고 있는 값 그대로
+ */
+export async function withFileStudentPattern(base: ITaskConfig, readFile: () => Promise<unknown>): Promise<ITaskConfig> {
+  let onFile: unknown;
+  try {
+    onFile = await readFile();
+  } catch {
+    return base;
+  }
+  if (!onFile || typeof onFile !== 'object') return base;
+  return { ...base, studentPattern: cleanTaskConfig(onFile).studentPattern };
 }
 
 /** '월·수·금 02:00' 같은 글 */
