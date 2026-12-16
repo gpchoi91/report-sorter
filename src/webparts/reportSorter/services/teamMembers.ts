@@ -145,6 +145,8 @@ export async function listClassTeams(graph: G, myId: string, blocked: readonly s
 /** 보관한 팀이라 넣지 않았을 때(R12U-15) */
 export class ArchivedTeamError extends Error {
   public readonly notClassTeam = true;
+  /** 보관한 팀(화면이 instanceof 없이 가리게: 컴파일 대상 es5에서는 Error 하위 클래스 instanceof가 늘 거짓) */
+  public readonly archivedTeam = true;
   constructor() {
     super("보관한 팀이라 구성원을 넣을 수 없어요. 팀즈에서 팀 보관을 풀거나 다른 수업 팀을 골라 주세요.");
     this.name = 'ArchivedTeamError';
@@ -274,54 +276,102 @@ export function excludedText(blank: number, gone: number, lead: string, tail: st
   return parts.length ? `${lead}${parts.join(', ')}${tail}` : '';
 }
 
-/** 관리자에게 부탁하는 한 문장(권한 이름은 TEAM_MEMBER_PERMS 그대로, R13F-1) */
-function teamAskAdmin(clientId?: string): string {
-  return `관리자에게 ${entraAppWhere(clientId)}에서 위임 권한 ${TEAM_MEMBER_PERM_NAMES}(두 가지 모두, 없으면 '권한 추가')에 '관리자 동의 허용'을 눌러 달라고 부탁해 주세요.`;
-}
+/** 창의 단추 이름(글과 단추가 같은 이름을 쓰게, R14U-2·R14U-5) */
+export const TEAM_ADMIN_COPY_LABEL = '관리자에게 보낼 글 복사';
+export const TEAM_CONSENT_RETRY_LABEL = '권한 확인 다시';
 
 /**
- * 권한 확인 창을 띄우기 직전 화면 위 안내(팀에 구성원 넣기, R12F-3·R13F-1).
- * TeamMember.ReadWrite.All은 선생님이 동의할 수 없어, 관리자 동의 전이면 창에 '관리자 승인 필요'가 뜬다.
- * 관리자가 TeamMember.ReadWrite.All만 동의했고 Team.ReadBasic.All을 선생님 동의로 받는 학교면 '동의'(Accept) 단추가 보일 수 있다
+ * 관리자에게 보낼 글(창의 '관리자에게 보낼 글 복사'로 복사, R14U-2). Entra 위치·클라이언트 ID·두 권한 이름을 모두 여기에만 둔다
+ * (창 안 글에는 선생님이 할 수 없는 Entra 경로를 넣지 않음). 권한 이름은 TEAM_MEMBER_PERMS 그대로(R13F-1)
  */
-export const TEAM_CONSENT_NOTICE =
-  `팀에 구성원을 넣으려면 Microsoft 권한 확인 창이 뜰 수 있어요(영어일 수 있음). 창에 '동의'(Accept) 단추가 보이면 그 단추를, '관리자 승인 필요'(Need admin approval)가 보이면 창을 닫아 주세요. ` +
-  `관리자 승인이 필요하면 학교 관리자가 ${TEAM_MEMBER_PERM_NAMES} 권한에 관리자 동의를 해 둬야 해요. 관리자에게 부탁할 글은 '팀에 구성원 넣기' 창에 나와요.`;
-
-/**
- * 권한 확인 창에서 승인 필요 오류가 왔을 때, 또는 창을 두 번 닫아 멈췄을 때(웹 버전, R12C-1·R12F-3·R13C-7).
- * 앱을 다시 열기 전까지는 창을 다시 띄우지 않는다. TeamMember.ReadWrite.All은 관리자 동의가 있어야 하는 권한이라 선생님이 직접 동의할 수 없다
- */
-export function teamConsentText(clientId?: string): string {
+export function teamAdminRequest(clientId?: string): string {
   return (
-    `팀에 구성원을 넣으려면 ${TEAM_MEMBER_PERM_NAMES} 권한에 학교 관리자 동의가 필요해요(선생님이 직접 동의할 수 없는 권한이에요). ` +
-    `${teamAskAdmin(clientId)} ` +
-    '앱을 닫았다 다시 열기 전까지는 이 단추를 눌러도 권한 확인 창을 다시 띄우지 않아요(관리자가 동의한 뒤 앱을 다시 열면 돼요). 다른 기능은 그대로 쓸 수 있어요.'
+    "편의 기능 웹 버전의 '팀에 구성원 넣기'를 쓰려면 학교 관리자 동의가 필요해요. " +
+    `${entraAppWhere(clientId, true)}에서 Microsoft Graph 위임 권한 ${TEAM_MEMBER_PERM_NAMES}(없으면 '권한 추가')에 '관리자 동의 허용'을 눌러 주세요. ` +
+    `${TEAM_MEMBER_PERM}은 선생님이 직접 동의할 수 없는 권한이고, 창이 두 권한을 함께 받으므로 둘 다 동의해야 해요. ` +
+    "동의한 뒤 같은 화면의 '상태' 칸이 '…에 대해 부여됨'(학교 전체 동의)인지 확인해 주세요."
   );
 }
 
 /**
- * 권한 확인 창을 처음 한 번 닫았을 때(또는 '동의'를 누르지 않음, R13C-7). 실수로 닫았을 수도 있어 멈추지 않는다:
- * 같은 단추를 다시 누르면 창을 한 번 더 띄우고, 그때도 닫으면 teamConsentText로 멈춘다(같은 창이 되풀이해 뜨지 않게)
+ * 권한 확인 창을 띄우기 직전 화면 위 안내(팀에 구성원 넣기, R12F-3·R13F-1·R14U-2). 화면 위 막대는 채널 안내(CHANNEL_CONSENT_NOTICE)와 같은 합니다체.
+ * 관리자 동의 전이면 창에 '관리자 승인 필요'가 뜨고, 관리자가 TeamMember.ReadWrite.All만 동의했고 Team.ReadBasic.All을 선생님 동의로 받는 학교면
+ * '동의'(Accept) 단추가 보일 수 있다. 브라우저 판은 팝업 허용 문장을, 팀즈 판은 팀즈가 창을 띄운다는 말을 둔다(채널 안내처럼 둘로)
  */
-export function teamDeclinedText(clientId?: string): string {
+export const TEAM_CONSENT_NOTICE =
+  "팀에 구성원을 넣으려면 Microsoft 권한 확인 창이 뜰 수 있습니다(영어일 수 있음). 창에 '동의'(Accept) 단추가 보이면 누르고, '관리자 승인 필요'(Need admin approval)가 보이면 창을 닫아 주세요. " +
+  '창이 안 보이면 브라우저 주소창 오른쪽에서 이 사이트의 팝업을 허용해 주세요.';
+
+/** 같은 안내, 팀즈 안(NAA): 창은 팀즈가 띄우므로 브라우저 팝업 이야기는 하지 않는다 */
+export const TEAM_CONSENT_NOTICE_TEAMS =
+  "팀에 구성원을 넣으려면 팀즈가 Microsoft 권한 확인 창을 띄울 수 있습니다(영어일 수 있음). 창에 '동의'(Accept) 단추가 보이면 누르고, '관리자 승인 필요'(Need admin approval)가 보이면 창을 닫아 주세요.";
+
+/**
+ * 권한 확인 창에서 승인 필요 오류가 왔을 때(웹 버전, R12C-1·R12F-3·R14U-2). 앱을 다시 열기 전까지는 창을 다시 띄우지 않는다.
+ * 창 안 글은 짧게, 관리자에게 전할 Entra 경로는 '관리자에게 보낼 글 복사'(teamAdminRequest)로
+ */
+export function teamConsentText(): string {
   return (
-    "권한 확인 창이 닫혀(또는 '동의'를 누르지 않아) 멈췄어요. 실수로 닫았다면 같은 단추를 한 번 더 눌러 주세요(창을 한 번 더 띄워요). " +
-    `창에 '관리자 승인 필요'(Need admin approval)가 보였다면 ${TEAM_MEMBER_PERM_NAMES} 권한에 학교 관리자 동의가 필요해요. ${teamAskAdmin(clientId)} 다른 기능은 그대로 쓸 수 있어요.`
+    `이 기능은 학교 관리자가 권한을 승인해야 쓸 수 있어요. 아래 '${TEAM_ADMIN_COPY_LABEL}'로 관리자에게 부탁해 주세요. ` +
+    '앱을 다시 열기 전까지는 권한 확인 창을 다시 띄우지 않아요.'
+  );
+}
+
+/**
+ * 권한 확인 창을 두 번 닫아(또는 '동의'를 누르지 않아) 멈췄을 때(R13C-7·R14U-2). 승인 필요와 다른 글:
+ * 까닭이 관리자 동의가 아니라 창을 닫은 것일 수 있어 관리자에게 부탁하라고 단정하지 않는다
+ */
+export function teamStoppedText(): string {
+  return (
+    '권한 확인 창을 두 번 닫아, 앱을 닫았다 다시 열 때까지 창을 띄우지 않아요. ' +
+    `다시 연 뒤 창에서 '동의'를 누르거나, '관리자 승인 필요'가 보이면 아래 '${TEAM_ADMIN_COPY_LABEL}'로 관리자에게 부탁해 주세요.`
+  );
+}
+
+/**
+ * 권한 확인 창을 처음 한 번 닫았을 때(또는 '동의'를 누르지 않음, R13C-7·R14U-5). 실수로 닫았을 수도 있어 멈추지 않는다:
+ * 창 안 '권한 확인 다시' 단추로 창을 한 번 더 띄우고, 그때도 닫으면 teamStoppedText로 멈춘다(같은 창이 되풀이해 뜨지 않게)
+ */
+export function teamDeclinedText(): string {
+  return (
+    `Microsoft 권한 확인 창이 닫혔어요. 실수였다면 아래 '${TEAM_CONSENT_RETRY_LABEL}'를 눌러 주세요. ` +
+    `창에 '관리자 승인 필요'가 보였다면 '${TEAM_ADMIN_COPY_LABEL}'로 관리자에게 부탁해 주세요.`
   );
 }
 
 /** 팀 권한이 없을 때(Graph 403 등) 창에 보이는 쉬운 말. 소유자가 아니어도 403이 오므로 둘 다 말한다 */
-export function teamAdminText(clientId?: string): string {
+export function teamAdminText(): string {
   return (
-    `팀 구성원을 넣을 권한이 없어요. 학교 관리자가 ${TEAM_MEMBER_PERM_NAMES} 권한에 관리자 동의를 아직 하지 않았거나, 선생님이 이 팀의 소유자가 아닐 수 있어요. ` +
-    `관리자 동의가 필요하면 ${teamAskAdmin(clientId)} 다른 기능은 그대로 쓸 수 있어요.`
+    '팀 구성원을 넣을 권한이 없어요. 학교 관리자가 권한을 승인하지 않았거나, 선생님이 이 팀의 소유자가 아닐 수 있어요. ' +
+    `관리자 승인이 필요하면 아래 '${TEAM_ADMIN_COPY_LABEL}'로 부탁해 주세요.`
   );
 }
+
+/** 권한을 확인하다 인터넷 연결이 끊겼을 때(팀 넣기 창 안 해요체 판, R14U-2. 채널 쪽 글은 scopeConsent CONSENT_NETWORK_TEXT) */
+export const TEAM_CONSENT_NETWORK_TEXT = `인터넷 연결이 끊겨 권한을 확인하지 못했어요. 연결을 확인한 뒤 아래 '${TEAM_CONSENT_RETRY_LABEL}'를 눌러 주세요.`;
 
 /** 웹 버전 동의 처리(services/scopeConsent)가 팀 넣기 권한 문제로 멈춘 오류인지 */
 function isTeamConsentStop(e: unknown): boolean {
   return !!e && (e as { consentGroup?: string }).consentGroup === 'teamMember';
+}
+
+/** 동의 처리가 권한을 확인하다 연결이 끊긴 오류인지(scopeConsent consentError의 consentNetwork) */
+function isConsentNetwork(e: unknown): boolean {
+  return !!e && (e as { consentNetwork?: boolean }).consentNetwork === true;
+}
+
+/**
+ * 오류 막대에 둘 단추(R14U-2·R14U-5).
+ * retry: 권한 확인 창을 처음 닫음(아직 멈추지 않음)·연결 끊김 → '권한 확인 다시'(창 안에서 바로 다시). 두 번 닫아 멈춘 뒤에는 없음.
+ * copy: 관리자 동의가 필요할 수 있는 오류(승인 필요·두 번 닫음·첫 닫기·403) → '관리자에게 보낼 글 복사'
+ */
+export function teamErrorActions(e: unknown): { retry: boolean; copy: boolean } {
+  if (isConsentNetwork(e)) return { retry: true, copy: false };
+  if (isTeamConsentStop(e)) return { retry: (e as { consentKind?: string }).consentKind === 'declined', copy: true };
+  // instanceof 대신 표시(컴파일 대상 es5에서는 Error 하위 클래스 instanceof가 늘 거짓)
+  const flags = (e || {}) as { teamRead?: boolean; notClassTeam?: boolean };
+  if (flags.teamRead === true || flags.notClassTeam === true) return { retry: false, copy: false };
+  return { retry: false, copy: isTeamPermError(e) };
 }
 
 /** 권한(동의) 문제로 보이는 오류인지: 403, 동의 필요 오류 코드, 팀 넣기 동의 멈춤, 앱이 만든 '관리자 동의' 글 */
@@ -333,6 +383,7 @@ export function isTeamPermError(e: unknown): boolean {
 
 /** 창에 보일 오류 글 */
 export function teamErrorText(e: unknown): string {
+  if (isConsentNetwork(e)) return TEAM_CONSENT_NETWORK_TEXT;
   if (e instanceof TeamReadError) return e.message;
   if (e instanceof NotClassTeamError || (!!e && (e as { notClassTeam?: boolean }).notClassTeam === true)) return (e as Error).message;
   // 동의 처리가 만든 글(어느 권한을 누구에게 부탁할지, 창을 다시 띄우지 않는다는 것)은 그대로
@@ -464,7 +515,8 @@ export async function addTeamMembers(
  */
 export function resultLine(r: IAddResult): string {
   if (r.stopped) {
-    const al = r.already ? ` (이미 있음 ${r.already}명)` : '';
+    // 이미 있던 학생은 문장 하나로(마침표 뒤에 괄호만 따로 붙이지 않게, R14U-7)
+    const al = r.already ? ` 이미 팀에 있던 학생 ${r.already}명은 그대로예요.` : '';
     if (!r.ok) return `넣지 못했어요(권한 없음).${al}`;
     return `${r.ok}명은 넣었고, 남은 ${r.failed.length}명은 권한이 없어 넣지 못했어요.${al}`;
   }

@@ -1,4 +1,4 @@
-import { TEAM_CONSENT_NOTICE, teamConsentText, teamDeclinedText } from './teamMembers';
+import { TEAM_CONSENT_NOTICE, TEAM_CONSENT_NOTICE_TEAMS, teamConsentText, teamDeclinedText, teamStoppedText } from './teamMembers';
 
 /**
  * 웹 버전(MSAL) 추가 권한 동의 창을 다루는 규칙(12회차 g2, R12C-1·R12F-3).
@@ -72,13 +72,14 @@ export interface IConsentRules {
 }
 
 /**
- * 팀에 구성원 넣기 묶음 규칙: 승인 필요 오류는 곧바로 관리자 동의 안내로 멈춘다.
- * 창을 닫음·거절은 처음 한 번은 멈추지 않고(teamDeclinedText: 실수면 다시 누르면 창을 한 번 더, 승인 필요였다면 관리자에게),
- * 두 번째에 멈춘다(앱을 다시 열기 전까지 같은 창이 되풀이해 뜨지 않게, R13C-7)
+ * 팀에 구성원 넣기 묶음 규칙: 승인 필요 오류는 곧바로 관리자 동의 안내(teamConsentText)로 멈춘다.
+ * 창을 닫음·거절은 처음 한 번은 멈추지 않고(teamDeclinedText: 창 안 '권한 확인 다시'로 한 번 더, 승인 필요였다면 관리자에게),
+ * 두 번째에 멈춘다(앱을 다시 열기 전까지 같은 창이 되풀이해 뜨지 않게, R13C-7). 두 번 닫아 멈춘 글(teamStoppedText)은
+ * 승인 필요 글과 다르다(관리자가 이미 동의한 학교에서 창을 실수로 두 번 닫아도 '관리자 동의 필요'로 안내하지 않게, R14U-2).
+ * inTeams: 창 앞 안내를 팀즈 판으로(브라우저 팝업 이야기 없이)
  */
-export function teamMemberConsentRules(clientId?: string): IConsentRules {
-  const text = (): string => teamConsentText(clientId);
-  return { admin: text, stopped: text, declined: teamDeclinedText(clientId), notice: TEAM_CONSENT_NOTICE, declineStops: 2 };
+export function teamMemberConsentRules(inTeams = false): IConsentRules {
+  return { admin: teamConsentText, stopped: teamStoppedText, declined: teamDeclinedText(), notice: inTeams ? TEAM_CONSENT_NOTICE_TEAMS : TEAM_CONSENT_NOTICE, declineStops: 2 };
 }
 
 /** 묶음별 멈춤 상태(앱을 연 동안). 앱을 다시 열면 새로 만든다 */
@@ -152,14 +153,28 @@ export interface IConsentDeps {
   authError: (e: unknown) => Error;
 }
 
-/** 화면에 그대로 보이는 오류(plain). consentGroup으로 어느 기능의 권한 문제인지 알린다 */
-export function consentError(text: string, x: unknown, group: ConsentGroup): Error {
+/**
+ * 동의 오류의 종류(화면이 단추를 고르게, R14U-5): admin = 승인 필요로 멈춤, stopped = 두 번 닫아 멈춤,
+ * declined = 처음 닫음(멈추지 않음, 다시 띄울 수 있음), network = 연결이 끊겨 확인하지 못함
+ */
+export type ConsentKind = 'admin' | 'stopped' | 'declined' | 'network';
+
+/** 화면에 그대로 보이는 오류(plain). consentGroup으로 어느 기능의 권한 문제인지, consentKind로 어떤 멈춤인지 알린다 */
+export function consentError(text: string, x: unknown, group: ConsentGroup, kind?: ConsentKind): Error {
   // 상태 번호는 붙이지 않는다(403이면 화면이 '팀 구성원인지 확인'처럼 엉뚱하게 안내함)
   return Object.assign(new Error(text), {
     plain: true,
     errorCode: x ? (x as { errorCode?: string }).errorCode : undefined,
-    ...(group !== 'other' ? { consentGroup: group } : {})
+    ...(group !== 'other' ? { consentGroup: group } : {}),
+    ...(kind ? { consentKind: kind } : {}),
+    ...(kind === 'network' ? { consentNetwork: true } : {})
   });
+}
+
+/** 이 묶음의 지금 멈춤 상태로 본 오류 종류(멈췄으면 admin·stopped, 아니면 declined) */
+function kindOf(gate: ConsentGate, group: ConsentGroup): ConsentKind {
+  const s = gate.stopOf(group);
+  return s === 'admin' ? 'admin' : s ? 'stopped' : 'declined';
 }
 
 /**
@@ -171,10 +186,10 @@ export async function getTokenWithConsent(scopes: readonly string[], deps: ICons
     return await deps.silent();
   } catch (e) {
     // 연결 문제는 동의 창으로 가지 않는다(R13C-7): 멈춤으로 세지 않고 다시 누르면 다시 시도
-    if (isNetworkError(e)) throw consentError(CONSENT_NETWORK_TEXT, e, 'other');
+    if (isNetworkError(e)) throw consentError(CONSENT_NETWORK_TEXT, e, 'other', 'network');
     const group = consentGroupOf(scopes, deps.channelScopes);
     const stopped = deps.gate.stoppedText(group);
-    if (stopped) throw consentError(stopped, undefined, group);
+    if (stopped) throw consentError(stopped, undefined, group, kindOf(deps.gate, group));
     // 채널·팀 권한을 처음 받는 때: 무슨 창인지 화면 위에 미리 알린다(R3U-3)
     const note = deps.gate.notice(group);
     if (note) deps.notify(note);
@@ -188,7 +203,7 @@ export async function getTokenWithConsent(scopes: readonly string[], deps: ICons
       // 팝업 차단: 로그인이 끊긴 것이 아니라 [다시 로그인] 단추가 없으니 '같은 단추를 다시'로(R4U-2)
       if (isPopupBlocked(x)) throw consentError(deps.popupBlockedText, x, 'other');
       const text = deps.gate.failed(group, x);
-      if (text) throw consentError(text, x, group);
+      if (text) throw consentError(text, x, group, kindOf(deps.gate, group));
       // 채널·팀이 아닌 추가 권한 창을 닫거나 '동의'를 누르지 않음(R5U-6)
       if (isDeclined(x) && !isConsentError(x)) throw consentError(deps.scopeDeclinedText, x, 'other');
       throw deps.authError(x);

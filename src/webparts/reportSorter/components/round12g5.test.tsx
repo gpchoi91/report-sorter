@@ -249,10 +249,12 @@ describe('R12U-5 학생을 찾지 못했을 때', () => {
     readMock.mockImplementation(async () => fileWith({}));
     const t = setup({ gone: true });
     await mount(t.el);
-    // 13회차 R13U-6: 잠긴 칸은 흐리게(disabled), 명단 묶음은 legend로 이름이 있음
-    expect(field('학생 전화').disabled).toBe(true);
-    expect(field('보호자 전화').disabled).toBe(true);
-    expect(field('비고').disabled).toBe(true);
+    // 13회차 R13U-6: 명단 묶음은 legend로 이름이 있음. 14회차 R14C-4: 글 칸은 readOnly(쓰던 글을 골라 복사할 수 있게) + aria-disabled
+    for (const l of ['학생 전화', '보호자 전화', '비고']) {
+      expect(field(l).readOnly).toBe(true);
+      expect(field(l).disabled).toBe(false);
+      expect(field(l).getAttribute('aria-disabled')).toBe('true');
+    }
     expect((host.querySelector('fieldset') as HTMLFieldSetElement).disabled).toBe(true);
     expect((host.querySelector('fieldset legend') as HTMLElement).textContent).toContain('우리 반 명단');
     expect((button('저장') as HTMLButtonElement).disabled).toBe(true);

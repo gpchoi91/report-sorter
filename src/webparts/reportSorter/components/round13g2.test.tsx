@@ -34,6 +34,7 @@ import {
   TeamReadError,
   assertClassTeam,
   resultLine,
+  teamAdminRequest,
   teamConsentText,
   teamDeclinedText,
   teamErrorText
@@ -121,7 +122,7 @@ const pickTeam = async (text: string): Promise<void> => {
 // ---------------------------------------------------------------- R13C-7 동의 창
 
 const channelRules: IConsentRules = { admin: () => 'CH-ADMIN', stopped: () => 'CH-STOPPED', declined: 'CH-DECLINED', notice: 'CH-NOTICE', declineStops: 2 };
-const newGate = (): ConsentGate => new ConsentGate({ channel: channelRules, teamMember: teamMemberConsentRules('client-123') });
+const newGate = (): ConsentGate => new ConsentGate({ channel: channelRules, teamMember: teamMemberConsentRules() });
 function msal(gate: ConsentGate, o: { popupErr?: () => unknown; silentErr?: () => unknown } = {}): { ask: (s: string[]) => Promise<string>; popups: number[] } {
   const popups: number[] = [];
   const ask = (scopes: string[]): Promise<string> =>
@@ -159,16 +160,16 @@ describe('R13C-7 동의 창을 한 번 닫아도 앱을 다시 열 때까지 멈
     const m = msal(gate, { popupErr: cancelled });
     const first = await caught(m.ask(TEAM_MEMBER_SCOPES));
     expect(gate.stopOf('teamMember')).toBeUndefined();
-    expect(first.message).toBe(teamDeclinedText('client-123'));
-    expect(first.message).toContain('한 번 더 눌러 주세요');
-    expect(first.message).toContain(TEAM_MEMBER_PERM_NAMES);
+    expect(first.message).toBe(teamDeclinedText());
+    // 14회차 R14U-5: 창 뒤 페이지 단추가 아니라 창 안 '권한 확인 다시'
+    expect(first.message).toContain("'권한 확인 다시'를 눌러 주세요");
     await caught(m.ask(TEAM_MEMBER_SCOPES));
     expect(m.popups).toHaveLength(2);
     expect(gate.stopOf('teamMember')).toBe('declined');
     // 같은 창이 연달아 뜨지 않음: 멈춘 뒤에는 창 없이 안내만
     const third = await caught(m.ask(TEAM_MEMBER_SCOPES));
     expect(m.popups).toHaveLength(2);
-    expect(third.message).toContain('권한 확인 창을 다시 띄우지 않아요');
+    expect(third.message).toContain('다시 열 때까지 창을 띄우지 않아요');
   });
 
   it('처음 닫은 뒤 동의하면 그대로 받음', async () => {
@@ -191,10 +192,9 @@ describe('R13C-7 동의 창을 한 번 닫아도 앱을 다시 열 때까지 멈
     expect(f.popups).toHaveLength(0);
   });
 
-  it('창 앞 안내: 동의 단추가 보이면 누르고, 관리자 승인 필요면 닫기. 두 권한 이름', () => {
-    expect(TEAM_CONSENT_NOTICE).toContain("'동의'(Accept) 단추가 보이면 그 단추를");
+  it('창 앞 안내: 동의 단추가 보이면 누르고, 관리자 승인 필요면 닫기(14회차: 권한 이름은 관리자에게 보낼 글로)', () => {
+    expect(TEAM_CONSENT_NOTICE).toContain("'동의'(Accept) 단추가 보이면 누르고");
     expect(TEAM_CONSENT_NOTICE).toContain('관리자 승인 필요');
-    expect(TEAM_CONSENT_NOTICE).toContain(TEAM_MEMBER_PERM_NAMES);
   });
 });
 
@@ -204,10 +204,9 @@ describe('R13F-1·R13C-6 실제로 받는 권한 = 안내 = 점검 표', () => {
   it('받는 권한(TEAM_MEMBER_SCOPES)과 안내 글의 권한 이름이 같다', () => {
     expect(TEAM_MEMBER_PERMS).toEqual(['TeamMember.ReadWrite.All', 'Team.ReadBasic.All']);
     expect(TEAM_MEMBER_SCOPES.map((s) => s.split('/').pop())).toEqual(TEAM_MEMBER_PERMS);
-    TEAM_MEMBER_PERMS.forEach((p) => {
-      expect(teamConsentText('c')).toContain(p);
-      expect(teamDeclinedText('c')).toContain(p);
-    });
+    // 14회차 R14U-2: 권한 이름·Entra 위치는 창 안 글이 아니라 관리자에게 보낼 글(teamAdminRequest)에
+    TEAM_MEMBER_PERMS.forEach((p) => expect(teamAdminRequest('c')).toContain(p));
+    expect(teamConsentText()).toContain('관리자에게 보낼 글 복사');
     const listed = REQUIRED_SCOPES.map((x) => x.scope).concat(ADMIN_CONSENT_SCOPES.map((x) => x.scope));
     TEAM_MEMBER_PERMS.forEach((p) => expect(listed).toContain(p));
     // 같은 권한이 두 표에 함께 나오지 않음
@@ -221,7 +220,7 @@ describe('R13F-1·R13C-6 실제로 받는 권한 = 안내 = 점검 표', () => {
     await flush();
     return grantedScopes;
   };
-  it('관리자 동의가 없으면 TeamMember.ReadWrite.All 줄에 ⚠️ 관리자 동의 없음, 있으면 ✅ 있음(관리자 동의됨). 창은 띄우지 않음(조용히만)', async () => {
+  it('관리자 동의가 없으면 TeamMember.ReadWrite.All 줄에 ⚠️ 관리자 동의 없음, 있으면 ✅ 이 계정에 있음(14회차). 창은 띄우지 않음(조용히만)', async () => {
     const gs = await drawTable([]);
     const row = document.body.querySelector('[data-admin-consent="TeamMember.ReadWrite.All"]') as HTMLElement;
     expect(row.textContent).toContain('⚠️ 관리자 동의 없음');
@@ -232,7 +231,7 @@ describe('R13F-1·R13C-6 실제로 받는 권한 = 안내 = 점검 표', () => {
     act(() => root!.unmount());
     root = undefined;
     await drawTable(['TeamMember.ReadWrite.All', 'Team.ReadBasic.All']);
-    expect((document.body.querySelector('[data-admin-consent="TeamMember.ReadWrite.All"]') as HTMLElement).textContent).toContain('✅ 있음(관리자 동의됨)');
+    expect((document.body.querySelector('[data-admin-consent="TeamMember.ReadWrite.All"]') as HTMLElement).textContent).toContain('✅ 이 계정에 있음');
   });
   it('AdminView 점검 탭이 이 표를 쓴다', () => {
     const src = readRoot('src/webparts/reportSorter/components/AdminView.tsx');
@@ -313,7 +312,7 @@ describe('팀 넣기 창', () => {
   it('R13U-2 일부만 넣고 권한으로 멈춤: 넣은 수와 남은 수, 이어서 넣는 법', async () => {
     expect(resultLine({ ok: 0, already: 0, failed: [{ email: mail(1), why: '권한 없음' }], stopped: true })).toBe('넣지 못했어요(권한 없음).');
     expect(resultLine({ ok: 20, already: 2, failed: [{ email: mail(1), why: '권한 없음' }, { email: mail(2), why: '권한 없음' }], stopped: true })).toBe(
-      '20명은 넣었고, 남은 2명은 권한이 없어 넣지 못했어요. (이미 있음 2명)'
+      '20명은 넣었고, 남은 2명은 권한이 없어 넣지 못했어요. 이미 팀에 있던 학생 2명은 그대로예요.'
     );
     const src = readRoot('src/webparts/reportSorter/components/CourseTeamTools.tsx');
     expect(src).toContain('data-resume="1"');
@@ -442,8 +441,8 @@ describe('R13C-4 분반 명단의 단체 채팅·팀 넣기는 엄격 판정', (
     expect(cellPermission('가선생', meName()).ok).toBe(true);
     expect(cellPermission('나선생, 가선생', meName()).ok).toBe(true);
     expect(cellPermission('나선생', meName())).toEqual({ ok: false });
-    expect(cellPermission('가선생', meName({ homonyms: ['가선생'], unknown: true }))).toEqual({ ok: false, why: 'homonym' });
-    expect(cellPermission('가선생', meName({ acct: 'loading' }))).toEqual({ ok: false, why: 'loading' });
+    expect(cellPermission('가선생', meName({ homonyms: ['가선생'], unknown: true }))).toEqual({ ok: false, why: 'homonym', name: '가선생' });
+    expect(cellPermission('가선생', meName({ acct: 'loading' }))).toEqual({ ok: false, why: 'loading', name: '가선생' });
     expect(cellPermission('가선생(물리)', meName({ confirmed: ['가선생(물리)'], homonyms: ['가선생'] })).ok).toBe(true);
     expect(cellPermission('가선생(화학)', meName({ confirmed: ['가선생(물리)'], homonyms: ['가선생'] })).why).toBe('paren');
   });

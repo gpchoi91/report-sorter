@@ -29,6 +29,7 @@ import {
   planAdd,
   planLine,
   resultLine,
+  teamAdminRequest,
   teamErrorText,
   teamMemberMails
 } from '../services/teamMembers';
@@ -423,9 +424,11 @@ describe('C2 팀에 구성원 넣기: 서비스', () => {
     expect(isTeamPermError({ message: '관리자 동의가 필요한 권한이 있습니다. 관리자에게 알려 주세요.' })).toBe(true);
     expect(isTeamPermError(new GraphError(404, 'x'))).toBe(false);
     const t = teamErrorText(new GraphError(403, 'Forbidden'));
-    expect(t).toContain('관리자 동의를 아직 하지 않았거나');
-    expect(t).toContain('TeamMember.ReadWrite.All');
-    expect(t).toContain("'관리자 동의 허용'");
+    // 14회차 R14U-2: 창 안 글은 짧게, 권한 이름·'관리자 동의 허용'은 관리자에게 보낼 글(teamAdminRequest)로
+    expect(t).toContain('권한을 승인하지 않았거나');
+    expect(t).toContain("'관리자에게 보낼 글 복사'");
+    expect(teamAdminRequest()).toContain('TeamMember.ReadWrite.All');
+    expect(teamAdminRequest()).toContain("'관리자 동의 허용'");
   });
   it('권한 표(인수인계)에 TeamMember.ReadWrite.All', () => {
     expect(EXTRA_SCOPES.some((x) => x.scope === 'TeamMember.ReadWrite.All' && /관리자 동의/.test(x.why))).toBe(true);
@@ -493,7 +496,7 @@ describe('C2 팀에 구성원 넣기: 창', () => {
         .click();
     });
     await flush();
-    expect(document.body.textContent).toContain('관리자 동의를 아직 하지 않았거나');
-    expect(document.body.textContent).toContain('TeamMember.ReadWrite.All');
+    expect(document.body.textContent).toContain('권한을 승인하지 않았거나');
+    expect(document.body.textContent).toContain('관리자에게 보낼 글 복사');
   });
 });
