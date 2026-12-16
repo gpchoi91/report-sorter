@@ -104,7 +104,8 @@ describe('R21C-1 7:20 뒤 고친 엑셀: 이번 엑셀에서 빠진 분의 이�
     const p = plan7([sent], [D]);
     expect(p.remove).toEqual([]);
     expect(p.update.find((u) => u.email === 'a@x')).toBeUndefined();
-    expect(p.sentPruned).toEqual([{ id: '1', name: '선생A', email: 'a@x', date: D }]);
+    // 22회차(R22C-2): 지우지 않고 빠진 줄에만 (취소) 표시를 붙인 메시지를 함께 넘긴다(보냄 상태는 그대로)
+    expect(p.sentPruned).toEqual([{ id: '1', name: '선생A', email: 'a@x', date: D, message: expect.stringContaining('· (취소) 3교시') }]);
     expect(p.add.map((a) => [a.email, a.quiet])).toEqual([['b@x', true]]);
     // 고칠 것이 없으니 확인 창의 '바꿉니다' 줄 수에도 들지 않음
     expect(p.replaced).toBe(0);
@@ -142,15 +143,15 @@ describe('R21C-1 7:20 뒤 고친 엑셀: 이번 엑셀에서 빠진 분의 이�
     expect(p3.update.map((u) => [u.email, u.pruned])).toEqual([['a@x', true]]);
   });
 
-  it("결과 글: '오늘 아침 알림이 이미 간 n명(이름 날짜): 빠진 수업을 그분께 직접 알려 주세요', 다시 걸기 할 일과 섞지 않음", () => {
+  it("결과 글: '오늘 알림이나 앞서 보낸 채팅으로 빠진 수업을 이미 안내받은 n명(이름 날짜): 그분께 직접 알려 주세요'(22회차 R22U-2 글), 다시 걸기 할 일과 섞지 않음", () => {
     const f = sentTodayFail(`선생A ${dateLabel(D)}`, remindKey('a@x', D));
     expect(f).toEqual({ who: '선생A 12월 10일(목)', cause: PRUNE_TODAY_SENT_MSG, retry: false, key: 'a@x|2026-12-10', sentToday: true });
     const t = pruneFailText([f]);
-    expect(t).toBe('오늘 아침 알림이 이미 간 1명(선생A 12월 10일(목)): 빠진 수업을 그분께 직접 알려 주세요.');
+    expect(t).toBe('오늘 알림이나 앞서 보낸 채팅으로 빠진 수업을 이미 안내받은 1명(선생A 12월 10일(목)): 그분께 직접 알려 주세요.');
     expect(t).not.toContain('다시 걸기');
     const both = pruneFailText([f, sentTodayFail('선생D 12월 10일(목)', 'd@x|2026-12-10'), { who: '선생B 12월 10일(목)', cause: '오류 502', retry: true, key: 'b@x|2026-12-10' }]);
     expect(both.indexOf('이번 엑셀에서 빠진 수업을 덜어 내지 못한 알림 1건. 선생B')).toBe(0);
-    expect(both).toContain('오늘 아침 알림이 이미 간 2명(선생A 12월 10일(목), 선생D 12월 10일(목)): 빠진 수업을 그분께 직접 알려 주세요.');
+    expect(both).toContain('오늘 알림이나 앞서 보낸 채팅으로 빠진 수업을 이미 안내받은 2명(선생A 12월 10일(목), 선생D 12월 10일(목)): 그분께 직접 알려 주세요.');
     expect(count(both, '못 건 알림 다시 걸기')).toBe(1);
     // 다시 하지 않는 줄이라 다시 걸기 결과에도 이어 붙음
     const r = wc({ ok: 0, updated: 1 }, remindCarry({ pruneFailed: [f] }));
@@ -175,7 +176,7 @@ describe('R21C-1 7:20 뒤 고친 엑셀: 이번 엑셀에서 빠진 분의 이�
     const r = wc({ ok: 0, pruneFailed: mine }, remindCarry(firstResult));
     expect(r.pruneFailed).toHaveLength(1);
     const t = pruneFailText(r.pruneFailed!);
-    expect(t).toContain('오늘 아침 알림이 이미 간 1명(선생A 12월 10일(목))');
+    expect(t).toContain('이미 안내받은 1명(선생A 12월 10일(목))');
     expect(t).not.toContain('덜어 내지 못한');
     expect(remindResultText(r)).toBe('');
   });
@@ -197,7 +198,8 @@ describe('R21C-1 7:20 뒤 고친 엑셀: 이번 엑셀에서 빠진 분의 이�
   it('확인 창: 7:20 뒤 이 경우가 있으면 빠진 분은 직접 알려야 한다는 한 줄, 없으면 줄 없음', () => {
     const p = plan7([aRow(first, true)], [D]);
     const t = sendConfirmText({ n: 2, attach: false, remindCount: 0, already: p.update.length + p.remove.length, replaced: p.replaced, same: p.same, sentPruned: p.sentPruned, todaySkipped: true });
-    expect(t).toContain('• 이번 엑셀에서 빠진 1명(선생A)은 오늘 알림이 이미 가 직접 알려야 합니다(이 채팅은 그분께 가지 않습니다).');
+    // 22회차(R22C-1): 채팅을 받는 분·안 받는 분 모두에 맞는 글
+    expect(t).toContain('• 오늘 수업이 이번 엑셀에서 빠진 1명(선생A)은 오늘 알림이나 앞서 보낸 채팅으로 그 수업을 이미 안내받아 직접 알려야 합니다(이번 채팅에는 빠진 수업이 적히지 않습니다).');
     expect(t).not.toContain('바꿉니다');
     const t2 = sendConfirmText({ n: 2, attach: false, remindCount: 1, already: 0, sentPruned: [], todaySkipped: false });
     expect(t2).not.toContain('직접 알려야');
@@ -205,7 +207,8 @@ describe('R21C-1 7:20 뒤 고친 엑셀: 이번 엑셀에서 빠진 분의 이�
 
   it('화면: sentPruned를 직접 알림 줄로 바꿔 덜어 내기 결과에 넣고, 확인 창에 넘기며, 결과 글에 7:20 뒤 오늘 날짜를 넘김', () => {
     const v = readSrc('components/ClassChangeView.tsx');
-    expect(v).toContain('leftFailed.push(...plan.sentPruned.map((x) => sentTodayFail(`${x.name} ${dateLabel(x.date)}`, remindKey(x.email, x.date))));');
+    expect(v).toContain('const sentToday = plan.sentPruned.map((x) => sentTodayFail(`${x.name} ${dateLabel(x.date)}`, remindKey(x.email, x.date), x.dayGone));');
+    expect(v).toContain('leftFailed.push(...sentToday);');
     expect(v).toContain('const pruneFailed: IPruneFail[] = [...leftFailed];');
     expect(v).toContain('sentPruned = plan.sentPruned;');
     expect(v).toMatch(/stale,\s+sentPruned,\s+todaySkipped/);

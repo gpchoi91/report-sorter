@@ -1,7 +1,7 @@
 import { IAppConfig } from './config';
 import { findRemindList } from './remindList';
 import { Graph, GraphError, friendlyError, isStatus } from './graph';
-import { CancelResult, IRowExpect, KEPT_SHORT, KeptWhy, cancelRow, ifMatchCall, outcomeUnknown, pauseBeforeReread, readRowNow, rowNowState, sameEtag } from './dutyRemind';
+import { CancelResult, IRowExpect, KEPT_SHORT, KeptWhy, cancelRow, claimedItem, ifMatchCall, outcomeUnknown, pauseBeforeReread, readRowNow, rowNowState, sameEtag } from './dutyRemind';
 import { htmlToText, noticeLines } from './today';
 import { isExamTitle } from './examProctor';
 import { QUIET_SENT_AT, gaveUp } from './remindLog';
@@ -178,10 +178,13 @@ export const PRUNE_AGAIN_MSG = "그대로 두면 그 수업이 적힌 알림이 
 /** 다시 할 덜어 내기에 오늘 알림이 있고 7:20이 지남(R21C-1): 다시 걸어도 아침 알림은 이미 갔을 수 있다 */
 export const PRUNE_AGAIN_LATE_MSG = '오늘 알림은 아침 7시 30분에 이미 갔을 수 있으니 그분께 직접 알려 주세요.';
 /**
- * 이번 엑셀에서 빠진 분의 오늘 알림이 이미 감(7:20 뒤, R21C-1). 지우거나 고치지 않고(보낸 기록을 남김) 직접 알리라고 한다.
+ * 오늘 수업이 이번 엑셀에서 빠진 분이 그 수업을 이미 안내받음(7:20 뒤, R21C-1). 흐름이 보낸 오늘 알림이든 앱이 조용히 적은 줄(앞서 보낸
+ * 채팅으로 받음)이든 같은 뜻으로(R22U-2). 지우지 않고(보낸 기록을 남김) 직접 알리라고 한다.
  * PRUNE_SENT_MSG(그사이 감)와 같은 뜻이라 같은 묶음(pruneFailed, 다시 하지 않음)에 넣는다
  */
-export const PRUNE_TODAY_SENT_MSG = '오늘 아침 알림이 이미 가 빠진 수업이 적힌 알림을 받았습니다. 그분께 직접 알려 주세요.';
+export const PRUNE_TODAY_SENT_MSG = '오늘 알림이나 앞서 보낸 채팅으로 빠진 수업을 이미 안내받았습니다. 그분께 직접 알려 주세요.';
+/** 이번 엑셀에 오늘 날짜가 아예 없는데 오늘 수업 변경을 이미 안내받은 분(R22F-1). 취소인지 알 수 없어 '취소됐으면' */
+export const PRUNE_TODAY_GONE_MSG = '이번 엑셀에 없는 오늘 수업 변경을 오늘 알림이나 앞서 보낸 채팅으로 이미 안내받았습니다. 오늘 것이 취소됐으면 그분께 직접 알려 주세요.';
 
 /**
  * 이번 엑셀에서 빠진 분의 알림 고치기(prune)가 실패한 까닭(R19C-2). retry = '못 건 알림 다시 걸기'가 그 알림을 다시 읽어 다시 덜어 낸다
@@ -202,12 +205,17 @@ export function pruneFailCause(e: unknown): { cause: string; retry: boolean } {
 export interface IPruneFail extends IFailedRemind {
   retry: boolean;
   key: string;
-  /** 오늘 알림이 이미 가서 덜어 내지 않음(R21C-1, retry 아님). 글은 '오늘 아침 알림이 이미 간 n명(…)'으로 묶는다 */
+  /** 오늘 수업을 이미 안내받아 지우지 않음(R21C-1, retry 아님). 글은 '오늘 알림이나 앞서 보낸 채팅으로 … 이미 안내받은 n명(…)'으로 묶는다 */
   sentToday?: boolean;
+  /** 이번 엑셀에 오늘 날짜가 아예 없음(R22F-1). '취소됐으면 직접 알려 주세요'로 따로 묶는다 */
+  dayGone?: boolean;
+  /** 그 알림의 빠진 줄에 (취소) 표시를 붙임(R22C-2: '오늘 한눈에'에 취소로 보임) */
+  marked?: boolean;
 }
 
-/** 이번 엑셀에서 빠진 분의 이미 간 오늘 알림 한 건(R21C-1: planReminders의 sentPruned) → 결과 줄 */
-export function sentTodayFail(who: string, key: string): IPruneFail {
+/** 오늘 수업이 이번 엑셀에서 빠진 분의 이미 간 오늘 알림 한 건(R21C-1: planReminders의 sentPruned) → 결과 줄 */
+export function sentTodayFail(who: string, key: string, dayGone?: boolean): IPruneFail {
+  if (dayGone) return { who, cause: PRUNE_TODAY_GONE_MSG, retry: false, key, sentToday: true, dayGone: true };
   return { who, cause: PRUNE_TODAY_SENT_MSG, retry: false, key, sentToday: true };
 }
 
@@ -217,7 +225,8 @@ export function sentTodayFail(who: string, key: string): IPruneFail {
  */
 export function pruneFailText(list: IPruneFail[], max = 10, lateDay?: string): string {
   const again = list.filter((x) => x.retry);
-  const today = list.filter((x) => !x.retry && x.sentToday);
+  const today = list.filter((x) => !x.retry && x.sentToday && !x.dayGone);
+  const gone = list.filter((x) => !x.retry && x.sentToday && x.dayGone);
   const done = list.filter((x) => !x.retry && !x.sentToday);
   const parts: string[] = [];
   if (again.length) {
@@ -225,7 +234,14 @@ export function pruneFailText(list: IPruneFail[], max = 10, lateDay?: string): s
     const late = !!lateDay && again.some((x) => x.key.split('|')[1] === lateDay);
     parts.push(`이번 엑셀에서 빠진 수업을 덜어 내지 못한 알림 ${again.length}건. ${failedGroupText(again, max)} ${PRUNE_AGAIN_MSG}${late ? ` ${PRUNE_AGAIN_LATE_MSG}` : ''}`);
   }
-  if (today.length) parts.push(`오늘 아침 알림이 이미 간 ${today.length}명(${allNames(today.map((x) => x.who), '명', max)}): 빠진 수업을 그분께 직접 알려 주세요.`);
+  if (today.length) {
+    // R22U-2: 흐름이 보낸 오늘 알림과 앱이 조용히 적은 줄(앞서 보낸 채팅으로 받음) 모두에 맞는 글
+    const marked = today.filter((x) => x.marked).length;
+    const mark = !marked ? '' : marked === today.length ? " '오늘 한눈에'에는 그 수업을 (취소)로 표시했습니다." : ` 그 가운데 ${marked}명의 '오늘 한눈에'에는 그 수업을 (취소)로 표시했습니다.`;
+    parts.push(`오늘 알림이나 앞서 보낸 채팅으로 빠진 수업을 이미 안내받은 ${today.length}명(${allNames(today.map((x) => x.who), '명', max)}): 그분께 직접 알려 주세요.${mark}`);
+  }
+  if (gone.length)
+    parts.push(`이번 엑셀에 없는 오늘 수업 변경을 오늘 알림이나 앞서 보낸 채팅으로 이미 안내받은 ${gone.length}명(${allNames(gone.map((x) => x.who), '명', max)}): 오늘 것이 취소됐으면 그분께 직접 알려 주세요.`);
   if (done.length) parts.push(failedGroupText(done, max));
   return parts.join(' ');
 }
@@ -436,6 +452,51 @@ export class RemindQueue {
     }
     if (lastUnknown) throw lastUnknown;
     throw new GraphError(412, UPDATE_CHANGED_MSG);
+  }
+
+  /**
+   * 이미 간(보냄 = 예) 오늘 알림의 메시지만 고친다(R22C-2: 빠진 줄에 (취소) 표시). 보냄·보낸 시각·못 보냄·실패 횟수는 보내지 않는다:
+   * 흐름은 '오늘·안 보냄'(Sent eq 0) 줄만 집으므로 보냄 = 예 그대로인 줄은 다시 가지 않는다.
+   * 다시 가지 않음을 지키려고 읽은 판(etag)이 있어야만 쓰고(없으면 쓰지 않음), 앱이 바꾸는 중인 줄(CLAIM_MARK)은 건드리지 않는다.
+   * 412면 다시 읽어: 여전히 보냄이고 내용이 읽을 때(before) 그대로면(흐름이 보낸 시각만 적음 등) 새 판으로 다시 쓴다. 그사이 다시 걸려
+   * 안 감이 됐거나(이 표시가 담긴 글이 갈 수 있음) 내용이 바뀌었거나 없어졌으면 쓰지 않는다(false).
+   * 결과를 모르는 실패는 잠깐 쉬고 다시 읽어 판이 그대로면 다시, 새 메시지가 들어 있으면 쓴 것으로 본다. 표시했으면 true.
+   * 다시 읽지 못하거나 412·404·결과 모름 밖의 오류는 던진다(부른 쪽은 표시 없이 '직접 알려 주세요'만 남김)
+   */
+  public async markSent(id: string, message: string, etag: string | undefined, before: string | undefined, failed?: string): Promise<boolean> {
+    if (!etag || before === undefined || claimedItem({ sent: true, failed })) return false;
+    const l = await this.list();
+    if (!l) return false;
+    const item = `/sites/${l.siteId}/lists/${l.listId}/items/${id}`;
+    let tag = etag;
+    let lastUnknown: unknown;
+    for (let i = 0; i < 3; i++) {
+      let unknown: unknown;
+      try {
+        await ifMatchCall(this.graph, item, tag, (h, o) => this.graph.call('PATCH', `${item}/fields`, { Message: message }, h, undefined, undefined, o));
+        return true;
+      } catch (e) {
+        if (isStatus(e, 404)) return false;
+        if (outcomeUnknown(e)) unknown = e;
+        else if (!isStatus(e, 412)) throw e;
+      }
+      lastUnknown = unknown;
+      if (unknown) await pauseBeforeReread();
+      let now: Awaited<ReturnType<typeof readRowNow>>;
+      try {
+        now = await readRowNow(this.graph, item);
+      } catch (e) {
+        throw unknown || e;
+      }
+      if (now === 'gone') return false;
+      if (unknown && sameEtag(now.etag, tag)) continue;
+      lastUnknown = undefined;
+      if (now.message === message) return true;
+      if (rowNowState(now) !== 'sent' || (now.message || '') !== before || !now.etag) return false;
+      tag = now.etag;
+    }
+    if (lastUnknown) throw lastUnknown;
+    return false;
   }
 
   /**

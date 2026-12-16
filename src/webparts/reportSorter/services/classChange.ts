@@ -640,6 +640,21 @@ export function noticeHtml(n: INotice, head: string, foot: string, appName: stri
   return parts.join('');
 }
 
+/**
+ * 이미 간(또는 앱이 조용히 적은) 오늘 알림에서 그 뒤 고친 엑셀로 빠진 수업 줄의 앞 표시(R22C-2).
+ * 보낸 기록은 남기고 '오늘 한눈에'가 빠진 수업을 그대로 보이지 않게 그 줄만 이 표시로 고친다
+ */
+export const CANCEL_MARK = '(취소) ';
+/** 앱이 (취소) 표시를 붙인 알림 메시지 끝의 안내(보낸 기록 '메시지 보기'에서 표시의 뜻을 읽게) */
+export const CANCEL_NOTE = '※ (취소) 표시는 이 알림을 적은 뒤 고친 수업 변경 엑셀에서 빠진 수업에 앱이 붙인 것입니다.';
+/** (취소) 표시가 붙은 줄인지 */
+export const isCancelledLine = (l: string): boolean => l.indexOf(CANCEL_MARK) === 0;
+/** (취소) 표시를 뗀 원래 줄 */
+export const uncancelled = (l: string): string => (isCancelledLine(l) ? l.slice(CANCEL_MARK.length) : l);
+
+/** 메시지 끝에 붙이는 (취소) 표시 안내 */
+const cancelNoteHtml = (): string => `<br><i style="color:#888">${esc(CANCEL_NOTE)}</i>`;
+
 /** 당일 아침 알림 HTML */
 export function reminderHtml(n: INotice, date: string, sender: string, link?: string): string {
   return [
@@ -647,8 +662,33 @@ export function reminderHtml(n: INotice, date: string, sender: string, link?: st
     ...n.byDate[date].map((l) => `· ${esc(l)}<br>`),
     link ? `<br>👉 <a href="${esc(link)}">오늘 한눈에서 내 수업·바뀐 수업 보기</a><br>` : '',
     `<br><i style="color:#888">※ ${esc(sender)} 선생님이 보낸 수업 변경 안내의 당일 알림으로, 앱에서 자동으로 보낸 메시지입니다. 답장하지 않으셔도 됩니다.</i>`,
-    sharedNote(n) ? `<br>${esc(sharedNote(n))}` : ''
+    sharedNote(n) ? `<br>${esc(sharedNote(n))}` : '',
+    // R22C-2: 보낸 줄을 다시 쓸 때(7:20 뒤 내용만 고침) 앞서 붙인 (취소) 줄이 남으면 그 뜻도 남긴다
+    n.byDate[date].some(isCancelledLine) ? cancelNoteHtml() : ''
   ].join('');
+}
+
+/**
+ * 이미 간 알림 메시지(HTML)에서 lines 줄에만 (취소) 표시를 붙인다(R22C-2). 다른 글(머리줄·꼬리말·보낸 사람)은 그대로 두고,
+ * 끝에 표시의 뜻(CANCEL_NOTE)을 한 번 붙인다. 이미 표시된 줄은 건너뛴다.
+ * 고칠 줄이 없거나(모두 이미 표시) 줄 모양('· 줄<br>')을 찾지 못하면 undefined(고치지 않음: 알리기만 한다)
+ */
+export function cancelMarkedHtml(html: string | undefined, lines: string[]): string | undefined {
+  if (!html) return undefined;
+  let out = html;
+  let changed = false;
+  for (const l of lines) {
+    const line = uncancelled(l);
+    const marked = `· ${esc(CANCEL_MARK + line)}<br>`;
+    if (out.indexOf(marked) >= 0) continue;
+    const plain = `· ${esc(line)}<br>`;
+    const i = out.indexOf(plain);
+    if (i < 0) return undefined;
+    out = out.slice(0, i) + marked + out.slice(i + plain.length);
+    changed = true;
+  }
+  if (!changed) return undefined;
+  return out.indexOf(esc(CANCEL_NOTE)) >= 0 ? out : out + cancelNoteHtml();
 }
 
 // ---------------------------------------------------------------- 날짜 고치기·당일 알림 목록
@@ -831,7 +871,8 @@ export interface IPrevRemind {
 function mergedLines(prev: IPrevRemind, recipient: string, add: string[], keys: string[]): { lines: string[]; replaced: number } | undefined {
   let replaced = 0;
   const kept = prev.lines.filter((l) => {
-    if (add.indexOf(l) >= 0) return false;
+    // R22C-2: 앞서 (취소)로 표시한 줄이 다시 들어오면 표시된 줄은 빼고 새 줄만
+    if (add.indexOf(l) >= 0 || (isCancelledLine(l) && add.indexOf(uncancelled(l)) >= 0)) return false;
     const src = lineSource(l, prev.name || recipient);
     if (src && keys.indexOf(src) >= 0) {
       replaced++;
@@ -905,10 +946,14 @@ export interface IRemindPlan {
   /** 새 내용으로 바뀌어 빠지는 예전 줄 수(3회차 C7) */
   replaced: number;
   /**
-   * 이번 엑셀에서 빠진 분의 오늘 알림이 이미 감(7:20 뒤 quiet 날짜의 보냄 = 예 줄, R21C-1). 그분은 아침 알림(또는 앞 채팅)으로
-   * 빠진 수업을 이미 받았고 이번 채팅은 받지 않으므로, 지우거나 고치지 않고(보낸 기록을 남김) '그분께 직접 알려 주세요'로 알린다
+   * 오늘 수업이 이번 엑셀에서 빠졌는데 그 오늘 알림이 이미 감(7:20 뒤 quiet 날짜의 보냄 = 예 줄, R21C-1). 그분은 오늘 알림이나 앞서 보낸
+   * 채팅으로 빠진 수업을 이미 안내받았고 이번 채팅(다른 날 것을 받더라도)에는 그 수업이 적히지 않으므로, 지우지 않고(보낸 기록을 남김)
+   * '그분께 직접 알려 주세요'로 알린다(R22C-1).
+   *  - message: 빠진 줄에만 (취소) 표시를 붙인 새 메시지(R22C-2: '오늘 한눈에'가 빠진 수업을 그대로 보이지 않게). 보냄·보낸 시각은 그대로 두고
+   *    메시지만 고친다. 고칠 것이 없거나(이미 표시) 줄 모양을 찾지 못하면 없음(알리기만)
+   *  - dayGone: 이번 엑셀에 오늘 날짜가 아예 없음(R22F-1). 그날 것이 취소됐는지 다른 날 엑셀만 올렸는지 알 수 없어 표시하지 않고 알리기만
    */
-  sentPruned: { id: string; name: string; email: string; date: string }[];
+  sentPruned: { id: string; name: string; email: string; date: string; message?: string; dayGone?: boolean }[];
 }
 
 /**
@@ -917,7 +962,9 @@ export interface IRemindPlan {
  * @param queued 이미 걸린 수업 변경 알림(quiet 날짜는 이미 보낸 것도)
  * @param sources changeSources()의 '날짜|종류|선생님' 목록. 같은 키의 옛 줄만 바꾼다
  * @param prune 이번 엑셀에 다시 없는 분의 같은 출처 옛 줄도 지울지(처음 보낼 때만. pruneDates 날짜, protect 이메일은 빼고).
- *   only를 주면 그 열쇠(remindKey)의 알림만(R19C-2: '못 건 알림 다시 걸기'가 덜어 내기에 실패한 알림만 다시 읽어 다시 함)
+ *   only를 주면 그 열쇠(remindKey)의 알림만(R19C-2: '못 건 알림 다시 걸기'가 덜어 내기에 실패한 알림만 다시 읽어 다시 함).
+ *   sentDates = 이번 엑셀에 없는 quiet 날짜(7:20 뒤 오늘, R22F-1): 그날의 이미 간 줄만, 이번 엑셀의 출처(종류·선생님)가 어느 날이든 같으면
+ *   sentPruned(dayGone)로 알린다. 아직 안 간 줄은 예전처럼 '이 엑셀에 없는 날 예전 알림'(staleReminders)이 알린다
  * @param quiet 다시 보내지 않을 날짜(7:20 뒤 오늘): 있던 항목은 내용만 고치고, 없으면 보냄 = 예로 새로 적는다
  */
 export function planReminders(o: {
@@ -926,7 +973,7 @@ export function planReminders(o: {
   sources: string[];
   sender: string;
   link?: string;
-  prune?: { dates: string[]; protect: string[]; only?: string[] };
+  prune?: { dates: string[]; protect: string[]; only?: string[]; sentDates?: string[] };
   quiet?: string[];
 }): IRemindPlan {
   const key = remindKey;
@@ -960,16 +1007,31 @@ export function planReminders(o: {
   }
   if (o.prune && o.sources.length) {
     const protect = o.prune.protect.map((e) => e.toLowerCase());
+    const sentDates = o.prune.sentDates || [];
+    // R22F-1: 이번 엑셀에 없는 날은 날짜 없이 '종류|선생님'으로 견준다(staleReminders와 같은 방법)
+    const anyDay: string[] = [];
+    o.sources.forEach((s) => {
+      const t = s.slice(s.indexOf('|') + 1);
+      if (anyDay.indexOf(t) < 0) anyDay.push(t);
+    });
     Object.keys(have).forEach((k) => {
       const q = have[k];
-      if (touched[k] || o.prune!.dates.indexOf(q.date) < 0 || protect.indexOf(q.email.toLowerCase()) >= 0) return;
+      const inDates = o.prune!.dates.indexOf(q.date) >= 0;
+      const dayGone = !inDates && !!q.sent && sentDates.indexOf(q.date) >= 0;
+      if (touched[k] || (!inDates && !dayGone) || protect.indexOf(q.email.toLowerCase()) >= 0) return;
       if (o.prune!.only && o.prune!.only.indexOf(k) < 0) return;
-      const m = mergedLines(q, q.name || '', [], sourcesOn(o.sources, q.date));
+      // 이미 간 줄은 앞서 붙인 (취소) 표시를 떼고 견준다(같은 엑셀을 다시 올려도 같은 분을 다시 알림, 표시는 한 번만)
+      const base = q.sent ? { ...q, lines: q.lines.map(uncancelled) } : q;
+      const m = mergedLines(base, q.name || '', [], dayGone ? anyDay : sourcesOn(o.sources, q.date));
       if (!m) return;
       const name = q.name || q.email;
-      // R21C-1: 이미 간 오늘 알림(흐름이 보냄·앱이 조용히 적음 모두)은 지우지도 고치지도 않는다. 빠진 수업은 그분께 직접 알려야 한다
+      // R21C-1: 이미 간 오늘 알림(흐름이 보냄·앱이 조용히 적음 모두)은 지우지 않는다. 빠진 수업은 그분께 직접 알려야 한다.
+      // R22C-2: 다만 빠진 줄에는 (취소) 표시를 붙여 메시지만 고친다(보냄 = 예·보낸 시각은 그대로라 흐름이 다시 보내지 않음).
+      // R22F-1: 오늘 날짜가 엑셀에 아예 없으면 취소인지 알 수 없어 표시하지 않고 알리기만
       if (q.sent) {
-        plan.sentPruned.push({ id: q.id, name, email: q.email, date: q.date });
+        const gone = base.lines.filter((l) => m.lines.indexOf(l) < 0);
+        const message = dayGone ? undefined : cancelMarkedHtml(q.message, gone);
+        plan.sentPruned.push({ id: q.id, name, email: q.email, date: q.date, ...(message ? { message } : {}), ...(dayGone ? { dayGone } : {}) });
         return;
       }
       plan.replaced += m.replaced;
@@ -1082,11 +1144,13 @@ export function lateToday(at: Date): string | undefined {
 }
 
 /**
- * 수업 변경 안내 보내기 확인 문구: 첫 줄 = 하는 일, 아래 '• ' 줄 = 참고(최대 5줄).
+ * 수업 변경 안내 보내기 확인 문구: 첫 줄 = 하는 일, 아래 '• ' 줄 = 참고(최대 6줄).
  * already = 이미 걸린 알림 중 고칠 것(바꾸거나 지울 것), replaced = 바뀌는 예전 줄 수,
  * appendOnly = 출처(결강 선생님)를 몰라 덧붙이기만 함, same = 이미 같은 내용으로 걸린 것,
  * stale = 이 엑셀에 없는 날의 예전 알림(3회차 C2),
- * sentPruned = 이번 엑셀에서 빠졌는데 오늘 알림이 이미 간 분(7:20 뒤, R21C-1: 이 채팅을 받지 않으니 직접 알려야 함)
+ * sentPruned = 오늘 수업이 이번 엑셀에서 빠졌는데 오늘 알림이나 앞서 보낸 채팅으로 이미 안내받은 분(7:20 뒤, R21C-1).
+ *   그분이 다른 날 수업 때문에 이번 채팅을 받더라도 그 채팅에는 빠진 오늘 수업이 적히지 않으니 직접 알려야 한다(R22C-1·R22U-2).
+ *   dayGone = 이번 엑셀에 오늘 날짜가 아예 없음(R22F-1: 취소인지 알 수 없어 '취소됐으면')
  */
 export function sendConfirmText(o: {
   n: number;
@@ -1097,7 +1161,7 @@ export function sendConfirmText(o: {
   appendOnly?: boolean;
   same?: number;
   stale?: { name: string; date: string }[];
-  sentPruned?: { name: string }[];
+  sentPruned?: { name: string; dayGone?: boolean }[];
   todaySkipped: boolean;
 }): string {
   const lines = [
@@ -1114,10 +1178,20 @@ export function sendConfirmText(o: {
   if (o.stale && o.stale.length)
     lines.push(`• 이 엑셀에 없는 날 예전 알림 ${o.stale.length}건(${staleExamples(o.stale)})이 있습니다. 필요하면 예약 목록에서 지워 주세요.`);
   if (o.todaySkipped) lines.push("• 오늘 바뀐 수업은 이 채팅으로 안내합니다. 오늘 알림은 다시 보내지 않고 '오늘 한눈에' 내용만 고칩니다.");
-  if (o.sentPruned && o.sentPruned.length) {
-    const names = o.sentPruned.map((x) => x.name).filter((v, i, a) => a.indexOf(v) === i);
-    const ex = names.slice(0, 3).join(', ') + (names.length > 3 ? ' 등' : '');
-    lines.push(`• 이번 엑셀에서 빠진 ${names.length}명(${ex})은 오늘 알림이 이미 가 직접 알려야 합니다(이 채팅은 그분께 가지 않습니다).`);
+  const who = (list: { name: string }[]): { n: number; ex: string } => {
+    const names = list.map((x) => x.name).filter((v, i, a) => a.indexOf(v) === i);
+    return { n: names.length, ex: names.slice(0, 3).join(', ') + (names.length > 3 ? ' 등' : '') };
+  };
+  const out = (o.sentPruned || []).filter((x) => !x.dayGone);
+  const gone = (o.sentPruned || []).filter((x) => x.dayGone);
+  if (out.length) {
+    // 채팅을 받는 분(다른 날 수업이 남음)과 안 받는 분 모두에게 맞는 글(R22C-1): 이번 채팅에는 빠진 오늘 수업이 적히지 않는다
+    const w = who(out);
+    lines.push(`• 오늘 수업이 이번 엑셀에서 빠진 ${w.n}명(${w.ex})은 오늘 알림이나 앞서 보낸 채팅으로 그 수업을 이미 안내받아 직접 알려야 합니다(이번 채팅에는 빠진 수업이 적히지 않습니다).`);
+  }
+  if (gone.length) {
+    const w = who(gone);
+    lines.push(`• 이번 엑셀에 오늘 날짜가 없습니다. 오늘 알림이나 앞서 보낸 채팅으로 오늘 수업 변경을 이미 안내받은 ${w.n}명(${w.ex})께는 오늘 것이 취소됐으면 직접 알려야 합니다.`);
   }
   return lines.join('\n');
 }

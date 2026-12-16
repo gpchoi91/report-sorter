@@ -464,6 +464,8 @@ export function ClassChangeView(props: IProps): React.ReactElement {
               dates: changeDates(changes).filter((d) => d >= day),
               // 이번 엑셀에 있지만 받는 사람에서 끈 분의 알림은 건드리지 않는다
               protect: recipients.filter((r) => r.teacher && off[r.notice.name]).map((r) => r.teacher!.email),
+              // R22F-1: 7:20 뒤 오늘 날짜가 이번 엑셀에 아예 없으면 그날 이미 간 줄만 '직접 알려 주세요'로(아직 안 간 줄은 '남은 예전 알림')
+              sentDates: quietDates(at).filter((d) => changeDates(changes).indexOf(d) < 0),
               // R19C-2: 다시 걸기는 덜어 내기에 실패한 알림만 다시(다른 분 알림은 처음 보낼 때 이미 고침)
               ...(prune ? {} : { only: pruneOnly })
             }
@@ -502,6 +504,8 @@ export function ClassChangeView(props: IProps): React.ReactElement {
       return;
     }
     setStepText('당일 알림 예약하는 중...');
+    /** 다시 하지 않는 덜어 내기 결과(목록에 없음·이미 안내받은 분). 목록 열기 등에서 멈춰도 오류 막대에 남긴다 */
+    const leftFailed: IPruneFail[] = [];
     try {
       const queued = await readQueued(at, true);
       const plan = remindPlan(items, at, queued, prune, pruneOnly);
@@ -516,10 +520,13 @@ export function ClassChangeView(props: IProps): React.ReactElement {
         const f = (carry && carry.pruneFailed ? carry.pruneFailed : []).find((x) => x.key === k);
         return f ? f.who : k.split('|')[0];
       };
-      const leftFailed: IPruneFail[] = left.gone.map((k) => ({ who: whoOf(k), cause: PRUNE_GONE_MSG, retry: false, key: k }));
-      // R21C-1: 이번 엑셀에서 빠진 분의 오늘 알림이 이미 감(7:20 뒤). 지우거나 고치지 않고 '그분께 직접 알려 주세요'로(다시 걸기도 같은 글)
-      leftFailed.push(...plan.sentPruned.map((x) => sentTodayFail(`${x.name} ${dateLabel(x.date)}`, remindKey(x.email, x.date))));
-      if (!plan.add.length && !plan.update.length && !plan.remove.length && !plan.same) {
+      leftFailed.push(...left.gone.map((k) => ({ who: whoOf(k), cause: PRUNE_GONE_MSG, retry: false, key: k })));
+      // R21C-1: 오늘 수업이 이번 엑셀에서 빠진 분이 그 수업을 이미 안내받음(7:20 뒤). 지우지 않고 '그분께 직접 알려 주세요'로(다시 걸기도 같은 글)
+      const sentToday = plan.sentPruned.map((x) => sentTodayFail(`${x.name} ${dateLabel(x.date)}`, remindKey(x.email, x.date), x.dayGone));
+      leftFailed.push(...sentToday);
+      /** R22C-2: 빠진 줄에 (취소) 표시를 붙일 이미 간 알림(메시지만 고침) */
+      const marks = plan.sentPruned.filter((x) => !!x.message);
+      if (!plan.add.length && !plan.update.length && !plan.remove.length && !plan.same && !marks.length) {
         setStepText('');
         const r: NonNullable<typeof remindResult> = {
           ok: 0,
@@ -602,6 +609,21 @@ export function ClassChangeView(props: IProps): React.ReactElement {
           notRemoved.push({ who, why: 'unread', err: shortCause(e) });
         }
       }
+      // R22C-2: 이미 간 알림은 지우지 않고 빠진 줄에만 (취소) 표시(메시지 한 칸만, 보냄 = 예 그대로라 흐름이 다시 보내지 않음).
+      // 표시하지 못해도(그사이 다시 걸림·바뀜·오류) '그분께 직접 알려 주세요' 줄은 그대로 남는다
+      const marked: { email: string; date: string }[] = [];
+      for (const x of marks) {
+        const q = queued.find((y) => y.id === x.id);
+        try {
+          if (await queue.markSent(x.id, x.message!, etagOf(x.id), msgOf(x.id), q && q.failed)) {
+            marked.push(x);
+            const f = sentToday.find((y) => y.key === remindKey(x.email, x.date));
+            if (f) f.marked = true;
+          }
+        } catch {
+          // 표시만 못 함: 직접 알림 줄은 이미 들어 있다
+        }
+      }
       const isBad = (r: IRecipient): boolean => badEmails.indexOf(r.teacher!.email.toLowerCase()) >= 0;
       const retry = items.filter(isBad);
       const done = items.filter((r) => !isBad(r));
@@ -628,9 +650,10 @@ export function ClassChangeView(props: IProps): React.ReactElement {
         emails.push(r.teacher!.email);
         alertDates(r.notice, at).forEach((d) => days.indexOf(d) < 0 && days.push(d));
       });
-      [...plan.update, ...plan.remove].forEach((x: { email: string; date: string }) => {
+      [...plan.update, ...plan.remove, ...marked].forEach((x: { email: string; date: string }) => {
         const k = remindKey(x.email, x.date);
-        if (badEmails.indexOf(x.email.toLowerCase()) >= 0 || pruneFailed.some((f) => f.key === k)) return;
+        // (취소)로 표시한 줄은 직접 알림 줄(pruneFailed)에 있어도 아침 채팅을 맞춘다
+        if (badEmails.indexOf(x.email.toLowerCase()) >= 0 || pruneFailed.some((f) => f.key === k && !f.marked)) return;
         if (emails.indexOf(x.email) < 0) emails.push(x.email);
         if (days.indexOf(x.date) < 0) days.push(x.date);
       });
@@ -642,6 +665,8 @@ export function ClassChangeView(props: IProps): React.ReactElement {
           ? `'${REMIND_LIST}' 목록을 만들거나 쓸 권한이 없습니다. 관리자에게 목록을 먼저 만들어 달라고 해 주세요.`
           : friendlyError(e),
         retry: items,
+        // 목록을 읽은 뒤 멈췄으면 이미 안내받은 분께 직접 알리라는 줄도 남긴다(다시 걸기는 같은 열쇠로 이 줄을 대신함)
+        ...(leftFailed.length ? { pruneFailed: leftFailed } : {}),
         // R19C-2: 쓰기 전에 멈췄다(목록 읽기·열기). 처음 보낼 때였으면 다시 걸 때 빠진 분 알림 덜어 내기도 처음처럼 다시 한다
         ...(prune ? { pruneAll: true } : {}),
         ...(pruneOnly && pruneOnly.length ? { pruneRetry: pruneOnly } : {})
