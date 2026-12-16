@@ -12,7 +12,7 @@ import { BlobStore, DirStore, parseConnectionString, sharedKeySignature, storeEr
 import { KeyBook, OLD_CONNECTOR_BEFORE, TOUCH_EVERY_MS, isOldConnectorKey } from '../src/keys';
 import { API_VERSION, Limiter, clientIp, createServer } from '../src/server';
 import { createHash } from 'crypto';
-import { OPS, TEACHER_KEY_OPS, choiceArgs, opAllowed, findOp, decodeFiles, formalNameHas, parseClass, pickHomeroom, pickStudents, reportMatrix, gridRows, UPLOAD_BODY_MAX, rosterFromLog, writableYears, checkWritableYear, ITEM_ID_RE, LIST_LIMIT_MAX } from '../src/ops';
+import { OPS, TEACHER_KEY_OPS, choiceArgs, opAllowed, findOp, decodeFiles, formalNameHas, parseClass, pickHomeroom, pickStudents, reportMatrix, gridRows, UPLOAD_BODY_MAX, rosterFromLog, writableYears, checkWritableYear, ITEM_ID_RE, LIST_LIMIT_MAX, uploadChecks } from '../src/ops';
 import { OLD_CONNECTOR_KEYS, OLD_CONNECTOR_MINE, OLD_CONNECTOR_NAME, guideText, keyName, keysHtml, setupDoneHtml, setupHtml } from '../src/pages';
 import { LOOKUP_LANES, classRoster } from '../src/classRoster';
 import type { ILogRow } from '../../src/webparts/reportSorter/services/activities';
@@ -2578,4 +2578,63 @@ test('students·my-class 답에는 정식 이름(formalName)을 넣지 않고, �
   assert.doesNotMatch(findOp('my-class')!.summary, /formalName/);
   // 정식 이름 낱말 속 조각으로는 찾지 않음
   assert.deepEqual(await findOp('students')!.run(ctx, { q: 'ple' }), []);
+});
+
+test('보고서 올리기: 이름이 약하게 맞은 파일은 미리보기에 check로 알리고, confirm에 적은 것만 올림(12회차 R12C-11·R11C-8)', async () => {
+  // 지어낸 학생·담임. Graph는 부르지 않는다(올릴 것이 없으면 그 앞에서 400)
+  const ctx = {
+    keyRole: 'teacher',
+    access: { admin: false, myClasses: [], myHomerooms: [] },
+    data: {
+      settings: {},
+      students: [
+        { grade: 1, cls: 1, num: 1, name: '하늘' },
+        { grade: 1, cls: 1, num: 2, name: '가나다' }
+      ],
+      homerooms: [{ grade: 1, cls: 1, teacherName: '가상담임' }]
+    }
+  } as unknown as ICtx;
+  const file = (name: string): { name: string; base64: string } => ({ name, base64: Buffer.from('보고서').toString('base64') });
+  const op = findOp('report-upload')!;
+  const pv = (await op.run(ctx, { activity: '시험 활동', preview: true, files: [file('하늘 보고서.txt'), file('10102 가나다 보고서.txt')] })) as {
+    classes: { class: string; files: number }[];
+    check?: { file: string; confirmAs: string; class: string; students: string[]; why: string }[];
+  };
+  // 미리보기: 두 파일 다 반은 정해지지만, 약하게 맞은 하나는 check
+  assert.equal(pv.classes[0].files, 2);
+  assert.equal(pv.check!.length, 1);
+  assert.equal(pv.check![0].file, '하늘 보고서.txt');
+  assert.equal(pv.check![0].confirmAs, '하늘 보고서.txt');
+  assert.equal(pv.check![0].class, '1-1');
+  assert.deepEqual(pv.check![0].students, ['10101 하늘']);
+  assert.match(pv.check![0].why, /이름이 약하게 맞음/);
+  // 실제로 올릴 때 confirm이 없으면 넣지 않는다(이것뿐이면 400)
+  await assert.rejects(
+    () => op.run(ctx, { activity: '시험 활동', files: [file('하늘 보고서.txt')] }),
+    (e: Error & { status?: number }) => e.status === 400 && /확인이 필요한 파일 1개\(하늘 보고서.txt\)/.test(e.message) && /confirm/.test(e.message)
+  );
+  // 나누기 규칙: confirm에 든 것(파일 이름 또는 원래 경로)만, 확인이 필요 없는 것은 그대로
+  const items = [
+    { fileName: '하늘 보고서.txt', source: '1반/하늘 보고서.txt', reason: 'name-weak' as const },
+    { fileName: '10102 가나다.txt', source: '10102 가나다.txt', reason: 'id' as const },
+    { fileName: '10199 누구.txt', source: '10199 누구.txt', reason: 'id-unknown' as const },
+    { fileName: '10101 둘.txt', source: '10101 둘.txt', reason: 'id-dup' as const }
+  ];
+  const none = uploadChecks(items, []);
+  assert.deepEqual(none.ok.map((i) => i.fileName), ['10102 가나다.txt']);
+  assert.deepEqual(none.held.map((h) => h.item.fileName), ['하늘 보고서.txt', '10199 누구.txt', '10101 둘.txt']);
+  const some = uploadChecks(items, ['1반/하늘 보고서.txt', '10101 둘.txt']);
+  assert.deepEqual(some.ok.map((i) => i.fileName), ['하늘 보고서.txt', '10102 가나다.txt', '10101 둘.txt']);
+  assert.deepEqual(some.held.map((h) => h.item.fileName), ['10199 누구.txt']);
+  // 13회차 R13C-8: 확인은 항목 하나 단위. zip 이름만으로는 아무것도 확인되지 않고, 같은 이름이 여럿이면 원래 경로로만
+  const zipped = [
+    { fileName: '보고서.hwp', source: '2반.zip › 가/보고서.hwp', reason: 'name-weak' as const },
+    { fileName: '보고서.hwp', source: '2반.zip › 나/보고서.hwp', reason: 'name-weak' as const },
+    { fileName: '하늘.hwp', source: '2반.zip › 하늘.hwp', reason: 'name-weak' as const }
+  ];
+  assert.equal(uploadChecks(zipped, ['2반.zip']).ok.length, 0);
+  assert.equal(uploadChecks(zipped, ['보고서.hwp']).ok.length, 0);
+  const one = uploadChecks(zipped, ['2반.zip › 나/보고서.hwp', '하늘.hwp']);
+  assert.deepEqual(one.ok.map((i) => i.source), ['2반.zip › 나/보고서.hwp', '2반.zip › 하늘.hwp']);
+  assert.deepEqual(one.held.map((h) => [h.item.source, h.sameName]), [['2반.zip › 가/보고서.hwp', true]]);
 });

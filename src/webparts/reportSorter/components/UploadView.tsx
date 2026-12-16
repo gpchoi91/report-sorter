@@ -40,6 +40,7 @@ import { filesFromDrop, filesFromInput, pathOf } from './folderPick';
 import { featureLink } from '../services/enrollment';
 import { effectiveMissing, refFromId } from '../services/participants';
 import { MissingPanel } from './MissingPanel';
+import { ExternalFluentLink } from './ExternalLink';
 
 interface IProps {
   data: IAppData;
@@ -83,7 +84,7 @@ const reasonText: Record<IPlanItem['reason'], string> = {
 
 /** 확인이 필요한 근거의 자세한 설명(짧은 표시의 '▸ 자세히'를 누르면 펼쳐 보인다) */
 const reasonHelp: Partial<Record<IPlanItem['reason'], string>> = {
-  'name-weak': '파일 이름에 학번이 없고 2글자 이름이나 붙여 쓴 짧은 정식 이름으로만 찾았습니다. 흔한 낱말일 수도 있으니 학생이 맞는지 확인해 주세요.',
+  'name-weak': '파일 이름에 학번이 없고 2글자 이름이나 짧은 영문 정식 이름(7글자 미만)으로만 찾았습니다. 흔한 낱말일 수도 있으니 학생이 맞는지 확인해 주세요.',
   'id-unknown': '학번은 읽었지만 학생 명단에 없습니다. 전학생이거나 학번을 잘못 쓴 것인지 확인해 주세요.',
   'id-dup': '학생 명단에 같은 학번이 둘 있습니다. 학생 이름을 확인해 주세요.'
 };
@@ -612,9 +613,9 @@ function UploadFlow({
               <p className={styles.muted}>
                 🗄️ 원본 {x.backup.saved}개를 백업 폴더에 보관했습니다.{' '}
                 {x.backup.folderUrl && (
-                  <Link href={x.backup.folderUrl} target="_blank">
+                  <ExternalFluentLink href={x.backup.folderUrl}>
                     백업 폴더 열기
-                  </Link>
+                  </ExternalFluentLink>
                 )}
               </p>
             )}
@@ -1445,9 +1446,9 @@ function ResultTable({
                 </td>
                 <td>
                   {r.folderUrl ? (
-                    <Link href={r.folderUrl} target="_blank">
+                    <ExternalFluentLink href={r.folderUrl}>
                       열기
-                    </Link>
+                    </ExternalFluentLink>
                   ) : (
                     '-'
                   )}
@@ -1810,9 +1811,9 @@ function HistoryList({
                     <td>{notifyText(c.notified, true)}</td>
                     <td>
                       {c.folderUrl ? (
-                        <Link href={c.folderUrl} target="_blank">
+                        <ExternalFluentLink href={c.folderUrl}>
                           열기
-                        </Link>
+                        </ExternalFluentLink>
                       ) : (
                         '-'
                       )}

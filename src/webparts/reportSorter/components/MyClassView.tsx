@@ -1,7 +1,9 @@
 import * as React from 'react';
-import { MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField, Link } from '@fluentui/react';
+import { ITextFieldStyleProps, ITextFieldStyles, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField, Link } from '@fluentui/react';
 import { AppComboBox } from './Combo';
-import { BLANK_CELL, PHOTO_HEAD } from '../services/accountCells';
+import { ACCOUNT_SEP, BLANK_CELL, PHOTO_HEAD, msCopyDone, senCopy } from '../services/accountCells';
+import { GroupChatButtons, GroupChatNote, TeamAddButton } from './CourseTeamTools';
+import { noStudentTeamIds } from '../services/teamMembers';
 import { PhotoCell, PhotoContext, usePhotoCtx } from './StudentPhoto';
 import { classPhotoColumn, photoRowOk } from '../services/studentPhotos';
 import styles from './ReportSorter.module.scss';
@@ -13,13 +15,14 @@ import { homeroomNotes } from '../services/access';
 import { useSchoolAccounts } from './useSchoolAccounts';
 import { BlockBadge, Segment } from './LookupView';
 import { Graph, friendlyError } from '../services/graph';
+import { josa } from '../services/roleGuard';
 import { pool } from '../services/circular';
 import { useLeaveGuard } from './useLeaveGuard';
 import { IHomeroom, classKey, shortName, toStudentId } from '../services/classify';
 import { HomeroomView } from './HomeroomView';
 import { ChatPreview } from './MyClassPreview';
 import { FeatureIntro, FeaturePivot, FeatureTitle, Guide, useFirstTab, useFirstTabAfterCheck, useTabName } from './Guide';
-import { useConfirm } from './Confirm';
+import { copyText, useConfirm, useCopyFallback } from './Confirm';
 import { Sheet } from './Sheet';
 import { WeekTable } from './ScheduleView';
 import { ISchedule, IScheduleRow, blockList, parseClassSlot } from '../services/schedule';
@@ -29,6 +32,7 @@ import { ITeacher, loadTeacherList, teacherSource } from '../services/teachers';
 import {
   COUNSEL_KINDS,
   removeOneCounsel,
+  reopenStudent,
   IClassStudent,
   IClubRow,
   ICounsel,
@@ -39,7 +43,6 @@ import {
   dayLabel,
   mergeClassStudents,
   IRosterChange,
-  RosterMark,
   applyEnrollment,
   foundKey,
   guessStudentUpn,
@@ -47,8 +50,16 @@ import {
   unmatchedMoves,
   isActive,
   IEnrollMove,
-  normPhone,
   sameStudent,
+  cleanCellText,
+  STUDENT_EDIT_KEYS,
+  STUDENT_EDIT_LABEL,
+  STUDENT_MARK_CHOICES,
+  StudentEditKey,
+  StudentEditValues,
+  studentEditShown,
+  planStudentEdit,
+  studentEditOf,
   studentLines,
   telHref,
   textHtml,
@@ -67,6 +78,16 @@ import { MyClassDirect } from './MyClassDirect';
 import { ISubOpen, ISubState, SubAdminNote, SubPaused } from './SubFeature';
 import { saveBlob } from '../services/download';
 import { sameStudentName } from '../services/studentName';
+import { ExternalLink } from './ExternalLink';
+
+/**
+ * 학생을 못 찾아 잠긴(readOnly) 글 칸을 흐리게(R15U-11): 고칠 수 있는 칸과 겉모습이 같으면 눌러 써도 안 되는 까닭을 모른다.
+ * disabled가 아니라 readOnly(골라 복사할 수 있게, R14C-4)라 Fluent가 흐리게 그리지 않으므로 테마 색(semanticColors)만 써서 흐리게 한다(다크·고대비 유지)
+ */
+export function lockedFieldStyles(p: ITextFieldStyleProps): Partial<ITextFieldStyles> {
+  const c = p.theme.semanticColors;
+  return { fieldGroup: { background: c.disabledBackground, borderColor: c.disabledBorder }, field: { color: c.disabledText, background: 'transparent' } };
+}
 
 export interface IMyClassProps {
   data: IAppData;
@@ -619,6 +640,9 @@ function StudentsTab({ ctx, reload }: { ctx: IMyClassCtx; reload: () => void }):
   // 학생 사진: 사진이 하나도 없으면 undefined(칸·안내 모두 없음)
   const photo = usePhotoCtx(ctx.graph, ctx.data);
   const counsels = detail && detail.state === 'ok' ? detail.counsels : [];
+  // 열어 둔 창의 학생은 늘 지금 목록에서 다시 찾는다('파일 다시 읽기'로 이름이 바뀌었으면 새 값, 못 찾으면 저장을 막음, 11회차 R11U-2)
+  const editNow = edit ? reopenStudent(ctx.allStudents, edit) : undefined;
+  const counselNow = counsel ? reopenStudent(ctx.allStudents, counsel) : undefined;
   // 화면에는 수업 위치(동아리 목록)도 함께, 내려받기 칸에는 동아리 이름만
   const clubOf = (id: string, withPlace?: boolean): string =>
     clubs
@@ -713,9 +737,9 @@ function StudentsTab({ ctx, reload }: { ctx: IMyClassCtx; reload: () => void }):
         <MessageBar messageBarType={MessageBarType.warning} isMultiline>
           {stuck.text}{' '}
           {stuck.url && (
-            <a href={stuck.url} target="_blank" rel="noreferrer">
+            <ExternalLink href={stuck.url}>
               학생 정보 파일 열기
-            </a>
+            </ExternalLink>
           )}{' '}
           <Link onClick={reload}>고친 뒤 다시 시도</Link>
         </MessageBar>
@@ -753,6 +777,14 @@ function StudentsTab({ ctx, reload }: { ctx: IMyClassCtx; reload: () => void }):
           📥 엑셀로 받기
         </button>
       </div>
+      <MyClassAccountTools
+        all={ctx.allStudents}
+        title={`${hr.grade}학년 ${hr.cls}반`}
+        graph={ctx.graph}
+        me={ctx.data.me}
+        settings={ctx.data.settings}
+        onDone={(text) => setMsg({ type: MessageBarType.success, text })}
+      />
       <PhotoContext.Provider value={photo}>
       <div className={styles.tableWrap}>
         <table className={`${styles.table} ${styles.myClassTable}`}>
@@ -825,18 +857,22 @@ function StudentsTab({ ctx, reload }: { ctx: IMyClassCtx; reload: () => void }):
         </table>
       </div>
       </PhotoContext.Provider>
-      {edit && (
+      {edit && editNow && (
         <EditStudent
           ctx={ctx}
-          s={edit}
+          s={editNow.s || edit}
+          renamedFrom={editNow.renamed ? edit.name : undefined}
+          gone={!editNow.s}
           onClose={() => setEdit(undefined)}
-          onSaved={(t) => {
+          onSaved={(t, info) => {
             setEdit(undefined);
-            setMsg({ type: MessageBarType.success, text: t });
+            setMsg({ type: info ? MessageBarType.info : MessageBarType.success, text: t });
           }}
         />
       )}
-      {counsel && <CounselSheet ctx={ctx} s={counsel} onClose={() => setCounsel(undefined)} />}
+      {counsel && counselNow && (
+        <CounselSheet ctx={ctx} s={counselNow.s || counsel} renamedFrom={counselNow.renamed ? counsel.name : undefined} gone={!counselNow.s} onClose={() => setCounsel(undefined)} />
+      )}
       {adding && (
         <AddStudent
           ctx={ctx}
@@ -847,6 +883,58 @@ function StudentsTab({ ctx, reload }: { ctx: IMyClassCtx; reload: () => void }):
           }}
         />
       )}
+    </>
+  );
+}
+
+/**
+ * 우리 반 › 학생: 분반 명단과 같은 계정 복사·팀즈 단추(11회차 g4) — MS 계정 복사·센스쿨 계정 복사('; ' 구분, 같은 완료 안내),
+ * 팀즈 단체 채팅 열기, 팀에 구성원 넣기(수업 팀만). 빠진 학생(전출 등)·들어올 학생·상세 파일에만 있는 줄은 뺀다(isActive, 알림·채팅과 같음).
+ * '학생 넣기·엑셀로 받기' 줄 바로 아래 오른쪽에 두고, 좁은 화면에서는 줄을 바꿔 쌓인다
+ */
+export function MyClassAccountTools(props: {
+  all: IClassStudent[];
+  title: string;
+  graph: Graph;
+  me: Pick<IAppData['me'], 'id' | 'mail' | 'userPrincipalName'>;
+  settings: IAppData['settings'];
+  onDone: (text: string) => void;
+}): React.ReactElement {
+  const { title } = props;
+  const [showCopy, copyEl] = useCopyFallback();
+  const students = React.useMemo(() => props.all.filter(isActive), [props.all]);
+  const mails = React.useMemo(() => students.map((s) => s.email), [students]);
+  if (!students.length) return <></>;
+  const myMail = props.me.mail || props.me.userPrincipalName;
+  const ms = mails.filter((x): x is string => !!(x || '').trim()).map((x) => x.trim());
+  const sen = senCopy(students);
+  const copy = (head: string, text: string, done: string): void => {
+    copyText(text)
+      .then((ok) => (ok ? props.onDone(done) : showCopy(head, text)))
+      .catch(() => showCopy(head, text));
+  };
+  return (
+    <>
+      <div className={styles.filterRow} data-class-tools="1" style={{ justifyContent: 'flex-end', marginTop: -2 }}>
+        <button
+          type="button"
+          className={styles.folderBtn}
+          disabled={!ms.length}
+          title="빠진 학생을 뺀 우리 반 학생의 MS 계정을 세미콜론(;)으로 이어 복사합니다"
+          onClick={() => copy(`${title} MS 계정`, ms.join(ACCOUNT_SEP), msCopyDone(ms.length, students.length - ms.length))}
+        >
+          📋 MS 계정 복사
+        </button>
+        {sen && (
+          <button type="button" className={styles.folderBtn} onClick={() => copy(`${title} 센스쿨 계정`, sen.text, sen.done)}>
+            📋 센스쿨 계정 복사
+          </button>
+        )}
+        <GroupChatButtons emails={mails} me={myMail} topic={title} folder />
+        {!!props.me.id && ms.length > 0 && <TeamAddButton graph={props.graph} emails={mails} myId={props.me.id} title={title} blocked={noStudentTeamIds(props.settings)} feature="myclass" folder />}
+      </div>
+      <GroupChatNote emails={mails} me={myMail} topic={title} />
+      {copyEl}
     </>
   );
 }
@@ -868,6 +956,23 @@ function RosterTag({ s }: { s: IClassStudent }): React.ReactElement | null {
   return null;
 }
 
+/** 열어 둔 창의 학생이 다시 읽은 목록에서 이름이 바뀌었거나 없어졌을 때 안내(11회차 R11U-2) */
+export function ReopenNote({ renamedFrom, gone, name }: { renamedFrom?: string; gone?: boolean; name: string }): React.ReactElement {
+  if (gone)
+    return (
+      <MessageBar messageBarType={MessageBarType.error} isMultiline>
+        다시 읽은 학생 정보에서 이 학생을 찾지 못했습니다(다른 곳에서 이름이나 학번이 바뀌었거나 빠졌을 수 있음). 잘못 저장되지 않게 막았으니 이 창을 닫고 표에서 학생을 다시 골라 주세요. 쓰던 내용은 닫기 전에 칸에서 골라 복사해 두세요.
+      </MessageBar>
+    );
+  if (renamedFrom)
+    return (
+      <MessageBar messageBarType={MessageBarType.warning} isMultiline>
+        창을 연 뒤 이 학생의 이름이 &apos;{renamedFrom}&apos;에서 &apos;{name}&apos;(으)로 바뀌었습니다(파일 다시 읽기). 새 이름으로 저장되니 맞는 학생인지 확인해 주세요.
+      </MessageBar>
+    );
+  return <></>;
+}
+
 /**
  * 저장을 멈춘 오류(파일이 화면보다 모자람·지울 기록 없음) 아래 '파일 다시 읽기'(R10X-5).
  * 누르면 학생 정보 파일을 다시 읽어 화면 자료를 바꾸고, 결과를 onDone으로 알린다(창은 열어 둔 채)
@@ -879,7 +984,7 @@ function ReloadNote({ ctx, err, onDone }: { ctx: IMyClassCtx; err?: string; onDo
     setBusy(true);
     ctx
       .refreshDetail()
-      .then(() => onDone('학생 정보 파일을 다시 읽었습니다. 목록을 확인하고 다시 저장해 주세요.', true))
+      .then(() => onDone('학생 정보 파일을 다시 읽었습니다. 목록을 확인한 뒤 다시 해 주세요.', true))
       .catch((e) => onDone(`파일을 다시 읽지 못했습니다(${friendlyError(e)}). 잠시 뒤 다시 눌러 주세요.`, false))
       .finally(() => setBusy(false));
   };
@@ -993,8 +1098,21 @@ function withStudent(ctx: IMyClassCtx, s: IClassStudent, patch: Partial<IStudent
   return base.sort((a, b) => a.num - b.num);
 }
 
-function EditStudent(props: { ctx: IMyClassCtx; s: IClassStudent; onClose: () => void; onSaved: (msg: string) => void }): React.ReactElement {
+/** 칸 이름 여럿을 '·'로 잇기(조사는 끝 이름에 맞춰 부르는 쪽이 붙인다) */
+const editLabels = (keys: StudentEditKey[]): string => keys.map((k) => STUDENT_EDIT_LABEL[k]).join('·');
+
+/** 학생 정보 고치기. onSaved의 info가 참이면 저장하지 않은 알림이라 성공(초록)이 아닌 정보(파란) 막대로 보인다(13회차 R13U-1) */
+export function EditStudent(props: {
+  ctx: IMyClassCtx;
+  s: IClassStudent;
+  renamedFrom?: string;
+  gone?: boolean;
+  onClose: () => void;
+  onSaved: (msg: string, info?: boolean) => void;
+}): React.ReactElement {
   const { ctx, s } = props;
+  // 창을 연 때(또는 마지막으로 맞춘 때)의 값: 저장할 때 바뀐 칸만 고르고, 그사이 다른 곳에서 고친 칸을 덮어쓰지 않게(12회차 R12U-4)
+  const openRef = React.useRef<StudentEditValues>(studentEditOf(s));
   const [phone, setPhone] = React.useState(s.phone || '');
   const [parent, setParent] = React.useState(s.parentPhone || '');
   const [note, setNote] = React.useState(s.note || '');
@@ -1003,17 +1121,72 @@ function EditStudent(props: { ctx: IMyClassCtx; s: IClassStudent; onClose: () =>
   const [err, setErr] = React.useState<string | undefined>();
   /** '파일 다시 읽기' 뒤 안내(R10X-5) */
   const [okNote, setOkNote] = React.useState<string | undefined>();
+  /** 양쪽에서 고친 칸(다른 곳의 값). 있으면 저장을 멈추고 알린다(R12U-4) */
+  const [clash, setClash] = React.useState<{ key: keyof StudentEditValues; theirs: string }[]>([]);
+  /** 멈췄을 때 내가 고치지 않아 다른 곳의 값으로 다시 채운 칸(R13U-1: 실제로 채운 칸이 있을 때만 알림) */
+  const [filled, setFilled] = React.useState<StudentEditKey[]>([]);
+  /** 이 창에서 '양쪽에서 고침'으로 멈춘 적이 있는가(그 뒤 바뀐 칸이 없으면 '이미 저장돼 있음'으로 알림) */
+  const clashedRef = React.useRef(false);
+  const mineNow = (): StudentEditValues => studentEditOf({ phone, parentPhone: parent, note, mark });
+  const setField = (k: keyof StudentEditValues, v: string): void => {
+    if (k === 'phone') setPhone(v);
+    else if (k === 'parentPhone') setParent(v);
+    else if (k === 'note') setNote(v);
+    else setMark(v);
+  };
+  /** 다른 곳의 새 값으로 맞춤: 내가 고치지 않은 칸은 새 값으로 다시 채우고, 고친 칸은 내 값을 둔 채 기준만 새 값으로 */
+  const rebase = (fresh: StudentEditValues): StudentEditKey[] => {
+    const mine = mineNow();
+    const set: StudentEditKey[] = [];
+    STUDENT_EDIT_KEYS.forEach((k) => {
+      if (mine[k] === openRef.current[k] && fresh[k] !== mine[k]) {
+        setField(k, fresh[k]);
+        set.push(k);
+      }
+    });
+    openRef.current = fresh;
+    return set;
+  };
+  // '파일 다시 읽기'로 이 학생 값이 바뀌었으면(이름이 바뀐 경우 포함) 고치지 않은 칸을 새 값으로 다시 채운다(R12U-4)
+  const freshKey = STUDENT_EDIT_KEYS.map((k) => studentEditOf(s)[k]).join('\u0001');
+  React.useEffect(() => {
+    const fresh = studentEditOf(s);
+    if (STUDENT_EDIT_KEYS.some((k) => fresh[k] !== openRef.current[k])) rebase(fresh);
+  }, [freshKey]);
   const save = async (): Promise<void> => {
     setBusy(true);
     setErr(undefined);
     setOkNote(undefined);
+    setClash([]);
+    setFilled([]);
     try {
       // 저장 직전 최신 파일을 다시 읽어 그사이 다른 기기에서 고친 것을 덮지 않게
       // 권한이 없거나 앱이 읽지 못하는 줄이 있으면 저장하지 않음(C-2)
       const latest = await readDetailForSave(ctx.graph, ctx.data.settingsLoc, ctx.year, ctx.hr.grade, ctx.hr.cls, 'students', ctx.detail);
+      const row = latest.state === 'ok' ? latest.students.find((x) => sameStudent(x, s)) : undefined;
+      const theirs = row ? studentEditOf(row) : undefined;
+      // 내가 바꾼 칸만 저장한다. 같은 칸을 다른 곳에서도 다른 값으로 바꿨으면 아무것도 저장하지 않고 멈춘다(R12U-4)
+      const plan = planStudentEdit(openRef.current, mineNow(), theirs);
+      if (plan.conflicts.length) {
+        setClash(plan.conflicts);
+        clashedRef.current = true;
+        // 다시 누르면('내 값으로 저장') 내 값으로 저장되게 기준을 파일 값으로 옮기고, 내가 고치지 않은 칸은 파일 값으로 채운다
+        if (theirs) setFilled(rebase(theirs));
+        return;
+      }
+      if (!plan.changed.length) {
+        // 저장하지 않은 알림은 성공 막대로 보이지 않는다(R13U-1). 멈춘 뒤 다른 곳의 값으로 채웠다면 그 값은 이미 파일에 있다
+        props.onSaved(
+          clashedRef.current
+            ? `${s.name} 학생 정보는 다른 곳에서 고친 값이 이미 저장돼 있어 따로 저장하지 않았습니다.`
+            : `${s.name} 학생 정보에서 바뀐 칸이 없어 저장하지 않았습니다.`,
+          true
+        );
+        return;
+      }
       // 파일이 아직 없으면 새로 만든다(1.70.0부터 반별 권한을 걸지 않음)
       const fresh: IMyClassCtx = { ...ctx, detail: latest };
-      const list = withStudent(fresh, s, { phone: normPhone(phone), parentPhone: normPhone(parent), note: note.trim(), mark: (mark || undefined) as RosterMark | undefined });
+      const list = withStudent(fresh, s, plan.patch);
       await ctx.saveStudents(list, latest.state === 'ok' ? latest.counsels : [], latest);
       audit('myclass', '학생 정보 고치기', 1, `${ctx.hr.grade}-${ctx.hr.cls}`);
       props.onSaved(`${s.name} 학생 정보를 저장했습니다.`);
@@ -1023,6 +1196,25 @@ function EditStudent(props: { ctx: IMyClassCtx; s: IClassStudent; onClose: () =>
       setBusy(false);
     }
   };
+  /** 다른 곳에서 고친 값으로 칸 채우기(양쪽에서 고쳤을 때). 내가 고친 다른 칸이 남았으면 저장하라고, 없으면 저장할 것이 없다고 알린다 */
+  const takeTheirs = (): void => {
+    clash.forEach((c) => setField(c.key, c.theirs));
+    const mine = { ...mineNow() };
+    clash.forEach((c) => (mine[c.key] = c.theirs));
+    const rest = STUDENT_EDIT_KEYS.filter((k) => mine[k] !== openRef.current[k]);
+    setClash([]);
+    setFilled([]);
+    setOkNote(
+      rest.length
+        ? `다른 곳의 값으로 채웠습니다. 내가 고친 ${editLabels(rest)}${josa(editLabels(rest), '은', '는')} ‘저장’을 눌러야 저장됩니다.`
+        : '다른 곳의 값으로 채웠습니다. 그 값은 이미 저장돼 있어 더 저장하지 않아도 됩니다.'
+    );
+  };
+  /** 안내에 보일 값: 명단 칸은 선택지 이름, 빈 칸은 따옴표 없이 '빈칸'(R13U-1) */
+  const quoted = (k: StudentEditKey, v: string): string => (k !== 'mark' && !v ? studentEditShown(k, v) : `‘${studentEditShown(k, v)}’`);
+  const clashLabels = editLabels(clash.map((c) => c.key));
+  // 학생을 찾지 못했으면 칸을 고칠 수 없게 하고, '다시 해 주세요' 안내는 감춘다(빨간 안내 하나만, R12U-5)
+  const locked = !!props.gone;
   return (
     <Sheet
       title={`✏️ ${s.num}번 ${s.name}`}
@@ -1034,7 +1226,7 @@ function EditStudent(props: { ctx: IMyClassCtx; s: IClassStudent; onClose: () =>
           <button type="button" className={styles.folderBtn} onClick={props.onClose} disabled={busy}>
             닫기
           </button>
-          <PrimaryButton text={busy ? '저장하는 중...' : '저장'} onClick={() => save()} disabled={busy} />
+          <PrimaryButton text={busy ? '저장하는 중...' : clash.length && !locked ? '내 값으로 저장' : '저장'} onClick={() => save()} disabled={busy || locked} />
         </>
       }
     >
@@ -1043,7 +1235,7 @@ function EditStudent(props: { ctx: IMyClassCtx; s: IClassStudent; onClose: () =>
           {err}
         </MessageBar>
       )}
-      {okNote && (
+      {okNote && !locked && (
         <MessageBar messageBarType={MessageBarType.info} isMultiline onDismiss={() => setOkNote(undefined)}>
           {okNote}
         </MessageBar>
@@ -1052,32 +1244,55 @@ function EditStudent(props: { ctx: IMyClassCtx; s: IClassStudent; onClose: () =>
           setErr(ok ? undefined : t);
           setOkNote(ok ? t : undefined);
         }} />
+      <ReopenNote renamedFrom={props.renamedFrom} gone={props.gone} name={s.name} />
+      {clash.length > 0 && !locked && (
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline>
+          <div>
+            이 창을 연 뒤 다른 곳에서 {clashLabels}{josa(clashLabels, '을', '를')} 고쳐, 덮어쓰지 않도록 아무것도 저장하지 않았습니다.
+          </div>
+          <ul style={{ margin: '4px 0', paddingLeft: 18 }}>
+            {clash.map((c) => (
+              <li key={c.key}>
+                {STUDENT_EDIT_LABEL[c.key]}: 다른 곳 {quoted(c.key, c.theirs)} · 내 값 {quoted(c.key, mineNow()[c.key])}
+              </li>
+            ))}
+          </ul>
+          <div>
+            내 값을 쓰려면 ‘내 값으로 저장’을, 다른 곳의 값을 쓰려면 <Link onClick={takeTheirs}>다른 곳의 값으로 칸 채우기</Link>를 눌러 주세요.
+          </div>
+          {filled.length > 0 && (
+            <div>
+              내가 고치지 않은 {editLabels(filled)}{josa(editLabels(filled), '은', '는')} 다른 곳의 값으로 채웠습니다.
+            </div>
+          )}
+        </MessageBar>
+      )}
       <TextField label="MS 계정" value={s.email || BLANK_CELL} readOnly borderless />
       {!!s.senAccount && <TextField label="센스쿨 계정" value={s.senAccount} readOnly borderless />}
-      <TextField label="학생 전화" value={phone} onChange={(_, v) => setPhone(v || '')} placeholder="010-0000-0000" />
-      <TextField label="보호자 전화" value={parent} onChange={(_, v) => setParent(v || '')} placeholder="010-0000-0000" />
-      <TextField label="비고" value={note} onChange={(_, v) => setNote((v || '').slice(0, 200))} multiline autoAdjustHeight />
-      <div style={{ marginTop: 10 }}>
-        <div className={styles.sectionTitle}>우리 반 명단</div>
+      {/* 잠긴 글 칸은 disabled가 아니라 readOnly(쓰던 글을 골라 복사할 수 있게, R14C-4). 화면 읽기에는 aria-disabled로 잠김을 알리고 저장 단추만 막는다 */}
+      <TextField label="학생 전화" value={phone} readOnly={locked} aria-disabled={locked || undefined} onChange={(_, v) => setPhone(v || '')} placeholder={locked ? undefined : '010-0000-0000'} styles={locked ? lockedFieldStyles : undefined} />
+      <TextField label="보호자 전화" value={parent} readOnly={locked} aria-disabled={locked || undefined} onChange={(_, v) => setParent(v || '')} placeholder={locked ? undefined : '010-0000-0000'} styles={locked ? lockedFieldStyles : undefined} />
+      <TextField label="비고" value={note} readOnly={locked} aria-disabled={locked || undefined} onChange={(_, v) => setNote((v || '').slice(0, 200))} multiline autoAdjustHeight styles={locked ? lockedFieldStyles : undefined} />
+      <fieldset disabled={locked} style={{ marginTop: 10, border: 0, padding: 0, minWidth: 0 }}>
+        {/* 묶음 이름을 legend로(화면 읽기에서 이름 없는 묶음이 되지 않게, R13U-6) */}
+        <legend className={styles.sectionTitle} style={{ padding: 0 }}>
+          우리 반 명단
+        </legend>
         <Segment
-          items={[
-            { key: '', text: '학적변동 따르기' },
-            { key: '빠짐', text: '반에서 빼기' },
-            { key: '유지', text: '반에 남기기' }
-          ]}
+          items={STUDENT_MARK_CHOICES}
           value={mark}
           onChange={setMark}
         />
         <p className={styles.muted} style={{ margin: '4px 0 0' }}>
           보통은 학적변동 엑셀의 전입·전출을 따릅니다. 엑셀에 아직 없거나 잘못 적혀 있을 때만 직접 정해 주세요. 빠진 학생은 출결 알림·채팅 받는 사람에서 빠집니다.
         </p>
-      </div>
+      </fieldset>
       <p className={styles.muted}>MS 계정·센스쿨 계정·생년월일은 관리자가 올린 명단을 따릅니다.</p>
     </Sheet>
   );
 }
 
-function CounselSheet(props: { ctx: IMyClassCtx; s: IClassStudent; onClose: () => void }): React.ReactElement {
+function CounselSheet(props: { ctx: IMyClassCtx; s: IClassStudent; renamedFrom?: string; gone?: boolean; onClose: () => void }): React.ReactElement {
   const { ctx, s } = props;
   const loading = !ctx.detail;
   const all = ctx.detail && ctx.detail.state === 'ok' ? ctx.detail.counsels : [];
@@ -1094,7 +1309,7 @@ function CounselSheet(props: { ctx: IMyClassCtx; s: IClassStudent; onClose: () =
   /** '파일 다시 읽기' 뒤 안내(R10X-5) */
   const [okNote, setOkNote] = React.useState<string | undefined>();
   const [ask, askEl] = useConfirm();
-  const write = async (fn: (latest: ICounsel[]) => ICounsel[], what: string): Promise<void> => {
+  const write = async (fn: (latest: ICounsel[]) => ICounsel[], what: string, removing?: ICounsel): Promise<void> => {
     if (busyRef.current) {
       // 확인 창 뒤에 앞 저장이 아직 끝나지 않은 드문 경우도 화면에 알린다(R10X-13)
       const busyMsg = '앞의 저장이 끝나지 않았습니다. 잠시 뒤 다시 해 주세요.';
@@ -1108,7 +1323,8 @@ function CounselSheet(props: { ctx: IMyClassCtx; s: IClassStudent; onClose: () =
     try {
       // 상담 시트에 앱이 읽지 못하는 줄이 있으면 저장하지 않음(C-2). 학생 시트는 읽은 그대로 다시 쓰므로 학생 줄 문제로는 막지 않는다(R1F-17)
       // 화면에 있는 기록(방금 쓴 것 포함)이 다시 읽은 파일에 빠져 있으면 저장하지 않음(옛 판을 받아 덮어써 기록이 사라지지 않게, 2.4.0 신고)
-      const latest = await readDetailForSave(ctx.graph, ctx.data.settingsLoc, ctx.year, ctx.hr.grade, ctx.hr.cls, 'counsel', ctx.detail);
+      // 지우기는 지울 기록도 넘긴다: 끝내 빠진 것이 그 기록뿐이면 '이미 지웠을 수 있음'으로 멈춘다(11회차 R11C-2, 이때도 아무것도 쓰지 않음)
+      const latest = await readDetailForSave(ctx.graph, ctx.data.settingsLoc, ctx.year, ctx.hr.grade, ctx.hr.cls, 'counsel', ctx.detail, undefined, removing);
       if (latest.state !== 'ok') throw new Error('학생 정보 파일을 열지 못해 상담 기록을 저장하지 못했습니다.');
       await ctx.saveStudents(latest.students, fn(latest.counsels), latest, true);
       audit('myclass', what, 1, `${ctx.hr.grade}-${ctx.hr.cls}`);
@@ -1124,7 +1340,8 @@ function CounselSheet(props: { ctx: IMyClassCtx; s: IClassStudent; onClose: () =
   };
   const add = async (): Promise<void> => {
     if (!text.trim()) return;
-    const c: ICounsel = { date, id: s.id, name: s.name, kind, text: text.trim(), by: ctx.myName };
+    // 붙여 넣은 제어 문자는 저장 전에 뺀다(파일에는 남지 않아 다음 저장이 멈추던 것, 11회차 R11F-10)
+    const c: ICounsel = { date, id: s.id, name: s.name, kind, text: cleanCellText(text.trim()), by: ctx.myName };
     await write((l) => [c].concat(l), '상담 기록 쓰기').then(() => setText('')).catch(() => undefined);
   };
   const remove = async (c: ICounsel): Promise<void> => {
@@ -1135,7 +1352,7 @@ function CounselSheet(props: { ctx: IMyClassCtx; s: IClassStudent; onClose: () =
       const next = removeOneCounsel(l, c);
       if (!next) throw new Error(COUNSEL_GONE_STOP);
       return next;
-    }, '상담 기록 지우기').catch(() => undefined);
+    }, '상담 기록 지우기', c).catch(() => undefined);
   };
   return (
     <Sheet title={`📝 ${s.num}번 ${s.name} 상담 기록`} onClose={props.onClose} busy={busy} width={620}>
@@ -1148,7 +1365,7 @@ function CounselSheet(props: { ctx: IMyClassCtx; s: IClassStudent; onClose: () =
           {err}
         </MessageBar>
       )}
-      {okNote && (
+      {okNote && !props.gone && (
         <MessageBar messageBarType={MessageBarType.info} isMultiline onDismiss={() => setOkNote(undefined)}>
           {okNote}
         </MessageBar>
@@ -1157,13 +1374,15 @@ function CounselSheet(props: { ctx: IMyClassCtx; s: IClassStudent; onClose: () =
           setErr(ok ? undefined : t);
           setOkNote(ok ? t : undefined);
         }} />
+      <ReopenNote renamedFrom={props.renamedFrom} gone={props.gone} name={s.name} />
       <div className={styles.filterRow} style={{ alignItems: 'flex-end' }}>
-        <TextField label="날짜" type="date" value={date} onChange={(_, v) => setDate(v || isoDate())} styles={{ root: { width: 160 } }} />
-        <AppComboBox label="구분" selectedKey={kind} options={COUNSEL_KINDS.map((k) => ({ key: k, text: k }))} onChange={(_, o) => o && setKind(String(o.key))} styles={{ root: { width: 140 } }} />
+        <TextField label="날짜" type="date" value={date} readOnly={!!props.gone} aria-disabled={!!props.gone || undefined} onChange={(_, v) => setDate(v || isoDate())} styles={props.gone ? (p) => ({ ...lockedFieldStyles(p), root: { width: 160 } }) : { root: { width: 160 } }} />
+        <AppComboBox label="구분" disabled={!!props.gone} selectedKey={kind} options={COUNSEL_KINDS.map((k) => ({ key: k, text: k }))} onChange={(_, o) => o && setKind(String(o.key))} styles={{ root: { width: 140 } }} />
       </div>
-      <TextField label="내용" multiline rows={4} value={text} onChange={(_, v) => setText((v || '').slice(0, 2000))} />
+      {/* 학생을 못 찾아도 써 둔 내용을 복사해 갈 수 있게 readOnly(R14C-4). 기록 더하기 단추만 막는다 */}
+      <TextField label="내용" multiline rows={4} value={text} readOnly={!!props.gone} aria-disabled={!!props.gone || undefined} onChange={(_, v) => setText((v || '').slice(0, 2000))} styles={props.gone ? lockedFieldStyles : undefined} />
       <div style={{ marginTop: 8 }}>
-        <PrimaryButton text={busy ? '저장하는 중...' : '기록 더하기'} disabled={busy || loading || !text.trim() || counselStuck} onClick={() => add()} />
+        <PrimaryButton text={busy ? '저장하는 중...' : '기록 더하기'} disabled={busy || loading || !text.trim() || counselStuck || !!props.gone} onClick={() => add()} />
         {counselStuck && <p className={styles.badText}>{STUCK_SHORT} 위 안내의 줄을 고친 뒤 다시 불러와 주세요.</p>}
       </div>
       {loading && <Spinner size={SpinnerSize.small} label="학생 정보 파일을 불러오는 중..." labelPosition="right" styles={{ root: { justifyContent: 'flex-start', margin: '8px 0' } }} />}
@@ -1176,7 +1395,7 @@ function CounselSheet(props: { ctx: IMyClassCtx; s: IClassStudent; onClose: () =
             <span className={styles.tag}>{c.kind || '기타'}</span>
             <span className={styles.muted}>{c.by}</span>
             <span className={styles.spacer} />
-            <button type="button" className={`${styles.folderBtn} ${styles.dangerLink}`} onClick={() => remove(c)} disabled={busy || counselStuck}>
+            <button type="button" className={`${styles.folderBtn} ${styles.dangerLink}`} onClick={() => remove(c)} disabled={busy || counselStuck || !!props.gone}>
               🗑 지우기
             </button>
           </div>

@@ -18,6 +18,7 @@ import { AppComboBox } from './Combo';
 import { AcctIntro, DropZone, More, StepTitle, SubTitle, TemplateBar, TemplateGroupPick } from './AccountShared';
 import { MailRunBox } from './MailRun';
 import { isRunnerGroup } from '../services/exoRunner';
+import { noStudentTeamIds } from '../services/noStudentGroups';
 import {
   IDirStudent,
   ISaGroup,
@@ -313,7 +314,8 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
     saveHistory: (h) => writeJson(graph, data.settingsLoc, SA_HISTORY_FILE, h),
     me: { mail: data.me.mail || data.me.userPrincipalName, name: data.me.displayName },
     test,
-    onProgress
+    onProgress,
+    noStudentTeams: noStudentTeamIds(data.settings)
   });
 
   React.useEffect(() => {
@@ -463,9 +465,10 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
       allGroups: src.groups,
       extraGroups: src.allGroups,
       skus: src.skus,
-      people: src.people
+      people: src.people,
+      noStudentTeams: noStudentTeamIds(data.settings)
     });
-  }, [file, src, domain, groupPick, year, nameFormat, manual, createUnmatched, acceptByName, rosterIsNew, data.students]);
+  }, [file, src, domain, groupPick, year, nameFormat, manual, createUnmatched, acceptByName, rosterIsNew, data.students, data.settings]);
   /** 바뀌는 학생(주소·새 계정, 또는 주소 그대로라도 계정 정보·반 그룹·라이선스가 바뀌는 학생) */
   const touched: { [id: string]: string } = {};
   if (plan) {
@@ -1171,7 +1174,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
             <>
               <SubTitle>계정 정보 바꾸기</SubTitle>
               <p style={{ margin: '4px 0', wordBreak: 'keep-all' }}>
-                양식의 성·이름(성 빼고)·표시 이름·직함·부서·사무실·사무실 전화 칸을 적은 재학생과, 반이 바뀌어 표시 이름·성의 학년·반·번호와 반 부서를 새 값으로 고치는 재학생 {(plan.profiles || []).length}명의 값을 바꿉니다. 새 계정은 만들 때 적은 값으로 만듭니다. 칸에 '-'만 적으면 그 칸을 지웁니다(표시 이름은 지울 수 없음). 바꾼 뒤 기록에서 되돌릴 수 있습니다.
+                양식의 성·이름(성 빼고)·표시 이름·직함·부서·사무실·사무실 전화 칸을 적은 재학생과, 반이 바뀌어 표시 이름·성의 학년·반·번호와 반 부서를 새 값으로 고치는 재학생 {(plan.profiles || []).length}명의 값을 바꿉니다. 새 계정은 만들 때 적은 값으로 만듭니다. 칸에 &apos;-&apos;만 적으면 그 칸을 지웁니다(표시 이름은 지울 수 없음). 바꾼 뒤 기록에서 되돌릴 수 있습니다.
               </p>
               <details>
                 <summary>바뀌는 값 보기 ({(plan.profiles || []).length}명)</summary>

@@ -130,7 +130,8 @@ describe('R9U-5·R9F-12 실행기 막대', () => {
     const v = runnerDowngrade(cfg({ runbookVersion: OLD_PAGE_RUNBOOK_VERSION, savedAt: 'X' }), mark)!;
     expect(v.kind).toBe('version');
     expect(v.text.startsWith(RUNNER_DOWNGRADE_HEAD)).toBe(true);
-    expect(v.text).toContain(`v${OLD_PAGE_RUNBOOK_VERSION}로,`);
+    // 11회차 R11U-17: 'v11로,' 대신 '실행 프로그램(v11)이 … 낮습니다' 한 문장
+    expect(v.text).toContain(`실행 프로그램(v${OLD_PAGE_RUNBOOK_VERSION})이`);
     expect(v.text).toContain("'자동 작업 다시 준비하기'");
     // 10회차 R10U-3: 끝 문장을 쉬운 말로
     expect(v.text).toContain('예전 화면에서는 실행기 화면을 열지 마세요');
@@ -201,7 +202,8 @@ describe('R9U-7 예전 학생 파일 막대', () => {
     expect(p.tail).toContain('학생 통합 자료에 다시 반영해 주세요');
     const bar = read('components/LegacyFileBar.tsx');
     expect(bar).toContain('/^https:\\/\\//i.test(e.webUrl)');
-    expect(bar).toContain('target="_blank" rel="noopener noreferrer"');
+    // 12회차 g3: 새 창 링크는 ExternalFluentLink(Teams 안은 app.openLink, 밖은 target=_blank rel=noopener noreferrer)
+    expect(bar).toContain('<ExternalFluentLink href={e.webUrl}>');
   });
 });
 
@@ -224,7 +226,8 @@ describe('배포·되돌리기 안내(R9F-1·R9F-9·R9F-10·R9F-11·R9F-13·R9U-
     );
     expect(DEPLOY_ORDER).toContain(TEAMS_TAB_NOTE);
     expect(TEAMS_TAB_NOTE).not.toMatch(/팀즈|쉐어포인트/);
-    expect(deploy()).not.toMatch(/팀즈|쉐어포인트/);
+    // 12회차 합치기: 화면 단추 이름 그대로 적은 ‘팀즈 단체 채팅 열기’·‘팀즈에서 열기’만 빼고 본다(R12U-9)
+    expect(deploy().split('‘팀즈 단체 채팅 열기’').join('').split('‘팀즈에서 열기’').join('')).not.toMatch(/팀즈|쉐어포인트/);
   });
 
   it('release.yml: 버전 칸이 비면 네 파일을 견주고, 이미 쓴 버전 이름에 다른 코드면 멈춤', () => {
@@ -255,8 +258,11 @@ describe('배포·되돌리기 안내(R9F-1·R9F-9·R9F-10·R9F-11·R9F-13·R9U-
     expect(DOWNLOAD_HINT).toContain('https://gpchoi91.github.io/report-sorter/');
     expect(DOWNLOAD_HINT).not.toContain('SharePoint');
     expect(read('services/guides.ts')).not.toContain('웹 Teams나 SharePoint)');
-    const av = read('components/AdminView.tsx');
-    expect(av).toContain('❌ 없음이 있으면 {entraAppWhere()}에서 위임 권한을 추가하고');
+    // 13회차 g2: 점검 화면 '🔑 앱 권한' 표는 AdminScopeTable로 옮김
+    const av = read('components/AdminScopeTable.tsx');
+    expect(read('components/AdminView.tsx')).toContain('<AdminScopeTable graph={graph} />');
+    // 15회차 R15U-7: Entra 경로를 한 번만 쓰고 '여기서'로 가리킴
+    expect(av).toContain('위치: {entraAppWhere()}. ❌ 없음이나 ⚠️ 관리자 동의 없음이 있으면 여기서 위임 권한을 추가하고'); // R16U-6
     expect(av).toContain('(예전 SharePoint 웹 파트를 쓰는 경우에만');
   });
 });

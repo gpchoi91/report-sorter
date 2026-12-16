@@ -224,9 +224,9 @@ describe('G9 학교 자료를 찾지 못한 선생님 안내', () => {
 describe('G10·G11 복사 알림과 MS 계정 낱말', () => {
   it('MS 계정·센스쿨 계정 복사 알림이 같은 모양으로 끝난다', () => {
     const sen = senCopy([{ senAccount: 'a1' }, { senAccount: '' }, { senAccount: 'b2' }] as never)!;
-    expect(sen.done).toBe('2명 센스쿨 계정을 복사했습니다(한 줄에 하나, 센스쿨 계정 없는 학생 1명 제외).');
-    expect(senCopy([{ senAccount: 'a1' }] as never)!.done).toBe('1명 센스쿨 계정을 복사했습니다(한 줄에 하나).');
-    expect(msCopyDone(3, 2)).toBe('3명 MS 계정을 복사했습니다(Teams·Outlook 받는 사람 칸에 붙여 넣기, MS 계정 없는 학생 2명 제외).');
+    expect(sen.done).toBe('2명 센스쿨 계정을 복사했습니다(세미콜론(;)으로 구분, 센스쿨 계정 없는 학생 1명 제외).');
+    expect(senCopy([{ senAccount: 'a1' }] as never)!.done).toBe('1명 센스쿨 계정을 복사했습니다(세미콜론(;)으로 구분).');
+    expect(msCopyDone(3, 2)).toBe('3명 MS 계정을 복사했습니다(세미콜론(;)으로 구분, Teams·Outlook 받는 사람 칸에 붙여 넣기, MS 계정 없는 학생 2명 제외).');
     expect(msCopyDone(3, 0).slice(-2)).toBe(sen.done.slice(-2));
   });
   it('비밀번호 목록 머리글은 MS 계정(로그인 주소)', () => {

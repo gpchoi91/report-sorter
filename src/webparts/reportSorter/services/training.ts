@@ -1,5 +1,6 @@
-import { Graph, IDriveItem, isStatus } from './graph';
+import { Graph, IDriveItem, isStatus, outcomeUnknown, readbackSleep } from './graph';
 import { IStoreLocation, writeJson } from './store';
+import { PUT_CONFLICT, putIfSame, sameJsonContent } from './guardedPut';
 import { IAppSettings, IPerson, roleStatus, trustedSettingsNow, wasInRoleAt } from './config';
 import { IPastOrigin, IRoleOrigin, IRoleRecord, IRoleVersion, IRoles, parseRoleRecord, roleRecordPath, trustRoles, userIdOf } from './adminRecord';
 import { isoDate } from './dates';
@@ -1161,20 +1162,34 @@ export class TrainingStore {
    * 최신 연수를 다시 읽어 fn으로 바꾼 뒤 저장(그사이 다른 담당자가 바꾼 것을 되돌리지 않게, eTag로 막음).
    * fn이 undefined면 저장하지 않는다.
    */
-  public async patch(ref: Pick<ITraining, 'id' | 'year'>, fn: (latest: ITraining) => ITraining | undefined): Promise<ITrainState> {
+  public async patch(
+    ref: Pick<ITraining, 'id' | 'year'>,
+    fn: (latest: ITraining, afterUnknown: boolean) => ITraining | undefined
+  ): Promise<ITrainState> {
     const rel = `${this.yearDir(ref.year)}/${ref.id}/${META}`;
+    /** 앞 저장이 결과를 모르게 끝남(R15C-4): 늦게라도 들어갔으면 fn을 한 번 더 적용하지 않는다(첨부가 두 번 붙지 않게) */
+    let pending: string | undefined;
+    let lastUnknown: unknown;
     for (let attempt = 0; attempt < 5; attempt++) {
       const meta = await this.item(rel);
       if (!meta) throw goneError();
       const cur = await this.reload(ref);
       if (!cur) throw goneError();
-      const next = fn(cur.t);
+      if (pending !== undefined && JSON.stringify(cur.t) === pending) {
+        this.drop(ref.year);
+        return cur;
+      }
+      // afterUnknown(R16C-8): 앞 저장이 결과를 모르게 끝난 뒤 다시 적용함. '이미 됨'이 내 앞 저장 때문일 수 있다
+      const next = fn(cur.t, pending !== undefined);
       if (!next) return cur;
       try {
         let guarded = !!meta.eTag;
         if (guarded)
           try {
-            await this.graph.call('PUT', `/drives/${this.loc.driveId}/items/${meta.id}/content`, jsonBuf(next), { 'If-Match': meta.eTag as string });
+            // 판을 건 저장은 저절로 다시 보내지 않는다(R15C-4: 들어간 뒤 502면 다시 보낸 저장이 412가 되어 fn을 두 번 적용)
+            await this.graph.call('PUT', `/drives/${this.loc.driveId}/items/${meta.id}/content`, jsonBuf(next), { 'If-Match': meta.eTag as string }, undefined, undefined, {
+              noRetry: true
+            });
           } catch (e) {
             if (!isStatus(e, 400)) throw e;
             guarded = false;
@@ -1183,13 +1198,21 @@ export class TrainingStore {
         this.drop(ref.year);
         return { ...cur, t: next };
       } catch (e) {
+        if (meta.eTag && outcomeUnknown(e)) {
+          pending = JSON.stringify(next);
+          lastUnknown = e;
+          await readbackSleep(0);
+          continue;
+        }
         if (isStatus(e, 412)) {
+          lastUnknown = undefined;
           await new Promise((resolve) => setTimeout(resolve, 100 + Math.random() * 300));
           continue;
         }
         throw e;
       }
     }
+    if (lastUnknown) throw lastUnknown;
     throw new Error('다른 화면에서 같은 연수를 동시에 고치고 있습니다. 잠시 뒤 다시 해 주세요.');
   }
 
@@ -1547,14 +1570,16 @@ export class TrainingStore {
     return { failed, folderFailed, listFailed: listFailed || undefined, folder };
   }
 
-  /** 읽은 뒤 그사이 바뀌지 않았을 때만 쓴다(eTag). 바뀌었으면 false(선생님이 그사이 다시 낸 기록을 옛 기록으로 덮지 않게) */
+  /**
+   * 읽은 뒤 그사이 바뀌지 않았을 때만 쓴다(eTag). 바뀌었으면 false(선생님이 그사이 다시 낸 기록을 옛 기록으로 덮지 않게).
+   * R16C-3: 저절로 다시 보내지 않고, 412·결과 모름이면 다시 읽어 내가 쓴 내용이면 true(확인·다시 판정 파일도 이어서 다시 씀)
+   */
   private async putJsonIfSame(it: IDriveItem, rel: string, obj: unknown): Promise<boolean> {
     if (it.eTag)
       try {
-        await this.graph.call('PUT', `/drives/${this.loc.driveId}/items/${it.id}/content`, jsonBuf(obj), { 'If-Match': it.eTag });
-        return true;
+        const r = await putIfSame(this.graph, this.loc.driveId, it.id, jsonBuf(obj), it.eTag, (now) => sameJsonContent(now, obj));
+        return r !== PUT_CONFLICT;
       } catch (e) {
-        if (isStatus(e, 412)) return false;
         if (!isStatus(e, 400)) throw e;
       }
     await writeJson(this.graph, this.loc, rel, obj);

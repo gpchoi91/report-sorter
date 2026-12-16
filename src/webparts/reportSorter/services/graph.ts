@@ -2,6 +2,7 @@ import { IChatImage, hostedContents, imageTags } from './chatImage';
 import { isTestEnv } from './env';
 import { TestGuard } from './testGuard';
 import { accountNameFits } from './myClass';
+import { isStudentUpn } from './noStudentGroups';
 /** SPFx의 AadTokenProvider, 웹 버전의 MSAL 래퍼 모두 이 모양을 따른다 */
 export interface ITokenProvider {
   getToken(resource: string, forceRefresh?: boolean): Promise<string>;
@@ -65,6 +66,34 @@ export interface ICallOpts {
   noLockRetry?: boolean;
   /** 이 요청만 응답 기다리는 시간(ms). 없으면 limits.requestMs */
   timeoutMs?: number;
+  /**
+   * 판(If-Match)을 건 쓰기(R14C-1): 서버가 이미 처리했을 수도 있는 실패(502·503·504·연결 끊김)에 저절로 다시 보내지 않고 그대로 던진다.
+   * 다시 보내면 방금 자기가 바꾼 판 때문에 412가 나 '그사이 다른 곳이 바꿈'으로 잘못 읽힌다. 부른 쪽이 줄을 다시 읽어 판정한다.
+   * 처리 전에 거절된 응답(요청 과다 429·잠김 423·로그인 만료 401, Retry-After가 붙은 503 조절)은 그대로 기다렸다 다시 보낸다(R15C-2)
+   */
+  noRetry?: boolean;
+}
+
+/** 서버 시계 차이로 받아들일 범위(반나절). 그보다 크게 어긋난 값은 시각이 아닌 것(옛 응답·시험 가짜)으로 본다 */
+const SKEW_SANE_MS = 12 * 3600 * 1000;
+
+/** 응답의 고친 시각이 곧 서버의 지금인 쓰기: 파일 내용 올리기(PUT …/content), 목록 줄·폴더 만들기(POST …/items·…/children) */
+function freshStampWrite(method: string, url: string): boolean {
+  const m = method.toUpperCase();
+  const p = url.split('?')[0];
+  return (m === 'PUT' && /\/content$/.test(p)) || (m === 'POST' && /\/(items|children)$/.test(p));
+}
+
+/** g가 서버 시각을 알면 그것, 아니면 이 PC 시계(시험의 가짜 graph도 받음, R16C-5) */
+export function serverNowOf(g: unknown, pc: Date = new Date()): Date {
+  const x = g as { serverNow?: (pc?: Date) => Date } | undefined;
+  return x && typeof x.serverNow === 'function' ? x.serverNow(pc) : pc;
+}
+
+/** g가 잰 서버 − PC 시계 차이(ms). 모르면 undefined */
+export function clockSkewOf(g: unknown): number | undefined {
+  const v = g ? (g as { clockSkewMs?: unknown }).clockSkewMs : undefined;
+  return typeof v === 'number' && isFinite(v) ? v : undefined;
 }
 
 /**
@@ -155,6 +184,15 @@ export function isSessionGone(status: number, code: string, msg: string): boolea
 export class GraphError extends Error {
   public status: number;
   public code?: string;
+  /**
+   * 요청 과다(429, Retry-After가 붙은 503)로 서버가 처리하지 않고 돌려보낸 오류(R15C-2). 기다리기를 다 쓰고 던졌다.
+   * 처리되지 않은 것이 분명하니 outcomeUnknown(결과 모름)이 아니다
+   */
+  public throttled?: boolean;
+  /**
+   * 글이 서버가 돌려준 원문(영어나 SharePoint 지역 글)인지(R17U-1). 아니면 앱이 쓴 안내라 짧은 까닭(shortCause)에 그대로 보인다
+   */
+  public fromServer?: boolean;
   constructor(status: number, message: string, code?: string) {
     super(message);
     // TypeScript가 ES5로 컴파일하면 Error 상속 시 instanceof가 깨지므로 프로토타입을 바로잡는다
@@ -163,6 +201,17 @@ export class GraphError extends Error {
     this.status = status;
     this.code = code;
   }
+}
+
+/**
+ * 요청이 서버에 닿아 실제로 됐는지 알 수 없는 실패(시간 초과·연결 끊김·5xx, R13C-3·R14C-1).
+ * 요청 과다로 돌려보낸 것(throttled: 429, Retry-After가 붙은 503)은 처리되지 않은 것이라 빼고(R15C-2), 부른 쪽이 friendlyError의
+ * '쉬어 가라' 안내를 그대로 보이게 한다
+ */
+export function outcomeUnknown(e: unknown): boolean {
+  const x = (e || {}) as { status?: number; code?: string; throttled?: boolean };
+  if (x.throttled) return false;
+  return (x.status === 0 && (x.code === 'timeout' || x.code === 'network')) || (typeof x.status === 'number' && x.status >= 500);
 }
 
 /** instanceof에 기대지 않고 상태 코드로 판별 */
@@ -193,8 +242,25 @@ export class Graph {
   /** 요청 과다·잠김으로 잠시 기다릴 때 알림(진행 표시용, 초·상태 번호) */
   public onWait: ((sec: number, status: number) => void) | undefined;
 
+  /**
+   * Microsoft 서버 시계 − 이 PC 시계(ms, R16C-5·R16F-2). 응답의 Date 머리글(읽을 수 있을 때)이나 쓰기 응답의 고친 시각(lastModifiedDateTime)으로
+   * 잰다. 모르면 undefined(그때 serverNow는 PC 시계). 잡힌 예약이 '다른 화면이 바꾸는 중'(15분 안)인지 볼 때 PC 시계가 틀려도 흔들리지 않게 쓴다
+   */
+  public clockSkewMs: number | undefined;
+
   constructor(private tokenProvider: ITokenProvider, limits?: Partial<IGraphLimits>) {
     this.limits = { ...DEFAULT_GRAPH_LIMITS, ...(limits || {}) };
+  }
+
+  /** 서버 시각으로 본 지금(차이를 모르면 이 PC 시계 그대로) */
+  public serverNow(pc: Date = new Date()): Date {
+    return new Date(pc.getTime() + (this.clockSkewMs || 0));
+  }
+
+  /** 서버가 알려 준 시각(serverMs)을 받은 때(gotAt, PC 시계)로 차이를 적는다. 반나절 넘게 어긋난 값(시험 가짜 응답 등)은 버린다 */
+  private noteServerTime(serverMs: number, gotAt: number): void {
+    const d = serverMs - gotAt;
+    if (isFinite(d) && Math.abs(d) < SKEW_SANE_MS) this.clockSkewMs = d;
   }
 
   private testGuard(): TestGuard {
@@ -251,7 +317,9 @@ export class Graph {
       } catch {
         /* 본문 없음 */
       }
-      throw new GraphError(res.status, String(msg));
+      const err = new GraphError(res.status, String(msg));
+      err.fromServer = true;
+      throw err;
     }
     const ct = res.headers.get('Content-Type') || '';
     return (res.status !== 204 && ct.indexOf('json') >= 0 ? await res.json() : undefined) as T;
@@ -275,10 +343,17 @@ export class Graph {
   /**
    * 진단용: 토큰에 들어 있는 위임 권한(scp) 목록. 못 받으면 빈 목록.
    * 화면을 열기만 해도 부르는 곳(관리 › 점검)에서는 silentScopes로 불러 동의 창이 뜨지 않게 한다(R4C-8·R4F-5).
+   * strict: 토큰을 못 받은 오류는 던진다(점검 표가 '동의 없음'과 '확인 못 함'을 가리게, R14C-8). 토큰 풀기 실패는 그대로 빈 목록
    */
-  public async grantedScopes(scopes?: string[]): Promise<string[]> {
+  public async grantedScopes(scopes?: string[], strict?: boolean): Promise<string[]> {
+    let t: string;
     try {
-      const t = await this.token(scopes);
+      t = await this.token(scopes);
+    } catch (e) {
+      if (strict) throw e;
+      return [];
+    }
+    try {
       const part = t.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
       const json = decodeURIComponent(
         Array.prototype.map.call(atob(part), (c: string) => '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2)).join('')
@@ -329,12 +404,17 @@ export class Graph {
     // 네트워크가 끊겼을 때 다시 보내도 안전한 요청.
     // POST(채팅·일정 만들기)와 '이름 바꿔 저장' 업로드는 두 번 처리되면 중복이 생겨 다시 보내지 않는다
     const isPost = method.toUpperCase() === 'POST';
-    const idempotent = !isPost && url.indexOf('conflictBehavior=rename') < 0;
+    const noRetry = !!(opts && opts.noRetry);
+    const idempotent = !isPost && !noRetry && url.indexOf('conflictBehavior=rename') < 0;
     // 서버가 처리했을 수도 있는 응답(502·504)은 다시 보내도 안전한 요청만 다시
     // 엑셀 세션 열기·닫기는 다시 보내지 않는다(못 열면 세션 없이 하면 되고, 잠김 안내가 두 배로 늦어지지 않게)
     const sessionOp = /\/workbook\/(createSession|closeSession)$/.test(url.split('?')[0]);
-    const retryable = (st: number): boolean =>
-      !sessionOp && (idempotent ? RETRY_STATUS.indexOf(st) >= 0 : st === 423 || st === 429 || st === 503);
+    // 503에 Retry-After가 붙었으면 서버가 조절(throttling)로 처리하지 않고 돌려보낸 것이라 판을 건 쓰기(noRetry)도 기다렸다 다시 보낸다(R15C-2).
+    // Retry-After가 없는 503은 처리됐을 수도 있어 noRetry면 그대로 던진다
+    const throttledRes = (r: Response): boolean => r.status === 429 || (r.status === 503 && !!r.headers.get('Retry-After'));
+    const retryable = (r: Response): boolean =>
+      !sessionOp &&
+      (idempotent ? RETRY_STATUS.indexOf(r.status) >= 0 : r.status === 423 || r.status === 429 || (r.status === 503 && (!noRetry || throttledRes(r))));
     let refreshed = false;
     const L = this.limits;
     /** 요청 과다로 기다린 시간의 합(초) */
@@ -362,12 +442,20 @@ export class Graph {
         }
         throw new GraphError(0, NETWORK_MSG, 'network');
       }
+      // 서버 시각(R16C-5): Date 머리글은 초 단위로 잘려 오니 0.5초를 더한다. 머리글을 읽지 못하는 환경이면 아래 쓰기 응답으로 잰다
+      try {
+        const dh = res.headers && typeof res.headers.get === 'function' ? res.headers.get('Date') : null;
+        const dms = dh ? Date.parse(dh) : NaN;
+        if (!isNaN(dms)) this.noteServerTime(dms + 500, Date.now());
+      } catch {
+        /* 시각을 못 읽어도 요청은 그대로 */
+      }
       // 로그인이 만료됐으면 토큰을 새로 받아 한 번만 다시
       if (res.status === 401 && !refreshed && !scopes) {
         refreshed = true;
         continue;
       }
-      if (retryable(res.status) && !(res.status === 423 && opts && opts.noLockRetry)) {
+      if (retryable(res) && !(res.status === 423 && opts && opts.noLockRetry)) {
         // 요청 과다(429·503)는 Retry-After를 따라 더 여러 번(합계 상한까지), 그 밖의 일시 오류는 maxRetry번
         const throttle = res.status === 429 || res.status === 503;
         const ms = retryDelay(attempt, res.headers.get('Retry-After'), L.maxWaitSec);
@@ -402,11 +490,20 @@ export class Graph {
           if (ws.id === autoSid) ws.id = undefined;
           continue;
         }
-        throw new GraphError(res.status, msg, code);
+        const err = new GraphError(res.status, msg, code);
+        err.fromServer = true;
+        if (throttledRes(res)) err.throttled = true;
+        throw err;
       }
       if (res.status === 204) return undefined as unknown as T;
       const ct = res.headers.get('Content-Type') || '';
       const out = (!raw && ct.indexOf('json') >= 0 ? await res.json() : await res.arrayBuffer()) as T;
+      // 방금 만들거나 내용을 올린 항목의 고친 시각은 그 순간의 서버 시각이다(R16C-5: Date 머리글을 읽지 못하는 브라우저에서도 시계 차이를 알게).
+      // 고친 시각을 바꾸지 않을 수 있는 다른 쓰기(PATCH 등)는 재지 않는다
+      if (freshStampWrite(method, url) && out && typeof out === 'object' && !(out instanceof ArrayBuffer)) {
+        const lm = Date.parse(String((out as { lastModifiedDateTime?: unknown }).lastModifiedDateTime || ''));
+        if (!isNaN(lm)) this.noteServerTime(lm, Date.now());
+      }
       // 파일 내용을 올렸으면(항목 id·경로 어느 쪽이든) 그 판과 내용을 기억한다(downloadItem이 옛 내용을 받지 않게)
       if (method.toUpperCase() === 'PUT' && /\/content(\?|$)/.test(url) && !raw) this.rememberWrite(out, body);
       return out;
@@ -1160,9 +1257,9 @@ export function friendlyError(e: unknown): string {
   return raw;
 }
 
-/** 학생 계정 모양(학번으로 시작: 26_10415@…, 10415@…) */
+/** 학생 계정 모양(학번으로 시작: 26_10415@…, 10415@…). 13회차 g2(R13C-5): 학생 판정은 isStudentUpn 하나로(숫자로 시작하는 교직원 별칭은 학생 아님) */
 export function isStudentAccount(upn?: string): boolean {
-  return /^\d/.test((upn || '').trim());
+  return isStudentUpn(upn);
 }
 
 /** 엑셀 세션 안에서 fn(가짜 Graph처럼 세션을 모르면 그냥 fn) */

@@ -2,6 +2,7 @@ import { CENTER_FOLDER } from './centerFolder';
 import { hasKorean, withDetail } from './errorDetail';
 import { ARM, AUTOMATION_API, IRunnerConfig, IRunnerDeps, armBase, bufText, newJobId } from './exoRunner';
 import { GRAPH_RUNBOOK_NAME, GRAPH_RUNBOOK_VERSION, graphRunbookScript } from './graphRunbook';
+import { STUDENT_UPN_RE, studentPatternProblem } from './noStudentGroups';
 
 /**
  * 실행기 자동 작업(2026-12-12 사용자 요청): 메일 그룹 실행기와 같은 Azure Automation 계정에 runbook을 하나 더(rs-graph-tasks) 두고
@@ -21,7 +22,13 @@ import { GRAPH_RUNBOOK_NAME, GRAPH_RUNBOOK_VERSION, graphRunbookScript } from '.
 export const TASK_VARIABLE = 'RsTaskConfig';
 export const TASK_FILE = `${CENTER_FOLDER}/실행기 자동 작업.json`;
 export const resultFile = (task: TaskKey): string => `${CENTER_FOLDER}/실행기 결과 - ${task}.json`;
-export const DEFAULT_STUDENT_PATTERN = '^(?:\\d{2}_)?\\d{3,5}@';
+/** 실행기 설정 studentPattern의 기본값 = 앱 학생 모양(noStudentGroups.STUDENT_UPN_RE 하나에서, 15회차 R15C-7). 실행기는 이 값과 상관없이 앱 모양을 늘 학생으로 본다 */
+export const DEFAULT_STUDENT_PATTERN = STUDENT_UPN_RE.source;
+/**
+ * studentPattern을 쓸 수 없을 때 고치는 곳(화면에 칸이 없어 파일에서 고침, R16C-6).
+ * 저장·준비가 누를 때마다 파일의 studentPattern을 다시 읽으므로(withFileStudentPattern) 고친 뒤 같은 단추를 다시 누르면 된다(R17U-3)
+ */
+export const STUDENT_PATTERN_FIX = `앱 설정 사이트의 '${TASK_FILE}' 파일에서 studentPattern을 고치거나 지운 뒤 같은 단추를 다시 눌러 주세요(누를 때 파일을 다시 읽음. 지우면 앱 모양만 씁니다).`;
 /** Microsoft Graph 앱 */
 export const GRAPH_APP_ID = '00000003-0000-0000-c000-000000000000';
 /** Office 365 SharePoint Online 앱 */
@@ -356,7 +363,27 @@ export function oldRunnerText(saved: ITaskConfig | undefined, current: number = 
 
 /** 실행기 탭 학생 명단 맞추기 칸: 꺼져 있는데 학적변동 엑셀이 연결되어 있을 때(10회차 R10F-1: 배포 날 잠시 끄고 다시 켜지 않은 채 남지 않게) */
 export const ROSTER_OFF_NOTE =
-  "⚠ 학생 명단 맞추기가 꺼져 있습니다(학적변동 엑셀은 연결되어 있음). 꺼져 있으면 학적변동의 전입·전출이 학생 시트에 저절로 들어가지 않습니다. 일부러 끈 것이 아니면(예: 실행기 안내를 보고 잠시 끔) 켜고 '켜기/끄기·요일·시각 저장'을 눌러 주세요.";
+  "⚠ 학생 명단 맞추기가 꺼져 있습니다(학적변동 엑셀은 연결되어 있음). 꺼져 있으면 학적변동의 전입·전출이 학생 시트에 저절로 들어가지 않습니다. 일부러 끈 것이 아니면(예: 실행기 안내를 보고 잠시 끔) 켜고 '켜기/끄기·요일·시각 저장'을 눌러 주세요. 명단을 손으로 맞추려고 일부러 끈 학교면 아래 '일부러 끈 채로 씀'을 누르면 이 안내가 닫힙니다(실행기 설정을 다시 저장하면 다시 보임).";
+
+/** ROSTER_OFF_NOTE를 닫는 단추 글(11회차 R11F-11) */
+export const ROSTER_OFF_KEEP_BUTTON = '일부러 끈 채로 씀';
+
+// 학교 설정(편의 기능 설정.json)에 '일부러 끈 채로 씀' 기록을 더한다. config.ts는 max-lines(2000)에 닿아 있어 여기서 넓힌다
+declare module './config' {
+  interface IAppSettings {
+    /** 실행기 학생 명단 맞추기를 일부러 끈 채로 쓴다고 관리자가 눌러 둔 기록(그때 실행기 설정의 savedAt. 실행기를 다시 저장하면 안내가 다시 보임, 11회차 R11F-11) */
+    rosterOffKept?: { savedAt: string; by: string; at: string };
+  }
+}
+
+/**
+ * ROSTER_OFF_NOTE를 보일지(11회차 R11F-11): 학생 명단 맞추기가 꺼져 있고 학적변동 엑셀이 연결되어 있을 때.
+ * 관리자가 '일부러 끈 채로 씀'을 눌러 학교 설정에 적어 둔 그 실행기 저장(savedAt)이면 닫아 둔다. 실행기 설정을 다시 저장하면(그때 꺼 둔 것일 수 있어) 다시 보인다
+ */
+export function rosterOffNoteShown(o: { saved?: { savedAt?: string }; on: boolean; enrollLinked: boolean; kept?: { savedAt?: string } }): boolean {
+  if (!o.saved || o.on || !o.enrollLinked) return false;
+  return !(o.kept && o.kept.savedAt && o.kept.savedAt === o.saved.savedAt);
+}
 
 /** 학생 명단 맞추기 '지금 실행'·'많아도 반영하기'를 막는 글(검토 9회차 J3) */
 export const ROSTER_OLD_RUNNER_TEXT =
@@ -442,11 +469,11 @@ export function taskConfigProblems(c: ITaskConfig, prev?: ITaskConfig): string[]
   const e: string[] = [];
   if (!c.driveId || !c.adminFolderId || !c.settingsFolderId) e.push('앱 설정 폴더를 찾지 못했습니다.');
   if (!c.admins.length) e.push('관리자 메일이 없습니다(관리 › 관리자에서 확인).');
-  try {
-    RegExp(c.studentPattern).test('');
-  } catch {
-    e.push('학생 계정 주소 모양이 올바른 정규식이 아닙니다.');
-  }
+  // 앱(JavaScript)과 실행기(.NET)가 같은 뜻으로 읽는 모양만(16회차 R16C-6: 한쪽만 맞는 모양이면 앱과 실행기의 학생 판정이 갈림)
+  const sp = studentPatternProblem(c.studentPattern);
+  // 아예 읽히지 않는 정규식도 화면에 칸이 없고 파일에서만 바뀌므로 고칠 곳을 함께 알림(앞말은 예전 글 그대로)
+  if (sp === '올바른 정규식이 아닙니다') e.push(`학생 계정 주소 모양이 올바른 정규식이 아닙니다. ${STUDENT_PATTERN_FIX}`);
+  else if (sp) e.push(`학생 계정 주소 모양(studentPattern): ${sp}. ${STUDENT_PATTERN_FIX}`);
   TASK_META.forEach((m) => {
     const s = c.features[m.key];
     if (m.scheduled && s.on && !s.days.length) e.push(`${m.name}: 요일을 하나 이상 골라 주세요.`);
@@ -462,6 +489,22 @@ export function taskConfigProblems(c: ITaskConfig, prev?: ITaskConfig): string[]
   if (c.features.calendar.on && !c.icsUrl && !c.calMailbox)
     e.push('학사력 파일 만들기: 학사력 계정(관리 › 학사력 일정 넣기)이나 학사력 공개 일정 주소(관리 › 파일·연결의 학교 학사력)가 없습니다.');
   return e;
+}
+
+/**
+ * 저장·준비 직전에 설정 파일의 studentPattern을 다시 읽어 쓴다(R17U-3). studentPattern은 화면에 칸이 없어 관리자가 파일에서 고치므로,
+ * 화면을 연 뒤 파일을 고치고 다시 눌러도 화면을 열 때 읽어 둔 옛 값으로 계속 막히지 않게 한다. 파일에서 지웠으면 기본값(앱 모양).
+ * 파일을 읽지 못했거나 아직 없으면 화면이 들고 있는 값 그대로
+ */
+export async function withFileStudentPattern(base: ITaskConfig, readFile: () => Promise<unknown>): Promise<ITaskConfig> {
+  let onFile: unknown;
+  try {
+    onFile = await readFile();
+  } catch {
+    return base;
+  }
+  if (!onFile || typeof onFile !== 'object') return base;
+  return { ...base, studentPattern: cleanTaskConfig(onFile).studentPattern };
 }
 
 /** '월·수·금 02:00' 같은 글 */
@@ -688,11 +731,12 @@ export function runnerDowngrade(
   let low = 0;
   let kind: IRunnerDowngrade['kind'] = 'version';
   if (published && published < want && published < current) {
-    why = `Azure에 올라가 있는 실행 프로그램이 v${published}${roAfter(published)}, ${mark && mark.runbookVersion >= want ? '이 앱이 마지막으로 준비한' : '저장된 설정의'} v${want}보다 낮습니다`;
+    // 'v21로, … 보다 낮습니다'처럼 끊긴 글 대신 한 문장으로(11회차 R11U-17)
+    why = `Azure에 올라가 있는 실행 프로그램(v${published})이 ${mark && mark.runbookVersion >= want ? '이 앱이 마지막으로 준비한' : '저장된 설정의'} v${want}보다 낮습니다`;
     low = published;
   } else if (saved && mark && sv < mark.runbookVersion) {
     why = sv
-      ? `실행기 설정의 실행 프로그램이 v${sv}${roAfter(sv)}, 이 앱이 마지막으로 준비한 v${mark.runbookVersion}보다 낮습니다`
+      ? `실행기 설정의 실행 프로그램(v${sv})이 이 앱이 마지막으로 준비한 v${mark.runbookVersion}보다 낮습니다`
       : `실행기 설정에 실행 프로그램 버전이 적혀 있지 않습니다(이 앱이 마지막으로 준비한 것은 v${mark.runbookVersion})`;
     low = sv;
   } else if (saved && mark && mark.savedAt && saved.savedAt !== mark.savedAt) {

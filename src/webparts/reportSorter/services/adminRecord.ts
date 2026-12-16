@@ -62,6 +62,11 @@ export interface IRoleGuard {
   dutyFiles?: { [kind: string]: string };
   /** 지도 당번 선생님(지도 종류 → 그룹·더한 분·뺀 분, R5F-3). 실행기가 이 값대로 당번표 '선생님' 시트를 쓴다. 없으면(6회차 앞 보호값) 설정 파일 값 그대로 */
   dutyPool?: { [kind: string]: IGuardPool };
+  /**
+   * 학생을 넣을 수 없는 팀 id(소문자, 차례대로, 12회차 g1 R12C-12). 막는 칸이라 설정 파일에서 빠진 팀은 이 값으로 다시 넣는다(더한 팀은 그대로).
+   * 없으면(12회차 앞 보호값) 설정 파일 값 그대로. 학교 전체 팀은 이 값과 상관없이 코드가 늘 막는다
+   */
+  noStudentTeams?: string[];
 }
 /** 보호하는 지도 당번 선생님 한 지도(설정 duty.pool과 같은 모양: 그룹 메일·더한 분·뺀 분 메일, 모두 소문자 메일) */
 export interface IGuardPool {
@@ -445,6 +450,13 @@ function parseGuard(g: unknown): IRoleGuard | undefined {
     });
     out.dutyPool = d;
   }
+  if (Array.isArray(g.noStudentTeams))
+    out.noStudentTeams = g.noStudentTeams
+      .filter((x): x is string => typeof x === 'string' && /^[0-9a-f-]{36}$/i.test(x.trim()))
+      .map((x) => x.trim().toLowerCase())
+      .filter((x, i, a) => a.indexOf(x) === i)
+      .sort()
+      .slice(0, 500);
   return out;
 }
 

@@ -4,11 +4,27 @@ name: Deploy web version to GitHub Pages
 #  - 테스트: https://gpchoi91.github.io/report-sorter/staging/  ← main의 최신 코드(올리면 바로 바뀜)
 #  - 운영:   https://gpchoi91.github.io/report-sorter/          ← deploy/production-version 에 적힌 커밋('v1.2.3 <커밋>')
 # 운영 배포·되돌리기 = release.yml(Actions › 운영 배포 / 되돌리기)이 deploy/production-version 을 바꾼다.
+# main 단위 테스트가 실패하면(15회차 R15F-6):
+#  - main에 올린 것(push)·운영 코드가 main과 같을 때: 테스트·운영 모두 배포하지 않음(전과 같음)
+#  - release.yml이 부른 실행(release=1)에서 운영 커밋 코드가 main과 다를 때(되돌리기·다시 올리기):
+#    운영은 기록된 커밋(이미 그때 테스트를 통과한 코드)으로 계속 만들고, 테스트 주소도 운영 커밋으로 만든 뒤 실행은 빨갛게 끝남
+#    (되돌릴 때 main이 빨개도 운영 웹이 멈추고 API만 옛 버전이 되지 않게)
+#  - 손으로 Run workflow를 눌러 돌린 실행(release 칸 비움)은 push와 같이 멈춤: 테스트 주소가 말없이 운영 버전으로 바뀌지 않음(16회차 R16F-6)
+# 옛 실행을 Re-run하면 그 실행의 원래 커밋으로 다시 돈다. 꺼낸 커밋의 운영 기록이 지금 main의 운영 기록과 다르면(그 뒤 되돌리기·다른 배포)
+# '운영 버전 읽기'에서 멈춘다: 운영 웹만 옛 운영 버전으로 덮어 API·운영 기록과 어긋나지 않게(18회차 R18F-2)
+# 지금 main은 그 단계에서 따로 받아 온다(refs/remotes/live/main). checkout은 Re-run 때 origin/main을 그 실행의 옛 커밋으로
+# 다시 맞춰 두므로 origin/main과 비교하면 늘 자기 자신과 같아 막지 못한다(19회차 R19F-1). 받지 못하면 까닭을 찍고 멈춘다
+# (Re-run은 그 실행 커밋의 이 파일로 돌므로, 이 받기가 들어가기 전 커밋의 실행을 다시 돌리면 막지 못함 — 안내대로 가장 최근 실행만 다시 돌림)
 
 on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      release:
+        description: '운영 배포 / 되돌리기가 부른 실행 표시(손으로 돌릴 때는 비워 둠)'
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -22,6 +38,8 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      tests: ${{ steps.test.outputs.ok }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -36,28 +54,81 @@ jobs:
         run: |
           read -r ver sha < deploy/production-version
           git cat-file -e "$sha^{commit}" 2>/dev/null || { echo "::error::운영 버전 커밋 '$sha'를 찾을 수 없습니다"; exit 1; }
+          # 이 실행이 꺼낸 커밋의 운영 기록이 지금 main의 운영 기록과 같아야 함(18회차 R18F-2).
+          # 옛 실행을 Re-run하면 그 실행의 원래 커밋으로 다시 돌아, 그 뒤 되돌리기·다른 운영 배포가 있었으면 운영 웹만 옛 운영 버전으로 덮게 됨.
+          # 지금 main은 여기서 따로 받는다: checkout은 Re-run 때 origin/main을 그 실행의 옛 커밋으로 다시 맞춰 두므로(Re-run은 처음과 같은 커밋으로 돎)
+          # origin/main을 읽으면 늘 꺼낸 커밋과 같다. checkout이 남긴 인증으로 받고(--refmap=: origin/main 등 checkout이 맞춘 것은 건드리지 않음),
+          # 받지 못하면 까닭을 찍고 멈춘다(운영 웹·테스트 주소 그대로).
+          if ! fetch_err="$(git fetch --no-tags --quiet --refmap= origin +refs/heads/main:refs/remotes/live/main 2>&1)"; then
+            printf '%s\n' "$fetch_err"
+            why="$(printf '%s' "$fetch_err" | grep -v '^[[:space:]]*$' | head -n 1 | tr -d '\r' || true)"
+            echo "::error::지금 main을 받아 오지 못해(${why:-까닭 모름}) 이 실행이 가장 최근 운영 기록과 같은지 확인할 수 없어 운영 웹을 만들지 않았습니다(운영 웹·테스트 주소 모두 그대로). 잠시 뒤 다시 돌리거나 Actions › 운영 배포 / 되돌리기로 올려 주세요."
+            echo "- ⛔ 지금 main을 받아 오지 못해 멈춤(${why:-까닭 모름}). 운영 웹·테스트 주소는 그대로입니다. 잠시 뒤 다시 돌리거나 Actions › 운영 배포 / 되돌리기로 올립니다." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          main_line="$(git show refs/remotes/live/main:deploy/production-version 2>/dev/null || true)"
+          read -r main_ver main_sha <<< "$main_line" || true
+          if [ -z "${main_ver:-}" ] || [ -z "${main_sha:-}" ]; then
+            echo "::error::main의 운영 기록(deploy/production-version)을 읽지 못해 운영 웹을 만들지 않았습니다. 잠시 뒤 다시 돌리거나 Actions › 운영 배포 / 되돌리기로 올려 주세요."
+            exit 1
+          fi
+          here="$(git rev-parse "$sha^{commit}")"
+          want="$(git rev-parse -q --verify "$main_sha^{commit}" 2>/dev/null || echo "$main_sha")"
+          if [ "$main_ver" != "$ver" ] || [ "$want" != "$here" ]; then
+            this="$ver (${here:0:7})"
+            now="$main_ver (${want:0:7})"
+            echo "::error::이 실행의 운영 버전은 $this인데 지금 main의 운영 기록은 $now입니다. 이 실행 뒤 되돌리기나 다른 운영 배포가 있었으니 옛 실행은 다시 돌리지 않고 멈춥니다(운영 웹·테스트 주소 모두 그대로). 운영 웹을 다시 올리려면 Actions › 운영 배포 / 되돌리기로 합니다."
+            echo "- ⛔ 옛 실행이라 멈춤: 이 실행의 운영 버전 $this, 지금 main의 운영 기록 $now. 운영 웹·테스트 주소는 그대로입니다. 가장 최근 Deploy web version to GitHub Pages 실행의 결과를 먼저 보고, 운영 웹을 다시 올리려면 Actions › 운영 배포 / 되돌리기로 합니다." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
           echo "ref=$sha" >> "$GITHUB_OUTPUT"
           echo "ver=$ver" >> "$GITHUB_OUTPUT"
           echo "운영: $ver ($sha) / 테스트: $(git rev-parse --short HEAD)"
 
       - run: npm ci
-      - name: 단위 테스트(실패하면 테스트·운영 모두 배포하지 않음)
-        run: npx heft test --clean
+      - name: 단위 테스트(실패하면 배포하지 않음. 되돌리기·다시 올리기는 운영 커밋으로 계속)
+        id: test
+        env:
+          EVENT: ${{ github.event_name }}
+          FROM_RELEASE: ${{ github.event.inputs.release }}
+          PROD_REF: ${{ steps.prod.outputs.ref }}
+        run: |
+          if npx heft test --clean; then
+            echo "ok=1" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "ok=0" >> "$GITHUB_OUTPUT"
+          if [ "$EVENT" = workflow_dispatch ] && [ "$FROM_RELEASE" = 1 ] && ! git diff --quiet "$PROD_REF" HEAD -- . ':(exclude)deploy'; then
+            echo "::warning::main 단위 테스트가 실패했습니다. 운영($PROD_REF)은 기록된 커밋으로 계속 만들고, 테스트 주소도 운영 커밋으로 만듭니다. main을 고쳐 주세요."
+            echo "- ⚠️ main 단위 테스트 실패: 운영은 기록된 커밋으로 올리고 테스트 주소(staging)도 운영 커밋으로 만들었습니다(테스트 주소 앱의 체크리스트에도 새 안내가 없으니 되돌리기 안내는 README를 봅니다). main을 고친 뒤 다시 돌려 주세요(이 실행은 빨갛게 끝납니다)." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if [ "$EVENT" = workflow_dispatch ] && [ "$FROM_RELEASE" != 1 ]; then
+            echo "::error::main 단위 테스트가 실패해 아무것도 배포하지 않았습니다(테스트·운영 주소 모두 그대로). 되돌리기·다시 올리기는 Actions › 운영 배포 / 되돌리기로 합니다."
+          fi
+          exit 1
       - name: 테스트 버전 만들기(main)
+        if: ${{ steps.test.outputs.ok == '1' }}
         run: |
           VITE_APP_ENV=test npm run web:build
           mv web-dist "$RUNNER_TEMP/staging"
+          git rev-parse --short HEAD > "$RUNNER_TEMP/staging/version.txt"
 
       - name: 운영 버전 만들기(${{ steps.prod.outputs.ver }})
         run: |
           git worktree add "$RUNNER_TEMP/prod" "${{ steps.prod.outputs.ref }}"
           cd "$RUNNER_TEMP/prod"
           npm ci
+          if [ ! -d "$RUNNER_TEMP/staging" ]; then
+            # main 단위 테스트가 실패한 되돌리기·다시 올리기: 테스트 주소도 운영 커밋으로 만든다(15회차 R15F-6)
+            VITE_APP_ENV=test npm run web:build
+            mv web-dist "$RUNNER_TEMP/staging"
+            echo "$(git rev-parse --short HEAD) (main 테스트 실패로 운영 커밋)" > "$RUNNER_TEMP/staging/version.txt"
+          fi
           npm run web:build
           rm -rf web-dist/staging
           cp -r "$RUNNER_TEMP/staging" web-dist/staging
           echo "${{ steps.prod.outputs.ver }} ${{ steps.prod.outputs.ref }}" > web-dist/version.txt
-          echo "$(git -C "$GITHUB_WORKSPACE" rev-parse --short HEAD)" > web-dist/staging/version.txt
 
       # W-47: 배포하면 사이트가 통째로 바뀌어 옛 조각(assets/*.js)이 사라진다. 오래 열어 둔 탭이 Word 만들기 같은
       # 나중에 받는 조각을 못 찾지 않게, 지금 배포된 조각 중 새 빌드에 없는 것을 한 번(다음 배포까지) 더 남긴다.
@@ -94,3 +165,13 @@ jobs:
     steps:
       - id: deployment
         uses: actions/deploy-pages@v4
+  # main 단위 테스트가 실패했는데 운영 커밋으로 배포한 실행은 빨갛게 끝낸다(release.yml '버전 확인'이 성공 기록으로 세지 않게, R15F-6)
+  tests-failed:
+    needs: [build, deploy]
+    if: ${{ always() && needs.build.outputs.tests == '0' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: main 단위 테스트 실패
+        run: |
+          echo "::error::main 단위 테스트가 실패했습니다. 운영은 기록된 커밋으로 올렸지만 main을 고쳐야 합니다."
+          exit 1

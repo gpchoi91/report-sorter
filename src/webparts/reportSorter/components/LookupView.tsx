@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { DefaultButton, IconButton, MessageBar, MessageBarType, SearchBox } from '@fluentui/react';
-import { accountCell, courseListHead, msCopyDone, senCopy, showSenColumn } from '../services/accountCells';
+import { ACCOUNT_SEP, accountCell, courseListHead, msCopyDone, senCopy, showSenColumn } from '../services/accountCells';
 import styles from './ReportSorter.module.scss';
 import { IAppConfig, IAppData } from '../services/config';
 import { Graph } from '../services/graph';
@@ -18,12 +18,15 @@ import {
   teacherText
 } from '../services/timetable';
 import { FeatureIntro, FeaturePivot, Guide, useFirstTab, FeatureTitle } from './Guide';
-import { HOMONYM_ME_MSG, HOMONYM_SHARED_MSG, HOMONYM_TAG, mineOf, myTeacherName } from '../services/names';
+import { ACCOUNTS_LOADING_MSG, HOMONYM_ME_MSG, HOMONYM_SHARED_MSG, HOMONYM_TAG, IPermCheck, cellPermission, gwaWa, mineOf, myTeacherName, nameKey, permissionWho } from '../services/names';
+import { useSchoolAccounts } from './useSchoolAccounts';
 import { copyText, useCopyFallback } from './Confirm';
 import { IRollRow, buildRollbook } from '../services/rollbook';
 import { XLSX_TYPE, safeFileName, saveBlob } from '../services/download';
 import { GridTab, OverviewTab, StatusTab } from './LookupOverview';
 import { PhotoCell, PhotoContext, StudentAvatar, usePhotoColumn, usePhotoCtx } from './StudentPhoto';
+import { GroupChatButtons, GroupChatNote, TeamAddButton } from './CourseTeamTools';
+import { noStudentTeamIds } from '../services/teamMembers';
 
 /** 명렬표 엑셀 내려받기 단추 */
 function RollbookButton(props: { title: string; rows: IRollRow[] }): React.ReactElement {
@@ -117,6 +120,9 @@ export function LookupView(props: IProps): React.ReactElement {
   const tt = data.timetable;
   // 같은 이름 선생님이 있으면 내 이름은 괄호까지(담임 명단 이메일·연결표로 정함). 모르면 내 수업으로 단정하지 않는다
   const me = React.useMemo(() => myTeacherName(data), [data]);
+  // 권한용 나(13회차 g2, R13C-4): 단체 채팅·팀에 구성원 넣기는 엄격 판정(permissionCheck)으로. 보기용 mineOf와 따로
+  const school = useSchoolAccounts();
+  const who = React.useMemo(() => permissionWho(data, { school }), [data, school]);
   const myName = me.name;
 
   const firstTab = useFirstTab('lookup') as Tab;
@@ -265,6 +271,7 @@ export function LookupView(props: IProps): React.ReactElement {
             tt={tt}
             myCourses={myCourses}
             shared={(c) => mineOf(c.teacher, me) === 'shared'}
+            perm={(c) => cellPermission(c.teacher, who)}
             myName={myName}
             mine={mine}
             setMine={setMine}
@@ -282,6 +289,9 @@ export function LookupView(props: IProps): React.ReactElement {
             openStudent={openStudent}
             openClass={openClass}
             copy={copy}
+            graph={props.graph}
+            me={data.me}
+            blocked={noStudentTeamIds(data.settings)}
           />
         )}
         {tab === 'grid' && <GridTab tt={tt} grade={oGrade} setGrade={setOGrade} openCourse={openCourse} openClass={openClass} />}
@@ -649,6 +659,8 @@ function CourseTab(props: {
   myCourses: ICourse[];
   /** 기본 이름만 적힌 같은 이름 수업(두 분 모두에게 보임) */
   shared?: (c: ICourse) => boolean;
+  /** 권한용 판정(R13C-4): 단체 채팅·팀에 구성원 넣기를 열지. 없으면 mine만 본다 */
+  perm?: (c: ICourse) => IPermCheck;
   myName: string;
   mine: boolean;
   setMine: (v: boolean) => void;
@@ -663,6 +675,11 @@ function CourseTab(props: {
   openStudent: (s: ITTStudent) => void;
   openClass: (g: number, c: number) => void;
   copy: (title: string, text: string, done: string) => Promise<void>;
+  /** 팀에 구성원 넣기(11회차 g3). 없으면 단추 없음 */
+  graph?: Graph;
+  me?: IAppData['me'];
+  /** 학생을 넣을 수 없는 팀 id(11회차 g4, noStudentTeamIds) */
+  blocked: readonly string[];
 }): React.ReactElement {
   const { tt } = props;
   const sel = props.courseKey ? tt.courses.find((c) => c.key === props.courseKey) : undefined;
@@ -744,7 +761,17 @@ function CourseTab(props: {
               <p>왼쪽에서 수업을 고르면 수강 학생 명단이 나옵니다.</p>
             </div>
           ) : (
-            <CourseDetail c={sel} openStudent={props.openStudent} openClass={props.openClass} copy={props.copy} />
+            <CourseDetail
+              c={sel}
+              mine={props.myCourses.some((x) => x.key === sel.key)}
+              perm={props.perm ? props.perm(sel) : undefined}
+              openStudent={props.openStudent}
+              openClass={props.openClass}
+              copy={props.copy}
+              graph={props.graph}
+              me={props.me}
+              blocked={props.blocked}
+            />
           )}
         </div>
       </div>
@@ -752,14 +779,58 @@ function CourseTab(props: {
   );
 }
 
-function CourseDetail(props: {
+/** 내 수업으로 보이지만 권한 판정을 못 했을 때 안내(R13C-4) */
+export const COURSE_HOMONYM_DENY_MSG =
+  "같은 이름 선생님이 있어 누구의 수업인지 확인하지 못해 팀즈 단체 채팅·팀에 구성원 넣기를 열지 않았습니다. 관리자에게 수업 편성표 교사 칸에 괄호로 과목을 적거나 관리 › 같은 이름 선생님에서 계정을 연결해 달라고 부탁해 주세요.";
+
+/** 학교 계정 목록을 읽지 못해 괄호 이름 교사 칸을 내 계정으로 확인하지 못했을 때(R14C-7: 같은 이름 글이 아니라 다시 열기) */
+export const COURSE_ACCOUNTS_FAILED_DENY_MSG =
+  '학교 계정 목록을 읽지 못해 선생님 수업인지 확인하지 못했습니다. 팀즈 단체 채팅·팀에 구성원 넣기는 앱을 다시 연 뒤 쓸 수 있습니다.';
+/** 내 수업 분반으로 보이지만 그 밖의 까닭으로 엄격 판정이 나지 않을 때 */
+export const COURSE_NOT_MINE_MSG = '팀즈 단체 채팅·팀에 구성원 넣기는 선생님 수업 분반에서만 쓸 수 있습니다.';
+
+/**
+ * 열지 않은 까닭별 안내(R14U-4·R14C-7, names.ts denyMessage와 같은 갈래): 읽는 중·계정 목록 못 읽음·괄호 다름·예전 연결·같은 이름, 그 밖.
+ * 수업용 '어디'는 수업 편성표 교사 칸
+ */
+export function courseDenyText(perm?: IPermCheck): string {
+  const why = perm ? perm.why : undefined;
+  const entry = perm && perm.name ? nameKey(perm.name) : '';
+  if (why === 'loading') return ACCOUNTS_LOADING_MSG;
+  if (why === 'failed') return COURSE_ACCOUNTS_FAILED_DENY_MSG;
+  if (why === 'paren' && entry && perm && perm.mine)
+    return `수업 편성표 교사 칸의 ‘${entry}’${gwaWa(entry)} 내 계정에 연결된 ‘${perm.mine}’의 괄호가 달라 팀즈 단체 채팅·팀에 구성원 넣기를 열지 않았습니다. 같은 분이면 관리자에게 관리 › 같은 이름 선생님에서 ‘${entry}’도 내 계정에 연결해 달라고 부탁해 주세요.`;
+  if (why === 'linkOnly')
+    return '관리 › 같은 이름 선생님에 남아 있는 예전 연결 때문에 누구의 수업인지 확인하지 못해 팀즈 단체 채팅·팀에 구성원 넣기를 열지 않았습니다. 떠난 분의 연결이면 관리자에게 그 연결을 지워 달라고 부탁해 주세요.';
+  if (why === 'homonym' || why === 'paren') return COURSE_HOMONYM_DENY_MSG;
+  return COURSE_NOT_MINE_MSG;
+}
+
+/** 분반 한 개의 명단(시험에서도 그림) */
+export function CourseDetail(props: {
   c: ICourse;
+  /** 내 수업 분반인지(myCourses와 같은 판정 mineOf). 단체 채팅·팀에 구성원 넣기는 내 수업에만(R12U-1·R12F-8·R12C-8) */
+  mine: boolean;
+  /**
+   * 권한용 판정(13회차 g2, R13C-4, names.ts cellPermission). mine이어도 이것이 ok가 아니면(같은 이름 선생님이라 누구 수업인지 모름·계정 확인 중)
+   * 단추 대신 안내를 보인다. 없으면 mine만 본다
+   */
+  perm?: IPermCheck;
   openStudent: (s: ITTStudent) => void;
   openClass: (g: number, c: number) => void;
   copy: (title: string, text: string, done: string) => Promise<void>;
+  graph?: Graph;
+  me?: IAppData['me'];
+  blocked: readonly string[];
 }): React.ReactElement {
   const { c } = props;
+  const canAct = props.mine && (!props.perm || props.perm.ok);
   const emails = c.students.filter((s) => s.email).map((s) => s.email!);
+  // 팀즈 단체 채팅·팀에 구성원 넣기(11회차 g3): 빈 계정 줄도 넘겨 몇 명 뺐는지 알린다.
+  // 학생 명단에 없는 학생(전출 등)은 'MS 계정 없음'과 따로 세어 뺀다(R12F-10)
+  const allMails = React.useMemo(() => c.students.filter((s) => !s.noRoster).map((s) => s.email), [c]);
+  const gone = c.students.length - allMails.length;
+  const myMail = props.me ? props.me.mail || props.me.userPrincipalName : undefined;
   // 센스쿨 계정: 한 학생이라도 있을 때만 열과 복사 단추를 둔다
   const anySen = showSenColumn(c.students);
   const senCp = senCopy(c.students);
@@ -804,14 +875,29 @@ function CourseDetail(props: {
             onClick={() =>
               props.copy(
                 `${name} MS 계정`,
-                emails.join('; '),
+                emails.join(ACCOUNT_SEP),
                 msCopyDone(emails.length, c.students.length - emails.length)
               )
             }
           />
           {senCp && <DefaultButton iconProps={{ iconName: 'Copy' }} text="센스쿨 계정 복사" onClick={() => props.copy(`${name} 센스쿨 계정`, senCp.text, senCp.done)} />}
+          {canAct && <GroupChatButtons emails={allMails} me={myMail} topic={name} />}
+          {canAct && props.graph && props.me && props.me.id && allMails.some((x) => !!x) && (
+            <TeamAddButton graph={props.graph} emails={allMails} myId={props.me.id} title={name} blocked={props.blocked} feature="lookup" gone={gone} />
+          )}
         </div>
       </div>
+      {canAct ? (
+        <GroupChatNote emails={allMails} me={myMail} topic={name} gone={gone} />
+      ) : props.mine ? (
+        <p className={styles.muted} data-homonym-deny="1">
+          {courseDenyText(props.perm)}
+        </p>
+      ) : (
+        <p className={styles.muted} data-not-mine="1">
+          {COURSE_NOT_MINE_MSG}
+        </p>
+      )}
       <div className={styles.classMix}>
         {Object.keys(byClass)
           .map(Number)

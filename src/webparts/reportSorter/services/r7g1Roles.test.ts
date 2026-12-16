@@ -69,7 +69,7 @@ describe('넘기기 기록(R6U-1·R6F-1·R6C-3)', () => {
 describe('실행기 v23: 아직 상속 중인 폴더는 명단 확인 전에 상속을 끊지 않는다(R6C-2)', () => {
   const ps = graphRunbookScript();
   it('버전·순서·ASCII', () => {
-    expect(GRAPH_RUNBOOK_VERSION).toBe(24);
+    expect(GRAPH_RUNBOOK_VERSION).toBe(27);
     const wait = ps.indexOf('-not $u.b.HasUniqueRoleAssignments -and -not (Roles-Confirmed)');
     const brk = ps.indexOf('breakroleinheritance(');
     expect(wait).toBeGreaterThan(0);

@@ -105,6 +105,7 @@ import {
   testBlocked,
   withHistory
 } from '../services/newYearApply';
+import { ExternalFluentLink } from './ExternalLink';
 
 /** 바꾸기 확인 창의 동아리 칸 수. column = 동아리 편성만 지금 '학생' 시트 동아리 칸에, withRoster = 학생 명단과 함께 */
 interface IClubStats {
@@ -952,9 +953,9 @@ export function NewYearTab(props: IProps): React.ReactElement {
             {last.backups.map((b, i) => (
               <span key={b.id}>
                 {i > 0 && ', '}
-                <Link href={b.webUrl} target="_blank">
+                <ExternalFluentLink href={b.webUrl}>
                   {b.name}
-                </Link>
+                </ExternalFluentLink>
               </span>
             ))}
           </div>
@@ -1039,7 +1040,7 @@ export function NewYearTab(props: IProps): React.ReactElement {
         {tplBusy && <Spinner size={SpinnerSize.xSmall} label="만드는 중…" labelPosition="right" />}
       </div>
       <div className={styles.muted} style={{ marginTop: 4 }}>
-        직접 만들어 올릴 때 쓰는 빈 엑셀입니다. 담임·학생·수업 양식은 지금 통합 자료의 열 순서를 따르고, 적는 방법은 파일 안 '작성 방법' 시트에 있습니다.
+        직접 만들어 올릴 때 쓰는 빈 엑셀입니다. 담임·학생·수업 양식은 지금 통합 자료의 열 순서를 따르고, 적는 방법은 파일 안 &apos;작성 방법&apos; 시트에 있습니다.
       </div>
       {tplMsg && (
         <MessageBar messageBarType={MessageBarType.success} isMultiline onDismiss={() => setTplMsg(undefined)} styles={{ root: { marginTop: 6 }, text: { wordBreak: 'keep-all' } }}>

@@ -2,9 +2,9 @@ import * as React from 'react';
 import { Checkbox, ChoiceGroup, DefaultButton, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { DEFAULT_CONFIG, IAppConfig, IAppData, IAppSettings, isAdmin, saveSettingsAs } from '../services/config';
-import { Graph, friendlyError } from '../services/graph';
+import { Graph, clockSkewOf, friendlyError, serverNowOf } from '../services/graph';
 import { offDayNote } from '../services/classChange';
-import { shortName } from '../services/classify';
+import { allNames, shortName } from '../services/classify';
 import { ITeacher, loadTeacherList, teacherSource } from '../services/teachers';
 import { HOMONYM_CELL_MSG, ambiguousName, appHomonyms, homonymEmail, homonymKnown, homonymLinks, homonymMissingMsg, homonymSentNote, sameName, sharedEmails } from '../services/names';
 import { isoDate } from '../services/dates';
@@ -20,10 +20,10 @@ import {
   examDayLabel,
   examMessageHtml,
   partnerText,
-  examTitle,
   parseExamSheets
 } from '../services/examProctor';
-import { ExamSender, IExamItem, examChannelStopText, examTargets } from '../services/examSend';
+import { EXAM_CHANNEL_KEY, ExamSender, IExamItem, dueSoon, examBusy, examChannelStopText, examRowWho, examTargets } from '../services/examSend';
+import { IExamChannelRun, IExamSelfSkip, IExamSentSkip, NAME_MAX, runExamSend, selfSkipText, sentSkipText } from '../services/examRun';
 import { dataImageTag, fitDataUrl } from '../services/chatImage';
 import { IBannerImage, announcementBody, askChannelConsent, prepareBannerImage } from '../services/enrollment';
 import { attachmentId } from '../services/teachers';
@@ -31,7 +31,7 @@ import { ChannelPicker } from './EnrollmentView';
 import { Guide } from './Guide';
 import { useConfirm } from './Confirm';
 import { TimePick } from './TimePick';
-import { NO_TIME_LEFT_TEXT, canReserve, earliestReserve } from '../services/timePick';
+import { canReserve, earliestReserve, noTimeLeftText, reserveBlockedText } from '../services/timePick';
 import { safeChatHtml } from './safeHtml';
 import { RemindLog } from './RemindLog';
 import { isExamRow } from '../services/remindLog';
@@ -49,6 +49,8 @@ type When = 'morning' | 'now' | 'none';
 /** 목록 메시지 칸에 담을 수 있는 글자 수(여러 줄 텍스트 칸 한도 안쪽) */
 const MESSAGE_MAX = 60000;
 const DEFAULT_TIME = '07:30';
+/** 이 컴퓨터 시계가 서버 시각과 이만큼 넘게 다르면 확인 창에 알린다(R16F-2) */
+const CLOCK_WARN_MS = 5 * 60000;
 
 /** 시각은 24시간으로('07:30', '13:10') — 브라우저·언어에 따라 오전/오후가 섞이지 않게(2회차 D 낮음) */
 const timeLabel = (t: string): string => {
@@ -92,10 +94,19 @@ export function ExamView(props: IProps): React.ReactElement {
   const [busy, setBusy] = React.useState(false);
   const [result, setResult] = React.useState<{ ok: boolean; text: string } | undefined>();
   const today = isoDate();
+  // 화면을 오래 열어 두어도 고를 수 있는 시각이 지금에 맞게(1분마다 다시 그림, R11F-9). 시험 날이 오늘일 때만
+  const [, setTick] = React.useState(0);
+  React.useEffect(() => {
+    if (date !== today) return undefined;
+    const id = window.setInterval(() => setTick((t) => t + 1), 60 * 1000);
+    return () => window.clearInterval(id);
+  }, [date === today]);
   // 시험 날이 오늘이면 지금 + 10분 뒤 시각부터 고를 수 있다(지난 시각은 고르지 못하게, 10회차)
   const reserveMin = date === today ? earliestReserve() : undefined;
   /** 오늘 더 예약할 시각이 없음(23:40 뒤 오늘 시험, R10X-9): 시각 칸을 막고 '지금 보내기'나 다른 날을 안내 */
   const noTimeLeft = date === today && !reserveMin;
+  /** 예약을 고른 칸이 있는데 오늘 더 예약할 시각이 없음: '예약하기'를 끈다(R11U-4) */
+  const reserveBlocked = noTimeLeft && (personal === 'morning' || chWhen === 'morning');
   const [listDate, setListDate] = React.useState(today);
   const [listVer, setListVer] = React.useState(0);
 
@@ -229,8 +240,10 @@ export function ExamView(props: IProps): React.ReactElement {
     if (!plan || !file) return;
     if (teacherErr) return setResult({ ok: false, text: `선생님 명단을 읽지 못해 보낼 수 없습니다(${teacherErr}). 위 '다시 시도'를 눌러 주세요.` });
     if (!date) return setResult({ ok: false, text: '시험 날을 찾지 못했습니다. 위 \'시험 날\'에서 날짜를 골라 주세요.' });
-    if ((personal === 'morning' && !canReserve(date, personalTime, today)) || (chWhen === 'morning' && !canReserve(date, chTime, today)))
-      return setResult({ ok: false, text: `${examDayLabel(date)} 예약은 걸 수 없습니다(이미 지났거나 예약 시각 10분 전이 지났습니다). 시간을 늦추거나 '지금 보내기'를 골라 주세요.` });
+    const pBad = personal === 'morning' && !canReserve(date, personalTime, today);
+    const cBad = chWhen === 'morning' && !canReserve(date, chTime, today);
+    // 막힌 칸의 선택지 이름만(R12U-17)
+    if (pBad || cBad) return setResult({ ok: false, text: reserveBlockedText(examDayLabel(date), pBad, cBad) });
     const needFile = chWhen !== 'none' || (personal !== 'none' && attachPersonal);
     if (needFile && !channel) return setResult({ ok: false, text: '감독배정표를 올릴 채널을 먼저 정해 주세요(개인 채팅에 붙이는 파일도 채널 파일에 올립니다).' });
     // 기본 이름만 적힌 같은 이름 감독: 놓치지 않게 같은 이름 선생님 모두(학교 계정 목록의 같은 기본 이름 계정 + 아는 계정)에게 보낸다
@@ -248,8 +261,11 @@ export function ExamView(props: IProps): React.ReactElement {
     const off = offDayNote(date, data.settings.duty && data.settings.duty.offDays);
     // 이 날 걸어 둔 예약을 읽지 못하면 멈춘다(D-23: 빈 목록으로 보면 옛 예약을 못 지워 같은 알림이 두 번 간다)
     let old: IExamItem[];
+    /** 이 날 감독 줄 모두(보낸 것 포함). 지금 보내기 뒤 멈춘 옛 예약을 '보냄'으로 바꿀 때 씀(R11C-6) */
+    let dayItems: IExamItem[];
     try {
-      old = (await sender.itemsOn(date)).filter((x) => !x.sent);
+      dayItems = await sender.itemsOn(date);
+      old = dayItems.filter((x) => !x.sent);
     } catch (e) {
       return setResult({ ok: false, text: `이 날 걸어 둔 감독 예약을 읽지 못해 멈췄습니다(${friendlyError(e)}). 같은 알림이 두 번 가지 않게, 잠시 뒤 다시 해 주세요.` });
     }
@@ -260,6 +276,65 @@ export function ExamView(props: IProps): React.ReactElement {
       .filter(Boolean)
       .join(', ');
     if (!what) return;
+    // R15F-1: 다른 화면이 방금 잡은 옛 예약(CLAIM_MARK, 15분 안). 잡힌 줄은 보냄 = 예라 위 old에서 빠지므로, 그대로 두면 이 화면은 잡을 줄도
+    // 'busy'도 없이 새 예약을 걸거나 지금 보내 같은 분께 두 번 간다. 그 분·채널은 이번에 보내거나 걸지 않고 이름을 알린다(오래된 잡힘은 '확인 필요').
+    // 15분은 서버 시각으로 잰다(R16F-2). 이 화면이 잡았다 마무리를 확인하지 못한 줄은 빼고 센다(R16C-2). 여기서 센 것은 확인 창 글에만 쓰고,
+    // '보내기'를 누른 뒤 목록을 다시 읽어 다시 센다(R16C-1)
+    const targetMails = targets.filter((x) => !!x.t).map((x) => x.t!.email.toLowerCase());
+    const busyAll = examBusy(dayItems, serverNowOf(graph), sender.ownClaims()).rows.filter((x) =>
+      x.channel ? chWhen !== 'none' : personal !== 'none' && targetMails.indexOf(x.to.toLowerCase()) >= 0
+    );
+    // R17C-1·R18C-1: 앞서 이 화면이 보냈는지(걸었는지) 모르는 곳은 따로 알린다(15분 동안 건너뜀). 잡은 옛 예약이 없던 곳(결과 모름만 기억)도 넣고,
+    // 한 일(지금 보내기·아침 예약·채널 게시)마다 할 일을 다르게 적는다(R18U-3)
+    const acted = sender.actedClaims();
+    const forHere = (to: string): boolean => (to === EXAM_CHANNEL_KEY ? chWhen !== 'none' : personal !== 'none' && targetMails.indexOf(to) >= 0);
+    // 앞서 이 화면에서 이미 지금 보냈고(게시했고) 옛 예약 정리만 못 한 곳: 그날 이 화면에서는 다시 지금 보내기(올리기)로 누를 때만 건너뜀
+    // (보낸 것은 확실, 결과 모름과 따로 알림). 시험 날 아침 예약은 다른 안내라 막지 않는다(R19C-1: runExamSend와 같은 조건)
+    const sentHere = sender
+      .sentUntidyOn(date)
+      .filter((u) => forHere(u.to) && (u.to === EXAM_CHANNEL_KEY ? chWhen === 'now' : personal === 'now'));
+    const sentList: IExamSentSkip[] = sentHere.map((u) =>
+      u.to === EXAM_CHANNEL_KEY ? { name: '채널 게시', channel: true } : { name: examRowWho({ channel: false, to: u.to }, teachers), channel: false }
+    );
+    const unsureHere = sender
+      .unsureOn(date, serverNowOf(graph).getTime())
+      .filter((u) => forHere(u.to) && !sentHere.some((x) => x.to === u.to));
+    /** 결과 모름·이미 보냄으로 따로 알리는 받는 곳(아래 '바꾸는 중'·잡힌 줄 글에서 뺌) */
+    const skipTos = unsureHere.map((u) => u.to).concat(sentHere.map((u) => u.to));
+    const unsureTo = (x: IExamItem): boolean => skipTos.indexOf(x.channel ? EXAM_CHANNEL_KEY : x.to.toLowerCase()) >= 0;
+    const selfHere = busyAll.filter((x) => acted.indexOf(x.id) >= 0 && !unsureTo(x));
+    const busyHere = busyAll.filter((x) => acted.indexOf(x.id) < 0 && !unsureTo(x));
+    const selfList: IExamSelfSkip[] = unsureHere
+      .map((u): IExamSelfSkip =>
+        ({
+          ...(u.to === EXAM_CHANNEL_KEY ? { name: '채널 게시', channel: true } : { name: examRowWho({ channel: false, to: u.to }, teachers), channel: false }),
+          how: u.how,
+          // R19U-2: 앞서 고른 방법(그대로 두고 새로 더 걸기)에 맞춰 아침 예약 안내를 나눔
+          ...(u.keep ? { keep: true } : {})
+        })
+      )
+      .concat(
+        selfHere
+          .filter((x, i) => selfHere.findIndex((y) => y.channel === x.channel && y.to.toLowerCase() === x.to.toLowerCase()) === i)
+          .map((x) => ({ name: examRowWho(x, teachers), channel: x.channel, how: 'now' as const }))
+      );
+    const skew = clockSkewOf(graph);
+    // 옛 예약 가운데 이번에 잡아 바꿀 줄(R12C-5): 바꿔 걸기면 받는 분·채널의 보내기 전 줄 모두, 아니면 지금 보내기가 대신할 곧 갈 줄만
+    const nowMails = targets.filter((x) => !!x.t).map((x) => x.t!.email.toLowerCase());
+    const oldOf = (mail?: string): IExamItem[] => old.filter((x) => (mail ? !x.channel && x.to.toLowerCase() === mail : x.channel));
+    const dueN = replaceOld
+      ? 0
+      : (personal === 'now' ? old.filter((x) => !x.channel && nowMails.indexOf(x.to.toLowerCase()) >= 0 && dueSoon(x, serverNowOf(graph))).length : 0) +
+        (chWhen === 'now' ? oldOf().filter((x) => dueSoon(x, serverNowOf(graph))).length : 0);
+    /** 바꿔 잡을 이전 예약 가운데 예약 시각이 다 된 줄(자동 보내기가 막 보내는 중일 수 있음, R13F-10) */
+    const nearN = replaceOld ? old.filter((x) => dueSoon(x, serverNowOf(graph))).length : dueN;
+    const meT = targets.find((x) => !!x.t && x.t.id === data.me.id);
+    const myMail = meT && meT.t ? meT.t.email.toLowerCase() : '';
+    /** 지금 보내는 분·채널의 바꿔 잡을 옛 예약: 지우지 않고 '보냄'으로 바꾼다(R16F-1: 다른 화면이 같은 옛 예약으로 또 보내지 않게) */
+    const nowOldN = replaceOld
+      ? (personal === 'now' ? old.filter((x) => !x.channel && nowMails.indexOf(x.to.toLowerCase()) >= 0 && x.to.toLowerCase() !== myMail).length : 0) +
+        (chWhen === 'now' ? oldOf().length : 0)
+      : 0;
     const ok = await ask(
       `${examDayLabel(date)} ${examName} 감독 안내를 보냅니다: ${what}.` +
         // 10회차: 예약 알림 흐름이 매일(토·일 포함) 돌아서 주말·쉬는 날 예약도 그대로 간다(막지 않고 날짜만 확인)
@@ -268,10 +343,29 @@ export function ExamView(props: IProps): React.ReactElement {
         (twins.length ? `\n• 같은 이름이 여럿이라 못 보내는 분(직접 알려 주세요): ${twins.join(', ')}` : '') +
         (nShared ? `\n• 같은 이름 선생님 칸 ${nShared}곳은 기본 이름만 적혀 같은 이름 선생님께 함께 보냅니다(메시지 끝에 안내 한 줄).` : '') +
         (lost ? `\n• ${homonymMissingMsg(lost)}.` : '') +
+        (busyHere.length
+          ? `\n• 다른 화면이 바꾸는 중인 예약 ${busyHere.length}건(${allNames(busyHere.map((x) => examRowWho(x, teachers)), '건', NAME_MAX)})은 두 번 가지 않게 이번에 보내거나 걸지 않습니다.`
+          : '') +
+        selfSkipText(selfList, undefined, false)
+          .map((t) => `\n• ${t}`)
+          .join('') +
+        sentSkipText(sentList, false)
+          .map((t) => `\n• ${t}`)
+          .join('') +
         (old.length
           ? replaceOld
-            ? `\n• 이 날 이미 걸어 둔 감독 예약 ${old.length}건(보내기 전)은 새로 건 뒤에 지웁니다.`
+            ? `\n• 이 날 이미 걸어 둔 감독 예약 ${old.length}건(보내기 전)은 새로 건 뒤에 지웁니다.` +
+              (nowOldN ? ` 그 가운데 지금 보내는 분·채널의 ${nowOldN}건은 지우지 않고 '보냄'으로 바꿉니다(두 번 가지 않게).` : '')
             : `\n• 이 날 이미 걸어 둔 감독 예약 ${old.length}건(보내기 전)은 그대로 두고 새로 더 겁니다.`
+          : '') +
+        (dueN ? `\n• 그 가운데 지금 보내는 분·채널의, 예약 시각이 다 된 ${dueN}건은 두 번 가지 않게 '보냄'으로 바꿉니다.` : '') +
+        // R13F-10: 자동 보내기가 목록을 읽고 보내는 사이(10분마다 도는 때 바로 뒤 몇 분)는 앱이 막지 못한다
+        (nearN
+          ? `\n• 다만 예약 시각이 다 된 이전 예약 ${nearN}건은 자동 보내기가 막 보내는 중(10분마다 도는 때 바로 뒤 몇 분)이면 막지 못해 두 번 갈 수 있습니다. 예약 시각 10분 전부터 10분 뒤까지는 기다렸다가 하면 안전합니다.`
+          : '') +
+        // R16F-2: 시계 차이가 크면 알린다(다른 화면이 바꾸는 중인지는 서버 시각으로 보니 판정은 그대로)
+        (skew !== undefined && Math.abs(skew) > CLOCK_WARN_MS
+          ? `\n• 이 컴퓨터 시계가 Microsoft 서버 시각과 약 ${Math.round(Math.abs(skew) / 60000)}분 ${skew > 0 ? '늦습니다' : '빠릅니다'}. 예약 시각 안내가 어긋날 수 있으니 시계를 맞춰 주세요.`
           : ''),
       off || noAccount.length || twins.length ? '그래도 보내기' : '보내기'
     );
@@ -311,35 +405,23 @@ export function ExamView(props: IProps): React.ReactElement {
             );
           }
       }
-      let n = 0;
-      let self = false;
-      const failed: string[] = [];
-      /** 새로 보내지 못한 사람(이메일). 이분들의 이전 예약은 지우지 않는다 */
-      const failedEmails: string[] = [];
-      let channelDone = chWhen === 'none';
-      if (personal !== 'none')
-        for (const { p, t, shared } of targets) {
-          if (!t) continue;
-          const note = shared ? homonymSentNote(shared.sent, shared.missing) : '';
-          const html = note ? `${htmlFor(p, personal, fileUrl)}<p>${note}</p>` : htmlFor(p, personal, fileUrl);
-          try {
-            if (personal === 'morning')
-              await sender.add({ Title: examTitle(date, t.email), NotifyDate: date, ToEmail: t.email, Message: html, Sent: false, Sender: myName }, personalTime);
-            else if (t.id !== data.me.id) await graph.sendOneOnOne(data.me.id, t.id, html);
-            else {
-              // 나 자신에게는 보내지 않는다(보낸 수에 넣지 않고 따로 적음, D-38)
-              self = true;
-              continue;
-            }
-            n++;
-          } catch {
-            failed.push(p.name);
-            failedEmails.push(t.email.toLowerCase());
+      // R17C-3: 확인 뒤 일(다시 읽어 다시 세기·옛 예약 바꾸기·나머지 지우기·결과 글)은 services/examRun에서(두 화면 동작 시험)
+      /** 채널 게시: 개인 수(n)를 받아 새 일(아침 예약 걸기·지금 올리기)과 지금 올릴 글을 만든다 */
+      const examChannelRun = (ch: IChannelRef, up: NonNullable<typeof uploaded>, url: string): IExamChannelRun => ({
+        title: examChannelTitle(date),
+        to: channelTarget(ch.teamId, ch.channelId),
+        make: async (count, wn) => {
+          const base = { appName: props.appName, date, examName, fileName: up.name, fileUrl: url, count, extra: chExtra, by: myName };
+          if (chWhen === 'now') {
+            const html = examChannelHtml(base);
+            return {
+              html,
+              act: async () => {
+                const r = await sender.postNow(ch, html, up, { title: subject.trim() || undefined, image });
+                if (image && r !== 'bannerImage') wn.push('Teams가 배경 이미지 배너를 받아 주지 않아 그림을 글 안에 넣었습니다.');
+              }
+            };
           }
-        }
-      if (chWhen !== 'none' && channel && uploaded) {
-        const base = { appName: props.appName, date, examName, fileName: uploaded.name, fileUrl: fileUrl || uploaded.webUrl, count: n, extra: chExtra, by: myName };
-        if (chWhen === 'morning') {
           // 흐름은 알림 배너를 못 올리므로, 배너 제목은 큰 글씨로·배경 이미지는 줄여서 글 안에 넣는다
           const title = subject.trim() || undefined;
           let imagesHtml = '';
@@ -347,13 +429,13 @@ export function ExamView(props: IProps): React.ReactElement {
             const room = MESSAGE_MAX - examChannelHtml({ ...base, title }).length - 400;
             const fit = room > 2000 ? await fitDataUrl({ url: image.dataUrl, width: image.width, height: image.height }, room) : undefined;
             if (fit) imagesHtml = dataImageTag(fit);
-            else warn.push('배경 이미지가 너무 커서 예약 게시에 넣지 못했습니다.');
+            else wn.push('배경 이미지가 너무 커서 예약 게시에 넣지 못했습니다.');
           }
           // 흐름의 'Graph HTTP 요청'으로 보낼 알림(배너) 본문. 흐름에 그 단계가 없거나 실패하면 위 글(Message)이 올라간다
           let body: string | undefined;
           if (title) {
-            const fid = attachmentId(uploaded.eTag);
-            const files = fid ? [{ id: fid, url: uploaded.webUrl, name: uploaded.name }] : [];
+            const fid = attachmentId(up.eTag);
+            const files = fid ? [{ id: fid, url: up.webUrl, name: up.name }] : [];
             const html0 = examChannelHtml(base);
             let img: IBannerImage | undefined;
             if (image) {
@@ -363,56 +445,59 @@ export function ExamView(props: IProps): React.ReactElement {
               if (fit) {
                 const head = fit.url.slice(0, fit.url.indexOf(','));
                 img = { base64: fit.url.slice(fit.url.indexOf(',') + 1), contentType: head.slice(5, head.indexOf(';')) || 'image/jpeg', width: fit.width, height: fit.height };
-              } else warn.push('배경 이미지가 너무 커서 예약 배너에 넣지 못했습니다(색 배너로 갑니다).');
+              } else wn.push('배경 이미지가 너무 커서 예약 배너에 넣지 못했습니다(색 배너로 갑니다).');
             }
             body = JSON.stringify(announcementBody(html0, { title, image: img, files }));
           }
-          await sender.add(
-            {
-              Title: examChannelTitle(date),
-              NotifyDate: date,
-              ToEmail: channelTarget(channel.teamId, channel.channelId),
-              Message: examChannelHtml({ ...base, title, imagesHtml }),
-              Sent: false,
-              Sender: myName
-            },
-            chTime,
-            body
-          );
-        } else {
-          const r = await sender.postNow(channel, examChannelHtml(base), uploaded, { title: subject.trim() || undefined, image });
-          if (image && r !== 'bannerImage') warn.push('Teams가 배경 이미지 배너를 받아 주지 않아 그림을 글 안에 넣었습니다.');
+          const fields = {
+            Title: examChannelTitle(date),
+            NotifyDate: date,
+            ToEmail: channelTarget(ch.teamId, ch.channelId),
+            Message: examChannelHtml({ ...base, title, imagesHtml }),
+            Sent: false,
+            Sender: myName
+          };
+          return { act: () => sender.add(fields, chTime, body) };
         }
-        channelDone = true;
-      }
-      // 이전 예약은 새 예약·보내기가 된 뒤에 지운다(중간에 실패해도 예약이 사라지지 않게).
-      // 새로 못 보낸 분·못 올린 채널 게시의 이전 예약은 그대로 둔다
-      if (replaceOld) {
-        const keep = old.filter((x) => (x.channel ? !channelDone : failedEmails.indexOf(x.to.toLowerCase()) >= 0));
-        const notRemoved: string[] = [];
-        for (const x of old) {
-          if (keep.indexOf(x) >= 0) continue;
-          try {
-            await sender.remove(x.id);
-          } catch {
-            notRemoved.push(x.channel ? '채널 게시' : x.to);
-          }
-        }
-        if (keep.length) warn.push(`새로 걸지 못한 ${keep.length}건은 이전 예약을 그대로 두었습니다.`);
-        if (notRemoved.length) warn.push(`이전 예약 ${notRemoved.length}건을 지우지 못했습니다. 아래 예약 목록에서 지워 주세요(두 번 갈 수 있음).`);
-      }
-      audit('exam', personal === 'morning' ? '감독 안내 예약' : '감독 안내 보냄', n, `${date} ${examName}`);
-      setResult({
-        ok: !failed.length && !missing.length && !warn.length,
-        text:
-          `${personal === 'morning' ? '예약했습니다' : '보냈습니다'}: 개인 ${n}명${self ? '(본인 제외)' : ''}` +
-          (chWhen === 'none' ? '' : `, 채널 ${chWhen === 'morning' ? '게시 예약' : '게시'}(파일은 채널 파일 › 감독배정표 폴더에 올림)`) +
-          '.' +
-          (noAccount.length ? ` 계정을 못 찾은 분: ${noAccount.join(', ')}.` : '') +
-          (twins.length ? ` 같은 이름이 여럿이라 못 보낸 분: ${twins.join(', ')}.` : '') +
-          (failed.length ? ` 실패: ${failed.join(', ')}.` : '') +
-          (warn.length ? ` ${warn.join(' ')}` : '')
       });
+      const people = targets
+        .filter((x) => !!x.t)
+        .map(({ p, t, shared }) => {
+          const note = shared ? homonymSentNote(shared.sent, shared.missing) : '';
+          const html = note ? `${htmlFor(p, personal, fileUrl)}<p>${note}</p>` : htmlFor(p, personal, fileUrl);
+          return { name: p.name, id: t!.id, email: t!.email, html };
+        });
+      const res = await runExamSend(
+        {
+          sender,
+          sendChat: async (toId, html) => {
+            await graph.sendOneOnOne(data.me.id, toId, html);
+          },
+          serverNow: () => serverNowOf(graph),
+          skew: () => clockSkewOf(graph),
+          whoOf: (x) => examRowWho(x, teachers)
+        },
+        {
+          date,
+          personal,
+          chWhen,
+          replaceOld,
+          personalTime,
+          senderName: myName,
+          meId: data.me.id,
+          people,
+          first: dayItems,
+          firstOld: old,
+          channel: chWhen !== 'none' && channel && uploaded ? examChannelRun(channel, uploaded, fileUrl || uploaded.webUrl) : undefined,
+          uploaded: !!uploaded,
+          warn,
+          noAccount,
+          twins
+        }
+      );
+      setResult({ ok: res.ok, text: res.text });
+      if (res.stopped) return;
+      audit('exam', personal === 'morning' ? '감독 안내 예약' : '감독 안내 보냄', res.n, `${date} ${examName}`);
       setListDate(date);
       setListVer((v) => v + 1);
     } catch (e) {
@@ -649,8 +734,8 @@ export function ExamView(props: IProps): React.ReactElement {
               />
               {personal === 'morning' && (
                 <div style={{ marginTop: 6 }}>
-                  <TimePick label="개인 채팅 예약 시간" value={personalTime} onChange={setPersonalTime} min={reserveMin} disabled={noTimeLeft} fallback={DEFAULT_TIME} />
-                  {noTimeLeft && <p className={styles.badText}>{NO_TIME_LEFT_TEXT}</p>}
+                  <TimePick label="개인 채팅 예약 시각" value={personalTime} onChange={setPersonalTime} min={reserveMin} disabled={noTimeLeft} fallback={DEFAULT_TIME} />
+                  {noTimeLeft && <p className={styles.badText}>{noTimeLeftText(true, chWhen === 'morning')}</p>}
                 </div>
               )}
             </div>
@@ -667,8 +752,9 @@ export function ExamView(props: IProps): React.ReactElement {
               />
               {chWhen === 'morning' && (
                 <div style={{ marginTop: 6 }}>
-                  <TimePick label="채널 게시 예약 시간" value={chTime} onChange={setChTime} min={reserveMin} disabled={noTimeLeft} fallback={DEFAULT_TIME} />
-                  {noTimeLeft && <p className={styles.badText}>{NO_TIME_LEFT_TEXT}</p>}
+                  <TimePick label="채널 게시 예약 시각" value={chTime} onChange={setChTime} min={reserveMin} disabled={noTimeLeft} fallback={DEFAULT_TIME} />
+                  {/* 개인 채팅도 예약이면 안내는 그 아래 한 번만(R11U-4) */}
+                  {noTimeLeft && personal !== 'morning' && <p className={styles.badText}>{noTimeLeftText(false, true)}</p>}
                 </div>
               )}
             </div>
@@ -682,7 +768,7 @@ export function ExamView(props: IProps): React.ReactElement {
                 onChange={(_, v) => setAttachPersonal(!!v)}
               />
               <p className={styles.muted} style={{ margin: '4px 0 0 26px' }}>
-                예약 채팅은 흐름이 보내서 파일 카드 대신 눌러서 여는 📎 링크로 붙습니다.
+                예약 채팅은 자동 보내기가 보내서 파일 카드 대신 눌러서 여는 📎 링크로 붙습니다.
               </p>
             </div>
             <div>
@@ -753,14 +839,14 @@ export function ExamView(props: IProps): React.ReactElement {
               </div>
               {chWhen === 'morning' && (
                 <p className={styles.muted}>
-                  예약 게시도 알림 배너(제목 띠·배경 이미지)로 갑니다. 예약 알림 흐름에 &lsquo;Graph HTTP 요청&rsquo; 단계가 있어야 하고(⚙️ 관리 › 알림·자동화), 없거나 Teams가 거절하면 제목을 큰 글씨로·배경 이미지는 줄여서 글로 올립니다. 예약 배너의 배경 이미지는 목록 칸 크기 때문에 조금 줄여서 담습니다.
+                  예약 게시도 알림 배너(제목 띠·배경 이미지)로 갑니다. 자동 보내기(관리자가 만든 Power Automate 흐름)에 &lsquo;Graph HTTP 요청&rsquo; 단계가 있어야 하고(⚙️ 관리 › 알림·자동화), 없거나 팀즈가 거절하면 제목을 큰 글씨로·배경 이미지는 줄여서 글로 올립니다. 예약 배너의 배경 이미지는 목록 칸 크기 때문에 조금 줄여서 담습니다.
                 </p>
               )}
             </div>
           )}
           {chWhen === 'morning' && (
             <p className={styles.muted}>
-              채널 예약 게시는 예약 알림 흐름에 &lsquo;채널로 보내기&rsquo; 단계가 있어야 갑니다(⚙️ 관리 › 알림·자동화 안내). 파일은 지금 채널 파일 › 감독배정표 폴더에 올라가고, 아침에 그 링크가 게시됩니다.
+              채널 예약 게시는 자동 보내기(관리자가 만든 Power Automate 흐름)에 &lsquo;채널로 보내기&rsquo; 단계가 있어야 갑니다(⚙️ 관리 › 알림·자동화 안내). 파일은 지금 채널 파일 › 감독배정표 폴더에 올라가고, 아침에 그 링크가 게시됩니다.
             </p>
           )}
           {result && (
@@ -780,9 +866,10 @@ export function ExamView(props: IProps): React.ReactElement {
           />
           <PrimaryButton
             text={busy ? '진행 중...' : personal === 'morning' || chWhen === 'morning' ? '예약하기' : '보내기'}
-            disabled={busy || !date || !teachers || !!teacherErr || (personal === 'none' && chWhen === 'none')}
+            disabled={busy || !date || !teachers || !!teacherErr || (personal === 'none' && chWhen === 'none') || reserveBlocked}
             onClick={() => run().catch(() => undefined)}
           />
+          {reserveBlocked && <span className={styles.muted}> 오늘은 더 예약할 수 없어 꺼 두었습니다(위 안내).</span>}
           {teacherErr && <span className={styles.muted}> 선생님 명단을 다시 읽은 뒤 누를 수 있습니다(위 &apos;다시 시도&apos;).</span>}
         </div>
       )}
@@ -801,6 +888,7 @@ export function ExamView(props: IProps): React.ReactElement {
         teachers={teachers}
         canEdit
         bulk
+        ownClaims={sender.leftClaims()}
       />
 
       {chEdit && (

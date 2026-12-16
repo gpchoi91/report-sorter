@@ -7,6 +7,7 @@
  */
 import { ISaGroup, ISaSku, groupProblem, isTeamGroup, skuName } from './studentAccounts';
 import { isRunnerGroup } from './exoRunner';
+import { isNoStudentGroup, latestNoStudentTeamIds, noStudentGroupText, studentGroupBlock } from './noStudentGroups';
 
 const S = (x: string): string => `https://graph.microsoft.com/${x}`;
 /** 그룹·라이선스까지 바꿀 때 받는 권한(학생 계정 학년 전환과 같은 권한이라 한 번 동의하면 함께 쓴다) */
@@ -248,6 +249,10 @@ export interface IPlanAccessOpts {
   isMe?: boolean;
   /** 메일 그룹 자동 실행기로 바꿔도 되는 그룹 */
   mailOk?: MailOk;
+  /** 학생 계정(학생을 넣을 수 없는 팀에는 넣지 않는다. 선생님 계정 화면이라 보통은 앞에서 이미 걸러진다) */
+  student?: boolean;
+  /** 관리 › 파일·연결 '학생을 넣을 수 없는 팀' id(학교 전체 팀은 늘 포함) */
+  noStudentTeams?: readonly string[];
 }
 
 /** 처음 목록 이름 → id. 못 찾은 이름은 lost에 */
@@ -311,7 +316,7 @@ export function planAccess(
           return;
         }
         const g = f.group;
-        const block = groupBlock(g, o.mailOk);
+        const block = (o.student ? studentGroupBlock(g, o.noStudentTeams) : undefined) || groupBlock(g, o.mailOk);
         if (block && now.indexOf(g.id.toLowerCase()) < 0) errors.push(block);
         want[g.id.toLowerCase()] = g;
       });
@@ -554,6 +559,15 @@ export interface IAccessRunDeps {
   /** 조용히 받는 쓰기 권한 */
   scopes: string[];
   test: boolean;
+  /** 학생 계정이면 학생을 넣을 수 없는 팀(학교 전체 팀·관리에서 적은 팀)에는 넣지 않는다(넣기 직전 설정을 다시 읽어 본다) */
+  student?: boolean;
+  /** 화면이 가진 '학생을 넣을 수 없는 팀' id(넣기 직전 다시 읽은 목록과 합친다) */
+  noStudentTeams?: readonly string[];
+}
+
+/** 학생 계정이면 넣기 직전 금지 팀 목록(아니면 빈 목록) */
+async function noStudentFor(deps: IAccessRunDeps, any: boolean): Promise<string[]> {
+  return deps.student && any ? latestNoStudentTeamIds(deps.noStudentTeams) : [];
 }
 
 const status = (e: unknown): number | undefined => (e as { status?: number }).status;
@@ -679,7 +693,14 @@ export async function runAccess(deps: IAccessRunDeps, uid: string, a: IAccessCha
     out.any = true;
     return out;
   }
+  const noStudent = await noStudentFor(deps, a.groupsAdd.length > 0);
   for (const g of a.groupsAdd) {
+    if (deps.student && isNoStudentGroup(g.id, noStudent)) {
+      g.r = 'fail';
+      g.err = noStudentGroupText(g.name);
+      out.failed = true;
+      continue;
+    }
     try {
       await addMember(deps, g.id, uid);
       g.r = 'ok';
@@ -815,10 +836,17 @@ export async function undoAccess(
   // 라이선스를 주려고 넣은 사용 위치(국가)는 되돌리지 않는다(지워도 되는지 앱이 알 수 없음, E-26)
   if (a.usageLocation && lAdd.some((l) => l.u === 'ok'))
     out.notes.push(`라이선스를 주려고 넣은 사용 위치(국가: ${a.usageLocation})는 그대로 두었습니다. 필요하면 Microsoft 365 관리 센터에서 바꿔 주세요.`);
+  const noStudent = await noStudentFor(deps, gRem.length > 0);
   for (const g of gRem) {
     if (member(g.id)) {
       g.u = 'none';
       out.none++;
+      continue;
+    }
+    if (deps.student && isNoStudentGroup(g.id, noStudent)) {
+      g.u = 'none';
+      out.none++;
+      out.notes.push(`다시 넣지 않음: ${noStudentGroupText(g.name)}`);
       continue;
     }
     try {

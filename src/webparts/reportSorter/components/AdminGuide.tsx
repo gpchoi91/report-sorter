@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { DefaultButton, Link, MessageBar, MessageBarType } from '@fluentui/react';
+import { DefaultButton, MessageBar, MessageBarType } from '@fluentui/react';
 import { REMIND_LIST } from '../services/classChange';
 import { findRemindList, openRemindList } from '../services/remindList';
 import { ensureRemindColumns } from '../services/dutyRemind';
@@ -16,10 +16,23 @@ import { GUARD_FIELDS_TEXT } from '../services/roleGuard';
 import { GRANT_FILE } from '../services/classFileLock';
 import { PHOTO_FOLDER } from '../services/studentPhotos';
 import { FORMAL_NAME_EXAMPLE } from '../services/studentName';
-import { LEGACY_PAGE_NOTE, RUNNER_REPREPARE_NOTE, TEAMS_TAB_NOTE } from '../services/yearChecklist';
+import {
+  COURSE_HOMONYM_NOTE,
+  EXAM_REPLACE_NOTE,
+  LEGACY_PAGE_NOTE,
+  NEXT_VERSION,
+  NO_STUDENT_SCOPE_NOTE,
+  REMIND_CANCEL_NOTE,
+  RUNNER_REPREPARE_NOTE,
+  RUNNER_NO_STUDENT_NOTE,
+  STUDENT_UPN_NOTE,
+  TEAM_CONSENT_RETRY_NOTE,
+  TEAMS_TAB_NOTE
+} from '../services/yearChecklist';
 import { ROSTER_RUNBOOK_VERSION, RUNNER_MARK_FILE } from '../services/graphRunner';
 import { HELPER_AGENT_NOTE } from '../services/helperAgent';
 import { Rich } from './Guide';
+import { ExternalFluentLink } from './ExternalLink';
 
 interface IProps {
   data: IAppData;
@@ -39,9 +52,7 @@ export function AdminFilesHelp({ data, graph, config }: IProps): React.ReactElem
   const folder = data.settings.files && data.settings.files.roster ? '관리에서 정한 공유 링크' : config.rosterFilePath.split('/').slice(0, -1).join(' › ');
   const open = (url: string | undefined): React.ReactNode =>
     url ? (
-      <Link href={url} target="_blank">
-        (파일 열기)
-      </Link>
+      <ExternalFluentLink href={url}>(파일 열기)</ExternalFluentLink>
     ) : (
       <span className={styles.muted}>(링크를 찾는 중…)</span>
     );
@@ -84,7 +95,7 @@ export function AdminFilesHelp({ data, graph, config }: IProps): React.ReactElem
             <b>선생님께 채팅 보내기</b>는 &apos;선생님 명단&apos; 탭에서 정한 그룹 구성원을 보여 주며, Entra 계정의 부서(department)로 묶고, 직함(jobTitle)에 &apos;부장&apos;이 들어간 선생님을 부장 묶음에 넣습니다.
           </li>
           <li>
-            {HOMONYM_GUIDE} 괄호 이름마다 반·담임 시트의 담임 이메일이 없으면 &apos;같은 이름 선생님&apos; 탭에서 계정을 연결합니다.
+            {HOMONYM_GUIDE} 괄호 이름마다 반·담임 시트의 담임 이메일이 없으면 &apos;같은 이름 선생님&apos; 탭에서 계정을 연결합니다. {COURSE_HOMONYM_NOTE}
           </li>
           <li>열 이름(첫 줄)은 바꾸지 마세요. 줄 순서나 다른 열은 자유롭게 바꿔도 됩니다. 고치면 앱을 다시 열 때 바로 반영됩니다.</li>
         </ul>
@@ -140,7 +151,7 @@ export function AdminFilesHelp({ data, graph, config }: IProps): React.ReactElem
           </li>
           <li>
             운영 배포는 웹 앱과 API만 올립니다(GitHub › Actions › &apos;운영 배포 / 되돌리기&apos;, 순서는 새 학년도 체크리스트 &apos;배포 권한 넘기기&apos; 항목). {TEAMS_TAB_NOTE} 올린 뒤 Teams를 완전히 닫았다 다시 열고(몇 분 걸릴 수 있음) 이 화면의
-            점검·정보에서 앱 버전을 확인합니다(선생님은 처음 화면 &apos;⚙️ 내 설정&apos; 창 맨 아래 작은 글씨로 봄). 옛 버전이 보이면 다시 배포하지 말고 몇 분 뒤 한 번 더 닫았다 엽니다(그래도 옛 버전이면 Actions › &apos;Deploy web version to GitHub Pages&apos; 실행이 실패했는지 봄). {RUNNER_REPREPARE_NOTE} {LEGACY_PAGE_NOTE}
+            점검·정보에서 앱 버전을 확인합니다(선생님은 처음 화면 &apos;⚙️ 내 설정&apos; 창 맨 아래 작은 글씨로 봄). 옛 버전이 보이면 다시 배포하지 말고 몇 분 뒤 한 번 더 닫았다 엽니다(그래도 옛 버전이면 Actions › &apos;Deploy web version to GitHub Pages&apos; 실행이 실패했는지 봄). {RUNNER_REPREPARE_NOTE} {RUNNER_NO_STUDENT_NOTE} {LEGACY_PAGE_NOTE}
           </li>
           <li>
             관리자·담당자 명단은 같은 폴더의 &apos;{ROLE_RECORD_FILE}&apos;에 따로 저장됩니다. &apos;편의 기능 설정.json&apos;에 남은 명단은 사본일 뿐 권한을 주지 않습니다. 앱은 기본 관리자(config.ts의 feedbackEmail, 지금{' '}
@@ -179,6 +190,9 @@ export function AdminFilesHelp({ data, graph, config }: IProps): React.ReactElem
             채팅 보내기의 1:1 대화는 위임 권한 Chat.Read, 📅 모임 예약(모임 만들기·Outlook 바쁜 시간 보기)은 위임 권한 Calendars.ReadWrite, 학교 학사력 바로 읽기(모든 선생님의 이번 주 학사일정·당번 비고·아침 채팅)와 ⚙️ 관리 › 학사력 일정 넣기·되돌리기는 위임 권한 Calendars.ReadWrite.Shared(관리자 동의 필요. 학사력 계정이 전 교직원에게 일정을 공유해 두어야 하고, 읽는 분은 보기·넣는 분은 편집 권한), 1:1 대화의 내 메시지 삭제와 Teams 안 읽음 숫자 지우기(앱에서 읽으면 Teams에서도 읽음 처리)는 위임 권한 Chat.ReadWrite가 필요합니다. Entra 관리 센터 › 앱 등록 ›
             모든 애플리케이션에서 위 클라이언트 ID로 찾은 앱 › API 사용 권한 › 권한 추가 › Microsoft Graph › 위임된 권한에서 추가하고 &apos;관리자 동의 허용&apos;을 한 번 누르면 선생님들은 따로 할 일이 없습니다.
           </li>
+          <li>
+            수업·분반 조회 › 분반 명단(내 수업 분반만)과 우리 반 › 학생의 &apos;팀에 구성원 넣기&apos;는 위임 권한 <b>TeamMember.ReadWrite.All</b>(관리자 동의 필요)과 <b>Team.ReadBasic.All</b>이 있어야 합니다. 그 창은 두 권한을 한 번에 받으므로 하나만 더하면 사용자 동의를 막아 둔 학교에서는 관리자 승인 필요 화면이 계속 뜹니다. 배포 전에 먼저 위 앱 › API 사용 권한에서 TeamMember.ReadWrite.All의 &apos;상태&apos; 칸을 봅니다(운영 배포 순서 ⓪-1. 이미 &apos;…에 대해 부여됨&apos;이면 ② 운영 배포가 끝나는 대로 곧바로 Teams를 다시 열어(③) 새 버전이 보이면 다른 일보다 먼저 아래 ③-2). {NEXT_VERSION} 운영 배포 날, 지금 있는 교직원 팀(학년 전체·부서·협의 팀, 형식과 상관없이)을 아래 &apos;🚫 학생을 넣을 수 없는 팀&apos;에 먼저 등록한 뒤(운영 배포 순서 ③-2) 위와 같은 곳(위 클라이언트 ID로 찾은 앱 › API 사용 권한 › 권한 추가 › Microsoft Graph › 위임된 권한)에서 두 권한을 더하고(이미 있으면 그대로) &apos;관리자 동의 허용&apos;을 누릅니다(운영 배포 순서 ⓪-2. 번호는 앞이지만 ③-2를 먼저 하고 돌아와서 함). 동의했는지는 Teams를 닫았다 다시 연 뒤 ⚙️ 관리 › 점검·정보의 &apos;🔑 앱 권한&apos; 표에서 TeamMember.ReadWrite.All 줄과 Team.ReadBasic.All 줄이 &apos;✅ 이 계정에 있음&apos;인지로 보고(&apos;❔ 확인하지 못함&apos;이 나오면 동의가 아니라 추가 로그인·연결 문제일 수 있습니다. 관리 화면은 권한 창을 띄우지 않으므로 앱을 닫았다 다시 열어 로그인하거나 수업이나 담임 반이 있으면 내 수업 분반·우리 반의 &apos;팀에 구성원 넣기&apos; 창을 한 번 연 뒤 다시 보거나, Entra &apos;상태&apos; 칸으로 확인합니다(계속 그러면 학교 네트워크(방화벽·프록시)를 확인)), 관리자 자신이 소유자인 수업 팀이 있으면 분반 명단에서 &apos;팀에 구성원 넣기&apos; 창을 열어 팀 목록이 나오는지 본 뒤 넣지 말고 취소합니다. 점검 표는 지금 로그인한 계정 기준이라, 학교 전체 동의인지는 위 앱 › API 사용 권한의 &apos;상태&apos; 칸이 &apos;…에 대해 부여됨&apos;인지(또는 엔터프라이즈 애플리케이션 › 그 앱 › 권한에 TeamMember.ReadWrite.All이 &apos;관리자 동의&apos;로 있는지)로 확인합니다. 관리자 본인 확인이 끝나면 선생님 한 분께 부탁해 그 계정으로 &apos;팀에 구성원 넣기&apos; 창을 열어 팀 목록이 나오는지 봅니다(넣지 말고 취소). 테스트 주소에서 팀에 구성원 넣기를 시험할 때 권한 창의 &apos;조직을 대신하여 동의&apos; 칸은 켜지 않습니다(조직 전체 동의는 ③-2 뒤 Entra에서). ⓪-1에서 이미 조직 전체 동의가 돼 있었으면 ② 운영 배포가 끝나는 대로 곧바로 Teams를 다시 열어 새 버전이 보이면 다른 일보다 먼저 ③-2를 합니다. 하지 않으면 그 단추를 눌러도 관리자에게 부탁하라는 안내와 &apos;관리자에게 보낼 글 복사&apos;(Entra 위치·클라이언트 ID·두 권한 이름이 든 글)만 보이고 아무것도 바꾸지 않습니다(다른 기능은 그대로). {TEAM_CONSENT_RETRY_NOTE} 학생은 선생님이 소유자인 &apos;수업&apos; 형식 팀에만 들어가고, 학생을 넣으면 안 되는 팀은 ⚙️ 관리 › 파일·연결 맨 아래 &apos;🚫 학생을 넣을 수 없는 팀&apos;에 더합니다(학교 전체 &apos;대진고등학교&apos; 팀은 늘 막힘). 학생이 들어가면 안 되는 교직원 팀(학년 전체·부서·협의 팀)은 형식과 상관없이 모두 더합니다(수업 형식이 아니어도 더해 두면 나중에 형식이 바뀌어도 막힘). 관리자가 구성원이 아닌 팀은 Teams 관리 센터 › 팀 › 팀 관리에서 그 팀을 연 주소를 통째로 붙여 넣거나(주소 끝의 팀 id를 씀), 그 팀 소유자에게 &apos;팀 링크 가져오기&apos; 주소를 받아 붙여 넣습니다. {NO_STUDENT_SCOPE_NOTE} {STUDENT_UPN_NOTE}
+          </li>
         </ul>
       </div>
     </details>
@@ -203,7 +217,12 @@ const FLOW_EXPR: { k: string; where: string; v: string }[] = [
     v: "https://graph.microsoft.com/v1.0/teams/@{split(item()?['ToEmail'],'|')[1]}/channels/@{split(item()?['ToEmail'],'|')[2]}/messages"
   },
   { k: 'Graph 본문', where: 'Graph HTTP 요청', v: "json(item()?['Body'])" },
-  { k: '보낸 시각(SentAt)', where: '항목 업데이트(보냄)', v: SENT_AT_EXPR },
+  // 12회차 R12F-4: 목록의 제목은 필수 칸이라 보낸 시각 업데이트에도 제목을 넣고, 보냄 = 예도 한 번 더 적는다
+  { k: '제목(Title)', where: '항목 업데이트(보낸 시각)', v: "item()?['Title']" },
+  // 13회차 R13F-4: 첫 업데이트(보냄 = 예)와 실패 업데이트도 제목이 비면 막히므로 세 곳 모두 같은 식
+  { k: '제목(Title)', where: '항목 업데이트(보냄 = 예·실패, 세 곳 모두)', v: "item()?['Title']" },
+  { k: '보냄(Sent) = 예', where: '항목 업데이트(보낸 시각)', v: 'true' },
+  { k: '보낸 시각(SentAt)', where: '항목 업데이트(보낸 시각)', v: SENT_AT_EXPR },
   { k: '실패 횟수(Tries)', where: '항목 업데이트(실패)', v: "add(coalesce(item()?['Tries'],0),1)" },
   { k: '보냄(Sent)', where: '항목 업데이트(실패)', v: "greaterOrEquals(add(coalesce(item()?['Tries'],0),1),3)" },
   { k: '못 보냄(SendError)', where: '항목 업데이트(실패)', v: "concat('실패 ', formatDateTime(convertFromUtc(utcNow(),'Korea Standard Time'),'HH:mm'))" }
@@ -224,8 +243,9 @@ const FLOW_TREE = `예약 알림 보내기
          │  │     │      └ 실패하면 채널 메시지 게시(글)   ← 실행 후: 실패함·시간 초과됨
          │  │     └ 아니요 → 채널 메시지 게시(글)
          │  └ 아니요 → 흐름 봇과 1:1 채팅
-         ├ 항목 업데이트: 보냄 = 예, 보낸 시각 = 지금      ← 실행 후: 조건 B 성공
-         └ 항목 업데이트: 실패 +1, 3번째면 보냄 = 예      ← 실행 후: 조건 B 실패함·시간 초과됨 (병렬 분기)`;
+         ├ 항목 업데이트: 보냄 = 예(제목도)               ← 실행 후: 조건 B 성공
+         │  └ 항목 업데이트: 보낸 시각 = 지금(제목·보냄도 함께)   ← 실행 후: 앞 업데이트 성공
+         └ 항목 업데이트: 실패 +1, 3번째면 보냄 = 예(제목도)  ← 실행 후: 조건 B 실패함·시간 초과됨 (병렬 분기)`;
 
 /** 관리 › 알림·자동화 탭: 예약 알림 목록과 Power Automate 흐름 안내 */
 export function AdminAutomation({ graph, config }: IProps): React.ReactElement {
@@ -274,11 +294,26 @@ export function AdminAutomation({ graph, config }: IProps): React.ReactElement {
         <b>&apos;예약 알림 보내기&apos;</b> 하나가 매일(토·일 포함) 10분마다 보낼 시간이 된 줄을 1:1 채팅이나 채널로 보냅니다.
       </p>
       <p className={styles.muted}>
-        흐름은 매일(토·일 포함) 하루 종일(0시부터 23시 50분까지) 10분마다 돕니다. 그래서 오늘 알림은 23시 40분까지 건 것만 그날 가고(지도 당번 &apos;당일 아침&apos; 알림은 저녁 9시까지 건 것만 오늘 감), 토요 등교 같은 주말 당번의 당일 아침 알림이나 주말 시험 감독 예약도 그날 갑니다. 보낸 결과는 각 기능 화면의 &apos;예약 확인·보낸 기록&apos;(모두 보기는 이 탭 아래)에서 봅니다.
+        흐름은 매일(토·일 포함) 하루 종일(0시부터 밤 11시 50분까지) 10분마다 돕니다. 그래서 오늘 알림은 밤 11시 40분까지 건 것만 그날 가고(지도 당번 &apos;당일 아침&apos; 알림은 저녁 9시까지 건 것만 오늘 감), 토요 등교 같은 주말 당번의 당일 아침 알림이나 주말 시험 감독 예약도 그날 갑니다. 보낸 결과는 각 기능 화면의 &apos;📋 예약 확인·보낸 기록&apos;(모두 보기는 이 탭 아래)에서 봅니다. &apos;예약 중 · 곧 감&apos;은 예약 시각이 지나 다음 자동 보내기(10분마다) 때 갈 알림입니다(흐름이 늦게 돌면 몇 분 더 걸릴 수 있음). 그 뒤 20분이 지나도 보낸 기록이 없으면 &apos;안 감&apos;(흐름이 도는지 확인)으로 보입니다. 기록의 &apos;확인 필요&apos; 칸은 앱이 예약을 바꾸다 멈춘 줄(갔는지 모름)이라, 받는 분께 받았는지 확인한 뒤 필요하면 다시 걸어 주세요(&apos;못 보냄(3번 실패)&apos;과는 따로 셉니다). &apos;못 보낸 분께 다시 보내기&apos;는 저녁 9시가 지나면 오늘 아침·낮 알림을 다시 보내지 않고, 같은 알림의 못 보낸 줄이 여럿이면 가장 새로 건 줄 하나만 보냅니다. {REMIND_CANCEL_NOTE}
+        시험 감독의 &apos;지금 바로 보내기&apos;나 이미 걸어 둔 예약의 &apos;지우고 새로 걸기&apos;는 {EXAM_REPLACE_NOTE}
       </p>
-      <p className={styles.muted}>
-        <b>할 일(이미 흐름을 만들어 둔 경우)</b>: 앱에서 예약 시간을 하루 종일(00:00~23:50) 고를 수 있게 바뀌었습니다. Power Automate에서 흐름 &apos;예약 알림 보내기&apos;를 열고 맨 위 <b>반복</b>의 <b>이 시간에</b>를 <b>0부터 23까지 모두</b> 고르고, 요일은 <b>월~일 모두</b>(토·일 포함) 고른 뒤 저장해 주세요. 예전처럼 6~18시로 두면 저녁·밤·새벽 시각으로 건 예약(예: 19:00, 05:30)은, 월~금만 두면 주말 예약은 흐름이 돌지 않아 가지 않습니다. 또 성공 쪽 <b>항목 업데이트(보냄 = 예)</b>에 <b>보낸 시각(SentAt)</b> = 아래 표의 &apos;보낸 시각&apos; 식을 넣어 주세요(넣기 전 기록은 보낸 시각이 &apos;—&apos;로 보입니다. 흐름에 SentAt 칸이 안 보이면 이 탭을 한 번 연 뒤 흐름 편집 창을 다시 여세요. 이 탭을 열면 앱이 목록에 열을 만듭니다). 2.4.1을 처음 운영에 올릴 때는 이 일을 <b>올리기 전에</b> 먼저 합니다(새 학년도 체크리스트 &apos;배포 권한 넘기기&apos;의 운영 배포 순서 ⓪).
-      </p>
+      <div className={styles.muted}>
+        <b>할 일(이미 흐름을 만들어 둔 경우)</b>: 앱에서 예약 시각을 0시부터 밤 11시 50분까지 고를 수 있습니다. Power Automate에서 흐름 &apos;예약 알림 보내기&apos;를 열고 차례로 합니다.
+        <ol style={{ margin: '4px 0', paddingLeft: 20 }}>
+          <li>
+            <b>반복</b>: 맨 위 반복의 <b>이 시간에</b>를 <b>0부터 23까지 모두</b>, 요일은 <b>월~일 모두</b>(토·일 포함) 고른 뒤 저장합니다. 예전처럼 6~18시로 두면 저녁·밤·새벽 시각으로 건 예약(예: 19:00, 05:30)은, 월~금만 두면 주말 예약은 흐름이 돌지 않아 가지 않습니다.
+          </li>
+          <li>
+            <b>성공 쪽 업데이트</b>: <b>항목 업데이트(보냄 = 예)</b>는 <b>그대로 두고</b>, 그 아래에 <b>보낸 시각을 적는 항목 업데이트</b>를 따로 하나 더 둡니다(ID = ID, 제목 = 제목, 보냄 = 예, 보낸 시각 = 아래 표의 &apos;보낸 시각&apos; 식, 실패 횟수·못 보냄은 비움, 실행 후 구성 = 앞 업데이트 <b>성공</b>). 제목은 목록의 필수 칸이라 비우면 저장이나 실행이 막히니, 첫 <b>항목 업데이트(보냄 = 예)</b>와 실패 쪽 항목 업데이트에도 제목 = 제목이 있는지 봅니다(세 곳 모두). 보냄 = 예 업데이트에 SentAt을 함께 넣어 두었다면 거기서는 뺍니다. 한 업데이트에 함께 넣으면 SentAt 열 문제로 그 업데이트가 실패할 때 보냄 = 예가 안 적혀 같은 알림이 10분마다 다시 갑니다(넣기 전 기록은 보낸 시각이 &apos;—&apos;로 보입니다. 흐름에 SentAt 칸이 안 보이면 이 탭을 한 번 연 뒤 흐름 편집 창을 다시 엽니다. 이 탭을 열면 앱이 목록에 열을 만듭니다).
+          </li>
+          <li>
+            <b>확인</b>: 자기에게 시험 알림을 하나 겁니다(예약 시각은 지금부터 10분쯤 뒤). 예약 시각 <b>20분 뒤</b>에 &apos;예약 확인·보낸 기록&apos;에서 그 줄이 &apos;보냄&apos;이고 보낸 시각이 적혔는지, 채팅이 한 번만 왔는지(10분 뒤 두 번째가 오지 않았는지), Power Automate 실행 기록에서 그 실행이 &apos;성공&apos;인지 봅니다.
+          </li>
+          <li>
+            <b>언제</b>: 이 확인은 2.4.1부터 필요합니다(2.4.1은 2026-12-15 운영 반영). 배포 전마다, 흐름을 <b>새로 만들거나 넘겨받았을 때는 꼭</b> 합니다(새 학년도 체크리스트 &apos;배포 권한 넘기기&apos;의 운영 배포 순서 ⓪).
+          </li>
+        </ol>
+      </div>
       <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', margin: '6px 0' }}>
         <span>
           목록: <b>{listState.busy ? '확인 중…' : listState.name ? `'${listState.name}'` : '없음'}</b>
@@ -286,9 +321,7 @@ export function AdminAutomation({ graph, config }: IProps): React.ReactElement {
         {!listState.name && <DefaultButton text={`📋 '${REMIND_LIST}' 목록 만들기`} disabled={listState.busy} onClick={makeList} />}
         {oldName && <DefaultButton text={`이름을 '${REMIND_LIST}'(으)로 바꾸기`} disabled={listState.busy} onClick={rename} />}
         {listState.url && (
-          <Link href={listState.url} target="_blank">
-            목록 열기
-          </Link>
+          <ExternalFluentLink href={listState.url}>목록 열기</ExternalFluentLink>
         )}
       </div>
       {oldName && (
@@ -375,13 +408,13 @@ export function AdminAutomation({ graph, config }: IProps): React.ReactElement {
             </ul>
           </li>
           <li>
-            조건 B 아래에 <b>SharePoint › 항목 업데이트</b>(ID = ID, 보냄 = 예, 보낸 시각 = 위 표의 보낸 시각 식), 실행 후 구성 = 조건 B <b>성공</b>만. 보낸 시각은 앱의 &apos;예약 확인·보낸 기록&apos;에 &apos;실제 보낸 시각&apos;으로 보입니다.
+            조건 B 아래에 <b>SharePoint › 항목 업데이트</b>(ID = ID, 제목 = 제목, 보냄 = 예), 실행 후 구성 = 조건 B <b>성공</b>만. 그 아래에 <b>항목 업데이트</b>를 하나 더(ID = ID, 제목 = 제목, 보냄 = 예, 보낸 시각 = 위 표의 보낸 시각 식, 실패 횟수·못 보냄은 비움), 실행 후 구성 = 앞 업데이트 <b>성공</b>. 제목은 목록의 필수 칸이라 비우면 막힙니다(항목 업데이트는 세 곳 모두 제목 = 제목). 보낸 시각을 따로 적어야 SentAt 열에 문제가 있어도 보냄 = 예는 적혀 같은 알림이 두 번 가지 않습니다. 보낸 시각은 앱의 &apos;예약 확인·보낸 기록&apos;에 &apos;실제 보낸 시각&apos;으로 보입니다.
           </li>
           <li>
-            그 옆 <b>병렬 분기 추가</b> › <b>항목 업데이트</b>(ID = ID, 실패 횟수·보냄·못 보냄 = 위 표), 실행 후 구성 = 조건 B <b>실패함·시간 초과됨</b>만. 실패하면 10분 뒤 다시 보내고, 3번째
+            그 옆 <b>병렬 분기 추가</b> › <b>항목 업데이트</b>(ID = ID, 제목 = 제목, 실패 횟수·보냄·못 보냄 = 위 표), 실행 후 구성 = 조건 B <b>실패함·시간 초과됨</b>만. 실패하면 10분 뒤 다시 보내고, 3번째
             실패에서 멈춥니다. 앱 예약 목록에 &apos;⚠ 다시 시도 중&apos;·&apos;못 보냄&apos;으로 보이고, &apos;예약 확인·보낸 기록&apos;의 &apos;못 보낸 분께 다시 보내기&apos;로 다시 예약할 수 있습니다(두 번 가지 않게 알림 날이 지난 줄·같은 분께 같은 알림이 따로 걸려 있거나 이미 간 줄은 빼고 다시 보냄).
           </li>
-          <li>저장 후 &apos;테스트&apos;로 한 번 돌려 봅니다. 1:1 채팅은 &apos;Workflows&apos; 이름으로, 배너는 흐름을 만든 분 이름으로 올라갑니다.</li>
+          <li>저장 후 &apos;테스트&apos;로 한 번 돌려 봅니다. 자기에게 시험 알림을 하나 걸어 두고(예약 시각은 지금부터 10분쯤 뒤), 예약 시각 20분 뒤에 &apos;예약 확인·보낸 기록&apos;에서 &apos;보냄&apos;과 보낸 시각, 채팅이 한 번만 왔는지(10분 뒤 두 번째가 오지 않았는지), Power Automate 실행 기록에서 그 실행이 &apos;성공&apos;인지 확인합니다. 1:1 채팅은 &apos;Workflows&apos; 이름으로, 배너는 흐름을 만든 분 이름으로 올라갑니다.</li>
         </ol>
         <p className={styles.muted}>
           흐름 단계 이름이 &apos;각각에 적용&apos; 밖에서 쓰이면 <code>item()</code> 대신 <code>items(&apos;각각에_적용&apos;)</code>를 씁니다. 흐름을 만든 계정이 이 목록을 읽고 고칠 수 있어야 합니다. 목록

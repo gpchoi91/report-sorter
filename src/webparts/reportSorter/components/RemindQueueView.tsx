@@ -1,15 +1,17 @@
 import * as React from 'react';
-import { Checkbox, DefaultButton, Link, MessageBar, MessageBarType, Spinner, SpinnerSize } from '@fluentui/react';
+import { Checkbox, DefaultButton, MessageBar, MessageBarType, Spinner, SpinnerSize } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { IAppConfig, IAppData } from '../services/config';
 import { Graph, friendlyError } from '../services/graph';
 import { refreshDigests } from '../services/todayDigest';
-import { IQueued, RemindQueue } from '../services/remindQueue';
+import { INotRemoved, IQueued, RemindQueue, notRemovedGroups, shortCause, unreadCauseText } from '../services/remindQueue';
+import { isKept } from '../services/dutyRemind';
 import { isoDate } from '../services/dates';
 import { dayLabel } from '../services/duty';
 import { audit } from '../services/audit';
 import { useConfirm } from './Confirm';
 import { allNames } from '../services/classify';
+import { ExternalFluentLink } from './ExternalLink';
 
 /** 수업 변경 안내 › 예약된 당일 알림: 아직 안 간 알림을 보고 지운다(잘못 보낸 안내·시험용 알림 정리) */
 export function RemindQueueView(props: {
@@ -27,7 +29,7 @@ export function RemindQueueView(props: {
   const [err, setErr] = React.useState<string>();
   const [busy, setBusy] = React.useState<string>();
   const [picked, setPicked] = React.useState<string[]>([]);
-  const [done, setDone] = React.useState<string>();
+  const [done, setDone] = React.useState<{ ok: boolean; text: string }>();
   const [open, setOpen] = React.useState(false);
   /** 날짜로 거르지 못해 목록 전체를 읽음(목록이 커지면 느려짐, D-37) */
   const [readAll, setReadAll] = React.useState(false);
@@ -60,14 +62,22 @@ export function RemindQueueView(props: {
     if (!ok) return;
     setDone(undefined);
     let n = 0;
-    const failed: string[] = [];
+    /** 그사이 자동 보내기가 보내 지우지 않은 알림(보낸 기록으로 남김, R13C-1) */
+    let sentBefore = 0;
+    /** 지우지 못한 알림(까닭별, R15U-4·R15U-5) */
+    const failed: INotRemoved[] = [];
     for (const t of targets) {
-      setBusy(`지우는 중... (${n + failed.length + 1}/${targets.length})`);
+      setBusy(`지우는 중... (${n + sentBefore + failed.length + 1}/${targets.length})`);
       try {
-        await store.remove(t.id);
-        n++;
+        // 412면 다시 읽어 보냈는지·아직 안 갔는지(실패 횟수만 올라감) 가린다. 안 갔으면 새 판으로 다시 지운다(R13C-1)
+        // 읽을 때의 내용도 넘겨, 그사이 다른 화면이 새로 고친 알림(다시 보내기 포함, R15C-5)은 지우지 않는다(R14C-2)
+        const r = await store.remove(t.id, t.etag, { to: t.email, notifyDate: t.date, message: t.message, failed: t.failed, tries: t.tries });
+        if (r === 'removed') n++;
+        else if (r === 'sent') sentBefore++;
+        else if (isKept(r)) failed.push({ who: t.name, why: r });
       } catch (e) {
-        failed.push(`${t.name}(${friendlyError(e)})`);
+        // 예외는 지웠는지 알 수 없다(결과를 모르고 다시 읽기도 실패 등): '아직 갈 수 있음'으로 단정하지 않는다(R15U-4)
+        failed.push({ who: t.name, why: 'unread', err: shortCause(e) });
       }
     }
     // 오늘 한눈에 아침 채팅을 신청한 분은 지운 알림이 빠지도록 다시 맞춘다
@@ -79,7 +89,16 @@ export function RemindQueueView(props: {
     }
     audit('classChange', '당일 알림 지움', n, people.slice(0, 5).join(', '));
     setPicked([]);
-    setDone(failed.length ? `${n}건을 지웠습니다. 지우지 못한 알림: ${failed.join(', ')}` : `${n}건을 지웠습니다.`);
+    const sentNote = sentBefore ? ` ${sentBefore}건은 그사이 자동 보내기가 이미 보내 지우지 않았습니다.` : '';
+    const g = notRemovedGroups(failed);
+    setDone({
+      ok: !failed.length && !sentBefore,
+      text:
+        `${n}건을 지웠습니다.${sentNote}` +
+        (g.kept ? ` 지우지 못한 알림 ${g.kept}건(아직 갈 수 있음): ${g.keptNames}.` : '') +
+        (g.unread ? ` 지웠는지 확인하지 못한 알림 ${g.unread}건${unreadCauseText(g.unreadCause)}: ${g.unreadNames}.` : '') +
+        (failed.length ? ' 목록을 다시 읽었으니 남아 있으면 다시 골라 지워 주세요.' : '')
+    });
     load();
   };
 
@@ -94,7 +113,7 @@ export function RemindQueueView(props: {
         <b>📬 예약된 당일 알림</b>{' '}
         <span className={styles.muted}>{items ? `아직 안 간 알림 ${count - missed}건` : busy ? '읽는 중…' : ''}</span>
         {missed > 0 && <span className={`${styles.roleTag} ${styles.roleFailed}`}>지난 날 안 간 알림 {missed}건</span>}
-        {stuck > 0 && <span className={`${styles.roleTag} ${styles.roleFailed}`}>흐름이 보내지 못한 알림 {stuck}건</span>}
+        {stuck > 0 && <span className={`${styles.roleTag} ${styles.roleFailed}`}>자동 보내기가 보내지 못한 알림 {stuck}건</span>}
       </summary>
       <p className={styles.muted} style={{ margin: '8px 0' }}>
         수업 변경 안내를 보낼 때 예약한 당일 아침 알림입니다(오늘부터, 지난 2주 안에 가지 못한 알림 포함). 잘못 보냈거나 시험으로 보낸 안내는 여기서 지우면 아침에 가지 않습니다. 날짜마다 갔는지(보냄·못 보냄)와 실제 보낸 시각, 못 보낸 분께 다시 보내기는 아래 &apos;예약 확인·보낸 기록&apos;에서 봅니다. 당번 알림은 지도 당번 화면에서 다룹니다.
@@ -110,8 +129,8 @@ export function RemindQueueView(props: {
         </MessageBar>
       )}
       {done && (
-        <MessageBar messageBarType={MessageBarType.success} isMultiline onDismiss={() => setDone(undefined)}>
-          {done}
+        <MessageBar messageBarType={done.ok ? MessageBarType.success : MessageBarType.warning} isMultiline onDismiss={() => setDone(undefined)}>
+          {done.text}
         </MessageBar>
       )}
       {busy && <Spinner size={SpinnerSize.small} label={busy} />}
@@ -194,9 +213,9 @@ export function RemindQueueView(props: {
       <div className={styles.row} style={{ marginTop: 8, alignItems: 'center' }}>
         <DefaultButton text="새로 읽기" iconProps={{ iconName: 'Refresh' }} disabled={!!busy} onClick={load} />
         {url && (
-          <Link href={url} target="_blank">
+          <ExternalFluentLink href={url}>
             SharePoint 목록 열기
-          </Link>
+          </ExternalFluentLink>
         )}
       </div>
       {confirmEl}

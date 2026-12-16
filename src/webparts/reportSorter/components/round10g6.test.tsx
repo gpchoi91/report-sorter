@@ -83,7 +83,8 @@ describe('R10X-2·7·11 다시 보내기에서 빼는 줄', () => {
     expect(resendFields(past, at9).fields.NotifyDate).toBe('2026-12-12');
   });
   it('밤 11시 50분이 지나 다음 10분이 내일이면 오늘 줄은 late로 뺀다(오늘 글이 내일 가지 않게)', () => {
-    const r = failedRow({ Title: '연수|t7|a@x', NotifyTime: '07:30' });
+    // 12회차(R12C-6): 저녁 9시 전 예약 시각의 오늘 줄은 밤에 night로 빠지므로, 밤 시각(22:00)으로 건 줄로 late를 본다
+    const r = failedRow({ Title: '연수|t7|a@x', NotifyTime: '22:00' });
     expect(resendSkip(r, [r], new Date(2026, 11, 15, 23, 55))).toBe('late');
     expect(resendSkip(r, [r], new Date(2026, 11, 15, 23, 45))).toBeUndefined();
     const x = resendFields(r, new Date(2026, 11, 15, 23, 45));
@@ -105,17 +106,18 @@ describe('R10X-2·7·11 다시 보내기에서 빼는 줄', () => {
     const b = failedRow({ Title: '감독|2026-12-15|a@x' }, '21');
     const plan = resendPlan([a, b], at9);
     expect(plan.targets.map((r) => r.id)).toEqual(['21']);
-    expect(plan.skipped).toEqual({ past: 0, late: 0, dup: 1 });
+    expect(plan.skipped).toEqual({ past: 0, pastAhead: 0, late: 0, night: 0, dup: 1, unsure: 0 });
   });
   it('빼는 수를 확인 창 줄로 알린다', () => {
     const t = resendSkipText({ past: 1, late: 2, dup: 3 });
     expect(t).toContain('알림 날이 지난 1건은 지난 일이라 다시 보내지 않습니다');
-    expect(t).toContain('오늘 마지막 흐름(23시 50분)이 지나 2건은');
+    expect(t).toContain('오늘 마지막 자동 보내기(밤 11시 50분)가 지나 2건은');
     expect(t).toContain('이미 간 3건은 두 번 가지 않게');
     expect(resendSkipText({ past: 0, late: 0, dup: 0 })).toBe('');
   });
   it('대상만: 예약 중·보냄은 대상이 아니다', () => {
-    const rows = [failedRow({ Title: '감독|2026-12-15|a@x' }), row({ Title: '감독|2026-12-15|b@x', Sent: false }), row({ Title: '감독|2026-12-15|c@x', Sent: true })];
+    // 보내기 전 줄은 예약 시각 전(18:00)이면 대상이 아니다(한참 지나면 11회차부터 '안 감'으로 대상)
+    const rows = [failedRow({ Title: '감독|2026-12-15|a@x' }), row({ Title: '감독|2026-12-15|b@x', NotifyTime: '18:00', Sent: false }), row({ Title: '감독|2026-12-15|c@x', Sent: true })];
     expect(resendTargets(rows, at9).map((r) => r.to)).toEqual(['a@x']);
   });
 });
@@ -126,7 +128,7 @@ describe("R10X-4 7:20 뒤 올린 오늘 수업 변경 = '보내지 않음'", () 
     expect(logStatus(r).state).toBe('quiet');
     expect(statusText(logStatus(r))).toBe('보내지 않음(오늘 한눈에만)');
     expect(sentAtLabel(r)).toBe('—');
-    expect(logCounts([r, row({ Sent: false })])).toEqual({ all: 2, waiting: 1, sent: 0, failed: 0, quiet: 1 });
+    expect(logCounts([r, row({ Sent: false })])).toEqual({ all: 2, waiting: 1, sent: 0, failed: 0, quiet: 1, missed: 0, unsure: 0, busy: 0 }); // 16회차 busy 칸
     expect(LOG_TABS.map((t) => t.key)).toContain('quiet');
     // quiet 줄은 다시 보내기 대상이 아니다
     expect(resendTargets([r], new Date(2026, 11, 15, 9, 0))).toEqual([]);
@@ -194,7 +196,7 @@ describe('R10X-3·R10X-13 예약 확인·보낸 기록 화면', () => {
     { name: '다라', email: 'b@x' },
     { name: '마바', email: 'c@x' }
   ];
-  const mount = async (o: { bulk?: boolean; rows: IRemindLogRow[]; noSentAt?: boolean; match: (r: IRemindLogRow) => boolean }): Promise<{ resend: jest.Mock }> => {
+  const mount = async (o: { bulk?: boolean; showKind?: boolean; rows: IRemindLogRow[]; noSentAt?: boolean; match: (r: IRemindLogRow) => boolean }): Promise<{ resend: jest.Mock }> => {
     const store = { rowsOn: jest.fn(async () => o.rows), remove: jest.fn(), resend: jest.fn(async () => ({ date: '2026-12-15', time: '14:10', moved: true })), noSentAt: o.noSentAt };
     root = createRoot(host);
     await act(async () => {
@@ -210,6 +212,7 @@ describe('R10X-3·R10X-13 예약 확인·보낸 기록 화면', () => {
           teachers={teachers}
           canEdit
           bulk={o.bulk}
+          showKind={o.showKind}
           store={store}
           now={() => new Date(2026, 11, 15, 14, 3)}
         />
@@ -243,11 +246,19 @@ describe('R10X-3·R10X-13 예약 확인·보낸 기록 화면', () => {
     expect(document.body.textContent).not.toContain('보내지 않음 0');
   });
 
-  it('SentAt 열이 없는 목록이면 안내 막대(관리 › 알림·자동화를 열고 흐름에 SentAt)', async () => {
-    await mount({ rows: changeRows(), match: isClassChangeRow, noSentAt: true });
+  it('SentAt 열이 없는 목록이면 관리 화면은 안내 막대(관리 › 알림·자동화를 열고 흐름에 SentAt), 선생님 화면은 한 줄(13회차 R13U-7)', async () => {
+    await mount({ rows: changeRows(), match: isClassChangeRow, noSentAt: true, showKind: true });
     const t = document.body.textContent || '';
     expect(t).toContain('보낸 시각(SentAt) 열이 없어');
     expect(t).toContain('관리 › 알림·자동화를 한 번 열어');
+    act(() => root!.unmount());
+    document.body.innerHTML = '';
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    await mount({ rows: changeRows(), match: isClassChangeRow, noSentAt: true });
+    const u = document.body.textContent || '';
+    expect(u).toContain('실제 보낸 시각은 관리자가 설정을 마치면 보입니다');
+    expect(u).not.toContain('보낸 시각(SentAt) 열이 없어');
   });
 
   it('다시 보내기 확인 창: 뺀 줄 수와 같은 줄을 다시 예약한다는 말, 뺀 줄은 다시 예약하지 않음', async () => {
@@ -257,7 +268,7 @@ describe('R10X-3·R10X-13 예약 확인·보낸 기록 화면', () => {
       row({ Title: '감독|2026-12-15|b@x', ToEmail: 'b@x', NotifyTime: '18:00', Sent: false }, '33')
     ];
     const store = await mount({ bulk: true, match: isExamRow, rows });
-    expect(document.body.textContent).toContain('못 보냄 가운데 1건은 다시 보내지 않습니다');
+    expect(document.body.textContent).toContain('못 보냄·안 감 가운데 1건은 다시 보내지 않습니다');
     await act(async () => {
       button('못 보낸 분께 다시 보내기(1)').click();
     });
@@ -273,11 +284,7 @@ describe('R10X-3·R10X-13 예약 확인·보낸 기록 화면', () => {
     expect((store.resend.mock.calls as unknown as [IRemindLogRow][])[0][0].id).toBe('31');
   });
 
-  it('관리 › 알림·자동화 기록도 받는 분을 이름으로 보이게 선생님 명단을 넘긴다', () => {
-    const ui = read('components/AdminView.tsx');
-    expect(ui).toContain('match={anyRow} showKind canEdit teachers={teachers}');
-    expect(ui).toContain('loadTeacherList');
-  });
+  // '관리 › 알림·자동화 기록도 받는 분을 이름으로 보이게 선생님 명단을 넘긴다'는 소스 글자 비교 대신 그려 보는 시험으로 옮김(round12g5, R12C-13)
 });
 
 describe('R10X-6 앞 평일로 당겨 건 주말 당번 알림(두 통 방지)', () => {
@@ -354,12 +361,7 @@ describe("R10X-8 '오늘 당번' 당일 알림은 저녁 9시까지", () => {
   it("'며칠 전' 알림은 저녁 9시와 상관없다", () => {
     expect(run(new Date(2026, 11, 15, 22, 0), [1]).items.map((x) => x.NotifyDate)).toEqual(['2026-12-15']);
   });
-  it('지도 당번 화면이 지금 시각을 넘기고 안내에 적었다', () => {
-    const ui = read('components/DutyView.tsx');
-    expect(ui).toContain('sameDay: { today, now: new Date() }');
-    expect(ui).toContain('sameDay: { today: ctx.today, now: new Date() }');
-    expect(ui).toContain('저녁 9시');
-  });
+  // 지도 당번 화면이 지금 시각을 넘기는지는 11회차(R11C-10)부터 글자 대신 화면 동작으로 본다(round11g1.test.tsx '저녁 9시가 지나 예약하기')
 });
 
 describe('R10X-9 예약 시각 칸', () => {
@@ -398,9 +400,10 @@ describe('R10X-9 예약 시각 칸', () => {
   it('밤 11시 40분 뒤 오늘은 고를 시각이 없어 칸을 끄고 안내한다', () => {
     expect(earliestReserve(new Date(2026, 11, 15, 23, 45))).toBeUndefined();
     expect(NO_TIME_LEFT_TEXT).toContain('지금 바로 보내기');
+    // 시험 감독 화면의 안내는 11회차(R11U-4)부터 noTimeLeftText로 한 번만(round11g1 시험)
     const ui = read('components/ExamView.tsx');
     expect(ui).toContain('disabled={noTimeLeft}');
-    expect(ui).toContain('NO_TIME_LEFT_TEXT');
+    expect(ui).toContain('noTimeLeftText(');
   });
 });
 
@@ -424,7 +427,9 @@ describe('R10X-5·R10X-12·R10X-13 막대·멈춤 글', () => {
     expect(ui).toContain('앞의 저장이 끝나지 않았습니다. 잠시 뒤 다시 해 주세요.');
   });
   it("화면 말 맞춤: 흐름이 멈춘 줄은 '못 보냄'(예전 '안 감'을 쓰지 않음)", () => {
-    for (const f of ['components/DutyView.tsx', 'components/RemindQueueView.tsx', 'components/AdminView.tsx']) expect(read(f)).not.toContain('⚠ 안 감');
+    // 12회차: '안 감'은 지난 날인데 보내기 전인 줄(g4 기록과 같은 뜻)에만 쓴다. 멈춘 줄은 여전히 '못 보냄'
+    const missedOnly = (t: string): string => t.split(['⚠ 안 감 $', '{missed}건'].join('')).join('');
+    for (const f of ['components/DutyView.tsx', 'components/RemindQueueView.tsx', 'components/AdminView.tsx']) expect(missedOnly(read(f))).not.toContain('⚠ 안 감');
     expect(read('components/RemindQueueView.tsx')).toContain('⚠ 못 보냄');
   });
 });
@@ -442,17 +447,18 @@ describe('R10X-1 인수인계: 배포 순서 맨 앞 ⓪, 네 곳에 맞게', ()
     expect(JSON.stringify(deploy)).toContain(JSON.stringify(CHANGES_241_NOTE).slice(1, -1));
     const facts = handoverFacts({ rootFolder: '보고서', dataFolder: 'D', appRootFolder: 'R' });
     expect(facts.find((f) => f.label === '2.4.1에서 바뀐 것')!.value).toBe(CHANGES_241_NOTE);
-    for (const w of ['정식 이름', '커넥터 키', `v${GRAPH_RUNBOOK_VERSION}`, '켠 그대로', '상담 기록', '날짜', '0~23', '보낸 기록', 'SentAt', '저녁 9시'])
+    for (const w of ['정식 이름', '커넥터 키', 'v24', '켠 그대로', '상담 기록', '날짜', '0~23', '보낸 기록', 'SentAt', '저녁 9시'])
       expect(CHANGES_241_NOTE).toContain(w);
     expect(REMIND_LOG_NOTE).toContain('알림 날은 옮기지 않음');
   });
   it('README·관리 안내·release.yml에도 ⓪이 있다', () => {
     const readme = readRoot('README.md');
-    expect(readme).toContain('0. **(2.4.1을 처음 올릴 때, 올리기 전에 먼저) 예약 알림 흐름 고치기**');
-    expect(readme).toContain('### 2.4.1에서 바뀐 것(짧게)');
-    expect(readme.indexOf('예약 알림 흐름 고치기')).toBeLessThan(readme.indexOf('1. **버전 숫자 맞추기**'));
+    // 11회차 R11F-3: 운영 배포 뒤라 '처음 올릴 때'가 아니라 '2.4.1부터 필요한 확인'
+    expect(readme).toContain('0. **예약 알림 흐름 확인**(2.4.1부터 필요');
+    expect(readme).toContain('### 2.4.1에서 바뀐 것(짧게');
+    expect(readme.indexOf('예약 알림 흐름 확인')).toBeLessThan(readme.indexOf('1. **버전 숫자 맞추기**'));
     const yml = readRoot('.github/workflows/release.yml');
-    expect(yml).toContain("#  ⓪ (2.4.1을 처음 올릴 때, 올리기 전에) Power Automate 흐름 '예약 알림 보내기'");
+    expect(yml).toContain("#  ⓪ (흐름 확인: 2.4.1부터 필요, 2.4.1은 2026-12-15 운영 반영. 배포 전마다·흐름을 새로 만들었을 때) Power Automate 흐름 '예약 알림 보내기'");
     expect(yml).toContain('운영 배포 순서: ⓪');
     const guide = read('components/AdminGuide.tsx');
     expect(guide).toContain('운영 배포 순서 ⓪');
@@ -460,16 +466,16 @@ describe('R10X-1 인수인계: 배포 순서 맨 앞 ⓪, 네 곳에 맞게', ()
   });
 });
 
-describe('버전 2.4.1', () => {
-  it('네 곳이 같은 2.4.1', () => {
-    expect(APP_VERSION).toBe('2.4.1');
+describe('버전 2.4.2', () => {
+  it('네 곳이 같은 2.4.2', () => {
+    expect(APP_VERSION).toBe('2.4.2');
     const pkg = JSON.parse(readRoot('package.json'));
     const lock = JSON.parse(readRoot('package-lock.json'));
     const sol = JSON.parse(readRoot('config/package-solution.json'));
-    expect(pkg.version).toBe('2.4.1');
-    expect(lock.version).toBe('2.4.1');
-    expect(lock.packages[''].version).toBe('2.4.1');
-    expect(sol.solution.version).toBe('2.4.1.0');
-    expect(sol.solution.features.map((f: { version: string }) => f.version)).toEqual(['2.4.1.0']);
+    expect(pkg.version).toBe('2.4.2');
+    expect(lock.version).toBe('2.4.2');
+    expect(lock.packages[''].version).toBe('2.4.2');
+    expect(sol.solution.version).toBe('2.4.2.0');
+    expect(sol.solution.features.map((f: { version: string }) => f.version)).toEqual(['2.4.2.0']);
   });
 });

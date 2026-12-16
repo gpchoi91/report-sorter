@@ -1,9 +1,11 @@
 import { IAppConfig } from './config';
 import { findRemindList } from './remindList';
-import { Graph } from './graph';
+import { Graph, GraphError, friendlyError, isStatus } from './graph';
+import { CancelResult, IRowExpect, KEPT_SHORT, KeptWhy, cancelRow, ifMatchCall, outcomeUnknown, pauseBeforeReread, readRowNow, rowNowState, sameEtag } from './dutyRemind';
 import { htmlToText, noticeLines } from './today';
 import { isExamTitle } from './examProctor';
-import { gaveUp } from './remindLog';
+import { QUIET_SENT_AT, gaveUp } from './remindLog';
+import { allNames } from './classify';
 
 /** '예약 알림' 목록에 걸려 있는(아직 안 간) 수업 변경 당일 알림. 당번 알림은 지도 당번 화면에서 다룬다 */
 
@@ -28,10 +30,14 @@ export interface IQueued {
   dup?: boolean;
   /** 이미 보낸 알림(keepSentOn 날짜만 읽음. 3회차 C3: 7:20 뒤 오늘 항목의 내용만 고칠 때) */
   sent?: boolean;
+  /** 읽을 때의 판(eTag). 고치거나 지울 때 If-Match로 걸어 그사이 흐름이 보낸 줄을 덮어쓰지 않는다(12회차) */
+  etag?: string;
 }
 
 interface IRaw {
   id: string;
+  eTag?: string;
+  '@odata.etag'?: string;
   fields: {
     Title?: string;
     NotifyDate?: string;
@@ -81,10 +87,13 @@ export function toQueued(items: IRaw[], today?: string, keepSentOn?: string): IQ
         lines: noticeLines(htmlToText(x.fields.Message || '')),
         message: x.fields.Message || ''
       };
-      if (failed) q.failed = failed;
+      // '보내지 않음'(앱이 SentAt 열 없이 조용히 적은 줄, R11F-8)은 흐름의 실패 표시가 아니다
+      if (failed && failed !== QUIET_SENT_AT) q.failed = failed;
       if (rawGaveUp(x)) q.gaveUp = true;
       else if (x.fields.Sent) q.sent = true;
       if (Number(x.fields.Tries)) q.tries = Number(x.fields.Tries);
+      const etag = x.eTag || x['@odata.etag'];
+      if (etag) q.etag = etag;
       if (today && date && date < today && !q.gaveUp) q.missed = true;
       return q;
     })
@@ -98,6 +107,112 @@ export function toQueued(items: IRaw[], today?: string, keepSentOn?: string): IQ
   });
   return out;
 }
+
+/** 고치려던 알림을 그사이 흐름이 보냄(R13C-9) */
+export const UPDATE_SENT_MSG = "그사이 자동 보내기가 앞 알림을 보내 고치지 않았습니다. '못 건 알림 다시 걸기'를 누르면 새 알림으로 겁니다.";
+/** 고치려던 알림이 그사이 다른 화면에서 바뀜(아직 안 감, R13C-9) */
+export const UPDATE_CHANGED_MSG = "그사이 다른 화면에서 이 알림이 바뀌어 고치지 않았습니다(아직 가지 않았습니다). '못 건 알림 다시 걸기'를 눌러 주세요.";
+/**
+ * 이번 엑셀에서 빠진 분의 알림에서 빠진 수업을 덜어 내려는데(prune) 그사이 흐름이 그 알림을 보냄(R19C-2). 다시 걸 알림이 없어
+ * '못 건 알림 다시 걸기'로 고칠 수 없다: 빠진 수업이 적힌 알림이 갔을 수 있으니 직접 알리게 한다
+ */
+export const PRUNE_SENT_MSG =
+  '그사이 자동 보내기가 앞 알림을 보내 이번 엑셀에서 빠진 수업을 덜어 내지 못했습니다. 빠진 수업이 적힌 알림이 이미 갔을 수 있으니 그분께 직접 알려 주세요.';
+
+/** 지우려던 알림을 지우지 못함(아직 갈 수 있음, R13C-1). 문장으로 따로 쓸 때 */
+export const REMOVE_KEPT_MSG = '그사이 바뀌어 지우지 못했습니다. 아직 갈 수 있으니 다시 지워 주세요';
+/**
+ * 같은 뜻의 괄호 안 짧은 판(R14U-3): '지우지 못한 알림(아직 갈 수 있음): 김OO(그사이 바뀜)'처럼 앞말과 겹치지 않게.
+ * 까닭이 셋으로 나뉘어(R15U-5) 이것은 '그사이 바뀜'(changed) 판이다. 화면은 KEPT_SHORT[까닭]을 쓴다
+ */
+export const REMOVE_KEPT_SHORT = KEPT_SHORT.changed;
+export { KEPT_SHORT };
+
+/** 괄호 안에 넣을 까닭 글의 끝 마침표를 뗀다(R15U-4: '…주세요.).'처럼 문장부호가 겹치지 않게) */
+export const noEndDot = (t: string): string => (t || '').trim().replace(/[.。]+\s*$/, '');
+
+/** 못 건 알림 한 건(받는 분·날짜, 짧은 까닭 shortCause) */
+export interface IFailedRemind {
+  who: string;
+  cause: string;
+}
+
+/**
+ * 못 건 알림을 까닭별로 묶은 글(R18U-1). 같은 까닭은 한 번만 적어 앞 알림이 이미 간 분(다시 걸면 한 번 더 감)과 아직 안 간 분을
+ * 가려 읽게 한다: '학생1 12/17(목), 학생3 12/18(금): 그사이 자동 보내기가 … 겁니다. 학생2 12/17(목): 오류 502.'
+ * 까닭은 처음 나온 차례대로, 한 까닭에 이름은 max까지(넘으면 ' 외 n건')
+ */
+export function failedGroupText(list: IFailedRemind[], max = 10): string {
+  const causes: string[] = [];
+  list.forEach((x) => causes.indexOf(x.cause) < 0 && causes.push(x.cause));
+  return causes
+    .map((c) => `${allNames(list.filter((x) => x.cause === c).map((x) => x.who), '건', max)}: ${noEndDot(c)}.`)
+    .join(' ');
+}
+
+/**
+ * 까닭 글의 짧은 판(R16U-5: teamPickErrorText와 같은 방법). 괄호 안에 넣어도 괄호·마침표가 겹치지 않는다.
+ *  - 앱이 쓴 한국어 안내(UPDATE_SENT_MSG '그사이 자동 보내기가 앞 알림을 보내…' 등, R17U-1)는 그대로(끝 마침표만 뗌): 다시 걸어도 되는지
+ *    가리는 정보라 '오류 412'로 줄이지 않는다
+ *  - 서버 원문만 있으면 상태 번호로('오류 502'). 권한(403)·요청 과다(429)는 뜻을 붙인다
+ *  - 연결 끊김·시간 초과는 '연결이 끊겼거나 응답이 늦음', 그 밖은 friendlyError에서 끝 괄호·마침표를 뗀 글
+ */
+export function shortCause(e: unknown): string {
+  const err = (e || {}) as { status?: number; code?: string; message?: string; fromServer?: boolean; throttled?: boolean };
+  const st = typeof err.status === 'number' ? err.status : undefined;
+  const msg = typeof err.message === 'string' ? err.message : '';
+  if (st && st > 0 && !err.fromServer && /[가-힣]/.test(msg)) return noEndDot(msg);
+  if (st === 403) return '권한 없음(오류 403)';
+  if (st === 429 || err.throttled) return `요청이 많아 잠시 쉬어야 함(오류 ${st})`;
+  if (st && st > 0) return `오류 ${st}`;
+  if (st === 0 || err.code === 'timeout' || err.code === 'network') return '연결이 끊겼거나 응답이 늦음';
+  return noEndDot(noEndDot(friendlyError(e)).replace(/\s*\([^()]*\)$/, ''));
+}
+
+/**
+ * 이번 엑셀에서 빠진 분의 알림 고치기(prune)가 실패한 까닭(R19C-2). retry = '못 건 알림 다시 걸기'가 그 알림을 다시 읽어 다시 덜어 낸다
+ * (그사이 다른 화면이 바꿈·연결 오류 등 아직 안 간 알림). 그사이 보낸 알림은 다시 할 것이 없어 retry가 아니고 직접 알리라고 한다
+ */
+export function pruneFailCause(e: unknown): { cause: string; retry: boolean } {
+  const msg = e && typeof (e as { message?: unknown }).message === 'string' ? (e as { message: string }).message : '';
+  if (msg === UPDATE_SENT_MSG) return { cause: noEndDot(PRUNE_SENT_MSG), retry: false };
+  return { cause: shortCause(e), retry: true };
+}
+
+/** 지우지 못한 알림 한 줄(R15U-4·R15U-5): 누구(이름·날짜), 까닭, 예외로 끝났으면 그 까닭(shortCause 짧은 판) */
+export interface INotRemoved {
+  who: string;
+  why: KeptWhy;
+  err?: string;
+}
+
+/**
+ * 지우지 못한 알림을 두 무리로(R15U-4): 아직 갈 수 있는 알림(그사이 바뀜·다른 화면이 바꾸는 중)과
+ * 지웠는지 확인하지 못한 알림(예외·결과 모름: 실제로는 지워졌을 수도 있어 '아직 갈 수 있음'으로 단정하지 않음).
+ * R16U-5: 이름 뒤 까닭은 괄호가 아니라 가운뎃점('김OO 12월 16일(화) · 그사이 바뀜')으로 붙여 날짜 괄호와 겹치지 않게 하고,
+ * 확인 못 한 까닭은 마지막 이름에 붙이지 않고 unreadCause로 따로 돌려 화면이 수 바로 뒤에 둔다.
+ * 이름은 max(10)개까지 + ' 외 n건'(R15U-11). 문장은 화면마다 붙인다
+ */
+export function notRemovedGroups(
+  list: INotRemoved[],
+  max = 10
+): { kept: number; keptNames: string; unread: number; unreadNames: string; unreadCause: string } {
+  const kept = list.filter((x) => x.why !== 'unread');
+  const unread = list.filter((x) => x.why === 'unread');
+  const errs = unread
+    .map((x) => noEndDot(x.err || ''))
+    .filter((v, i, a) => !!v && a.indexOf(v) === i);
+  return {
+    kept: kept.length,
+    keptNames: allNames(kept.map((x) => `${x.who} · ${KEPT_SHORT[x.why]}`), '건', max),
+    unread: unread.length,
+    unreadNames: allNames(unread.map((x) => x.who), '건', max),
+    unreadCause: errs.join(' / ')
+  };
+}
+
+/** '지웠는지 확인하지 못한 알림 2건(까닭: 오류 502)'의 괄호 부분(R16U-5). 까닭을 모르면 빈 글 */
+export const unreadCauseText = (cause: string): string => (cause ? `(까닭: ${cause})` : '');
 
 export class RemindQueue {
   private ref: { siteId: string; listId: string; webUrl: string } | undefined;
@@ -161,22 +276,75 @@ export class RemindQueue {
     );
   }
 
-  /** 이미 걸린 알림의 내용 바꾸기(같은 사람·같은 날 알림을 다시 걸 때 새로 더하지 않고 고친다) */
-  public async update(id: string, fields: Record<string, unknown>): Promise<void> {
+  /**
+   * 이미 걸린 알림의 내용 바꾸기(같은 사람·같은 날 알림을 다시 걸 때 새로 더하지 않고 고친다).
+   * etag(읽은 판)를 주면 If-Match로 건다: 읽은 뒤 흐름이 그 알림을 보냈으면 보낸 줄에 새 내용을 덮어써 새 변경이 영영 안 가게 되므로
+   * 고치지 않는다(12회차). 412는 '보냈다'만이 아니라 '흐름이 한 번 못 보내 실패 횟수만 올렸다(아직 안 감)'일 수도 있어(R13C-9)
+   * 다시 읽어 가린다.
+   *  - 보냄: '다시 시도하면 새 알림으로 건다'는 오류(화면은 그분을 실패로 보이고 다시 시도로 새로 건다)
+   *  - 아직 안 감이고 내용(before = 읽을 때의 Message)이 그대로면(흐름이 실패 표시만 고침) 새 판으로 한 번 더 고친다
+   *  - 그 밖(다른 화면이 내용을 바꿈·바꾸는 중): '그사이 바뀌어 고치지 않았다, 다시 시도해 달라'는 오류
+   * 결과를 모르는 실패(5xx·끊김·시간 초과, R14C-1)는 잠깐 쉬고 다시 읽어: 판이 그대로면 닿지 않은 것이라 다시 고치고, 이미 새 내용이면 고친 것으로 본다.
+   * 그 뒤 다시 고치기가 412여도 앞 고치기가 늦게 적용됐을 수 있어(R15C-1) 새 내용이 들어 있으면 고친 것으로 본다('그사이 바뀜'으로 잘못 알리지 않게).
+   * 다시 읽지 못하면 처음 오류를 그대로 던진다. 결과 모름만 이어지면 그 오류를 던진다(R15C-2)
+   */
+  public async update(id: string, fields: Record<string, unknown>, etag?: string, before?: string): Promise<void> {
     const l = await this.list();
     if (!l) throw new Error('예약 알림 목록을 찾지 못했습니다.');
-    await this.graph.call('PATCH', `/sites/${l.siteId}/lists/${l.listId}/items/${id}/fields`, fields);
+    const item = `/sites/${l.siteId}/lists/${l.listId}/items/${id}`;
+    let tag = etag;
+    /** 앞 바퀴의 고치기가 결과를 모르게 끝남(R15C-1) */
+    let mayHave = false;
+    let lastUnknown: unknown;
+    for (let i = 0; i < 3; i++) {
+      let unknown: unknown;
+      try {
+        await ifMatchCall(this.graph, item, tag, (h, o) => this.graph.call('PATCH', `${item}/fields`, fields, h, undefined, undefined, o));
+        return;
+      } catch (e) {
+        if (tag && outcomeUnknown(e)) {
+          unknown = e;
+          mayHave = true;
+        } else {
+          if (!tag || !(isStatus(e, 412) || isStatus(e, 404))) throw e;
+          if (isStatus(e, 404)) throw new GraphError(412, UPDATE_SENT_MSG);
+        }
+      }
+      lastUnknown = unknown;
+      if (unknown) await pauseBeforeReread();
+      let now: Awaited<ReturnType<typeof readRowNow>>;
+      try {
+        now = await readRowNow(this.graph, item);
+      } catch {
+        if (unknown) throw unknown;
+        throw new GraphError(412, UPDATE_CHANGED_MSG);
+      }
+      if (now === 'gone') throw new GraphError(412, UPDATE_SENT_MSG);
+      // 판이 그대로면 고치기가 닿지 않았다: 같은 판으로 다시
+      if (unknown && sameEtag(now.etag, tag)) continue;
+      lastUnknown = undefined;
+      // 앞 고치기가 늦게라도 닿았을 수 있으면, 새 내용이 들어 있을 때 내가 고친 것(그 뒤 흐름이 새 내용으로 보냈어도 고친 것)
+      if (mayHave && typeof fields.Message === 'string' && now.message === fields.Message && rowNowState(now) !== 'claimed') return;
+      const st = rowNowState(now);
+      if (st === 'sent') throw new GraphError(412, UPDATE_SENT_MSG);
+      if (st === 'claimed' || !now.etag || before === undefined || (now.message || '') !== before) throw new GraphError(412, UPDATE_CHANGED_MSG);
+      // 판이 바뀌었고 새 내용이 아니다: 앞 고치기(옛 판)는 더는 적용될 수 없다
+      mayHave = false;
+      tag = now.etag;
+    }
+    if (lastUnknown) throw lastUnknown;
+    throw new GraphError(412, UPDATE_CHANGED_MSG);
   }
 
-  /** 지우기. 이미 없으면(흐름·다른 담당자가 먼저 지움) 지운 것으로 본다 */
-  public async remove(id: string): Promise<void> {
+  /**
+   * 지우기(R13C-1). 읽은 판(etag)을 주면 If-Match로 걸고, 412면 다시 읽어
+   * 흐름이 보냈으면 'sent'(보낸 기록은 지우지 않음: 옛 내용은 이미 갔다), 아직 안 갔으면(실패 횟수만 올라감) 새 판으로 다시 지운다.
+   * 그래도 못 지우면 까닭('changed'·'busy'·'unread', 아직 갈 수 있음: 화면이 KEPT_SHORT로 알린다). 이미 없으면(흐름·다른 담당자가 먼저 지움) 'removed'
+   */
+  public async remove(id: string, etag?: string, expect?: IRowExpect): Promise<CancelResult> {
     const l = await this.list();
-    if (!l) return;
-    try {
-      await this.graph.call('DELETE', `/sites/${l.siteId}/lists/${l.listId}/items/${id}`);
-    } catch (e) {
-      if ((e as { status?: number }).status !== 404) throw e;
-    }
+    if (!l) return 'removed';
+    return cancelRow(this.graph, `/sites/${l.siteId}/lists/${l.listId}/items/${id}`, etag, expect);
   }
 }
 

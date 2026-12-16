@@ -36,6 +36,7 @@ import {
   writeRoleRecord
 } from './adminRecord';
 import { secureAdminRecord } from './centerFolder';
+import { setNoStudentReader, withNoStudentMerge } from './noStudentGroups';
 import type { IRoleRequest } from './roleGuard';
 import { REQUESTS_MANY, adoptableGuard, applyGuard, cleanRequests, guardLinksMissing, guardPendingText, guardSnapshot, mergeGuard, mergePeople, recheckRequest, requestPathAllowed } from './roleGuard';
 import { ITexts } from './guides';
@@ -253,8 +254,7 @@ export interface IAppSettings {
   homonyms?: { name: string; email: string; account?: string }[];
   /** 선생님 명단 출처(채팅 보내기·담당자 고르기). 없으면 config.teacherGroupMail */
   teacherSource?: ITeacherSource;
-  /** 파일 위치(공유 링크). 비우면 config 기본 경로 */
-  /** duty = 지도별 당번표 엑셀 공유 링크(비우면 앱 설정 폴더의 '○○ 당번표.xlsx') */
+  /** 파일 위치(공유 링크). 비우면 config 기본 경로. duty = 지도별 당번표 엑셀 공유 링크(비우면 앱 설정 폴더의 '○○ 당번표.xlsx') */
   files?: { roster?: string; schedule?: string; enroll?: string; duty?: { [kind: string]: string } };
   /** 처음 화면 공지 */
   notice?: { text: string; tone?: 'info' | 'warning'; until?: string };
@@ -270,6 +270,8 @@ export interface IAppSettings {
     /** 생년월일·세부사유를 누구에게 보일지(1.62.0). 없으면 모든 선생님(예전 동작) */
     privacy?: IEnrollPrivacy;
   };
+  /** 학생을 넣을 수 없는 팀 id(11회차 g4, 관리 › 파일·연결, 이름은 메모). 학교 전체 팀은 빼도 teamMembers.ALWAYS_BLOCKED_TEAMS가 늘 막음 */
+  noStudentTeams?: { id: string; name?: string }[];
   /** 🧰 M365 간편 관리센터(1.86.0): 관리자 말고도 쓸 담당자(이메일로 판정) */
   m365?: { managers?: IPerson[] };
   /** 시험 감독 알림(수업 변경 안내 안 탭, 담당자 같음): 감독배정표를 올릴 채널 */
@@ -1129,8 +1131,8 @@ async function writeSettingsFile(graph: Graph, loc: IStoreLocation, settings: IA
       if (e instanceof SyntaxError) throw new Error(SETTINGS_BROKEN_NOW_MSG);
       throw Object.assign(new Error(`학교 설정을 읽지 못해 저장하지 않았습니다. ${friendlyError(e)}`), { status: (e as { status?: number }).status });
     }
-    // 인수인계 요청 칸은 화면 값으로 덮지 않는다(다른 분의 요청이 사라지지 않게)
-    let next = mergeChanged({ ...settings, roleRequests: settingsBase.roleRequests }, settingsBase, latest);
+    // 인수인계 요청 칸은 화면 값으로 덮지 않는다. 학생을 넣을 수 없는 팀은 내가 더하거나 뺀 팀만 최신 목록에 얹는다(R12C-12)
+    let next = withNoStudentMerge(mergeChanged({ ...settings, roleRequests: settingsBase.roleRequests }, settingsBase, latest), settings, settingsBase, latest);
     const read = roleState.read;
     if (read.kind === 'record') {
       // 설정 파일의 명단 칸은 권한 명단의 사본(옛 버전 화면·사람이 읽기 쉽게). 누가 직접 고쳐 둔 값도 지운다
@@ -1313,6 +1315,7 @@ export async function loadAppData(graph: Graph, cfg: IAppConfig): Promise<IAppDa
   // 설정 파일이 깨졌어도 권한 명단(또는 마지막으로 확인한 명단·기본 관리자)으로 관리 타일과 복구 안내를 본다(저장은 막혀 있음)
   // eslint-disable-next-line require-atomic-updates
   settings = await loadRoles(graph, cfg, settingsLoc, settings, me);
+  setNoStudentReader(() => peekSettings(graph, settingsLoc)); // 학생을 그룹·팀에 넣기 직전에 최신 금지 팀 목록을 다시 읽음(보호값을 얹은 값, R12F-7)
 
   if (settingsUnavailable()) {
     // 설정 위치가 확실하지 않으면 개인 설정·사용 기록도 쓰지 않는다(두 곳으로 갈리는 일 방지)
@@ -1884,10 +1887,7 @@ export function enrollManagers(settings: IAppSettings): IPerson[] {
 
 type EnrollManagerData = Pick<IAppData, 'me' | 'settings'> & {
   homerooms?: { teacherName: string; teacherEmail?: string }[];
-  /**
-   * 앱이 아는 교사 명단(선생님 계정). 담임이 아닌 담당자도 이름 → 이메일을 찾을 수 있게.
-   * undefined = 아직 읽는 중이거나 읽기 실패: 이름만 적힌 담당자는 확인할 수 없어 통과시키지 않는다
-   */
+  /** 앱이 아는 교사 명단(선생님 계정, 담임이 아닌 담당자도 이름 → 이메일). undefined = 읽는 중·실패: 이름만 적힌 담당자는 통과시키지 않는다 */
   teachers?: { name: string; email: string }[];
 };
 

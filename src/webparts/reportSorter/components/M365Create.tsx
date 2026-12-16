@@ -178,7 +178,7 @@ function NewStaffBox(p: ITabProps): React.ReactElement {
   const isMailId = (id: string): boolean => !!data.groupMap[id] && isMailOnlyGroup(data.groupMap[id]);
   const [mailAfter, setMailAfter] = React.useState<IMailAfterItem[] | undefined>();
   const opts = { domain, licenses: lic, groups: grp.filter((x) => !isMailId(x)), manager: mgr ? { id: mgr.id, name: mgr.displayName } : undefined, password: { mode: pwMode, same: pwSame, force }, newDomain: isNewDomain && newOk };
-  const probs = newUserProblems(list, opts, data.users, data.skus, data.groupMap);
+  const probs = newUserProblems(list, opts, data.users, data.skus, data.groupMap, data.noStudentTeams);
   const rowProbs = (i: number): string[] => {
     const at = list.indexOf(rows[i]);
     return at >= 0 ? probs[at] || [] : [];

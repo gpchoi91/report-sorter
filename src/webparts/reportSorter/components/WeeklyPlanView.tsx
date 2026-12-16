@@ -81,6 +81,8 @@ import { reorder, useDragSort } from './DragSort';
 import { ChannelPicker } from './EnrollmentView';
 import { IChannelRef } from '../services/enrollment';
 import { PostSheet } from './WpPostSheet';
+import { ExternalLink, useExternalOpener } from './ExternalLink';
+import { hasHostLinkOpener } from '../services/externalLink';
 
 type Tab = 'table' | 'dept' | 'day' | 'archive' | 'write' | 'settings';
 
@@ -132,6 +134,7 @@ export function WeeklyPlanView(props: IProps): React.ReactElement {
   const mondayRef = React.useRef(monday);
   mondayRef.current = monday;
   const [present, setPresent] = React.useState(false);
+  const opener = useExternalOpener();
   const [wordUrl, setWordUrl] = React.useState<string | undefined>();
   const [pdfUrl, setPdfUrl] = React.useState<string | undefined>();
   const [pdfBusy, setPdfBusy] = React.useState(false);
@@ -268,6 +271,7 @@ export function WeeklyPlanView(props: IProps): React.ReactElement {
 
   return (
     <div className={styles.wpView}>
+      {opener.dialog}
       <div className={styles.wpTop}>
         <h2 className={styles.wpTitle}>📅 주간 업무 계획</h2>
         <div className={styles.wpWeekNav}>
@@ -304,14 +308,14 @@ export function WeeklyPlanView(props: IProps): React.ReactElement {
             </button>
           )}
           {wordUrl && (
-            <a className={styles.folderBtn} href={wordUrl} target="_blank" rel="noreferrer noopener">
+            <ExternalLink className={styles.folderBtn} href={wordUrl}>
               📄 이 주 Word
-            </a>
+            </ExternalLink>
           )}
           {wordUrl && pdfUrl && (
-            <a className={styles.folderBtn} href={pdfUrl} target="_blank" rel="noreferrer noopener" title="고칠 수 없는 PDF(저장할 때 같이 만듭니다)">
+            <ExternalLink className={styles.folderBtn} href={pdfUrl} title="고칠 수 없는 PDF(저장할 때 같이 만듭니다)">
               📕 이 주 PDF
-            </a>
+            </ExternalLink>
           )}
           {wordUrl && pdfUrl === '' && (
             <button
@@ -320,8 +324,8 @@ export function WeeklyPlanView(props: IProps): React.ReactElement {
               disabled={pdfBusy}
               title="이 주 PDF가 아직 없어 지금 Word로 만듭니다"
               onClick={async () => {
-                // 팝업 막힘을 피하려고 창을 먼저 연다
-                const w = window.open('', '_blank');
+                // 팝업 막힘을 피하려고 누른 그때 연다(Teams 밖은 빈 창을 먼저, Teams 안은 PDF 주소가 나온 뒤 Teams에게, 12회차 g3)
+                const w = opener.begin();
                 setPdfBusy(true);
                 try {
                   const f = await wordFolder(graph, data);
@@ -330,9 +334,9 @@ export function WeeklyPlanView(props: IProps): React.ReactElement {
                   const u = safeUrl(pdf.webUrl);
                   if (!u) throw new Error('PDF 주소가 올바르지 않습니다.');
                   setPdfUrl(u);
-                  if (w) w.location.href = u;
+                  await w.go(u);
                 } catch (e) {
-                  if (w) w.close();
+                  w.cancel();
                   setErr(`PDF를 만들지 못했습니다. ${friendlyError(e)}`);
                 } finally {
                   setPdfBusy(false);
@@ -668,6 +672,7 @@ function Archive(p: { graph: Graph; data: IAppData; onOpen: (monday: string) => 
   const [weeks, setWeeks] = React.useState<string[] | undefined>();
   const [folder, setFolder] = React.useState<{ label: string; yearUrl?: string; years: { [y: number]: string } } | undefined>();
   const [msg, setMsg] = React.useState<string | undefined>();
+  const opener = useExternalOpener();
   /** 목록을 읽지 못함(권한·망 오류): '저장된 계획 없음'과 구별한다(W-18) */
   const [listErr, setListErr] = React.useState<string | undefined>();
   const [again, setAgain] = React.useState(0);
@@ -721,22 +726,23 @@ function Archive(p: { graph: Graph; data: IAppData; onOpen: (monday: string) => 
   }, [yearsKey]);
   const openWord = async (m: string): Promise<void> => {
     setMsg(undefined);
-    // 팝업 막힘을 피하려고 누른 바로 그때 빈 창을 먼저 연다(찾은 뒤에 열면 Teams·Safari가 막는다, W-17)
-    const w = window.open('', '_blank');
+    // 팝업 막힘을 피하려고 누른 바로 그때 연다(찾은 뒤에 빈 창을 열면 Safari가 막는다, W-17).
+    // Teams 안은 빈 창을 먼저 열지 않고 주소를 찾은 뒤 Teams에게 연다(빈 창은 Teams 웹뷰가 막거나 주소를 못 따라감, 12회차 g3)
+    const inTeams = hasHostLinkOpener();
+    const w = opener.begin();
     try {
       const f = await wordFolder(graph, data);
       const it = await folderItem(graph, f, weekRelPath(m));
       const u = it && safeUrl(it.webUrl);
-      if (u && w) {
-        w.opener = null;
-        w.location.href = u;
-      } else if (u) setMsg(`창이 막혀 Word 파일을 열지 못했습니다. 브라우저의 팝업 차단을 풀거나 위의 학년도 폴더에서 열어 주세요.`);
-      else {
-        if (w) w.close();
+      if (u) {
+        // Teams 안에서 못 열면 주소 복사 창이 뜬다(useExternalOpener)
+        if ((await w.go(u)) === 'failed' && !inTeams) setMsg(`창이 막혀 Word 파일을 열지 못했습니다. 브라우저의 팝업 차단을 풀거나 위의 학년도 폴더에서 열어 주세요.`);
+      } else {
+        w.cancel();
         setMsg(`${weekRangeText(m)} Word 파일이 아직 없습니다. 부서에서 저장하면 만들어집니다.`);
       }
     } catch (e) {
-      if (w) w.close();
+      w.cancel();
       setMsg(`Word 파일을 열지 못했습니다. ${friendlyError(e)}`);
     }
   };
@@ -761,6 +767,7 @@ function Archive(p: { graph: Graph; data: IAppData; onOpen: (monday: string) => 
   groups.sort((a, b) => b.year - a.year);
   return (
     <div className={styles.wpArchive}>
+      {opener.dialog}
       {folder && <p className={styles.muted}>Word 저장 위치: {folder.label}</p>}
       {msg && <MessageBar messageBarType={MessageBarType.info}>{msg}</MessageBar>}
       {listErr && (
@@ -777,9 +784,9 @@ function Archive(p: { graph: Graph; data: IAppData; onOpen: (monday: string) => 
           <div className={styles.wpYearHead}>
             <b>{g.year}학년도</b>
             {folder && folder.years[g.year] && (
-              <a className={styles.folderBtn} href={folder.years[g.year]} target="_blank" rel="noreferrer noopener">
+              <ExternalLink className={styles.folderBtn} href={folder.years[g.year]}>
                 📁 {g.year}학년도 폴더 열기
-              </a>
+              </ExternalLink>
             )}
           </div>
           {g.months.map((m) => (
@@ -1543,9 +1550,9 @@ function Write(p: {
         <MessageBar messageBarType={wpBarType(msg.level)} isMultiline>
           {msg.text}{' '}
           {msg.url && (
-            <a href={msg.url} target="_blank" rel="noreferrer noopener">
+            <ExternalLink href={msg.url}>
               Word 열기
-            </a>
+            </ExternalLink>
           )}{' '}
           {wordRetry && !busy && (
             <button type="button" className={styles.linkBtn} onClick={() => retryWord().catch(() => undefined)}>

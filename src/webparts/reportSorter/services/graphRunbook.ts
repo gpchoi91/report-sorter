@@ -1,3 +1,4 @@
+/* eslint-disable max-lines */
 /**
  * 실행기 자동 작업 runbook(PowerShell 5.1, 모듈 없이 관리 ID 토큰으로 Graph·SharePoint REST를 부른다).
  * 메일 그룹 runbook(rs-mail-group-members, Exchange)과 섞지 않고 따로 둔다(권한 범위가 다름).
@@ -15,6 +16,7 @@ import { ROLE_RECORD_FILE } from './adminRecord';
 import { DUTY_KINDS, KIND_SHEET_ROWS, TEACHER_SHEET, dutyFileOf } from './duty';
 import { IN_KINDS, OUT_KINDS } from './enrollment';
 import { FORMAL_RULE } from './studentName';
+import { ALWAYS_BLOCKED_TEAMS, STUDENT_UPN_RE } from './noStudentGroups';
 
 /** ⑦ 학생 명단 맞추기: 학적변동에 이 구분으로 빠진 학생은 명단에 그대로 둔다(돌아올 학생, 계정도 그대로) */
 export const ROSTER_KEEP_KINDS = ['휴학'];
@@ -25,8 +27,19 @@ export const AU_WANT_FILE = '담임 비밀번호 권한 목표.json';
 export const GRAD_FILE = '졸업생 계정 정리.json';
 
 export const GRAPH_RUNBOOK_NAME = 'rs-graph-tasks';
-/** 메일 그룹 runbook(1~5)과 겹치지 않게 6부터 */
-export const GRAPH_RUNBOOK_VERSION = 24;
+/**
+ * 메일 그룹 runbook(1~5)과 겹치지 않게 6부터.
+ * 25(12회차 g1): 그룹·팀 구성원 넣기(POST /groups/{id}/members/$ref)에 No-Student-Rule. 학생을 넣을 수 없는 팀
+ *     (늘 막는 '대진고등학교' 팀 + 설정 noStudentTeams + 권한 명단 보호값)에 학생 모양 계정을 넣지 않음. 배포 뒤 '자동 작업 다시 준비하기' 한 번
+ *     13회차 g2(R13F-6): 설정 파일 noStudentTeams를 실제로 읽어 합침(전에는 보호값만 봄).
+ * 26(14회차 g3, R14F-3·R14C-5·R14C-6): 25는 운영에 나간 적이 없지만 내용이 두 번 바뀌어 숫자를 올림(개발 중 준비한 v25도 앱이 알아봄).
+ *     설정 파일 목록을 못 읽으면 빈 목록으로 기억하지 않고 다음에 다시 읽으며, 그동안 학생 계정은 팀(메일 그룹 아님)에 넣지 않음.
+ *     학생 판정은 앱 isStudentUpn과 같은 모양(STUDENT_UPN_RE)을 늘 쓰고, 실행기 설정 studentPattern은 막는 쪽으로만 더함
+ * 27(15회차 g3, R15C-7·R15C-6·R15F-8): 보안 그룹 넣기(Member-Rule)·담임 비밀번호(Plan-Au)·졸업생 정리·학생 명단 맞추기 계정 찾기도
+ *     같은 학생 판정(Is-Student-Upn: 앱 모양은 늘 학생, studentPattern은 더하기만)을 씀. 권한 명단(보호값)을 읽지 못하면
+ *     실패를 기억하지 않고(한 실행에 3번까지 다시 읽음) 그동안 학생 계정은 팀(또는 팀인지 모르는 그룹)에 넣지 않음(메일 그룹은 그대로)
+ */
+export const GRAPH_RUNBOOK_VERSION = 27;
 
 const SCRIPT = String.raw`<#
   __NAME__  RS_RUNBOOK_VERSION=__VERSION__
@@ -387,15 +400,35 @@ function Trusted-People() {
   } catch {
     $t.source = 'config (role list unreadable: ' + [string]$_.Exception.Message + ')'
     try { $t = Narrow-To $t (Role-Latest) $def } catch { }
+    # a read error (not a missing list): the protected values are unknown, not empty (R15C-6)
+    $t.unread = $true
   }
   $script:trusted = $t
   return $t
 }
-# the protected settings values of the trusted role list version ($null when not from the role list)
+# The protected settings values of the trusted role list version ($null when not from the role list: missing, no default
+# admin version, protection not started). When the role list could not be read this throws, so No-Student-Rule keeps students
+# out of teams, and the failure is not remembered: the next call reads the role list again for the protected values only
+# (the people lists stay as first read in this run), at most 3 times a run (R15C-6, R15F-8).
+$script:guardRead = $null
+$script:guardTries = 0
 function Trusted-Guard() {
+  $fresh = ($null -eq $script:trusted)
   $t = Trusted-People
-  if ($t.source -ne 'record') { return $null }
-  return $t.guard
+  if (-not $t.unread) {
+    if ($t.source -ne 'record') { return $null }
+    return $t.guard
+  }
+  if ($null -ne $script:guardRead) { return $script:guardRead.guard }
+  # just failed in Trusted-People above: do not read again at once
+  if ($fresh) { throw 'role list unreadable' }
+  if ($script:guardTries -ge 3) { throw 'role list unreadable' }
+  $script:guardTries += 1
+  $c = Role-Chain (Def-Admin)
+  $g = $null
+  if ($c.admins) { $g = $c.guard }
+  $script:guardRead = @{ guard = $g }
+  return $g
 }
 function Has-Key($o, [string]$k) {
   if ($null -eq $o) { return $false }
@@ -592,7 +625,7 @@ $script:groupInfo = @{}
 function Group-Guard([string]$id) {
   if ($script:groupGuard.ContainsKey($id)) { return $script:groupGuard[$id] }
   $why = ''
-  $g = G 'GET' ('/groups/' + $id + '?$select=id,isAssignableToRole,groupTypes,membershipRule,onPremisesSyncEnabled,createdDateTime') $null
+  $g = G 'GET' ('/groups/' + $id + '?$select=id,isAssignableToRole,groupTypes,membershipRule,onPremisesSyncEnabled,createdDateTime,resourceProvisioningOptions') $null
   if ($g.s -eq 404) { $why = 'group not found' }
   elseif ($g.s -ge 400 -or $g.s -eq 0) { $why = 'group unreadable: ' + $g.e }
   elseif ($g.b.isAssignableToRole -eq $true) { $why = 'role-assignable group' }
@@ -624,7 +657,7 @@ function Parse-AuClass([string]$desc) {
 }
 
 # Pure planner (tested): want classes, current AUs, id map, tenant admins -> plan
-function Plan-Au($classes, $aus, [hashtable]$idOf, [hashtable]$admins, [string]$roleId, [string]$studentRe) {
+function Plan-Au($classes, $aus, [hashtable]$idOf, [hashtable]$admins, [string]$roleId) {
   $byClass = @{}
   $dups = @()
   foreach ($a in $aus) { if (-not $byClass.ContainsKey($a.key)) { $byClass[$a.key] = $a } elseif ($dups -notcontains $a.key) { $dups += $a.key } }
@@ -642,7 +675,7 @@ function Plan-Au($classes, $aus, [hashtable]$idOf, [hashtable]$admins, [string]$
     foreach ($e in @($w.students)) {
       $e = Low ([string]$e)
       if (-not $e) { continue }
-      if (-not ($e -match $studentRe)) { $refused += $e; continue }
+      if (-not (Is-Student-Upn $e)) { $refused += $e; continue }
       if ($idOf.ContainsKey($e)) {
         $id = $idOf[$e]
         if ($admins.ContainsKey($id)) { $refused += $e } else { $wantIds[$id] = $e }
@@ -689,8 +722,6 @@ function Task-Au($inp) {
   if ($AU_ROLES -notcontains $roleId) { return @{ ok = $false; error = 'role not allowed' } }
   $classes = @($w.classes)
   if ($classes.Count -eq 0) { return @{ ok = $false; error = 'no classes in want file' } }
-  $studentRe = [string]$script:cfg.studentPattern
-  if (-not $studentRe) { $studentRe = '^(?:\d{2}_)?\d{3,5}@' }
   $idOf = @{}
   $all = G-All '/users?$select=id,userPrincipalName,mail&$top=999'
   foreach ($u in $all) { $up = Low ([string]$u.userPrincipalName); if ($up -and -not $idOf.ContainsKey($up)) { $idOf[$up] = [string]$u.id } }
@@ -708,7 +739,7 @@ function Task-Au($inp) {
     $roles = G-All ('/roleManagement/directory/roleAssignments?$filter=' + [uri]::EscapeDataString("directoryScopeId eq '/administrativeUnits/" + $a.id + "'"))
     $aus += @{ key = $k; id = [string]$a.id; members = $members; roles = @($roles) }
   }
-  $p = Plan-Au $classes $aus $idOf $admins $roleId $studentRe
+  $p = Plan-Au $classes $aus $idOf $admins $roleId
   $force = $false
   try { if ($inp -and $inp.force -eq $true) { $force = $true } } catch { }
   $curTotal = 0; foreach ($a in $aus) { $curTotal += @($a.members).Count }
@@ -856,8 +887,6 @@ function Task-Graduates() {
   if ($f.missing) { return @{ ok = $true; note = 'no list'; items = $prevItems } }
   $trustedAdmins = Trusted-Admins
   if (-not (Who-Ok $f $trustedAdmins)) { return @{ ok = $false; error = 'graduate list edited by someone who is not an admin'; by = $f.by; items = $prevItems; rolesPending = (-not (Roles-Confirmed)); people = (Roles-Source) } }
-  $studentRe = [string]$script:cfg.studentPattern
-  if (-not $studentRe) { $studentRe = '^(?:\d{2}_)?\d{3,5}@' }
   $now = Kst
   $today = $now.ToString('yyyy-MM-dd')
   $items = @{}
@@ -890,7 +919,7 @@ function Task-Graduates() {
       if ($u.s -ge 400 -or $u.s -eq 0) { $st.error = ('read: ' + $u.e); $done.failed++; continue }
       $upn = Low ([string]$u.b.userPrincipalName)
       if ($upn -ne $st.upn) { $st.error = 'address changed since approval'; $done.skipped++; continue }
-      if (-not ($upn -match $studentRe)) { $st.error = 'not a student account'; $done.skipped++; continue }
+      if (-not (Is-Student-Upn $upn)) { $st.error = 'not a student account'; $done.skipped++; continue }
       $why = User-Guard $id
       if ($why) { $st.error = $why; $done.skipped++; continue }
       # someone signed the account back in after the runner blocked it: stop and let an admin look
@@ -1415,8 +1444,7 @@ function Roster-Rows($used) {
 
 # the student's school account: the usual address first, then a name search (one clear match only)
 function Find-StudentAcct([string]$id, [string]$name, $rows) {
-  $re = [string]$script:cfg.studentPattern
-  $fits = { param($u) $d = NKey $u.displayName; $n = NKey $name; return ($d -and $n -and $d.IndexOf($n) -ge 0 -and [regex]::IsMatch((Low ([string]$u.userPrincipalName)), $re)) }
+  $fits = { param($u) $d = NKey $u.displayName; $n = NKey $name; return ($d -and $n -and $d.IndexOf($n) -ge 0 -and (Is-Student-Upn ([string]$u.userPrincipalName))) }
   $count = @{}
   foreach ($x in $rows) {
     $m = [regex]::Match((Low $x.email), '^([^@\s]*?)(\d{5})@([^@\s]+)$')
@@ -1709,10 +1737,66 @@ function Member-Rule([string]$gid, [string]$uid) {
   if (@($g.groupTypes) -contains 'Unified') { return '' }
   try { if (([DateTime]::UtcNow - [DateTime]::Parse([string]$g.createdDateTime).ToUniversalTime()).TotalDays -le 30) { return '' } } catch { }
   $u = G 'GET' ('/users/' + $uid + '?$select=userPrincipalName') $null
-  $re = [string]$script:cfg.studentPattern
-  if (-not $re) { $re = '^(?:\d{2}_)?\d{3,5}@' }
-  if ($u.s -lt 300 -and $u.s -gt 0 -and ((Low ([string]$u.b.userPrincipalName)) -match $re)) { return '' }
+  if ($u.s -lt 300 -and $u.s -gt 0 -and (Is-Student-Upn ([string]$u.b.userPrincipalName))) { return '' }
   return 'security group member must be a student'
+}
+
+# Students never join the school-wide team, a team on the trusted no-student list (the role list's protected copy)
+# or a team on the settings file's no-student list (admin > files). Adding only; removing stays allowed.
+$NO_STUDENT_TEAMS = @(__NO_STUDENT_TEAMS__)
+# The settings file's list only adds blocking, so it needs no trusted check. Entries are ids or {id, name}.
+# Remembered once read (a missing file or list is an empty list). A failed read throws and is not remembered: the next call reads again (R14C-5).
+$script:settingsNoStudentRead = $false
+$script:settingsNoStudent = @()
+function Settings-NoStudent() {
+  if ($script:settingsNoStudentRead) { return @($script:settingsNoStudent) }
+  $out = @()
+  if ($script:cfg.settingsFolderId) {
+    $st = Read-JsonFile $script:cfg.settingsFolderId $FILE_SETTINGS
+    if (-not $st.missing -and $null -ne $st.body -and -not ($st.body -is [string]) -and (Has-Key $st.body 'noStudentTeams')) {
+      foreach ($x in @($st.body.noStudentTeams)) {
+        $v = ''
+        if ($x -is [string]) { $v = $x } elseif ($null -ne $x -and (Has-Key $x 'id')) { $v = [string]$x.id }
+        $v = Low $v
+        if ($v -match '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$') { $out += $v }
+      }
+    }
+  }
+  $script:settingsNoStudent = $out
+  $script:settingsNoStudentRead = $true
+  return @($out)
+}
+# Student accounts: the app's shape (isStudentUpn) always; the runner setting studentPattern only adds to it (R14C-6).
+# Every task uses this one rule: no-student teams, security group members, homeroom rights, graduates, roster account lookup (R15C-7)
+$NO_STUDENT_RE = '__NO_STUDENT_RE__'
+function Is-Student-Upn([string]$upn) {
+  $u = Low $upn
+  if ($u -match $NO_STUDENT_RE) { return $true }
+  $re = [string]$script:cfg.studentPattern
+  if ($re) { try { if ($u -match $re) { return $true } } catch { } }
+  return $false
+}
+function No-Student-Rule([string]$gid, [string]$uid) {
+  $ids = @($NO_STUDENT_TEAMS)
+  $unread = ''
+  $gd = $null
+  # the role list's protected list could not be read: like an unread settings file list (R15C-6, R15F-8)
+  try { $gd = Trusted-Guard } catch { $unread = 'protected no-student list unreadable' }
+  if ($gd -and (Has-Key $gd 'noStudentTeams')) { foreach ($x in @($gd.noStudentTeams)) { $ids += (Low ([string]$x)) } }
+  try { $ids += @(Settings-NoStudent) } catch { $unread = 'no-student team list unreadable' }
+  $listed = ($ids -contains (Low $gid))
+  if (-not $listed) {
+    if (-not $unread) { return '' }
+    # a list could not be read: keep students out of every team and every group not known to be a non-team
+    # (mail and other groups that are not teams stay open) until it reads again
+    $g = $script:groupInfo[$gid]
+    if ($g -and -not (@($g.resourceProvisioningOptions) -contains 'Team')) { return '' }
+  }
+  $u = G 'GET' ('/users/' + $uid + '?$select=userPrincipalName') $null
+  if ($u.s -ge 300 -or $u.s -eq 0) { return 'member unreadable' }
+  if (-not (Is-Student-Upn ([string]$u.b.userPrincipalName))) { return '' }
+  if ($listed) { return 'students may not join this team' }
+  return $unread
 }
 
 # A new account's address must use a verified domain that the school already uses for accounts (not some other or unverified domain).
@@ -1828,6 +1912,7 @@ function Check-Op($o) {
     if (-not $mid) { return 'bad member' }
     $why = User-Guard $mid
     if ($why) { return $why }
+    $why = No-Student-Rule $x.Groups[1].Value $mid; if ($why) { return $why }
     return (Member-Rule $x.Groups[1].Value $mid)
   }
   $x = [regex]::Match($p, ('^/groups/' + $GUID + '/members/' + $GUID + '/\$ref\z'))
@@ -1991,7 +2076,11 @@ function b64Utf8(s: string): string {
 
 /** runbook 내용(버전 표시 포함, ASCII만) */
 export function graphRunbookScript(): string {
-  let out = SCRIPT.replace('__NAME__', GRAPH_RUNBOOK_NAME).replace('__VERSION__', String(GRAPH_RUNBOOK_VERSION)).replace('__DUTY_ROWS__', String(KIND_SHEET_ROWS));
+  let out = SCRIPT.replace('__NAME__', GRAPH_RUNBOOK_NAME).replace('__VERSION__', String(GRAPH_RUNBOOK_VERSION)).replace('__DUTY_ROWS__', String(KIND_SHEET_ROWS))
+    // 학생을 넣을 수 없는 팀(늘 막는 팀): 앱과 같은 목록(12회차 g1)
+    .replace('__NO_STUDENT_TEAMS__', ALWAYS_BLOCKED_TEAMS.map((id) => `'${id.replace(/[^0-9a-fA-F-]/g, '')}'`).join(', '))
+    // 학생 계정 모양: 앱 isStudentUpn과 같은 정규식(14회차 R14C-6). 작은따옴표가 없어 PowerShell 글에 그대로 넣는다(시험으로 확인)
+    .replace('__NO_STUDENT_RE__', STUDENT_UPN_RE.source);
   Object.keys(RUNBOOK_TEXT).forEach((k) => {
     out = out.split(`__K_${k}__`).join(b64Utf8(RUNBOOK_TEXT[k]));
   });

@@ -9,6 +9,15 @@ import {
 import { app } from '@microsoft/teams-js';
 import { ITokenProvider } from '../src/webparts/reportSorter/services/graph';
 import { entraAppWhere } from '../src/webparts/reportSorter/services/env';
+import {
+  ConsentGate,
+  consentGroupOf,
+  getTokenWithConsent,
+  isConsentError,
+  isDeclined,
+  isPopupBlocked,
+  teamMemberConsentRules
+} from '../src/webparts/reportSorter/services/scopeConsent';
 
 /** 로그인 때 받는 권한(모든 선생님). 채널 권한은 넣지 않는다(R3U-3·R3F-8) */
 export const BASE_GRAPH_SCOPES = [
@@ -37,10 +46,12 @@ export const CHANNEL_GRAPH_SCOPES = [
 /** 로그인·보통 Graph 호출에 쓰는 권한(채널 권한 없음) */
 export const GRAPH_SCOPES = BASE_GRAPH_SCOPES;
 
-/** 이 권한 묶음에 채널 권한이 들어 있는지(동의 창 앞 안내용) */
+/**
+ * 이 권한 묶음이 채널 동의 처리를 타는지(동의 창 앞 안내·멈춤용). 팀에 구성원 넣기 묶음(TeamMember.ReadWrite.All)은
+ * Team.ReadBasic.All이 함께 있어도 채널이 아니다(따로 멈추고 따로 안내, R12C-1). 판정은 services/scopeConsent.consentGroupOf
+ */
 export function wantsChannel(scopes: string[]): boolean {
-  const ch = CHANNEL_GRAPH_SCOPES.map((x) => x.toLowerCase());
-  return scopes.some((x) => ch.indexOf(String(x).toLowerCase()) >= 0);
+  return consentGroupOf(scopes, CHANNEL_GRAPH_SCOPES) === 'channel';
 }
 
 /** 채널 기능에 쓰는 위임 권한 이름(관리자에게 부탁할 때 그대로 보이는 글) */
@@ -101,23 +112,8 @@ export function scopePopupBlockedText(inTeams: boolean): string {
     : 'Microsoft 권한 확인 창이 팝업 차단에 막혔습니다. 브라우저 주소창 오른쪽에서 이 사이트의 팝업을 허용한 뒤 같은 단추를 다시 눌러 주세요.';
 }
 
-/** 팝업이 막혀(또는 빈 창으로) 창을 띄우지 못했는지 */
-export function isPopupBlocked(e: unknown): boolean {
-  const err = (e || {}) as { errorCode?: string; message?: string };
-  return /popup_window_error|empty_window_error|popup.*block/i.test(`${err.errorCode || ''} ${err.message || ''}`);
-}
-
-/** 권한 확인 창에서 '동의'를 누르지 않았는지(거절 AADSTS65004·access_denied, 창 닫기 user_cancelled) */
-export function isDeclined(e: unknown): boolean {
-  const err = (e || {}) as { errorCode?: string; message?: string; subError?: string };
-  return /AADSTS65004|access_denied|user_cancelled|consent_declined/i.test(`${err.errorCode || ''} ${err.subError || ''} ${err.message || ''}`);
-}
-
-/** 관리자 동의가 필요하거나 아직 동의하지 않은 권한 때문에 실패했는지 */
-export function isConsentError(e: unknown): boolean {
-  const err = (e || {}) as { errorCode?: string; message?: string; subError?: string };
-  return /consent_required|AADSTS65001|AADSTS90094|AADSTS90008/i.test(`${err.errorCode || ''} ${err.subError || ''} ${err.message || ''}`);
-}
+/** 창 오류 판정(팝업 차단·거절·승인 필요)은 서비스와 같은 함수(시험도 같은 함수를 부름) */
+export { isPopupBlocked, isDeclined, isConsentError };
 
 export interface IWebConfig {
   clientId: string;
@@ -184,18 +180,26 @@ export class MsalTokenProvider implements ITokenProvider {
   private needLogin = new Set<() => void>();
   /** 추가 권한(채널) 동의 창을 띄우기 직전·끝난 뒤 알릴 곳(화면 위 안내 막대). text가 없으면 막대를 닫음 */
   private consent = new Set<(text: string | undefined) => void>();
-  /** 채널 권한 창에서 거절·창 닫기를 한 횟수(앱을 연 동안) */
-  private channelDeclines = 0;
   /**
-   * 채널 권한 창을 더 띄우지 않을 까닭(앱을 다시 열기 전까지, R4F-8·R5U-1).
-   * 'admin': 승인 필요 오류가 실제로 옴, 'declined': 두 번 거절·창 닫기(까닭 모름)
+   * 추가 권한 창을 더 띄우지 않을 까닭을 묶음(채널·팀 넣기)마다 따로 센다(앱을 다시 열기 전까지, R4F-8·R5U-1·R12C-1).
+   * 채널·팀 넣기(TeamMember.ReadWrite.All) 모두: 승인 필요 오류가 오면 곧바로, 거절·창 닫기는 두 번째에 멈춤(처음 닫은 뒤 다시 누르면 한 번 더 묻는다, R13C-7)
    */
-  private channelStop: 'admin' | 'declined' | undefined;
+  private gate: ConsentGate;
 
   private constructor(private pca: IPublicClientApplication, private loginHint?: string, private inTeams = false, private clientId?: string) {
     // NAA(특히 모바일 Teams)에서는 Teams가 아는 계정을 loginHint로 찾아야 조용한 로그인이 된다
     this.account =
       (loginHint ? pca.getAccount({ loginHint }) || undefined : undefined) || pca.getActiveAccount() || pca.getAllAccounts()[0] || undefined;
+    this.gate = new ConsentGate({
+      channel: {
+        admin: () => channelAdminText(this.clientId),
+        stopped: () => channelStoppedText(this.clientId),
+        declined: CHANNEL_DECLINED_TEXT,
+        notice: inTeams ? CHANNEL_CONSENT_NOTICE_TEAMS : CHANNEL_CONSENT_NOTICE,
+        declineStops: 2
+      },
+      teamMember: teamMemberConsentRules(inTeams)
+    });
   }
 
   public static async create(cfg: IWebConfig, teams?: app.Context): Promise<MsalTokenProvider> {
@@ -284,51 +288,30 @@ export class MsalTokenProvider implements ITokenProvider {
     }
   }
 
-  /** Copilot처럼 추가 권한이 필요할 때: 조용히 시도하고 안 되면 동의 창을 띄운다 */
+  /**
+   * Copilot처럼 추가 권한이 필요할 때: 조용히 시도하고 안 되면 동의 창을 띄운다.
+   * 채널·팀 넣기 묶음의 안내·멈춤 판단은 services/scopeConsent(getTokenWithConsent·ConsentGate)가 한다
+   */
   public async getTokenFor(scopes: string[]): Promise<string> {
     if (this.signingOut) throw new InteractionRequiredAuthError('signed_out');
     const req = { scopes, account: this.account, loginHint: this.loginHint };
-    try {
-      if (!this.account) throw new InteractionRequiredAuthError('no_account');
-      return (await this.pca.acquireTokenSilent({ ...req, account: this.account })).accessToken;
-    } catch {
-      const channel = wantsChannel(scopes);
-      const plain = (text: string, x?: unknown): Error =>
-        // 상태 번호는 붙이지 않는다(403이면 화면이 '팀 구성원인지 확인'처럼 엉뚱하게 안내함)
-        Object.assign(new Error(text), { plain: true, errorCode: x ? (x as { errorCode?: string }).errorCode : undefined });
-      // 관리자 승인 안내나 두 번 거절 안내를 이미 했으면 앱을 다시 열기 전까지는 창을 다시 띄우지 않는다(되풀이 막기, R4F-8·R5U-1)
-      if (channel && this.channelStop) throw plain(this.channelStop === 'admin' ? channelAdminText(this.clientId) : channelStoppedText(this.clientId));
-      // 채널 권한을 처음 받는 때(관리자 동의가 없는 학교): 영어 동의 창이 무엇인지 화면 위에 미리 알린다(R3U-3)
-      if (channel) this.tellConsent(this.inTeams ? CHANNEL_CONSENT_NOTICE_TEAMS : CHANNEL_CONSENT_NOTICE);
-      try {
+    return getTokenWithConsent(scopes, {
+      gate: this.gate,
+      channelScopes: CHANNEL_GRAPH_SCOPES,
+      silent: async () => {
+        if (!this.account) throw new InteractionRequiredAuthError('no_account');
+        return (await this.pca.acquireTokenSilent({ ...req, account: this.account })).accessToken;
+      },
+      popup: async () => {
         const r = await this.interact(`for:${scopes.join(' ')}`, () => this.pca.acquireTokenPopup(req));
         this.remember(r.account);
-        if (channel) this.tellConsent(undefined);
         return r.accessToken;
-      } catch (x) {
-        // 거절·창 닫기: 로그인은 그대로 두고 이 기능만 멈춘다(안내 막대는 닫음, 오류 글이 까닭을 알림)
-        if (channel) this.tellConsent(undefined);
-        // 팝업 차단: 로그인이 끊긴 것이 아니라 [다시 로그인] 단추가 없으니 '같은 단추를 다시'로(R4U-2)
-        if (isPopupBlocked(x)) throw plain(scopePopupBlockedText(this.inTeams), x);
-        // 승인 필요 오류가 실제로 왔을 때만 '관리자가 승인해야 합니다'(R5U-1)
-        if (channel && isConsentError(x)) {
-          this.channelStop = 'admin';
-          throw plain(channelAdminText(this.clientId), x);
-        }
-        if (channel && isDeclined(x)) {
-          // 처음 한 번은 다시 해 볼 수 있게(실수로 닫았을 수 있음). 두 번째부터는 까닭을 단정하지 않고 멈추며, 앱을 다시 열면 된다고 알린다
-          this.channelDeclines++;
-          if (this.channelDeclines >= 2) {
-            this.channelStop = 'declined';
-            throw plain(channelStoppedText(this.clientId), x);
-          }
-          throw plain(CHANNEL_DECLINED_TEXT, x);
-        }
-        // 채널이 아닌 추가 권한 창을 닫거나 '동의'를 누르지 않음: 로그인 창이 아니라 [다시 로그인] 단추가 없으니 '같은 단추를 다시'로(R5U-6)
-        if (isDeclined(x) && !isConsentError(x)) throw plain(SCOPE_DECLINED_TEXT, x);
-        throw authError(x);
-      }
-    }
+      },
+      notify: (text) => this.tellConsent(text),
+      popupBlockedText: scopePopupBlockedText(this.inTeams),
+      scopeDeclinedText: SCOPE_DECLINED_TEXT,
+      authError: (x) => authError(x)
+    });
   }
 
   /** 동의 창·로그인 창 없이만(이미 동의한 권한일 때) */

@@ -24,6 +24,7 @@ import { FeatureIntro, FeaturePivot, FeatureTitle, Guide, useFirstTab } from './
 import { copyText, useConfirm, useCopyFallback } from './Confirm';
 import { buildZip } from '../services/zip';
 import { saveBlob } from '../services/download';
+import { ExternalButton, ExternalFluentLink } from './ExternalLink';
 
 interface IProps {
   data: IAppData;
@@ -256,8 +257,8 @@ export function HomeroomView({ data, graph, config, embedded }: IProps): React.R
           />
           {classFolder && (
             <>
-              <DefaultButton text="학년반 폴더 열기" href={classFolder.webUrl} target="_blank" />
-              {logFile && <DefaultButton text="참여기록 엑셀 열기" href={logFile.webUrl} target="_blank" />}
+              <ExternalButton text="학년반 폴더 열기" href={classFolder.webUrl} />
+              {logFile && <ExternalButton text="참여기록 엑셀 열기" href={logFile.webUrl} />}
               <PrimaryButton
                 text="전체 zip 다운로드"
                 disabled={!!busy || !activities?.length}
@@ -307,9 +308,9 @@ export function HomeroomView({ data, graph, config, embedded }: IProps): React.R
           {others.map((o, i) => (
             <React.Fragment key={o.id}>
               {i > 0 && ', '}
-              <Link href={o.webUrl} target="_blank">
+              <ExternalFluentLink href={o.webUrl}>
                 {o.name}
-              </Link>
+              </ExternalFluentLink>
             </React.Fragment>
           ))}
         </MessageBar>
@@ -340,19 +341,18 @@ export function HomeroomView({ data, graph, config, embedded }: IProps): React.R
               {activities.map((a) => (
                 <tr key={a.folder.id}>
                   <td>
-                    <Link href={a.folder.webUrl} target="_blank">
+                    <ExternalFluentLink href={a.folder.webUrl}>
                       {a.folder.name}
-                    </Link>
+                    </ExternalFluentLink>
                   </td>
                   <td>{a.folder.folder?.childCount ?? '-'}</td>
                   <td>{fmtDate(a.folder.lastModifiedDateTime)}</td>
                   <td>
                     <div className={styles.actBtns}>
-                      <DefaultButton
+                      <ExternalButton
                         text="열기"
                         iconProps={{ iconName: 'OpenInNewWindow' }}
                         href={a.folder.webUrl}
-                        target="_blank"
                         title="SharePoint 폴더를 새 창으로 엽니다"
                       />
                       <DefaultButton text="링크 복사" iconProps={{ iconName: 'Link' }} onClick={() => copyLink(a.folder.webUrl)} />
@@ -626,9 +626,9 @@ function SubmissionMatrix({
                       <td key={a} className={d ? styles.yes : styles.no}>
                         {d ? (
                           d[0].url ? (
-                            <Link href={d[0].url} target="_blank" title={d.map((x) => x.fileName).join(', ')}>
+                            <ExternalFluentLink href={d[0].url} title={d.map((x) => x.fileName).join(', ')}>
                               ✔
-                            </Link>
+                            </ExternalFluentLink>
                           ) : (
                             '✔'
                           )

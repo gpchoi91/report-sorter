@@ -482,6 +482,14 @@ export function indexUsers(users: IAcctUser[]): { [mail: string]: IAcctUser[] } 
   return by;
 }
 
+/**
+ * 학생 계정인지(13회차 g2, R13C-5): 로그인 주소·계정 메일·엑셀에 적은 메일 중 하나라도 학생 모양이면 학생.
+ * 실행(runAccess·undoAccess)은 엑셀 메일로 학생을 막으므로 미리 보기도 같은 기준으로 막아 '실행 때 실패'가 없게 한다
+ */
+function studentLike(u: Pick<IAcctUser, 'userPrincipalName' | 'mail'>, rowMail?: string): boolean {
+  return isStudentAccount(u.userPrincipalName) || isStudentAccount(u.mail || undefined) || isStudentAccount(rowMail);
+}
+
 /** 엑셀에 그룹·라이선스 칸이 있고 값이 적힌 줄이 있는지(있으면 그룹·라이선스를 읽어야 함) */
 export const needsAccess = (p: IAcctParsed): boolean => p.rows.some((r) => !!r.groups || !!r.licenses);
 
@@ -513,7 +521,7 @@ export function buildAcctPlan(parsed: IAcctParsed, users: IAcctUser[], opts: IAc
       const f = by[r.mail] || [];
       if (f.length !== 1 || !r.licenses || seen[f[0].id] > 1 || (opts.skipIds && opts.skipIds[f[0].id])) return;
       const u = f[0];
-      if (/#EXT#/i.test(u.userPrincipalName) || isStudentAccount(u.userPrincipalName) || u.onPremisesSyncEnabled) return;
+      if (/#EXT#/i.test(u.userPrincipalName) || studentLike(u, r.mail) || u.onPremisesSyncEnabled) return;
       const pa = planAccess(u, { groups: r.groups, licenses: r.licenses }, opts.access, idx, {
         base: { groups: r.groupsBase, licenses: r.licensesBase },
         isMe: u.id === opts.meId,
@@ -545,7 +553,7 @@ export function buildAcctPlan(parsed: IAcctParsed, users: IAcctUser[], opts: IAc
       issues.push({ level: 'error', row: r.row, mail: r.mail, text: `${label}: 학교 밖 손님(게스트) 계정이라 바꾸지 않습니다.` });
       return;
     }
-    if (isStudentAccount(u.userPrincipalName)) {
+    if (studentLike(u, r.mail)) {
       issues.push({ level: 'error', row: r.row, mail: r.mail, text: `${label}: 학생 계정이라 바꾸지 않습니다.` });
       return;
     }
@@ -1073,7 +1081,7 @@ export async function applyAcctPlan(deps: IAcctDeps, changes: IAcctChange[]): Pr
           l.err = '사용 위치(국가)를 정하지 못해 라이선스를 주지 않았습니다.';
         });
       }
-      const r = await runAccess({ call: deps.call, scopes: ACCESS_WRITE, test: deps.test }, it.userId, it.access);
+      const r = await runAccess({ call: deps.call, scopes: ACCESS_WRITE, test: deps.test, student: isStudentAccount(it.mail) }, it.userId, it.access);
       const a = it.access;
       [...a.groupsAdd, ...a.groupsRemove, ...a.licAdd, ...a.licRemove].forEach((x) => {
         parts.push(x.r === 'ok' ? 'ok' : x.r === 'simulated' ? 'simulated' : 'fail');
@@ -1236,7 +1244,7 @@ export async function rollbackAcctRun(deps: IAcctDeps, at: string): Promise<IAcc
             now = undefined;
           }
         }
-        acc = await undoAccess({ call: deps.call, scopes: ACCESS_WRITE, test: sim }, it.userId, it.access, now, sim, !it.result);
+        acc = await undoAccess({ call: deps.call, scopes: ACCESS_WRITE, test: sim, student: isStudentAccount(it.mail) }, it.userId, it.access, now, sim, !it.result);
         notes.push(...acc.notes);
         if ((it.access.mailAdd || []).length || (it.access.mailRemove || []).length) notes.push('메일 그룹은 여기서 되돌리지 않습니다(메일 그룹 실행 기록에서 되돌림).');
         if (it.access.usageLocation && acc.ok) notes.push(`사용 위치(${it.access.usageLocation})는 그대로 둡니다.`);

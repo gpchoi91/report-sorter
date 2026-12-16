@@ -698,6 +698,18 @@ export const REMIND_COLUMNS: Record<string, unknown>[] = [
  */
 export const QUIET_SENT_AT = '보내지 않음';
 
+/**
+ * 목록에 보낸 시각(SentAt) 열이 없어 조용히 적는 줄을 그 칸 없이 적을 때(R11F-8): 못 보냄(SendError) 칸에 '보내지 않음'을 남긴다.
+ * 흐름은 보냄 = 예인 줄을 건드리지 않고, 예약 확인·보낸 기록(remindLog.logStatus)과 관리 대기열(remindQueue)은 이 표시를 '보내지 않음'으로 읽는다
+ */
+export function quietWithoutSentAt(fields: Record<string, unknown>, withTries: boolean = true): Record<string, unknown> {
+  // 실패 횟수 1: 2.4.1로 되돌려도 그 버전 기록 화면이 '못 보냄'(다시 보내기 대상)이 아니라 '보냄'으로 읽어
+  // 일부러 채팅 없이 둔 오늘 수업 변경이 다시 보내기로 나가지 않는다(R12F-11). 이 버전은 '보내지 않음'으로 먼저 읽는다
+  const rest: Record<string, unknown> = { ...fields, SendError: QUIET_SENT_AT, ...(withTries ? { Tries: 1 } : {}) };
+  delete rest.SentAt;
+  return rest;
+}
+
 /** 목록 한 줄 */
 export function remindFields(n: INotice, email: string, date: string, sender: string, link?: string): Record<string, unknown> {
   return {
@@ -878,10 +890,14 @@ export interface IQueuedRemind extends IPrevRemind {
   sent?: boolean;
 }
 
+/** 당일 알림 하나를 가리키는 열쇠(받는 분 메일 소문자|날짜). planReminders의 prune.only와 같은 모양(R19C-2) */
+export const remindKey = (email: string, d: string): string => `${email.toLowerCase()}|${d}`;
+
 export interface IRemindPlan {
   /** quiet = 7:20 뒤 오늘 항목: 보냄 = 예·보낸 시각 = '보내지 않음'으로 적어 다시 보내지 않고 '오늘 한눈에'에만 보인다 */
   add: { notice: INotice; email: string; date: string; fields: Record<string, unknown>; quiet?: boolean }[];
-  update: { id: string; name: string; email: string; date: string; fields: Record<string, unknown> }[];
+  /** pruned = 이번 엑셀에서 빠진 분의 알림에서 빠진 수업만 덜어 내는 고치기(R19C-2: 실패하면 다시 걸기가 이 열쇠로 다시 함) */
+  update: { id: string; name: string; email: string; date: string; fields: Record<string, unknown>; pruned?: boolean }[];
   /** 이번 엑셀에서 빠져 줄이 하나도 안 남는 알림 */
   remove: { id: string; name: string; email: string; date: string }[];
   /** 이미 같은 내용으로 걸려 있는 알림 수 */
@@ -895,7 +911,8 @@ export interface IRemindPlan {
  * @param items 이번에 걸 알림(받는 분·날짜들)
  * @param queued 이미 걸린 수업 변경 알림(quiet 날짜는 이미 보낸 것도)
  * @param sources changeSources()의 '날짜|종류|선생님' 목록. 같은 키의 옛 줄만 바꾼다
- * @param prune 이번 엑셀에 다시 없는 분의 같은 출처 옛 줄도 지울지(처음 보낼 때만. pruneDates 날짜, protect 이메일은 빼고)
+ * @param prune 이번 엑셀에 다시 없는 분의 같은 출처 옛 줄도 지울지(처음 보낼 때만. pruneDates 날짜, protect 이메일은 빼고).
+ *   only를 주면 그 열쇠(remindKey)의 알림만(R19C-2: '못 건 알림 다시 걸기'가 덜어 내기에 실패한 알림만 다시 읽어 다시 함)
  * @param quiet 다시 보내지 않을 날짜(7:20 뒤 오늘): 있던 항목은 내용만 고치고, 없으면 보냄 = 예로 새로 적는다
  */
 export function planReminders(o: {
@@ -904,10 +921,10 @@ export function planReminders(o: {
   sources: string[];
   sender: string;
   link?: string;
-  prune?: { dates: string[]; protect: string[] };
+  prune?: { dates: string[]; protect: string[]; only?: string[] };
   quiet?: string[];
 }): IRemindPlan {
-  const key = (email: string, d: string): string => `${email.toLowerCase()}|${d}`;
+  const key = remindKey;
   const quiet = o.quiet || [];
   const have: { [k: string]: IQueuedRemind } = {};
   o.queued.forEach((x) => {
@@ -941,12 +958,13 @@ export function planReminders(o: {
     Object.keys(have).forEach((k) => {
       const q = have[k];
       if (touched[k] || o.prune!.dates.indexOf(q.date) < 0 || protect.indexOf(q.email.toLowerCase()) >= 0) return;
+      if (o.prune!.only && o.prune!.only.indexOf(k) < 0) return;
       const m = mergedLines(q, q.name || '', [], sourcesOn(o.sources, q.date));
       if (!m) return;
       plan.replaced += m.replaced;
       const name = q.name || q.email;
       if (!m.lines.length) plan.remove.push({ id: q.id, name, email: q.email, date: q.date });
-      else plan.update.push({ id: q.id, name, email: q.email, date: q.date, fields: mergedFields(name, q.date, o.sender, q, m.lines, [], o.link) });
+      else plan.update.push({ id: q.id, name, email: q.email, date: q.date, fields: mergedFields(name, q.date, o.sender, q, m.lines, [], o.link), pruned: true });
     });
   }
   return plan;
@@ -990,11 +1008,13 @@ export function staleExamples(list: { name: string; date: string }[]): string {
 }
 
 /** 당일 알림 결과 한 줄(2회차 C1·C13: 바뀐 게 없으면 '0건 예약' 대신 '이미 같은 내용') */
-export function remindResultText(r: { ok: number; updated?: number; removed?: number; same?: number; today?: number }): string {
+export function remindResultText(r: { ok: number; updated?: number; removed?: number; sentBefore?: number; same?: number; today?: number }): string {
   const parts: string[] = [];
   if (r.ok) parts.push(`당일 알림 ${r.ok}건을 예약했습니다.`);
   if (r.updated) parts.push(`이미 걸린 알림 ${r.updated}건을 새 내용으로 고쳤습니다.`);
   if (r.removed) parts.push(`이번 엑셀에서 빠진 알림 ${r.removed}건을 지웠습니다.`);
+  // 지우려던 알림을 그사이 자동 보내기가 먼저 보냄: 옛 안내가 이미 갔으니 필요하면 받은 분께 알린다(R13C-1)
+  if (r.sentBefore) parts.push(`이번 엑셀에서 빠진 알림 ${r.sentBefore}건은 그사이 자동 보내기가 이미 보내 지우지 못했습니다(받은 분께 바뀐 것을 알려 주세요).`);
   if (r.today) parts.push(`오늘 한눈에 '바뀐 수업' ${r.today}건을 새 내용으로 맞췄습니다(알림은 다시 가지 않습니다).`);
   if (r.same) parts.push(`이미 같은 내용으로 예약돼 있습니다 ${r.same}건.`);
   return parts.join(' ') || '예약할 당일 알림이 없습니다.';

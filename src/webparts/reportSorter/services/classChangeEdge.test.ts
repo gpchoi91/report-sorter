@@ -175,7 +175,7 @@ describe('수업 변경 오류 상황', () => {
       }
     } as unknown as Graph;
     const q = new RemindQueue(g, { siteUrl: 'x' } as never);
-    await expect(q.remove('9')).resolves.toBeUndefined(); // 이미 없으면 성공으로 봐야 함
+    await expect(q.remove('9')).resolves.toBe('removed'); // 이미 없으면 성공으로 봐야 함(13회차: 결과를 돌려줌)
   });
 
   it('예약 알림 읽기: 목록이 없으면 빈 배열', async () => {

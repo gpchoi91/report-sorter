@@ -505,6 +505,68 @@ export function sameStudent(a: { id: string; name: string; formalName?: string }
   return a.id === b.id && sameStudentNames(a, b);
 }
 
+/**
+ * 열어 둔 창의 학생을 새 목록에서 다시 찾기(11회차 R11U-2: '파일 다시 읽기' 뒤 창의 학생이 예전 값으로 남아 저장하면 줄이 하나 더 생기지 않게).
+ * 학번·이름이 같은 학생이 있으면 그 학생, 없고 같은 학번(같은 종류: 상세 줄만 남은 학생인지)이 한 명뿐이면 이름이 바뀐 것으로 보고 그 학생(renamed),
+ * 그것도 아니면 못 찾음({})
+ */
+export function reopenStudent<T extends { id: string; name: string; formalName?: string; staleOf?: string }>(list: T[], s: T): { s?: T; renamed?: boolean } {
+  const kin = list.filter((x) => x.id === s.id && !!x.staleOf === !!s.staleOf);
+  const same = kin.find((x) => sameStudent(x, s));
+  if (same) return { s: same };
+  return kin.length === 1 ? { s: kin[0], renamed: true } : {};
+}
+
+/** 학생 정보 고치기 창이 고치는 칸(12회차 R12U-4) */
+export type StudentEditKey = 'phone' | 'parentPhone' | 'note' | 'mark';
+export type StudentEditValues = Record<StudentEditKey, string>;
+export const STUDENT_EDIT_KEYS: StudentEditKey[] = ['phone', 'parentPhone', 'note', 'mark'];
+export const STUDENT_EDIT_LABEL: Record<StudentEditKey, string> = { phone: '학생 전화', parentPhone: '보호자 전화', note: '비고', mark: '우리 반 명단' };
+
+/** 우리 반 명단 칸의 선택지(값 '' = 학적변동 따르기). 고치기 창의 단추와 '양쪽에서 고침' 안내가 같은 이름을 쓴다(13회차 R13U-1) */
+export const STUDENT_MARK_CHOICES: { key: string; text: string }[] = [
+  { key: '', text: '학적변동 따르기' },
+  { key: '빠짐', text: '반에서 빼기' },
+  { key: '유지', text: '반에 남기기' }
+];
+
+/** 칸 값을 화면에 보일 글로(명단 칸은 선택지 이름, 빈 칸은 '빈칸'. 따옴표는 붙이지 않음) */
+export function studentEditShown(k: StudentEditKey, v: string): string {
+  if (k === 'mark') {
+    const c = STUDENT_MARK_CHOICES.find((x) => x.key === (v || ''));
+    return c ? c.text : v;
+  }
+  return v || '빈칸';
+}
+
+/** 견주기 좋게 다듬은 칸 값(전화는 같은 모양, 비고는 앞뒤 빈칸 없이, 명단 표시는 '' = 학적변동 따르기) */
+export function studentEditOf(x: { phone?: string; parentPhone?: string; note?: string; mark?: string } | undefined): StudentEditValues {
+  const v = x || {};
+  return { phone: normPhone(v.phone || ''), parentPhone: normPhone(v.parentPhone || ''), note: (v.note || '').trim(), mark: v.mark || '' };
+}
+
+/**
+ * 학생 정보 고치기 저장 계획(12회차 R12U-4: 창을 연 때의 값으로 네 칸을 모두 덮어써 그사이 다른 분이 고친 칸이 사라지던 것).
+ * open = 창을 연 때(또는 마지막으로 맞춘 때)의 값, mine = 지금 창의 값, latest = 저장 직전에 다시 읽은 파일의 값(그 학생 줄이 없으면 undefined).
+ * 내가 바꾼 칸만 patch에 넣는다. 그 칸을 파일에서도 다른 값으로 바꿨으면(양쪽에서 고침) conflicts에 넣고, 이때는 아무것도 저장하지 않는다
+ */
+export function planStudentEdit(
+  open: StudentEditValues,
+  mine: StudentEditValues,
+  latest: StudentEditValues | undefined
+): { patch: Partial<IStudentDetail>; changed: StudentEditKey[]; conflicts: { key: StudentEditKey; theirs: string }[] } {
+  const now = latest || open;
+  const changed = STUDENT_EDIT_KEYS.filter((k) => mine[k] !== open[k]);
+  const conflicts = changed.filter((k) => now[k] !== open[k] && now[k] !== mine[k]).map((k) => ({ key: k, theirs: now[k] }));
+  const patch: Partial<IStudentDetail> = {};
+  if (!conflicts.length)
+    changed.forEach((k) => {
+      if (k === 'mark') patch.mark = (mine.mark || undefined) as RosterMark | undefined;
+      else patch[k] = mine[k];
+    });
+  return { patch, changed, conflicts };
+}
+
 export function mergeClassStudents(roster: IStudent[], details: IStudentDetail[] | undefined, grade: number, cls: number): IClassStudent[] {
   const mine = roster.filter((s) => s.grade === grade && s.cls === cls);
   const pool = (details || []).slice();
@@ -611,9 +673,30 @@ export function parseCounsels(rows: Cell[][], opts: { keepExtra?: boolean; trace
   return out.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
 }
 
-/** 상담 기록 하나를 가리키는 글자(날짜·학번·이름·구분·내용·적은 사람, 빈칸은 무시: 저장했다 다시 읽어도 같게) */
+/**
+ * 엑셀(xlsx) 칸에 넣을 수 없는 글자를 뺀 글(11회차 R11F-10).
+ * 다른 프로그램에서 붙여 넣은 제어 문자(탭·줄바꿈 말고 \u0000~\u001F, \u007F~\u009F)는 엑셀 라이브러리가 저장할 때 말없이 지워,
+ * 다시 읽은 기록이 화면과 달라 다음 저장이 '파일에 보이지 않아' 멈췄다. \uFFFE·\uFFFF는 저장하면 파일을 다시 읽지 못하게 만들고,
+ * 짝 없는 대리 글자(반쪽 이모지)는 '�'로 바뀐다. 저장 전에 같은 규칙으로 정리해 화면·파일·견주기가 늘 같게 한다
+ */
+export function cleanCellText(v: string): string {
+  // eslint-disable-next-line no-control-regex
+  const t = String(v || '').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\uFFFE\uFFFF]/g, '');
+  if (!/[\uD800-\uDFFF]/.test(t)) return t;
+  let out = '';
+  for (let i = 0; i < t.length; i++) {
+    const c = t.charCodeAt(i);
+    if (c >= 0xd800 && c <= 0xdbff && i + 1 < t.length && t.charCodeAt(i + 1) >= 0xdc00 && t.charCodeAt(i + 1) <= 0xdfff) {
+      out += t.charAt(i) + t.charAt(i + 1);
+      i++;
+    } else out += c >= 0xd800 && c <= 0xdfff ? '\ufffd' : t.charAt(i);
+  }
+  return out;
+}
+
+/** 상담 기록 하나를 가리키는 글자(날짜·학번·이름·구분·내용·적은 사람, 빈칸과 엑셀에 넣을 수 없는 글자는 무시: 저장했다 다시 읽어도 같게) */
 export function counselKey(c: ICounsel): string {
-  return [c.date, c.id, c.name, c.kind, c.text, c.by].map((v) => squash(String(v || ''))).join('|');
+  return [c.date, c.id, c.name, c.kind, c.text, c.by].map((v) => squash(cleanCellText(String(v || '')))).join('|');
 }
 
 /**

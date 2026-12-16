@@ -1,4 +1,4 @@
-import { Graph, IDriveItem, friendlyError, getAllPages, isStatus } from './graph';
+import { Graph, IDriveItem, friendlyError, getAllPages, isStatus, outcomeUnknown } from './graph';
 import type { ISavedMsg } from './directChat';
 import { pool } from './pool';
 
@@ -161,10 +161,13 @@ export async function writeJsonIf(graph: Graph, loc: IStoreLocation, rel: string
     } else if (loc.folderId) it = await graph.uploadIn(loc.driveId, loc.folderId, rel, buf, 'fail');
     else it = await graph.upload(loc.driveId, `${loc.path}/${rel}`, buf, 'fail');
   } catch (e) {
-    if (!(isStatus(e, 412) || isStatus(e, 409) || (tag && isStatus(e, 404)))) throw e;
+    // 결과 모름(저절로 다시 보내기까지 모두 5xx·끊김, R16C-3): 들어갔을 수 있으니 다시 읽어 내 내용이면 성공, 아니면 그 오류 그대로
+    const unknown = outcomeUnknown(e);
+    if (!(unknown || isStatus(e, 412) || isStatus(e, 409) || (tag && isStatus(e, 404)))) throw e;
     // 응답만 끊겨 다시 보낸 내 저장이 충돌로 보인 것일 수 있다: 지금 내용이 내가 쓴 것과 같으면 성공
     const now = await readJsonTagged<unknown>(graph, loc, rel).catch(() => undefined);
     if (now && now.tag && JSON.stringify(now.value) === JSON.stringify(obj)) return now.tag;
+    if (unknown) throw e;
     throw new StoreConflictError(rel);
   }
   const t = tagOf(it);

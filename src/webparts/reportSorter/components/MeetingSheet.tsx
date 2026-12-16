@@ -37,6 +37,7 @@ import {
   toMin,
   weekdayIndex
 } from '../services/meeting';
+import { ExternalFluentLink } from './ExternalLink';
 
 export interface INotifyResult {
   ok: number;
@@ -338,15 +339,15 @@ export function MeetingSheet(props: IProps): React.ReactElement {
           {result.sent && <RetryFailed sent={result.sent} onDone={(sent) => setResult((x) => (x ? { ...x, sent } : x))} />}
           <p>
             {result.joinUrl && (
-              <Link href={result.joinUrl} target="_blank">
+              <ExternalFluentLink href={result.joinUrl}>
                 🎥 Teams 모임 참가 링크
-              </Link>
+              </ExternalFluentLink>
             )}
             {result.joinUrl && result.webLink && ' · '}
             {result.webLink && (
-              <Link href={result.webLink} target="_blank">
+              <ExternalFluentLink href={result.webLink}>
                 📆 Outlook에서 일정 보기·고치기
-              </Link>
+              </ExternalFluentLink>
             )}
           </p>
           <p className={styles.muted}>시간을 바꾸거나 취소하려면 Outlook(또는 Teams 일정)에서 이 모임을 열어 주세요. 바꾸면 참석자에게 다시 알림이 갑니다.</p>

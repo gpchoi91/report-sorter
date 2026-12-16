@@ -86,8 +86,8 @@ describe('2. 예약 시간 범위: 하루 종일 00:00~23:50', () => {
   it('시험 감독 화면은 예전 6~18시 목록을 쓰지 않는다', () => {
     const exam = read('components/ExamView.tsx');
     expect(exam).not.toContain('h <= 18');
-    expect(exam).toContain('<TimePick label="개인 채팅 예약 시간"');
-    expect(exam).toContain('<TimePick label="채널 게시 예약 시간"');
+    expect(exam).toContain('<TimePick label="개인 채팅 예약 시각"');
+    expect(exam).toContain('<TimePick label="채널 게시 예약 시각"');
   });
   it('canReserve: 다음 날은 밤 시각도, 오늘은 10분 전까지만, 지난 날은 안 됨', () => {
     const now = new Date(2026, 11, 15, 20, 0);

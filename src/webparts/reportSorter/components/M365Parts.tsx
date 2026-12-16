@@ -25,6 +25,8 @@ export interface ICenterData {
   loadSkus?: () => Promise<void>;
   /** 바꾸기를 실행기가 대신 함(내 계정에 관리자 역할 없음, 관리 › 실행기 자동 작업에서 켬) */
   viaRunner?: boolean;
+  /** 학생을 넣을 수 없는 팀(그룹) id(noStudentTeamIds(settings), 12회차 g1) */
+  noStudentTeams?: string[];
 }
 
 export const when = (iso: string): string => {

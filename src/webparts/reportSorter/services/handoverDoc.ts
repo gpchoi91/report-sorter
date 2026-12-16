@@ -6,15 +6,23 @@
 import { loadJSZip } from './zip';
 import {
   CHANGES_241_NOTE,
+  CHANGES_NEXT_NOTE,
+  COURSE_HOMONYM_NOTE,
   DEPLOY_ORDER,
+  FLOW_TEST_NOTE,
   FORMAL_NAME_RULES,
   IStepRecord,
   IYearStep,
   LEGACY_PAGE_NOTE,
+  NEXT_VERSION,
+  NO_STUDENT_SCOPE_NOTE,
   OLD_CONNECTOR_KEY_NOTE,
   REMIND_LOG_NOTE,
+  STUDENT_UPN_NOTE,
   RUNNER_MARK_NOTE,
   RUNNER_REPREPARE_NOTE,
+  TEAM_CONSENT_PERMS_TEXT,
+  TEAM_CONSENT_RETRY_NOTE,
   YEAR_GROUPS,
   YEAR_STEPS
 } from './yearChecklist';
@@ -108,8 +116,26 @@ export function handoverFacts(o: IHandoverFactsInput): { label: string; value: s
       value: `GitHub 저장소 gpchoi91/report-sorter. main에 올리면 테스트 주소에 반영, 운영은 GitHub › Actions › ‘운영 배포 / 되돌리기’로 올리고 되돌림(API도 기본으로 같은 커밋으로 함께 올라감. ‘API 서버(피클·Claude 연결)는 그대로 두기’는 켜지 않음). ${DEPLOY_ORDER} ${RUNNER_REPREPARE_NOTE} 웹 배포는 바로 앞 배포의 화면 조각(assets)을 한 번 더 남겨 열어 둔 창이 깨지지 않게 함. API(피클·Claude 연결) 운영 배포는 main에서만, rs-api 환경 승인자가 승인해야 올라감. API 시험은 테스트 함수 앱(저장소 변수 AZURE_FUNCTIONAPP_NAME_TEST·AZURE_API_URL_TEST, 시험 키 비밀값 RS_SMOKE_KEY_TEST)에 test로 올려서 하고, 없으면 내 컴퓨터에서 RS_APP_ENV=test로 함. 배포 앱 daejin-rs-api-deploy(비밀번호 없는 페더레이션 로그인, 비밀값 AZURE_CLIENT_ID·AZURE_TENANT_ID·AZURE_SUBSCRIPTION_ID). 실행 프로그램 버전이 바뀐 배포 뒤 순서: 기본 관리자가 담당자·권한에서 ‘명단 옮기기 확인’(이미 옮겼으면 ‘지금 값으로 보호 시작’)을 먼저 누르고, 그다음 Azure 구독 소유자이면서 전역 관리자인 분이 실행기 자동 작업의 ‘자동 작업 다시 준비하기’를 누름(실행 프로그램 v${GRAPH_RUNBOOK_VERSION}은 권한 명단을 확인하기 전에는 폴더 권한 맞추기에서 사람을 더하기만 하고 빼지 않음)`
     },
     {
+      // 12회차 R12F-2: 다음 버전에서 바뀐 것. 2.4.1로 되돌릴 때 주의 포함(R12F-11). 버전 숫자를 올리면 그 숫자로 바뀜(13회차 R13F-8)
+      label: `${NEXT_VERSION}에서 바뀐 것`,
+      value: CHANGES_NEXT_NOTE
+    },
+    {
       label: '2.4.1에서 바뀐 것',
       value: CHANGES_241_NOTE
+    },
+    {
+      // 11회차 R11F-3: 운영에 올린 뒤 손으로 한 일이 됐는지 다음 관리자가 알 수 있게(다시 설치할 때 할 일도 같이)
+      label: '운영 배포 기록(확인 줄)',
+      value:
+        '2.4.1 운영 반영: 2026-12-15(GitHub › Actions › ‘운영 배포 / 되돌리기’, 기록은 deploy/production-history). ' +
+        '흐름 ‘예약 알림 보내기’ 매일·0~23시와 성공 쪽 ‘보냄 = 예’ 뒤 따로 보낸 시각(SentAt) 넣음: (넣은 날을 손으로 적기). ' +
+        '실행기 ‘자동 작업 다시 준비하기’(v24, 2.4.1): (누른 날을 손으로 적기). ' +
+        `${NEXT_VERSION}의 실행기 v${GRAPH_RUNBOOK_VERSION} ‘자동 작업 다시 준비하기’(학생 명단 맞추기 켠 채): (누른 날을 손으로 적기). ` +
+        '보낸 시각 업데이트에 제목·보냄 = 예도 적고(항목 업데이트는 세 곳 모두 제목 = 제목) 예약 시각 20분 뒤 실행 기록 ‘성공’ 확인(운영 배포 순서 ⓪ ㉯): (확인한 날을 손으로 적기). ' +
+        `${NEXT_VERSION} 운영 배포 날 학생을 넣을 수 없는 팀 첫 등록(운영 배포 순서 ③-2, 지금 있는 교직원 팀을 형식과 상관없이): (더한 날·팀 수를 손으로 적기). ` +
+        `Entra 웹 버전 앱에 ${TEAM_CONSENT_PERMS_TEXT} 더하고 관리자 동의 허용(운영 배포 순서 ⓪-2, 팀에 구성원 넣기. 점검·정보 ‘🔑 앱 권한’ 표에서 ‘✅ 이 계정에 있음’, Entra ‘상태’ 칸에서 학교 전체 동의 확인): (동의한 날을 손으로 적기). ` +
+        '흐름이나 실행기를 새로 만들거나 다른 계정으로 옮기면 운영 배포 순서 ⓪(흐름 확인)과 실행 프로그램 다시 준비를 다시 하고 그 두 줄의 날짜를 고쳐 적습니다.'
     },
     {
       label: '학생 정식 이름(외국 이름)',
@@ -129,7 +155,7 @@ export function handoverFacts(o: IHandoverFactsInput): { label: string; value: s
     },
     {
       label: '예약 알림 흐름(Power Automate)',
-      value: '‘예약 알림 보내기’ 흐름 권장 설정: ‘SharePoint 항목 가져오기’ 고급 옵션 상위 개수 5000과 설정 › 페이지 매김 켜기·임계값 5000(안 하면 100개까지만 읽음), ‘각각에 적용’ 동시성 제어 켜기·병렬 3, 맨 위 반복(트리거) 동시성은 1 그대로(중복 발송 방지). 예약 알림 목록의 NotifyDate 열에 색인. 흐름은 매일(반복 요일 월~일 모두) 0시~23시 50분(반복 시간 0~23시)에 돌아서 오늘 알림은 23시 40분까지 건 것만 가고, 주말 예약도 그날 갑니다. 흐름의 ‘항목 업데이트(보냄)’ 단계에서 보낸 시각(SentAt)을 채워야 앱의 ‘예약 확인·보낸 기록’에 실제 보낸 시각이 보입니다. 흐름을 다시 만들거나 넘겨줄 때 같은 값으로 맞춥니다. 지도 당번 알림은 두 기기가 같은 때 같은 알림을 걸어도 각 기기가 자기가 이번에 건 알림만 지워 한 통만 남고(0통·2통이 되지 않음), 오늘 알림 날에 예전부터 걸려 있던 알림은 건드리지 않습니다. ‘당일 아침’(오늘 당번입니다) 알림은 저녁 9시가 지나면 오늘 것을 새로 걸지 않습니다. ' + REMIND_LOG_NOTE
+      value: '‘예약 알림 보내기’ 흐름 권장 설정: ‘SharePoint 항목 가져오기’ 고급 옵션 상위 개수 5000과 설정 › 페이지 매김 켜기·임계값 5000(안 하면 100개까지만 읽음), ‘각각에 적용’ 동시성 제어 켜기·병렬 3, 맨 위 반복(트리거) 동시성은 1 그대로(중복 발송 방지). 예약 알림 목록의 NotifyDate 열에 색인. 흐름은 매일(반복 요일 월~일 모두) 0시~밤 11시 50분(반복 시간 0~23시)에 돌아서 오늘 알림은 밤 11시 40분까지 건 것만 가고, 주말 예약도 그날 갑니다. 흐름의 ‘항목 업데이트(보냄 = 예)’ 단계 뒤에 보낸 시각을 적는 항목 업데이트(ID = ID, 제목 = 제목, 보냄 = 예, 보낸 시각(SentAt) = 식, 실패 횟수·못 보냄은 비움, 실행 후 구성 = 앞 업데이트 성공)를 따로 두어야 앱의 ‘예약 확인·보낸 기록’에 실제 보낸 시각이 보입니다. 보냄 = 예 업데이트에는 SentAt을 넣지 않습니다(그 업데이트가 실패하면 같은 알림이 다시 감). 제목은 목록의 필수 칸이라 항목 업데이트는 세 곳(보냄 = 예·보낸 시각·실패) 모두 제목 = 제목. 흐름을 다시 만들거나 넘겨줄 때 같은 값으로 맞춥니다. ' + FLOW_TEST_NOTE + ' 지도 당번 알림은 두 기기가 같은 때 같은 알림을 걸어도 각 기기가 자기가 이번에 건 알림만 지워 한 통만 남고(0통·2통이 되지 않음), 오늘 알림 날에 예전부터 걸려 있던 알림은 건드리지 않습니다. ‘당일 아침’(오늘 당번입니다) 알림은 저녁 9시가 지나면 오늘 것을 새로 걸지 않습니다. ' + REMIND_LOG_NOTE
     },
     { label: '학교 도우미(Copilot 에이전트)', value: HELPER_AGENT_HANDOVER_NOTE },
     { label: 'NEIS 인증키', value: '발급받은 계정: (인계할 때 손으로 적기, 키 자체는 적지 않음). 떠나는 분 계정의 키이면 새 관리자가 새로 받아 ⚙️ 관리 › 파일·연결에서 바꿈' },
@@ -141,6 +167,22 @@ export function handoverFacts(o: IHandoverFactsInput): { label: string; value: s
       label: '채널 권한(웹 버전)',
       value:
         '채널에 올리는 기능(주간 계획·학적변동·시험 감독·알림 채널 고르기)을 처음 쓸 때 위임 권한 ChannelMessage.Send·Team.ReadBasic.All·Channel.ReadBasic.All 확인 창이 뜸. 두 번 거절하거나 창을 닫으면 앱은 까닭을 단정하지 않고 멈추며, 앱을 닫았다 다시 열기 전까지 창을 다시 띄우지 않음(다시 연 뒤 같은 단추를 누르고 ‘동의’). ‘채널 기능에 필요한 권한을 학교 관리자가 승인해야 합니다’는 창에서 관리자 승인 필요 오류가 실제로 왔을 때만 나오고, 그때 관리자는 Entra 관리 센터 › 앱 등록 › 모든 애플리케이션에서 클라이언트 ID가 b4d31b71-cc7d-41c4-9956-6c987f54624f인 앱(웹 버전이 로그인하는 앱) › API 사용 권한에서 세 권한에 ‘관리자 동의 허용’을 누름(미리 해 두면 창이 뜨지 않음). 채널이 아닌 추가 권한 창을 닫았으면 같은 단추를 다시 누르게 안내함'
+    },
+    {
+      // 12회차 R12F-2·R12F-9: 팀에 구성원 넣기 권한과 학생을 넣을 수 없는 팀 목록 위치
+      label: '팀에 구성원 넣기(분반 명단·우리 반)',
+      value:
+        '선생님이 소유자인 ‘수업’ 형식 팀에만 학생을 구성원으로 넣습니다. 위임 권한 TeamMember.ReadWrite.All에 관리자 동의가 있어야 동작합니다. 창이 Team.ReadBasic.All도 함께 받으므로 두 권한에 동의합니다(웹 버전이 로그인하는 앱 › API 사용 권한, 운영 배포 순서 ⓪-2. 확인은 ⚙️ 관리 › 점검·정보 ‘🔑 앱 권한’ 표에서 TeamMember.ReadWrite.All 줄이 ‘✅ 이 계정에 있음’. 이 표는 로그인한 계정 기준이라 학교 전체 동의인지는 Entra 그 앱 › API 사용 권한의 ‘상태’ 칸이 ‘…에 대해 부여됨’인지로 봄). ' +
+        `${TEAM_CONSENT_RETRY_NOTE} ${COURSE_HOMONYM_NOTE} ` +
+        '🚫 학생을 넣을 수 없는 팀: ⚙️ 관리 › 파일·연결 맨 아래. 목록은 앱 설정 파일(편의 기능 설정.json)의 noStudentTeams에 있고, 권한 명단 보호를 시작했으면(⚙️ 관리 › 담당자·권한 ‘지금 값으로 보호 시작’) 보호값에도 저장돼 누가 설정 파일에서 손으로 지워도 다시 막힙니다. 보호를 시작하지 않았으면 파일에서 지운 팀은 더는 막히지 않습니다(학교 전체 팀(대진고등학교)만 코드가 늘 막음). 학년 전체·부서·협의 팀처럼 학생을 넣으면 안 되는 교직원 팀은 형식과 상관없이 관리자가 더합니다(Teams ‘팀 링크 가져오기’ 주소를 통째로 붙여 넣어도 됨, 관리자가 구성원이 아닌 팀은 Teams 관리 센터 › 팀 › 팀 관리에서 그 팀을 연 주소를 통째로 붙여 넣음(주소 끝의 팀 id를 씀), 새 학년도 체크리스트 ‘학생을 넣을 수 없는 팀 확인’). 실행기(v27)는 다시 준비한 뒤 이 목록(설정 파일)과 보호값을 모두 읽어 막습니다(목록이나 보호값을 잠시 못 읽으면 그동안 학생은 팀에 넣지 않음, 팀이 아닌 메일 그룹에는 그대로 넣음). ' +
+        `${NO_STUDENT_SCOPE_NOTE} ${STUDENT_UPN_NOTE}`
+    },
+    {
+      // 12회차 g3: Teams 탭 안에서도 열리는 바깥 링크(개발 인수)
+      label: '바깥 링크(개발)',
+      value:
+        '바깥 링크는 ExternalLink·ExternalButton·ExternalFluentLink, 코드에서 열 때는 useExternalOpener(open·begin)로 만든다. 링크에 새 창 target을 직접 달거나 window.open을 직접 부르면 시험(round12g3)이 막는다. ' +
+        '채팅·회람·주간 계획 본문(HTML) 속 링크는 웹 앱 맨 위 ExternalLinkCatcher가 Teams 탭 안에서 연다(Teams 밖에서는 아무것도 하지 않음).'
     },
     {
       label: '오류·개선 요청',

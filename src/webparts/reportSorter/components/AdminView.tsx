@@ -44,8 +44,8 @@ import {
   unresolvedAdmins, effectiveAdmins, m365Managers, roleStatus } from '../services/config';
 import { RolesPanel } from './AdminRoles';
 import { LegacyFileBar } from './LegacyFileBar';
-import { Graph, friendlyError, silentScopes } from '../services/graph';
-import { entraAppWhere, isTestEnv } from '../services/env';
+import { Graph, friendlyError } from '../services/graph';
+import { isTestEnv } from '../services/env';
 import { shortName } from '../services/classify';
 import { loadWorkbook, sheetToRows } from '../services/excelSplit';
 import { parseHomerooms, parseStudents } from '../services/roster';
@@ -56,10 +56,10 @@ import { loadTeacherList, teacherSource } from '../services/teachers';
 import { IAuditEntry, audit, monthKey, readAuditMonth } from '../services/audit';
 import { userFileName } from '../services/store';
 import { UserVersionsClean } from './UserVersionsClean';
-import { REQUIRED_SCOPES, APP_VERSION } from '../services/version';
-import { CHANNEL_SCOPES } from '../services/enrollment';
+import { APP_VERSION } from '../services/version';
+import { AdminScopeTable } from './AdminScopeTable';
 import { RemindLog } from './RemindLog';
-import { RemindLogStore } from '../services/remindLog';
+import { RemindLogStore, todayCountsText } from '../services/remindLog';
 import { ManagerPicker } from './ManagerPicker';
 import { DutyPoolPanel, SourceEditor } from './DutyPool';
 import { SubjectsTab } from './AdminSubjects';
@@ -95,6 +95,7 @@ import {
   visibleLines
 } from '../services/guides';
 import { FeaturePivot, GuideText, Rich, useFirstTab, FeatureTitle } from './Guide';
+import { ExternalFluentLink } from './ExternalLink';
 
 /** 다른 기능 안의 탭으로 옮긴 기능 */
 export interface ISubFeatureInfo {
@@ -125,6 +126,7 @@ export interface IFeatureInfo {
 
 import { PollView } from './PollView';
 import { roleRows } from '../services/roles';
+import { AdminNoStudentTeams } from './AdminNoStudentTeams';
 import { AdminYearChecklist } from './AdminYearChecklist';
 import { NewYearTab } from './AdminNewYear';
 import { AdminAccounts } from './AdminAccounts';
@@ -1283,9 +1285,9 @@ function FilesTab(props: IProps): React.ReactElement {
                   </td>
                   <td>
                     {urls[k] ? (
-                      <Link href={urls[k]} target="_blank">
+                      <ExternalFluentLink href={urls[k]}>
                         파일 열기
-                      </Link>
+                      </ExternalFluentLink>
                     ) : (
                       <span className={styles.muted}>찾는 중…</span>
                     )}{' '}
@@ -1321,9 +1323,7 @@ function FilesTab(props: IProps): React.ReactElement {
               </td>
               <td colSpan={2}>
                 {data.settingsLoc.webUrl ? (
-                  <Link href={data.settingsLoc.webUrl} target="_blank">
-                    폴더 열기
-                  </Link>
+                  <ExternalFluentLink href={data.settingsLoc.webUrl}>폴더 열기</ExternalFluentLink>
                 ) : (
                   <span className={styles.badText}>공유 링크 폴더를 열지 못해 예전 위치({data.settingsLoc.path})를 쓰고 있습니다.</span>
                 )}{' '}
@@ -1337,6 +1337,7 @@ function FilesTab(props: IProps): React.ReactElement {
       <SaveMsg msg={st.msg} />
       <NeisBox {...props} />
       <SchoolCalBox {...props} />
+      <AdminNoStudentTeams graph={graph} data={data} onSettings={props.onSettings} />
       <AdminFilesHelp data={data} graph={graph} config={config} />
     </div>
   );
@@ -1395,9 +1396,9 @@ function DutyFileRow(props: IProps & { kindKey: string }): React.ReactElement {
         {url === undefined ? (
           <span className={styles.muted}>찾는 중…</span>
         ) : url ? (
-          <Link href={url} target="_blank">
+          <ExternalFluentLink href={url}>
             파일 열기
-          </Link>
+          </ExternalFluentLink>
         ) : (
           <span className={styles.badText}>{link ? '링크로 파일을 찾지 못함' : '아직 없음(지도 당번 화면에서 만들기)'}</span>
         )}{' '}
@@ -1447,9 +1448,9 @@ function NeisBox(props: IProps): React.ReactElement {
       <p className={styles.muted} style={{ marginTop: 0 }}>
         개방 포털 인증키를 넣으면 지도 당번 정하기에 학사일정 휴업일이 &lsquo;당번 없음&rsquo;으로 들어가고, 처음 화면 오늘 한눈에 급식이 보입니다. 학교 코드: 서울({cur.office || NEIS_DEFAULT.office})
         · 대진고({cur.school || NEIS_DEFAULT.school}). 키는 앱 설정 파일에 저장되어 학교 계정으로는 볼 수 있으니, 다른 곳에 쓰는 키는 넣지 말아 주세요. 인증키는{' '}
-        <Link href="https://open.neis.go.kr/portal/mainPage.do" target="_blank">
+        <ExternalFluentLink href="https://open.neis.go.kr/portal/mainPage.do">
           개방 포털
-        </Link>
+        </ExternalFluentLink>
         에서 로그인한 뒤 &lsquo;인증키 신청&rsquo;으로 받습니다.
       </p>
       <div>
@@ -1620,7 +1621,7 @@ const anyRow = (): boolean => true;
 function AutoTab(props: IProps): React.ReactElement {
   const { data, graph, config } = props;
   const [chEdit, setChEdit] = React.useState<'enrollment' | 'exam' | undefined>();
-  const [today, setToday] = React.useState<{ total: number; sent: number; failed: number } | string | undefined>();
+  const [today, setToday] = React.useState<string | undefined>();
   const channel = data.settings.enrollment && data.settings.enrollment.channel;
   const examChannel = data.settings.exam && data.settings.exam.channel;
 
@@ -1635,7 +1636,7 @@ function AutoTab(props: IProps): React.ReactElement {
     // 한두 번 실패한 뒤 간 줄은 보냄, 3번 실패해 멈춘 줄만 못 보냄(예약 확인·보낸 기록과 같은 규칙)
     new RemindLogStore(graph, config)
       .countsOn(isoDate())
-      .then((c) => setToday(c ? { total: c.all, sent: c.sent, failed: c.failed } : '목록이 아직 없습니다'))
+      .then((c) => setToday(c ? todayCountsText(c) : '목록이 아직 없습니다'))
       .catch((e) => setToday(`읽지 못함: ${friendlyError(e)}`));
   }, [graph, config.siteUrl]);
 
@@ -1653,16 +1654,11 @@ function AutoTab(props: IProps): React.ReactElement {
       </p>
       <h4>⏰ 오늘 예약 알림(수업 변경·당번·오늘 한눈에·연수 독촉·시험 감독)</h4>
       <p>
-        {today === undefined
-          ? '확인 중…'
-          : typeof today === 'string'
-            ? today
-            : today.total
-              ? `오늘 보낼 알림 ${today.total}건 중 ${today.sent}건 보냄${today.failed ? `, ⚠ ${today.failed}건 못 보냄(3번 실패, 흐름 실행 기록 확인)` : ''}${today.sent + today.failed < today.total ? ' (예약 시간 전이면 아직 안 보낸 것이 정상입니다)' : ''}`
-              : '오늘 보낼 알림이 없습니다.'}
+        {today === undefined ? '확인 중…' : today}
       </p>
       {/* 10회차: 모든 종류의 예약 확인·보낸 기록(화면이 따로 없는 오늘 한눈에 아침 채팅도 여기서 봄) */}
-      <RemindLog graph={graph} config={config} what="예약 알림" feature="admin" title="⏰ 예약 확인·보낸 기록(모든 종류)" match={anyRow} showKind canEdit teachers={teachers} />
+      <RemindLog graph={graph} config={config} what="예약 알림" feature="admin" subtitle="모든 종류를 함께 봅니다(화면이 따로 없는 '오늘 한눈에' 아침 채팅도 여기서 봅니다)." level={5} match={anyRow} showKind canEdit teachers={teachers}
+        cancelNote="각 화면에서 표를 다시 저장하거나 다시 예약하면(지도 당번·수업 변경·연수 독촉) 다시 걸릴 수 있습니다." />
       <AdminAutomation data={data} graph={graph} config={config} />
       {chEdit && (
         <ChannelPicker
@@ -1844,21 +1840,9 @@ function HomeTab(props: IProps): React.ReactElement {
 
 function CheckTab(props: IProps): React.ReactElement {
   const { data, graph } = props;
-  const [scopes, setScopes] = React.useState<string[] | undefined>();
   const [resetMail, setResetMail] = React.useState('');
   const [resetMsg, setResetMsg] = React.useState<{ ok: boolean; text: string } | undefined>();
   const [confirm, confirmEl] = useConfirm();
-
-  React.useEffect(() => {
-    // 채널 권한은 동의 창 없이만 본다(R4C-8·R4F-5): 관리 화면을 열기만 했는데 동의 창·팝업 차단 안내가 뜨지 않게.
-    // 못 받으면 '아직 동의 없음'(채널 기능을 처음 쓸 때 묻거나 관리자가 미리 동의)
-    Promise.all([graph.grantedScopes(), graph.grantedScopes(silentScopes(CHANNEL_SCOPES)).catch(() => [] as string[])])
-      .then(([a, b]) => setScopes(Array.from(new Set(a.concat(b)))))
-      .catch(() => setScopes([]));
-  }, [graph]);
-
-  const has = (s: string): boolean => !!scopes && scopes.some((x) => x.toLowerCase() === s.toLowerCase());
-  const isChannelScope = (s: string): boolean => CHANNEL_SCOPES.some((x) => x.toLowerCase().split('/').pop() === s.toLowerCase());
 
   const reset = async (): Promise<void> => {
     const m = resetMail.trim().toLowerCase();
@@ -1887,44 +1871,7 @@ function CheckTab(props: IProps): React.ReactElement {
       <p>
         앱 버전: <b>{APP_VERSION}</b> · 로그인: {data.me.displayName} ({data.me.mail || data.me.userPrincipalName})
       </p>
-      <h4>🔑 앱 권한(지금 로그인 기준)</h4>
-      {!scopes && <Spinner label="권한을 확인하는 중..." />}
-      {scopes && (
-        <div className={styles.tableWrap}>
-          <table className={styles.table}>
-            <thead>
-              <tr>
-                <th>권한</th>
-                <th>쓰는 곳</th>
-                <th>상태</th>
-              </tr>
-            </thead>
-            <tbody>
-              {REQUIRED_SCOPES.map((r) => (
-                <tr key={r.scope}>
-                  <td>
-                    <code>{r.scope}</code>
-                  </td>
-                  <td>{r.why}</td>
-                  <td>
-                    {has(r.scope) ? (
-                      <span className={styles.okText}>✅ 있음</span>
-                    ) : isChannelScope(r.scope) && graph.canAskScopes ? (
-                      <span className={styles.muted}>⏳ 아직 동의 없음(채널 기능을 처음 쓸 때 묻습니다. 관리자 동의를 해 두면 묻지 않음)</span>
-                    ) : (
-                      <span className={styles.badText}>❌ 없음</span>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-      <p className={styles.muted}>
-        ❌ 없음이 있으면 {entraAppWhere()}에서 위임 권한을 추가하고 &apos;관리자 동의 허용&apos;을 누른 뒤, Teams를 완전히 닫았다 다시 열어 주세요.
-        (예전 SharePoint 웹 파트를 쓰는 경우에만: 그 앱(sppkg)의 권한은 SharePoint 관리 센터 › API 액세스에서 승인합니다.)
-      </p>
+      <AdminScopeTable graph={graph} />
       <h4>🧹 선생님 개인 설정 초기화</h4>
       <p className={styles.muted}>앱이 이상하게 동작한다는 선생님이 있으면 그 계정의 개인 설정 파일만 지웁니다(보고서·엑셀은 그대로).</p>
       <div style={{ display: 'flex', gap: 6, maxWidth: 460 }}>
@@ -1998,3 +1945,6 @@ function NewYearArea(props: IProps & { initialPart?: string }): React.ReactEleme
     </>
   );
 }
+
+/** 동작 시험용: 탭을 가짜 props로 그려 본다(R12C-13. 화면에는 쓰지 않음) */
+export const AdminViewParts = { AutoTab };

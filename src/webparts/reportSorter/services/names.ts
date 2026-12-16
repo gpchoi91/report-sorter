@@ -97,6 +97,16 @@ export function nameBase(n: string): string {
 }
 
 /**
+ * 이름 뒤 '과/와'(괄호 이름이면 괄호 앞 이름 끝 받침으로 정함, R15U-6). '박민준(물리)' → '과', '김영수(물리)' → '와'.
+ * 한글이 아니면 '와'(roleGuard josa와 같은 규칙)
+ */
+export function gwaWa(n: string): '과' | '와' {
+  // 보이는 글자 그대로(괄호만 떼고): '가선생님(물리)'은 '님' 뒤라 '과'
+  const c = normName(n).replace(/\([^)]*\)/g, '').trim().slice(-1).charCodeAt(0);
+  return c >= 0xac00 && c <= 0xd7a3 && (c - 0xac00) % 28 > 0 ? '과' : '와';
+}
+
+/**
  * 칸을 사람 덩어리로: 괄호 밖의 쉼표·슬래시·가운뎃점, 그리고 괄호 뒤 공백 + 다음 이름('김영수(국어) 박철수(수학)')에서 나눈다.
  * 괄호 안의 쉼표·슬래시('김영수(국어/문학)')는 나누지 않는다. 전각 괄호는 반각으로 바꾼다.
  */
@@ -709,6 +719,8 @@ export interface IPermCheck {
   why?: DenyWhy;
   /** paren일 때 내 계정에 연결된 괄호 이름 */
   mine?: string;
+  /** cellPermission: 이 판정을 낸 칸 안의 이름(까닭별 안내에 적음, R14U-4) */
+  name?: string;
 }
 
 /**
@@ -750,6 +762,17 @@ export function isMeStrict(entryName: string, me: IMyName, homonyms: string[] = 
 }
 
 /**
+ * 권한용: 이름이 여럿 적힐 수 있는 칸(수업 교사 칸 '김영수, 박민지' 등)이 나인가 — 이름마다 permissionCheck(13회차 g2, R13C-4).
+ * 한 이름이라도 엄격하게 나면 ok. 아니면 읽는 중(loading)을 먼저, 그다음 같은 이름 까닭(homonym·linkOnly·paren·failed), 그 밖은 남(why 없음)
+ */
+export function cellPermission(cell: string, me: IMyName, homonyms: string[] = me.homonyms): IPermCheck {
+  const checks = splitNameCell(cell).map((n): IPermCheck => ({ ...permissionCheck(n, me, homonyms), name: n }));
+  const ok = checks.find((c) => c.ok);
+  if (ok) return ok;
+  return checks.find((c) => c.why === 'loading') || checks.find((c) => !!c.why && c.why !== 'other') || { ok: false };
+}
+
+/**
  * 권한용: 이 이름만 적힌 항목이 같은 이름 때문에 판정할 수 없는가 → 안내(denyMessage).
  * 계정 목록을 읽는 중(loading)과 남의 이름(other)은 안내하지 않는다(읽는 중은 waitsForAccounts로 '확인 중')
  */
@@ -784,7 +807,7 @@ export function denyMessage(c: IPermCheck, entryName: string, what: 'manager' | 
   if (c.why === 'loading') return ACCOUNTS_LOADING_MSG;
   if (c.why === 'failed') return ACCOUNTS_FAILED_DENY_MSG;
   if (c.why === 'paren')
-    return `${where}의 '${nameKey(entryName)}'와 내 계정에 연결된 '${c.mine}'의 괄호가 다릅니다. 같은 분이면 관리자에게 관리 › 같은 이름 선생님에서 '${nameKey(entryName)}'도 내 계정에 연결해 달라고 부탁해 주세요.`;
+    return `${where}의 '${nameKey(entryName)}'${gwaWa(entryName)} 내 계정에 연결된 '${c.mine}'의 괄호가 다릅니다. 같은 분이면 관리자에게 관리 › 같은 이름 선생님에서 '${nameKey(entryName)}'도 내 계정에 연결해 달라고 부탁해 주세요.`;
   if (c.why === 'linkOnly')
     return `관리 › 같은 이름 선생님에 남아 있는 예전 연결 때문에 누구인지 확인하지 못했습니다. 떠난 분의 연결이면 관리자에게 그 연결을 지워 달라고 부탁해 주세요.`;
   if (what === 'homeroom')

@@ -1,6 +1,7 @@
 import { IMailOp } from './exoRunner';
 import { loadManagers, setManager, MANAGER_EXPAND } from './accountSync';
 import { isStatus } from './graph';
+import { isNoStudentGroup, latestNoStudentTeamIds, noStudentGroupText } from './noStudentGroups';
 import { IDirStudent, ISaGroup, ISaPerson, ISaPlan, ISaSku, ISaStudent, SaProfile, SaProfileField, SA_PROFILE_LABEL, classOfGroup, idOfUpn, isStudentUpn, licViaGroupOnly, personMail, profileBody, profileOfDir, renameOrder, skuName, sortSkus, splitKoreanName } from './studentAccounts';
 
 /**
@@ -97,6 +98,8 @@ export interface ISaDeps {
   onProgress?: (done: number, total: number, text: string) => void;
   /** 새 계정이 디렉터리에 퍼질 때까지 기다리는 시간(테스트에서 0) */
   waitMs?: number[];
+  /** 앱을 열 때 읽은 '학생을 넣을 수 없는 팀' id(noStudentTeamIds). 그룹에 넣기 직전에 설정을 다시 읽어 더한다(12회차 g1) */
+  noStudentTeams?: readonly string[];
 }
 
 export interface ISaOptions {
@@ -560,6 +563,8 @@ export async function applySaPlan(deps: ISaDeps, plan: ISaPlan, opts: ISaOptions
 
   // 3) 그룹: 넣기 먼저, 빼기 나중(넣기가 실패한 학생은 옛 반에서 빼지 않음)
   const addFailed: { [uid: string]: boolean } = {};
+  // 학생을 넣을 수 없는 팀(그룹)은 넣기 직전 최신 목록으로 다시 막는다(미리 보기 뒤 관리자가 더했거나 화면을 거치지 않은 계획도, 12회차 g1)
+  const noStudent = items.some((x) => x.kind === 'groupAdd') ? await latestNoStudentTeamIds(deps.noStudentTeams) : [];
   await pool(
     items.filter((x) => x.kind === 'groupAdd'),
     4,
@@ -567,7 +572,10 @@ export async function applySaPlan(deps: ISaDeps, plan: ISaPlan, opts: ISaOptions
       const upn = lower(it.after && it.after.upn);
       const fresh = !it.userId && !!createdId[upn];
       if (!it.userId) setItem(it, { userId: createdId[upn] });
-      if (deps.test) setItem(it, { status: 'simulated' });
+      if (isNoStudentGroup(it.groupId, noStudent)) {
+        setItem(it, { status: 'failed', error: noStudentGroupText(it.label) });
+        if (it.userId) addFailed[it.userId] = true;
+      } else if (deps.test) setItem(it, { status: 'simulated' });
       else if (!it.userId || failedUser[upn]) setItem(it, { status: 'skipped', error: '계정 만들기가 실패해 넣지 않음' });
       else {
         for (let k = 0; ; k++) {
@@ -719,10 +727,18 @@ export async function rollbackSaRun(deps: ISaDeps, at: string, opts: { deleteCre
   };
   const ref = (uid?: string): unknown => ({ '@odata.id': `https://graph.microsoft.com/v1.0/directoryObjects/${uid}` });
   // 그룹 먼저(넣은 것 빼기·뺀 것 넣기). 없는 것을 빼거나 있는 것을 넣으면 이미 된 것으로
+  // 뺀 것을 다시 넣을 때도 학생을 넣을 수 없는 팀(그룹)에는 넣지 않는다(12회차 g1)
+  const noStudent = todo.some((x) => x.kind === 'groupRemove') ? await latestNoStudentTeamIds(deps.noStudentTeams) : [];
   for (const it of todo.filter((x) => x.kind === 'groupAdd' || x.kind === 'groupRemove')) {
     if (!it.userId) {
       Object.assign(it, { status: 'rolledBack' });
       tick(it.label);
+      continue;
+    }
+    if (it.kind === 'groupRemove' && isNoStudentGroup(it.groupId, noStudent)) {
+      Object.assign(it, { status: 'skipped', note: `다시 넣지 않음: ${noStudentGroupText(it.label)}` });
+      tick(it.label);
+      await save();
       continue;
     }
     try {

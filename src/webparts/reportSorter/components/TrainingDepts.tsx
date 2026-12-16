@@ -10,6 +10,7 @@ import { Sheet } from './Sheet';
 import { useConfirm } from './Confirm';
 import { ManagerPicker } from './ManagerPicker';
 import { ICtx } from './TrainingParts';
+import { ExternalLink } from './ExternalLink';
 
 // ================================================================ 부서·담당자(관리자)
 
@@ -138,9 +139,9 @@ export function DeptTab({ ctx }: { ctx: ICtx }): React.ReactElement {
                       {folders[d.id] === undefined ? (
                         <span className={styles.muted}>확인 중…</span>
                       ) : safeUrl(folders[d.id]) ? (
-                        <a className={styles.pillBtn} href={safeUrl(folders[d.id])} target="_blank" rel="noopener noreferrer" title={`${ctx.year}학년도 ${d.name} 연수증 폴더(SharePoint) 열기`}>
+                        <ExternalLink className={styles.pillBtn} href={safeUrl(folders[d.id]) || ''} title={`${ctx.year}학년도 ${d.name} 연수증 폴더(SharePoint) 열기`}>
                           📂 폴더 열기
-                        </a>
+                        </ExternalLink>
                       ) : (
                         <span className={styles.muted} title="이 부서로 연수를 등록하면 폴더가 생깁니다">아직 없음</span>
                       )}

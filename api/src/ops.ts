@@ -546,6 +546,40 @@ function courseOut(c: ICourse, withStudents: boolean): Record<string, unknown> {
 }
 
 /** 피클이 보낸 파일을 앱의 '보고서 올리기'가 읽는 File 모양으로 */
+/**
+ * 보고서 올리기에서 한 번 확인이 필요한 분류(앱 '보고서 올리기'의 노란 글씨와 같음, 12회차 R12C-11·R11C-8).
+ * 학번 없이 짧은 이름으로만 맞았거나(name-weak), 학번이 명단에 없거나(id-unknown), 같은 학번 학생이 둘(id-dup)이면
+ * 다른 학생 반에 들어갈 수 있으니 부르는 쪽이 confirm에 파일 이름을 적었을 때만 올린다
+ */
+export const UPLOAD_CHECK_WHY: Partial<Record<IPlanItem['reason'], string>> = {
+  'name-weak': '이름이 약하게 맞음(학번 없이 2글자 이름이나 짧은 영문 정식 이름으로만 찾음. 흔한 낱말일 수 있음)',
+  'id-unknown': '학번이 학생 명단에 없음(전학생이거나 학번을 잘못 씀)',
+  'id-dup': '학생 명단에 같은 학번 학생이 둘'
+};
+/**
+ * 확인이 필요한 항목을 confirm에 든 것과 아닌 것으로 나눈다. 확인은 항목 하나 단위로만 한다(13회차 R13C-8):
+ *  - 원래 경로(source, zip 안 파일은 'zip 이름 › 안 경로')가 같으면 그 항목만
+ *  - 파일 이름(fileName)은 확인이 필요한 항목 가운데 그 이름이 하나뿐일 때만(zip 여러 폴더에 같은 이름이 있으면 source로 적어야 함)
+ *  - zip 이름이나 폴더 이름만 적은 것은 어느 항목도 확인하지 않는다
+ */
+export function uploadChecks<T extends Pick<IPlanItem, 'fileName' | 'source' | 'reason'>>(
+  items: T[],
+  confirm: string[]
+): { ok: T[]; held: { item: T; why: string; sameName: boolean }[] } {
+  const ok: T[] = [];
+  const held: { item: T; why: string; sameName: boolean }[] = [];
+  const want = confirm.map((c) => String(c || '').trim()).filter((c) => !!c);
+  const needs = items.filter((i) => !!UPLOAD_CHECK_WHY[i.reason]);
+  const nameCount = (n: string): number => needs.filter((i) => i.fileName === n).length;
+  items.forEach((i) => {
+    const why = UPLOAD_CHECK_WHY[i.reason];
+    const sameName = nameCount(i.fileName) > 1;
+    if (!why || want.indexOf(i.source) >= 0 || (!sameName && want.indexOf(i.fileName) >= 0)) ok.push(i);
+    else held.push({ item: i, why, sameName });
+  });
+  return { ok, held };
+}
+
 function asFile(f: IGotFile): File {
   return { name: f.name, size: f.data.byteLength, type: '', relPath: f.path, arrayBuffer: async () => f.data } as unknown as File;
 }
@@ -1494,7 +1528,7 @@ export const OPS: IOp[] = [
   },
   {
     name: 'report-upload',
-    summary: '보고서 올리기: 학생 보고서 파일을 반 폴더에 나눠 저장하고 참여기록에 적은 뒤 담임께 알림(앱과 같음). preview=true면 저장하지 않고 나눌 반만 보여 줌',
+    summary: '보고서 올리기: 학생 보고서 파일을 반 폴더에 나눠 저장하고 참여기록에 적은 뒤 담임께 알림(앱과 같음). preview=true면 저장하지 않고 나눌 반만 보여 줌. 이름이 약하게 맞은 파일 등(check)은 confirm에 적어야 올림',
     level: 'teacher',
     feature: 'upload',
     write: true,
@@ -1502,7 +1536,12 @@ export const OPS: IOp[] = [
     params: {
       activity: { type: 'string', desc: '활동명(반 폴더 안 폴더 이름)', required: true },
       files: { type: 'array', items: 'file', desc: '[{ name: "1학년 4반/30415 홍길동.hwp", base64: "..." }] 파일 하나 10MB, 모두 15MB, 20개까지. zip·엑셀(반별로 나눔)도 됨', required: true },
-      preview: { type: 'boolean', desc: '저장하지 않고 어느 반·학생으로 나뉘는지만' },
+      preview: { type: 'boolean', desc: '저장하지 않고 어느 반·학생으로 나뉘는지만. 한 번 확인할 파일은 check에 나옴' },
+      confirm: {
+        type: 'array',
+        items: 'string',
+        desc: '확인한 파일(preview의 check[].confirmAs: 보통 파일 이름, 같은 이름이 여럿이면 zip 안 경로). 이름이 약하게 맞았거나 학번이 명단에 없거나 겹친 파일은 여기 적은 것만 올림(앱에서 노란 글씨를 보고 고르는 것과 같음). zip 이름만 적으면 아무 파일도 확인되지 않음'
+      },
       year: { type: 'integer', desc: '학년도(기본 올해)' },
       description: { type: 'string', desc: '활동 설명(참여기록에 적음)' },
       areas: { type: 'array', items: 'string', desc: '생기부 영역(자율, 진로, 행동특성 및 특이사항)' },
@@ -1522,15 +1561,31 @@ export const OPS: IOp[] = [
       const files = decodeFiles(a);
       const plan = await buildPlan(files.map(asFile), ctx.data.students);
       const hasHr = (i: IPlanItem): boolean => !!i.grade && !!i.cls && ctx.data.homerooms.some((h) => h.grade === i.grade && h.cls === i.cls);
-      const ready = plan.items.filter(hasHr);
+      const placed = plan.items.filter(hasHr);
       const skipped = plan.items.filter((i) => !hasHr(i)).map((i) => ({ file: i.fileName, why: !i.grade || !i.cls ? '반을 알 수 없음' : '담임 명단에 없는 반' }));
+      // 약하게 맞은 것 등은 확인(confirm)한 것만 올린다(R12C-11). 미리보기에는 check로 알린다
+      const checks = uploadChecks(placed, list(a, 'confirm'));
+      const stuText = (s: IPlanItem['students'][number]): string => `${toStudentId(s)} ${(s as IStudent).name || ''}`.trim();
+      // confirm에 적을 값(confirmAs): 이름이 겹치지 않으면 파일 이름, 겹치면(zip 안 여러 폴더 등) 원래 경로(R13C-8)
+      const check = checks.held.map((h) => ({
+        file: h.item.fileName,
+        ...(h.item.source !== h.item.fileName ? { source: h.item.source } : {}),
+        confirmAs: h.sameName ? h.item.source : h.item.fileName,
+        class: `${h.item.grade}-${h.item.cls}`,
+        students: h.item.students.map(stuText),
+        why: h.why
+      }));
+      const isPreview = bool(a, 'preview', false);
+      const ready = isPreview ? placed : checks.ok;
+      if (!isPreview)
+        check.forEach((c) => skipped.push({ file: c.file, why: `확인 필요: ${c.why}. 학생이 맞으면 confirm에 '${c.confirmAs}'를 넣어 다시 보내 주세요` }));
       const byClass = new Map<string, { class: string; files: number; students: string[] }>();
       ready.forEach((i) => {
         const k = `${i.grade}-${i.cls}`;
         const g = byClass.get(k) || { class: k, files: 0, students: [] };
         g.files++;
         i.students.forEach((s) => {
-          const t = `${toStudentId(s)} ${(s as IStudent).name || ''}`.trim();
+          const t = stuText(s);
           if (g.students.indexOf(t) < 0) g.students.push(t);
         });
         byClass.set(k, g);
@@ -1541,8 +1596,14 @@ export const OPS: IOp[] = [
           ? { yearNote: `${year}학년도를 골랐습니다. 반 나누기는 지금 명단(${thisYear}학년도)의 반·담임·학번으로 하니 학년이 바뀐 학생은 다른 반으로 갈 수 있습니다. preview로 반을 꼭 확인하세요.` }
           : {};
       const planOut = { classes: Array.from(byClass.values()), ...(skipped.length ? { skipped } : {}), ...(plan.warnings && plan.warnings.length ? { warnings: plan.warnings } : {}), ...yearNote };
-      if (bool(a, 'preview', false)) return { preview: true, activity, year, ...planOut };
-      if (!ready.length) throw new ApiError(400, '반을 정할 수 있는 파일이 없습니다. 파일 이름에 학번이나 학생 이름을 넣거나, 반 이름 폴더 경로를 name에 적어 주세요.');
+      if (isPreview) return { preview: true, activity, year, ...planOut, ...(check.length ? { check, checkNote: '이 파일은 학생이 맞는지 확인한 뒤 confirm에 check[].confirmAs(파일 하나를 가리키는 이름)를 넣어야 올라갑니다. zip 이름만 넣으면 확인되지 않습니다.' } : {}) };
+      if (!ready.length)
+        throw new ApiError(
+          400,
+          check.length
+            ? `올릴 파일이 없습니다. 확인이 필요한 파일 ${check.length}개(${check.map((c) => c.confirmAs).slice(0, 5).join(', ')})는 학생이 맞으면 confirm에 그 이름을 넣어 다시 보내 주세요.`
+            : '반을 정할 수 있는 파일이 없습니다. 파일 이름에 학번이나 학생 이름을 넣거나, 반 이름 폴더 경로를 name에 적어 주세요.'
+        );
       const areas = list(a, 'areas').filter((x) => RECORD_AREAS.indexOf(x) >= 0);
       const meta: IActivityMeta = { description: str(a, 'description') || undefined, areas: areas.length ? areas : undefined, remark: str(a, 'remark') || undefined };
       const log: string[] = [];

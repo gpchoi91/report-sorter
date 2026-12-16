@@ -79,6 +79,7 @@ import { isoDate } from '../services/dates';
 import { ITeacher, loadTeacherList, teacherSource } from '../services/teachers';
 import { IEnrollRecipient, enrollChatHtml, enrollRecipients, enrollSendConfirm, enrollSharedShown } from '../services/enrollNotify';
 import { HOMONYM_GUIDE, HOMONYM_SHARED_MSG, HOMONYM_TAG, appHomonyms, homonymLinks, sameName } from '../services/names';
+import { ExternalLink } from './ExternalLink';
 
 interface IProps {
   data: IAppData;
@@ -996,9 +997,9 @@ function InputTab(
   return (
     <div>
       <div className={styles.ccSummary} style={{ marginTop: 0 }}>
-        <a className={styles.folderBtn} href={book.webUrl} target="_blank" rel="noreferrer">
+        <ExternalLink className={styles.folderBtn} href={book.webUrl}>
           📄 학적변동 엑셀 열기
-        </a>
+        </ExternalLink>
         <span className={styles.muted}>기록하는 시트:</span>
         <Dropdown
           selectedKey={sheetPick}

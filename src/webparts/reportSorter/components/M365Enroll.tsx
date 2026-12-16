@@ -12,7 +12,6 @@ import { useConfirm } from './Confirm';
 import { DetailText } from './ViewBoundary';
 import { readJson } from '../services/store';
 import { ITaskConfig, TASK_FILE } from '../services/graphRunner';
-import { auStudentRe } from '../services/auWant';
 import { clearEnrollTodoCache } from './EnrollTodoBox';
 import { classOfGroupName, idOfUpn, isStudentUpn, skuName, splitKoreanName } from '../services/studentAccounts';
 import { checkPassword } from '../services/classPassword';
@@ -69,6 +68,8 @@ import { ClubInput, clubPlaceText, useClubDir } from './ClubInput';
 import { cleanClubs } from '../services/clubEdit';
 import { clubSaveCountText, clubSaveCounts, clubSaveText, clubSaveTone, editClubs } from '../services/myClassStore';
 import { clubRosterOf } from '../services/clubRoster';
+import { isNoStudentGroup, studentGroupBlock, studentUpnRe } from '../services/noStudentGroups';
+import { ExternalButton } from './ExternalLink';
 
 type Prefill = Omit<IChangePreset, 'n'>;
 
@@ -169,7 +170,7 @@ export function EnrollTab(p: IProps): React.ReactElement {
   };
   /** 막은 날을 표시 파일에 남기지 못함(쓰기 권한 없음·저장 실패) */
   const [blockSaveErr, setBlockSaveErr] = React.useState(false);
-  // 실행기 설정의 학생 계정 모양(별칭을 믿는 기준을 실행기와 같게). 못 읽으면 기본 모양
+  // 실행기와 같은 학생 계정 판정(앱 모양 + 실행기 설정이 더한 모양, R15C-7). 설정을 못 읽으면 앱 모양만
   const [studentPattern, setStudentPattern] = React.useState<string | undefined>();
   React.useEffect(() => {
     let live = true;
@@ -180,8 +181,9 @@ export function EnrollTab(p: IProps): React.ReactElement {
       live = false;
     };
   }, [graph, app.settingsLoc]);
+  // 앱의 학생 판정 한 곳(noStudentGroups.studentUpnRe, R16C-6)
   const isStudentAlias = React.useMemo(() => {
-    const re = auStudentRe(studentPattern);
+    const re = studentUpnRe(studentPattern);
     return (upn: string): boolean => re.test(String(upn || '').trim().toLowerCase());
   }, [studentPattern]);
   const [marksErr, setMarksErr] = React.useState<string | undefined>();
@@ -411,10 +413,11 @@ export function EnrollTab(p: IProps): React.ReactElement {
   const skuNow = sku !== undefined ? sku : defSku || '';
   /** 반 그룹 말고 더 넣을 그룹(2.3.4): 고르기 전에는 학생 라이선스를 주는 그룹 */
   const [grp, setGrp] = React.useState<string[] | undefined>();
-  const licGroups = React.useMemo(() => licenseGroupsFor(data.groups, skuNow), [data.groups, skuNow]);
+  const licGroups = React.useMemo(() => licenseGroupsFor(data.groups, skuNow, data.noStudentTeams || []), [data.groups, skuNow, data.noStudentTeams]);
   const grpNow = grp !== undefined ? grp : licGroups.map((g) => g.id);
   // 계정 바꾸기의 '넣을 그룹'과 같은 목록(메일 그룹은 만든 뒤 메일 그룹 실행기·명령으로 넣음)
-  const extraGroups = React.useMemo(() => data.groups.filter((g) => !g.membershipRule), [data.groups]);
+  // 학생 계정이라 학생을 넣을 수 없는 팀(학교 전체 팀 등)은 고를 수 없게 뺀다(메일 그룹 등 다른 그룹은 그대로, 12회차 g1)
+  const extraGroups = React.useMemo(() => data.groups.filter((g) => !g.membershipRule && !isNoStudentGroup(g.id, data.noStudentTeams)), [data.groups, data.noStudentTeams]);
   const isMailId = (id: string): boolean => !!data.groupMap[id] && isMailOnlyGroup(data.groupMap[id]);
   /** 만든 뒤 넣을 메일 그룹(만든 계정·그룹) */
   const [mailAfter, setMailAfter] = React.useState<{ upn: string; name: string; groups: ICGroup[] } | undefined>();
@@ -483,10 +486,11 @@ export function EnrollTab(p: IProps): React.ReactElement {
     surname: val(x).surname,
     givenName: val(x).givenName
   });
-  const probs = newUserProblems(chosen.map(asNew), { ...opts(''), groups: grpNow.filter((x) => !isMailId(x)) }, data.users, data.skus, data.groupMap);
+  const probs = newUserProblems(chosen.map(asNew), { ...opts(''), groups: grpNow.filter((x) => !isMailId(x)) }, data.users, data.skus, data.groupMap, data.noStudentTeams);
   const groupErr = (x: IEaItem): string | undefined => {
     const g = val(x).groupId ? data.groupMap[val(x).groupId] : undefined;
-    return g && !isMailOnlyGroup(g) ? groupBlockReason(g) : undefined;
+    // 학생 계정이라 학생을 넣을 수 없는 팀(그룹)도 막는다(12회차 g1)
+    return g ? studentGroupBlock(g, data.noStudentTeams) || (!isMailOnlyGroup(g) ? groupBlockReason(g) : undefined) : undefined;
   };
   const pwEmpty = pwMode !== 'random' && !pwValue;
   const shownAll = probs.all.filter((m) => !(pwEmpty && m === checkPassword('')));
@@ -1360,7 +1364,7 @@ function MailGroupGuide(p: {
             else setCopied(false);
           }}
         />
-        <DefaultButton text="관리 센터 열기 ↗" href="https://admin.microsoft.com/#/users" target="_blank" />
+        <ExternalButton text="관리 센터 열기 ↗" href="https://admin.microsoft.com/#/users" />
         <PrimaryButton text={p.busy ? '확인하는 중…' : '넣었는지 다시 확인'} disabled={p.busy} onClick={p.onRecheck} />
       </div>
       {copied === false && <div className={styles.mcErr}>복사하지 못했습니다. 주소를 직접 골라 복사해 주세요: {p.upn}</div>}

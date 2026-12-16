@@ -1,9 +1,53 @@
-import { Graph, IDriveItem, getAllPages } from './graph';
+import { Graph, GraphError, IDriveItem, getAllPages, isStatus } from './graph';
 import { IAppConfig } from './config';
-import { DutyReminders, IRemindFields, ensureRemindColumns } from './dutyRemind';
+import {
+  CLAIM_FRESH_MIN,
+  CLAIM_MARK,
+  CancelResult,
+  DutyReminders,
+  IRemindFields,
+  IRowExpect,
+  claimFreeAt,
+  claimUntilLabel,
+  claimedItem,
+  ensureRemindColumns,
+  freshClaim,
+  ifMatchCall,
+  outcomeUnknown,
+  pauseBeforeReread,
+  sameEtag,
+  stuckItem
+} from './dutyRemind';
+import { isoDate } from './dates';
 import { IBannerImage, IChannelRef, PostResult, postToChannel } from './enrollment';
 import { attachmentId } from './teachers';
 import { IExamPerson, isExamTitle } from './examProctor';
+
+/** 결과를 모르게 끝난 받는 곳에서 채널 게시를 가리키는 값(R18C-1) */
+export const EXAM_CHANNEL_KEY = 'channel';
+
+/** 이 화면에서 지금 보내기(게시)는 확실히 됐고 옛 예약 정리만 못 한 받는 곳 */
+export interface IExamSentUntidy {
+  /** 메일(소문자) 또는 EXAM_CHANNEL_KEY */
+  to: string;
+  /** 보낸 때(서버 ms) */
+  at: number;
+}
+
+/** 이 화면에서 결과를 모르게 끝난 받는 곳 하나(R18C-1) */
+export interface IExamUnsure {
+  /** 메일(소문자) 또는 EXAM_CHANNEL_KEY */
+  to: string;
+  /** 결과를 모르게 끝난 때(서버 ms). 이때부터 CLAIM_FRESH_MIN분 동안 건너뜀 */
+  at: number;
+  /** 지금 보내기(게시)였는지, 시험 날 아침 예약이었는지(다시 누를 때 할 일 안내가 다름, R18U-3) */
+  how: 'now' | 'morning';
+  /**
+   * '그대로 두고 새로 더 걸기'로 했는지(R19U-2). 아침 예약이면 이전 예약이 '예약 중'으로 그대로 남아 새 줄과 섞여 보이고,
+   * 다시 걸 때도 같은 방법이어야 남겨 둔 예약을 지우지 않는다
+   */
+  keep?: boolean;
+}
 
 /** 감독배정표를 올릴 채널 파일 폴더 안 하위 폴더 */
 export const EXAM_FOLDER = '감독배정표';
@@ -24,7 +68,40 @@ export interface IExamItem {
   failed?: string;
   /** 실패 횟수(Tries) */
   tries?: number;
+  /** 읽을 때의 판(eTag). 옛 예약을 잡거나 지울 때 If-Match로 건다(R12C-5·R12C-10) */
+  etag?: string;
+  /** 줄을 마지막으로 고친 때(lastModifiedDateTime, ms). 잡힌 줄이 방금 잡힌 것인지(다른 화면이 바꾸는 중) 볼 때 쓴다(R15F-1) */
+  changedAt?: number;
 }
+
+type RawExam = {
+  id: string;
+  eTag?: string;
+  '@odata.etag'?: string;
+  lastModifiedDateTime?: string;
+  fields: { Title?: string; NotifyDate?: string; NotifyTime?: string; ToEmail?: string; Sent?: boolean; Message?: string; SendError?: string; Tries?: number };
+};
+
+const examItem = (it: RawExam): IExamItem => {
+  const etag = it.eTag || it['@odata.etag'];
+  const changed = Date.parse(it.lastModifiedDateTime || '');
+  return {
+    id: it.id,
+    title: it.fields.Title || '',
+    notifyDate: it.fields.NotifyDate || '',
+    to: it.fields.ToEmail || '',
+    sent: !!it.fields.Sent,
+    channel: (it.fields.Title || '').indexOf('감독채널|') === 0,
+    message: it.fields.Message || '',
+    time: it.fields.NotifyTime || undefined,
+    failed: (it.fields.SendError || '').trim() || undefined,
+    tries: Number(it.fields.Tries) || undefined,
+    ...(etag ? { etag } : {}),
+    ...(isNaN(changed) ? {} : { changedAt: changed })
+  };
+};
+
+const EXAM_SELECT = 'Title,NotifyDate,NotifyTime,ToEmail,Sent,Message,SendError,Tries';
 
 /**
  * 시험 감독 예약 알림. 다른 예약 알림과 같은 '예약 알림' 목록·흐름(매일 10분마다)을 쓴다.
@@ -33,6 +110,72 @@ export interface IExamItem {
  */
 export class ExamSender {
   private list: DutyReminders;
+  /** 이 화면이 잡은 옛 예약의 잡은 순간 모습(id → 줄). 되돌릴 때 쓴다(R13C-3) */
+  private held: { [id: string]: IExamItem } = {};
+  /**
+   * 이 화면이 잡았거나(결과 모름 포함) 잡았을 수 있는데 아직 마무리·되돌리기를 확인하지 못한 줄(R16C-2).
+   *  - 'idle': 새 일(act)은 하지 않음(되돌리기만 실패). 다시 보낼 때 '다른 화면이 바꾸는 중'으로 보고 건너뛰지 않는다(새 안내가 한 번 감)
+   *  - 'acted': 새 일을 했는지 모름(보냈는지·걸었는지 모름, R17C-1). 다시 누르면 두 번 갈 수 있어 예전처럼 15분 동안 건너뛴다(잡힌 줄로 막음).
+   *    새 일은 됐고 마무리만 못 한 줄은 'idle'로 둔다(R18C-3: 보낸 것은 확실)
+   */
+  private mine: { [id: string]: 'idle' | 'acted' } = {};
+  /**
+   * 이 화면에서 새 일(지금 보내기·새 예약·채널 게시)의 결과를 모르게 끝난 받는 곳(R18C-1). '날짜|받는 곳' → 그때(서버 ms)·어떤 일.
+   * 잡은 옛 예약이 없어도(그 날 처음 보내기 등) 같은 화면에서 다시 누르면 CLAIM_FRESH_MIN분 동안 건너뛴다(두 번 가지 않게)
+   */
+  private unsure: { [key: string]: IExamUnsure } = {};
+
+  /**
+   * 이 화면에서 지금 보내기(채널 지금 게시)는 확실히 됐는데 옛 예약 정리('보냄' 적기)만 못 한 받는 곳('날짜|받는 곳' → 그때 서버 ms).
+   * 그 옛 예약은 잡힌 채('확인 필요')라 다시 읽어도 보내기 전 줄로 보이지 않는다: 같은 화면에서 다시 누르면 아무것도 막지 않아 두 번 간다.
+   * 이미 보낸 곳이니 이 화면이 열려 있는 동안 그 날은 다시 지금 보내지 않는다(15분이 아니라 그날 그 화면 동안. 시험 날 아침 예약은 다른 안내라 막지 않음, R19C-1)
+   */
+  private sentUntidy: { [key: string]: IExamSentUntidy } = {};
+
+  /** 지금 보내기는 됐고 옛 예약 정리만 못 한 받는 곳을 적는다. to = 메일(대소문자 무시) 또는 EXAM_CHANNEL_KEY, at = 서버 시각(ms) */
+  public markSentUntidy(date: string, to: string, at: number): void {
+    const key = `${date}|${to.toLowerCase()}`;
+    if (!this.sentUntidy[key]) this.sentUntidy[key] = { to: to.toLowerCase(), at };
+  }
+
+  /** 이 날 이 화면에서 이미 지금 보냈고 옛 예약 정리만 못 한 받는 곳(그날 그 화면 동안 다시 보내지 않음) */
+  public sentUntidyOn(date: string): IExamSentUntidy[] {
+    return Object.keys(this.sentUntidy)
+      .filter((k) => k.indexOf(`${date}|`) === 0)
+      .map((k) => this.sentUntidy[k]);
+  }
+
+  /** 결과를 모르게 끝난 받는 곳을 적는다(R18C-1). to = 메일(대소문자 무시) 또는 EXAM_CHANNEL_KEY, at = 서버 시각(ms), keep = 그대로 두고 새로 더 걸기(R19U-2) */
+  public markUnsure(date: string, to: string, at: number, how: 'now' | 'morning', keep?: boolean): void {
+    this.unsure[`${date}|${to.toLowerCase()}`] = { to: to.toLowerCase(), at, how, ...(keep ? { keep: true } : {}) };
+  }
+
+  /** 이 날 결과를 모르게 끝난 지 CLAIM_FRESH_MIN분이 지나지 않은 받는 곳(now = 서버 ms, R18C-1) */
+  public unsureOn(date: string, now: number): IExamUnsure[] {
+    return Object.keys(this.unsure)
+      .filter((k) => k.indexOf(`${date}|`) === 0 && now < this.unsure[k].at + CLAIM_FRESH_MIN * 60000)
+      .map((k) => this.unsure[k]);
+  }
+
+  /** 이 화면이 잡았다 되돌리지 못했는데 새 일은 하지 않은 줄 id(R16C-2·R17C-1): 다시 보낼 때 건너뛰지 않는다 */
+  public ownClaims(): string[] {
+    return Object.keys(this.mine).filter((id) => this.mine[id] === 'idle');
+  }
+
+  /** 이 화면이 잡고 새 일을 했는지 모르는 줄 id(R17C-1·R18C-3): 15분 동안 건너뛴다 */
+  public actedClaims(): string[] {
+    return Object.keys(this.mine).filter((id) => this.mine[id] === 'acted');
+  }
+
+  /** 이 화면이 남긴 잡힌 줄 모두(R17C-2): 기록 화면이 '다른 화면이 바꾸는 중'이 아닌 '확인 필요'로 보이게 넘긴다 */
+  public leftClaims(): string[] {
+    return Object.keys(this.mine);
+  }
+
+  /** 잡은 줄에 새 일을 했는지 모름(R17C-1). replaceOldRows가 act가 결과 모름으로 끝났을 때 표시한다(R18C-3: 성공 뒤 마무리 실패는 표시 안 함) */
+  public markActed(id: string): void {
+    if (this.mine[id]) this.mine[id] = 'acted';
+  }
 
   constructor(private graph: Graph, cfg: IAppConfig) {
     this.list = new DutyReminders(graph, cfg);
@@ -41,28 +184,145 @@ export class ExamSender {
   /** 이 알림 날에 걸린 시험 감독 줄 */
   public async itemsOn(date: string): Promise<IExamItem[]> {
     const { siteId, listId } = await this.list.list();
-    const r = await getAllPages<{
-      id: string;
-      fields: { Title?: string; NotifyDate?: string; NotifyTime?: string; ToEmail?: string; Sent?: boolean; Message?: string; SendError?: string; Tries?: number };
-    }>(
+    const r = await getAllPages<RawExam>(
       this.graph,
-      `/sites/${siteId}/lists/${listId}/items?$expand=fields($select=Title,NotifyDate,NotifyTime,ToEmail,Sent,Message,SendError,Tries)&$filter=fields/NotifyDate eq '${date}'&$top=999`,
+      `/sites/${siteId}/lists/${listId}/items?$expand=fields($select=${EXAM_SELECT})&$filter=fields/NotifyDate eq '${date}'&$top=999`,
       { Prefer: 'HonorNonIndexedQueriesWarningMayFailRandomly' }
     );
-    return r.value
-      .filter((it) => isExamTitle(it.fields.Title))
-      .map((it) => ({
-        id: it.id,
-        title: it.fields.Title || '',
-        notifyDate: it.fields.NotifyDate || '',
-        to: it.fields.ToEmail || '',
-        sent: !!it.fields.Sent,
-        channel: (it.fields.Title || '').indexOf('감독채널|') === 0,
-        message: it.fields.Message || '',
-        time: it.fields.NotifyTime || undefined,
-        failed: (it.fields.SendError || '').trim() || undefined,
-        tries: Number(it.fields.Tries) || undefined
-      }));
+    return r.value.filter((it) => isExamTitle(it.fields.Title)).map(examItem);
+  }
+
+  /** 한 줄 다시 읽기(없으면 undefined) */
+  public async item(id: string): Promise<IExamItem | undefined> {
+    const { siteId, listId } = await this.list.list();
+    try {
+      return examItem(
+        await this.graph.call<RawExam>('GET', `/sites/${siteId}/lists/${listId}/items/${id}?$select=id,eTag,lastModifiedDateTime&$expand=fields($select=${EXAM_SELECT})`)
+      );
+    } catch (e) {
+      if (isStatus(e, 404)) return undefined;
+      throw e;
+    }
+  }
+
+  /**
+   * 옛 예약 잡기(R12C-5): 보냄 = 예 + 못 보냄 = CLAIM_MARK로 바꿔 흐름이 더는 집지 않게 한다. 읽은 판(If-Match)을 건다.
+   * 그사이 흐름이 고쳤으면(412) 다시 읽어, 흐름이 이미 보냈으면 'sent', 3번 실패해 멈췄으면 'stuck'(R18C-2: 안 간 것이라 '먼저 보냄'이 아님),
+   * 지워졌으면 'gone', 다른 화면이 잡고 있으면 'busy'(R14C-1),
+   * 아직 보내기 전이면(실패 한 번 적힘 등) 그 판으로 다시 잡는다.
+   * 결과를 모르는 실패(5xx·끊김·시간 초과, R14C-1)는 잠깐 쉬고 다시 읽어: 판이 그대로면 닿지 않은 것이라 다시 잡고, 판이 바뀌어 잡힌 줄이면
+   * 내가 잡은 것으로 보고 이어 간다. SharePoint가 첫 잡기를 늦게(다시 읽은 뒤) 적용하면 다시 잡기가 412가 되는데(R15C-1), 그때 잡힌 줄을
+   * 남의 잡기('busy')로 읽으면 옛 예약이 잡힌 채 남고 새 예약도 걸리지 않아 알림이 사라진다. 그래서 '내가 썼을 수도 있음'을 다음 바퀴까지
+   * 기억해 그 뒤의 412는 내용으로 판정한다(잡힌 줄이면 내 잡기). 판이 바뀌었는데 잡힌 줄이 아니면 내 늦은 잡기는 더는 적용될 수 없다(판이 다름).
+   * 결과 모름만 이어져 못 잡으면 그 오류를 그대로 던진다(R15C-10: 412 '계속 바뀜'으로 말하지 않게)
+   */
+  public async claim(x: IExamItem): Promise<'ok' | 'sent' | 'gone' | 'busy' | 'stuck'> {
+    const { siteId, listId } = await this.list.list();
+    const path = `/sites/${siteId}/lists/${listId}/items/${x.id}`;
+    let cur: IExamItem = x;
+    /** 앞 바퀴의 잡기가 결과를 모르게 끝나 늦게 적용됐을 수 있음(R15C-1) */
+    let mayHave = false;
+    let lastUnknown: unknown;
+    for (let i = 0; i < 3; i++) {
+      let unknown: unknown;
+      try {
+        await ifMatchCall(this.graph, path, cur.etag, (h, o) =>
+          this.graph.call('PATCH', `${path}/fields`, { Sent: true, SendError: CLAIM_MARK }, h, undefined, undefined, o)
+        );
+        // 잡은 순간의 실패 표시·횟수(R13C-3): 되돌릴 때 처음 읽은 값이 아니라 이 값으로(그사이 흐름이 올린 실패 횟수를 잃지 않게)
+        this.held[x.id] = cur;
+        this.mine[x.id] = 'idle';
+        return 'ok';
+      } catch (e) {
+        if (isStatus(e, 404)) return 'gone';
+        if (cur.etag && outcomeUnknown(e)) {
+          unknown = e;
+          mayHave = true;
+        } else if (!isStatus(e, 412)) throw e;
+      }
+      lastUnknown = unknown;
+      if (unknown) await pauseBeforeReread();
+      let again: IExamItem | undefined;
+      try {
+        again = await this.item(x.id);
+      } catch (e) {
+        throw this.maybeClaimed(x, cur, mayHave, unknown || e);
+      }
+      if (!again) return 'gone';
+      // 결과를 모르는데 판이 그대로: 아직 닿지 않았다(늦게 닿을 수도 있어 mayHave는 그대로 둔다)
+      if (unknown && sameEtag(again.etag, cur.etag)) continue;
+      lastUnknown = undefined;
+      if (claimedItem(again)) {
+        if (mayHave) {
+          // 늦게 적용된 내 잡기(R15C-1). 다른 화면의 잡기와 몇 초 안에 겹친 경우는 가리지 못한다(같은 표시)
+          this.held[x.id] = cur;
+          this.mine[x.id] = 'idle';
+          return 'ok';
+        }
+        return 'busy';
+      }
+      // 흐름이 3번 실패해 멈춘 줄(보냄 = 예 + 실패 표시, R18C-2)은 보낸 것이 아니다: '먼저 보냄'으로 세지 않게 따로 알린다(잡지는 않음)
+      if (stuckItem(again)) return 'stuck';
+      if (again.sent) return 'sent';
+      // 판이 바뀌었고 잡힌 줄이 아니다: 앞의 잡기(옛 판)는 더는 적용될 수 없다
+      mayHave = false;
+      cur = again;
+    }
+    if (lastUnknown) throw this.maybeClaimed(x, cur, mayHave, lastUnknown);
+    throw new GraphError(412, '그사이 옛 예약이 계속 바뀌어 잡지 못했습니다.');
+  }
+
+  /**
+   * 잡기가 결과를 모르는 채 끝남(R16C-2): 서버가 늦게 적용하면 옛 예약이 잡힌 채(흐름이 보내지 않음) 남는다. 오류에 표시를 달아
+   * replaceOldRows가 그 줄도 되돌려 보게 하고(release는 아직 잡힌 줄일 때만 되돌림), 되돌릴 때 쓸 잡기 전 모습을 기억한다
+   */
+  private maybeClaimed(x: IExamItem, cur: IExamItem, mayHave: boolean, e: unknown): unknown {
+    if (!mayHave) return e;
+    this.held[x.id] = cur;
+    this.mine[x.id] = 'idle';
+    if (e && typeof e === 'object') (e as IClaimError).mayHaveClaimed = true;
+    return e;
+  }
+
+  /**
+   * 잡은 옛 예약을 원래대로(보냄 = 아니요, 잡은 순간의 실패 표시·횟수, R13C-3).
+   * 먼저 다시 읽어 아직 잡힌 줄(CLAIM_MARK)일 때만 그 판(If-Match)으로 되돌린다: 다른 화면이 그사이 마무리했거나 바꾼 줄은 덮지 않는다.
+   * 이미 없으면 그대로 끝. 되돌리지 못하면 던진다(기록에 '확인 필요'로 남음).
+   * 되돌리기가 412이거나 결과를 모르면(R14C-1) 다시 읽어, 더는 잡힌 줄이 아니면 끝(되돌려졌거나 다른 화면이 마무리함), 아직 잡혀 있으면 다시
+   */
+  public async release(x: IExamItem): Promise<void> {
+    const { siteId, listId } = await this.list.list();
+    const path = `/sites/${siteId}/lists/${listId}/items/${x.id}`;
+    const orig = this.held[x.id] || x;
+    let last: unknown;
+    for (let i = 0; i < 3; i++) {
+      const now = await this.item(x.id);
+      // 없거나, 그사이 다른 화면이 마무리했거나(지움·'보냄') 바꾼 줄(또는 앞 되돌리기가 닿음): 이 화면이 잡은 줄이 아니니 덮지 않는다
+      if (!now || !claimedItem(now)) {
+        delete this.held[x.id];
+        delete this.mine[x.id];
+        return;
+      }
+      try {
+        await ifMatchCall(this.graph, path, now.etag, (h, o) =>
+          this.graph.call('PATCH', `${path}/fields`, { Sent: false, SendError: orig.failed || '', Tries: orig.tries || 0 }, h, undefined, undefined, o)
+        );
+        delete this.held[x.id];
+        delete this.mine[x.id];
+        return;
+      } catch (e) {
+        if (isStatus(e, 404)) {
+          delete this.held[x.id];
+          delete this.mine[x.id];
+          return;
+        }
+        if (!now.etag || !(isStatus(e, 412) || outcomeUnknown(e))) throw e;
+        last = e;
+        // 늦게 적용될 수 있으니 잠깐 쉬고 다시 읽는다(R15C-1). 되돌려졌으면 다음 바퀴에서 잡힌 줄이 아니라 끝
+        if (outcomeUnknown(e)) await pauseBeforeReread();
+      }
+    }
+    throw last;
   }
 
   /**
@@ -87,8 +347,67 @@ export class ExamSender {
     await ensureRemindColumns(this.graph, siteId, listId);
   }
 
-  public remove(id: string): Promise<void> {
-    return this.list.remove(id);
+  /** 지우기. etag를 주면 If-Match로 걸어 그사이 흐름이 보낸 줄(412)은 지우지 않고 false(R12C-10) */
+  public async remove(id: string, etag?: string): Promise<boolean> {
+    const done = await this.list.remove(id, etag);
+    if (done) delete this.mine[id];
+    return done;
+  }
+
+  /**
+   * 보내기 전 옛 예약 취소(R13C-1): 412면 다시 읽어 보냈으면 'sent', 아직 안 갔고 내용(expect)이 그대로면 새 판으로 다시 지우고,
+   * 못 지우면 까닭('changed'·'busy'·'unread', R14C-2·R15U-5)
+   */
+  public cancel(id: string, etag?: string, expect?: IRowExpect): Promise<CancelResult> {
+    return this.list.cancel(id, etag, expect);
+  }
+
+  /**
+   * '지금 바로 보내기'로 방금 보낸 분의, 흐름이 3번 실패해 멈춘 옛 예약을 '보냄'으로 바꾼다(R11C-6).
+   * 보낸 시각(SentAt)에 지금을 적고 실패 표시·횟수를 지운다. SentAt 열이 없는 목록(400)이면 실패 표시·횟수만 지운다(보낸 시각 기록 없음으로 보임).
+   * etag를 주면 If-Match로 걸어 읽은 뒤 바뀐 줄(412)은 건드리지 않고 false(R12C-10).
+   * 결과를 모르면(R14C-1) 잠깐 쉬고 다시 읽어 판이 그대로면 한 번 더. 그 뒤 412가 나도 앞 쓰기가 늦게 적용됐을 수 있어(R15C-1) 다시 읽어
+   * '보냄'(실패 표시 없음)이면 내가 적은 것으로 true.
+   * message를 주면 메시지 칸도 그때 간 새 안내로 바꾼다(R17U-5: 기록의 '메시지 보기'가 가지 않은 옛 내용을 보이지 않게)
+   */
+  public async markSentNow(id: string, now: Date = new Date(), etag?: string, message?: string): Promise<boolean> {
+    const { siteId, listId } = await this.list.list();
+    const item = `/sites/${siteId}/lists/${listId}/items/${id}`;
+    const p = (n: number): string => (n < 10 ? `0${n}` : String(n));
+    const at = `${isoDate(now)} ${p(now.getHours())}:${p(now.getMinutes())}`;
+    const msg: Record<string, unknown> = typeof message === 'string' ? { Message: message } : {};
+    const patch = (body: Record<string, unknown>): Promise<unknown> =>
+      ifMatchCall(this.graph, item, etag, (h, o) => this.graph.call('PATCH', `${item}/fields`, { ...body, ...msg }, h, undefined, undefined, o));
+    /** 앞 쓰기가 결과를 모르게 끝남(R15C-1) */
+    let mayHave = false;
+    const mine = (cur: IExamItem): boolean => cur.sent && !cur.failed;
+    for (let i = 0; ; i++) {
+      try {
+        try {
+          await patch({ SentAt: at, SendError: '', Tries: 0, Sent: true });
+        } catch (e) {
+          if (!isStatus(e, 400)) throw e;
+          await patch({ SendError: '', Tries: 0, Sent: true });
+        }
+        delete this.mine[id];
+        return true;
+      } catch (e) {
+        if (etag && isStatus(e, 412)) {
+          if (!mayHave) return false;
+          const cur = await this.item(id).catch(() => undefined);
+          return !!cur && mine(cur);
+        }
+        // 결과를 모르는 실패(R14C-1): 다시 읽어 판이 그대로면 닿지 않은 것이라 한 번 더, '보냄'(실패 표시 없음)이면 내가 적은 것
+        if (!etag || !outcomeUnknown(e) || i >= 2) throw e;
+        mayHave = true;
+        await pauseBeforeReread();
+        const cur = await this.item(id).catch(() => null);
+        if (cur === null) throw e;
+        if (!cur) return false;
+        if (sameEtag(cur.etag, etag)) continue;
+        return mine(cur);
+      }
+    }
   }
 
   /**
@@ -152,6 +471,282 @@ export class ExamSender {
     const id = attachmentId(file.eTag);
     return postToChannel(this.graph, ch, html, { ...opts, files: id ? [{ id, url: file.webUrl, name: file.name }] : [] });
   }
+}
+
+/**
+ * '지금 바로 보내기'로 방금 받은 분(sentEmails)·채널(channel)의, 흐름이 3번 실패해 멈춘 옛 예약(R11C-6).
+ * 지금 보내기는 예약 목록에 줄을 만들지 않아, 그대로 두면 기록 화면의 '다시 보내기'가 같은 안내를 한 번 더 보낸다
+ */
+export function stuckSentNow(items: IExamItem[], sentEmails: string[], channel: boolean): IExamItem[] {
+  const mails = sentEmails.map((m) => m.toLowerCase());
+  return items.filter((x) => stuckItem(x) && (x.channel ? channel : mails.indexOf((x.to || '').toLowerCase()) >= 0));
+}
+
+/**
+ * 새 예약 걸기가 결과를 모르게 끝난 뒤(시간 초과 등) 다시 읽은 이 날 줄(items)에 새 줄이 걸렸는지(R13C-3·R14C-3).
+ * 처음 읽은 줄(knownIds)이 아닌 같은 제목·받는 곳 줄이면 걸린 것이다. 그사이 자동 보내기가 그 새 줄을 이미 보냈어도 걸린 것으로 본다
+ * ('안 걸림'으로 보면 잡은 옛 예약을 되돌려 옛 예약도 가서 두 번 감)
+ */
+export function madeNewRow(items: IExamItem[], knownIds: string[], title: string, to: string): boolean {
+  return items.some((y) => knownIds.indexOf(y.id) < 0 && y.title === title && y.to.toLowerCase() === to.toLowerCase());
+}
+
+/** 옛 예약 줄을 누구 것인지 이름으로(R14U-7: 결과 경고에 이름을 붙여 받는 분께 확인할 수 있게). 모르면 이메일, 채널은 '채널 게시' */
+export function examRowWho(x: Pick<IExamItem, 'channel' | 'to'>, teachers: { name: string; email: string }[] | undefined): string {
+  if (x.channel) return '채널 게시';
+  const t = (teachers || []).find((y) => y.email.toLowerCase() === (x.to || '').toLowerCase());
+  return t ? t.name : x.to;
+}
+
+/** 잡기 오류 표시(R16C-2): 결과를 모르는 잡기가 늦게 적용됐을 수 있음 */
+export interface IClaimError {
+  mayHaveClaimed?: boolean;
+}
+
+/** 이 잡기 오류 뒤 옛 예약이 잡혀 있을 수 있는지(R16C-2) */
+export function mayHaveClaimed(e: unknown): boolean {
+  return !!e && typeof e === 'object' && !!(e as IClaimError).mayHaveClaimed;
+}
+
+/** 옛 예약 바꾸기에 쓰는 저장소 부분(시험에서 가짜로 바꿔 넣음). markActed는 없어도 됨(R17C-1) */
+export type IOldRows = Pick<ExamSender, 'claim' | 'release' | 'remove' | 'markSentNow'> & Partial<Pick<ExamSender, 'markActed'>>;
+
+/** replaceOldRows 덧붙임(R17F-1·R17U-5) */
+export interface IReplaceOpts {
+  /**
+   * 잡기 전에 흐름이 옛 예약 하나를 이미 보내(raced) 새 일을 하지 않을 때, 이미 잡은 다른 옛 예약을 지울지(true) 되돌릴지(false).
+   * 주지 않으면 done === 'delete'. 지금 보내기 + 지우고 새로 걸기는 마무리는 'sent'지만 raced 때는 사용자가 고른 대로 지운다(R17F-1)
+   */
+  racedDrop?: boolean;
+  /** done = 'sent'일 때 옛 예약의 메시지 칸에 적을, 이번에 간 새 안내(R17U-5) */
+  sentMessage?: string;
+}
+
+export interface IReplaceOutcome {
+  /** 새 일(act)을 했고 옛 예약을 마무리함 */
+  ok: boolean;
+  /** act·잡기 실패 까닭 */
+  error?: unknown;
+  /** 잡기 전에 흐름이 옛 예약을 이미 보냄: 두 번 가지 않게 act를 하지 않았다 */
+  raced: number;
+  /**
+   * 다른 화면이 같은 옛 예약을 바꾸는 중(잡힌 줄, R14C-1): 두 번 가지 않게 act를 하지 않았다. 그 화면이 마무리하거나 되돌린다.
+   * 그 화면이 멈추면 기록에 '확인 필요'로 남는다
+   */
+  busy?: number;
+  /**
+   * 확인 창을 보는 사이 다른 화면이 같은 옛 예약을 바꿔 끝냄(R16C-1·R16F-1): 잡으려던 옛 예약이 없어지고 같은 분·채널의 새 줄이 생겼다.
+   * 두 번 가지 않게 act를 하지 않았다(그 화면의 새 안내가 감)
+   */
+  otherNew?: number;
+  /**
+   * act는 했는데(확실히 감·걸림) 잡은 옛 예약을 지우거나 '보냄'으로 못 적음(기록에 '확인 필요'로 남고 다시 보내기에서 빠짐).
+   * 보낸 것은 확실하니 같은 화면에서 다시 눌러도 '보냈는지 모름'으로 막지 않는다(R18C-3)
+   */
+  unfinished: number;
+  /**
+   * 잡으려던 옛 예약이 그사이 흐름의 3번째 실패로 멈춘 줄(R18C-2). 보낸 것이 아니라 raced로 세지 않고 act를 이어 간다.
+   * 부른 쪽이 지금 보내기면 그 줄을 '보냄'으로 바꾸고(다시 보내기로 두 번 가지 않게), 아침 예약이면 그대로 둔다
+   */
+  stuck?: IExamItem[];
+  /** act가 실패했는데 잡은 옛 예약을 되돌리지 못함(기록에 '확인 필요'로 남음) */
+  unreleased: number;
+  /**
+   * act가 시간 초과·연결 끊김·서버 오류로 실패해 실제로 됐는지 알 수 없음(R13C-3). 잡은 옛 예약은 되돌리지 않고
+   * '확인 필요'로 둔다(되돌리면 이미 간 새 일과 옛 예약이 두 번 갈 수 있음). verify로 확인되면 이 값은 없다
+   */
+  unknownAct?: boolean;
+  /** 그때 '확인 필요'로 남긴 옛 예약 수 */
+  unknown: number;
+}
+
+/** 요청이 서버에 닿아 실제로 됐는지 알 수 없는 실패(시간 초과·연결 끊김·5xx, R13C-3). dutyRemind로 옮김(R14C-1, 판을 건 쓰기도 씀) */
+export { outcomeUnknown };
+
+/**
+ * 옛 예약을 새 일로 바꾼다(R12C-5): ① 옛 예약을 잡고(보냄 = 예 + '앱이 바꾸는 중', 흐름이 더는 집지 않음) ② 새 일(act: 새 예약 걸기·지금 보내기)
+ * ③ 잡은 옛 예약을 지우거나(done = 'delete', 바꿔 걸기) '보냄'으로 적는다(done = 'sent', 지금 보내기가 그 예약을 대신함).
+ *  - act가 실패하면 잡은 옛 예약을 원래대로 되돌린다(예약을 잃지 않게). 시간 초과처럼 됐는지 모르는 실패면 verify로 확인하고,
+ *    알 수 없으면 되돌리지 않고 '확인 필요'로 둔다(R13C-3: 두 번 가지 않게)
+ *  - 잡기 전에 흐름이 옛 예약을 이미 보냈으면(raced) act를 하지 않는다(두 번 가지 않게). 잡은 다른 줄은 opts.racedDrop(기본: 바꿔 걸기)이면
+ *    지우고, 아니면 되돌린다. 흐름이 3번 실패해 멈춘 줄은 보낸 것이 아니라 raced가 아니다(stuck, R18C-2)
+ *  - 잡기가 실패하면 act를 하지 않고 잡은 줄을 되돌린다(옛 예약 그대로)
+ * 흐름은 판(If-Match)을 보지 않아, 흐름이 목록을 읽은 바로 뒤 보내는 몇 초 사이는 막을 수 없다
+ */
+export async function replaceOldRows(
+  s: IOldRows,
+  rows: IExamItem[],
+  act: () => Promise<void>,
+  done: 'delete' | 'sent',
+  now: Date = new Date(),
+  verify?: () => Promise<boolean | undefined>,
+  /**
+   * 잡으려던 옛 예약이 없을 때(404 'gone') 그사이 다른 화면이 그 분·채널에 새 줄을 걸었는지(R16C-1·R16F-1: 같은 제목·받는 곳의, 처음 읽은
+   * 줄이 아닌 줄). true면 act를 하지 않는다. 주지 않거나 false면 예전처럼(사용자가 기록에서 지운 경우 등) 이어 간다
+   */
+  gone?: (x: IExamItem) => Promise<boolean>,
+  opts: IReplaceOpts = {}
+): Promise<IReplaceOutcome> {
+  const out: IReplaceOutcome = { ok: false, raced: 0, unfinished: 0, unreleased: 0, unknown: 0 };
+  const held: IExamItem[] = [];
+  /**
+   * 잡은 줄에 새 일을 했는지 모름(R17C-1: 같은 화면에서 다시 눌러도 15분 동안 건너뛰게). act가 된 뒤 마무리만 못 한 줄(unfinished)은
+   * 표시하지 않는다(R18C-3: 보낸 것은 확실 — 'idle'로 남아 기록에 '확인 필요'. 아침 예약은 다시 누르면 새 예약 한 벌로 이어 가고,
+   * 지금 보낸 곳은 runExamSend가 markSentUntidy로 기억해 같은 화면에서 그날 다시 보내지 않음)
+   */
+  const acted = (): void => held.forEach((x) => s.markActed && s.markActed(x.id));
+  const undo = async (drop: boolean): Promise<void> => {
+    for (const x of held) {
+      try {
+        if (drop) await s.remove(x.id);
+        else await s.release(x);
+      } catch {
+        out.unreleased++;
+      }
+    }
+  };
+  for (const x of rows) {
+    let r: 'ok' | 'sent' | 'gone' | 'busy' | 'stuck';
+    try {
+      r = await s.claim(x);
+    } catch (e) {
+      // 결과를 모르는 잡기가 늦게 적용됐을 수 있다(R16C-2): 그 줄도 되돌려 본다(release는 아직 잡힌 줄일 때만 되돌림, 못 하면 unreleased)
+      if (mayHaveClaimed(e)) held.push(x);
+      await undo(false);
+      return { ...out, error: e };
+    }
+    if (r === 'ok') held.push(x);
+    else if (r === 'sent') out.raced++;
+    else if (r === 'stuck') out.stuck = (out.stuck || []).concat(x);
+    else if (r === 'busy') out.busy = (out.busy || 0) + 1;
+    else if (r === 'gone' && gone) {
+      let other: boolean;
+      try {
+        other = await gone(x);
+      } catch (e) {
+        // 새 줄이 생겼는지 모르면 새 일을 하지 않는다(두 번 가지 않게)
+        await undo(false);
+        return { ...out, error: e };
+      }
+      if (other) out.otherNew = (out.otherNew || 0) + 1;
+    }
+  }
+  if (out.busy || out.otherNew) {
+    // 다른 화면이 바꾸는 중: 이 화면은 새 일을 하지 않고 잡은 줄을 되돌린다(그 화면이 끝나거나 되돌리면 옛 예약은 한 번만 감)
+    await undo(false);
+    return out;
+  }
+  if (out.raced) {
+    // 새 일은 하지 않았다. 잡은 다른 옛 예약은 사용자가 고른 대로(지우고 새로 걸기면 지움, R17F-1). '보냄' 마무리와는 따로 정한다
+    await undo(opts.racedDrop !== undefined ? opts.racedDrop : done === 'delete');
+    return out;
+  }
+  try {
+    await act();
+  } catch (e) {
+    // 시간 초과처럼 됐는지 모르는 실패(R13C-3): 되돌리면 이미 간 새 일과 옛 예약이 두 번 갈 수 있다.
+    // verify(다시 읽어 새 예약이 걸렸는지)가 '됨'이면 마무리, '안 됨'이면 되돌리고, 알 수 없으면 옛 예약을 잡힌 채('확인 필요') 둔다
+    let did: boolean | undefined = false;
+    if (outcomeUnknown(e)) {
+      did = undefined;
+      if (verify) {
+        try {
+          did = await verify();
+        } catch {
+          did = undefined;
+        }
+      }
+    }
+    if (did === undefined) {
+      acted();
+      return { ...out, error: e, unknownAct: true, unknown: held.length };
+    }
+    if (!did) {
+      await undo(false);
+      return { ...out, error: e };
+    }
+  }
+  for (const x of held) {
+    try {
+      if (done === 'delete') await s.remove(x.id);
+      else await s.markSentNow(x.id, now, undefined, opts.sentMessage);
+    } catch {
+      out.unfinished++;
+    }
+  }
+  return { ...out, ok: true };
+}
+
+/** 다른 화면이 바꾸는 중인 옛 예약(R15F-1) */
+export interface IExamBusy {
+  /** 방금(CLAIM_FRESH_MIN분 안) 잡힌 줄 */
+  rows: IExamItem[];
+  /** 이 분(메일, 소문자)의 옛 예약이 바꾸는 중 */
+  mail: (mail: string) => boolean;
+  /** 채널 옛 예약이 바꾸는 중 */
+  channel: boolean;
+  /**
+   * 이 줄들을 더는 '바꾸는 중'으로 보지 않는 가장 늦은 때(서버 시각 ms, R16U-3). 고친 때를 모르는 줄이 있으면 now + CLAIM_FRESH_MIN분
+   * (잡힌 때는 now보다 앞이라 그 안에 끝남). 줄이 없으면 undefined
+   */
+  freeAt?: number;
+}
+
+/** freeAt(서버 시각)을 이 PC 시계의 'HH:mm'으로(R16U-3). dutyRemind.claimUntilLabel과 같다 */
+export { claimUntilLabel as busyUntilLabel };
+
+/**
+ * 보내기 전에 읽은 이 날 줄 가운데 다른 화면이 방금 잡은 것(R15F-1). 잡힌 줄은 보냄 = 예라 '보내기 전 옛 예약'에서 빠지므로,
+ * 그대로 두면 뒤에 연 화면은 잡을 줄도 'busy'도 없이 새 예약을 걸거나 지금 보내 같은 분께 두 번 간다.
+ * 그 분·채널은 이번에 보내거나 걸지 않고 이름을 알린다. 오래된 잡힘(멈춘 화면)은 '확인 필요'로 두고 막지 않는다.
+ * now는 서버 시각(serverNowOf(graph), R16F-2)
+ */
+export function examBusy(dayItems: IExamItem[], now: Date = new Date(), own: string[] = []): IExamBusy {
+  // 이 화면이 잡았다 마무리를 확인하지 못한 줄(own, R16C-2)은 다른 화면의 일이 아니다: 건너뛰지 않는다(기록에 '확인 필요'로 남음)
+  const rows = dayItems.filter((x) => own.indexOf(x.id) < 0 && freshClaim(x, now));
+  const ends = rows.map((x) => claimFreeAt(x) || now.getTime() + CLAIM_FRESH_MIN * 60000);
+  return {
+    rows,
+    ...(ends.length ? { freeAt: Math.max(...ends) } : {}),
+    mail: (mail: string) => rows.some((x) => !x.channel && x.to.toLowerCase() === mail.toLowerCase()),
+    channel: rows.some((x) => x.channel)
+  };
+}
+
+/** '보내기'를 누른 뒤 다시 읽은 이 날 감독 줄로 다시 세운 것(R16C-1·R16F-1) */
+export interface IExamRecheck {
+  /** 다시 읽은 이 날 줄 */
+  day: IExamItem[];
+  /** 잡아 바꿀 옛 예약: 다시 읽은 보내기 전 줄 + 처음 읽은 보내기 전 줄 가운데 이제 보내기 전이 아닌 줄(없어짐·'보냄'·잡힘) */
+  old: IExamItem[];
+  /** 처음·다시 읽은 줄 번호 모두(이 밖의 같은 제목·받는 곳 줄은 그 뒤 새로 걸린 줄, madeNewRow) */
+  knownIds: string[];
+  /** 다시 센 '다른 화면이 바꾸는 중'(서버 시각, 이 화면이 잡은 줄 뺌) */
+  busy: IExamBusy;
+}
+
+/**
+ * 확인 창에서 '보내기'를 누른 뒤 이 날 줄을 다시 읽어 옛 예약·바꾸는 중을 다시 센다(R16C-1·R16F-1).
+ * 확인 창을 보는 사이(사람이 글을 읽는 몇 초~몇십 초) 다른 화면이 같은 옛 예약을 바꿔 끝냈을 수 있다: 그 화면이 새로 건 줄은
+ * 이제 이 화면의 옛 예약이 되어 잡아 바꾸고(한 벌만 남음), 처음 읽은 옛 예약 가운데 없어지거나 '보냄'·잡힘이 된 줄은 잡기가
+ * 'gone'(+ 그사이 새 줄이 생겼는지 replaceOldRows의 gone)·'sent'·'busy'로 가린다. 읽기에 실패하면 던진다(부른 쪽은 아무것도 하지 않음)
+ */
+export async function recheckDay(sender: Pick<ExamSender, 'itemsOn' | 'ownClaims'>, date: string, first: IExamItem[], firstOld: IExamItem[], now: Date): Promise<IExamRecheck> {
+  const again = await sender.itemsOn(date);
+  const old = again.filter((x) => !x.sent).concat(firstOld.filter((x) => !again.some((y) => y.id === x.id && !y.sent)));
+  const knownIds = again.map((x) => x.id).concat(first.map((x) => x.id).filter((id) => !again.some((y) => y.id === id)));
+  return { day: again, old, knownIds, busy: examBusy(again, now, sender.ownClaims()) };
+}
+
+/** 지금 보내기가 대신할 옛 예약: 예약 시각이 다 되어(다음 흐름 10분 안) 곧 갈 줄. 바꿔 걸기를 고르지 않아도 두 번 가지 않게 잡는다 */
+export function dueSoon(x: Pick<IExamItem, 'notifyDate' | 'time'>, now: Date = new Date()): boolean {
+  const d = (x.notifyDate || '').slice(0, 10);
+  const today = isoDate(now);
+  if (!d || d > today) return false;
+  if (d < today) return true;
+  const m = /^(\d{1,2}):(\d{2})/.exec((x.time || '07:30').trim());
+  const t = m ? +m[1] * 60 + +m[2] : 7 * 60 + 30;
+  return t <= now.getHours() * 60 + now.getMinutes() + 10;
 }
 
 /** 시험 감독 개인 알림 한 분(같은 계정은 하나로 합침) */

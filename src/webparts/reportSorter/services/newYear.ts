@@ -1112,8 +1112,10 @@ export function formalCarryText(c: ISenCarry): string | undefined {
   const kept = c.formalCarried || 0;
   const lost = c.formalDropped || 0;
   if (!kept && !lost && !ids.cleared.length && !ids.nameKept.length) return undefined;
-  const list = (l: string[], what = '학번'): string => (l.length ? `(${what} ${allNames(l, '명', 10)})` : '');
-  const was = c.sameYear === false ? '지난 학번' : '학번';
+  // 새 학년도면 어느 학번인지 늘 밝힌다(이어받는 쪽은 새 학번, 이어받지 못한 쪽은 지난 학번, 11회차 R11U-16)
+  const newYear = c.sameYear === false;
+  const list = (l: string[], what = newYear ? '새 학번' : '학번'): string => (l.length ? `(${what} ${allNames(l, '명', 10)})` : '');
+  const was = newYear ? '지난 학번' : '학번';
   const named = c.formalByName ? ` 그 가운데 ${c.formalByName}명${list(ids.byName, '새 학번')}은 이름과 지난 학년으로만 찾았으니 바꾼 뒤 '학생' 시트 비고를 확인해 주세요.` : '';
   const head = kept ? `올린 비고에 정식 이름이 없는 학생 ${kept}명${list(ids.carried)}은 지금 '학생' 시트 비고의 '${FORMAL_NAME_LABEL}: …'을 이어받습니다.${named}` : '';
   const name = ids.nameKept.length
