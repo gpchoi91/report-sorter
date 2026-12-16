@@ -452,7 +452,8 @@ describe('R14C-2 취소: 다시 읽은 줄의 내용이 바뀌었으면 지우�
     );
     expect(readSrc('components/DutyView.tsx')).toContain('store.cancel(x.id, x.etag, x)');
     expect(readSrc('components/RemindLog.tsx')).toContain('own.cancel(r.id, r.etag, r)');
-    expect(readSrc('components/ExamView.tsx')).toContain("sender.cancel(x.id, x.etag, { ...x, time: x.time || '07:30' })");
+    // 17회차(R17C-3): 확인 뒤 일은 services/examRun.ts로 옮김
+    expect(readSrc('services/examRun.ts')).toContain("sender.cancel(x.id, x.etag, { ...x, time: x.time || '07:30' })");
   });
 });
 
@@ -495,7 +496,7 @@ describe('R14C-3 시험 감독 결과 모름 확인', () => {
     expect(log).toEqual(['claim old', 'remove old']);
   });
   it('ExamView가 madeNewRow를 쓴다', () => {
-    const src = readSrc('components/ExamView.tsx');
+    const src = readSrc('services/examRun.ts');
     expect(src).toContain('madeNewRow(await sender.itemsOn(date), knownIds, title, to)');
     expect(src).not.toContain('!y.sent && y.title === title');
   });
@@ -509,7 +510,7 @@ describe('R14U-7·R14C-10 시험 감독 경고에 이름, 다른 화면이 바�
     expect(examRowWho({ channel: true, to: 'channel|t|c' }, t)).toBe('채널 게시');
   });
   it('경고 글: 그사이 보낸·못 지운 이전 예약에 이름을 붙이고, 잡힌 줄(다른 화면)은 따로 알린다', () => {
-    const src = readSrc('components/ExamView.tsx');
+    const src = readSrc('services/examRun.ts');
     // 15회차 R15U-11: 이름은 10개까지 + ' 외 n건'
     expect(src).toContain("이전 예약(${allNames(sentOld, '건', NAME_MAX)})은 그사이 자동 보내기가 먼저 보내 지우지 못했습니다");
     // 15회차(R15U-5): 취소가 까닭을 돌려줘 다시 읽지 않고 나눈다

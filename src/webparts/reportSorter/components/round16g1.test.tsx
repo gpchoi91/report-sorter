@@ -361,16 +361,7 @@ describe('R16C-1·R16F-1 두 화면이 확인 창을 함께 띄운 뒤 A가 먼�
     expect(actB).not.toHaveBeenCalled();
   });
 
-  it('ExamView: 보내기 뒤 recheckDay로 다시 세고, 사람·채널 모두 gone 검사를 넘기며, 지금 보내기가 대신한 옛 예약은 sent', () => {
-    const v = readSrc('components/ExamView.tsx');
-    expect(v).toContain('re = await recheckDay(sender, date, dayItems, old, serverNowOf(graph));');
-    expect(v).toContain("replaceOld && (personal === 'morning' || mine) ? 'delete' : 'sent'");
-    expect(v).toContain("replaceOld && chWhen === 'morning' ? 'delete' : 'sent', new Date(), chVerify, otherMade");
-    expect((v.match(/otherMade\n?\s*\)/g) || []).length + (v.match(/, otherMade\)/g) || []).length).toBeGreaterThanOrEqual(2);
-    // 다시 읽기에 실패하면 아무것도 보내거나 걸지 않는다
-    const i = v.indexOf('re = await recheckDay(');
-    expect(v.slice(i, i + 600)).toContain('return;');
-  });
+  // 17회차: ExamView 소스 글 시험은 동작 시험으로 바꿔 round17g1(services/examRun.runExamSend)로 옮김
 });
 
 // ---------------------------------------------------------------- R16C-2
@@ -423,11 +414,7 @@ describe('R16C-2 결과 모르는 잡기 뒤 다시 읽기도 실패: 늦게 들
     expect(examBusy(day, new Date(), e.ownClaims()).mail('a@x')).toBe(false);
   });
 
-  it('화면 글: 채널 게시를 못 했을 때 되돌리지 못한 옛 예약을 "그대로 두었습니다"라고 하지 않는다', () => {
-    const v = readSrc('components/ExamView.tsx');
-    expect(v).toContain("res.unreleased ? \"채널의 이전 예약은 되돌렸는지 확인하지 못했습니다(아래 '확인 필요' 안내).\"");
-    expect(v).toContain('keptOld += rows.length - res.unreleased;');
-  });
+  // 17회차: ExamView 소스 글 시험은 동작 시험으로 바꿔 round17g1(services/examRun.runExamSend)로 옮김
 });
 
 // ---------------------------------------------------------------- R16C-3
@@ -631,11 +618,11 @@ describe('R16C-5·R16F-2 15분 판정은 서버 시각, 모든 경로가 freshCl
     expect(logTabOf(row, now)).toBe('busy');
   });
   it('RemindLog·관리 오늘 예약 알림·감독 확인 창이 서버 시각을 쓴다', () => {
-    expect(readSrc('components/RemindLog.tsx')).toContain('const at0 = p.now ? p.now() : serverNowOf(graph);');
+    // 17회차: 다시 보내기 계획도 같은 서버 시각(serverNow, 동작 시험은 round17g1)
+    expect(readSrc('components/RemindLog.tsx')).toContain('const serverNow = (): Date => (p.now ? p.now() : serverNowOf(graph));');
     expect(readSrc('services/remindLog.ts')).toContain('serverNowOf(this.graph)');
-    const v = readSrc('components/ExamView.tsx');
-    expect(v).toContain('examBusy(dayItems, serverNowOf(graph), sender.ownClaims())');
-    expect(v).toContain('이 컴퓨터 시계가 Microsoft 서버 시각과 약');
+    // 17회차: 감독 확인 창의 서버 시각 판정은 round17g1 동작 시험으로(여기는 시계 경고 글만)
+    expect(readSrc('components/ExamView.tsx')).toContain('이 컴퓨터 시계가 Microsoft 서버 시각과 약');
   });
   it('freeAt·시각 글: 잡힌 때 + 15분, PC 시계로, 분은 올림', () => {
     const at = new Date(2026, 11, 17, 8, 27, 10).getTime();
@@ -787,12 +774,7 @@ describe("R16U-1·2·3 '다른 화면이 바꾸는 중' 줄", () => {
     });
   });
 
-  it('감독 결과 글: 다시 해도 되는 시각, 그분·채널, 다른 화면이 새 안내를 건 곳', () => {
-    const v = readSrc('components/ExamView.tsx');
-    expect(v).toContain('그분·채널의 새 안내(예약 중·보냄)가 보입니다. ${busyUntilLabel(freeAt, clockSkewOf(graph))}이 지나도 없으면 다시 보내 주세요(그때부터는 건너뛰지 않습니다).');
-    expect(v).toContain('확인 창을 보는 사이 다른 화면이 새 안내를 건 곳');
-    expect(v).toContain('‘🔄 새로 고침’을 누른 뒤 남아 있으면 지워 주세요');
-  });
+  // 17회차: ExamView 소스 글 시험은 동작 시험으로 바꿔 round17g1(services/examRun.runExamSend)로 옮김
 });
 
 // ---------------------------------------------------------------- R16U-5·6, R16F-7

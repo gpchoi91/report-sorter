@@ -87,14 +87,31 @@ export class ExamSender {
   /** 이 화면이 잡은 옛 예약의 잡은 순간 모습(id → 줄). 되돌릴 때 쓴다(R13C-3) */
   private held: { [id: string]: IExamItem } = {};
   /**
-   * 이 화면이 잡았거나(결과 모름 포함) 잡았을 수 있는데 아직 마무리·되돌리기를 확인하지 못한 줄(R16C-2). 다시 보낼 때 이 줄을
-   * '다른 화면이 바꾸는 중'으로 보고 건너뛰지 않게(그 줄은 기록에 '확인 필요'로 남고, 받는 분께는 새 안내가 한 번 감)
+   * 이 화면이 잡았거나(결과 모름 포함) 잡았을 수 있는데 아직 마무리·되돌리기를 확인하지 못한 줄(R16C-2).
+   *  - 'idle': 새 일(act)은 하지 않음(되돌리기만 실패). 다시 보낼 때 '다른 화면이 바꾸는 중'으로 보고 건너뛰지 않는다(새 안내가 한 번 감)
+   *  - 'acted': 새 일을 했거나 했을 수 있음(보냈는지 모름·보냈는데 '보냄'으로 못 적음, R17C-1). 다시 누르면 두 번 갈 수 있어
+   *    예전처럼 15분 동안 건너뛴다(잡힌 줄로 막음)
    */
-  private mine: { [id: string]: boolean } = {};
+  private mine: { [id: string]: 'idle' | 'acted' } = {};
 
-  /** 이 화면이 잡았을 수 있는데 마무리를 확인하지 못한 줄 id(R16C-2) */
+  /** 이 화면이 잡았다 되돌리지 못했는데 새 일은 하지 않은 줄 id(R16C-2·R17C-1): 다시 보낼 때 건너뛰지 않는다 */
   public ownClaims(): string[] {
+    return Object.keys(this.mine).filter((id) => this.mine[id] === 'idle');
+  }
+
+  /** 이 화면이 잡고 새 일을 했거나 했을 수 있는데 마무리를 확인하지 못한 줄 id(R17C-1): 15분 동안 건너뛴다 */
+  public actedClaims(): string[] {
+    return Object.keys(this.mine).filter((id) => this.mine[id] === 'acted');
+  }
+
+  /** 이 화면이 남긴 잡힌 줄 모두(R17C-2): 기록 화면이 '다른 화면이 바꾸는 중'이 아닌 '확인 필요'로 보이게 넘긴다 */
+  public leftClaims(): string[] {
     return Object.keys(this.mine);
+  }
+
+  /** 잡은 줄에 새 일을 했거나 했을 수 있음(R17C-1). replaceOldRows가 act를 부른 뒤(결과 모름·성공) 표시한다 */
+  public markActed(id: string): void {
+    if (this.mine[id]) this.mine[id] = 'acted';
   }
 
   constructor(private graph: Graph, cfg: IAppConfig) {
@@ -150,7 +167,7 @@ export class ExamSender {
         );
         // 잡은 순간의 실패 표시·횟수(R13C-3): 되돌릴 때 처음 읽은 값이 아니라 이 값으로(그사이 흐름이 올린 실패 횟수를 잃지 않게)
         this.held[x.id] = cur;
-        this.mine[x.id] = true;
+        this.mine[x.id] = 'idle';
         return 'ok';
       } catch (e) {
         if (isStatus(e, 404)) return 'gone';
@@ -175,7 +192,7 @@ export class ExamSender {
         if (mayHave) {
           // 늦게 적용된 내 잡기(R15C-1). 다른 화면의 잡기와 몇 초 안에 겹친 경우는 가리지 못한다(같은 표시)
           this.held[x.id] = cur;
-          this.mine[x.id] = true;
+          this.mine[x.id] = 'idle';
           return 'ok';
         }
         return 'busy';
@@ -196,7 +213,7 @@ export class ExamSender {
   private maybeClaimed(x: IExamItem, cur: IExamItem, mayHave: boolean, e: unknown): unknown {
     if (!mayHave) return e;
     this.held[x.id] = cur;
-    this.mine[x.id] = true;
+    this.mine[x.id] = 'idle';
     if (e && typeof e === 'object') (e as IClaimError).mayHaveClaimed = true;
     return e;
   }
@@ -284,15 +301,17 @@ export class ExamSender {
    * 보낸 시각(SentAt)에 지금을 적고 실패 표시·횟수를 지운다. SentAt 열이 없는 목록(400)이면 실패 표시·횟수만 지운다(보낸 시각 기록 없음으로 보임).
    * etag를 주면 If-Match로 걸어 읽은 뒤 바뀐 줄(412)은 건드리지 않고 false(R12C-10).
    * 결과를 모르면(R14C-1) 잠깐 쉬고 다시 읽어 판이 그대로면 한 번 더. 그 뒤 412가 나도 앞 쓰기가 늦게 적용됐을 수 있어(R15C-1) 다시 읽어
-   * '보냄'(실패 표시 없음)이면 내가 적은 것으로 true
+   * '보냄'(실패 표시 없음)이면 내가 적은 것으로 true.
+   * message를 주면 메시지 칸도 그때 간 새 안내로 바꾼다(R17U-5: 기록의 '메시지 보기'가 가지 않은 옛 내용을 보이지 않게)
    */
-  public async markSentNow(id: string, now: Date = new Date(), etag?: string): Promise<boolean> {
+  public async markSentNow(id: string, now: Date = new Date(), etag?: string, message?: string): Promise<boolean> {
     const { siteId, listId } = await this.list.list();
     const item = `/sites/${siteId}/lists/${listId}/items/${id}`;
     const p = (n: number): string => (n < 10 ? `0${n}` : String(n));
     const at = `${isoDate(now)} ${p(now.getHours())}:${p(now.getMinutes())}`;
+    const msg: Record<string, unknown> = typeof message === 'string' ? { Message: message } : {};
     const patch = (body: Record<string, unknown>): Promise<unknown> =>
-      ifMatchCall(this.graph, item, etag, (h, o) => this.graph.call('PATCH', `${item}/fields`, body, h, undefined, undefined, o));
+      ifMatchCall(this.graph, item, etag, (h, o) => this.graph.call('PATCH', `${item}/fields`, { ...body, ...msg }, h, undefined, undefined, o));
     /** 앞 쓰기가 결과를 모르게 끝남(R15C-1) */
     let mayHave = false;
     const mine = (cur: IExamItem): boolean => cur.sent && !cur.failed;
@@ -423,8 +442,19 @@ export function mayHaveClaimed(e: unknown): boolean {
   return !!e && typeof e === 'object' && !!(e as IClaimError).mayHaveClaimed;
 }
 
-/** 옛 예약 바꾸기에 쓰는 저장소 부분(시험에서 가짜로 바꿔 넣음) */
-export type IOldRows = Pick<ExamSender, 'claim' | 'release' | 'remove' | 'markSentNow'>;
+/** 옛 예약 바꾸기에 쓰는 저장소 부분(시험에서 가짜로 바꿔 넣음). markActed는 없어도 됨(R17C-1) */
+export type IOldRows = Pick<ExamSender, 'claim' | 'release' | 'remove' | 'markSentNow'> & Partial<Pick<ExamSender, 'markActed'>>;
+
+/** replaceOldRows 덧붙임(R17F-1·R17U-5) */
+export interface IReplaceOpts {
+  /**
+   * 잡기 전에 흐름이 옛 예약 하나를 이미 보내(raced) 새 일을 하지 않을 때, 이미 잡은 다른 옛 예약을 지울지(true) 되돌릴지(false).
+   * 주지 않으면 done === 'delete'. 지금 보내기 + 지우고 새로 걸기는 마무리는 'sent'지만 raced 때는 사용자가 고른 대로 지운다(R17F-1)
+   */
+  racedDrop?: boolean;
+  /** done = 'sent'일 때 옛 예약의 메시지 칸에 적을, 이번에 간 새 안내(R17U-5) */
+  sentMessage?: string;
+}
 
 export interface IReplaceOutcome {
   /** 새 일(act)을 했고 옛 예약을 마무리함 */
@@ -464,7 +494,8 @@ export { outcomeUnknown };
  * ③ 잡은 옛 예약을 지우거나(done = 'delete', 바꿔 걸기) '보냄'으로 적는다(done = 'sent', 지금 보내기가 그 예약을 대신함).
  *  - act가 실패하면 잡은 옛 예약을 원래대로 되돌린다(예약을 잃지 않게). 시간 초과처럼 됐는지 모르는 실패면 verify로 확인하고,
  *    알 수 없으면 되돌리지 않고 '확인 필요'로 둔다(R13C-3: 두 번 가지 않게)
- *  - 잡기 전에 흐름이 옛 예약을 이미 보냈으면(raced) act를 하지 않는다(두 번 가지 않게). 잡은 다른 줄은 바꿔 걸기면 지우고, 아니면 되돌린다
+ *  - 잡기 전에 흐름이 옛 예약을 이미 보냈으면(raced) act를 하지 않는다(두 번 가지 않게). 잡은 다른 줄은 opts.racedDrop(기본: 바꿔 걸기)이면
+ *    지우고, 아니면 되돌린다
  *  - 잡기가 실패하면 act를 하지 않고 잡은 줄을 되돌린다(옛 예약 그대로)
  * 흐름은 판(If-Match)을 보지 않아, 흐름이 목록을 읽은 바로 뒤 보내는 몇 초 사이는 막을 수 없다
  */
@@ -479,10 +510,13 @@ export async function replaceOldRows(
    * 잡으려던 옛 예약이 없을 때(404 'gone') 그사이 다른 화면이 그 분·채널에 새 줄을 걸었는지(R16C-1·R16F-1: 같은 제목·받는 곳의, 처음 읽은
    * 줄이 아닌 줄). true면 act를 하지 않는다. 주지 않거나 false면 예전처럼(사용자가 기록에서 지운 경우 등) 이어 간다
    */
-  gone?: (x: IExamItem) => Promise<boolean>
+  gone?: (x: IExamItem) => Promise<boolean>,
+  opts: IReplaceOpts = {}
 ): Promise<IReplaceOutcome> {
   const out: IReplaceOutcome = { ok: false, raced: 0, unfinished: 0, unreleased: 0, unknown: 0 };
   const held: IExamItem[] = [];
+  /** 잡은 줄에 새 일을 했거나 했을 수 있음(R17C-1: 같은 화면에서 다시 눌러도 15분 동안 건너뛰게) */
+  const acted = (): void => held.forEach((x) => s.markActed && s.markActed(x.id));
   const undo = async (drop: boolean): Promise<void> => {
     for (const x of held) {
       try {
@@ -524,7 +558,8 @@ export async function replaceOldRows(
     return out;
   }
   if (out.raced) {
-    await undo(done === 'delete');
+    // 새 일은 하지 않았다. 잡은 다른 옛 예약은 사용자가 고른 대로(지우고 새로 걸기면 지움, R17F-1). '보냄' 마무리와는 따로 정한다
+    await undo(opts.racedDrop !== undefined ? opts.racedDrop : done === 'delete');
     return out;
   }
   try {
@@ -543,16 +578,20 @@ export async function replaceOldRows(
         }
       }
     }
-    if (did === undefined) return { ...out, error: e, unknownAct: true, unknown: held.length };
+    if (did === undefined) {
+      acted();
+      return { ...out, error: e, unknownAct: true, unknown: held.length };
+    }
     if (!did) {
       await undo(false);
       return { ...out, error: e };
     }
   }
+  acted();
   for (const x of held) {
     try {
       if (done === 'delete') await s.remove(x.id);
-      else await s.markSentNow(x.id, now);
+      else await s.markSentNow(x.id, now, undefined, opts.sentMessage);
     } catch {
       out.unfinished++;
     }

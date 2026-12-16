@@ -565,7 +565,8 @@ describe('R15C-5 다른 화면이 다시 보내기로 다시 건 줄은 오래�
     expect(s.items['1']).toBeDefined();
   });
   it('화면이 취소할 때 실패 표시·횟수·시각을 함께 넘긴다', () => {
-    expect(readSrc('components/ExamView.tsx')).toContain("sender.cancel(x.id, x.etag, { ...x, time: x.time || '07:30' })");
+    // 17회차(R17C-3): 확인 뒤 일은 services/examRun.ts로 옮김
+    expect(readSrc('services/examRun.ts')).toContain("sender.cancel(x.id, x.etag, { ...x, time: x.time || '07:30' })");
     expect(readSrc('components/RemindQueueView.tsx')).toMatch(/failed: [^,]+, tries: /);
     expect(readSrc('components/ClassChangeView.tsx')).toContain('failed: q && q.failed, tries: q && q.tries');
   });
@@ -617,12 +618,14 @@ describe('R15F-1 두 화면이 거의 동시에 감독 안내를 보낼 때', ()
     const v = readSrc('components/ExamView.tsx');
     // 16회차(R16C-1·R16F-2): 확인 창 전에는 서버 시각으로, 누른 뒤에는 목록을 다시 읽은 recheckDay의 busy로
     expect(v).toContain('examBusy(dayItems, serverNowOf(graph), sender.ownClaims())');
-    expect(v).toContain('const busy = re.busy;');
-    const loop = v.slice(v.indexOf('if (busyMail(mail)) {'), v.indexOf('const mine = personal ==='));
-    expect(loop).toContain('busyNames.push(p.name);');
-    expect(loop).toContain('continue;');
-    expect(v).toContain('&& busyChannel) {');
     expect(v).toContain('다른 화면이 바꾸는 중인 예약 ${busyHere.length}건');
+    // 17회차(R17C-3): 누른 뒤 일은 services/examRun.ts(동작 시험은 round17g1)
+    const r = readSrc('services/examRun.ts');
+    expect(r).toContain('const busy = re.busy;');
+    const loop = r.slice(r.indexOf('if (bRows.length) {'), r.indexOf('const mine = personal ==='));
+    expect(loop).toContain('busyNames.push(t.name);');
+    expect(loop).toContain('continue;');
+    expect(r).toContain('&& chBusy.length) {');
   });
 });
 

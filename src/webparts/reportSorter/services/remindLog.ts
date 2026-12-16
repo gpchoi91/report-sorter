@@ -29,6 +29,9 @@ import { QUIET_SENT_AT } from './classChange';
  * 그래서 보냄 = 예라도 3번 실패해 멈춘 줄은 '못 보냄'이고, 한두 번 실패한 뒤 간 줄은 '보냄'(Tries + 1번째 시도)이다.
  */
 
+/** 기록 머리(모든 화면이 같은 이름, R12U-13). ⏰는 예약을 거는 곳에만 쓴다 */
+export const REMIND_LOG_TITLE = '📋 예약 확인·보낸 기록';
+
 /** 흐름의 성공 쪽 '항목 업데이트'에서 보낸 시각(SentAt)에 넣을 식(관리 › 알림·자동화 안내) */
 export const SENT_AT_EXPR = "formatDateTime(convertFromUtc(utcNow(),'Korea Standard Time'),'yyyy-MM-dd HH:mm')";
 
@@ -95,6 +98,11 @@ export interface IRemindLogRow {
    * 예약 시각이 지난 뒤 방금 건·다시 건 줄을 '안 감'으로 잘못 보이지 않게 쓴다(R12F-5). 흐름이 실패를 적어도 바뀐다
    */
   changedAt?: number;
+  /**
+   * 이 화면(시험 감독)이 잡았다 마무리를 확인하지 못한 줄(R17C-2, 목록에는 없고 화면이 붙임). 15분 안이라도 '다른 화면이 바꾸는 중'이
+   * 아니라 '확인 필요'로 본다
+   */
+  mine?: boolean;
 }
 
 export interface IRawRemind {
@@ -262,7 +270,7 @@ function pastTime(r: { notifyDate?: string; time?: string }, now: Date): boolean
  *  - 그 밖 → 보냄(1번째 시도, 또는 실패 횟수 + 1). 보낸 시각이 없으면 noTime
  */
 export function logStatus(
-  r: Pick<IRemindLogRow, 'sent' | 'failed' | 'tries' | 'sentAt'> & { notifyDate?: string; time?: string; changedAt?: number },
+  r: Pick<IRemindLogRow, 'sent' | 'failed' | 'tries' | 'sentAt'> & { notifyDate?: string; time?: string; changedAt?: number; mine?: boolean },
   now?: Date
 ): ILogStatus {
   const tries = r.tries || 0;
@@ -276,7 +284,8 @@ export function logStatus(
   // 앱이 옛 예약을 바꾸다 멈춘 줄: 갔는지 알 수 없다(R12C-5)
   // now를 주면 방금 잡힌 줄은 '다른 화면이 바꾸는 중'으로(R15U-5: 그 몇 분 사이에 받는 분께 쓸데없이 묻지 않게). 판정은 시험 감독 보내기와 같은
   // freshClaim 하나(R16C-5: 고친 때를 모르면 바꾸는 중). now는 서버 시각으로 넘긴다(R16F-2)
-  if (claimedItem(r)) return { state: 'failed', failures: 0, reason: CLAIM_MARK, unsure: true, ...(now && freshClaim(r, now) ? { busy: true } : {}) };
+  // 이 화면이 남긴 잡힌 줄(mine, R17C-2)은 다른 화면의 일이 아니다: 15분 안이라도 '확인 필요'
+  if (claimedItem(r)) return { state: 'failed', failures: 0, reason: CLAIM_MARK, unsure: true, ...(now && !r.mine && freshClaim(r, now) ? { busy: true } : {}) };
   if (r.sentAt) return { state: 'sent', attempt: tries + 1 };
   if (r.failed && (tries <= 0 || tries >= MAX_TRIES)) return { state: 'failed', failures: tries || MAX_TRIES, reason: r.failed };
   return { state: 'sent', attempt: tries + 1, noTime: true };
