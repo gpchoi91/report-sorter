@@ -126,8 +126,11 @@ describe('R22F-1 7:20 뒤 고친 엑셀에 오늘 날짜가 아예 없음', () =
   /** 07:40: 오늘 결강이 취소돼 내일 줄만 남음 */
   const fixed = cov('선생C', '선생D', 4, D2);
 
+  /** 07:00 첫 엑셀이 함께 건 내일 선생D 알림(아직 안 감): 앞 엑셀이 오늘·내일을 함께 담은 '고친 엑셀' 모양의 근거(23회차 R23C-1) */
+  const tomorrowD = (): Q => read([rawRow('2', '선생D', first, D2, false)])[0];
+
   it('그날 이미 안내받은 선생A를 sentPruned(dayGone)로 모음: 지우거나 고치지 않고 (취소) 표시도 하지 않음', () => {
-    const q = read([rawRow('1', '선생A', first, D, true)]);
+    const q = [...read([rawRow('1', '선생A', first, D, true)]), tomorrowD()];
     const p = planAt740(fixed, q);
     expect(p.sentPruned).toEqual([{ id: '1', name: '선생A', email: 'a@x', date: D, dayGone: true }]);
     expect(p.remove).toEqual([]);
@@ -139,7 +142,7 @@ describe('R22F-1 7:20 뒤 고친 엑셀에 오늘 날짜가 아예 없음', () =
   });
 
   it('확인 창·결과 글: 취소인지 알 수 없어 "취소됐으면 직접 알려 주세요"', () => {
-    const p = planAt740(fixed, read([rawRow('1', '선생A', first, D, true)]));
+    const p = planAt740(fixed, [...read([rawRow('1', '선생A', first, D, true)]), tomorrowD()]);
     const c = sendConfirmText({ n: 2, attach: false, remindCount: 1, already: 0, sentPruned: p.sentPruned, todaySkipped: false });
     expect(c).toContain('• 이번 엑셀에 오늘 날짜가 없습니다. 오늘 알림이나 앞서 보낸 채팅으로 오늘 수업 변경을 이미 안내받은 1명(선생A)께는 오늘 것이 취소됐으면 직접 알려야 합니다.');
     expect(c).not.toContain('오늘 수업이 이번 엑셀에서 빠진');
@@ -162,7 +165,8 @@ describe('R22F-1 7:20 뒤 고친 엑셀에 오늘 날짜가 아예 없음', () =
   it('화면: 덜어 내기에 엑셀에 없는 quiet 날짜(sentDates)를 넘기고 dayGone을 결과 줄로 넘김', () => {
     const v = readSrc('components/ClassChangeView.tsx');
     expect(v).toContain('sentDates: quietDates(at).filter((d) => changeDates(changes).indexOf(d) < 0),');
-    expect(v).toContain('sentTodayFail(`${x.name} ${dateLabel(x.date)}`, remindKey(x.email, x.date), x.dayGone)');
+    // 23회차: sentPruned 항목을 그대로 넘김(dayGone·otherDay·srcGone)
+    expect(v).toContain('sentTodayFail(`${x.name} ${dateLabel(x.date)}`, remindKey(x.email, x.date), x)');
   });
 });
 
@@ -378,7 +382,9 @@ describe('R22C-2 이미 간 줄은 지우지 않고 빠진 줄에만 (취소) �
     expect(v).toContain('const marks = plan.sentPruned.filter((x) => !!x.message);');
     expect(v).toContain('!plan.same && !marks.length) {');
     expect(v).toContain('if (await queue.markSent(x.id, x.message!, etagOf(x.id), msgOf(x.id), q && q.failed)) {');
-    expect(v).toContain('[...plan.update, ...plan.remove, ...marked].forEach(');
+    // 23회차: 표시는 늘 7:20 뒤 오늘 줄이고 아침 채팅 맞추기는 7:20 뒤 내일부터라 대상에 넣지 않음(하는 일이 없어 뺌)
+    expect(v).toContain('[...plan.update, ...plan.remove].forEach(');
+    expect(v).not.toContain('...marked]');
     // 직접 알림 줄은 쓰기 전에 넣어 둠(표시 실패와 상관없음)
     expect(v.indexOf('leftFailed.push(...sentToday);')).toBeLessThan(v.indexOf('queue.markSent('));
     // 보낸 줄을 지우는 길은 없음: remove 대상은 plan.remove뿐

@@ -83,7 +83,8 @@ describe("R20U-1 덜어 내기 실패는 '못 건 알림'과 따로, 빠진 수�
     expect(branch).not.toContain('failed.push(');
     expect(branch).toContain('pruneFailed.push(');
     expect(count(v, 'pruneFailText(remindResult.pruneFailed, 10, lateToday(new Date()))')).toBe(2); // 보통 결과·다시 걸기가 멈춘 결과
-    expect(v).toContain('remindResult.failed || remindResult.pruneFailed || remindResult.notRemoved');
+    // 23회차(R23C-1): 참고 줄(note)만이면 경고로 올리지 않음(pruneWarns)
+    expect(v).toContain('remindResult.failed || pruneWarns(remindResult.pruneFailed) || remindResult.notRemoved');
   });
 });
 

@@ -42,6 +42,7 @@ import {
   notRemovedGroups,
   pruneFailCause,
   pruneFailText,
+  pruneWarns,
   remindCarry,
   remindHasNews,
   sentTodayFail,
@@ -85,6 +86,8 @@ import {
   sendConfirmText,
   staleExamples,
   staleReminders,
+  goneSourceReminders,
+  goneSourceRemindText,
   todayTooLate
 } from '../services/classChange';
 import { FeatureIntro, FeaturePivot, Guide, FeatureTitle, useFirstTab, useFirstTabAfterCheck } from './Guide';
@@ -212,6 +215,8 @@ export function ClassChangeView(props: IProps): React.ReactElement {
         url?: string;
         /** 이 엑셀에 없는 날의 예전 알림(3회차 C2: 지우지 않고 알리기만) */
         stale?: { name: string; date: string }[];
+        /** 이번 엑셀에 없는 결강의 아직 안 간 예약 알림(R23F-1: 지우지 않고 참고로 알리기만) */
+        goneSrc?: { name: string; date: string; from: string[] }[];
         /** 못 건 알림(받는 분·날짜와 짧은 까닭). 까닭별로 묶어 보인다(R18U-1) */
         failed?: IFailedRemind[];
         /** 이번 엑셀에서 빠져 지우려 했지만 지우지 못한 알림(까닭별, R14U-3: '못 건 알림'과 따로, R15U-4) */
@@ -510,6 +515,7 @@ export function ClassChangeView(props: IProps): React.ReactElement {
       const queued = await readQueued(at, true);
       const plan = remindPlan(items, at, queued, prune, pruneOnly);
       const stale = prune ? staleReminders(queued, changes) : [];
+      const goneSrc = prune ? goneSourceReminders(queued, changes, dateKey(at)) : [];
       const quiet = quietDates(at);
       const etagOf = (id: string): string | undefined => (queued.find((q) => q.id === id) || { etag: undefined }).etag;
       /** 읽을 때의 내용: 고치다 412가 나면 내용이 그대로인지(흐름이 실패 표시만 고침) 견준다(R13C-9) */
@@ -522,7 +528,8 @@ export function ClassChangeView(props: IProps): React.ReactElement {
       };
       leftFailed.push(...left.gone.map((k) => ({ who: whoOf(k), cause: PRUNE_GONE_MSG, retry: false, key: k })));
       // R21C-1: 오늘 수업이 이번 엑셀에서 빠진 분이 그 수업을 이미 안내받음(7:20 뒤). 지우지 않고 '그분께 직접 알려 주세요'로(다시 걸기도 같은 글)
-      const sentToday = plan.sentPruned.map((x) => sentTodayFail(`${x.name} ${dateLabel(x.date)}`, remindKey(x.email, x.date), x.dayGone));
+      // R23C-1·R23F-1: 다른 날 엑셀일 수 있는 줄·이번 엑셀에 없는 결강의 줄은 참고(경고 아님)로
+      const sentToday = plan.sentPruned.map((x) => sentTodayFail(`${x.name} ${dateLabel(x.date)}`, remindKey(x.email, x.date), x));
       leftFailed.push(...sentToday);
       /** R22C-2: 빠진 줄에 (취소) 표시를 붙일 이미 간 알림(메시지만 고침) */
       const marks = plan.sentPruned.filter((x) => !!x.message);
@@ -531,6 +538,7 @@ export function ClassChangeView(props: IProps): React.ReactElement {
         const r: NonNullable<typeof remindResult> = {
           ok: 0,
           stale: stale.length ? stale : undefined,
+          goneSrc: goneSrc.length ? goneSrc : undefined,
           pruneAlready: left.already.length || undefined,
           pruneFailed: leftFailed.length ? leftFailed : undefined
         };
@@ -610,13 +618,12 @@ export function ClassChangeView(props: IProps): React.ReactElement {
         }
       }
       // R22C-2: 이미 간 알림은 지우지 않고 빠진 줄에만 (취소) 표시(메시지 한 칸만, 보냄 = 예 그대로라 흐름이 다시 보내지 않음).
-      // 표시하지 못해도(그사이 다시 걸림·바뀜·오류) '그분께 직접 알려 주세요' 줄은 그대로 남는다
-      const marked: { email: string; date: string }[] = [];
+      // 표시하지 못해도(그사이 다시 걸림·바뀜·오류) '그분께 직접 알려 주세요' 줄은 그대로 남는다.
+      // 표시는 늘 7:20 뒤 오늘 줄이라 아침 채팅 맞추기(refreshDigests: 7:20 뒤에는 내일부터)와 상관없다(그 대상에 넣지 않음)
       for (const x of marks) {
         const q = queued.find((y) => y.id === x.id);
         try {
           if (await queue.markSent(x.id, x.message!, etagOf(x.id), msgOf(x.id), q && q.failed)) {
-            marked.push(x);
             const f = sentToday.find((y) => y.key === remindKey(x.email, x.date));
             if (f) f.marked = true;
           }
@@ -636,6 +643,7 @@ export function ClassChangeView(props: IProps): React.ReactElement {
         same: plan.same,
         url: l.webUrl,
         stale: stale.length ? stale : undefined,
+        goneSrc: goneSrc.length ? goneSrc : undefined,
         failed: failed.length ? failed : undefined,
         notRemoved: notRemoved.length ? notRemoved : undefined,
         retry: retry.length ? retry : undefined,
@@ -650,10 +658,9 @@ export function ClassChangeView(props: IProps): React.ReactElement {
         emails.push(r.teacher!.email);
         alertDates(r.notice, at).forEach((d) => days.indexOf(d) < 0 && days.push(d));
       });
-      [...plan.update, ...plan.remove, ...marked].forEach((x: { email: string; date: string }) => {
+      [...plan.update, ...plan.remove].forEach((x: { email: string; date: string }) => {
         const k = remindKey(x.email, x.date);
-        // (취소)로 표시한 줄은 직접 알림 줄(pruneFailed)에 있어도 아침 채팅을 맞춘다
-        if (badEmails.indexOf(x.email.toLowerCase()) >= 0 || pruneFailed.some((f) => f.key === k && !f.marked)) return;
+        if (badEmails.indexOf(x.email.toLowerCase()) >= 0 || pruneFailed.some((f) => f.key === k)) return;
         if (emails.indexOf(x.email) < 0) emails.push(x.email);
         if (days.indexOf(x.date) < 0) days.push(x.date);
       });
@@ -708,7 +715,8 @@ export function ClassChangeView(props: IProps): React.ReactElement {
     let replaced = 0;
     let same = 0;
     let stale: { name: string; date: string }[] = [];
-    let sentPruned: { name: string }[] = [];
+    let goneSrc: { name: string; date: string; from: string[] }[] = [];
+    let sentPruned: IRemindPlan['sentPruned'] = [];
     if (remind && !retry) {
       const queued = await readQueued(at);
       const plan = remindPlan(remindList, at, queued, true);
@@ -716,6 +724,7 @@ export function ClassChangeView(props: IProps): React.ReactElement {
       replaced = plan.replaced;
       same = plan.same;
       stale = staleReminders(queued, changes);
+      goneSrc = goneSourceReminders(queued, changes, dateKey(at));
       sentPruned = plan.sentPruned;
     }
     const hasToday = changes.some((c) => c.date === dateKey(at));
@@ -729,6 +738,7 @@ export function ClassChangeView(props: IProps): React.ReactElement {
         replaced,
         appendOnly: !changeSources(changes).length,
         same,
+        goneSrc,
         stale,
         sentPruned,
         todaySkipped: remind && !retry && hasToday && todayTooLate(at)
@@ -1126,7 +1136,7 @@ export function ClassChangeView(props: IProps): React.ReactElement {
               messageBarType={
                 remindResult.error
                   ? MessageBarType.error
-                  : remindResult.failed || remindResult.pruneFailed || remindResult.notRemoved || remindResult.sentBefore
+                  : remindResult.failed || pruneWarns(remindResult.pruneFailed) || remindResult.notRemoved || remindResult.sentBefore
                   ? MessageBarType.warning
                   : MessageBarType.info
               }
@@ -1164,6 +1174,12 @@ export function ClassChangeView(props: IProps): React.ReactElement {
               {remindResult.stale && (
                 <div style={{ marginTop: 4 }}>
                   이 엑셀에 없는 날 예전 알림 {remindResult.stale.length}건({staleExamples(remindResult.stale)})이 남아 있습니다. 필요하면 지워 주세요.{' '}
+                  {canManage && <Link onClick={scrollToQueue}>예약된 당일 알림 보기</Link>}
+                </div>
+              )}
+              {remindResult.goneSrc && (
+                <div style={{ marginTop: 4 }}>
+                  {goneSourceRemindText(remindResult.goneSrc)}{' '}
                   {canManage && <Link onClick={scrollToQueue}>예약된 당일 알림 보기</Link>}
                 </div>
               )}
