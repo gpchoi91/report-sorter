@@ -1532,30 +1532,50 @@ export function protectedGoneReminders(
   // 처음부터 끈 분은 근거가 없다. 다른 분 알림 속 그분 이름 줄 가운데 그분이 수업을 받는 줄(담임 알림의 '… 선생님 국어 들어옴'·'… 국어 → 수학')이
   // 하나라도 있으면 그때 그분은 당일 알림 대상이라 켰으면 자기 알림이 있었을 것이므로, 다른 분 알림의 이름 줄은 근거로 쓰지 않고 그분 자기 알림만
   // 본다(처음부터 일부러 끈 바뀐 선생님이 같은 주 판을 다시 올릴 때마다 '앞서 안내된 분'이 되지 않게. 교환은 빠짐 줄도 함께 있어 사람 단위로 본다)
-  const coverKeys: string[] = [];
-  sources.forEach((s) => {
-    const key = s.slice(s.indexOf('|') + 1);
-    if (key.indexOf('보강|') === 0 && coverKeys.indexOf(key) < 0) coverKeys.push(key);
-  });
+  // 출처 키는 알림의 '주'에만 달려 있으므로 한 번만 만들어 둔다(학교 전체 주간 판은 출처가 교사 수 × 5일이라 알림마다 만들면 화면이 굳음)
+  const coverKeys = new Set<string>();
+  const weekKeys: { [week: number]: Set<string> } = {};
   const weekOf = (d: string): number => dayNum(d) - ((parseKey(d).getDay() + 6) % 7);
+  sources.forEach((s) => {
+    const i = s.indexOf('|');
+    const key = s.slice(i + 1);
+    if (key.indexOf('보강|') === 0) coverKeys.add(key);
+    else if (key.indexOf('변경|') === 0) {
+      const w = weekOf(s.slice(0, i));
+      (weekKeys[w] = weekKeys[w] || new Set<string>()).add(key);
+    }
+  });
   const near = dates.map(dayNum);
-  /** 그 알림과 견줄 이번 엑셀 출처('종류|선생님'). 범위 밖이면 undefined */
-  const keysFor = (q: IQueuedRemind): string[] | undefined => {
-    if (dates.indexOf(q.date) < 0 && (q.sent || !near.some((n) => Math.abs(n - dayNum(q.date)) <= 14))) return undefined;
-    const w = weekOf(q.date);
-    const keys = coverKeys.slice();
-    sources.forEach((s) => {
-      const i = s.indexOf('|');
-      const key = s.slice(i + 1);
-      if (key.indexOf('변경|') === 0 && keys.indexOf(key) < 0 && weekOf(s.slice(0, i)) === w) keys.push(key);
+  /**
+   * 근거로 볼 수 있는 알림과 그 알림과 견줄 이번 엑셀 출처('종류|선생님')(보강은 날짜와 상관없이, 수업변경은 같은 주). 범위 밖(이번 엑셀 날짜가
+   * 아니면서 이미 간 알림 — 7:20 뒤 오늘 이미 간 알림은 넣음 — 이나 앞뒤 14일 밖)·흐름이 멈춘 알림은 뺌. srcs = 받는 분 이름이 적힌 알림의 줄 출처
+   */
+  const evidence = queued
+    .filter(
+      (q) =>
+        !q.gaveUp &&
+        (dates.indexOf(q.date) >= 0 ||
+          (!(q.sent && quiet.indexOf(q.date) < 0) && near.some((n) => Math.abs(n - dayNum(q.date)) <= 14)))
+    )
+    .map((q) => {
+      const wk = weekKeys[weekOf(q.date)];
+      const who = q.name;
+      return {
+        q,
+        has: (key: string): boolean => coverKeys.has(key) || (!!wk && wk.has(key)),
+        srcs: who ? q.lines.map((m) => lineSource(m, who)) : undefined
+      };
     });
-    return keys;
-  };
   /** 담임 알림에서 그 줄의 선생님이 수업을 받는 줄('… 선생님 국어 들어옴', 같은 반 '… 선생님 국어 → 수학'). 보강 줄은 뺌 */
   const takesClass = (line: string): boolean => {
     const hr = /^\d학년 \d{1,2}반 \d{1,2}교시 · (.+)$/.exec(line.trim());
     return !!hr && !/ 선생님 보강$/.test(hr[1]) && / (들어옴|→ .+)$/.test(hr[1]);
   };
+  /** 그분 자기 줄 가운데 수업을 받는 줄('… 수업 들어감', '105 국어 → 107 국어'. 결강으로 '수업 → … 선생님이 보강'은 뺌) */
+  const ownGain = (line: string): boolean => / 수업 들어감$/.test(line) || (/ → /.test(line) && !/ 선생님이 보강$/.test(line));
+  /** 반 수업이 아닌 선택과목 블록('2 B_국어')에 들어가는 줄: 담임 줄이 생기지 않는다 */
+  const blockGain = (line: string): boolean => /\s[A-H]_\S+ 수업 들어감$/.test(line) || /→ \S+ [A-H]_\S+$/.test(line);
+  const first = dates.slice().sort()[0];
   const toldOf = (it: { notice: INotice; email: string }): boolean => {
     const role = remindRole(it.notice);
     const em = it.email.toLowerCase();
@@ -1563,14 +1583,11 @@ export function protectedGoneReminders(
     let own = false;
     let named = false;
     let gain = false;
-    queued.forEach((q) => {
-      if (q.gaveUp) return;
-      const keys = keysFor(q);
-      if (!keys) return;
+    evidence.forEach(({ q, has, srcs }) => {
       const mine = q.email.toLowerCase() === em;
-      q.lines.forEach((m) => {
-        const src = lineSource(m, q.name || (mine ? nm : ''));
-        if (!src || keys.indexOf(src) < 0) return;
+      q.lines.forEach((m, i) => {
+        const src = srcs ? srcs[i] : lineSource(m, mine ? nm : '');
+        if (!src || !has(src)) return;
         const byName = src.slice(src.indexOf('|') + 1) === nm;
         if (mine && (role || byName)) own = true;
         else if (byName) {
@@ -1579,6 +1596,23 @@ export function protectedGoneReminders(
         }
       });
     });
+    // 이번 엑셀에서 그분이 수업을 받는데 그 줄이 목록에 남을 수 없는 경우도 수업을 받는 분으로 본다: 받는 날이 이미 지남(그날 담임 알림은 가서
+    // 목록에 없음), 반이 아닌 선택과목 블록(담임 줄이 없음), 그분이 들어가는 반의 담임도 처음부터 끈 분(교환 상대가 그 반 담임 등: 그 담임 알림이
+    // 목록에 하나도 없음. 앞 판에서 켜서 알림이 있는 담임을 이번에 끈 것이면 그 줄은 이번 판에서 새로 생긴 것이라 보지 않음)
+    if (named && !gain) {
+      gain = Object.keys(it.notice.byDate).some((d) =>
+        it.notice.byDate[d].some((l) => ownGain(l) && ((!!first && d < first) || blockGain(l)))
+      );
+      if (!gain)
+        gain = items.some(
+          (o) =>
+            o !== it &&
+            !evidence.some((e) => e.q.email.toLowerCase() === o.email.toLowerCase()) &&
+            Object.keys(o.notice.byDate).some((d) =>
+              o.notice.byDate[d].some((l) => takesClass(l) && lineSource(l, o.notice.name) === `변경|${nm}`)
+            )
+        );
+    }
     return own || (named && !gain);
   };
   // 그날 알림이 없는 수업 변경: 당일 알림 대상인 끈 분 모두(앞서 채팅만 받았거나 알림을 지운 분, 처음 끈 분, 그날 알림이 이번 엑셀과 상관없는 분도).
