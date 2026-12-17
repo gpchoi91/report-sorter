@@ -1601,7 +1601,9 @@ export function protectedGoneReminders(
     // 이번 엑셀에서 그분이 수업을 받는데 그 줄이 목록에 남을 수 없는 경우도 수업을 받는 분으로 본다: 받는 날이 이미 지남(그날 담임 알림은 가서
     // 목록에 없음), 반이 아닌 선택과목 블록(담임 줄이 없음), 그분이 들어가는 반의 담임도 처음부터 끈 분(교환 상대가 그 반 담임 등: 그 담임 알림이
     // 목록에 하나도 없음. 앞 판에서 켜서 알림이 있는 담임을 이번에 끈 것이면 그 줄은 이번 판에서 새로 생긴 것이라 보지 않음). 그 담임이 그분 자신
-    // (담임이 자기 반 수업을 가져오는 교환)이어도 같다: 그 '들어옴' 줄은 그분 자기 담임 알림에 들어갈 줄인데 그분 알림이 목록에 하나도 없음
+    // (담임이 자기 반 수업을 가져오는 교환)이어도 같다: 그 '들어옴' 줄은 그분 자기 담임 알림에 들어갈 이번 엑셀 출처 줄인데, 여기 오면 own이
+    // 거짓 = 그분 알림 가운데 이번 엑셀 출처 줄이 있는 것이 근거 범위에 없음. 그래서 그분 자신은 메일 단위로 보지 않는다(R36C-1: 다른 결강 파일의
+    // 보강·다른 주 판처럼 이번 엑셀과 상관없는 그분 알림이 있어도, 그 알림 날짜가 지났든 아니든 같은 판단)
     if (named && !gain) {
       gain = Object.keys(it.notice.byDate).some((d) =>
         it.notice.byDate[d].some((l) => ownGain(l) && ((!!first && d < first) || blockGain(l)))
@@ -1609,7 +1611,7 @@ export function protectedGoneReminders(
       if (!gain)
         gain = items.some(
           (o) =>
-            !evidence.some((e) => e.q.email.toLowerCase() === o.email.toLowerCase()) &&
+            (o === it || !evidence.some((e) => e.q.email.toLowerCase() === o.email.toLowerCase())) &&
             Object.keys(o.notice.byDate).some((d) =>
               o.notice.byDate[d].some((l) => takesClass(l) && lineSource(l, o.notice.name) === `변경|${nm}`)
             )

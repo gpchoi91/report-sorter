@@ -66,7 +66,7 @@ const SEM: Slots = {
   선생E: { 0: { 2: '104 체육' }, 4: { 5: '104 체육' } }
 };
 const BASE = gridOf(SEM);
-const MAIL: { [name: string]: string } = { 선생A: 'a@x', 선생B: 'b@x', 선생C: 'c@x', 선생D: 'd@x', 선생E: 'e@x', 담임J: 'j@x', 담임K: 'k@x', 오미순: 'o@x' };
+const MAIL: { [name: string]: string } = { 선생A: 'a@x', 선생B: 'b@x', 선생C: 'c@x', 선생D: 'd@x', 선생E: 'e@x', 담임J: 'j@x', 담임K: 'k@x', 아자차: 'o@x' };
 type HrOf = (g: number, c: number) => string | undefined;
 /** 1학년 2반 담임J, 4반 담임K */
 const HR: HrOf = (g, c) => (g !== 1 ? undefined : c === 2 ? '담임J' : c === 4 ? '담임K' : undefined);
@@ -338,17 +338,17 @@ describe('(나) 수업을 받는 줄이 목록에 남을 수 없는 경우만 �
     expect(tellWarns(u.result)).toBe(true);
   });
 
-  it('CV: 결강 본인(오미순, 채팅 받음)의 지난날 줄(화 수업 → 선생C 선생님이 보강)은 수업을 받는 줄이 아님 — 고친 판에 목 보강 줄이 더해지고 오미순만 끔 → 노랑', () => {
+  it('CV: 결강 본인(아자차, 채팅 받음)의 지난날 줄(화 수업 → 선생C 선생님이 보강)은 수업을 받는 줄이 아님 — 고친 판에 목 보강 줄이 더해지고 아자차만 끔 → 노랑', () => {
     const l = new FakeList();
-    const c1 = cover('오미순', [['12.08', '3', '102', '국어', '선생C'], ['12.10', '3', '102', '국어', '선생C']], MON_1000);
+    const c1 = cover('아자차', [['12.08', '3', '102', '국어', '선생C'], ['12.10', '3', '102', '국어', '선생C']], MON_1000);
     l.upload(c1, MON_1000);
-    expect(l.lines(MAIL.담임J, THU)).toEqual(['1학년 2반 3교시 · 오미순 선생님 → 선생C 선생님 보강']);
-    const c2 = cover('오미순', [['12.08', '3', '102', '국어', '선생C'], ['12.10', '3', '102', '국어', '선생C'], ['12.10', '5', '102', '국어', '선생B']], WED_1500);
-    const o = buildNotices(c2.changes, HR).find((n) => n.name === '오미순')!;
+    expect(l.lines(MAIL.담임J, THU)).toEqual(['1학년 2반 3교시 · 아자차 선생님 → 선생C 선생님 보강']);
+    const c2 = cover('아자차', [['12.08', '3', '102', '국어', '선생C'], ['12.10', '3', '102', '국어', '선생C'], ['12.10', '5', '102', '국어', '선생B']], WED_1500);
+    const o = buildNotices(c2.changes, HR).find((n) => n.name === '아자차')!;
     expect(o.byDate[TUE]).toEqual(['3교시 · 1학년 2반 수업 → 선생C 선생님이 보강']);
-    const u = l.upload(c2, WED_1500, { off: ['오미순'] });
-    expect(tags(u)).toEqual([`${k('오미순', THU)}|told`]);
-    expect(offLines(u.confirm)[0]).toContain('(12/10 오미순)');
+    const u = l.upload(c2, WED_1500, { off: ['아자차'] });
+    expect(tags(u)).toEqual([`${k('아자차', THU)}|told`]);
+    expect(offLines(u.confirm)[0]).toContain('(12/10 아자차)');
     expect(tellWarns(u.result)).toBe(true);
   });
 });

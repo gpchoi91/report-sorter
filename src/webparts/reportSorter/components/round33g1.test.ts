@@ -278,11 +278,11 @@ const WED = '2026-12-09';
 // ---------------------------------------------------------------- (가) 같은 결강 파일 고친 판에서 결강 날이 옮겨짐
 
 /** 결강 선생님 본인도 선생님 명단에 있는 분(메일 있음). 결강 본인은 원래 선생님만이라 당일 알림이 없고 채팅만 받음 */
-mail.오미순 = 'o@x';
+mail.아자차 = 'o@x';
 
 describe('(가) 같은 결강 파일의 고친 판에서 결강 날이 옮겨져도 앞 판으로 안내받고 끈 분은 앞서 안내된 분(노랑)', () => {
-  /** 오미순 선생님 결강 보강 파일: 3교시 1학년 2반 국어를 선생C가 보강. 날짜만 바꿔 씀 */
-  const v = (day: string, on: Date): IChangeSet => cover('오미순', [[day, '3', '102', '국어', '선생C']], on);
+  /** 아자차 선생님 결강 보강 파일: 3교시 1학년 2반 국어를 선생C가 보강. 날짜만 바꿔 씀 */
+  const v = (day: string, on: Date): IChangeSet => cover('아자차', [[day, '3', '102', '국어', '선생C']], on);
 
   it('목 → 금으로 옮긴 고친 판, 월에 안내한 보강 선생님·담임·결강 본인을 끔 → 세 분 모두 노랑 앞줄, 링크 없음. 쓰기 그대로(목 알림은 이 엑셀에 없는 날로 남고 금에는 없음)', () => {
     const l = new FakeList();
@@ -291,12 +291,12 @@ describe('(가) 같은 결강 파일의 고친 판에서 결강 날이 옮겨져
     const v2 = v('12.11', TUE_1500);
     // 목 줄이 이번 판에 하나도 없어도(목은 이번 엑셀 날짜가 아님) 같은 결강 선생님의 목 알림이 근거. 결강 본인은 보강 선생님 알림 속 이름 줄이 근거
     expect(coveredDates(v2.changes, v2.weeks)).toEqual([FRI]);
-    const u = l.upload(v2, TUE_1500, { off: ['선생C', '담임J', '오미순'] });
-    expect(tags(u)).toEqual([`${k('선생C', FRI)}|told`, `${k('오미순', FRI)}|told`, `${k('담임J', FRI)}|told`].sort());
+    const u = l.upload(v2, TUE_1500, { off: ['선생C', '담임J', '아자차'] });
+    expect(tags(u)).toEqual([`${k('선생C', FRI)}|told`, `${k('아자차', FRI)}|told`, `${k('담임J', FRI)}|told`].sort());
     const mine = offLines(u.confirm);
     expect(mine.length).toBe(1);
     expect(mine[0]).toContain(TOLD);
-    ['12/11 선생C', '12/11 오미순', '12/11 담임J'].forEach((x) => expect(mine[0]).toContain(x));
+    ['12/11 선생C', '12/11 아자차', '12/11 담임J'].forEach((x) => expect(mine[0]).toContain(x));
     expect(u.confirm).not.toContain('앞서 채팅으로 수업 변경을 안내한 분이면');
     expect(tellWarns(u.result)).toBe(true);
     expect(protectGoneLinkAt(protectGoneLines(u.protectGone, false))).toBe(-1);
@@ -323,7 +323,7 @@ describe('(가) 같은 결강 파일의 고친 판에서 결강 날이 옮겨져
 
   it('대조: 다른 결강 파일로만 목 알림이 걸린 분을 새 결강 파일(금)에서 끔 → 근거 없음(파랑)', () => {
     const l = new FakeList();
-    l.upload(cover('홍길순', [['12.10', '3', '102', '국어', '선생C']], MON_0900), MON_0900);
+    l.upload(cover('타파하', [['12.10', '3', '102', '국어', '선생C']], MON_0900), MON_0900);
     const u = l.upload(v('12.11', TUE_1500), TUE_1500, { off: ['선생C', '담임J'] });
     expect(tags(u)).toEqual([`${k('선생C', FRI)}|added`, `${k('담임J', FRI)}|added`].sort());
     expect(offLines(u.confirm)).toEqual([`• 받는 사람에서 끈 선생님 2명(12/11 담임J, 12/11 선생C)${ADDED}`]);
@@ -432,15 +432,15 @@ describe('(나) 처음부터 일부러 끈 바뀐 선생님은 같은 주 판을
 describe('(다) 32회차 장면 그대로: 다른 결강 파일·다른 주 판·다른 출처만이면 파랑, 앞 판 빠짐만이던 분이 새 수업을 맡으면 노랑', () => {
   it('HR1: 다른 결강 파일로 목 보강 알림이 걸린 담임J를 다른 결강 파일에서 끔 → 파랑', () => {
     const l = new FakeList();
-    l.upload(cover('홍길순', [['12.10', '3', '104', '국어', '담임J']], MON_0900), MON_0900, { off: ['담임K'] });
-    const u = l.upload(cover('이몽순', [['12.11', '6', '102', '영어', '선생B']], TUE_1500), TUE_1500, { off: ['담임J'] });
+    l.upload(cover('타파하', [['12.10', '3', '104', '국어', '담임J']], MON_0900), MON_0900, { off: ['담임K'] });
+    const u = l.upload(cover('자차카', [['12.11', '6', '102', '영어', '선생B']], TUE_1500), TUE_1500, { off: ['담임J'] });
     expect(tags(u)).toEqual([`${k('담임J', FRI)}|added`]);
     expect(tellWarns(u.result)).toBe(false);
   });
 
   it('b1: 보강 파일 알림이 있는 담임J, 수업변경 주간 판을 담임 묶음 끄고 두 번 → 두 번 모두 파랑', () => {
     const l = new FakeList();
-    l.upload(cover('홍길순', [['12.10', '3', '104', '국어', '담임J']], MON_0900), MON_0900, { off: ['담임K'] });
+    l.upload(cover('타파하', [['12.10', '3', '104', '국어', '담임J']], MON_0900), MON_0900, { off: ['담임K'] });
     const v = (on: Date): IChangeSet => book({ 선생B: { 4: { 3: '', 7: '102 수학' } }, 선생C: { 3: { 6: '', 7: '104 영어' } } }, undefined, WEEK, on);
     [MON_1500, TUE_1500].forEach((on) => {
       const u = l.upload(v(on), on, { off: HR_OFF });
@@ -451,7 +451,7 @@ describe('(다) 32회차 장면 그대로: 다른 결강 파일·다른 주 판�
 
   it('b2: 같은 날 다른 결강 파일 보강 알림이 있는 담임J, 주간 판에서 끔 → 알림 없는 날 파랑 줄', () => {
     const l = new FakeList();
-    l.upload(cover('홍길순', [['12.11', '4', '104', '국어', '담임J']], MON_0900), MON_0900, { off: ['담임K'] });
+    l.upload(cover('타파하', [['12.11', '4', '104', '국어', '담임J']], MON_0900), MON_0900, { off: ['담임K'] });
     const u = l.upload(book({ 선생B: { 4: { 3: '', 7: '102 수학' } } }, undefined, WEEK, MON_1500), MON_1500, { off: HR_OFF });
     expect(tags(u)).toEqual([`${k('담임J', FRI)}|added`]);
     expect(tellWarns(u.result)).toBe(false);
@@ -502,16 +502,16 @@ describe('(다) 32회차 장면 그대로: 다른 결강 파일·다른 주 판�
 describe('(라) 흐름이 멈춘 알림과 같은 날 다른 출처 새 알림만 있는 끈 분', () => {
   it('멈춘 알림(이번 출처 줄)은 그날 알림으로 치지 않아 알림 없는 날 파랑 줄이 나옴, 쓰기 그대로', () => {
     const l = new FakeList();
-    // 월: 오미순 결강 파일(목 3교시 1학년 2반 → 선생C) 모두 켬 → 담임J 목 알림. 흐름이 3번 실패해 멈춤
-    l.upload(cover('오미순', [['12.10', '3', '102', '국어', '선생C']], MON_0900), MON_0900);
+    // 월: 아자차 결강 파일(목 3교시 1학년 2반 → 선생C) 모두 켬 → 담임J 목 알림. 흐름이 3번 실패해 멈춤
+    l.upload(cover('아자차', [['12.10', '3', '102', '국어', '선생C']], MON_0900), MON_0900);
     const stuck = l.rows.find((r) => r.fields.ToEmail === mail.담임J && r.fields.NotifyDate === THU)!;
     Object.assign(stuck.fields, { Sent: true, SendError: '보내지 못함', Tries: 3 });
-    // 화: 홍길순 결강 파일(목 5교시 1학년 2반 → 선생B) 모두 켬 → 멈춘 알림과 합치지 않고 담임J 목 알림을 새로 걺
-    const tue = l.upload(cover('홍길순', [['12.10', '5', '102', '수학', '선생B']], TUE_1500), TUE_1500);
+    // 화: 타파하 결강 파일(목 5교시 1학년 2반 → 선생B) 모두 켬 → 멈춘 알림과 합치지 않고 담임J 목 알림을 새로 걺
+    const tue = l.upload(cover('타파하', [['12.10', '5', '102', '수학', '선생B']], TUE_1500), TUE_1500);
     expect(ids(tue.plan.add)).toEqual([k('선생B', THU), k('담임J', THU)].sort());
     expect(l.rows.filter((r) => r.fields.ToEmail === mail.담임J && r.fields.NotifyDate === THU).length).toBe(2);
-    // 수: 오미순 결강 고친 판(목 4교시로), 담임J 끔
-    const u = l.upload(cover('오미순', [['12.10', '4', '102', '국어', '선생C']], WED_1500), WED_1500, { off: ['담임J'] });
+    // 수: 아자차 결강 고친 판(목 4교시로), 담임J 끔
+    const u = l.upload(cover('아자차', [['12.10', '4', '102', '국어', '선생C']], WED_1500), WED_1500, { off: ['담임J'] });
     expect(tags(u)).toEqual([`${k('담임J', THU)}|added`]);
     expect(offLines(u.confirm)).toEqual([`• 받는 사람에서 끈 선생님 1명(12/10 담임J)${ADDED}`]);
     expect(tellWarns(u.result)).toBe(false);

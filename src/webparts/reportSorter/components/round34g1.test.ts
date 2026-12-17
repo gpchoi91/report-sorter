@@ -76,7 +76,7 @@ const SEM: Slots = {
   선생E: { 0: { 2: '104 체육' }, 4: { 5: '104 체육' } }
 };
 const BASE = gridOf(SEM);
-const MAIL: { [name: string]: string } = { 선생A: 'a@x', 선생B: 'b@x', 선생C: 'c@x', 선생D: 'd@x', 선생E: 'e@x', 담임J: 'j@x', 담임K: 'k@x', 오미순: 'o@x' };
+const MAIL: { [name: string]: string } = { 선생A: 'a@x', 선생B: 'b@x', 선생C: 'c@x', 선생D: 'd@x', 선생E: 'e@x', 담임J: 'j@x', 담임K: 'k@x', 아자차: 'o@x' };
 type HrOf = (g: number, c: number) => string | undefined;
 /** 1학년 2반 담임J, 4반 담임K */
 const HR: HrOf = (g, c) => (g !== 1 ? undefined : c === 2 ? '담임J' : c === 4 ? '담임K' : undefined);
@@ -307,8 +307,8 @@ describe('(가) 처음부터 끈 교환 선생님은 수업을 받는 줄이 목
 // ---------------------------------------------------------------- (나) 오늘 결강이 미뤄진 보강 고친 판을 7:30 뒤 올림
 
 describe('(나) 오늘 결강을 다른 날로 미룬 보강 고친 판은 7:30 알림이 간 뒤 올려도 앞서 안내받고 끈 분이 노랑', () => {
-  /** 오미순 선생님 결강: 3교시 1학년 2반 국어를 선생C가 보강(날짜만 바꿈) */
-  const v = (day: string, on: Date): IChangeSet => cover('오미순', [[day, '3', '102', '국어', '선생C']], on);
+  /** 아자차 선생님 결강: 3교시 1학년 2반 국어를 선생C가 보강(날짜만 바꿈) */
+  const v = (day: string, on: Date): IChangeSet => cover('아자차', [[day, '3', '102', '국어', '선생C']], on);
   const setup = (): FakeList => {
     const l = new FakeList();
     l.upload(v('12.09', MON_1000), MON_1000);
@@ -343,10 +343,10 @@ describe('(나) 오늘 결강을 다른 날로 미룬 보강 고친 판은 7:30 
     expect(tellWarns(u.result)).toBe(true);
   });
 
-  it('대조: 다른 결강 파일(홍길순)을 7:31에 올리고 같은 분들을 끔 → 파랑(오늘 간 알림은 다른 결강 출처)', () => {
+  it('대조: 다른 결강 파일(타파하)을 7:31에 올리고 같은 분들을 끔 → 파랑(오늘 간 알림은 다른 결강 출처)', () => {
     const l = setup();
     l.flow(WED);
-    const u = l.upload(cover('홍길순', [['12.10', '3', '102', '국어', '선생C']], at(WED, '07:31')), at(WED, '07:31'), { off: ['선생C', '담임J'] });
+    const u = l.upload(cover('타파하', [['12.10', '3', '102', '국어', '선생C']], at(WED, '07:31')), at(WED, '07:31'), { off: ['선생C', '담임J'] });
     expect(tags(u)).toEqual([`${k('선생C', THU)}|added`, `${k('담임J', THU)}|added`].sort());
     expect(tellWarns(u.result)).toBe(false);
   });
@@ -364,15 +364,15 @@ describe('(나) 오늘 결강을 다른 날로 미룬 보강 고친 판은 7:30 
 // ---------------------------------------------------------------- (다) 결강 날 옮김: 주를 넘음·일주일·14일 경계
 
 describe('(다) 보강 고친 판에서 결강 날이 주를 넘어·일주일 뒤로 옮겨져도 노랑, 14일이 경계', () => {
-  const v = (day: string, on: Date): IChangeSet => cover('오미순', [[day, '3', '102', '국어', '선생C']], on);
-  const OFF = ['선생C', '담임J', '오미순'];
+  const v = (day: string, on: Date): IChangeSet => cover('아자차', [[day, '3', '102', '국어', '선생C']], on);
+  const OFF = ['선생C', '담임J', '아자차'];
   const moved = (from: string, fromOn: Date, to: string, toOn: Date): IUpload => {
     const l = new FakeList();
     l.upload(v(from, fromOn), fromOn);
     expect(l.rows.length).toBe(2);
     return l.upload(v(to, toOn), toOn, { off: OFF });
   };
-  const all = (d: string, tag: string): string[] => [`${k('선생C', d)}|${tag}`, `${k('담임J', d)}|${tag}`, `${k('오미순', d)}|${tag}`].sort();
+  const all = (d: string, tag: string): string[] => [`${k('선생C', d)}|${tag}`, `${k('담임J', d)}|${tag}`, `${k('아자차', d)}|${tag}`].sort();
 
   it('금(12/11) → 다음 주 월(12/14)로 옮긴 판(목에 올림) → 세 분 모두 노랑, 쓰기 0', () => {
     const u = moved('12.11', MON_0900, '12.14', THU_1500);
