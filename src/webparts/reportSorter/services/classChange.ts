@@ -1431,6 +1431,8 @@ export interface IProtectGone {
   addOnly?: boolean;
   added?: boolean;
   told?: boolean;
+  /** added인 분이 원래 선생님만(당일 알림 대상 아님): 켜고 보내도 채팅만 감 */
+  chatOnly?: boolean;
 }
 
 /**
@@ -1438,7 +1440,9 @@ export interface IProtectGone {
  * 값)의 줄인데 그분 몫의 이번 엑셀 줄(notice.byDate)에는 그 출처가 하나도 없는 것(from) = 이번 엑셀에서 취소된 수업이 그대로 남아 감.
  * 켰으면 그 알림이 달리 바뀌었을 것(changed: 교시가 바뀜·줄이 더해짐·같은 분의 다른 줄이 빠짐)과, 당일 알림 대상(변경·담임)인 끈 분께 이번
  * 엑셀 수업 변경이 있는데 그날 알림이 없는 날(added)도 모은다. 그날은 채팅도 알림도 가지 않는다는 것이 늘 맞고(놓치지 않는 쪽), 앞서 이 앱으로
- * 안내된 근거가 이미 읽은 목록에 있으면 told(직접 알릴 할 일), 없으면(처음부터 끈 담임 묶음 등) 사실 안내만. 덜어 내기는 끈 분의 알림을
+ * 이번 엑셀과 같은 출처의 수업 변경이 안내된 근거가 이미 읽은 목록에 있으면 told(직접 알릴 할 일), 없으면(처음부터 끈 담임 묶음, 다른 결강
+ * 파일·다른 주 판으로만 알림이 걸린 분 등) 사실 안내만. 그날 그분 알림이 있어도 이번 엑셀 출처 줄이 하나도 없으면(다른 결강 파일의 보강 알림 등)
+ * 이번 엑셀과 상관없는 알림이라 '알림 없는 날'과 같게 본다. 덜어 내기는 끈 분의 알림을
  * 건드리지 않으므로(쓰기를 늘리지 않음) 확인 창·결과 막대에서 알리기만 한다. dates = 덜어 내기 날짜(화면은 coveredDates, 오늘부터), quiet = 7:20 뒤 오늘(이미 간 오늘 알림도 봄)
  */
 export function protectedGoneReminders(
@@ -1450,6 +1454,8 @@ export function protectedGoneReminders(
 ): IProtectGone[] {
   const out: IProtectGone[] = [];
   if (!sources.length || !items.length) return out;
+  /** 그날 그분 알림이지만 이번 엑셀 출처 줄이 없는 것(id) */
+  const foreign: string[] = [];
   const remindRole = (n: INotice): boolean => n.roles.indexOf('changed') >= 0 || n.roles.indexOf('homeroom') >= 0;
   queued.forEach((q) => {
     if (q.gaveUp || dates.indexOf(q.date) < 0 || (q.sent && quiet.indexOf(q.date) < 0)) return;
@@ -1457,6 +1463,11 @@ export function protectedGoneReminders(
     if (!mine.length || out.some((x) => x.id === q.id)) return;
     const who = q.name || mine[0].notice.name;
     const keys = sourcesOn(sources, q.date);
+    // 이번 엑셀 그날 출처의 줄이 하나도 없는 알림(다른 결강 파일의 보강 알림 등)은 이번 엑셀과 상관없음: 아래 '알림 없는 날'로 본다
+    if (!q.lines.some((l) => keys.indexOf(lineSource(l, who) || '') >= 0)) {
+      foreign.push(q.id);
+      return;
+    }
     const now: string[] = [];
     const lines: string[] = [];
     mine.forEach((it) =>
@@ -1513,23 +1524,31 @@ export function protectedGoneReminders(
         })
     );
   };
-  // 앞서 이 앱으로 그분 수업 변경이 안내된 근거(이미 읽은 목록만, 새로 읽지 않음): 당일 알림 대상이면 그분 알림이 다른 날에라도 있음(앞 판에서 켜서
-  // 채팅을 받음), 원래 선생님만이면 그분 이름이 출처로 적힌 줄이 어느 알림에 있음(앞 판에서 안내한 빠짐이 옮겨짐). 처음부터 끈 분은 둘 다 없다
-  const named = (name: string): boolean =>
-    queued.some(
-      (q) =>
-        !q.gaveUp &&
-        q.lines.some((m) => {
-          const src = lineSource(m, q.name || '');
-          return !!src && src.slice(src.indexOf('|') + 1) === name.trim();
-        })
-    );
-  // 그날 알림이 없는 수업 변경: 당일 알림 대상인 끈 분 모두(앞서 채팅만 받았거나 알림을 지운 분, 처음 끈 분도). 그날은 이 앱으로 아무것도 가지 않는다.
+  // 앞서 이 앱으로 그분 수업 변경이 안내된 근거(이미 읽은 목록만, 새로 읽지 않음, 흐름이 멈춘 알림은 뺌): 이번 엑셀 날짜(dates)의 알림 가운데
+  // 이번 엑셀 그날 출처(sources)의 줄이 그분 알림에 있거나(당일 알림 대상: 앞 판에서 켜서 받음), 그분 이름이 출처인 줄이 어느 알림에 있음(앞 판에서
+  // 그분 변경·빠짐이 안내됨: 원래 선생님만이던 분이 이번 판에서 변경이 돼도 같음). 역할과 상관없이 같은 식. 다른 결강 파일·다른 주 판으로 걸린
+  // 알림만 있는 분(일부러 끈 담임 묶음이 보강을 맡은 경우 등)과 처음부터 끈 분은 근거가 없다
+  const toldOf = (it: { notice: INotice; email: string }): boolean => {
+    const role = remindRole(it.notice);
+    const em = it.email.toLowerCase();
+    const nm = it.notice.name.trim();
+    return queued.some((q) => {
+      if (q.gaveUp || dates.indexOf(q.date) < 0) return false;
+      const own = q.email.toLowerCase() === em;
+      const keys = sourcesOn(sources, q.date);
+      return q.lines.some((m) => {
+        const src = lineSource(m, q.name || (own ? nm : ''));
+        return !!src && keys.indexOf(src) >= 0 && ((role && own) || src.slice(src.indexOf('|') + 1) === nm);
+      });
+    });
+  };
+  // 그날 알림이 없는 수업 변경: 당일 알림 대상인 끈 분 모두(앞서 채팅만 받았거나 알림을 지운 분, 처음 끈 분, 그날 알림이 이번 엑셀과 상관없는 분도).
+  // 그날 이 앱으로 이번 엑셀 수업 변경은 아무것도 가지 않는다.
   // 원래 선생님만인 끈 분은 새 빠짐만(위 outKnown)
   items.forEach((it) => {
     const role = remindRole(it.notice);
     const em = it.email.toLowerCase();
-    const told = role ? queued.some((q) => !q.gaveUp && q.email.toLowerCase() === em) : named(it.notice.name);
+    const told = toldOf(it);
     Object.keys(it.notice.byDate)
       .filter((d) => dates.indexOf(d) >= 0 && (it.notice.byDate[d] || []).length)
       .sort()
@@ -1537,12 +1556,20 @@ export function protectedGoneReminders(
         const id = `+${remindKey(em, d)}`;
         // 그날 그분 알림을 위에서 이미 말했으면(취소 남음·바뀜) 한 번만
         if (out.some((x) => x.id === id || (x.email.toLowerCase() === em && x.date === d))) return;
-        if (role ? queued.some((q) => q.email.toLowerCase() === em && q.date === d) : it.notice.byDate[d].every((l) => outKnown(it.notice.name, l, d))) return;
-        out.push({ id, name: it.notice.name, email: it.email, date: d, from: [], added: true, ...(told ? { told } : {}) });
+        if (
+          role
+            ? queued.some((q) => q.email.toLowerCase() === em && q.date === d && foreign.indexOf(q.id) < 0)
+            : it.notice.byDate[d].every((l) => outKnown(it.notice.name, l, d))
+        )
+          return;
+        out.push({ id, name: it.notice.name, email: it.email, date: d, from: [], added: true, ...(told ? { told } : {}), ...(role ? {} : { chatOnly: true }) });
       });
   });
   return out;
 }
+
+/** 알림 없는 날 줄(앞서 안내된 분·사실 안내)의 공통 말 */
+const NO_REMIND = '채팅으로도 당일 알림으로도 받지 않습니다';
 
 /**
  * protectedGoneReminders 결과 글(확인 창 confirm = true, 결과 막대). 갈래마다 한 줄(확인 창은 '• ' 줄, 결과 막대는 줄 바꿈):
@@ -1555,10 +1582,10 @@ export function protectedGoneReminders(
  *    알리기(결과 막대 노랑). 근거가 없는 분은 사실만(채팅도 당일 알림도 받지 않음) + 앞서 안내한 분이면 직접 알리기: 받지 않게 일부러
  *    끈 분(담임 묶음 등)에게도 늘 나오므로 맨 끝에 두고, 결과 막대를 노랑으로 올리지 않는다(tellWarns)
  * 이름은 사람으로 묶어 분마다 한 번(personExamples). 확인 창은 아직 안 간 갈래(근거 없는 added 뺌) 끝에 '직접 하는 대신 받는 사람에서 켜고 보내면
- * 맞춥니다'를 한 번 붙인다. 판단은 '예약된 알림과 다름·알림 없음'이라(앞 판과 견줄 기록은 없음) 같은 판을 다시 올리면 같은 줄이 다시 나온다
+ * 맞춥니다'를 한 번 붙인다(그 갈래가 모두 원래 선생님만인 분이면 '채팅이 갑니다'). 판단은 '예약된 알림과 다름·알림 없음'이라(앞 판과 견줄 기록은 없음) 같은 판을 다시 올리면 같은 줄이 다시 나온다
  */
 export function protectGoneLines(
-  list: { name: string; date: string; from: string[]; sent?: boolean; only?: boolean; changed?: boolean; keep?: boolean; addOnly?: boolean; added?: boolean; told?: boolean }[],
+  list: { name: string; date: string; from: string[]; sent?: boolean; only?: boolean; changed?: boolean; keep?: boolean; addOnly?: boolean; added?: boolean; told?: boolean; chatOnly?: boolean }[],
   confirm: boolean
 ): string[] {
   const keysOf = (g: { from: string[] }[]): string[] => {
@@ -1579,7 +1606,7 @@ export function protectGoneLines(
   // 앞서 이 앱으로 안내된 분의 알림 없는 날: 할 일이 있으니 맨 앞에, 이름을 줄이지 않고 다 적는다(외 n명에 묻히지 않게)
   if (told.length)
     out.push(
-      `${head} ${personCount(told)}명(${ex(told, personCount(told))})은 앞서 이 앱으로 수업 변경이 안내된 분인데, 적힌 날의 이번 엑셀 수업 변경은 채팅으로도 당일 알림으로도 받지 않습니다. 그분께 직접 알려 주세요.`
+      `${head} ${personCount(told)}명(${ex(told, personCount(told))})은 앞서 이 앱으로 수업 변경이 안내된 분인데, 적힌 날의 이번 엑셀 수업 변경은 ${NO_REMIND}. 그분께 직접 알려 주세요.`
     );
   if (differ.length)
     out.push(
@@ -1609,7 +1636,12 @@ export function protectGoneLines(
     // 나눠 쓸 때는 앞 목록에 이름을 적지 않는다(같은 분이 한 줄에 두 번 나오지 않게)
     out.push(`${head}의 예약 알림 ${wait.length}건${split ? '' : `(${ex(wait)})`}에는 이번 엑셀에서 취소된 ${what}이 남아 그날 아침 그대로 갑니다. ${todo}`);
   }
-  if (confirm && out.length) out[out.length - 1] += ' 직접 하는 대신 받는 사람에서 켜고 보내면 그분 알림을 이번 엑셀대로 맞춥니다(그분께 채팅도 갑니다).';
+  // 켜고 보내면: 원래 선생님만인 분(당일 알림 대상 아님)뿐이면 켜도 채팅만 가고 맞출 알림이 없다
+  const chatOnly = told.every((x) => x.chatOnly) && !differ.length && !differKeep.length && !differAdd.length && !wait.length;
+  if (confirm && out.length)
+    out[out.length - 1] += chatOnly
+      ? ' 직접 하는 대신 받는 사람에서 켜고 보내면 그분께 이번 엑셀대로 채팅이 갑니다.'
+      : ' 직접 하는 대신 받는 사람에서 켜고 보내면 그분 알림을 이번 엑셀대로 맞춥니다(그분께 채팅도 갑니다).';
   if (sent.length) {
     const keys = keysOf(sent);
     const why = sent.every((x) => !x.changed) ? `이번 엑셀에서 취소된 ${goneSourceText(keys)}이 적힌 채` : '이번 엑셀과 다른 내용으로';
@@ -1618,15 +1650,19 @@ export function protectGoneLines(
   // 알림 없는 날: 사실만 알리고, 할 일은 앞서 안내한 분일 때만(받지 않게 일부러 끈 분이면 할 일 없음)
   if (added.length)
     out.push(
-      `${head} ${personCount(added)}명(${ex(added)})은 이번 엑셀의 수업 변경을 채팅으로도 당일 알림으로도 받지 않습니다. 앞서 채팅으로 수업 변경을 안내한 분이면 바뀐 내용을 그분께 직접 알려 주세요.`
+      `${head} ${personCount(added)}명(${ex(added)})은 이번 엑셀의 수업 변경을 ${NO_REMIND}. 앞서 채팅으로 수업 변경을 안내한 분이면 바뀐 내용을 그분께 직접 알려 주세요.`
     );
   return out;
 }
 
-/** 결과 막대에서 '예약된 당일 알림 보기'를 붙일 끈 분 줄: 📬에서 지우라는 줄이 있으면 그 가운데 마지막, 없으면 마지막 줄 */
+/**
+ * 결과 막대에서 '예약된 당일 알림 보기'를 붙일 끈 분 줄: 📬에서 지우라는 줄이 있으면 그 가운데 마지막, 없으면 알림이 있는 갈래 줄 가운데 마지막.
+ * 알림 없는 날 줄(앞서 안내된 분·사실 안내)만 있으면 목록에서 할 일이 없어 붙이지 않는다(-1)
+ */
 export function protectGoneLinkAt(lines: string[]): number {
   for (let i = lines.length - 1; i >= 0; i--) if (lines[i].indexOf("'📬 예약된 당일 알림'") >= 0) return i;
-  return lines.length - 1;
+  for (let i = lines.length - 1; i >= 0; i--) if (lines[i].indexOf(NO_REMIND) < 0) return i;
+  return -1;
 }
 
 /**
@@ -1643,7 +1679,7 @@ export const PROTECT_UNREAD_TEXT =
 
 /** protectGoneLines를 한 문단으로(시험·이어 붙이기에서 한 글로 볼 때) */
 export function protectGoneText(
-  list: { name: string; date: string; from: string[]; sent?: boolean; only?: boolean; changed?: boolean; keep?: boolean; addOnly?: boolean; added?: boolean; told?: boolean }[],
+  list: { name: string; date: string; from: string[]; sent?: boolean; only?: boolean; changed?: boolean; keep?: boolean; addOnly?: boolean; added?: boolean; told?: boolean; chatOnly?: boolean }[],
   confirm: boolean
 ): string {
   return protectGoneLines(list, confirm).join(' ');

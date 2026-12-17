@@ -345,7 +345,8 @@ describe('(나) 원래 선생님만인 끈 분: 이름·교시·반을 견주고
     const v2 = (): IChangeSet => book({ 선생A: { 4: { 4: '' } }, 선생E: { 4: { 4: '104 국어' } } });
     const u = l.upload(v2(), WED_1500, { off: ['선생A'] });
     expect(tags(u)).toEqual([`${k('선생A', FRI)}|told`]);
-    expect(offLines(u.confirm)).toEqual([`• 받는 사람에서 끈 선생님 1명(12/11 선생A)${TOLD} ${ON}`]);
+    // 32회차에 끝 문장 바꿈: 원래 선생님만인 분은 켜도 당일 알림이 없고 채팅만 가므로 '그분 알림을 맞춥니다'가 아니라 '채팅이 갑니다'
+    expect(offLines(u.confirm)).toEqual([`• 받는 사람에서 끈 선생님 1명(12/11 선생A)${TOLD} 직접 하는 대신 받는 사람에서 켜고 보내면 그분께 이번 엑셀대로 채팅이 갑니다.`]);
     expect(tellWarns(u.result)).toBe(true);
     // 켠 담임K·선생E 알림은 4교시로 고쳐짐(쓰기 그대로)
     expect(ids(u.plan.update)).toEqual([k('선생E', FRI), k('담임K', FRI)].sort());

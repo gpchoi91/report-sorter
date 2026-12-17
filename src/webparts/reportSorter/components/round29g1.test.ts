@@ -360,8 +360,15 @@ describe('(나) 끈 분께 이번 엑셀 변경이 있는데 그날 알림이 �
     const u = l.upload(book({ 선생D: { 3: { 1: '' }, 4: { 4: '102 과학' } }, 선생C: { 3: { 1: '104 과학' } } }), WED_1500, { off: ['선생D', '선생C', '담임K'] });
     // 이제 변경된 선생님이기도 해 목(월요일 채팅으로 안내받음)도 함께: 글이 '이미 알렸으면 그대로'라 함
     expect(u.protectGone.filter((x) => x.added).map((x) => `${x.email}|${x.date}`)).toEqual([k('선생D', THU), k('선생D', FRI)]);
-    expect(u.confirm).toContain('받는 사람에서 끈 선생님 1명(12/10·12/11 선생D)은 이번 엑셀의 수업 변경을 채팅으로도 당일 알림으로도 받지 않습니다.');
-    expect(u.confirm).toContain('앞서 채팅으로 수업 변경을 안내한 분이면 바뀐 내용을 그분께 직접 알려 주세요.');
+    // 32회차에 기대값 바꿈: 예전에는 파랑 조건부 글('앞서 채팅으로 … 안내한 분이면')을 기대했으나, 월요일 판에서 선생D 빠짐이 담임 알림에
+    // 그분 이름 줄(이번 엑셀과 같은 출처)로 실려 앱이 '앞서 안내된 분'임을 가릴 수 있다. 끄고 올리면 금 새 수업이 비므로 조건 없이 직접
+    // 알리라는 앞줄(노랑)이 맞다
+    expect(u.protectGone.every((x) => !!x.told)).toBe(true);
+    expect(u.confirm).toContain(
+      '받는 사람에서 끈 선생님 1명(12/10·12/11 선생D)은 앞서 이 앱으로 수업 변경이 안내된 분인데, 적힌 날의 이번 엑셀 수업 변경은 채팅으로도 당일 알림으로도 받지 않습니다. 그분께 직접 알려 주세요.'
+    );
+    expect(u.confirm).not.toContain('앞서 채팅으로 수업 변경을 안내한 분이면');
+    expect(tellWarns(u.result)).toBe(true);
     // 쓰기는 켠 담임J 금 알림 하나뿐
     expect(ids(u.plan.add)).toEqual([k('담임J', FRI)]);
   });
