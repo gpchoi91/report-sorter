@@ -1,24 +1,25 @@
 /** 키 만들기 화면과 피클에게 줄 사용 안내 */
-import { OPS, TEACHER_KEY_OPS } from './ops';
+import { publicOps } from './ops';
 
 export function guideText(base: string): string {
-  const lines = OPS.map((o) => {
+  // 키 없이 보이는 안내라 선생님용 키로 열리는 읽기 작업만 적는다(관리자용 키 작업은 그 키로 GET /v1/ops, 2026-12-17)
+  const lines = publicOps().map((o) => {
     const ps = Object.keys(o.params || {})
       .map((k) => {
         const p = (o.params || {})[k];
         return `${k}${p.required ? '' : '?'}: ${p.type === 'array' ? (p.items === 'file' ? '{name, base64}[]' : `${p.items || 'string'}[]`) : p.type} (${p.desc})`;
       })
       .join(', ');
-    // 실제 권한과 같게: 선생님용 키 허용 목록에 없는 작업은 관리자용 키 전용
-    const who = o.level === 'teacher' && TEACHER_KEY_OPS.indexOf(o.name) >= 0 ? '' : ' [관리자용 키]';
-    return `- ${o.name}${who}${o.write ? ' (바꾸기·보내기)' : ''}: ${o.summary}${ps ? `\n    받는 값: ${ps}` : ''}`;
+    return `- ${o.name}: ${o.summary}${ps ? `\n    받는 값: ${ps}` : ''}`;
   });
   return [
     '대진고 편의 기능 API 사용 안내',
     '',
     `주소: ${base}`,
     '인증: 모든 요청에 헤더 Authorization: Bearer <접속 키> (금고에 저장한 키). 키는 rsa_(관리자용) 또는 rst_(선생님용)로 시작합니다.',
-    '키는 그 키를 만든 선생님 본인으로 움직입니다. 채팅·예약·투표·회람 확인은 그 선생님 이름으로 남습니다.',
+    '키는 그 키를 만든 선생님 본인으로 움직이고, 읽기만 합니다. 채팅 보내기·예약·투표·회람 확인·올리기 같은 쓰기 작업은 지금 API로 열지 않습니다(앱 화면에서).',
+    '학생 정보는 학년·반·번호(학번)만 넘깁니다. 학생 이름·MS 계정·센스쿨 계정, 선생님 채팅 내용은 API로 넘기지 않습니다.',
+    '키는 만든 학년도가 끝날 때까지(2월 마지막 날) 쓸 수 있고, 새 학년도에 키 만들기 화면에서 다시 만들어야 합니다. 키를 채팅 창에 붙여 넣지 마세요.',
     '',
     '부르는 법:',
     `- GET ${base}/v1/ops : 이 키로 쓸 수 있는 작업 목록`,
@@ -28,9 +29,8 @@ export function guideText(base: string): string {
     '- 401에 "로그인이 만료"라고 나오면 키를 다시 만들어야 합니다(선생님께 알려 주세요). 403에 "선생님 명단에 없습니다"는 그 계정이 앱 선생님 명단에서 빠졌다는 뜻입니다.',
     '- 504 "처리 시간이 길어 먼저 답합니다"는 작업이 서버에서 계속되는 중이라는 뜻입니다. 1분쯤 뒤 **같은 요청을 그대로** 다시 보내면 두 번 하지 않고 결과를 받습니다(답을 받기 전에 연결이 끊긴 쓰기도 같음). 작업이 끝나고 2분이 지난 뒤 보내면 새 요청으로 다시 합니다. 읽기 작업의 504("처리 시간이 너무 깁니다")는 멈춘 것이니 잠시 뒤 다시 부르면 됩니다. 쓰기 작업에 Idempotency-Key 헤더(아무 글자, 100자까지)를 붙이면 같은 값으로 다시 보낼 때 24시간 동안 같은 결과를 받습니다.',
     '- 409는 이름이 겹친다는 뜻이고 error에 후보가 있습니다. 선생님께 누구인지 여쭤보고 이메일로 다시 부르세요.',
-    '- send-chat, room-book처럼 보내거나 바꾸는 작업은 선생님이 원하신 내용인지 확인한 뒤 부르세요.',
     '',
-    '작업:',
+    '작업(선생님용 키, 관리자용 키 작업은 그 키로 GET /v1/ops):',
     ...lines,
     '',
     `자세한 형식: ${base}/openapi.json`
@@ -143,7 +143,7 @@ function showMine(sid){
     r.keys.forEach(function(k){
       var p=document.createElement('p');
       var day=String(k.createdAt||'').slice(0,10);
-      p.textContent=(k.label||'(이름표 없음)')+' · '+(k.role==='admin'?'관리자용':'선생님용')+(k.connector?' · Claude 커넥터':'')+(day?' · 만든 날 '+day:'')+' · 마지막 사용 '+(k.lastUsedAt?String(k.lastUsedAt).slice(0,10):'기록 없음')+(k.legacy?' · 메일 주소로 찾은 옛 키':'')+(k.oldConnector?' · ${OLD_CONNECTOR_MINE}':'')+' ';
+      p.textContent=(k.label||'(이름표 없음)')+' · '+(k.role==='admin'?'관리자용':'선생님용')+(k.connector?' · Claude 커넥터':'')+(day?' · 만든 날 '+day:'')+(k.lastDay?(k.expired?' · 끝남('+k.lastDay+'까지, 새 학년도에 다시 만들기)':' · '+k.lastDay+'까지 쓸 수 있음'):'')+' · 마지막 사용 '+(k.lastUsedAt?String(k.lastUsedAt).slice(0,10):'기록 없음')+(k.legacy?' · 메일 주소로 찾은 옛 키':'')+(k.oldConnector?' · ${OLD_CONNECTOR_MINE}':'')+' ';
       var b=document.createElement('button');b.className='alt';b.textContent='지우기';
       var name=keyName(k.label,day);b.setAttribute('aria-label',name+' 지우기');
       b.onclick=function(){if(!confirm(name+'를 지울까요? 이 키로 연결한 피클·Claude는 다시 연결해야 합니다.'))return;b.disabled=true;$('done').textContent='';$('err').textContent='';
@@ -269,7 +269,7 @@ $('go').onclick=function(){
 <p class="muted">${esc(r.name || '')}(${esc(r.email || '')})로 로그인했습니다. 30분이 지나거나 이 화면을 새로 고치면 다시 로그인해야 합니다. 볼 때·지울 때마다 서버가 지금도 앱 관리자인지 다시 확인합니다.</p>
 <div class="bar"><input id="q" placeholder="이름·이메일·이름표로 찾기" aria-label="키 찾기"><button id="reload" class="alt">새로 보기</button><button id="out" class="alt">로그아웃</button></div>
 <p class="muted" id="count"></p>
-<table><thead><tr><th>선생님</th><th>종류</th><th>이름표</th><th>만든 때</th><th>마지막 사용</th><th></th></tr></thead><tbody id="rows"></tbody></table>
+<table><thead><tr><th>선생님</th><th>종류</th><th>이름표</th><th>만든 때</th><th>쓸 수 있는 날</th><th>마지막 사용</th><th></th></tr></thead><tbody id="rows"></tbody></table>
 <p class="muted">키는 모두 목록에 나옵니다. 마지막 사용은 하루에 한 번만 적어, 오늘 쓴 키도 어제 날짜로 보일 수 있습니다. 이 기록이 생기기 전에 만든 키는 그 뒤로 한 번이라도 써야 '마지막 사용'이 채워집니다(그전에는 '기록 없음'). 선생님 본인은 키 만들기 화면의 '내 키 보기·지우기'에서 자기 키만 볼 수 있습니다.</p>
 <p class="warn" id="err"></p>
 <script>
@@ -291,7 +291,7 @@ function draw(){
     if((k.email||'').toLowerCase()===ME)who.appendChild(el('span','내 키','mine'));
     tr.appendChild(who);
     var kind=el('td');kind.appendChild(el('span',k.role==='admin'?'관리자용':'선생님용',k.role==='admin'?'tag adm':'tag'));if(k.via==='connector')kind.appendChild(el('div','Claude 커넥터','muted'));if(k.oldConnector)kind.appendChild(el('div','${OLD_CONNECTOR_KEYS}','muted'));tr.appendChild(kind);
-    tr.appendChild(el('td',k.label||''));tr.appendChild(el('td',when(k.createdAt)));tr.appendChild(el('td',k.lastUsedAt?when(k.lastUsedAt):'기록 없음'));
+    tr.appendChild(el('td',k.label||''));tr.appendChild(el('td',when(k.createdAt)));tr.appendChild(el('td',k.lastDay?(k.expired?'끝남('+k.lastDay+')':k.lastDay+'까지'):''));tr.appendChild(el('td',k.lastUsedAt?when(k.lastUsedAt):'기록 없음'));
     var act=el('td'),b=el('button','지우기','del');
     b.setAttribute('aria-label',k.name+' 선생님의 '+keyName(k.label,String(k.createdAt||'').slice(0,10))+' 지우기');
     b.onclick=function(){

@@ -221,6 +221,10 @@ jobs:
           # 키 종류만(이름·메일은 찍지 않음)
           role=$(curl -sS -m 30 -H "Authorization: Bearer $KEY" "$API_URL/v1/key" | node -e 'let t="";process.stdin.on("data",d=>t+=d).on("end",()=>{try{console.log(JSON.parse(t).result.role)}catch{console.log("?")}})')
           echo "키 종류: $role"
+          # 키는 만든 학년도 끝(2월 마지막 날)까지만 씀: 새 학년도에는 RS_SMOKE_KEY도 새로 만들어 넣어야 함
+          last=$(curl -sS -m 30 -H "Authorization: Bearer $KEY" "$API_URL/v1/key" | node -e 'let t="";process.stdin.on("data",d=>t+=d).on("end",()=>{try{const j=JSON.parse(t);console.log(j.ok?(j.result.lastDay||"?"):(/학년도가 끝나/.test(String(j.error))?"끝남":"?"))}catch{console.log("?")}})')
+          echo "시험 키를 쓸 수 있는 날: $last"
+          if [ "$last" = 끝남 ]; then echo "::error::시험 키(RS_SMOKE_KEY)의 학년도가 끝났습니다. 새 학년도 키를 만들어 저장소 비밀값을 바꿔 주세요."; exit 1; fi
           # 이 키로 열린 작업 목록(작업 이름만)
           curl -sS -m 60 -H "Authorization: Bearer $KEY" "$API_URL/v1/ops" | node -e 'let t="";process.stdin.on("data",d=>t+=d).on("end",()=>{try{const n=JSON.parse(t).result.map(o=>o.name);console.log("열린 작업 "+n.length+"개: "+n.join(", "));if(process.argv[1]==="teacher"&&n.some(x=>x.startsWith("admin-"))){console.log("::error::선생님 키에 관리 작업이 열려 있음");process.exit(1)}}catch(e){console.log("목록 읽기 실패");process.exit(1)}})' "$role" || fail=1
           call me
@@ -236,10 +240,16 @@ jobs:
           call "timetable?name=1-4" "200 404"
           call "courses?mine=true" "200 403 404"
           call trainings "200 403"
-          # 비밀번호를 주소에 넣으면 실행하지 않고 400(본문으로만)
-          pw=$(curl -sS -m 30 -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $KEY" "$API_URL/v1/ops/class-password-reset?password=x")
-          echo "class-password-reset(주소에 비밀번호) → $pw"
-          [ "$pw" = 400 ] || fail=1
+          # 개인정보 줄이기(2026-12-17): 학생 찾기·채팅 읽기·비밀번호 바꾸기는 없는 작업(404), 쓰기 작업은 닫힘(403, 본문이 없어 보내지도 않음)
+          for gone in students chat-messages chats-recent class-password-reset; do
+            c=$(curl -sS -m 30 -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $KEY" "$API_URL/v1/ops/$gone")
+            echo "$gone(뺀 작업) → $c"
+            [ "$c" = 404 ] || fail=1
+          done
+          w=$(curl -sS -m 30 -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' -d '{}' "$API_URL/v1/ops/send-chat")
+          echo "send-chat(닫힌 쓰기 작업) → $w"
+          [ "$w" = 403 ] || fail=1
+          curl -sS -m 60 -H "Authorization: Bearer $KEY" "$API_URL/v1/ops" | node -e 'let t="";process.stdin.on("data",d=>t+=d).on("end",()=>{const n=JSON.parse(t).result.map(o=>o.name);const bad=["students","chat-messages","chats-recent","class-password-reset","send-chat","room-book","report-upload"].filter(x=>n.includes(x));if(bad.length){console.log("::error::목록에 빼거나 닫은 작업이 남아 있음: "+bad.join(", "));process.exit(1)}console.log("뺀 작업·닫은 쓰기 작업이 목록에 없음")})' || fail=1
           # 우리 반 수강·선생님, 세특 부탁, 한눈에 보기, 당번표, 내 예약(2026-12-13): 두 키 모두 읽기(내용은 찍지 않음)
           call class-teachers "200 403 404 409"
           call class-setuk-asks "200 403 404 409"
@@ -250,14 +260,12 @@ jobs:
           # Claude 커넥터(MCP)로도 같은 키가 됨(도구 수와 성공 여부만)
           mcp() { curl -sS -m 60 -X POST -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -d "$1" "$API_URL/mcp"; }
           mcp '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"smoke","version":"1"}}}' | node -e 'let t="";process.stdin.on("data",d=>t+=d).on("end",()=>{try{console.log("mcp initialize → "+JSON.parse(t).result.protocolVersion)}catch{console.log("::error::mcp initialize 실패");process.exit(1)}})' || fail=1
-          mcp '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' | node -e 'let t="";process.stdin.on("data",d=>t+=d).on("end",()=>{try{const n=JSON.parse(t).result.tools;console.log("mcp tools/list → 도구 "+n.length+"개");if(!n.length)process.exit(1)}catch{console.log("::error::mcp tools/list 실패");process.exit(1)}})' || fail=1
+          mcp '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' | node -e 'let t="";process.stdin.on("data",d=>t+=d).on("end",()=>{try{const n=JSON.parse(t).result.tools;console.log("mcp tools/list → 도구 "+n.length+"개");if(!n.length)process.exit(1);if(n.some(x=>["send-chat","students","chat-messages"].includes(x.name))){console.log("::error::커넥터에 빼거나 닫은 도구가 남아 있음");process.exit(1)}}catch{console.log("::error::mcp tools/list 실패");process.exit(1)}})' || fail=1
           mcp '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"school-events","arguments":{}}}' | node -e 'let t="";process.stdin.on("data",d=>t+=d).on("end",()=>{try{const r=JSON.parse(t).result;console.log("mcp tools/call school-events → "+(r.isError?"오류":"ok"));if(r.isError)process.exit(1)}catch{console.log("::error::mcp tools/call 실패");process.exit(1)}})' || fail=1
           if [ "$role" = teacher ]; then
             # 선생님 키로는 막혀야 하는 관리 작업(403이어야 통과)
             call admin-settings 403
             call admin-audit 403
             call admin-keys 403
-            # 비밀번호 바꾸기는 선생님용 키로 막힘(주소에 비밀번호를 넣어 보내므로 실행되지는 않음)
-            curl -sS -m 60 -H "Authorization: Bearer $KEY" "$API_URL/v1/ops" | node -e 'let t="";process.stdin.on("data",d=>t+=d).on("end",()=>{const n=JSON.parse(t).result.map(o=>o.name);if(n.includes("class-password-reset")){console.log("::error::선생님 키에 비밀번호 바꾸기가 열려 있음");process.exit(1)}console.log("선생님 키: 비밀번호 바꾸기 막힘 확인")})' || fail=1
           fi
           [ "$fail" = 0 ] || { echo "::error::실패한 작업이 있습니다"; exit 1; }

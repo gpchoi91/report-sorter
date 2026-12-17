@@ -10,7 +10,7 @@
 import './tz';
 import * as http from 'http';
 import { IStore, storeFromEnv } from './blob';
-import { IKeyRecord, KeyBook, TOUCH_EVERY_MS, isOldConnectorKey } from './keys';
+import { IKeyRecord, KeyBook, TOUCH_EVERY_MS, isOldConnectorKey, keyExpired, keyLastDay } from './keys';
 import { IAuthConfig, ITokenResult, RefreshTokenProvider, authorizeUrl, newPkce, redeemCode, redeemRefresh, tokenClaims } from './msauth';
 import { KeyRole, hashKey, newId, roleOfKey, sameText, seal, tokenKeyFrom, unseal } from './secret';
 import { ICtx, appConfig, buildCtx, forgetAppData, publicError, serial, withOpDeadline } from './context';
@@ -385,7 +385,7 @@ function realHooks(book: KeyBook, auth: IAuthConfig, parts: IRealParts, sweep: (
               const allowed = opAllowed(ctx, op);
               if (!allowed.ok) throw new ApiError(allowed.status, allowed.why);
             }
-            if (name === 'admin-keys') return (await book.listWithUse()).map(({ hash: _h, ...k }) => k);
+            if (name === 'admin-keys') return (await book.listWithUse()).map(({ hash: _h, ...k }) => ({ ...k, lastDay: keyLastDay(k.createdAt), expired: keyExpired(k) }));
             if (name === 'admin-key-revoke') {
               const id = String(args.id || '').trim();
               if (!id) throw new ApiError(400, "'id' 값이 필요합니다.");
@@ -704,6 +704,7 @@ export function createServer(deps: IServerDeps): http.Server {
       return no(401, '없는 키입니다(지웠거나 잘못 적음).', true);
     }
     if (!keyLimit.ok(found.hash)) return no(429, '요청이 너무 많습니다. 1분 뒤에 다시 해 주세요.');
+    if (keyExpired(found.record)) return no(401, `이 키는 만든 학년도가 끝나(${keyLastDay(found.record.createdAt) || '만든 날 모름'}까지) 더 쓸 수 없습니다. 새 학년도에 키 만들기 화면에서 다시 만들거나 Claude 커넥터를 다시 연결해 주세요.`, true);
     // 마지막 사용 시각(TOUCH_EVERY_MS(하루)에 한 번만 실제로 씀, 기다리지 않음)
     const last = found.record.lastUsedAt ? Date.parse(found.record.lastUsedAt) : 0;
     if (!last || Date.now() - last > TOUCH_EVERY_MS) book.touch(found.hash).catch(() => undefined);
@@ -772,7 +773,7 @@ export function createServer(deps: IServerDeps): http.Server {
       await manageOf(req, body);
       // admin-keys와 같은 모양(해시는 빼고). 키 쓰기·지우기와 겹치지 않게 앱 작업 줄(serial)에서
       if (path === '/keys/list')
-        return send(res, 200, { ok: true, result: (await serial(() => book.listWithUse())).map(({ hash: _h, ...k }) => (isOldConnectorKey(k) ? { ...k, oldConnector: true } : k)) });
+        return send(res, 200, { ok: true, result: (await serial(() => book.listWithUse())).map(({ hash: _h, ...k }) => ({ ...k, lastDay: keyLastDay(k.createdAt), ...(keyExpired(k) ? { expired: true } : {}), ...(isOldConnectorKey(k) ? { oldConnector: true } : {}) })) });
       const id = String(body.id || '').trim();
       if (!/^[0-9a-f]{12}$/.test(id)) return fail(res, 400, "'id' 값이 맞지 않습니다.");
       // 작업(/v1/ops)이 아니라 같은 요청 되돌려 주기(X-RS-Replayed)·시간 한도 대상이 아니다. 두 번 누르면 두 번째는 404
@@ -890,6 +891,8 @@ export function createServer(deps: IServerDeps): http.Server {
             label: k.label,
             createdAt: k.createdAt,
             lastUsedAt: k.lastUsedAt,
+            lastDay: keyLastDay(k.createdAt),
+            ...(keyExpired(k) ? { expired: true } : {}),
             connector: k.via === 'connector',
             ...(k.legacy ? { legacy: true } : {}),
             ...(isOldConnectorKey(k) ? { oldConnector: true } : {})
@@ -1150,7 +1153,7 @@ export function createServer(deps: IServerDeps): http.Server {
       }
       if (path === '/v1/key' && method === 'GET') {
         const r = found.record;
-        return send(res, 200, { ok: true, result: { id: r.id, role: r.role, email: r.email, name: r.name, label: r.label, createdAt: r.createdAt, ...(r.via ? { connector: true } : {}) } });
+        return send(res, 200, { ok: true, result: { id: r.id, role: r.role, email: r.email, name: r.name, label: r.label, createdAt: r.createdAt, lastDay: keyLastDay(r.createdAt), ...(r.via ? { connector: true } : {}) } });
       }
       if (path === '/v1/ops' && method === 'GET') {
         return send(res, 200, { ok: true, result: await runGuarded(found, 'ops', {}) });

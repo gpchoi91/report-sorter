@@ -36,6 +36,36 @@ export interface IKeyInfo {
   lastUsedAt?: string;
 }
 
+/**
+ * 키를 쓸 수 있는 기간: 만든 학년도가 끝날 때까지(3월 1일 시작 학년도의 마지막 날, 2026학년도는 2027-02-28까지. 2026-12-17 선생님 결정).
+ * 키가 새어 나가도, 선생님이 다른 학교로 가셔도 학년도가 끝나면 저절로 못 쓴다. 새 학년도에 다시 만든다.
+ * 이미 만든 키도 만든 날로 같은 규칙을 따른다
+ */
+const KST_MS = 9 * 60 * 60 * 1000;
+/** 이 시각이 속한 학년도(한국 시각, 3월 1일 시작) */
+export function schoolYearAt(ms: number): number {
+  const d = new Date(ms + KST_MS);
+  return d.getUTCMonth() >= 2 ? d.getUTCFullYear() : d.getUTCFullYear() - 1;
+}
+/** 키가 끝나는 때: 만든 학년도 다음 해 3월 1일 0시(한국 시각). 만든 날을 모르면 0 */
+export function keyExpiresAt(createdAt: string): number {
+  const made = Date.parse(String(createdAt || ''));
+  if (!isFinite(made)) return 0;
+  return Date.UTC(schoolYearAt(made) + 1, 2, 1) - KST_MS;
+}
+/** 화면에 보일 마지막 날(YYYY-MM-DD, 한국 시각) */
+export function keyLastDay(createdAt: string): string {
+  const until = keyExpiresAt(createdAt);
+  return until ? new Date(until - 1 + KST_MS).toISOString().slice(0, 10) : '';
+}
+/** 키가 끝났는지 볼 때 쓰는 시계(시험에서 날짜를 고정하려고 따로 둠) */
+export const keyClock = { now: (): number => Date.now() };
+export function keyExpired(rec: { createdAt: string }, now: number = keyClock.now()): boolean {
+  const until = keyExpiresAt(rec.createdAt);
+  // 만든 날을 알 수 없는 기록은 끝난 것으로 본다
+  return !until || now >= until;
+}
+
 /** 마지막 사용 시각을 다시 적는 간격. 키 기록(리프레시 토큰이 든 파일)을 고쳐 쓰므로 하루에 한 번만 */
 export const TOUCH_EVERY_MS = 24 * 60 * 60 * 1000;
 
