@@ -10,13 +10,11 @@
 import './tz';
 import { ApiError, ICtx, featureOpen, forgetAppData, needRoster, publicError } from './context';
 import { chatSizeProblem } from '../../src/webparts/reportSorter/services/limits';
-import { isTestEnv } from '../../src/webparts/reportSorter/services/env';
 import { IHomeroom, IStudent, currentSchoolYear, isUsableName, toStudentId } from '../../src/webparts/reportSorter/services/classify';
 import { subTabState } from '../../src/webparts/reportSorter/services/subFeatures';
 import { ILogRow, activityKey, normStudentId, readLog } from '../../src/webparts/reportSorter/services/activities';
 import { logKind } from '../../src/webparts/reportSorter/services/participants';
 import { classFolderPath } from '../../src/webparts/reportSorter/services/classFolder';
-import { checkPassword, resetPasswords } from '../../src/webparts/reportSorter/services/classPassword';
 import { audit } from '../../src/webparts/reportSorter/services/audit';
 import { ICourse, blockOrder, courseLabel, searchStudentsAll, splitTeachers, teacherText } from '../../src/webparts/reportSorter/services/timetable';
 import { blockSummary, classBlockMatrix, classSpread, electives, subjectSummary } from '../../src/webparts/reportSorter/services/courseStats';
@@ -514,19 +512,38 @@ export function pickStudents<T extends IStudent>(roster: T[], wants: string[], e
       if (!hits.length) {
         hits = roster.filter((s) => nameHas(s, w));
         if (exact && hits.length === 1) {
-          part.push(`${w0}(${hits[0].num}번 ${hits[0].name})`);
+          part.push(`${w0}(${hits[0].num}번)`);
           return;
         }
       }
     }
     if (!hits.length) bad.push(w0);
-    else if (hits.length > 1) dup.push(`${w0}(${hits.map((s) => `${s.num}번 ${s.name}`).join(', ')})`);
+    else if (hits.length > 1) dup.push(`${w0}(${hits.map((s) => `${s.num}번`).join(', ')})`);
     else if (out.indexOf(hits[0]) < 0) out.push(hits[0]);
   });
   if (bad.length) throw new ApiError(400, `우리 반에서 찾지 못한 학생: ${bad.join(', ')}`);
   if (dup.length) throw new ApiError(409, `여러 학생에 맞습니다. 번호로 적어 주세요: ${dup.join('; ')}`);
   if (part.length) throw new ApiError(409, `이름 일부로만 찾았습니다. 이 학생이 맞으면 번호로 적어 다시 보내 주세요: ${part.join('; ')}`);
   return out;
+}
+
+/**
+ * 우리 반 › 보고서 한 활동을 API로 넘길 모양: 학생은 번호만, 파일은 수만(2026-12-17 개인정보 줄이기).
+ * 학생 이름·파일 이름(학생 이름이 들어 있음)·파일 링크는 앱 화면에서만 본다
+ */
+export function apiActivity(x: ReturnType<typeof reportMatrix>['activities'][number]): Record<string, unknown> {
+  const nums = (l: { num: number }[]): number[] => l.map((s) => s.num);
+  return {
+    name: x.name,
+    done: x.done,
+    submitted: nums(x.submitted),
+    notSubmitted: nums(x.notSubmitted),
+    noRecord: nums(x.noRecord),
+    fileCount: x.files.length,
+    ...(x.description ? { description: x.description } : {}),
+    ...(x.areas ? { areas: x.areas } : {}),
+    ...(x.teacher ? { teacher: x.teacher } : {})
+  };
 }
 
 /** 수업 하나를 돌려줄 모양(학생↔수업이 서로 가리켜 JSON으로 못 바꾸므로 평평하게) */
@@ -541,7 +558,8 @@ function courseOut(c: ICourse, withStudents: boolean): Record<string, unknown> {
     room: c.room,
     students: c.students.length,
     classes: classSpread(c).map((x) => `${x.grade}-${x.cls}(${x.n}명)`),
-    ...(withStudents ? { roster: c.students.slice().sort((a, b) => (a.id < b.id ? -1 : 1)).map((s) => ({ id: s.id, name: s.name, email: s.email, ...(s.senAccount ? { senAccount: s.senAccount } : {}) })) } : {})
+    // 학생은 학번만(이름·MS 계정·센스쿨 계정은 넘기지 않음, 2026-12-17)
+    ...(withStudents ? { roster: c.students.slice().sort((a, b) => (a.id < b.id ? -1 : 1)).map((s) => s.id) } : {})
   };
 }
 
@@ -632,29 +650,6 @@ export const OPS: IOp[] = [
       const all = await teachers(ctx);
       const q = str(a, 'q');
       return (q ? searchTeachers(all, q) : all).map((t) => ({ name: t.displayName, email: t.email, dept: t.dept, title: t.title }));
-    }
-  },
-  {
-    name: 'students',
-    summary: '학생 찾기(이름 일부 또는 학년·반, 이름은 비고의 정식 이름으로도 찾음. 답의 name은 학생 시트 이름). 학생 통합 자료 기준. email=MS 계정, senAccount=센스쿨 계정(있을 때만)',
-    level: 'teacher',
-    feature: 'lookup',
-    params: {
-      q: { type: 'string', desc: '이름 일부' },
-      grade: { type: 'integer', desc: '학년' },
-      cls: { type: 'integer', desc: '반' }
-    },
-    run: async (ctx, a) => {
-      const q = str(a, 'q');
-      const grade = a.grade !== undefined && a.grade !== '' ? int(a, 'grade') : undefined;
-      const cls = a.cls !== undefined && a.cls !== '' ? int(a, 'cls') : undefined;
-      if (!q && grade === undefined) throw new ApiError(400, "'q'(이름) 또는 'grade'(학년)를 적어 주세요.");
-      needRoster(ctx);
-      return ctx.data.students
-        .filter((s) => (!q || nameHas(s, q)) && (grade === undefined || s.grade === grade) && (cls === undefined || s.cls === cls))
-        .slice(0, 200)
-        // 정식 이름(비고)은 찾기에만 쓰고 답에는 넣지 않는다(앱 화면과 같게 학생 시트 이름만, 10회차 R10F-7)
-        .map((s) => ({ grade: s.grade, cls: s.cls, num: s.num, name: s.name, email: s.email, ...(s.senAccount ? { senAccount: s.senAccount } : {}) }));
     }
   },
   {
@@ -842,34 +837,6 @@ export const OPS: IOp[] = [
         }
       }
       return { sent, failed, ...(self ? { note: '나 자신은 받는 분에서 뺐습니다.' } : {}) };
-    }
-  },
-  {
-    name: 'chats-recent',
-    summary: '최근 1:1 채팅 목록(미리 보기)',
-    level: 'teacher',
-    feature: 'chat',
-    run: async (ctx) => {
-      const recents = await new DirectChat(ctx.graph, ctx.data.me.id).recents();
-      const all = await teachers(ctx);
-      return recents.map((r) => {
-        const t = all.find((x) => x.id === r.userId);
-        return { with: t ? `${t.displayName}(${t.email})` : r.userId, at: r.at, preview: r.preview, fromMe: r.fromMe, unread: r.unread };
-      });
-    }
-  },
-  {
-    name: 'chat-messages',
-    summary: '한 선생님과의 1:1 채팅 최근 글',
-    level: 'teacher',
-    feature: 'chat',
-    params: { with: { type: 'string', desc: '선생님 이메일 또는 이름', required: true } },
-    run: async (ctx, a) => {
-      const t = await resolveTeacher(ctx, str(a, 'with', true));
-      // 읽기 작업이라 대화방을 새로 만들지 않는다(M-19): 이미 있는 1:1 대화만 찾아 읽는다
-      const chatId = await existingChat(ctx, t.id);
-      if (!chatId) return [];
-      return (await new DirectChat(ctx.graph, ctx.data.me.id).messages(chatId)).items;
     }
   },
   {
@@ -1134,20 +1101,19 @@ export const OPS: IOp[] = [
   },
   {
     name: 'my-class',
-    summary: '내 담임 반 학생 명단(name은 학생 시트 이름). email=MS 계정, senAccount=센스쿨 계정(있을 때만)',
+    summary: '내 담임 반 학생 번호(학년·반·번호). 학생 이름·계정은 API로 넘기지 않음(2026-12-17 개인정보 줄이기)',
     level: 'teacher',
     feature: 'myclass',
     run: async (ctx) => {
       needRoster(ctx, 'homerooms');
       if (!ctx.access.myClasses.length) throw new ApiError(404, '담임 반이 없습니다.');
-      // 앱 우리 반과 같게: 학적변동(전입·전출)을 반영하고, 명단에 계정이 없는 학생은 학교 계정에서 찾는다
-      const out: { grade: number; cls: number; num: number; name: string; email?: string; senAccount?: string; acctFound?: boolean }[] = [];
+      // 앱 우리 반과 같게 학적변동(전입·전출)을 반영한 명단. 이름·MS 계정·센스쿨 계정은 넘기지 않는다
+      const out: { grade: number; cls: number; num: number }[] = [];
       const notes: string[] = [];
       for (const k of ctx.access.myClasses) {
         const [g, c] = k.split('-').map(Number);
         const r = await classRoster(ctx, g, c);
-        // 정식 이름(비고)은 답에 넣지 않는다(10회차 R10F-7)
-        r.list.forEach((s) => out.push({ grade: s.grade, cls: s.cls, num: s.num, name: s.name, email: s.email, ...(s.senAccount ? { senAccount: s.senAccount } : {}), ...(s.acctFound ? { acctFound: true } : {}) }));
+        r.list.forEach((s) => out.push({ grade: s.grade, cls: s.cls, num: s.num }));
         r.notes.forEach((n) => notes.indexOf(n) < 0 && notes.push(n));
       }
       return notes.length ? { students: out, notes } : out;
@@ -1155,7 +1121,7 @@ export const OPS: IOp[] = [
   },
   {
     name: 'class-reports',
-    summary: "우리 반 › 보고서(앱 표와 같은 세 상태). 활동마다 submitted=보고서 냄(✔), notSubmitted=미제출 표시(활동은 했지만 보고서 안 냄, 🙋), noRecord=기록 없음(참여기록에 줄이 없음, −. '미제출'이라고 말하지 말 것). done=낸 학생 수. files=낸 파일 링크, folders=반 폴더의 활동 폴더(파일 수), logUrl=참여기록 엑셀",
+    summary: "우리 반 › 보고서(앱 표와 같은 세 상태, 학생은 번호만). 활동마다 submitted=보고서 낸 번호(✔), notSubmitted=미제출 표시 번호(활동은 했지만 보고서 안 냄, 🙋), noRecord=기록 없음 번호(참여기록에 줄이 없음, −. '미제출'이라고 말하지 말 것). done=낸 학생 수, fileCount=낸 파일 수, folders=반 폴더의 활동 폴더(파일 수). 학생 이름·파일 링크는 API로 넘기지 않음(앱에서 보기)",
     level: 'teacher',
     feature: 'myclass',
     params: {
@@ -1177,39 +1143,32 @@ export const OPS: IOp[] = [
       const want = str(a, 'activity').replace(/\s/g, '');
       const activities = want ? m.activities.filter((x) => x.name.replace(/\s/g, '').indexOf(want) >= 0) : m.activities;
       // 앱 '활동 목록' 탭과 같은 것: 반 폴더 안 활동 폴더(최근 바뀐 순)와 파일 수, 참여기록 엑셀
-      let folderUrl: string | undefined;
-      let logUrl: string | undefined;
-      let folders: { name: string; files: number; modified?: string; url?: string }[] | undefined;
+      // 파일·폴더 링크와 참여기록 엑셀 주소는 넘기지 않는다(파일 이름에 학생 이름이 있음, 2026-12-17)
+      let folders: { name: string; files: number; modified?: string }[] | undefined;
       try {
         const it = await ctx.graph.getItemByPath(ctx.data.driveId, await classFolderPath(ctx.graph, ctx.data.driveId, ctx.cfg.rootFolder, year, hr));
-        folderUrl = it && it.webUrl;
         if (it) {
           const kids = await ctx.graph.listChildren(ctx.data.driveId, it.id);
-          const log = kids.find((k) => !!k.file && /참여기록\.xlsx$/.test(k.name));
-          logUrl = log && log.webUrl;
           folders = kids
             .filter((k) => !!k.folder && (!want || k.name.replace(/\s/g, '').indexOf(want) >= 0))
             .sort((x, y) => String(y.lastModifiedDateTime || '').localeCompare(String(x.lastModifiedDateTime || '')))
             .map((k) => ({
               name: k.name,
               files: (k.folder && k.folder.childCount) || 0,
-              ...(k.lastModifiedDateTime ? { modified: k.lastModifiedDateTime } : {}),
-              ...(k.webUrl ? { url: k.webUrl } : {})
+              ...(k.lastModifiedDateTime ? { modified: k.lastModifiedDateTime } : {})
             }));
         }
       } catch {
-        folderUrl = undefined;
+        folders = undefined;
       }
       return {
         class: `${hr.grade}-${hr.cls}`,
         year,
         students: m.students,
-        activities,
+        activities: activities.map((x) => apiActivity(x)),
         ...(m.notInRoster ? { notInRoster: m.notInRoster } : {}),
         ...(m.noStudentId ? { noStudentId: m.noStudentId } : {}),
         ...(folders ? { folders } : {}),
-        ...(folderUrl ? { folderUrl } : {}),
-        ...(logUrl ? { logUrl } : {}),
         ...(!m.activities.length
           ? { note: `아직 ${year}학년도 참여기록이 없습니다.` }
           : lastYear
@@ -1220,12 +1179,12 @@ export const OPS: IOp[] = [
   },
   {
     name: 'class-teachers',
-    summary: "우리 반 › 수강·선생님. 기본은 선생님별(우리 반 학생이 듣는 수업·동아리 선생님과 듣는 학생). student에 번호·학번·이름을 주면 그 학생이 듣는 수업·선생님·강의실(학생별)",
+    summary: "우리 반 › 수강·선생님. 기본은 선생님별(우리 반 학생이 듣는 수업·동아리 선생님과 듣는 학생 번호). student에 번호·학번을 주면 그 학생이 듣는 수업·선생님·강의실(학생별). 학생 이름은 API로 넘기지 않음",
     level: 'teacher',
     feature: 'myclass',
     params: {
       class: { type: 'string', desc: '학년-반(담임 반이 둘 이상일 때, 예: 2-3)' },
-      student: { type: 'string', desc: '이 학생만(번호 3·학번 20103·이름)' }
+      student: { type: 'string', desc: '이 학생만(번호 3·학번 20103)' }
     },
     run: async (ctx, a) => {
       const hr = pickHomeroom(ctx, str(a, 'class'), ctx.keyRole === 'admin' && ctx.access.admin);
@@ -1245,11 +1204,12 @@ export const OPS: IOp[] = [
       const clubList = clubs ? clubs.list : [];
       const want = str(a, 'student');
       if (want) {
+        if (!/^\d{1,5}번?$/.test(want.replace(/\s/g, ''))) throw new ApiError(400, "학생은 번호(3)나 학번(20103)으로 적어 주세요. 이름으로는 찾지 않습니다(개인정보 줄이기).");
         const s = pickStudents(roster, [want])[0];
         const lines = studentLines(tt, toStudentId(s), clubList);
         return {
           class: `${hr.grade}-${hr.cls}`,
-          student: { num: s.num, name: s.name, id: toStudentId(s) },
+          student: { num: s.num, id: toStudentId(s) },
           courses: lines.map((l) => ({ kind: l.kind, block: l.kind === 'club' ? '동아리' : l.course ? l.course.block : '', subject: l.subject, label: l.label, teacher: l.teacher, ...(l.room ? { room: l.room } : {}) })),
           ...(!lines.length ? { note: '수강 명단에 이 학생 수업이 없습니다(1학년·전입생은 반 시간표를 보세요).' } : {}),
           ...(notes.length ? { notes } : {})
@@ -1266,7 +1226,7 @@ export const OPS: IOp[] = [
       const teacherNames = sched && sched.teacher ? sched.teacher.rows.map((r) => r.name) : [];
       const label = (id: string): string => {
         const s = roster.find((x) => toStudentId(x) === id);
-        return s ? `${s.num} ${s.name}` : id;
+        return s ? `${s.num}번` : id;
       };
       const list = classTeachers(tt, ids, clubList, row, teacherNames);
       return {
@@ -1333,7 +1293,8 @@ export const OPS: IOp[] = [
           const p = askProgress(st);
           return {
             id: st.ask.id,
-            student: st.ask.student,
+            // 학생은 학번만(이름은 앱에서, 2026-12-17)
+            student: st.ask.student.id,
             kind: st.ask.kind,
             ...(st.ask.date ? { date: st.ask.date } : {}),
             due: st.ask.due,
@@ -1371,7 +1332,7 @@ export const OPS: IOp[] = [
   },
   {
     name: 'setuk-asks-mine',
-    summary: '나에게 온 세특 부탁(처음 화면 ✍️ 세특 부탁 칸): 반·학생·과목·마감과 내가 ✅ 작성했어요를 눌렀는지(doneAt)',
+    summary: '나에게 온 세특 부탁(처음 화면 ✍️ 세특 부탁 칸): 반·학생 학번·과목·마감과 내가 ✅ 작성했어요를 눌렀는지(doneAt). 학생 이름은 API로 넘기지 않음',
     level: 'teacher',
     params: { all: { type: 'boolean', desc: '작성 표시한 것도(기본: 아직 안 쓴 것만)' } },
     run: async (ctx, a) => {
@@ -1384,7 +1345,7 @@ export const OPS: IOp[] = [
         .map((x) => ({
           id: x.id,
           class: `${x.grade}-${x.cls}`,
-          student: x.student.name,
+          student: x.student.id,
           kind: x.kind,
           subjects: x.subjects,
           due: x.due,
@@ -1424,67 +1385,12 @@ export const OPS: IOp[] = [
     }
   },
   {
-    name: 'class-password-reset',
-    summary: '우리 반 학생 계정 비밀번호 바꾸기(담임 반 학생만). 새 비밀번호는 저장하지 않음',
-    level: 'teacher',
-    feature: 'myclass',
-    write: true,
-    secret: ['password'],
-    params: {
-      students: { type: 'array', items: 'string', desc: "번호(3)·학번(20103)·이름, 또는 '전체'. 이름 일부로만 맞으면 409로 번호를 다시 물음", required: true },
-      password: { type: 'string', desc: '새 비밀번호(8자 이상, 대·소문자·숫자·기호 중 3가지). 본문(JSON)으로만', required: true },
-      mustChange: { type: 'boolean', desc: '다음 로그인 때 학생이 직접 바꾸게(기본 true, 앱 추천과 같음)' },
-      class: { type: 'string', desc: '학년-반(담임 반이 둘 이상일 때)' },
-      includeFound: {
-        type: 'boolean',
-        desc: '명단에 없어 학교 계정에서 찾아 붙인 학생(acctFound)도 바꾸기. 다른 학생 계정일 수 있어 기본은 뺌 — 담임이 계정 주소를 확인한 뒤에만 true'
-      }
-    },
-    run: async (ctx, a) => {
-      const hr = pickHomeroom(ctx, str(a, 'class'));
-      const roster = (await classRoster(ctx, hr.grade, hr.cls)).list;
-      // 이름 일부로만 고른 학생은 비밀번호를 바꾸기 전에 409로 한 번 묻는다(10회차 R10C-4)
-      const picked = pickStudents(roster, list(a, 'students'), true);
-      const pw = typeof a.password === 'string' ? a.password : '';
-      const pwErr = checkPassword(pw);
-      if (pwErr) throw new ApiError(400, pwErr);
-      const noMail = picked.filter((s) => !s.email || s.email.indexOf('@') < 0);
-      // 이름·학번으로 짐작해 찾은 계정은 이미 떠난 학생이나 이름이 비슷한 다른 학생 계정일 수 있다(C-6): 확인 없이 바꾸지 않는다
-      const guessed = bool(a, 'includeFound', false) ? [] : picked.filter((s) => noMail.indexOf(s) < 0 && s.acctFound);
-      const targets = picked.filter((s) => noMail.indexOf(s) < 0 && guessed.indexOf(s) < 0);
-      const idErr = targets.map((s) => (checkPassword(pw, s.email) ? `${s.num}번 ${s.name}` : '')).filter((x) => !!x);
-      if (idErr.length) throw new ApiError(400, `비밀번호에 학생 계정 이름이 들어 있습니다: ${idErr.join(', ')}`);
-      const force = bool(a, 'mustChange', true);
-      const r = targets.length ? await resetPasswords(ctx.graph, targets.map((s) => ({ email: s.email as string, name: s.name })), pw, force) : [];
-      const okN = r.filter((x) => x.ok).length;
-      if (r.length) audit('myclass', '학생 비밀번호 초기화', okN, `${hr.grade}-${hr.cls} (API)${r.length - okN ? ` 실패 ${r.length - okN}` : ''}`);
-      const numOf = (email: string): number => (targets.find((s) => s.email === email) || { num: 0 }).num;
-      return {
-        class: `${hr.grade}-${hr.cls}`,
-        changed: okN,
-        mustChange: force,
-        results: [
-          ...r.map((x) => ({ num: numOf(x.email), name: x.name, ok: x.ok, ...(x.error ? { error: x.error } : {}) })),
-          ...noMail.map((s) => ({ num: s.num, name: s.name, ok: false, error: '학교 계정을 찾지 못했습니다(관리자가 학적변동 계정에서 만들면 됩니다).' })),
-          ...guessed.map((s) => ({
-            num: s.num,
-            name: s.name,
-            ok: false,
-            account: s.email,
-            error: '명단에 계정이 없어 학교 계정에서 짐작해 찾은 주소입니다. 이 학생 계정이 맞는지 확인한 뒤 includeFound=true로 다시 하세요.'
-          }))
-        ].sort((x, y) => x.num - y.num),
-        ...(isTestEnv() ? { test: '테스트 모드라 실제 비밀번호는 바꾸지 않았습니다.' } : {})
-      };
-    }
-  },
-  {
     name: 'courses',
-    summary: '수업·분반 조회. q=학생(학번·이름·2-1-3)이면 그 학생 수업, mine=true면 내 수업, 아니면 grade(+block·subject)로 분반 명단. roster의 email은 MS 계정, senAccount는 센스쿨 계정(있을 때만)',
+    summary: '수업·분반 조회. q=학생(학번 20103 또는 2-1-3)이면 그 학생 수업, mine=true면 내 수업, 아니면 grade(+block·subject)로 분반 명단. roster는 학번만(학생 이름·계정은 API로 넘기지 않음)',
     level: 'teacher',
     feature: 'lookup',
     params: {
-      q: { type: 'string', desc: '학생 학번·이름·학년-반-번호' },
+      q: { type: 'string', desc: '학생 학번(20103) 또는 학년-반-번호(2-1-3). 이름으로는 찾지 않음' },
       mine: { type: 'boolean', desc: '내가 가르치는 수업' },
       grade: { type: 'integer', desc: '학년' },
       block: { type: 'string', desc: "블록(A~H 또는 '공통')" },
@@ -1496,12 +1402,14 @@ export const OPS: IOp[] = [
       if (!tt) throw new ApiError(404, `수업·분반 정보를 읽지 못했습니다${ctx.data.timetableError ? `: ${ctx.data.timetableError}` : '.'}`);
       const q = str(a, 'q');
       if (q) {
-        const hits = searchStudentsAll(tt, q);
+        // 이름으로 전교 학생을 찾는 길은 막는다(2026-12-17 개인정보 줄이기). 학번·학년-반-번호만
+        const qq = (q.normalize ? q.normalize('NFKC') : q).replace(/\s/g, '');
+        if (!/^(\d{5}|\d-\d{1,2}-\d{1,2}|\d학년\d{1,2}반\d{1,2}번?)$/.test(qq)) throw new ApiError(400, "학생은 학번(20103)이나 학년-반-번호(2-1-3)로 적어 주세요. 이름으로는 찾지 않습니다(개인정보 줄이기).");
+        const hits = searchStudentsAll(tt, qq);
         return {
           found: hits.length,
           students: hits.slice(0, 40).map((s) => ({
             id: s.id,
-            name: s.name,
             class: `${s.grade}-${s.cls}`,
             num: s.num,
             courses: s.courses
@@ -1785,40 +1693,43 @@ export const TEACHER_KEY_OPS = [
   'meals',
   'school-events',
   'teachers',
-  'students',
   'homerooms',
   'timetable',
   'free-teachers',
   'duties',
-  'send-chat',
-  'chats-recent',
-  'chat-messages',
   'circulars',
-  'circular-confirm',
   'polls',
-  'poll-vote',
   'trainings',
   'rooms',
   'room-week',
-  'room-book',
-  'room-cancel',
   'my-class',
   'class-reports',
-  // class-password-reset: 선생님용 키로는 막음(2026-12-13 선생님 요청). 관리자용 키로만
   'courses',
-  'report-upload',
-  'training-submit',
-  // 2026-12-13 선생님 요청으로 엶(class-setuk-ask-delete는 관리자용 키로만)
+  // 2026-12-13 선생님 요청으로 엶
   'class-teachers',
   'class-setuk-asks',
   'setuk-asks-mine',
-  'setuk-ask-done',
   'course-overview',
   'duty-roster',
   'room-mine',
   // 2026-12-13 선생님 요청: 주간 업무 계획 보기(읽기 전용, 쓰기 작업은 없음)
   'weekly-plan'
+  // 2026-12-17 개인정보 줄이기(보안 의견 대응):
+  //  - 뺌: students(전교 학생 찾기)·chats-recent·chat-messages(선생님 채팅 읽기)·class-password-reset(학생 비밀번호 바꾸기). 작업 자체를 지움
+  //  - 닫음: 쓰기 작업 모두(send-chat·circular-confirm·poll-vote·room-book·room-cancel·setuk-ask-done·report-upload·training-submit).
+  //    앱 화면에서 선생님이 승인하는 단계가 생길 때까지 키 종류와 상관없이 닫는다(WRITES_CLOSED)
 ];
+
+/**
+ * 쓰기 작업(채팅 보내기·예약·투표·회람 확인·올리기 등)을 API로 열지 않는다(2026-12-17 보안 의견 대응).
+ * AI가 잘못 부르거나 남이 심어 둔 글에 속아 선생님 이름으로 보내는 일을 막으려고, 앱 화면에서 선생님이 직접 승인하는 단계가
+ * 생길 때까지 선생님용·관리자용 키 모두 닫는다. 키 관리 작업(admin-key-revoke·admin-keys-reconcile)만 예외
+ */
+export const WRITES_CLOSED = true;
+const WRITE_EXCEPTIONS = ['admin-key-revoke', 'admin-keys-reconcile'];
+export function writeClosed(op: IOp): boolean {
+  return WRITES_CLOSED && !!op.write && WRITE_EXCEPTIONS.indexOf(op.name) < 0;
+}
 
 /**
  * 선생님용 키로는 아예 안 여는 앱 기능(앱에서 열려 있는 선생님이라도).
@@ -1828,6 +1739,9 @@ export const TEACHER_KEY_BLOCKED_FEATURES = ['enrollment', 'm365', 'admin'];
 
 /** 이 키·이 선생님에게 열린 작업 */
 export function opAllowed(ctx: ICtx, op: IOp): { ok: true } | { ok: false; status: number; why: string } {
+  if (writeClosed(op)) {
+    return { ok: false, status: 403, why: '쓰기 작업(보내기·예약·투표·확인·올리기)은 지금 API로 열지 않습니다. 앱 화면에서 해 주세요(선생님이 승인하는 단계가 생기면 다시 엶).' };
+  }
   if (ctx.keyRole !== 'admin' && (op.level !== 'teacher' || TEACHER_KEY_OPS.indexOf(op.name) < 0)) {
     return { ok: false, status: 403, why: '선생님용 키로는 쓸 수 없는 작업입니다(관리자용 키 필요).' };
   }
@@ -1837,6 +1751,11 @@ export function opAllowed(ctx: ICtx, op: IOp): { ok: true } | { ok: false; statu
   if (op.level === 'admin' && !ctx.access.admin) return { ok: false, status: 403, why: '이 키를 만든 계정이 지금 앱 관리자가 아닙니다.' };
   if (op.feature && !featureOpen(ctx, op.feature)) return { ok: false, status: 403, why: `이 선생님에게는 앱에서 '${featureLabel(op.feature)}' 기능이 열려 있지 않습니다.` };
   return { ok: true };
+}
+
+/** 키 없이 보이는 안내(/guide·/openapi.json)에 적을 작업: 선생님용 키로 열리고 닫히지 않은 것만 */
+export function publicOps(): IOp[] {
+  return OPS.filter((o) => o.level === 'teacher' && TEACHER_KEY_OPS.indexOf(o.name) >= 0 && !writeClosed(o));
 }
 
 export function allowedOps(ctx: ICtx): IOp[] {

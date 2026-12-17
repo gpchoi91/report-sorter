@@ -1,5 +1,5 @@
 /** OpenAPI 3 설명서(작업 목록에서 만든다). 피클 같은 AI 비서가 읽고 부를 수 있게 */
-import { IParam, OPS } from './ops';
+import { IParam, publicOps } from './ops';
 
 export function schemaOf(p: IParam): Record<string, unknown> {
   if (p.type === 'array' && p.items === 'file')
@@ -26,7 +26,8 @@ export function openApi(base: string, version: string): Record<string, unknown> 
       delete: { operationId: 'revokeThisKey', summary: '이 키 지우기(바로 못 쓰게 됨)', responses: { '200': { description: 'ok' } } }
     }
   };
-  for (const op of OPS) {
+  // 키 없이 보이는 형식이라 선생님용 키로 열리는 읽기 작업만(2026-12-17)
+  for (const op of publicOps()) {
     const props: Record<string, unknown> = {};
     const required: string[] = [];
     Object.keys(op.params || {}).forEach((k) => {

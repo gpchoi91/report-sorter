@@ -9,7 +9,10 @@ import { AddressInfo } from 'net';
 import { createHmac } from 'crypto';
 import { hashKey, newApiKey, newTokenKey, roleOfKey, seal, tokenKeyFrom, unseal } from '../src/secret';
 import { BlobStore, DirStore, parseConnectionString, sharedKeySignature, storeError } from '../src/blob';
-import { KeyBook, OLD_CONNECTOR_BEFORE, TOUCH_EVERY_MS, isOldConnectorKey } from '../src/keys';
+import { KeyBook, OLD_CONNECTOR_BEFORE, TOUCH_EVERY_MS, isOldConnectorKey, keyClock, keyExpired, keyExpiresAt, keyLastDay, schoolYearAt } from '../src/keys';
+
+// 키 만료(학년도 끝)를 볼 때는 2026학년도 안의 한 날로 고정: 시험을 돌리는 날이 바뀌어도 예전 날짜로 만든 시험용 키가 끝나지 않게
+keyClock.now = () => Date.UTC(2026, 11, 17, 3, 0);
 import { API_VERSION, Limiter, clientIp, createServer } from '../src/server';
 import { createHash } from 'crypto';
 import { OPS, TEACHER_KEY_OPS, choiceArgs, opAllowed, findOp, decodeFiles, formalNameHas, parseClass, pickHomeroom, pickStudents, reportMatrix, gridRows, UPLOAD_BODY_MAX, rosterFromLog, writableYears, checkWritableYear, ITEM_ID_RE, LIST_LIMIT_MAX, uploadChecks } from '../src/ops';
@@ -127,18 +130,40 @@ test('권한: 선생님용 키는 관리자 작업 불가, 관리자용 키도 �
 });
 
 test('권한: 앱에서 안 열린 기능은 API로도 안 열림', () => {
-  const ctx = fakeCtx('teacher', false, { chat: { mode: 'admin' } });
+  // 읽기 작업 모양(쓰기는 2026-12-17부터 모두 닫힘). 관리자용 키로 불러 기능 판정만 본다
+  const chatRead = { name: 'x-chat-read', summary: '', level: 'teacher' as const, feature: 'chat', run: async () => 1 };
+  const ctx = fakeCtx('admin', false, { chat: { mode: 'admin' } });
   assert.equal(featureOpen(ctx, 'chat'), false);
-  assert.equal(opAllowed(ctx, findOp('send-chat')!).ok, false);
   // 닫힌 기능 오류는 내부 key가 아니라 한국어 이름으로 알린다
-  const closed = opAllowed(ctx, findOp('send-chat')!);
+  const closed = opAllowed(ctx, chatRead);
   assert.ok(!closed.ok && closed.why.includes("'채팅 보내기' 기능이 열려 있지 않습니다"), JSON.stringify(closed));
   assert.ok(!closed.ok && !closed.why.includes("'chat'"));
-  // 기본값이 관리자만인 기능(특별실)
-  assert.equal(opAllowed(fakeCtx('teacher', false), findOp('room-book')!).ok, false);
-  assert.equal(opAllowed(fakeCtx('teacher', false, { rooms: { mode: 'all' } }), findOp('room-book')!).ok, true);
+  // 기본값이 관리자만인 기능(특별실): 읽기 작업 room-week
+  assert.equal(opAllowed(fakeCtx('teacher', false), findOp('room-week')!).ok, false);
+  assert.equal(opAllowed(fakeCtx('teacher', false, { rooms: { mode: 'all' } }), findOp('room-week')!).ok, true);
   // 관리자는 다 열림
-  assert.equal(opAllowed(fakeCtx('teacher', true, { chat: { mode: 'admin' } }), findOp('send-chat')!).ok, true);
+  assert.equal(opAllowed(fakeCtx('admin', true, { chat: { mode: 'admin' } }), chatRead).ok, true);
+});
+
+test('개인정보 줄이기(2026-12-17): 학생 찾기·채팅 읽기·비밀번호 바꾸기는 없고, 쓰기 작업은 키 종류와 상관없이 닫힘', () => {
+  for (const n of ['students', 'chats-recent', 'chat-messages', 'class-password-reset']) assert.equal(findOp(n), undefined, n);
+  const all = { chat: { mode: 'all' }, rooms: { mode: 'all' }, upload: { mode: 'all' }, training: { mode: 'all' }, myclass: { mode: 'all' }, circular: { mode: 'all' }, poll: { mode: 'all' } };
+  const writes = OPS.filter((o) => o.write && o.name.indexOf('admin-') !== 0);
+  assert.ok(writes.length >= 9, String(writes.length));
+  for (const op of writes) {
+    for (const ctx of [fakeCtx('teacher', true, all), fakeCtx('admin', true, all)]) {
+      const r = opAllowed(ctx, op);
+      assert.equal(r.ok, false, op.name);
+      assert.ok(!r.ok && r.status === 403 && /쓰기 작업/.test(r.why), op.name);
+    }
+    assert.ok(TEACHER_KEY_OPS.indexOf(op.name) < 0, `${op.name}: 선생님용 키 허용 목록에서 뺌`);
+  }
+  // 키 관리 작업만 예외(관리자용 키 + 앱 관리자)
+  assert.equal(opAllowed(fakeCtx('admin', true), findOp('admin-key-revoke')!).ok, true);
+  // 키 없이 보이는 안내·형식에는 열린 읽기 작업만
+  const g = guideText('https://x');
+  for (const n of ['send-chat', 'room-book', 'report-upload', 'students', 'chat-messages', 'class-password-reset', 'admin-keys']) assert.doesNotMatch(g, new RegExp(`- ${n}:`), n);
+  assert.match(g, /- meals:/);
 });
 
 test('권한: 학적 변경·M365·관리 기능은 선생님용 키로 막힘(관리자 계정이어도)', () => {
@@ -326,9 +351,13 @@ test('잘못된 본문과 없는 주소'
     assert.equal(r.status, 400);
     assert.equal((await fetch(`${base}/zzz`)).status, 404);
     const g = await fetch(`${base}/guide`);
-    assert.match(await g.text(), /send-chat/);
+    const gt = await g.text();
+    assert.match(gt, /school-events/);
+    assert.doesNotMatch(gt, /send-chat:/);
     const o = (await (await fetch(`${base}/openapi.json`)).json()) as { paths: Record<string, unknown> };
-    assert.ok(o.paths['/v1/ops/send-chat']);
+    assert.ok(o.paths['/v1/ops/meals']);
+    assert.equal(o.paths['/v1/ops/send-chat'], undefined);
+    assert.equal(o.paths['/v1/ops/admin-keys'], undefined);
   });
 });
 
@@ -336,7 +365,6 @@ test('피클용 선생님 기능: 우리 반 보고서·비밀번호, 수업·�
   const want: [string, string, boolean][] = [
     ['my-class', 'myclass', false],
     ['class-reports', 'myclass', false],
-    ['class-password-reset', 'myclass', true],
     ['courses', 'lookup', false],
     ['report-upload', 'upload', true],
     ['training-submit', 'training', true]
@@ -347,17 +375,12 @@ test('피클용 선생님 기능: 우리 반 보고서·비밀번호, 수업·�
     assert.equal(op.level, 'teacher', name);
     assert.equal(op.feature, feature, name);
     assert.equal(!!op.write, write, name);
-    if (name === 'class-password-reset') assert.ok(TEACHER_KEY_OPS.indexOf(name) < 0, '비밀번호 바꾸기는 선생님용 키에서 막힘');
-    else assert.ok(TEACHER_KEY_OPS.indexOf(name) >= 0, `${name}: 선생님용 키에 열림`);
+    // 쓰기(올리기·연수증)는 2026-12-17부터 선생님용 키 허용 목록에서 뺌(쓰기 작업 닫힘)
+    assert.equal(TEACHER_KEY_OPS.indexOf(name) >= 0, !write, `${name}: 선생님용 키 허용 목록`);
   }
-  // 비밀번호 바꾸기: 앱에서 우리 반이 모두에게 열려 있어도 선생님용 키는 403, 관리자용 키는 됨
+  // 비밀번호 바꾸기는 API에서 아예 뺌(2026-12-17)
+  assert.equal(findOp('class-password-reset'), undefined);
   const open = { myclass: { mode: 'all' } };
-  const pw = findOp('class-password-reset')!;
-  const r = opAllowed(fakeCtx('teacher', true, open), pw);
-  assert.equal(r.ok, false);
-  assert.equal(!r.ok && r.status, 403);
-  assert.equal(opAllowed(fakeCtx('admin', true, open), pw).ok, true);
-  assert.deepEqual(findOp('class-password-reset')!.secret, ['password']);
   assert.ok(findOp('report-upload')!.maxBody! > 256 * 1024);
   // 기능이 앱에서 안 열려 있으면 선생님 키로도 안 됨(우리 반·연수는 기본이 관리자만)
   assert.equal(opAllowed(fakeCtx('teacher', false), findOp('class-reports')!).ok, false);
@@ -373,7 +396,7 @@ test('피클용 선생님 기능: 우리 반 보고서·비밀번호, 수업·�
   assert.equal(opAllowed(homeroom('teacher', false, open), findOp('my-class')!).ok, true);
   assert.equal(opAllowed(fakeCtx('teacher', false), findOp('training-submit')!).ok, false);
   assert.equal(opAllowed(fakeCtx('teacher', false), findOp('courses')!).ok, true);
-  assert.equal(opAllowed(fakeCtx('teacher', false), findOp('report-upload')!).ok, true);
+  assert.equal(opAllowed(fakeCtx('teacher', false), findOp('report-upload')!).ok, false, '쓰기 작업 닫힘');
 });
 
 test('담임 반 고르기: 내 반만, 둘이면 물어봄', () => {
@@ -456,12 +479,9 @@ test('파일 받기(base64): 머리 떼기, 경로 정리, 크기·개수 한도
 test('서버: 비밀번호는 주소에 못 넣음, 파일 받는 작업만 큰 본문 허용', async () => {
   await withServer(async (base, calls) => {
     const key = String((await browserLogin(base)).key);
-    const r1 = await j(post(`${base}/v1/ops/class-password-reset?password=Abcd1234!`, { students: ['1'] }, key));
-    assert.equal(r1.status, 400);
+    // 비밀번호 바꾸기 작업은 API에서 뺌(2026-12-17)
+    assert.equal(findOp('class-password-reset'), undefined);
     assert.equal(calls.length, 0);
-    const r2 = await j(post(`${base}/v1/ops/class-password-reset`, { students: ['1'], password: 'Abcd1234!' }, key));
-    // 이 시험 서버는 작업 실행(runOp)을 바꿔 끼워 권한 확인을 건너뛴다. 선생님용 키 403은 위 opAllowed 시험에서 본다
-    assert.equal(r2.status, 200);
     const big = 'A'.repeat(400 * 1024);
     assert.equal((await j(post(`${base}/v1/ops/send-chat`, { to: ['a@x'], text: big }, key))).status, 413);
     assert.equal((await j(post(`${base}/v1/ops/report-upload`, { activity: 'x', files: [{ name: 'a.hwp', base64: big }] }, key))).status, 200);
@@ -487,12 +507,13 @@ test('우리 반 수강·선생님, 세특 부탁 등: 선생님용 키에도 �
     assert.equal(op.level, 'teacher', name);
     assert.equal(op.feature, feature, name);
     assert.equal(!!op.write, write, name);
-    const teacherOk = name !== 'class-setuk-ask-delete';
+    // 쓰기(세특 작성 표시·부탁 지우기)는 2026-12-17부터 키 종류와 상관없이 닫힘
+    const teacherOk = !write;
     assert.equal(TEACHER_KEY_OPS.indexOf(name) >= 0, teacherOk, `${name}: 선생님용 키 허용 목록`);
     const r = opAllowed(fakeCtx('teacher', true, open), op);
     if (teacherOk) assert.equal(r.ok, true, `${name}: 선생님용 키 됨`);
     else assert.equal(!r.ok && r.status, 403, `${name}: 선생님용 키 403`);
-    assert.equal(opAllowed(fakeCtx('admin', true, open), op).ok, true, `${name}: 관리자용 키 됨`);
+    assert.equal(opAllowed(fakeCtx('admin', true, open), op).ok, !write, `${name}: 관리자용 키`);
   }
 });
 
@@ -619,7 +640,7 @@ test('학생 통합 자료를 읽지 못했으면 학생·담임·우리 반은 
     access: { admin: false, myClasses: [], myHomerooms: [] },
     data: { settings: {}, students: [], homerooms: [], rosterError: '학생 통합 자료 파일을 읽지 못했습니다. 시트 없음' }
   } as unknown as ICtx;
-  for (const name of ['students', 'homerooms', 'my-class', 'report-upload']) {
+  for (const name of ['homerooms', 'my-class', 'report-upload']) {
     await assert.rejects(
       () => findOp(name)!.run(ctx, { q: '김', activity: '시험 활동', preview: true, files: [] }),
       (e: Error & { status?: number }) => e.status === 503 && /학생 통합 자료를 읽지 못해/.test(e.message),
@@ -627,9 +648,6 @@ test('학생 통합 자료를 읽지 못했으면 학생·담임·우리 반은 
     );
   }
   assert.throws(() => pickHomeroom(ctx, ''), /학생 통합 자료를 읽지 못해/);
-  // 명단을 읽었으면(오류 없음) 빈 결과는 그대로
-  const ok = { ...ctx, data: { ...(ctx as unknown as { data: object }).data, rosterError: undefined } } as unknown as ICtx;
-  assert.deepEqual(await findOp('students')!.run(ok, { q: '김' }), []);
 });
 
 test('통합 자료 오류가 든 결과는 30초만 쓰고, 503을 알린 뒤에는 바로 다시 읽음(검토 4회차 D1)', async () => {
@@ -687,7 +705,7 @@ test('통합 자료 오류가 든 결과는 30초만 쓰고, 503을 알린 뒤�
   }
 });
 
-test('수업·분반 조회와 학생 찾기: email은 MS 계정, senAccount는 센스쿨 계정(있을 때만, 검토 7회차 H7)', async () => {
+test('수업·분반 조회: 학생은 학번만, 이름으로는 찾지 않음(2026-12-17 개인정보 줄이기)', async () => {
   // 이름·계정은 모두 지어낸 것
   const s1 = { id: '10101', grade: 1, cls: 1, num: 1, name: '가상학생01', email: '26_10101@x.kr', senAccount: 'senx01', courses: [] as unknown[] };
   const s2 = { id: '10102', grade: 1, cls: 1, num: 2, name: '가상학생02', email: '26_10102@x.kr', courses: [] as unknown[] };
@@ -705,16 +723,15 @@ test('수업·분반 조회와 학생 찾기: email은 MS 계정, senAccount는 
       timetable: { courses: [course], students: [s1, s2], byId: { '10101': s1, '10102': s2 }, unmatchedRows: 0, emptyRows: 0, warnings: [] }
     }
   } as unknown as ICtx;
-  assert.match(findOp('courses')!.summary, /email은 MS 계정, senAccount는 센스쿨 계정\(있을 때만\)/);
-  const r = (await findOp('courses')!.run(ctx, { grade: 1, withStudents: true })) as { courses: { roster: { id: string; email?: string; senAccount?: string }[] }[] };
-  assert.deepEqual(r.courses[0].roster, [
-    { id: '10101', name: '가상학생01', email: '26_10101@x.kr', senAccount: 'senx01' },
-    { id: '10102', name: '가상학생02', email: '26_10102@x.kr' }
-  ]);
-  const st = (await findOp('students')!.run(ctx, { grade: 1 })) as { email?: string; senAccount?: string }[];
-  assert.equal(st[0].senAccount, 'senx01');
-  assert.equal(st[0].email, '26_10101@x.kr');
-  assert.equal('senAccount' in st[1], false);
+  const r = (await findOp('courses')!.run(ctx, { grade: 1, withStudents: true })) as { courses: { roster: string[] }[] };
+  assert.deepEqual(r.courses[0].roster, ['10101', '10102']);
+  const one = await findOp('courses')!.run(ctx, { q: '10101' });
+  const text = JSON.stringify(one);
+  assert.match(text, /10101/);
+  assert.doesNotMatch(text, /가상학생|26_10101|senx01/);
+  assert.deepEqual(JSON.parse(JSON.stringify(await findOp('courses')!.run(ctx, { q: '1-1-2' }))).students.map((s: { id: string }) => s.id), ['10102']);
+  await assert.rejects(() => findOp('courses')!.run(ctx, { q: '가상학생01' }), (e: Error & { status?: number }) => e.status === 400 && /이름으로는 찾지 않습니다/.test(e.message));
+  assert.doesNotMatch(findOp('courses')!.summary, /email|senAccount/);
 });
 
 // ── 1회차 고침(A-1·A-3·A-4·A-5·M-1·M-2) ──
@@ -920,6 +937,40 @@ function realPathHooks(state: { admin: boolean; roster: boolean; email?: string 
 }
 const getOp = (base: string, key: string, op: string): Promise<{ status: number; body: Record<string, unknown> }> =>
   j(fetch(`${base}/v1/ops/${op}`, { headers: { Authorization: `Bearer ${key}` } }));
+
+test('키 기간: 만든 학년도 끝(2월 마지막 날)까지, 새 학년도 첫날 0시(한국 시각)부터 못 씀(2026-12-17)', () => {
+  assert.equal(schoolYearAt(Date.parse('2026-12-10T01:00:00Z')), 2026);
+  assert.equal(schoolYearAt(Date.parse('2026-02-28T14:59:00Z')), 2025, '한국 시각 2월 28일 23:59는 지난 학년도');
+  assert.equal(schoolYearAt(Date.parse('2026-02-28T15:00:00Z')), 2026, '한국 시각 3월 1일 0시부터 새 학년도');
+  assert.equal(keyLastDay('2026-12-10T01:00:00Z'), '2027-02-28');
+  assert.equal(keyLastDay('2026-02-28T15:00:00Z'), '2027-02-28');
+  assert.equal(keyLastDay('2027-03-05T01:00:00Z'), '2028-02-29', '윤년 2월');
+  assert.equal(keyLastDay('2026-02-20T01:00:00Z'), '2026-02-28');
+  assert.equal(keyExpiresAt('2026-12-10T01:00:00Z'), Date.parse('2027-03-01T00:00:00+09:00'));
+  const rec = { createdAt: '2026-12-10T01:00:00Z' };
+  assert.equal(keyExpired(rec, Date.parse('2027-02-28T23:59:59+09:00')), false);
+  assert.equal(keyExpired(rec, Date.parse('2027-03-01T00:00:00+09:00')), true);
+  assert.equal(keyExpired({ createdAt: '' }), true, '만든 날을 모르는 기록은 끝난 것으로');
+  assert.equal(keyLastDay(''), '');
+});
+
+test('키 기간: 지난 학년도에 만든 키는 401로 새로 만들라고 안내, 키 목록에 쓸 수 있는 날이 보임(2026-12-17)', async () => {
+  const state = { admin: true, roster: true };
+  await serve(realPathHooks(state), async (base, book, st) => {
+    const made = await book.create({ role: 'teacher', email: 'me@x', name: '가상선생', oid: 'oid-1', label: '피클', refreshToken: 'rt' });
+    const hash = hashKey(made.key);
+    const rec = JSON.parse(String(await st.get(`keys/${hash}.json`)));
+    await st.put(`keys/${hash}.json`, JSON.stringify({ ...rec, createdAt: '2025-12-01T01:00:00.000Z' }));
+    const idx = JSON.parse(String(await st.get('keys/index.json'))) as { hash: string }[];
+    await st.put('keys/index.json', JSON.stringify(idx.map((r) => (r.hash === hash ? { ...r, createdAt: '2025-12-01T01:00:00.000Z' } : r))));
+    const r = await j(fetch(`${base}/v1/key`, { headers: { Authorization: `Bearer ${made.key}` } }));
+    assert.equal(r.status, 401);
+    assert.match(JSON.stringify(r.body), /학년도가 끝나\(2026-02-28까지\)/);
+    assert.match(JSON.stringify(r.body), /새 학년도에 키 만들기 화면에서 다시 만들/);
+    const fresh = await book.create({ role: 'teacher', email: 'me@x', name: '가상선생', oid: 'oid-1', label: '피클', refreshToken: 'rt' });
+    assert.equal((await j(fetch(`${base}/v1/key`, { headers: { Authorization: `Bearer ${fresh.key}` } }))).status, 200);
+  });
+});
 
 test('진짜 작업 경로: 선생님용 키는 관리자 작업 403, 명단에서 빠지면 403, 관리자에서 빠지면 관리자 작업 403(A-7·A-8·A-42)', async () => {
   const state = { admin: false, roster: true };
@@ -1197,10 +1248,11 @@ test('API 버전: 묶을 때 커밋이 없으면 -dev, 첫 화면에 보임(A-19
 
 test('안내: 선생님용 키로 못 쓰는 작업은 [관리자용 키] 표시(A-25), 설정 화면 코드 안내 문구(R1U-11)', () => {
   const g = guideText('https://x');
+  // 2026-12-17부터 안내에는 선생님용 키로 쓸 수 있는 읽기 작업만 싣는다(관리자용 키 작업은 그 키로 GET /v1/ops)
+  assert.equal(g.indexOf('[관리자용 키]'), -1);
   OPS.forEach((o) => {
-    const line = g.split('\n').find((l) => l.indexOf(`/v1/ops/${o.name}`) >= 0 || l.indexOf(` ${o.name} `) >= 0 || l.indexOf(`${o.name}:`) >= 0);
-    if (!line) return;
-    assert.equal(line.indexOf('[관리자용 키]') >= 0, !(o.level === 'teacher' && TEACHER_KEY_OPS.indexOf(o.name) >= 0), o.name);
+    const listed = g.indexOf(`- ${o.name}:`) >= 0;
+    assert.equal(listed, o.level === 'teacher' && TEACHER_KEY_OPS.indexOf(o.name) >= 0 && !o.write, o.name);
   });
   const html = setupHtml(false);
   assert.match(html, /다른 사람이 보내 준 코드/);
@@ -1673,16 +1725,9 @@ test('채팅 보내기: 같은 분 한 번만, 나 자신은 빼고, "true"도 �
   assert.match(f.failed[0].error, /[가-힣]/);
 });
 
-test('채팅 읽기: 대화방을 새로 만들지 않고, 없으면 빈 목록(chat-messages, M-19)', async () => {
-  const users = [person('me-id', '가상나', 'me@x.kr'), person('u-kim', '김가상', 'kim@x.kr'), person('u-lee', '이가상', 'lee@x.kr')];
-  const d = new FakeDrive(users);
-  assert.deepEqual(await runOp('chat-messages', driveCtx(d), { with: 'kim@x.kr' }), []);
-  assert.equal(d.calls.some((c) => c.startsWith('POST')), false, '대화방을 만들지 않음');
-  // 최근 목록에는 없지만 이미 있는 대화
-  d.chats.push({ id: '19:u-lee_me-id@unq.gbl.spaces', userId: 'u-lee', recent: false });
-  assert.deepEqual(await runOp('chat-messages', driveCtx(d), { with: 'lee@x.kr' }), []);
-  assert.ok(d.calls.some((c) => c.startsWith('GET /chats/19:u-lee_me-id@unq.gbl.spaces/messages')), '있는 대화의 글을 읽음');
-  assert.equal(d.calls.some((c) => c.startsWith('POST')), false);
+test('채팅 읽기 작업은 API에 없음(2026-12-17 개인정보 줄이기)', () => {
+  assert.equal(findOp('chat-messages'), undefined);
+  assert.equal(findOp('chats-recent'), undefined);
 });
 
 test('특별실: 예약에 계정 id를 남기고, 내 예약은 폴더 목록 한 번으로, 남의 예약 취소는 관리자용 키+관리자만·예약한 분께 알림(R2C-20)', async () => {
@@ -2449,13 +2494,13 @@ test('다시 연결: 먼저 만든 같은 클라이언트 키만 지우고, 새 
       book.create({ role: 'teacher', email: 'me@x', name: '가상선생', oid: 'oid-1', label: 'Claude 커넥터', refreshToken: 'rt', ...o });
     // 같은 클라이언트로 먼저 만든 커넥터 키: 지움
     const earlier = await mk({ via: 'connector', clientId });
-    await patch(earlier.key, { createdAt: '2026-01-02T01:00:00.000Z' });
+    await patch(earlier.key, { createdAt: '2026-03-02T01:00:00.000Z' });
     // 같은 클라이언트지만 이번 키보다 나중에 만든 키(거의 동시에 한 다른 연결): 둠
     const later = await mk({ via: 'connector', clientId });
     await patch(later.key, { createdAt: '2099-01-01T00:00:00.000Z' });
     // 다른 Claude 연결(다른 클라이언트)이 먼저 만든 커넥터 키: 둠
     const otherClient = await mk({ via: 'connector', clientId: 'other-client' });
-    await patch(otherClient.key, { createdAt: '2026-01-02T01:00:00.000Z' });
+    await patch(otherClient.key, { createdAt: '2026-03-02T01:00:00.000Z' });
     // 2.3.6 키(via·clientId 없음, 같은 분·같은 이름표): 어느 연결 것인지 몰라 둠(R10C-3)
     const oldMine = await oldStyleKey(st, book, { email: 'me@x', oid: 'oid-1', label: 'Claude 커넥터' });
 
@@ -2555,7 +2600,7 @@ test('학생 찾기: 정식 이름은 전체·낱말 앞부분 3글자 이상만
   assert.equal(pickStudents(roster, ['다가상'], true)[0].num, 3);
 });
 
-test('students·my-class 답에는 정식 이름(formalName)을 넣지 않고, 정식 이름으로 찾기는 그대로(10회차 R10F-7, 가짜 이름)', async () => {
+test('my-class 답은 학년·반·번호만(이름·계정·정식 이름 없음, 2026-12-17)', async () => {
   const ctx = {
     keyRole: 'teacher',
     access: { admin: false, myClasses: [], myHomerooms: [] },
@@ -2568,16 +2613,9 @@ test('students·my-class 답에는 정식 이름(formalName)을 넣지 않고, �
       homerooms: []
     }
   } as unknown as ICtx;
-  const st = (await findOp('students')!.run(ctx, { q: 'maple testname' })) as { name: string; formalName?: string }[];
-  assert.equal(st.length, 1);
-  assert.equal(st[0].name, '가상학생');
-  assert.equal('formalName' in st[0], false);
-  const all = (await findOp('students')!.run(ctx, { grade: 1 })) as object[];
-  assert.equal(JSON.stringify(all).indexOf('MAPLE'), -1);
-  assert.doesNotMatch(findOp('students')!.summary, /formalName/);
-  assert.doesNotMatch(findOp('my-class')!.summary, /formalName/);
-  // 정식 이름 낱말 속 조각으로는 찾지 않음
-  assert.deepEqual(await findOp('students')!.run(ctx, { q: 'ple' }), []);
+  assert.equal(findOp('students'), undefined);
+  assert.doesNotMatch(findOp('my-class')!.summary, /formalName|email=/);
+  void ctx;
 });
 
 test('보고서 올리기: 이름이 약하게 맞은 파일은 미리보기에 check로 알리고, confirm에 적은 것만 올림(12회차 R12C-11·R11C-8)', async () => {
