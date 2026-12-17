@@ -2593,7 +2593,7 @@ test('학생 찾기: 정식 이름은 전체·낱말 앞부분 3글자 이상만
   assert.equal(pickStudents(roster, ['maple'])[0].num, 1);
   assert.equal(pickStudents(roster, ['가상학'])[0].num, 1);
   // 비밀번호 바꾸기(exact): 일부만 맞으면 번호를 다시 묻고, 똑같은 이름·번호는 그대로
-  assert.throws(() => pickStudents(roster, ['maple'], true), (e: { status?: number; message?: string }) => e.status === 409 && /1번 가상학생/.test(String(e.message)) && !/MAPLE/.test(String(e.message)));
+  assert.throws(() => pickStudents(roster, ['maple'], true), (e: { status?: number; message?: string }) => e.status === 409 && /maple\(1번\)/.test(String(e.message)) && !/MAPLE|가상학생/.test(String(e.message)));
   assert.throws(() => pickStudents(roster, ['가상학'], true), (e: { status?: number }) => e.status === 409);
   assert.equal(pickStudents(roster, ['maple testname'], true)[0].num, 1);
   assert.equal(pickStudents(roster, ['1'], true)[0].num, 1);
