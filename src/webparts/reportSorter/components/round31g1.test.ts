@@ -318,7 +318,8 @@ describe('(가) 앞서 이 앱으로 안내된 끈 분의 알림 없는 날은 �
     const args = [changeSources(set.changes, set.weeks), coveredDates(set.changes, set.weeks).filter((d) => d >= '2026-12-09')] as const;
     expect(protectedGoneReminders(queued, protect, ...args).map((x) => !!x.told)).toEqual([true]);
     const stuck = queued.map((q) => ({ ...q, gaveUp: true }));
-    expect(protectedGoneReminders(stuck, protect, ...args).map((x) => `${x.date}|${!!x.added}|${!!x.told}`)).toEqual([`${FRI}|true|false`]);
+    // 33회차: 흐름이 멈춘 알림은 그날 알림으로도 치지 않아(그날 이 앱으로 아무것도 가지 않음) 목에도 근거 없는 알림 없는 날 줄
+    expect(protectedGoneReminders(stuck, protect, ...args).map((x) => `${x.date}|${!!x.added}|${!!x.told}`)).toEqual([`${THU}|true|false`, `${FRI}|true|false`]);
   });
 
   it('같은 누적 판을 다시(모두 켬 뒤 같은 분 끔): 그 날 알림이 이미 있어 아무 말 없음', () => {

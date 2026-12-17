@@ -1524,23 +1524,62 @@ export function protectedGoneReminders(
         })
     );
   };
-  // 앞서 이 앱으로 그분 수업 변경이 안내된 근거(이미 읽은 목록만, 새로 읽지 않음, 흐름이 멈춘 알림은 뺌): 이번 엑셀 날짜(dates)의 알림 가운데
-  // 이번 엑셀 그날 출처(sources)의 줄이 그분 알림에 있거나(당일 알림 대상: 앞 판에서 켜서 받음), 그분 이름이 출처인 줄이 어느 알림에 있음(앞 판에서
-  // 그분 변경·빠짐이 안내됨: 원래 선생님만이던 분이 이번 판에서 변경이 돼도 같음). 역할과 상관없이 같은 식. 다른 결강 파일·다른 주 판으로 걸린
-  // 알림만 있는 분(일부러 끈 담임 묶음이 보강을 맡은 경우 등)과 처음부터 끈 분은 근거가 없다
+  // 앞서 이 앱으로 그분 수업 변경이 안내된 근거(이미 읽은 목록만, 새로 읽지 않음, 흐름이 멈춘 알림은 뺌): 이번 엑셀 출처(sources)의 줄이 그분 알림에
+  // 있거나(당일 알림 대상: 앞 판에서 켜서 받음), 그분 이름이 출처인 줄이 어느 알림에 있음(앞 판에서 그분 빠짐이 안내됨: 원래 선생님만이던 분이 이번
+  // 판에서 변경이 돼도 같음). 출처는 날짜를 떼고 견준다: 보강(결강 파일 하나 = 결강 선생님 한 분)은 고친 판에서 결강 날이 통째로 옮겨질 수 있어
+  // 날짜와 상관없이 같은 결강 선생님이면, 수업변경 주간 판은 같은 주의 같은 선생님이면. 이번 엑셀 날짜가 아닌 알림은 staleReminders와 같은 범위
+  // (아직 안 간 알림, 이번 엑셀 날짜 앞뒤 14일 안). 다른 결강 파일·다른 주 판으로 걸린 알림만 있는 분(일부러 끈 담임 묶음이 보강을 맡은 경우 등)과
+  // 처음부터 끈 분은 근거가 없다. 다른 분 알림 속 그분 이름 줄 가운데 그분이 수업을 받는 줄(담임 알림의 '… 선생님 국어 들어옴'·'… 국어 → 수학')이
+  // 하나라도 있으면 그때 그분은 당일 알림 대상이라 켰으면 자기 알림이 있었을 것이므로, 다른 분 알림의 이름 줄은 근거로 쓰지 않고 그분 자기 알림만
+  // 본다(처음부터 일부러 끈 바뀐 선생님이 같은 주 판을 다시 올릴 때마다 '앞서 안내된 분'이 되지 않게. 교환은 빠짐 줄도 함께 있어 사람 단위로 본다)
+  const coverKeys: string[] = [];
+  sources.forEach((s) => {
+    const key = s.slice(s.indexOf('|') + 1);
+    if (key.indexOf('보강|') === 0 && coverKeys.indexOf(key) < 0) coverKeys.push(key);
+  });
+  const weekOf = (d: string): number => dayNum(d) - ((parseKey(d).getDay() + 6) % 7);
+  const near = dates.map(dayNum);
+  /** 그 알림과 견줄 이번 엑셀 출처('종류|선생님'). 범위 밖이면 undefined */
+  const keysFor = (q: IQueuedRemind): string[] | undefined => {
+    if (dates.indexOf(q.date) < 0 && (q.sent || !near.some((n) => Math.abs(n - dayNum(q.date)) <= 14))) return undefined;
+    const w = weekOf(q.date);
+    const keys = coverKeys.slice();
+    sources.forEach((s) => {
+      const i = s.indexOf('|');
+      const key = s.slice(i + 1);
+      if (key.indexOf('변경|') === 0 && keys.indexOf(key) < 0 && weekOf(s.slice(0, i)) === w) keys.push(key);
+    });
+    return keys;
+  };
+  /** 담임 알림에서 그 줄의 선생님이 수업을 받는 줄('… 선생님 국어 들어옴', 같은 반 '… 선생님 국어 → 수학'). 보강 줄은 뺌 */
+  const takesClass = (line: string): boolean => {
+    const hr = /^\d학년 \d{1,2}반 \d{1,2}교시 · (.+)$/.exec(line.trim());
+    return !!hr && !/ 선생님 보강$/.test(hr[1]) && / (들어옴|→ .+)$/.test(hr[1]);
+  };
   const toldOf = (it: { notice: INotice; email: string }): boolean => {
     const role = remindRole(it.notice);
     const em = it.email.toLowerCase();
     const nm = it.notice.name.trim();
-    return queued.some((q) => {
-      if (q.gaveUp || dates.indexOf(q.date) < 0) return false;
-      const own = q.email.toLowerCase() === em;
-      const keys = sourcesOn(sources, q.date);
-      return q.lines.some((m) => {
-        const src = lineSource(m, q.name || (own ? nm : ''));
-        return !!src && keys.indexOf(src) >= 0 && ((role && own) || src.slice(src.indexOf('|') + 1) === nm);
+    let own = false;
+    let named = false;
+    let gain = false;
+    queued.forEach((q) => {
+      if (q.gaveUp) return;
+      const keys = keysFor(q);
+      if (!keys) return;
+      const mine = q.email.toLowerCase() === em;
+      q.lines.forEach((m) => {
+        const src = lineSource(m, q.name || (mine ? nm : ''));
+        if (!src || keys.indexOf(src) < 0) return;
+        const byName = src.slice(src.indexOf('|') + 1) === nm;
+        if (mine && (role || byName)) own = true;
+        else if (byName) {
+          named = true;
+          if (takesClass(m)) gain = true;
+        }
       });
     });
+    return own || (named && !gain);
   };
   // 그날 알림이 없는 수업 변경: 당일 알림 대상인 끈 분 모두(앞서 채팅만 받았거나 알림을 지운 분, 처음 끈 분, 그날 알림이 이번 엑셀과 상관없는 분도).
   // 그날 이 앱으로 이번 엑셀 수업 변경은 아무것도 가지 않는다.
@@ -1558,7 +1597,7 @@ export function protectedGoneReminders(
         if (out.some((x) => x.id === id || (x.email.toLowerCase() === em && x.date === d))) return;
         if (
           role
-            ? queued.some((q) => q.email.toLowerCase() === em && q.date === d && foreign.indexOf(q.id) < 0)
+            ? queued.some((q) => !q.gaveUp && q.email.toLowerCase() === em && q.date === d && foreign.indexOf(q.id) < 0)
             : it.notice.byDate[d].every((l) => outKnown(it.notice.name, l, d))
         )
           return;
