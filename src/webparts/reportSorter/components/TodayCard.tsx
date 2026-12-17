@@ -5,7 +5,7 @@ import { ITeacher, loadTeacherList, teacherSource } from '../services/teachers';
 import { Graph, friendlyError } from '../services/graph';
 import { loadSchedule } from '../services/scheduleSource';
 import { ISlot } from '../services/schedule';
-import { dayName, myChangeNotices, myDutiesView, myRowView, slotsOn, targetDay } from '../services/today';
+import { dayName, isCancelledLine, myChangeNotices, myDutiesView, myRowView, slotsOn, targetDay, uncancelled } from '../services/today';
 import { DutyStore, IMyDuty, dayLabel, rosterNames, slotDesc } from '../services/duty';
 import { HOMONYM_ME_MSG, HOMONYM_SHARED_MSG, HOMONYM_TAG, myTeacherName } from '../services/names';
 import { cardHomonym } from '../services/access';
@@ -240,9 +240,16 @@ export function TodayCard(props: ITodayCardProps): React.ReactElement {
           {changes.st === 'ok' &&
             (changes.v.length ? (
               <ul className={styles.todayList}>
-                {changes.v.map((l) => (
-                  <li key={l}>{l}</li>
-                ))}
+                {changes.v.map((l) =>
+                  // 보낸 뒤 고친 엑셀에서 빠진 수업(취소 표시)은 흐리게, 줄을 그어 보인다
+                  isCancelledLine(l) ? (
+                    <li key={l} className={styles.muted}>
+                      (취소) <s>{uncancelled(l)}</s>
+                    </li>
+                  ) : (
+                    <li key={l}>{l}</li>
+                  )
+                )}
               </ul>
             ) : (
               <span className={styles.muted}>{target.ahead ? dn : '오늘'} 선생님께 갈 수업 변경 당일 알림이 없습니다.</span>

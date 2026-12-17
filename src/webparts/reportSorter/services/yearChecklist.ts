@@ -49,12 +49,16 @@ export const FLOW_TEST_NOTE =
  * APP_VERSION이 아직 NEXT_AFTER_VERSION이면 ‘다음 버전’으로, 버전 숫자를 올리면(운영 배포 순서 ①) 그 숫자(예: 2.4.2)로 저절로 바뀐다.
  * 그 버전을 운영에 올린 뒤 그다음 버전을 만들기 시작할 때는 이 글들을 CHANGES_241_NOTE처럼 그 버전 이름과 운영 반영 날짜로 굳히고, NEXT_AFTER_VERSION을 올린 버전으로 바꾼다
  */
-export const NEXT_AFTER_VERSION = '2.4.1';
+export const NEXT_AFTER_VERSION = '2.4.2';
 /** ‘다음 버전’ 글에 쓰는 이름: 아직 버전 숫자를 올리지 않았으면 ‘다음 버전’, 올렸으면 그 숫자 */
 export function nextVersionName(app: string = APP_VERSION): string {
   return app === NEXT_AFTER_VERSION ? '다음 버전' : app;
 }
-export const NEXT_VERSION = nextVersionName();
+/**
+ * 아래 글(바뀐 것·되돌리기·⓪-2·③-2·실행기 v27·인수인계 기록 줄)은 2.4.2(2026-12-16 운영 반영)에 들어간 것이라 그 이름으로 굳힘.
+ * 2.4.3은 웹 화면만 바뀌어(수업 변경 확인 창·결과 글) 관리자 할 일이 새로 없다.
+ */
+export const NEXT_VERSION: string = '2.4.2';
 
 /** ‘팀에 구성원 넣기’ 창이 한 번에 받는 위임 권한(teamMembers.ts TEAM_MEMBER_SCOPES와 같아야 함, 13회차 R13F-1) */
 export const TEAM_CONSENT_PERMS_TEXT = 'TeamMember.ReadWrite.All과 Team.ReadBasic.All';
@@ -120,7 +124,7 @@ export const DEPLOY_ORDER =
   `${NEXT_VERSION_STEP_NOTE} ` +
   '② GitHub › Actions › ‘운영 배포 / 되돌리기’ › Run workflow(버전 칸 비움)로 웹과 API를 운영에 올립니다. API는 rs-api 환경 승인을 기다리니 Actions에서 ‘API 서버(피클 연결)’ 실행을 승인하고, 웹(Deploy web version to GitHub Pages)과 API 두 실행이 모두 성공했는지 봅니다. ' +
   '웹 실행이 테스트에서 멈추면(웹은 옛 버전, API만 새 버전) 먼저 Actions에서 그 실행을 열어 ‘Re-run jobs’로 한 번 다시 돌립니다(테스트 주소에서 같은 코드가 초록이었으면 시험이 잠깐 흔들렸거나 설치·배포가 잠깐 실패한 것이라 대개 풀림). ' +
-  '다만 그 실행이 가장 최근 Deploy web version to GitHub Pages 실행일 때만 다시 돌립니다. 그 뒤 되돌리기·다른 운영 배포·main에 올린 것이 있으면 옛 실행은 다시 돌리지 않고 가장 최근 실행의 결과를 봅니다(그사이 운영 기록이 바뀐 옛 실행은 다시 돌려도 ‘운영 버전 읽기’ 단계에서 멈추고 운영 웹은 그대로). ' +
+  '다만 그 실행이 가장 최근 Deploy web version to GitHub Pages 실행일 때만 다시 돌립니다. 그 뒤 되돌리기·다른 운영 배포·main에 올린 것이 있으면 옛 실행은 다시 돌리지 않고 가장 최근 실행의 결과를 봅니다(그사이 운영 기록이 바뀐 옛 실행은 다시 돌려도 ‘운영 버전 읽기’ 단계에서 멈추고 운영 웹은 그대로. 그사이 운영 기록이 바뀐 옛 실행은 ‘Re-run failed jobs’로 배포 잡만 다시 돌려도 배포 잡의 ‘운영 버전 다시 확인’ 단계에서 멈춤). ' +
   '다시 돌려도 같은 시험에서 멈추면 바로 직전 운영 버전으로 되돌리고(버전 칸), main을 고친 뒤에는 버전 숫자를 올려 다시 올립니다. ' +
   '운영에 올린 뒤 코드를 고치고 버전 숫자는 그대로 둔 채 다시 실행하면 이미 쓴 버전 이름이라 멈춥니다(새 코드는 버전 숫자를 올려서 올리고, 같은 버전을 다시 올리기만 하려면 버전 칸에 그 버전, 예: v2.4.1을 적음). ' +
   '③ Teams를 완전히 닫았다 다시 연 뒤 ⚙️ 관리 › 점검·정보의 앱 버전이 새 버전인지 확인합니다(배포가 끝나고 몇 분 걸릴 수 있어, 옛 버전이 보이면 다시 배포하지 말고 몇 분 뒤 한 번 더 닫았다 엽니다. 그래도 옛 버전이면 Actions › ‘Deploy web version to GitHub Pages’ 실행이 실패했는지 봅니다). ' +
