@@ -524,6 +524,6 @@ describe('소스: 쓰기·예약 목록 읽기는 그대로', () => {
     const svc = readSrc('services/classChange.ts');
     const body = svc.slice(svc.indexOf('export function protectedGoneReminders('), svc.indexOf('const NO_REMIND'));
     expect(body).not.toMatch(/graph|fetch\(|await /);
-    expect(JSON.parse(readSrc('../../../package.json')).version).toBe('2.4.2');
+    expect(JSON.parse(readSrc('../../../package.json')).version).toBe('2.4.3');
   });
 });
