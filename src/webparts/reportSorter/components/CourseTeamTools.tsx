@@ -3,7 +3,7 @@ import { DefaultButton, Dialog, DialogFooter, Dropdown, IButton, IDropdown, IDro
 import styles from './ReportSorter.module.scss';
 import { Graph } from '../services/graph';
 import { audit } from '../services/audit';
-import { groupChatLinks, groupChatNote } from '../services/teamsChat';
+import { GROUP_CHAT_OPEN_LABEL, TEAM_ADD_LABEL, groupChatLinks, groupChatNote } from '../services/teamsChat';
 import {
   CLASS_TEAM_NOTE,
   IAddPlan,
@@ -41,7 +41,7 @@ export function GroupChatButtons(props: { emails: (string | undefined)[]; me?: s
   if (!links.parts.length) return <></>;
   const n = links.parts.length;
   const tip = (count: number): string => `학생 ${count}명을 넣은 새 팀즈 단체 채팅을 엽니다(팀즈 채팅 화면, 메시지를 보내기 전까지는 만들어지지 않음)`;
-  const label = (i: number, count: number): string => (n === 1 ? '팀즈 단체 채팅 열기' : `단체 채팅 ${i + 1}/${n} (${count}명)`);
+  const label = (i: number, count: number): string => (n === 1 ? GROUP_CHAT_OPEN_LABEL : `단체 채팅 ${i + 1}/${n} (${count}명)`);
   // 우리 반: 앱 자체 단추(folderBtn) 모양으로, 같은 줄의 '학생 넣기'·'엑셀로 받기'와 맞춘다. 바깥(팀즈 채팅 화면)으로 가는 단추라 ↗
   if (props.folder)
     return (
@@ -335,10 +335,10 @@ export function TeamAddButton(props: {
     <>
       {props.folder ? (
         <button type="button" className={styles.folderBtn} title={TEAM_ADD_TIP} onClick={start}>
-          👥 팀에 구성원 넣기
+          👥 {TEAM_ADD_LABEL}
         </button>
       ) : (
-        <DefaultButton iconProps={{ iconName: 'AddGroup' }} text="팀에 구성원 넣기" title={TEAM_ADD_TIP} onClick={start} />
+        <DefaultButton iconProps={{ iconName: 'AddGroup' }} text={TEAM_ADD_LABEL} title={TEAM_ADD_TIP} onClick={start} />
       )}
       <Dialog
         hidden={!open}
