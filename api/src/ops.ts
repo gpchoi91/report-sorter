@@ -56,6 +56,7 @@ import { classRow, classTeachers, studentLines } from '../../src/webparts/report
 import { readClubs } from '../../src/webparts/reportSorter/services/myClassStore';
 import { rosterYearFor, studentClubRoster } from '../../src/webparts/reportSorter/services/clubRoster';
 import { classRoster } from './classRoster';
+import { POLICY_OPS, policyAllows } from './privacyPolicy';
 import {
   combinedRows,
   dayLabel,
@@ -199,6 +200,15 @@ async function trainingAllEmails(ctx: ICtx): Promise<string[] | undefined> {
 
 async function teachers(ctx: ICtx): Promise<ITeacher[]> {
   return loadTeacherList(ctx.graph, teacherSource(ctx.cfg, ctx.data.settings, DEFAULT_CONFIG.teacherGroupMail), ctx.data.me.userPrincipalName);
+}
+
+/** 개인정보 검사에서 학생 이름과 같아도 가리지 않을 선생님 이름(읽지 못하면 빈 목록) */
+export async function teacherNamesFor(ctx: ICtx): Promise<string[]> {
+  try {
+    return (await teachers(ctx)).map((t) => t.displayName).filter(Boolean);
+  } catch {
+    return [];
+  }
 }
 
 /**
@@ -1614,10 +1624,14 @@ export const TEACHER_KEY_BLOCKED_FEATURES = ['enrollment', 'm365', 'admin'];
 
 /** 이 키·이 선생님에게 열린 작업 */
 export function opAllowed(ctx: ICtx, op: IOp): { ok: true } | { ok: false; status: number; why: string } {
+  // 개인정보 지침(docs/api-privacy-policy.md)의 허용 목록에 없는 작업은 키 종류와 상관없이 열지 않는다(2026-12-17)
+  if (!policyAllows(op.name)) {
+    return { ok: false, status: 403, why: '개인정보 지침에 없는 작업이라 API로 열지 않습니다(학생 이름·계정·비밀번호·채팅 내용은 API로 다루지 않음).' };
+  }
   if (writeClosed(op)) {
     return { ok: false, status: 403, why: '쓰기 작업(보내기·예약·투표·확인·올리기)은 지금 API로 열지 않습니다. 앱 화면에서 해 주세요(선생님이 승인하는 단계가 생기면 다시 엶).' };
   }
-  if (ctx.keyRole !== 'admin' && (op.level !== 'teacher' || TEACHER_KEY_OPS.indexOf(op.name) < 0)) {
+  if (ctx.keyRole !== 'admin' && (op.level !== 'teacher' || TEACHER_KEY_OPS.indexOf(op.name) < 0 || !POLICY_OPS[op.name].teacherKey)) {
     return { ok: false, status: 403, why: '선생님용 키로는 쓸 수 없는 작업입니다(관리자용 키 필요).' };
   }
   if (op.feature && ctx.keyRole !== 'admin' && TEACHER_KEY_BLOCKED_FEATURES.indexOf(op.feature) >= 0) {
@@ -1630,7 +1644,7 @@ export function opAllowed(ctx: ICtx, op: IOp): { ok: true } | { ok: false; statu
 
 /** 키 없이 보이는 안내(/guide·/openapi.json)에 적을 작업: 선생님용 키로 열리고 닫히지 않은 것만 */
 export function publicOps(): IOp[] {
-  return OPS.filter((o) => o.level === 'teacher' && TEACHER_KEY_OPS.indexOf(o.name) >= 0 && !writeClosed(o));
+  return OPS.filter((o) => o.level === 'teacher' && TEACHER_KEY_OPS.indexOf(o.name) >= 0 && !writeClosed(o) && policyAllows(o.name));
 }
 
 export function allowedOps(ctx: ICtx): IOp[] {

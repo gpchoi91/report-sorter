@@ -14,10 +14,10 @@ name: API 서버(피클 연결)
 
 on:
   pull_request:
-    paths: ['api/**', 'src/webparts/reportSorter/services/**', '.github/workflows/api.yml']
+    paths: ['api/**', 'src/webparts/reportSorter/services/**', 'docs/api-privacy-policy.md', '.github/workflows/api.yml']
   push:
     branches: [main]
-    paths: ['api/**', 'src/webparts/reportSorter/services/**', '.github/workflows/api.yml']
+    paths: ['api/**', 'src/webparts/reportSorter/services/**', 'docs/api-privacy-policy.md', '.github/workflows/api.yml']
   workflow_dispatch:
     inputs:
       mode:

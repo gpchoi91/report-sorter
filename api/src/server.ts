@@ -9,12 +9,13 @@
  */
 import './tz';
 import * as http from 'http';
+import { peopleOf, privacyGuard } from './privacyPolicy';
 import { IStore, storeFromEnv } from './blob';
 import { IKeyRecord, KeyBook, TOUCH_EVERY_MS, isOldConnectorKey, keyExpired, keyLastDay } from './keys';
 import { IAuthConfig, ITokenResult, RefreshTokenProvider, authorizeUrl, newPkce, redeemCode, redeemRefresh, tokenClaims } from './msauth';
 import { KeyRole, hashKey, newId, roleOfKey, sameText, seal, tokenKeyFrom, unseal } from './secret';
 import { ICtx, appConfig, buildCtx, forgetAppData, publicError, serial, withOpDeadline } from './context';
-import { ApiError, OPS, allowedOps, findOp, opAllowed } from './ops';
+import { ApiError, OPS, allowedOps, findOp, opAllowed, teacherNamesFor } from './ops';
 import { IOpInfo, handleRpc } from './mcp';
 import { openApi } from './openapi';
 import { connectHtml, guideText, keysHtml, setupDoneHtml, setupHtml } from './pages';
@@ -409,7 +410,16 @@ function realHooks(book: KeyBook, auth: IAuthConfig, parts: IRealParts, sweep: (
               };
             }
             if (name === 'ops') return allowedOps(ctx).map((o) => ({ name: o.name, summary: o.summary, write: !!o.write, params: o.params || {} }));
-            return await (op as NonNullable<typeof op>).run(ctx, args);
+            const out = await (op as NonNullable<typeof op>).run(ctx, args);
+            // 개인정보 지침 마지막 검사: 금지 칸은 지우고, 학생은 번호만, 학생 이름·계정이 글에 있으면 가림(docs/api-privacy-policy.md)
+            let g = privacyGuard(out, peopleOf(ctx.data));
+            // 가린 글이 있으면 선생님 이름(학생과 이름이 같은 선생님)은 빼고 다시 본다. 선생님 명단은 이때만 읽음
+            if (g.maskedText) g = privacyGuard(out, peopleOf(ctx.data, await teacherNamesFor(ctx)));
+            if (g.removedFields || g.trimmedStudents || g.maskedText) {
+              // 값은 찍지 않는다(공개 저장소·로그). 몇 개를 고쳤는지만
+              console.error(`[rs-api] 개인정보 지침: ${name} 답에서 칸 ${g.removedFields}개 지움, 학생 ${g.trimmedStudents}명 번호만 남김, 글 ${g.maskedText}곳 가림`);
+            }
+            return g.value;
           } finally {
             await save().catch(() => undefined);
           }

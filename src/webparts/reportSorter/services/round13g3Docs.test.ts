@@ -30,7 +30,7 @@ const facts = (): { label: string; value: string }[] => handoverFacts({ rootFold
 describe('R13F-8 다음 버전 이름', () => {
   it('버전 숫자를 올리기 전에는 ‘다음 버전’, 올리면 그 숫자', () => {
     expect(nextVersionName(NEXT_AFTER_VERSION)).toBe('다음 버전');
-    expect(nextVersionName('2.4.5')).toBe('2.4.5');
+    expect(nextVersionName('2.4.6')).toBe('2.4.6');
     expect(NEXT_VERSION).toBe('2.4.2'); // 2.4.2 글은 그 이름으로 굳힘(2.4.3 운영 배포)
     // 지금 글들은 NEXT_VERSION으로 만든다
     expect(CHANGES_NEXT_NOTE.startsWith(`${NEXT_VERSION}에서 바뀐 것`)).toBe(true);

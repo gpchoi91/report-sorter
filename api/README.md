@@ -35,6 +35,7 @@
 
 API에 **저절로 들어가지 않습니다.** 앱의 흐름 상당 부분이 화면 코드에 있어서, 새 기능은 `api/src/ops.ts`에 작업으로 따로 만들어야 합니다.
 
+0. **개인정보 지침부터 봅니다**(`docs/api-privacy-policy.md`). 학생 이름·계정·비밀번호, 전체 학생 찾기, 채팅 내용이 드나드는 작업은 만들지 않습니다. 괜찮은 작업이면 지침 글의 작업 표와 `api/src/privacyPolicy.ts`의 `POLICY_OPS`에 함께 넣습니다(관리자와 상의 뒤). 여기 없는 작업은 어느 키로도 열리지 않고 시험이 실패합니다.
 1. `api/src/ops.ts`의 `OPS`에 작업 추가: 이름, 설명, 앱 기능 키(`feature`), 받는 값(`params`), 바꾸거나 보내면 `write: true`. 앱 `services`의 함수를 그대로 부르고, 화면 전용 코드(File, canvas, saveBlob)는 서버용으로 옮긴다.
 2. **기본은 관리자용 키 전용.** 선생님께 열어도 된다고 정했을 때만 `TEACHER_KEY_OPS`에 이름을 넣는다. 학적 변경·M365·관리 기능은 넣어도 서버가 막는다(`TEACHER_KEY_BLOCKED_FEATURES`).
 3. `api/test/api.test.ts`에 권한 시험 추가 → `node api/test/run.mjs`.

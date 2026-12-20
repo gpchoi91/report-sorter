@@ -15,11 +15,13 @@ import { KeyBook, OLD_CONNECTOR_BEFORE, TOUCH_EVERY_MS, isOldConnectorKey, keyCl
 keyClock.now = () => Date.UTC(2026, 11, 17, 3, 0);
 import { API_VERSION, Limiter, clientIp, createServer } from '../src/server';
 import { createHash } from 'crypto';
-import { OPS, TEACHER_KEY_OPS, choiceArgs, opAllowed, findOp, decodeFiles, formalNameHas, parseClass, pickHomeroom, pickStudents, reportMatrix, gridRows, UPLOAD_BODY_MAX, rosterFromLog, writableYears, checkWritableYear, ITEM_ID_RE, uploadChecks } from '../src/ops';
+import { OPS, TEACHER_KEY_OPS, WRITES_CLOSED, publicOps, choiceArgs, opAllowed, findOp, decodeFiles, formalNameHas, parseClass, pickHomeroom, pickStudents, reportMatrix, gridRows, UPLOAD_BODY_MAX, rosterFromLog, writableYears, checkWritableYear, ITEM_ID_RE, uploadChecks } from '../src/ops';
 import { OLD_CONNECTOR_KEYS, OLD_CONNECTOR_MINE, OLD_CONNECTOR_NAME, guideText, keyName, keysHtml, setupDoneHtml, setupHtml } from '../src/pages';
 import { LOOKUP_LANES, classRoster } from '../src/classRoster';
 import type { ILogRow } from '../../src/webparts/reportSorter/services/activities';
 import { toolsOf } from '../src/mcp';
+import { FORBIDDEN_FIELDS, FORBIDDEN_OPS, POLICY_OPS, PRIVACY_POLICY_DATE, PRIVACY_POLICY_DOC, STUDENT_SAFE_FIELDS, peopleOf, policyAllows, privacyGuard } from '../src/privacyPolicy';
+import { existsSync, readFileSync } from 'fs';
 import { API_GRAPH_LIMITS, DATA_ERROR_TTL_MS, GENERIC_ERROR, READ_LATE_MSG, SETTINGS_CHECK_MS, buildCtx, dataTtl, deadlineTokens, featureOpen, forgetAppData, ICtx, needRoster, publicError, settingsMark, withOpDeadline } from '../src/context';
 import {
   BASE_GRAPH_SCOPES,
@@ -130,8 +132,9 @@ test('권한: 선생님용 키는 관리자 작업 불가, 관리자용 키도 �
 });
 
 test('권한: 앱에서 안 열린 기능은 API로도 안 열림', () => {
-  // 읽기 작업 모양(쓰기는 2026-12-17부터 모두 닫힘). 관리자용 키로 불러 기능 판정만 본다
-  const chatRead = { name: 'x-chat-read', summary: '', level: 'teacher' as const, feature: 'chat', run: async () => 1 };
+  // 읽기 작업 모양(쓰기는 2026-12-17부터 모두 닫힘).
+  // 지침 허용 목록에 있는 읽기 작업 이름으로 기능 판정만 본다(지침에 없는 이름은 2026-12-17부터 키 종류와 상관없이 막힘)
+  const chatRead = { name: 'teachers', summary: '', level: 'teacher' as const, feature: 'chat', run: async () => 1 };
   const ctx = fakeCtx('admin', false, { chat: { mode: 'admin' } });
   assert.equal(featureOpen(ctx, 'chat'), false);
   // 닫힌 기능 오류는 내부 key가 아니라 한국어 이름으로 알린다
@@ -174,17 +177,22 @@ test('개인정보 줄이기(2026-12-17): 학생 찾기·채팅 읽기·비밀�
 });
 
 test('권한: 학적 변경·M365·관리 기능은 선생님용 키로 막힘(관리자 계정이어도)', () => {
-  const fake = { name: 'x-enroll', summary: '', level: 'teacher' as const, feature: 'enrollment', run: async () => 1 };
+  const fake = { name: 'my-class', summary: '', level: 'teacher' as const, feature: 'enrollment', run: async () => 1 };
   assert.equal(opAllowed(fakeCtx('teacher', true, { enrollment: { mode: 'all' } }), fake).ok, false);
   assert.equal(opAllowed(fakeCtx('admin', true), fake).ok, true);
   for (const f of ['m365', 'admin']) assert.equal(opAllowed(fakeCtx('teacher', true), { ...fake, feature: f }).ok, false, f);
   assert.ok(!OPS.some((o) => o.feature === 'enrollment' && o.level === 'teacher' && opAllowed(fakeCtx('teacher', true), o).ok));
 });
 
-test('새 작업은 기본으로 관리자용 키 전용(선생님용은 허용 목록만)', () => {
+test('새 작업은 지침 허용 목록에 넣기 전에는 어느 키로도 안 열리고, 넣은 뒤에도 기본은 관리자용 키 전용(선생님용은 허용 목록만)', () => {
   const fresh = { name: 'brand-new', summary: '', level: 'teacher' as const, run: async () => 1 };
   assert.equal(opAllowed(fakeCtx('teacher', true), fresh).ok, false);
-  assert.equal(opAllowed(fakeCtx('admin', false), fresh).ok, true);
+  const r = opAllowed(fakeCtx('admin', true), fresh);
+  assert.ok(!r.ok && r.status === 403 && /개인정보 지침에 없는 작업/.test(r.why), JSON.stringify(r));
+  // 지침에는 있지만 선생님용 키 허용 목록에 없는 읽기 작업 모양: 관리자용 키로만
+  const listed = { ...fresh, name: 'admin-reload' };
+  assert.equal(opAllowed(fakeCtx('teacher', true), listed).ok, false);
+  assert.equal(opAllowed(fakeCtx('admin', false), listed).ok, true);
   for (const n of TEACHER_KEY_OPS) {
     const op = findOp(n);
     assert.ok(op, `허용 목록의 '${n}' 작업이 없음`);
@@ -2694,4 +2702,157 @@ test('보고서 올리기: 이름이 약하게 맞은 파일은 미리보기에 
   const one = uploadChecks(zipped, ['2반.zip › 나/보고서.hwp', '하늘.hwp']);
   assert.deepEqual(one.ok.map((i) => i.source), ['2반.zip › 나/보고서.hwp', '2반.zip › 하늘.hwp']);
   assert.deepEqual(one.held.map((h) => [h.item.source, h.sameName]), [['2반.zip › 가/보고서.hwp', true]]);
+});
+
+// ── 개인정보 지침(docs/api-privacy-policy.md, 2026-12-17 관리자 결정) ──
+// 이 시험이 실패하면 api.yml 배포가 멈춘다. 지침을 느슨하게 하려면 관리자와 먼저 상의하고 지침 글과 privacyPolicy.ts를 함께 고친다.
+
+function policyDocText(): string {
+  for (const p of [PRIVACY_POLICY_DOC, `../${PRIVACY_POLICY_DOC}`, `../../${PRIVACY_POLICY_DOC}`]) if (existsSync(p)) return readFileSync(p, 'utf8');
+  throw new Error(`지침 글(${PRIVACY_POLICY_DOC})을 찾지 못함`);
+}
+
+test('개인정보 지침: 모든 작업이 허용 목록에 있고, 금지 작업은 다시 만들지 않음', () => {
+  for (const op of OPS) assert.ok(policyAllows(op.name), `'${op.name}' 작업이 개인정보 지침 허용 목록(privacyPolicy.ts POLICY_OPS)에 없음. 지침 글 표에 먼저 적고 관리자와 확인한 뒤 넣을 것`);
+  for (const n of Object.keys(POLICY_OPS)) assert.ok(findOp(n), `허용 목록의 '${n}' 작업이 없음(지운 작업은 목록에서도 뺌)`);
+  for (const n of FORBIDDEN_OPS) {
+    assert.equal(findOp(n), undefined, `금지 작업 '${n}'을 다시 만듦`);
+    assert.equal(policyAllows(n), false, n);
+  }
+  // 이름을 바꿔 다시 만든 금지 작업도 잡히게: 요약·인자에 학생 계정·비밀번호·채팅 읽기 말이 없어야 함
+  for (const op of OPS) {
+    const text = `${op.summary} ${JSON.stringify(op.params || {})}`;
+    assert.doesNotMatch(text, /비밀번호|password|센스쿨 계정|senAccount|MS 계정|채팅 (내용|읽기)|chat messages/i, `${op.name}: 학생 계정·비밀번호·채팅 읽기를 다루는 작업으로 보임`);
+  }
+});
+
+test('개인정보 지침: 선생님용 키·키 없이 보이는 안내·Claude 커넥터 도구는 지침이 허락한 읽기 작업만', () => {
+  for (const n of TEACHER_KEY_OPS) {
+    assert.ok(POLICY_OPS[n], `${n}: 지침에 없음`);
+    assert.equal(POLICY_OPS[n].teacherKey, true, `${n}: 지침에서 선생님용 키로 열지 않기로 한 작업을 TEACHER_KEY_OPS에 넣음`);
+    assert.notEqual(POLICY_OPS[n].student, 'files', n);
+  }
+  assert.equal(WRITES_CLOSED, true, '쓰기 작업은 승인 단계가 생길 때까지 닫혀 있어야 함(지침 3번)');
+  const pub = publicOps();
+  for (const o of pub) {
+    assert.ok(POLICY_OPS[o.name] && POLICY_OPS[o.name].teacherKey, o.name);
+    assert.ok(!o.write, `${o.name}: 쓰기 작업이 안내에 나옴`);
+  }
+  const tools = toolsOf(pub as never).map((t) => String(t.name));
+  assert.deepEqual(tools.slice().sort(), pub.map((o) => o.name).sort());
+  for (const t of tools) assert.ok(policyAllows(t) && FORBIDDEN_OPS.indexOf(t) < 0, t);
+  // 지침에 없는 작업은 어떤 키·어떤 계정으로도 403
+  const sneaky = { name: 'student-accounts', summary: '', level: 'teacher' as const, run: async () => [] };
+  for (const ctx of [fakeCtx('teacher', true), fakeCtx('admin', true)]) assert.equal(opAllowed(ctx, sneaky).ok, false);
+});
+
+test('개인정보 지침: 지침 글과 코드가 같은 내용(작업 표·금지 작업·금지 칸·마지막 고친 날)', () => {
+  const doc = policyDocText();
+  assert.ok(doc.indexOf(`마지막 고친 날: ${PRIVACY_POLICY_DATE}`) >= 0, '지침 글의 마지막 고친 날이 privacyPolicy.ts와 다름');
+  for (const n of Object.keys(POLICY_OPS)) assert.ok(doc.indexOf(`\`${n}\``) >= 0, `지침 글 표에 '${n}'이 없음`);
+  for (const n of FORBIDDEN_OPS) assert.ok(doc.indexOf(`\`${n}\``) >= 0, `지침 글에 금지 작업 '${n}'이 없음`);
+  for (const f of FORBIDDEN_FIELDS) assert.ok(doc.indexOf(`\`${f}\``) >= 0, `지침 글에 금지 칸 '${f}'이 없음`);
+  assert.match(doc, /사용자가 시켜도/);
+  assert.match(doc, /학년도/);
+});
+
+test('개인정보 지침: 마지막 검사는 금지 칸을 지우고, 학생은 번호만 남기고, 학생 이름·계정을 가림(값은 남기지 않음)', () => {
+  // 이름·계정은 모두 지어낸 것
+  const people = peopleOf({
+    students: [
+      { name: '가상학생01', email: '26_10101@x.kr', senAccount: 'senx01' },
+      { name: '나리', formalName: 'Nari Kim' },
+      { name: '가상선생' }
+    ],
+    homerooms: [{ teacherName: '가상선생' }]
+  });
+  const g = privacyGuard(
+    {
+      list: [{ grade: 1, cls: 1, num: 1, name: '가상학생01', email: '26_10101@x.kr' }],
+      courses: [{ id: '10101', class: '1-1', num: 1, courses: [{ subject: '물리학', teacher: '가상선생' }], displayName: 'x' }],
+      password: 'p',
+      nested: { deep: [{ senAccount: 'senx01', ok: 1 }] },
+      note: '가상학생01 보고서, 문의 26_10102@x.kr, 센스쿨 senx01',
+      who: '나리',
+      plain: '나리꽃 사진',
+      teacher: '가상선생',
+      formal: 'Nari Kim 제출'
+    },
+    people
+  );
+  const v = g.value as Record<string, unknown>;
+  const text = JSON.stringify(v);
+  assert.doesNotMatch(text, /가상학생01|26_1010|senx01|Nari Kim|"password"|displayName/);
+  assert.deepEqual(v.list, [{ grade: 1, cls: 1, num: 1 }]);
+  assert.deepEqual(Object.keys((v.courses as Record<string, unknown>[])[0]).sort(), ['class', 'courses', 'id', 'num']);
+  assert.equal(v.who, '○○○', '두 글자 이름은 값 전체가 그 이름일 때 가림');
+  assert.equal(v.plain, '나리꽃 사진', '두 글자 이름은 다른 낱말 안에서는 가리지 않음');
+  assert.equal(v.teacher, '가상선생', '학생과 이름이 같은 선생님 이름은 가리지 않음');
+  assert.equal(g.removedFields, 2);
+  assert.equal(g.trimmedStudents, 2);
+  assert.ok(g.maskedText >= 5, String(g.maskedText));
+  for (const k of STUDENT_SAFE_FIELDS) assert.ok(FORBIDDEN_FIELDS.indexOf(k) < 0, k);
+  // 지침대로 만든 답은 아무것도 바뀌지 않음
+  const clean = { class: '1-1', students: 30, activities: [{ name: '탐구 보고서', submitted: [1, 2], fileCount: 2 }], list: [{ grade: 1, cls: 1, num: 3 }] };
+  const same = privacyGuard(clean, people);
+  assert.deepEqual(same.value, clean);
+  assert.equal(same.removedFields + same.trimmedStudents + same.maskedText, 0);
+});
+
+test('개인정보 지침: 학생 정보를 다루는 작업의 실제 답은 마지막 검사에서 고칠 것이 없음(번호만)', async () => {
+  const s1 = { id: '10101', grade: 1, cls: 1, num: 1, name: '가상학생01', email: '26_10101@x.kr', senAccount: 'senx01', courses: [] as unknown[] };
+  const s2 = { id: '10102', grade: 1, cls: 1, num: 2, name: '가상학생02', email: '26_10102@x.kr', courses: [] as unknown[] };
+  const course = { key: 'k', grade: 1, block: 'A', section: 1, subject: '물리학', short: '물리', teacher: '가상선생', room: '101', course: '', remark: '', students: [s1, s2] };
+  s1.courses.push(course);
+  s2.courses.push(course);
+  const data = {
+    settings: {},
+    me: { displayName: '가상선생', userPrincipalName: 't@x.kr' },
+    students: [s1, s2],
+    homerooms: [],
+    timetable: { courses: [course], students: [s1, s2], byId: { '10101': s1, '10102': s2 }, unmatchedRows: 0, emptyRows: 0, warnings: [] }
+  };
+  const ctx = { keyRole: 'teacher', access: { admin: false, myClasses: [], myHomerooms: [] }, data } as unknown as ICtx;
+  const people = peopleOf(data);
+  for (const args of [{ grade: 1, withStudents: true }, { q: '10101' }, { q: '1-1-2' }, { mine: true }]) {
+    const out = await findOp('courses')!.run(ctx, args);
+    const g = privacyGuard(out, people);
+    assert.equal(g.removedFields + g.trimmedStudents + g.maskedText, 0, `courses ${JSON.stringify(args)}: 지침에 어긋난 칸·글이 있음`);
+  }
+  const ov = await findOp('course-overview')!.run(ctx, { grade: 1 });
+  const g2 = privacyGuard(ov, people);
+  assert.equal(g2.removedFields + g2.trimmedStudents + g2.maskedText, 0, 'course-overview');
+});
+
+test('개인정보 지침: 진짜 작업 경로(API·커넥터)에서 마지막 검사가 학생 계정을 가림', async () => {
+  const base = realPathHooks({ admin: false, roster: true });
+  const hooks = {
+    ...base,
+    ctxFor: async (role: 'admin' | 'teacher') => {
+      const c = (await base.ctxFor!(role, 'h', undefined as never)) as unknown as { data: Record<string, unknown> };
+      c.data.students = [{ id: '10101', grade: 1, cls: 1, num: 1, name: '가상학생01', email: '26_10101@x.kr' }];
+      // 지침을 어긴 자료가 들어온 경우: 담임 칸에 학생 계정
+      c.data.homerooms = [{ grade: 1, cls: 1, teacherName: '가상선생', teacherEmail: '26_10101@x.kr' }];
+      return c as unknown as ICtx;
+    }
+  };
+  const errs: string[] = [];
+  const realErr = console.error;
+  console.error = (...a: unknown[]) => void errs.push(a.map(String).join(' '));
+  try {
+    await serve(hooks, async (b) => {
+      const t = String((await browserLogin(b, { label: '피클' })).key);
+      const r = await getOp(b, t, 'homerooms');
+      assert.equal(r.status, 200);
+      const text = JSON.stringify(r.body);
+      assert.doesNotMatch(text, /26_10101/);
+      assert.match(text, /○○○|학생 계정/);
+      assert.match(text, /가상선생/, '선생님 이름은 그대로');
+    });
+  } finally {
+    console.error = realErr;
+  }
+  const line = errs.find((l) => l.indexOf('개인정보 지침: homerooms') >= 0);
+  assert.ok(line, errs.join('\n'));
+  assert.doesNotMatch(line!, /26_10101|가상학생/, '기록에 값을 찍지 않음');
 });
