@@ -14,10 +14,10 @@ name: API 서버(피클 연결)
 
 on:
   pull_request:
-    paths: ['api/**', 'src/webparts/reportSorter/services/**', 'docs/api-privacy-policy.md', '.github/workflows/api.yml']
+    paths: ['api/**', 'src/webparts/reportSorter/services/**', 'docs/api-privacy-policy.md', '.github/workflows/api.yml', '.github/scripts/apiPolicyGate.mjs']
   push:
     branches: [main]
-    paths: ['api/**', 'src/webparts/reportSorter/services/**', 'docs/api-privacy-policy.md', '.github/workflows/api.yml']
+    paths: ['api/**', 'src/webparts/reportSorter/services/**', 'docs/api-privacy-policy.md', '.github/workflows/api.yml', '.github/scripts/apiPolicyGate.mjs']
   workflow_dispatch:
     inputs:
       mode:
@@ -43,6 +43,11 @@ env:
 jobs:
   build:
     runs-on: ubuntu-latest
+    # 올린 커밋의 API 작업 목록·지금 지침의 금지 작업(배포 확인 단계가 씀, 38회차 R38F-2)
+    outputs:
+      deployed_ops: ${{ steps.prod.outputs.ops || steps.testmark.outputs.ops }}
+      forbidden_ops: ${{ steps.prod.outputs.forbidden || steps.testmark.outputs.forbidden }}
+      deployed_ver: ${{ steps.prod.outputs.ver || steps.testmark.outputs.ver }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -74,17 +79,37 @@ jobs:
             fi
           fi
       - name: 운영 버전 커밋으로 바꾸기(production 만)
+        id: prod
         if: github.event_name == 'workflow_dispatch' && inputs.mode == 'production'
         run: |
           read -r ver sha < deploy/production-version
           git cat-file -e "$sha^{commit}" 2>/dev/null || { echo "::error::운영 버전 커밋 '$sha'를 찾을 수 없습니다"; exit 1; }
+          # 개인정보 지침(docs/api-privacy-policy.md)을 지키지 않는 예전 API(2.4.5 이하 등)는 운영에 올리지 않는다(38회차 R38F-1).
+          # 검사는 main(이 워크플로를 부른 작업 폴더)의 지침으로, 바꾸기 전에 한다(옛 커밋에는 검사 스크립트가 없을 수 있음)
+          if ! why="$(node .github/scripts/apiPolicyGate.mjs "$sha" 2>&1)"; then
+            why="$(echo "$why" | sed '/^$/d' | paste -sd ';' - | sed 's/;/; /g')"
+            echo "::error::운영 버전 $ver 의 API는 지금 개인정보 지침(docs/api-privacy-policy.md)을 지키지 않아 올리지 않습니다: ${why:-지침 확인 실패}. API는 지금 운영 그대로 두고, 고친 새 버전을 운영에 올리세요."
+            {
+              echo "### API 운영 배포 멈춤: $ver"
+              echo "- $ver 의 API는 지금 개인정보 지침을 지키지 않아 올리지 않았습니다(${why:-지침 확인 실패}). 지금 운영 API는 그대로입니다."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          # 배포 확인 단계가 올린 커밋에 있는 작업만 부르도록(38회차 R38F-2): 올린 커밋의 작업 목록과 지금 지침의 금지 작업
+          echo "ops=$(node .github/scripts/apiPolicyGate.mjs --ops "$sha")" >> "$GITHUB_OUTPUT"
+          echo "forbidden=$(node .github/scripts/apiPolicyGate.mjs --forbidden)" >> "$GITHUB_OUTPUT"
+          echo "ver=$ver" >> "$GITHUB_OUTPUT"
           git checkout --detach "$sha"
           echo "운영 API: $ver ($sha)"
           echo "### API 운영 배포: $ver (\`$sha\`)" >> "$GITHUB_STEP_SUMMARY"
           echo "웹 운영 버전(deploy/production-version)과 같은 커밋으로 빌드했습니다." >> "$GITHUB_STEP_SUMMARY"
       - name: 테스트 배포 표시(test 만)
+        id: testmark
         if: github.event_name == 'workflow_dispatch' && inputs.mode == 'test'
         run: |
+          echo "ops=$(node .github/scripts/apiPolicyGate.mjs --ops HEAD)" >> "$GITHUB_OUTPUT"
+          echo "forbidden=$(node .github/scripts/apiPolicyGate.mjs --forbidden)" >> "$GITHUB_OUTPUT"
+          echo "ver=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
           echo "### API 테스트 배포: $(git rev-parse --short HEAD)" >> "$GITHUB_STEP_SUMMARY"
           echo "테스트 함수 앱에만 올립니다(운영 앱은 그대로)." >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/setup-node@v4
@@ -206,11 +231,19 @@ jobs:
           API_URL: ${{ steps.target.outputs.url }}
           # 키는 함수 앱마다 따로라 운영 키로 테스트 앱을 부르지 않는다
           KEY: ${{ inputs.mode == 'production' && secrets.RS_SMOKE_KEY || secrets.RS_SMOKE_KEY_TEST }}
+          # 올린 커밋의 작업 목록(되돌린 예전 버전에 아직 없는 작업은 경고만 하고 건너뜀)과 지금 지침의 금지 작업(늘 404여야 함)
+          DEPLOYED_OPS: ${{ needs.build.outputs.deployed_ops }}
+          FORBIDDEN_OPS: ${{ needs.build.outputs.forbidden_ops }}
+          DEPLOYED_VER: ${{ needs.build.outputs.deployed_ver }}
         run: |
           if [ -z "$KEY" ]; then echo "RS_SMOKE_KEY 없음: 건너뜀"; exit 0; fi
           # 저장소가 공개라 Actions 기록도 공개: 결과 내용(이름·명단)은 찍지 않고 성공 여부와 개수만
           fail=0
+          # 확인 단계는 늘 main의 이 워크플로라, 되돌린 커밋에 없는 작업은 기대값이 맞지 않음(38회차 R38F-2):
+          # 그 작업은 경고 한 줄로 건너뛴다. 개인정보 지침 확인(금지 작업 404·쓰기 403·목록·커넥터 도구)은 버전과 상관없이 늘 실패로 본다
+          has_op() { case " ${DEPLOYED_OPS:-$1} " in *" $1 "*) return 0 ;; esac; echo "::warning::$1: 올린 버전(${DEPLOYED_VER:-?})에 없는 작업이라 이 확인은 건너뜁니다"; return 1; }
           call() {
+            has_op "${1%%\?*}" || return 0
             body=$(curl -sS -m 60 -w '\n%{http_code}' -H "Authorization: Bearer $KEY" "$API_URL/v1/ops/$1")
             code=$(echo "$body" | tail -n1)
             summary=$(echo "$body" | sed '$d' | node -e 'let t="";process.stdin.on("data",d=>t+=d).on("end",()=>{try{const j=JSON.parse(t);const r=j.result;console.log(j.ok?("ok "+(Array.isArray(r)?r.length+"개":typeof r)):/@|후보/.test(String(j.error))?"오류(내용 숨김)":("오류: "+String(j.error).slice(0,200)))}catch{console.log("JSON 아님")}})')
@@ -241,7 +274,7 @@ jobs:
           call "courses?mine=true" "200 403 404"
           call trainings "200 403"
           # 개인정보 줄이기(2026-12-17): 학생 찾기·채팅 읽기·비밀번호 바꾸기·세특 부탁·회람은 없는 작업(404), 쓰기 작업은 닫힘(403, 본문이 없어 보내지도 않음)
-          for gone in students chat-messages chats-recent class-password-reset class-setuk-asks setuk-asks-mine circulars; do
+          for gone in ${FORBIDDEN_OPS:-students chat-messages chats-recent class-password-reset class-setuk-asks setuk-asks-mine circulars}; do
             c=$(curl -sS -m 30 -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $KEY" "$API_URL/v1/ops/$gone")
             echo "$gone(뺀 작업) → $c"
             [ "$c" = 404 ] || fail=1

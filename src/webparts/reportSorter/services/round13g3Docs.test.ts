@@ -42,7 +42,9 @@ describe('R13F-8 다음 버전 이름', () => {
     expect(DEPLOY_ORDER.indexOf('NEXT_AFTER_VERSION')).toBeGreaterThan(DEPLOY_ORDER.indexOf('① 버전 숫자 맞추기'));
     expect(DEPLOY_ORDER.indexOf('NEXT_AFTER_VERSION')).toBeLessThan(DEPLOY_ORDER.indexOf('② GitHub'));
     expect(readRoot('README.md')).toContain('`NEXT_AFTER_VERSION`');
-    expect(readRoot('.github/workflows/release.yml')).toContain("버전 숫자를 올리면 이 주석·README의 '다음 버전'을 그 숫자로 고친다");
+    // 38회차 R38F-5: ‘다음 버전’ 글은 2.4.2로 굳혀 두어 저절로 바뀌지 않음(README ‘바뀐 것’만 더함)
+    expect(readRoot('.github/workflows/release.yml')).toContain("버전 숫자를 올리면 README에 그 버전의 '바뀐 것'을 더한다");
+    expect(DEPLOY_ORDER).not.toContain('저절로 바뀝니다');
   });
 });
 

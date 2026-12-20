@@ -1,5 +1,6 @@
 /** 키 만들기 화면과 피클에게 줄 사용 안내 */
 import { publicOps } from './ops';
+import { keyClock, keyLastDay } from './keys';
 
 export function guideText(base: string): string {
   // 키 없이 보이는 안내라 선생님용 키로 열리는 읽기 작업만 적는다(관리자용 키 작업은 그 키로 GET /v1/ops, 2026-12-17)
@@ -61,10 +62,12 @@ const CHOOSE_JS = `function showChoose(id){
     }).catch(function(e){$('err').textContent=NET})};
   $('pickT').onclick=function(){go('teacher')};$('pickA').onclick=function(){go('admin')};
 }`;
-const KEY_BOX = `<div class="box hide" id="step3">
+/** 새 키 상자. 지금 만든 키를 쓸 수 있는 마지막 날을 함께 보인다(38회차 R38U-3, keys.ts keyLastDay) */
+const keyBox = (): string => `<div class="box hide" id="step3">
   <p><b>접속 키</b> (지금 한 번만 보입니다. 이 화면을 새로 고치면 사라집니다)</p>
   <p class="key" id="key"></p>
   <button id="copy">복사</button>
+  <p class="muted">이 키는 만든 학년도 끝(${esc(keyLastDay(new Date(keyClock.now()).toISOString()) || '2월 마지막 날')})까지 쓸 수 있습니다. 3월 1일부터는 새 학년도 키를 다시 만듭니다(쓸 수 있는 날은 '내 키 보기·지우기'에도 보임).</p>
   <p class="warn">이 키는 피클 금고에만 넣어 두세요. 채팅·메일·문서에 붙여 넣지 마세요. 잃어버리거나 새어 나간 것 같으면 새로 만들고, 키 만들기 화면의 '내 키 보기·지우기'에서 옛 키를 지우면 됩니다.</p>
 </div>`;
 
@@ -159,7 +162,7 @@ export function setupDoneHtml(test: boolean, r: { key?: string; choose?: string;
   const body = r.error
     ? `<div class="box"><p class="warn">${esc(r.error)}</p><p><a href="/setup">처음으로</a></p></div>`
     : `${CHOOSE_BOX}
-${KEY_BOX}
+${keyBox()}
 ${MINE_BOX}
 <p class="warn" id="err"></p>
 <script>
@@ -198,7 +201,7 @@ export function connectHtml(
       }</div>`
     : `<div class="box">
   <p><b>${esc(r.client || 'Claude')}</b>이(가) 편의 기능 앱을 <b>${esc(r.name || '')}</b>(${esc(r.email || '')}) 선생님으로 쓰게 됩니다.</p>
-  <p class="muted">채팅 보내기·예약·투표처럼 바꾸거나 보내는 일은 선생님 이름으로 남습니다. 연결하면 서버에 이 연결용 키가 하나 생깁니다. 완전히 끊으려면 Claude에서 커넥터를 지운 뒤 <a href="/setup" target="_blank" rel="noopener">키 만들기 화면</a>의 '내 키 보기·지우기'에서 'Claude 커넥터' 키도 지워 주세요. 같은 Claude에서 다시 연결하면 예전 연결 키는 저절로 지워집니다(${OLD_CONNECTOR_NAME}는 지워지지 않음).</p>
+  <p class="muted">지금은 읽기만 합니다(채팅 보내기·예약·투표 같은 쓰기는 앱 화면에서). 학생 정보는 학년·반·번호만 넘깁니다. 이 연결은 이번 학년도 끝(2월 마지막 날)까지 쓰고, 새 학년도에 다시 연결합니다. 연결하면 서버에 이 연결용 키가 하나 생깁니다. 완전히 끊으려면 Claude에서 커넥터를 지운 뒤 <a href="/setup" target="_blank" rel="noopener">키 만들기 화면</a>의 '내 키 보기·지우기'에서 'Claude 커넥터' 키도 지워 주세요. 같은 Claude에서 다시 연결하면 예전 연결 키는 저절로 지워집니다(${OLD_CONNECTOR_NAME}는 지워지지 않음).</p>
   ${
     r.admin
       ? `<p><button id="pickT">선생님용으로 연결</button> 선생님이 앱에서 쓰는 기능(관리 기능 빼고)</p>

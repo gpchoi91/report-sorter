@@ -11,6 +11,8 @@ name: 운영 배포 / 되돌리기
 #    되돌린 뒤 되돌리기 전의 가장 새 운영 버전을 적으면(main 숫자와 다름) '되돌린 것 다시 올리기'(mode=restore, 16회차 R16F-5): 되돌리기가 아니라 ③ 확인·되돌린 동안 바뀐 것 확인을 찍는다.
 # deploy/production-version 을 'v버전 커밋'으로 바꾸고 pages.yml을 다시 돌린다.
 # API 서버(api.yml, production)도 **기본으로** 같은 커밋으로 다시 올린다(rs-api 환경 승인이 걸려 있으면 승인 뒤, R2F-10).
+#  다만 그 커밋의 API가 지금(main) 개인정보 지침을 지키지 않으면(2.4.5 이하 등) API는 지금 운영 그대로 두고 웹만 바꾼다
+#  (.github/scripts/apiPolicyGate.mjs, 38회차 R38F-1. 'API 서버는 그대로 두기' 칸과 상관없음, 실행 요약에 크게 알림).
 #  웹만 올리고 API를 옛 버전으로 두면 관리자 판정(권한 명단)·파일 형식이 웹과 API에서 달라진다(예: 옛 API는 설정 파일 admins를 그대로 믿음).
 #  'API 서버는 그대로 두기' 칸을 일부러 켰을 때만 건너뛰고, 그때는 실행 요약에 경고를 크게 남긴다.
 # 운영 배포 = 웹 앱 + API. 운영 배포 순서(README):
@@ -43,7 +45,8 @@ name: 운영 배포 / 되돌리기
 #  되돌릴 때 main 단위 테스트가 실패해 있어도 pages.yml은 운영 커밋으로 운영 웹을 만든다(테스트 주소도 운영 커밋, 실행은 빨갛게 끝남. 15회차 R15F-6)
 #    이 길은 이 워크플로가 pages.yml을 부를 때(release=1)만 탄다. pages.yml만 따로 Run workflow로 돌리고 테스트가 실패하면 아무것도 바꾸지 않고 멈춘다(16회차 R16F-6)
 #  다시 올리기·같은 코드 main처럼 이번 버전이 운영에 올린 가장 새 버전이면 실행기 줄은 그 바로 앞 운영 버전과 비교한다(16회차 R16F-4)
-#  버전 숫자를 올리면 이 주석·README의 '다음 버전'을 그 숫자로 고친다(체크리스트·인수인계 글은 version.ts에서 저절로 바뀜, 13회차 R13F-8)
+#  버전 숫자를 올리면 README에 그 버전의 '바뀐 것'을 더한다. 체크리스트·인수인계의 ‘다음 버전’ 글은 2.4.2 이름으로 굳혀 두었으니 저절로 바뀌지 않고,
+#  새 관리자 할 일이 생긴 버전만 그 글을 새로 쓴다(13회차 R13F-8, 38회차 R38F-5)
 # Teams 탭은 운영 웹 주소를 여는 탭이라 웹을 올리면 같은 버전이 된다. SharePoint 앱 카탈로그의 report-sorter.sppkg는 예전 SharePoint 웹 파트용이라 올리지 않는다.
 # 버전 칸을 비웠을 때(띄어쓰기만 넣은 것도 비운 것으로 봄, 10회차 R10C-7) '버전 확인' 단계가 막는 것(9회차 R9F-1·R9F-11):
 #  - 네 파일의 버전 숫자가 서로 다를 때
@@ -243,7 +246,16 @@ jobs:
             echo "### 운영 배포: $VER"
             echo "- 웹(테스트·운영 주소): 다시 올리는 중(Actions › Deploy web version to GitHub Pages)"
           } >> "$GITHUB_STEP_SUMMARY"
-          if [ "$SKIP_API" = true ]; then
+          # API는 개인정보 지침(docs/api-privacy-policy.md)을 지키는 커밋만 올린다(38회차 R38F-1).
+          # 지침 전 버전(2.4.5 이하)으로 되돌리면 학생 이름·계정·채팅 읽기·비밀번호 바꾸기·열린 쓰기가 되살아나므로
+          # 'API 서버는 그대로 두기'를 끈 채여도 API는 지금 운영 그대로 두고 웹만 되돌린다(api.yml production도 같은 검사로 멈춤)
+          api_why=""
+          if ! api_why="$(node .github/scripts/apiPolicyGate.mjs "${sha:-$NEW_SHA}" 2>&1)"; then
+            api_why="$(echo "$api_why" | sed '/^$/d' | paste -sd ';' - | sed 's/;/; /g')"
+            [ -n "$api_why" ] || api_why="개인정보 지침 확인을 하지 못했습니다"
+            echo "::warning::API 서버는 $VER(으)로 되돌리지 않았습니다(개인정보 지침): $api_why. API는 지금 운영 그대로 두고 웹만 $VER(으)로 바꿨습니다."
+            echo "- ⚠️ **API 서버는 $VER(으)로 되돌리지 않았습니다(개인정보 지침).** $VER의 API는 지금 개인정보 지침(docs/api-privacy-policy.md)을 지키지 않아($api_why) API(피클·Claude 연결)는 지금 운영 그대로 두고 웹만 $VER(으)로 바꿨습니다('API 서버는 그대로 두기' 칸과 상관없음). Actions › API 서버(피클 연결) › production을 따로 Run workflow로 돌려도 이 버전이면 멈춥니다. API 문제로 되돌리려던 것이면 되돌리지 말고 고친 새 버전을 올립니다. 웹과 API 버전이 다르니 되돌린 동안 피클·Claude 연결에서 이상한 점이 보이면 고친 새 버전을 올려 둘을 다시 맞춥니다." >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$SKIP_API" = true ]; then
             echo "::warning::API 서버를 다시 올리지 않았습니다('그대로 두기'를 켬). 웹($VER)과 API 버전이 달라 관리자·담당자 판정과 파일 형식이 서로 다를 수 있습니다. 되도록 빨리 Actions › API 서버(피클 연결)에서 production으로 올리세요."
             echo "- ⚠️ **API 서버는 다시 올리지 않았습니다.** 웹과 API 버전이 다릅니다. Actions › API 서버(피클 연결) › production으로 바로 올려 주세요." >> "$GITHUB_STEP_SUMMARY"
           else

@@ -557,12 +557,14 @@ export function apiActivity(x: ReturnType<typeof reportMatrix>['activities'][num
 
 /**
  * 수업 조회에서 학생(학번)을 볼 수 있는 범위(2026-12-17 관리자 결정).
- * 선생님은 내 담임 반 학생과 내가 가르치는 수업의 학생만. 관리자용 키로 부른 앱 관리자는 전체
+ * 선생님은 내 담임 반 학생과 내가 가르치는 수업의 학생만. 관리자용 키로 부른 앱 관리자는 전체.
+ * 내 수업은 '확실히 내 것'(mineOf = 'mine')만 본다. 같은 이름 선생님이 있는데 교사 칸에 괄호 없는 이름만 적힌 수업('shared')은
+ * 누구 수업인지 몰라 학생을 보이지 않는다(앱도 그 자리는 엄격한 권한 판정으로 막음, 38회차 R38F-6·R38C-3)
  */
 export function courseScope(ctx: ICtx): { student: (s: { grade: number; cls: number; courses: ICourse[] }) => boolean; course: (c: ICourse) => boolean } {
   if (ctx.keyRole === 'admin' && ctx.access.admin) return { student: () => true, course: () => true };
   const me = myTeacherName(ctx.data);
-  const course = (c: ICourse): boolean => !!mineOf(c.teacher, me);
+  const course = (c: ICourse): boolean => mineOf(c.teacher, me) === 'mine';
   const rooms = ctx.access.myHomerooms || [];
   return {
     course,
@@ -1002,7 +1004,7 @@ export const OPS: IOp[] = [
   },
   {
     name: 'room-mine',
-    summary: '특별실 › 내 예약: 오늘부터 앞으로 잡힌 내 예약(숨긴 특별실 포함). 취소는 room-cancel에 room·date·period',
+    summary: '특별실 › 내 예약: 오늘부터 앞으로 잡힌 내 예약(숨긴 특별실 포함). 예약·취소는 앱 화면에서(API는 쓰기를 하지 않음)',
     level: 'teacher',
     feature: 'rooms',
     run: async (ctx) => {
@@ -1311,11 +1313,18 @@ export const OPS: IOp[] = [
         .sort((x, y) => x.grade - y.grade || blockOrder(x.block) - blockOrder(y.block) || x.section - y.section || (x.subject < y.subject ? -1 : 1));
       const withStudents = bool(a, 'withStudents', courses.length <= 3);
       // 학생 명단(학번)은 내가 가르치는 수업만. 다른 수업은 수·반별 수만(관리자용 키+앱 관리자는 전체)
-      const hidden = withStudents ? courses.slice(0, 60).filter((c) => !see.course(c)).length : 0;
+      const hiddenList = withStudents ? courses.slice(0, 60).filter((c) => !see.course(c)) : [];
+      const hidden = hiddenList.length;
+      // 같은 이름 선생님 수업(교사 칸에 괄호 없는 같은 이름만)은 누구 수업인지 몰라 학생 수만(38회차 R38F-6)
+      const shared = hiddenList.filter((c) => mineOf(c.teacher, me) === 'shared').length;
       return {
         found: courses.length,
         courses: courses.slice(0, 60).map((c) => courseOut(c, withStudents && see.course(c))),
-        ...(hidden ? { note: `학생 명단은 내가 가르치는 수업만 보입니다(${hidden}개 수업은 학생 수만).` } : {}),
+        ...(hidden
+          ? {
+              note: `학생 명단은 내가 가르치는 수업만 보입니다(${hidden}개 수업은 학생 수만${shared ? `. 그 가운데 ${shared}개는 교사 칸에 같은 이름만 있어 누구 수업인지 알 수 없어 학생 명단은 앱에서 봅니다` : ''}).`
+            }
+          : {}),
         ...(tt.warnings.length ? { warnings: tt.warnings.slice(0, 5) } : {})
       };
     }
