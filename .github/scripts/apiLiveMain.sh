@@ -41,7 +41,7 @@ want="$(git rev-parse -q --verify "$main_sha^{commit}" 2>/dev/null || echo "$mai
 if [ "$main_ver" != "$ver" ] || [ "$want" != "$here" ]; then
   this="$ver (${here:0:7})"
   now="$main_ver (${want:0:7})"
-  stop "이 실행의 운영 버전은 $this인데 지금 main의 운영 기록은 $now입니다. 이 실행 뒤 운영 기록이 바뀌었으니(되돌리기·다른 운영 배포) 옛 실행은 Re-run하지 않습니다. API를 다시 올리려면 Actions › 운영 배포 / 되돌리기로 합니다." "옛 실행(이 실행 $this, 지금 운영 기록 $now). Re-run하지 말고 Actions › 운영 배포 / 되돌리기로 합니다."
+  stop "이 실행의 운영 버전은 $this인데 지금 main의 운영 기록은 $now입니다. 이 실행 뒤 운영 기록이 바뀌어(되돌리기·다른 운영 배포. 승인이 늦은 실행이거나 Re-run한 옛 실행) 이 실행은 올리지 않습니다. 옛 실행은 Re-run하지 않습니다. 가장 최근 실행의 결과를 보고, API를 다시 올려야 하면 새로 실행합니다(Actions › 운영 배포 / 되돌리기, 또는 API 서버(피클 연결) › Run workflow에서 production)." "옛 실행(이 실행 $this, 지금 운영 기록 $now). Re-run하지 말고, 다시 올려야 하면 새로 실행합니다(운영 배포 / 되돌리기 또는 API 서버(피클 연결) › production)."
 fi
 
 # 지금 main의 지침·검사 스크립트로 본다(이 실행의 커밋이 옛 것이어도). 지금 main을 따로 꺼낸 작업 폴더에서 돌림

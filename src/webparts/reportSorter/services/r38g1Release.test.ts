@@ -161,6 +161,13 @@ function history(): IRepo {
 
 const NOT_API = '되돌리지 않았습니다(개인정보 지침)';
 
+/**
+ * '더 엄한 지침' 시험에 더하는 칸 이름: 진짜 지침에 들어갈 리 없는 지어낸 이름(40회차 참고).
+ * 진짜 지침에 학생 칸(예: 생년월일)을 더해도 이 시험들이 빈 글을 받아 실패하지 않게
+ */
+const FAKE_FIELD = 'zzTestOnlyField';
+const STRICT_POLICY = POLICY.replace("  'senAccount',\n", `  'senAccount',\n  '${FAKE_FIELD}',\n`);
+
 /** privacyPolicy.ts를 실제로 돌려 얻은 POLICY_OPS 작업 이름(검사 스크립트의 정규식과 다른 길로 읽음, 39회차 R39F-2) */
 function realPolicyOps(text: string): string[] {
   const js = ts.transpileModule(text, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2019 } }).outputText;
@@ -437,11 +444,11 @@ describe('39회차 R39F-1 main 단위 시험은 지금 커밋만 봄(운영 기�
   itRun('main 지침을 더 엄하게 바꾼 뒤(운영 2.4.6은 아직 옛 지침)에도 통과', () => {
     const a = history();
     publish(a.dir);
-    const strict = POLICY.replace("  'senAccount',\n", "  'senAccount',\n  'birthDate',\n");
-    expect(strict).not.toBe(POLICY);
-    fs.writeFileSync(path.join(a.dir, 'api/src/privacyPolicy.ts'), strict);
+    expect(POLICY).not.toContain(FAKE_FIELD);
+    expect(STRICT_POLICY).not.toBe(POLICY);
+    fs.writeFileSync(path.join(a.dir, 'api/src/privacyPolicy.ts'), STRICT_POLICY);
     publish(a.dir, '지침 더 엄하게');
-    expect(gate(a.dir, a.shas[2]).out).toContain('지금 지침이 막은 칸을 막지 않습니다: birthDate');
+    expect(gate(a.dir, a.shas[2]).out).toContain(`지금 지침이 막은 칸을 막지 않습니다: ${FAKE_FIELD}`);
     expect(repoCheck(a.dir)).toEqual([]);
   });
   itRun('검사 스크립트가 못 읽는 모양의 작업 줄이 있으면 실패(말없이 빠지지 않게, R39F-2)', () => {
@@ -495,9 +502,13 @@ describe('39회차 R39F-2 운영 배포: 지금 main·다시 올리기는 지침
     bash(`${GIT} commit -q -am open`, a.dir, {});
     const r = check(a.dir, '');
     expect([r.mode, r.status]).toEqual(['main', 1]);
-    expect(r.out).toContain('::error::v2.4.8 의 API가 지금 개인정보 지침(docs/api-privacy-policy.md)을 지키지 않아(쓰기 작업이 닫혀 있지 않습니다(WRITES_CLOSED))');
+    expect(r.out).toContain('::error::지금 main의 API가 지금 개인정보 지침(docs/api-privacy-policy.md)을 지키지 않아(쓰기 작업이 닫혀 있지 않습니다(WRITES_CLOSED)) v2.4.8 을(를) 운영에 올리지 않았습니다');
     expect(r.sum).toContain('운영 배포 멈춤(v2.4.8)');
     expect(r.sum).toContain('운영 기록·웹·API 모두 그대로');
+    // 40회차 R40F-2: 지침 파일을 느슨하게 '맞추라'는 쪽으로 읽히지 않게
+    expect(r.out).toContain('지침 파일(docs/api-privacy-policy.md·api/src/privacyPolicy.ts)은 느슨하게 하지 않습니다');
+    expect(r.sum).toContain('지침 파일은 느슨하게 하지 않음');
+    expect(`${r.out}${r.sum}`).not.toContain('지침 파일(api/src/privacyPolicy.ts)과 검사 스크립트(.github/scripts/apiPolicyGate.mjs)를 맞춘 뒤');
   });
   itRun('되돌리기(v2.4.3)·되돌린 운영 그대로 다시 올리기는 여기서 멈추지 않음(웹만 되돌림은 배포 시작이 정함)', () => {
     const a = history();
@@ -562,14 +573,15 @@ describe('39회차 R39C-2 API 운영 배포: 지금 main을 따로 받아 운영
   itRun('운영 기록은 같아도 그 뒤 main 지침이 더 엄해졌으면 지금 main 지침으로 보고 멈춤(옛 실행의 지침으로는 통과)', () => {
     const a = history();
     const old = publish(a.dir, '운영 배포: v2.4.6');
-    fs.writeFileSync(path.join(a.dir, 'api/src/privacyPolicy.ts'), POLICY.replace("  'senAccount',\n", "  'senAccount',\n  'birthDate',\n"));
+    expect(STRICT_POLICY).not.toBe(POLICY);
+    fs.writeFileSync(path.join(a.dir, 'api/src/privacyPolicy.ts'), STRICT_POLICY);
     publish(a.dir, '지침 더 엄하게');
     bash(`git checkout -q --detach ${old}`, a.dir, {});
     // 그 실행의 작업 폴더 지침으로만 보면 통과(예전 검사)
     expect(gate(a.dir, a.shas[2]).status).toBe(0);
     const r = build(a.dir);
     expect(r.status).toBe(1);
-    expect(r.out).toContain('지금 지침이 막은 칸을 막지 않습니다: birthDate');
+    expect(r.out).toContain(`지금 지침이 막은 칸을 막지 않습니다: ${FAKE_FIELD}`);
     expect(r.head).toBe(old);
   });
   itRun('지금 main을 받지 못하면 멈춤', () => {
@@ -603,11 +615,107 @@ describe('39회차 R39C-2 API 운영 배포: 지금 main을 따로 받아 운영
       .map((f) => `${f.label} ${f.value}`)
       .join(' ');
     expect(OLD_API_RUN_NOTE).toContain('Re-run하지 않습니다');
-    expect(OLD_API_RUN_NOTE).toContain('2.4.6 이전');
+    expect(OLD_API_RUN_NOTE).toContain('2.4.7 전');
+    expect(OLD_API_RUN_NOTE).not.toContain('2.4.6 이전');
     expect(OLD_API_RUN_NOTE).toContain('거절');
     expect(ROLLBACK_24_NOTE).toContain(OLD_API_RUN_NOTE);
     expect(facts).toContain(OLD_API_RUN_NOTE);
-    expect(readRoot('README.md')).toContain('Re-run하지 않습니다(그때 워크플로로 다시 돌아 개인정보 지침 전 API가 다시 올라갈 수 있음)');
+    expect(readRoot('README.md')).toContain('Re-run하지 않습니다(그때 워크플로로 다시 돌아 개인정보 지침 전 API가 다시 올라갈 수 있음');
     expect(readRoot('api/README.md')).toContain('옛 실행은 Re-run하지 말고');
+  });
+});
+
+describe('40회차 R40F-2 운영 배포: 멈추는 것은 지금 main이 지침에 걸릴 때뿐, 다시 올리기의 옛 커밋만 걸리면 웹만', () => {
+  const CHECK = '개인정보 지침 확인(지금 main·다시 올리기는 기록 전에)';
+  const check = (dir: string, input: string): { status: number; out: string; sum: string; mode: string; rolled: string } => {
+    const v = decide(dir, input);
+    const sum = path.join(dir, 'check-summary');
+    fs.writeFileSync(sum, '');
+    const r = bash(runOf(REL, CHECK), dir, { VER: v.ver, MODE: v.mode, NEW_SHA: v.sha, ROLLED: v.rolled, GITHUB_STEP_SUMMARY: sum });
+    return { ...r, sum: fs.readFileSync(sum, 'utf8'), mode: v.mode, rolled: v.rolled };
+  };
+  /** main 지침만 더 엄하게(지어낸 금지 칸 하나 더함, 버전 숫자 그대로) 커밋 */
+  const stricter = (dir: string): void => {
+    expect(POLICY).not.toContain(FAKE_FIELD);
+    fs.writeFileSync(path.join(dir, 'api/src/privacyPolicy.ts'), STRICT_POLICY);
+    publish(dir, '지침 더 엄하게');
+  };
+  const SKIP = '다시 올리지 않았습니다(개인정보 지침)';
+  const HOW = '버전 칸을 비우고, 버전 숫자를 올린 지금 main을 올리면 API도 올라갑니다';
+  const webOnly = (r: { calls: string; sum: string }): void => {
+    expect(r.calls).toContain('workflow run pages.yml');
+    expect(r.calls).not.toContain('api.yml');
+    expect(r.sum).toContain(SKIP);
+    expect(r.sum).toContain(`지금 지침이 막은 칸을 막지 않습니다: ${FAKE_FIELD}`);
+    expect(r.sum).toContain('지금 main 지침이 이 버전보다 더 엄해');
+    expect(r.sum).toContain('지침 파일은 느슨하게 하지 않습니다');
+    expect(r.sum).toContain(HOW);
+    expect(r.sum).not.toContain('API 문제로 되돌리려던 것이면');
+  };
+  itRun('다시 올리기(운영 v2.4.7 = main 버전, main 지침만 더 엄해짐): 멈추지 않고 웹만 다시 올림', () => {
+    const a = history();
+    setDeploy(a.dir, [['v2.4.6', a.shas[2]], ['v2.4.7', a.shas[3]]], ['v2.4.7', a.shas[3]]);
+    stricter(a.dir);
+    const c = check(a.dir, 'v2.4.7');
+    expect([c.mode, c.status]).toEqual(['redeploy', 0]);
+    expect(c.out).toContain("'배포 시작'이 웹만 다시 올리고 API는 건너뜁니다");
+    expect(c.sum).toBe('');
+    webOnly(release(a.dir, 'v2.4.7'));
+  });
+  itRun('지금 운영 버전 다시 올리기(운영 v2.4.6, main 2.4.7, main 지침만 더 엄해짐): 멈추지 않고 웹만', () => {
+    const a = history();
+    stricter(a.dir);
+    const c = check(a.dir, 'v2.4.6');
+    expect([c.mode, c.rolled, c.status]).toEqual(['same', '0', 0]);
+    webOnly(release(a.dir, 'v2.4.6'));
+  });
+  itRun('웹만 되돌린 뒤(v2.4.5) 가장 새 버전(v2.4.7)을 다시 올리기도 웹은 올라감(예전에는 통째로 멈춤)', () => {
+    const a = history();
+    setDeploy(a.dir, [['v2.4.6', a.shas[2]], ['v2.4.7', a.shas[3]], ['v2.4.5', a.shas[1]]], ['v2.4.5', a.shas[1]]);
+    stricter(a.dir);
+    const c = check(a.dir, 'v2.4.7');
+    expect([c.mode, c.rolled, c.status]).toEqual(['redeploy', '1', 0]);
+    webOnly(release(a.dir, 'v2.4.7'));
+  });
+  itRun('지금 main 자체가 걸리면(쓰기를 엶) 다시 올리기·지금 운영 버전 다시 올리기도 멈춤(올릴 옛 커밋은 통과해도)', () => {
+    const open = (dir: string): void => {
+      fs.writeFileSync(path.join(dir, 'api/src/ops.ts'), 'export const WRITES_CLOSED = false;\n');
+      publish(dir, 'open');
+    };
+    const a = history();
+    setDeploy(a.dir, [['v2.4.6', a.shas[2]], ['v2.4.7', a.shas[3]]], ['v2.4.7', a.shas[3]]);
+    open(a.dir);
+    expect(gate(a.dir, a.shas[3]).status).toBe(0);
+    const r = check(a.dir, 'v2.4.7');
+    expect([r.mode, r.status]).toEqual(['redeploy', 1]);
+    expect(r.out).toContain('::error::지금 main의 API가 지금 개인정보 지침');
+    expect(r.out).toContain('쓰기 작업이 닫혀 있지 않습니다');
+    expect(r.sum).toContain('운영 배포 멈춤(v2.4.7)');
+    const b = history();
+    open(b.dir);
+    const s2 = check(b.dir, 'v2.4.6');
+    expect([s2.mode, s2.status]).toEqual(['same', 1]);
+  });
+  itRun('지침 그대로인 다시 올리기는 그대로 API도 다시 올림', () => {
+    const a = history();
+    setDeploy(a.dir, [['v2.4.6', a.shas[2]], ['v2.4.7', a.shas[3]]], ['v2.4.7', a.shas[3]]);
+    const c = check(a.dir, 'v2.4.7');
+    expect([c.mode, c.status, c.out]).toEqual(['redeploy', 0, expect.stringContaining('개인정보 지침 확인: v2.4.7 통과')]);
+    const r = release(a.dir, 'v2.4.7');
+    expect(r.calls).toContain('workflow run api.yml --ref main -f mode=production -f confirm=production');
+    expect(r.sum).not.toContain(SKIP);
+  });
+  it('API 다시 올리는 법 글이 한 뜻(옛 실행 Re-run 말고 새로 실행)', () => {
+    const notes = [OLD_API_RUN_NOTE, API_KEY_YEAR_NOTE, readRoot('README.md'), readRoot('api/README.md'), REL, readRoot(LIVE), JSON.stringify(YEAR_STEPS)].join('\n');
+    expect(notes).not.toContain('늘 ‘운영 배포 / 되돌리기’로');
+    expect(notes).not.toContain('늘 `운영 배포 / 되돌리기`로');
+    expect(notes).not.toContain('production으로 바로 올려 주세요');
+    expect(notes).not.toContain('그 실행을 다시 돌립니다');
+    expect(notes).not.toContain('2.4.6 이전');
+    expect(OLD_API_RUN_NOTE).toContain('새로 실행합니다');
+    expect(OLD_API_RUN_NOTE).toContain('Run workflow에서 production');
+    expect(API_KEY_YEAR_NOTE).toContain('옛 실행 Re-run 아님');
+    expect(readRoot('README.md')).toContain('Run workflow에서 production');
+    expect(REL).toContain('Run workflow에서 production으로 새로 올려 주세요');
   });
 });

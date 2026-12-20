@@ -952,14 +952,14 @@ test('장치 코드(코드 로그인)는 꺼져 있음: 시작·확인 모두 41
 /** 가짜 훅으로 서버 하나 띄우기 */
 async function serve(
   hooks: NonNullable<Parameters<typeof createServer>[0]['hooks']>,
-  fn: (base: string, book: KeyBook, st: DirStore) => Promise<void>
+  fn: (base: string, book: KeyBook, st: DirStore, srv: ReturnType<typeof createServer>) => Promise<void>
 ): Promise<void> {
   const st = store();
   const key = tk();
   const srv = createServer({ store: st, tokenKey: key, auth: { tenantId: 't', clientId: 'c' }, hooks });
   await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
   try {
-    await fn(`http://127.0.0.1:${(srv.address() as AddressInfo).port}`, new KeyBook(st, key), st);
+    await fn(`http://127.0.0.1:${(srv.address() as AddressInfo).port}`, new KeyBook(st, key), st, srv);
   } finally {
     srv.close();
   }
@@ -1224,13 +1224,23 @@ test('내 키 보기·지우기: 로그인한 본인 키만(A-11·R1U)', async (
 test('같은 쓰기 다시 보내기: Idempotency-Key가 있을 때만 하나로, 다른 내용에 같은 키는 422, 504 뒤 다시 보내면 앞 결과(A-13·R2C-14)', async () => {
   let n = 0;
   let slow = 80;
+  // 40회차 R40C-1: 작업이 끝난 때를 시험이 알고 기다림(고정 대기만 두면 과정이 잠깐 멈출 때 작업 끝과 다음 요청이 겹쳐 흔들림)
+  let ended: Promise<void> = Promise.resolve();
+  /** 마지막 send-chat 작업이 끝나고 서버가 끝난 시각(r.at)을 적을 때까지 */
+  const afterEnd = async (): Promise<void> => {
+    await ended;
+    await new Promise((r) => setTimeout(r, 0));
+  };
   await serve(
     {
       runOp: async (_r, _h, op) => {
         if (op === 'send-chat') {
           n++;
           const mine = n;
+          let end!: () => void;
+          ended = new Promise<void>((r) => (end = r));
           await new Promise((r) => setTimeout(r, slow));
+          end();
           return { n: mine };
         }
         return { n };
@@ -1263,7 +1273,7 @@ test('같은 쓰기 다시 보내기: Idempotency-Key가 있을 때만 하나로
         const late = await j(post(`${base}/v1/ops/send-chat`, { to: ['c@x'], text: '늦음' }, key));
         assert.equal(late.status, 504);
         assert.equal(n, 4);
-        await new Promise((r) => setTimeout(r, 150));
+        await afterEnd();
         const again = await j(post(`${base}/v1/ops/send-chat`, { to: ['c@x'], text: '늦음' }, key));
         assert.equal(again.status, 200);
         assert.deepEqual(again.body.result, { n: 4 });
@@ -1274,11 +1284,13 @@ test('같은 쓰기 다시 보내기: Idempotency-Key가 있을 때만 하나로
         const late2 = await j(post(`${base}/v1/ops/send-chat`, { to: ['d@x'], text: '늦음2' }, key));
         assert.equal(late2.status, 504);
         assert.equal(n, 5);
-        await new Promise((r) => setTimeout(r, 250));
+        // 작업이 끝난 뒤 RS_LATE_KEEP_MS(40ms)보다 넉넉히 지나서 보냄. 끝난 때부터 재므로 과정이 멈춰도 사이가 줄지 않음
+        await afterEnd();
+        await new Promise((r) => setTimeout(r, 80));
         const fresh = await j(post(`${base}/v1/ops/send-chat`, { to: ['d@x'], text: '늦음2' }, key));
         assert.equal(fresh.status, 504, '새로 한 작업(한도 30ms)');
         assert.equal(n, 6, '끝난 지 오래된 같은 값은 새 작업');
-        await new Promise((r) => setTimeout(r, 150));
+        await afterEnd();
       } finally {
         if (saved === undefined) delete process.env.RS_OP_TIMEOUT_MS;
         else process.env.RS_OP_TIMEOUT_MS = saved;
@@ -2046,21 +2058,31 @@ test('진짜 작업 경로: 줄에서 기다리다 시간 한도를 넘긴 읽�
 
 test('같은 쓰기 다시 보내기: 답을 받기 전에 연결이 끊긴 요청도 다시 보내면 앞 결과를 한 번 받음(채팅이 두 번 가지 않게, R3C-5)', async () => {
   let n = 0;
+  let started!: () => void;
+  const running = new Promise<void>((r) => (started = r));
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
   await serve(
     {
       runOp: async (_r, _h, op) => {
         if (op === 'send-chat') {
           n++;
           const mine = n;
-          await new Promise((r) => setTimeout(r, 150));
+          started();
+          // 첫 작업은 시험이 풀 때 끝남(40회차 R40C-1: 시간이 아니라 '서버가 끊김을 안 뒤'로 순서를 정함)
+          if (mine === 1) await gate;
           return { n: mine };
         }
         return {};
       }
     },
-    async (base, book) => {
+    async (base, book, _st, srv) => {
       const { key } = await book.create({ role: 'teacher', email: 'me@x', name: '가상선생', refreshToken: 'rt' });
       const body = { to: ['a@x'], text: '안녕' };
+      // 서버가 첫 요청의 연결이 끊긴 것을 알아챘을 때(서버 자신의 'close' 처리는 이 뒤에 같은 차례로 돎)
+      let sawClose!: () => void;
+      const serverClosed = new Promise<void>((r) => (sawClose = r));
+      srv.once('request', (_req, res) => res.once('close', () => sawClose()));
       // 부르는 쪽(피클·Claude)의 시간 제한이 서버보다 짧아 먼저 끊음
       const ac = new AbortController();
       const first = fetch(`${base}/v1/ops/send-chat`, {
@@ -2069,10 +2091,18 @@ test('같은 쓰기 다시 보내기: 답을 받기 전에 연결이 끊긴 요�
         body: JSON.stringify(body),
         signal: ac.signal
       }).catch(() => undefined);
-      await new Promise((r) => setTimeout(r, 40));
+      await running;
       ac.abort();
       await first;
-      await new Promise((r) => setTimeout(r, 200));
+      let cap: NodeJS.Timeout | undefined;
+      await Promise.race([
+        serverClosed,
+        new Promise((_r, no) => (cap = setTimeout(() => no(new Error('서버가 끊긴 연결을 5초 안에 알아채지 못함')), 5000)))
+      ]).finally(() => clearTimeout(cap));
+      // 끊김 처리가 다 돈 뒤에 작업을 끝냄
+      await new Promise((r) => setImmediate(r));
+      release();
+      await new Promise((r) => setTimeout(r, 0));
       assert.equal(n, 1);
       const again = await j(post(`${base}/v1/ops/send-chat`, body, key));
       assert.equal(again.status, 200);
@@ -2770,14 +2800,36 @@ test('수업 조회 범위: 같은 이름 선생님 수업(교사 칸에 괄호 
   await assert.rejects(
     () => findOp('courses')!.run(ctx, { q: '10201' }),
     (e: { status?: number; message?: string }) =>
-      e.status === 403 && e.message === COURSE_SHARED_MSG && /같은 이름/.test(e.message) && /이름\(과목\)/.test(e.message) && /같은 이름 선생님에서 계정을 연결/.test(e.message) && !/10201|학생10201/.test(e.message)
+      e.status === 403 && e.message === COURSE_SHARED_MSG && /같은 이름/.test(e.message) && /이름\(과목\)/.test(e.message) && /적고, 그 이름이 내 계정에 연결돼 있으면/.test(e.message) && /계정 연결만으로는 보이지 않습니다/.test(e.message) && !/연결하면 보입니다/.test(e.message) && !/10201|학생10201/.test(e.message)
   );
   await assert.rejects(
     () => findOp('courses')!.run(ctx, { q: '10301' }),
     (e: { status?: number; message?: string }) => e.status === 403 && /내 담임 반 학생이나 내가 가르치는 수업 학생만/.test(String(e.message)) && !/같은 이름/.test(String(e.message))
   );
   assert.match(String(out.note), /이름\(과목\)/);
+  assert.doesNotMatch(String(out.note), /연결하면 보입니다/);
   assert.equal(((await findOp('courses')!.run(ctx, { q: '10101' })) as { found: number }).found, 1);
+  // 40회차 R40U-1·R40F-1: 글이 약속하는 대로인지. 계정 연결만으로는 괄호 없는 칸(B)이 풀리지 않고(같은 403·같은 글),
+  // 괄호 칸(A)은 표시 이름에 괄호가 없는 나(누구인지 모름)도 연결하면 보임
+  const linked = (displayName: string, link: boolean): ICtx =>
+    ({
+      ...ctx,
+      data: {
+        ...data,
+        me: { ...data.me, displayName },
+        settings: link ? { homonyms: [{ name: '가나다(국어)', email: 'k@x.kr' }] } : {}
+      }
+    }) as unknown as ICtx;
+  await assert.rejects(
+    () => findOp('courses')!.run(linked('가나다(국어)', true), { q: '10201' }),
+    (e: { status?: number; message?: string }) => e.status === 403 && e.message === COURSE_SHARED_MSG
+  );
+  await assert.rejects(
+    () => findOp('courses')!.run(linked('가나다', true), { q: '10201' }),
+    (e: { status?: number; message?: string }) => e.status === 403 && e.message === COURSE_SHARED_MSG
+  );
+  await assert.rejects(() => findOp('courses')!.run(linked('가나다', false), { q: '10101' }), (e: { status?: number }) => e.status === 403);
+  assert.equal(((await findOp('courses')!.run(linked('가나다', true), { q: '10101' })) as { found: number }).found, 1);
   // 관리자용 키 + 앱 관리자는 그대로 전체
   const admin = { ...ctx, keyRole: 'admin', access: { ...ctx.access, admin: true } } as unknown as ICtx;
   assert.equal(((await findOp('courses')!.run(admin, { q: '10201' })) as { found: number }).found, 1);
