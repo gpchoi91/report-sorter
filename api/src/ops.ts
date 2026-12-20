@@ -31,7 +31,7 @@ import { clearScheduleCache, loadSchedule } from '../../src/webparts/reportSorte
 import { IScheduleGrid, dayNames, freeTeachers } from '../../src/webparts/reportSorter/services/schedule';
 import { DUTY_KINDS, DutyStore, dowOf, dutiesOf, kindOf, monthRange, rosterNames, slotsOf, sk } from '../../src/webparts/reportSorter/services/duty';
 import { myDutiesView } from '../../src/webparts/reportSorter/services/today';
-import { CircularStore, hasConfirmed, isRecipient, pool } from '../../src/webparts/reportSorter/services/circular';
+import { pool } from '../../src/webparts/reportSorter/services/circular';
 import { PollStore, canSeeResults, cleanChoices, isOpen, isOwner, isVoter, myVote, tally } from '../../src/webparts/reportSorter/services/poll';
 import { CERT_FILES_MAX, TrainingStore, certLabel, checkCertFile, isLate, isTarget, startedBy, statusOf, submittedAt, yearChoices } from '../../src/webparts/reportSorter/services/training';
 import {
@@ -56,7 +56,6 @@ import { classRow, classTeachers, studentLines } from '../../src/webparts/report
 import { readClubs } from '../../src/webparts/reportSorter/services/myClassStore';
 import { rosterYearFor, studentClubRoster } from '../../src/webparts/reportSorter/services/clubRoster';
 import { classRoster } from './classRoster';
-import { SetukAskStore, askClass, askProgress } from '../../src/webparts/reportSorter/services/setukAsk';
 import {
   combinedRows,
   dayLabel,
@@ -546,6 +545,21 @@ export function apiActivity(x: ReturnType<typeof reportMatrix>['activities'][num
   };
 }
 
+/**
+ * 수업 조회에서 학생(학번)을 볼 수 있는 범위(2026-12-17 관리자 결정).
+ * 선생님은 내 담임 반 학생과 내가 가르치는 수업의 학생만. 관리자용 키로 부른 앱 관리자는 전체
+ */
+export function courseScope(ctx: ICtx): { student: (s: { grade: number; cls: number; courses: ICourse[] }) => boolean; course: (c: ICourse) => boolean } {
+  if (ctx.keyRole === 'admin' && ctx.access.admin) return { student: () => true, course: () => true };
+  const me = myTeacherName(ctx.data);
+  const course = (c: ICourse): boolean => !!mineOf(c.teacher, me);
+  const rooms = ctx.access.myHomerooms || [];
+  return {
+    course,
+    student: (s) => rooms.some((h) => h.grade === s.grade && h.cls === s.cls) || s.courses.some(course)
+  };
+}
+
 /** 수업 하나를 돌려줄 모양(학생↔수업이 서로 가리켜 JSON으로 못 바꾸므로 평평하게) */
 function courseOut(c: ICourse, withStudents: boolean): Record<string, unknown> {
   return {
@@ -837,45 +851,6 @@ export const OPS: IOp[] = [
         }
       }
       return { sent, failed, ...(self ? { note: '나 자신은 받는 분에서 뺐습니다.' } : {}) };
-    }
-  },
-  {
-    name: 'circulars',
-    summary: '회람 목록(내가 받은·보낸 회람과 확인 현황)',
-    level: 'teacher',
-    feature: 'circular',
-    params: { limit: { type: 'integer', desc: '몇 개(기본 20, 최대 50)' } },
-    run: async (ctx, a) => {
-      const store = new CircularStore(ctx.graph, ctx.data.settingsLoc);
-      const me = ctx.myEmail;
-      // 앱과 같은 store.list(keep): 남의 회람이 많아도 나에게 온·내가 보낸 회람을 limit개까지 찾는다(M-10)
-      const r = await store.list(listLimit(a), (s) => isRecipient(s.c, me) || s.c.byEmail.toLowerCase() === me, LIST_SCAN_MAX);
-      return r.items.map((s) => ({
-        id: s.c.id,
-        title: s.c.title,
-        body: s.c.body,
-        by: s.c.by,
-        at: s.c.at,
-        due: s.c.due,
-        closed: !!s.c.closed,
-        files: s.c.files.map((f) => f.name),
-        sentByMe: s.c.byEmail.toLowerCase() === me,
-        confirmedByMe: hasConfirmed(s, me),
-        confirmed: s.receipts.length,
-        recipients: s.c.to.length
-      }));
-    }
-  },
-  {
-    name: 'circular-confirm',
-    summary: '회람 확인 표시(내 이름으로)',
-    level: 'teacher',
-    feature: 'circular',
-    write: true,
-    params: { id: { type: 'string', desc: '회람 id', required: true } },
-    run: async (ctx, a) => {
-      const s = await new CircularStore(ctx.graph, ctx.data.settingsLoc).confirm(itemId(a, 'id', '회람'), personOf(ctx));
-      return { id: s.c.id, receipts: s.receipts.length };
     }
   },
   {
@@ -1275,118 +1250,8 @@ export const OPS: IOp[] = [
     }
   },
   {
-    name: 'class-setuk-asks',
-    summary: '우리 반 › 세특 부탁 현황: 전출·전학 학생 세특을 부탁한 선생님마다 ✅ 작성했어요를 눌렀는지(done)·아직인지(pending). late=마감이 지났는데 아직인 선생님이 있음',
-    level: 'teacher',
-    feature: 'myclass',
-    params: {
-      class: { type: 'string', desc: '학년-반(담임 반이 둘 이상일 때)' },
-      year: { type: 'integer', desc: '학년도(기본 올해)' }
-    },
-    run: async (ctx, a) => {
-      const hr = pickHomeroom(ctx, str(a, 'class'), ctx.keyRole === 'admin' && ctx.access.admin);
-      const r = await new SetukAskStore(ctx.graph, ctx.data.settingsLoc).ofClass(hr.grade, hr.cls, int(a, 'year', currentSchoolYear()));
-      const today = isoDate();
-      return {
-        class: `${hr.grade}-${hr.cls}`,
-        asks: r.items.map((st) => {
-          const p = askProgress(st);
-          return {
-            id: st.ask.id,
-            // 학생은 학번만(이름은 앱에서, 2026-12-17)
-            student: st.ask.student.id,
-            kind: st.ask.kind,
-            ...(st.ask.date ? { date: st.ask.date } : {}),
-            due: st.ask.due,
-            late: p.pending.length > 0 && st.ask.due < today,
-            from: st.ask.from.name,
-            done: p.done.map((t) => ({ name: t.name, subjects: t.subjects, at: t.at })),
-            pending: p.pending.map((t) => ({ name: t.name, subjects: t.subjects }))
-          };
-        }),
-        ...(r.failed ? { failed: r.failed } : {}),
-        ...(!r.items.length ? { note: '아직 보낸 세특 부탁이 없습니다.' } : {})
-      };
-    }
-  },
-  {
-    name: 'class-setuk-ask-delete',
-    summary: '우리 반 세특 부탁 기록 지우기(받은 선생님 처음 화면에서도 사라짐, 이미 간 채팅은 그대로). id는 class-setuk-asks에서',
-    level: 'teacher',
-    feature: 'myclass',
-    write: true,
-    params: {
-      id: { type: 'string', desc: '부탁 id(class-setuk-asks 결과)', required: true },
-      class: { type: 'string', desc: '학년-반(담임 반이 둘 이상일 때)' }
-    },
-    run: async (ctx, a) => {
-      const hr = pickHomeroom(ctx, str(a, 'class'), ctx.keyRole === 'admin' && ctx.access.admin);
-      const id = str(a, 'id', true);
-      const c = askClass(id);
-      if (!c || c.grade !== hr.grade || c.cls !== hr.cls) throw new ApiError(403, `${hr.grade}학년 ${hr.cls}반의 세특 부탁이 아닙니다.`);
-      const n = await new SetukAskStore(ctx.graph, ctx.data.settingsLoc).remove(id);
-      if (!n) throw new ApiError(404, '그 세특 부탁을 찾지 못했습니다(이미 지워졌을 수 있음).');
-      audit('myclass', '세특 부탁 지우기', 1, `${hr.grade}-${hr.cls} (API)`);
-      return { id, removed: n };
-    }
-  },
-  {
-    name: 'setuk-asks-mine',
-    summary: '나에게 온 세특 부탁(처음 화면 ✍️ 세특 부탁 칸): 반·학생 학번·과목·마감과 내가 ✅ 작성했어요를 눌렀는지(doneAt). 학생 이름은 API로 넘기지 않음',
-    level: 'teacher',
-    params: { all: { type: 'boolean', desc: '작성 표시한 것도(기본: 아직 안 쓴 것만)' } },
-    run: async (ctx, a) => {
-      const upn = (ctx.data.me.userPrincipalName || '').toLowerCase();
-      const r = await new SetukAskStore(ctx.graph, ctx.data.settingsLoc).mine([ctx.myEmail, upn], currentSchoolYear());
-      const today = isoDate();
-      const all = bool(a, 'all', false);
-      return r.items
-        .filter((x) => all || !x.doneAt)
-        .map((x) => ({
-          id: x.id,
-          class: `${x.grade}-${x.cls}`,
-          student: x.student.id,
-          kind: x.kind,
-          subjects: x.subjects,
-          due: x.due,
-          late: !x.doneAt && x.due < today,
-          from: x.from.name,
-          ...(x.doneAt ? { doneAt: x.doneAt } : {})
-        }));
-    }
-  },
-  {
-    name: 'setuk-ask-done',
-    summary: '나에게 온 세특 부탁에 ✅ 작성했어요 표시(done=false면 되돌리기). id는 setuk-asks-mine에서',
-    level: 'teacher',
-    write: true,
-    params: {
-      id: { type: 'string', desc: '부탁 id', required: true },
-      done: { type: 'boolean', desc: '작성했어요(기본 true), false=되돌리기' }
-    },
-    run: async (ctx, a) => {
-      const id = str(a, 'id', true);
-      const upn = (ctx.data.me.userPrincipalName || '').toLowerCase();
-      const me = { name: ctx.myName, email: ctx.myEmail, alt: upn };
-      const store = new SetukAskStore(ctx.graph, ctx.data.settingsLoc);
-      if (!bool(a, 'done', true)) {
-        await store.undoDone(id, me);
-        return { id, done: false };
-      }
-      let at: string;
-      try {
-        at = await store.markDone(id, me);
-      } catch (e) {
-        throw new ApiError(400, e instanceof Error ? e.message : String(e));
-      }
-      const c = askClass(id);
-      audit('myclass', '세특 작성했어요', 1, `${c ? `${c.grade}-${c.cls}` : ''} (API)`);
-      return { id, done: true, at };
-    }
-  },
-  {
     name: 'courses',
-    summary: '수업·분반 조회. q=학생(학번 20103 또는 2-1-3)이면 그 학생 수업, mine=true면 내 수업, 아니면 grade(+block·subject)로 분반 명단. roster는 학번만(학생 이름·계정은 API로 넘기지 않음)',
+    summary: '수업·분반 조회. q=학생(학번 20103 또는 2-1-3)이면 그 학생 수업(내 담임 반·내 수업 학생만), mine=true면 내 수업, 아니면 grade(+block·subject)로 분반. roster(학번)는 내가 가르치는 수업만(학생 이름·계정은 API로 넘기지 않음)',
     level: 'teacher',
     feature: 'lookup',
     params: {
@@ -1400,12 +1265,16 @@ export const OPS: IOp[] = [
     run: async (ctx, a) => {
       const tt = ctx.data.timetable;
       if (!tt) throw new ApiError(404, `수업·분반 정보를 읽지 못했습니다${ctx.data.timetableError ? `: ${ctx.data.timetableError}` : '.'}`);
+      const see = courseScope(ctx);
       const q = str(a, 'q');
       if (q) {
         // 이름으로 전교 학생을 찾는 길은 막는다(2026-12-17 개인정보 줄이기). 학번·학년-반-번호만
         const qq = (q.normalize ? q.normalize('NFKC') : q).replace(/\s/g, '');
         if (!/^(\d{5}|\d-\d{1,2}-\d{1,2}|\d학년\d{1,2}반\d{1,2}번?)$/.test(qq)) throw new ApiError(400, "학생은 학번(20103)이나 학년-반-번호(2-1-3)로 적어 주세요. 이름으로는 찾지 않습니다(개인정보 줄이기).");
-        const hits = searchStudentsAll(tt, qq);
+        const all = searchStudentsAll(tt, qq);
+        // 내 담임 반 학생·내가 가르치는 수업 학생만(2026-12-17 관리자 결정: 전교 학생 찾기 막기). 관리자용 키+앱 관리자는 전체
+        const hits = all.filter((s) => see.student(s));
+        if (all.length && !hits.length) throw new ApiError(403, '내 담임 반 학생이나 내가 가르치는 수업 학생만 볼 수 있습니다(개인정보 줄이기).');
         return {
           found: hits.length,
           students: hits.slice(0, 40).map((s) => ({
@@ -1431,7 +1300,14 @@ export const OPS: IOp[] = [
         .filter((c) => !text || (c.subject + c.short + c.teacher + c.room).replace(/\s/g, '').indexOf(text) >= 0)
         .sort((x, y) => x.grade - y.grade || blockOrder(x.block) - blockOrder(y.block) || x.section - y.section || (x.subject < y.subject ? -1 : 1));
       const withStudents = bool(a, 'withStudents', courses.length <= 3);
-      return { found: courses.length, courses: courses.slice(0, 60).map((c) => courseOut(c, withStudents)), ...(tt.warnings.length ? { warnings: tt.warnings.slice(0, 5) } : {}) };
+      // 학생 명단(학번)은 내가 가르치는 수업만. 다른 수업은 수·반별 수만(관리자용 키+앱 관리자는 전체)
+      const hidden = withStudents ? courses.slice(0, 60).filter((c) => !see.course(c)).length : 0;
+      return {
+        found: courses.length,
+        courses: courses.slice(0, 60).map((c) => courseOut(c, withStudents && see.course(c))),
+        ...(hidden ? { note: `학생 명단은 내가 가르치는 수업만 보입니다(${hidden}개 수업은 학생 수만).` } : {}),
+        ...(tt.warnings.length ? { warnings: tt.warnings.slice(0, 5) } : {})
+      };
     }
   },
   {
@@ -1697,7 +1573,6 @@ export const TEACHER_KEY_OPS = [
   'timetable',
   'free-teachers',
   'duties',
-  'circulars',
   'polls',
   'trainings',
   'rooms',
@@ -1707,8 +1582,6 @@ export const TEACHER_KEY_OPS = [
   'courses',
   // 2026-12-13 선생님 요청으로 엶
   'class-teachers',
-  'class-setuk-asks',
-  'setuk-asks-mine',
   'course-overview',
   'duty-roster',
   'room-mine',
@@ -1716,8 +1589,10 @@ export const TEACHER_KEY_OPS = [
   'weekly-plan'
   // 2026-12-17 개인정보 줄이기(보안 의견 대응):
   //  - 뺌: students(전교 학생 찾기)·chats-recent·chat-messages(선생님 채팅 읽기)·class-password-reset(학생 비밀번호 바꾸기). 작업 자체를 지움
-  //  - 닫음: 쓰기 작업 모두(send-chat·circular-confirm·poll-vote·room-book·room-cancel·setuk-ask-done·report-upload·training-submit).
+  //  - 닫음: 쓰기 작업 모두(send-chat·poll-vote·room-book·room-cancel·report-upload·training-submit).
   //    앱 화면에서 선생님이 승인하는 단계가 생길 때까지 키 종류와 상관없이 닫는다(WRITES_CLOSED)
+  //  - 뺌(관리자 요청): 세특 부탁(class-setuk-asks·class-setuk-ask-delete·setuk-asks-mine·setuk-ask-done)·회람(circulars·circular-confirm).
+  //    전출·전학 여부와 회람 본문이 API로 나가지 않게. 앱 화면은 그대로
 ];
 
 /**
