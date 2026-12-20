@@ -26,7 +26,9 @@ import {
   TEAM_CONSENT_PERMS_TEXT,
   TEAM_CONSENT_RETRY_NOTE,
   YEAR_GROUPS,
-  YEAR_STEPS
+  YEAR_STEPS,
+  isDocOnly,
+  stepBrief
 } from './yearChecklist';
 import { FORMAL_NAME_HOWTO } from './studentName';
 import { ORIGIN_STALE_DAYS, ROLE_RECORD_FILE } from './adminRecord';
@@ -298,16 +300,19 @@ function table(widths: number[], rows: (IRun | string)[][][]): string {
   return `<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/><w:tblBorders>${border}</w:tblBorders><w:tblLayout w:type="fixed"/><w:tblCellMar><w:left w:w="80" w:type="dxa"/><w:right w:w="80" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid>${grid}</w:tblGrid>${trs}</w:tbl>${para([''])}`;
 }
 
-function stateText(r: IStepRecord | undefined): IRun {
-  if (!r) return { t: '☐ 아직', color: 'B00020' };
+function stateText(r: IStepRecord | undefined, docOnly?: boolean): IRun {
+  if (!r) return docOnly ? { t: '— 참고(체크 없음)', color: '595959' } : { t: '☐ 아직', color: 'B00020' };
   if (r.state === 'skip') return { t: `➖ 해당 없음 (${r.by} ${stamp(r.at)})`, color: '595959' };
   return { t: `☑ 끝남 (${r.by} ${stamp(r.at)})`, color: '1B5E20' };
 }
 
-/** 항목을 묶음 순서대로(번호 = 문서·화면 공통) */
+/**
+ * 항목을 묶음 순서대로(번호 = 문서·화면 공통). 화면 체크리스트 항목을 먼저 묶음 순서로 놓고,
+ * 문서에만 있는 참고 항목(DOC_ONLY_STEPS)을 그 뒤에 묶음 순서로 놓는다(그래서 화면 번호와 문서 번호가 같음, 2026-12-20)
+ */
 export function orderedSteps(steps: IYearStep[] = YEAR_STEPS): IYearStep[] {
   const out: IYearStep[] = [];
-  for (const g of YEAR_GROUPS) for (const s of steps) if (s.group === g.key) out.push(s);
+  for (const doc of [false, true]) for (const g of YEAR_GROUPS) for (const s of steps) if (s.group === g.key && isDocOnly(s) === doc) out.push(s);
   // 묶음을 잘못 적은 항목도 빠지지 않게 맨 뒤에
   for (const s of steps) if (out.indexOf(s) < 0) out.push(s);
   return out;
@@ -324,6 +329,7 @@ export function buildHandoverXml(inp: IHandoverInput): string {
   body.push(
     para([
       { t: '이 문서는 앱의 ⚙️ 관리 › 새 학년도 체크리스트와 같은 목록으로 만들어집니다. 앱에 기능이 더해지면 목록도 함께 바뀌니, 인계할 때마다 앱에서 새로 내려받으세요. ', color: '595959' },
+      { t: '앱 체크리스트 화면에는 항목마다 한 줄 할 일과 꼭 알 점만 보이고, 자세한 방법·필요한 권한·주의점은 모두 이 문서에 있습니다. 화면에 없는 참고 항목(한 번만 하는 일·바뀐 때만 하는 일)은 3장 끝에 있습니다. ', color: '595959' },
       { t: '상태 칸은 내려받은 때의 체크 기록입니다.', color: '595959' }
     ])
   );
@@ -333,7 +339,13 @@ export function buildHandoverXml(inp: IHandoverInput): string {
   const rows: (IRun | string)[][][] = [[['번호'], ['할 일'], ['시기'], ['상태']]];
   steps.forEach((s, i) => {
     const g = YEAR_GROUPS.find((x) => x.key === s.group);
-    rows.push([[String(i + 1)], [s.title + (inp.ready(s) || !s.pendingNote ? '' : ' (화면 만드는 중)')], [s.when || (g ? g.when : '')], [stateText(inp.recs[s.id])]]);
+    const doc = isDocOnly(s);
+    rows.push([
+      [String(i + 1)],
+      [s.title + (inp.ready(s) || !s.pendingNote ? '' : ' (화면 만드는 중)') + (doc ? ' (참고 · 화면 체크리스트에는 없음)' : '')],
+      [s.when || (g ? g.when : '')],
+      [stateText(inp.recs[s.id], doc)]
+    ]);
   });
   body.push(table([700, 4300, 1800, 2200], rows));
 
@@ -363,13 +375,24 @@ export function buildHandoverXml(inp: IHandoverInput): string {
   // 2. 자세히
   body.push(h1('3. 순서대로 할 일'));
   let lastGroup = '';
+  let docStarted = false;
   steps.forEach((s, i) => {
-    if (s.group !== lastGroup) {
+    const doc = isDocOnly(s);
+    if (doc && !docStarted) {
+      docStarted = true;
+      body.push(para([{ t: '▶ 참고 항목(체크리스트 화면에는 없고 이 문서에만 있음. 해당될 때만 합니다)', b: true, color: '5E35B1' }], { keepNext: true }));
+    } else if (!doc && s.group !== lastGroup) {
       lastGroup = s.group;
       const g = YEAR_GROUPS.find((x) => x.key === s.group);
       body.push(para([{ t: g ? `▶ ${g.name} (${g.when})` : '▶ 기타', b: true, color: '5E35B1' }], { keepNext: true }));
     }
     body.push(h2(`${i + 1}. ${s.title}`));
+    const br = stepBrief(s);
+    body.push(label('요약', br.brief));
+    if (br.key && br.key.length) {
+      body.push(para([{ t: '꼭 알 점: ', b: true }], { indent: 240, keepNext: true }));
+      for (const k of br.key) body.push(bullet([k]));
+    }
     body.push(label('할 일', s.what));
     body.push(label('위치', s.where));
     if (s.when) body.push(label('시기', s.when));
@@ -380,7 +403,7 @@ export function buildHandoverXml(inp: IHandoverInput): string {
       for (const c of s.cautions) body.push(bullet([c]));
     }
     const r = inp.recs[s.id];
-    body.push(para([{ t: '상태: ', b: true }, stateText(r)], { indent: 240 }));
+    body.push(para([{ t: '상태: ', b: true }, stateText(r, doc)], { indent: 240 }));
     if (r && r.note) body.push(label('메모', r.note));
   });
 

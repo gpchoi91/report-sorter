@@ -22,7 +22,8 @@ import {
   LEGACY_PAGE_NOTE,
   ROLLBACK_24_NOTE,
   RUNNER_MARK_NOTE,
-  RUNNER_REPREPARE_NOTE
+  RUNNER_REPREPARE_NOTE,
+  isDocOnly
 } from './yearChecklist';
 import { ROSTER_RUNBOOK_VERSION, RUNNER_DOWNGRADE_HEAD, RUNNER_MARK_FAIL_LINE, RUNNER_MARK_FILE, cleanTaskConfig, runnerDowngradeText } from './graphRunner';
 import { LEGACY_EDIT_HEAD, legacyEditText } from './legacyWatch';
@@ -318,9 +319,15 @@ describe('인수인계 Word 문서', () => {
     const x = buildHandoverXml(input());
     orderedSteps().forEach((s, i) => expect(x).toContain(xmlText(`${i + 1}. ${s.title}`)));
   });
-  it('순서는 묶음 순서를 따른다', () => {
-    const order = orderedSteps().map((s) => YEAR_GROUPS.findIndex((g) => g.key === s.group));
-    expect(order).toEqual(order.slice().sort((a, b) => a - b));
+  it('순서는 묶음 순서를 따른다(화면 항목 다음에 문서에만 있는 참고 항목, 각각 묶음 순서)', () => {
+    const all = orderedSteps();
+    const n = all.findIndex((s) => isDocOnly(s));
+    expect(n).toBeGreaterThan(0);
+    expect(all.slice(n).every((s) => isDocOnly(s))).toBe(true);
+    for (const part of [all.slice(0, n), all.slice(n)]) {
+      const order = part.map((s) => YEAR_GROUPS.findIndex((g) => g.key === s.group));
+      expect(order).toEqual(order.slice().sort((a, b) => a - b));
+    }
   });
   it('묶음을 잘못 적은 항목도 빠지지 않고 맨 뒤에', () => {
     const odd: IYearStep = { id: 'odd', group: 'nope', title: '이상한 항목', what: 'w', where: 'x' };

@@ -150,7 +150,7 @@ export function AdminFilesHelp({ data, graph, config }: IProps): React.ReactElem
             테넌트 속성 <code>ReportSorterConfig</code>는 예전 SharePoint 웹 파트(sppkg)만 읽고 Teams 앱·운영 웹 주소는 읽지 않으니, 사이트·폴더를 바꿀 때는 config.ts를 고쳐 배포합니다.
           </li>
           <li>
-            운영 배포는 웹 앱과 API만 올립니다(GitHub › Actions › &apos;운영 배포 / 되돌리기&apos;, 순서는 새 학년도 체크리스트 &apos;배포 권한 넘기기&apos; 항목). {TEAMS_TAB_NOTE} 올린 뒤 Teams를 완전히 닫았다 다시 열고(몇 분 걸릴 수 있음) 이 화면의
+            운영 배포는 웹 앱과 API만 올립니다(GitHub › Actions › &apos;운영 배포 / 되돌리기&apos;, 순서는 새 학년도 체크리스트 › 인수인계 문서(Word)의 &apos;배포 권한 넘기기&apos; 항목). {TEAMS_TAB_NOTE} 올린 뒤 Teams를 완전히 닫았다 다시 열고(몇 분 걸릴 수 있음) 이 화면의
             점검·정보에서 앱 버전을 확인합니다(선생님은 처음 화면 &apos;⚙️ 내 설정&apos; 창 맨 아래 작은 글씨로 봄). 옛 버전이 보이면 다시 배포하지 말고 몇 분 뒤 한 번 더 닫았다 엽니다(그래도 옛 버전이면 Actions › &apos;Deploy web version to GitHub Pages&apos; 실행이 실패했는지 봄). {RUNNER_REPREPARE_NOTE} {RUNNER_NO_STUDENT_NOTE} {LEGACY_PAGE_NOTE}
           </li>
           <li>

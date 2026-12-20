@@ -14,6 +14,7 @@ import { roleRows } from '../services/roles';
 import { Segment } from './LookupView';
 import { useConfirm } from './Confirm';
 import {
+  CHECK_STEPS,
   CHECKLIST_BROKEN,
   CHECKLIST_FILE,
   EXTRA_SCOPES,
@@ -30,6 +31,7 @@ import {
   progress,
   roleCheckId,
   sameRecord,
+  stepBrief,
   withRecord,
   yearRecords
 } from '../services/yearChecklist';
@@ -116,7 +118,8 @@ export function AdminYearChecklist(props: IProps): React.ReactElement {
     load().catch(() => undefined);
   }, [load]);
 
-  const steps = orderedSteps();
+  // 화면에는 꼭 알아야 할 항목만(문서에만 있는 참고 항목은 빼고 셈, 2026-12-20)
+  const steps = orderedSteps(CHECK_STEPS);
   const recs = file ? yearRecords(file, year) : {};
   const pg = progress(recs, steps);
   const finished = pg.done + pg.skip;
@@ -321,7 +324,7 @@ export function AdminYearChecklist(props: IProps): React.ReactElement {
     <div className={styles.yl}>
       {confirmEl}
       <p className={styles.muted} style={{ marginTop: 0 }}>
-        새 학년도마다 관리자가 할 일을 순서대로 모았습니다. 끝낸 항목에 표시하면 누가·언제 했는지 학년도별로 남습니다. <b>인수인계 문서</b>는 이 목록과 지금 담당자·권한으로 만들어지니, 관리자가 바뀔 때 받아서 넘겨 주세요.
+        새 학년도마다 관리자가 할 일을 순서대로 모았습니다. 여기에는 항목마다 할 일 한 줄과 꼭 알 점만 보입니다. 자세한 방법·필요한 권한·주의점과 참고 항목은 <b>인수인계 문서(Word)</b>에 모두 있으니, 하기 전에 그 항목을 문서에서 함께 보세요. 끝낸 항목에 표시하면 누가·언제 했는지 학년도별로 남습니다.
       </p>
       {test && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline>
@@ -419,6 +422,7 @@ export function AdminYearChecklist(props: IProps): React.ReactElement {
               const collapsed = !!r && !open[s.id] && !editing;
               const link = goLink(s);
               const pending = !!s.pendingNote && !goReady(s, props.tabs, props.parts);
+              const br = stepBrief(s);
               return (
                 <div key={s.id} id={`yl-${s.id}`} className={`${styles.ylItem} ${r ? (r.state === 'done' ? styles.ylDone : styles.ylSkip) : ''}`}>
                   <div className={styles.ylTitle}>
@@ -440,7 +444,7 @@ export function AdminYearChecklist(props: IProps): React.ReactElement {
                   </div>
                   {!collapsed && (
                     <div className={styles.ylBody}>
-                      <div>{s.what}</div>
+                      <div>{br.brief}</div>
                       <div>
                         <span className={styles.ylLabel}>위치</span> {s.where} {link}
                       </div>
@@ -449,16 +453,11 @@ export function AdminYearChecklist(props: IProps): React.ReactElement {
                           <span className={styles.ylLabel}>지금은</span> {s.pendingNote}
                         </div>
                       )}
-                      {s.perms && (
+                      {br.key && br.key.length > 0 && (
                         <div>
-                          <span className={styles.ylLabel}>필요한 권한</span> {s.perms}
-                        </div>
-                      )}
-                      {s.cautions && s.cautions.length > 0 && (
-                        <div>
-                          <span className={styles.ylLabel}>주의</span>
+                          <span className={styles.ylLabel}>꼭 알 점</span>
                           <ul className={styles.ylCautions}>
-                            {s.cautions.map((c) => (
+                            {br.key.map((c) => (
                               <li key={c}>{c}</li>
                             ))}
                           </ul>
