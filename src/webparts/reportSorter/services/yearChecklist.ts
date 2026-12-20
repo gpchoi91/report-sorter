@@ -49,7 +49,7 @@ export const FLOW_TEST_NOTE =
  * APP_VERSION이 아직 NEXT_AFTER_VERSION이면 ‘다음 버전’으로, 버전 숫자를 올리면(운영 배포 순서 ①) 그 숫자(예: 2.4.2)로 저절로 바뀐다.
  * 그 버전을 운영에 올린 뒤 그다음 버전을 만들기 시작할 때는 이 글들을 CHANGES_241_NOTE처럼 그 버전 이름과 운영 반영 날짜로 굳히고, NEXT_AFTER_VERSION을 올린 버전으로 바꾼다
  */
-export const NEXT_AFTER_VERSION = '2.4.4';
+export const NEXT_AFTER_VERSION = '2.4.5';
 /** ‘다음 버전’ 글에 쓰는 이름: 아직 버전 숫자를 올리지 않았으면 ‘다음 버전’, 올렸으면 그 숫자 */
 export function nextVersionName(app: string = APP_VERSION): string {
   return app === NEXT_AFTER_VERSION ? '다음 버전' : app;
@@ -59,6 +59,7 @@ export function nextVersionName(app: string = APP_VERSION): string {
  * 2.4.3은 웹 화면만 바뀌어(수업 변경 확인 창·결과 글) 관리자 할 일이 새로 없다.
  * 2.4.4는 API만 바뀌어(학생 정보 줄이기·쓰기 작업 닫기·키 학년도 만료) 앱 화면·관리자 할 일은 그대로다.
  * 2.4.5도 API만 바뀌어(수업 조회 학생 범위 좁히기·세특 부탁·회람 뺌) 앱 화면·관리자 할 일은 그대로다.
+ * 2.4.6도 API만 바뀌어(개인정보 지침·허용 목록·답 마지막 검사) 앱 화면·관리자 할 일은 그대로다.
  */
 export const NEXT_VERSION: string = '2.4.2';
 
