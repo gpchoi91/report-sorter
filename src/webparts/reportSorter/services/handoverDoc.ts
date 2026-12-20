@@ -5,6 +5,7 @@
  */
 import { loadJSZip } from './zip';
 import {
+  API_KEY_YEAR_NOTE,
   CHANGES_241_NOTE,
   CHANGES_NEXT_NOTE,
   COURSE_HOMONYM_NOTE,
@@ -16,6 +17,7 @@ import {
   LEGACY_PAGE_NOTE,
   NEXT_VERSION,
   NO_STUDENT_SCOPE_NOTE,
+  OLD_API_RUN_NOTE,
   OLD_CONNECTOR_KEY_NOTE,
   REMIND_LOG_NOTE,
   STUDENT_UPN_NOTE,
@@ -113,7 +115,7 @@ export function handoverFacts(o: IHandoverFactsInput): { label: string; value: s
     },
     {
       label: '소스와 배포',
-      value: `GitHub 저장소 gpchoi91/report-sorter. main에 올리면 테스트 주소에 반영, 운영은 GitHub › Actions › ‘운영 배포 / 되돌리기’로 올리고 되돌림(API도 기본으로 같은 커밋으로 함께 올라감. ‘API 서버(피클·Claude 연결)는 그대로 두기’는 켜지 않음). ${DEPLOY_ORDER} ${RUNNER_REPREPARE_NOTE} 웹 배포는 바로 앞 배포의 화면 조각(assets)을 한 번 더 남겨 열어 둔 창이 깨지지 않게 함. API(피클·Claude 연결) 운영 배포는 main에서만, rs-api 환경 승인자가 승인해야 올라감. API 시험은 테스트 함수 앱(저장소 변수 AZURE_FUNCTIONAPP_NAME_TEST·AZURE_API_URL_TEST, 시험 키 비밀값 RS_SMOKE_KEY_TEST)에 test로 올려서 하고, 없으면 내 컴퓨터에서 RS_APP_ENV=test로 함. 배포 앱 daejin-rs-api-deploy(비밀번호 없는 페더레이션 로그인, 비밀값 AZURE_CLIENT_ID·AZURE_TENANT_ID·AZURE_SUBSCRIPTION_ID). 실행 프로그램 버전이 바뀐 배포 뒤 순서: 기본 관리자가 담당자·권한에서 ‘명단 옮기기 확인’(이미 옮겼으면 ‘지금 값으로 보호 시작’)을 먼저 누르고, 그다음 Azure 구독 소유자이면서 전역 관리자인 분이 실행기 자동 작업의 ‘자동 작업 다시 준비하기’를 누름(실행 프로그램 v${GRAPH_RUNBOOK_VERSION}은 권한 명단을 확인하기 전에는 폴더 권한 맞추기에서 사람을 더하기만 하고 빼지 않음)`
+      value: `GitHub 저장소 gpchoi91/report-sorter. main에 올리면 테스트 주소에 반영, 운영은 GitHub › Actions › ‘운영 배포 / 되돌리기’로 올리고 되돌림(API도 기본으로 같은 커밋으로 함께 올라감. ‘API 서버(피클·Claude 연결)는 그대로 두기’는 켜지 않음. 개인정보 지침 전 API(2.4.5 이하 등)로 되돌릴 때는 API는 그대로 두고 웹만 되돌아감. 지침을 더 엄하게 한 main에서 옛 버전을 다시 올릴 때도 API는 그대로 두고 웹만(버전 숫자를 올린 지금 main을 올리면 API도 맞춰짐)). ${OLD_API_RUN_NOTE} ${DEPLOY_ORDER} ${RUNNER_REPREPARE_NOTE} 웹 배포는 바로 앞 배포의 화면 조각(assets)을 한 번 더 남겨 열어 둔 창이 깨지지 않게 함. API(피클·Claude 연결) 운영 배포는 main에서만, rs-api 환경 승인자가 승인해야 올라감. API 시험은 테스트 함수 앱(저장소 변수 AZURE_FUNCTIONAPP_NAME_TEST·AZURE_API_URL_TEST, 시험 키 비밀값 RS_SMOKE_KEY_TEST)에 test로 올려서 하고, 없으면 내 컴퓨터에서 RS_APP_ENV=test로 함. 배포 앱 daejin-rs-api-deploy(비밀번호 없는 페더레이션 로그인, 비밀값 AZURE_CLIENT_ID·AZURE_TENANT_ID·AZURE_SUBSCRIPTION_ID). 실행 프로그램 버전이 바뀐 배포 뒤 순서: 기본 관리자가 담당자·권한에서 ‘명단 옮기기 확인’(이미 옮겼으면 ‘지금 값으로 보호 시작’)을 먼저 누르고, 그다음 Azure 구독 소유자이면서 전역 관리자인 분이 실행기 자동 작업의 ‘자동 작업 다시 준비하기’를 누름(실행 프로그램 v${GRAPH_RUNBOOK_VERSION}은 권한 명단을 확인하기 전에는 폴더 권한 맞추기에서 사람을 더하기만 하고 빼지 않음)`
     },
     {
       // 12회차 R12F-2: 다음 버전에서 바뀐 것. 2.4.1로 되돌릴 때 주의 포함(R12F-11). 버전 숫자를 올리면 그 숫자로 바뀜(13회차 R13F-8)
@@ -147,7 +149,7 @@ export function handoverFacts(o: IHandoverFactsInput): { label: string; value: s
     },
     {
       label: 'API 서버(피클·Claude 연결)',
-      value: 'Azure 함수 앱 daejin-rs-api(리소스 그룹 rs-report-sorter, 키 기록은 Blob ‘rs-api’ 컨테이너). 함수 앱 설정 RS_TOKEN_KEY는 바꾸지 않음(바꾸면 모든 키가 못 쓰게 됨), TZ=Asia/Seoul, RS_APP_ENV=production. 떠나는 분의 키는 /setup ‘내 키 보기·지우기’나 관리자용 키 admin-key-revoke로 지움. 최근 쓴 선생님 몇 분(기본 16명, 함수 앱 설정 RS_DATA_CACHE_PEOPLE)의 앱 자료를 10분 동안 들고 쓰고, 기능 켜기·끄기·특별실 설정과 관리자·담당자 명단(권한 명단 파일)은 1분마다 다시 봄(바뀌면 모든 분 자료를 새로 읽음). Microsoft(Graph) 호출은 하나 45초, 요청 과다 대기 한 번 20초·합 60초까지, 요청 하나는 200초 안에 답함(넘으면 504. 읽기는 멈추고, 쓰기는 서버에서 계속함). 끊긴 쓰기는 아직 도는 중이거나 끝난 지 2분 안에 같은 내용으로 다시 보내면 앞 결과를 한 번 돌려줌(답 머리글 X-RS-Replayed: 1, 두 번 보내지지 않음. 2분이 지나면 새로 보냄. Idempotency-Key를 붙이면 24시간). 남의 특별실 예약 취소는 관리자용 키+앱 관리자만(예약한 분께 채팅 알림). ' + OLD_CONNECTOR_KEY_NOTE + ' 소유자(IAM): (인계할 때 손으로 적기)'
+      value: 'Azure 함수 앱 daejin-rs-api(리소스 그룹 rs-report-sorter, 키 기록은 Blob ‘rs-api’ 컨테이너). 함수 앱 설정 RS_TOKEN_KEY는 바꾸지 않음(바꾸면 모든 키가 못 쓰게 됨), TZ=Asia/Seoul, RS_APP_ENV=production. 떠나는 분의 키는 /setup ‘내 키 보기·지우기’나 관리자용 키 admin-key-revoke로 지움. 최근 쓴 선생님 몇 분(기본 16명, 함수 앱 설정 RS_DATA_CACHE_PEOPLE)의 앱 자료를 10분 동안 들고 쓰고, 기능 켜기·끄기·특별실 설정과 관리자·담당자 명단(권한 명단 파일)은 1분마다 다시 봄(바뀌면 모든 분 자료를 새로 읽음). Microsoft(Graph) 호출은 하나 45초, 요청 과다 대기 한 번 20초·합 60초까지, 요청 하나는 200초 안에 답함(넘으면 504. 쓰기가 다시 열리면 끊긴 쓰기는 끝난 지 2분 안에 같은 내용으로 다시 보낼 때 앞 결과를 한 번 돌려줌, 답 머리글 X-RS-Replayed: 1, Idempotency-Key를 붙이면 24시간). 2.4.4부터 읽기만 함: 채팅 보내기·특별실 예약과 취소·투표·올리기 같은 쓰기는 닫혀 있고(키 관리만 예외), 학생은 학년·반·번호·학번으로만 넘김(이름·계정 없음, 저장소 docs/api-privacy-policy.md 개인정보 지침. 지침 전 버전으로 되돌릴 때는 API는 그대로 두고 웹만 되돌아감). ' + API_KEY_YEAR_NOTE + ' ' + OLD_CONNECTOR_KEY_NOTE + ' 소유자(IAM): (인계할 때 손으로 적기)'
     },
     {
       label: '기본 관리자(잠김 대비)',

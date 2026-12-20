@@ -557,18 +557,28 @@ export function apiActivity(x: ReturnType<typeof reportMatrix>['activities'][num
 
 /**
  * 수업 조회에서 학생(학번)을 볼 수 있는 범위(2026-12-17 관리자 결정).
- * 선생님은 내 담임 반 학생과 내가 가르치는 수업의 학생만. 관리자용 키로 부른 앱 관리자는 전체
+ * 선생님은 내 담임 반 학생과 내가 가르치는 수업의 학생만. 관리자용 키로 부른 앱 관리자는 전체.
+ * 내 수업은 '확실히 내 것'(mineOf = 'mine')만 본다. 같은 이름 선생님이 있는데 교사 칸에 괄호 없는 이름만 적힌 수업('shared')은
+ * 누구 수업인지 몰라 학생을 보이지 않는다(앱도 그 자리는 엄격한 권한 판정으로 막음, 38회차 R38F-6·R38C-3)
  */
 export function courseScope(ctx: ICtx): { student: (s: { grade: number; cls: number; courses: ICourse[] }) => boolean; course: (c: ICourse) => boolean } {
   if (ctx.keyRole === 'admin' && ctx.access.admin) return { student: () => true, course: () => true };
   const me = myTeacherName(ctx.data);
-  const course = (c: ICourse): boolean => !!mineOf(c.teacher, me);
+  const course = (c: ICourse): boolean => mineOf(c.teacher, me) === 'mine';
   const rooms = ctx.access.myHomerooms || [];
   return {
     course,
     student: (s) => rooms.some((h) => h.grade === s.grade && h.cls === s.cls) || s.courses.some(course)
   };
 }
+
+/**
+ * 같은 이름 선생님 수업이라 학생을 보이지 않을 때 알릴 글(39회차 R39U-1).
+ * 푸는 길은 교사 칸을 ‘이름(과목)’으로 적고 그 괄호 이름이 내 계정으로 확인되는 것 둘 다(40회차 R40U-1·R40F-1):
+ * mineOf는 같은 이름 묶음이면 괄호 없는 칸을 계정 연결 뒤에도 'shared'로 본다(names.ts sameName).
+ */
+export const COURSE_SHARED_MSG =
+  '이 학생의 수업 가운데 교사 칸에 같은 이름만 적힌 수업은 같은 이름 선생님이 있어 누구 수업인지 알 수 없어 API로 학생을 보이지 않습니다(개인정보 줄이기). 관리자가 수업 편성표·시간표의 교사 칸을 ‘이름(과목)’처럼 적고, 그 이름이 내 계정에 연결돼 있으면(⚙️ 관리 › 같은 이름 선생님) 보입니다. 교사 칸이 같은 이름 그대로면 계정 연결만으로는 보이지 않습니다. 그동안은 앱 화면에서 봅니다.';
 
 /** 수업 하나를 돌려줄 모양(학생↔수업이 서로 가리켜 JSON으로 못 바꾸므로 평평하게) */
 function courseOut(c: ICourse, withStudents: boolean): Record<string, unknown> {
@@ -1002,7 +1012,7 @@ export const OPS: IOp[] = [
   },
   {
     name: 'room-mine',
-    summary: '특별실 › 내 예약: 오늘부터 앞으로 잡힌 내 예약(숨긴 특별실 포함). 취소는 room-cancel에 room·date·period',
+    summary: '특별실 › 내 예약: 오늘부터 앞으로 잡힌 내 예약(숨긴 특별실 포함). 예약·취소는 앱 화면에서(API는 쓰기를 하지 않음)',
     level: 'teacher',
     feature: 'rooms',
     run: async (ctx) => {
@@ -1284,7 +1294,13 @@ export const OPS: IOp[] = [
         const all = searchStudentsAll(tt, qq);
         // 내 담임 반 학생·내가 가르치는 수업 학생만(2026-12-17 관리자 결정: 전교 학생 찾기 막기). 관리자용 키+앱 관리자는 전체
         const hits = all.filter((s) => see.student(s));
-        if (all.length && !hits.length) throw new ApiError(403, '내 담임 반 학생이나 내가 가르치는 수업 학생만 볼 수 있습니다(개인정보 줄이기).');
+        if (all.length && !hits.length) {
+          // 같은 이름 선생님이 있어 교사 칸에 기본 이름만 적힌 수업('shared')은 누구 수업인지 몰라 막는다(38회차 R38F-6).
+          // 막는 것은 그대로 두고, 그 경우에는 까닭과 푸는 방법을 알린다(39회차 R39U-1. 학생 이름·학번은 넣지 않음)
+          const me = myTeacherName(ctx.data);
+          if (all.some((s) => s.courses.some((c) => mineOf(c.teacher, me) === 'shared'))) throw new ApiError(403, COURSE_SHARED_MSG);
+          throw new ApiError(403, '내 담임 반 학생이나 내가 가르치는 수업 학생만 볼 수 있습니다(개인정보 줄이기).');
+        }
         return {
           found: hits.length,
           students: hits.slice(0, 40).map((s) => ({
@@ -1311,11 +1327,18 @@ export const OPS: IOp[] = [
         .sort((x, y) => x.grade - y.grade || blockOrder(x.block) - blockOrder(y.block) || x.section - y.section || (x.subject < y.subject ? -1 : 1));
       const withStudents = bool(a, 'withStudents', courses.length <= 3);
       // 학생 명단(학번)은 내가 가르치는 수업만. 다른 수업은 수·반별 수만(관리자용 키+앱 관리자는 전체)
-      const hidden = withStudents ? courses.slice(0, 60).filter((c) => !see.course(c)).length : 0;
+      const hiddenList = withStudents ? courses.slice(0, 60).filter((c) => !see.course(c)) : [];
+      const hidden = hiddenList.length;
+      // 같은 이름 선생님 수업(교사 칸에 괄호 없는 같은 이름만)은 누구 수업인지 몰라 학생 수만(38회차 R38F-6)
+      const shared = hiddenList.filter((c) => mineOf(c.teacher, me) === 'shared').length;
       return {
         found: courses.length,
         courses: courses.slice(0, 60).map((c) => courseOut(c, withStudents && see.course(c))),
-        ...(hidden ? { note: `학생 명단은 내가 가르치는 수업만 보입니다(${hidden}개 수업은 학생 수만).` } : {}),
+        ...(hidden
+          ? {
+              note: `학생 명단은 내가 가르치는 수업만 보입니다(${hidden}개 수업은 학생 수만${shared ? `. 그 가운데 ${shared}개는 교사 칸에 같은 이름만 있어 누구 수업인지 알 수 없어 학생 명단은 앱에서 봅니다. 교사 칸을 ‘이름(과목)’처럼 적고 그 이름이 내 계정에 연결돼 있으면(⚙️ 관리 › 같은 이름 선생님) 보입니다(계정 연결만으로는 보이지 않음)` : ''}).`
+            }
+          : {}),
         ...(tt.warnings.length ? { warnings: tt.warnings.slice(0, 5) } : {})
       };
     }

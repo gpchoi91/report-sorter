@@ -822,7 +822,9 @@ describe('2.4.x 3회차 인수인계: 3회차에 바뀐 내용이 체크리스�
     expect(a).toContain(`기본 ${m![1]}명`);
     expect(facts()).toContain(`기본 ${m![1]}명, 함수 앱 설정 RS_DATA_CACHE_PEOPLE`);
     expect(src('api/README.md')).toContain('`RS_DATA_CACHE_PEOPLE`');
-    expect(a).toContain('room-cancel');
+    // 38회차 R38F-4: API 쓰기(예약 취소 포함)는 2.4.4부터 닫혀 있어 API 예약 취소 안내는 빼고 닫힌 쓰기를 알림
+    expect(a).not.toContain('room-cancel');
+    expect(a).toContain('쓰기 작업은 키 종류와 상관없이 닫혀 있고');
     expect(src('api/src/ops.ts')).toContain("ctx.access.admin && ctx.keyRole === 'admin'");
     expect(all('rooms')).toContain('예약한 선생님께 1:1 채팅');
   });
@@ -1376,7 +1378,7 @@ describe('9회차 인수인계: 9회차에 바뀐 동작이 체크리스트·인
   });
 
   it('정식 이름 규칙: 같은 줄·버리는 값·쉼표·모호·이어받기·API를 체크리스트·인수인계가 같은 글로', () => {
-    ["'-'·'없음'", 'LIAN, ZHIXUN', '확인을 묻습니다', '낱말 단위', '같은 학년도 다시 올리기', '이어받지 않습니다', '답에는 정식 이름을 넣지 않음', '409'].forEach((w) =>
+    ["'-'·'없음'", 'LIAN, ZHIXUN', '확인을 묻습니다', '낱말 단위', '같은 학년도 다시 올리기', '이어받지 않습니다', '번호·학번으로만 찾고 이름·정식 이름은 쓰지 않습니다'].forEach((w) =>
       expect(FORMAL_NAME_RULES).toContain(w)
     );
     // 미리 보기 글(newYear.formalCarryText)과 같은 말
@@ -1395,7 +1397,9 @@ describe('9회차 인수인계: 9회차에 바뀐 동작이 체크리스트·인
     expect(md).toContain('웹(`Deploy web version to GitHub Pages`)과 API(`API 서버(피클 연결)`)');
     expect(md).not.toContain('두 실행(운영 배포·API 서버)');
     expect(md).toContain('다시 배포하지 말고');
-    expect(ROLLBACK_24_NOTE).toContain('2.4.0(웹·API)은 학생 시트 비고의 정식 이름을 모릅니다');
+    // 38회차 R38F-1: 2.4.0으로 되돌려도 API는 지침 전 버전이라 그대로 둠(웹만)
+    expect(ROLLBACK_24_NOTE).toContain('2.4.0(웹)은 학생 시트 비고의 정식 이름을 모릅니다');
+    expect(ROLLBACK_24_NOTE).toContain('지금 운영 그대로 두고 웹만 되돌아감');
     expect(ROLLBACK_24_NOTE).toContain('v23으로 내려감');
     expect(guide()).toContain('Teams를 완전히 닫았다 다시 열고');
     expect(guide()).not.toContain('SharePoint 앱(sppkg) 버전은 테넌트 속성');

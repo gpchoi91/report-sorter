@@ -31,6 +31,8 @@ export interface IChatLinks {
   total: number;
   /** MS 계정이 비어 뺀 학생 수 */
   blank: number;
+  /** 나(로그인한 선생님)와 같은 계정이라 뺀 수(R37U-1: 단추가 0개인 까닭이 '나뿐'인지 가리려고) */
+  self?: number;
   /** 나눠 연 까닭(여러 개일 때만): 'members' = 채팅 인원 한도, 'length' = 주소 길이(R12U-11) */
   why?: 'members' | 'length';
 }
@@ -55,6 +57,7 @@ export function groupChatLinks(emails: (string | undefined)[], opts: { me?: stri
   const seen: { [k: string]: boolean } = {};
   const users: string[] = [];
   let blank = 0;
+  let self = 0;
   for (const raw of emails) {
     const e = (raw || '').trim();
     if (!e) {
@@ -62,11 +65,15 @@ export function groupChatLinks(emails: (string | undefined)[], opts: { me?: stri
       continue;
     }
     const k = e.toLowerCase();
-    if (k === me || seen[k]) continue;
+    if (k === me) {
+      self++;
+      continue;
+    }
+    if (seen[k]) continue;
     seen[k] = true;
     users.push(e);
   }
-  if (!users.length) return { parts: [], total: 0, blank };
+  if (!users.length) return { parts: [], total: 0, blank, self };
   // 먼저 앞에서부터 꽉 채워 몇 묶음이 필요한지 세고
   const greedy: string[][] = [];
   let cur: string[] = [];
@@ -91,16 +98,27 @@ export function groupChatLinks(emails: (string | undefined)[], opts: { me?: stri
     }
     if (even.every((g) => fits(g, opts.topic, maxChars))) groups = even;
   }
-  const out: IChatLinks = { parts: groups.map((g) => ({ url: chatUrl(g, opts.topic), count: g.length })), total: users.length, blank };
+  const out: IChatLinks = { parts: groups.map((g) => ({ url: chatUrl(g, opts.topic), count: g.length })), total: users.length, blank, self };
   if (groups.length > 1) out.why = users.length > GROUP_CHAT_MAX_OTHERS ? 'members' : 'length';
   return out;
 }
 
+/** 화면의 단추 이름 그대로(R37U-1 안내 글에서 씀) */
+export const GROUP_CHAT_OPEN_LABEL = '팀즈 단체 채팅 열기';
+export const TEAM_ADD_LABEL = '팀에 구성원 넣기';
+
 /**
  * 단추 아래 한 줄 안내(나눠 열기·뺀 학생). 알릴 것이 없으면 ''.
  * 나눈 까닭은 실제 까닭 하나만(R12U-11). gone = 학생 명단에 없어(전출 등) 미리 뺀 학생 수(분반 명단, R12F-10)
+ * 넣을 학생이 하나도 없어 단체 채팅·팀 넣기 단추가 아예 없을 때는(모두 MS 계정 빈칸·모두 학생 명단에 없음) '빼고 엽니다' 대신
+ * 단추가 없는 까닭과 생기게 하는 방법을 알린다(R37U-1). 나와 같은 계정만 있을 때(팀 넣기 단추는 있음)는 앞 글 그대로
  */
 export function groupChatNote(l: IChatLinks, gone?: number): string {
+  if (!l.parts.length && !l.self && (l.blank > 0 || (gone || 0) > 0)) {
+    const why = excludedText(l.blank, gone || 0, '', '뿐이라');
+    const fix = l.blank > 0 ? ' 학생 통합 자료에 MS 계정을 넣으면 생겨요.' : '';
+    return `${why} '${GROUP_CHAT_OPEN_LABEL}'·'${TEAM_ADD_LABEL}' 단추가 없어요.${fix}`;
+  }
   const out: string[] = [];
   if (l.parts.length > 1) {
     const why = l.why === 'members' ? `한 채팅에 ${GROUP_CHAT_MAX_MEMBERS}명(나 포함)까지만 들어가서` : '학생이 많아 한 번에 열 수 없어';

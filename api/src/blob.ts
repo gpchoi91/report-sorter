@@ -56,8 +56,14 @@ export class DirStore implements IStore {
     await fs.writeFile(tmp, text, 'utf8');
     await fs.rename(tmp, f);
   }
-  public async remove(name: string): Promise<void> {
-    await fs.rm(this.file(name), { force: true });
+  /**
+   * 지우기도 putIf와 같은 차례로(40회차): 비교와 쓰기 사이에 지우면 putIf가 지운 기록을 되살렸음
+   * (예: 지운 키의 마지막 사용 시각 적기). 진짜 저장소(Blob)는 If-Match로 한 번에 비교·씀
+   */
+  public remove(name: string): Promise<void> {
+    const run = this.lock.then(() => fs.rm(this.file(name), { force: true }));
+    this.lock = run.catch(() => undefined);
+    return run;
   }
   public async getTagged(name: string): Promise<{ text: string; etag: string } | undefined> {
     const text = await this.get(name);

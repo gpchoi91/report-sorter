@@ -130,7 +130,7 @@ describe('R14F-2 release.yml: 지금 main 버전을 버전 칸으로 다시 올�
   });
   itRun('release.yml의 모든 run 셸이 bash 문법에 맞음(실행하지 않고 bash -n)', () => {
     const names = (YML.match(/- name: (.+)\n {8}(?:id: .+\n {8})?(?:if: .+\n {8})?(?:env:\n(?: {10}.+\n)+ {8})?run: \|/g) || []).map((m) => /- name: (.+)/.exec(m)![1]);
-    expect(names).toEqual(['올릴 버전 정하기', '버전 확인', '운영 버전 기록', '배포 시작']);
+    expect(names).toEqual(['올릴 버전 정하기', '버전 확인', '개인정보 지침 확인(지금 main·다시 올리기는 기록 전에)', '운영 버전 기록', '배포 시작']);
     for (const n of names) {
       const sh = runOf(n).replace(/\$\{\{[^}]*\}\}/g, 'X');
       const r = childProcess.spawnSync('bash', ['-n'], { input: sh, encoding: 'utf8' });
@@ -180,8 +180,9 @@ const cmpVer = (a: string, b: string): number => {
 };
 
 /**
- * ‘다음 버전’ 글을 굳히는 일을 잊었는지. 운영에 올린 가장 새 버전(newest)이 NEXT_AFTER_VERSION보다 새로운데 앱 버전 숫자를
- * 그보다 더 올렸으면(그다음 버전을 올리는 날 ①) 글이 새 버전 이름으로 다시 ‘할 일’이 되므로 막는다.
+ * NEXT_AFTER_VERSION을 운영에 올린 버전으로 맞추는 일을 잊었는지. 운영에 올린 가장 새 버전(newest)이 NEXT_AFTER_VERSION보다 새로운데 앱 버전 숫자를
+ * 그보다 더 올렸으면(그다음 버전을 올리는 날 ①) 막는다. ‘다음 버전’ 글은 2.4.2 이름으로 굳혀 두어(NEXT_VERSION) 저절로 바뀌지 않으므로,
+ * 새 관리자 할 일이 생긴 버전이 아니면 숫자 하나만 바꾼다(38회차 R38F-5).
  * 그 버전을 올리는 날(앱 버전 = 가장 새 운영 버전)과 그다음 버전을 만드는 동안(숫자를 올리기 전)은 막지 않는다:
  * 운영 배포가 production-history에 줄을 더한 뒤 테스트가 실패하면 웹 배포가 멈추기 때문(pages.yml은 테스트가 통과해야 배포)
  */
@@ -195,8 +196,9 @@ function nextNoteStale(history: string, nextAfter: string, app: string): string 
   const newest = vers.reduce((a, b) => (cmpVer(a, b) >= 0 ? a : b));
   if (cmpVer(newest, nextAfter) > 0 && cmpVer(app, newest) > 0)
     return (
-      `운영에 올린 v${newest}의 ‘다음 버전’ 글(yearChecklist.ts의 CHANGES_NEXT_NOTE·ROLLBACK_241_NOTE·TEAM_CONSENT_NOTE 등, README ‘${newest}에서 바뀐 것’ 제목)을 ` +
-      `CHANGES_241_NOTE처럼 v${newest} 이름과 운영 반영 날짜로 굳히고 NEXT_AFTER_VERSION을 '${newest}'로 바꾼 뒤 ${app}을 올리세요.`
+      // 38회차 R38F-5: ‘다음 버전’ 글은 2.4.2 이름으로 굳혀 두었으니(NEXT_VERSION) 대개 숫자 하나만 바꾸면 된다
+      `운영에 올린 v${newest}보다 NEXT_AFTER_VERSION(${nextAfter})이 예전입니다. 2.4.2로 굳힌 ‘다음 버전’ 글(yearChecklist.ts의 CHANGES_NEXT_NOTE·TEAM_CONSENT_NOTE 등)은 그대로 두고 ` +
+      `NEXT_AFTER_VERSION을 '${newest}'로 바꾼 뒤 ${app}을 올리세요. v${newest}에 새 관리자 할 일이 있었으면 그 버전 이름과 운영 반영 날짜로 ‘다음 버전’ 글을 새로 쓰고, README ‘${newest}에서 바뀐 것’ 제목도 확인합니다.`
     );
   return undefined;
 }

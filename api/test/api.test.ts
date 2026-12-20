@@ -15,11 +15,11 @@ import { KeyBook, OLD_CONNECTOR_BEFORE, TOUCH_EVERY_MS, isOldConnectorKey, keyCl
 keyClock.now = () => Date.UTC(2026, 11, 17, 3, 0);
 import { API_VERSION, Limiter, clientIp, createServer } from '../src/server';
 import { createHash } from 'crypto';
-import { OPS, TEACHER_KEY_OPS, WRITES_CLOSED, publicOps, choiceArgs, opAllowed, findOp, decodeFiles, formalNameHas, parseClass, pickHomeroom, pickStudents, reportMatrix, gridRows, UPLOAD_BODY_MAX, rosterFromLog, writableYears, checkWritableYear, ITEM_ID_RE, uploadChecks } from '../src/ops';
-import { OLD_CONNECTOR_KEYS, OLD_CONNECTOR_MINE, OLD_CONNECTOR_NAME, guideText, keyName, keysHtml, setupDoneHtml, setupHtml } from '../src/pages';
+import { OPS, TEACHER_KEY_OPS, WRITES_CLOSED, COURSE_SHARED_MSG, apiActivity, courseScope, publicOps, choiceArgs, opAllowed, findOp, decodeFiles, formalNameHas, parseClass, pickHomeroom, pickStudents, reportMatrix, gridRows, UPLOAD_BODY_MAX, rosterFromLog, writableYears, checkWritableYear, ITEM_ID_RE, uploadChecks } from '../src/ops';
+import { OLD_CONNECTOR_KEYS, OLD_CONNECTOR_MINE, OLD_CONNECTOR_NAME, connectHtml, guideText, keyName, keysHtml, setupDoneHtml, setupHtml } from '../src/pages';
 import { LOOKUP_LANES, classRoster } from '../src/classRoster';
 import type { ILogRow } from '../../src/webparts/reportSorter/services/activities';
-import { toolsOf } from '../src/mcp';
+import { MCP_INSTRUCTIONS, toolsOf } from '../src/mcp';
 import { FORBIDDEN_FIELDS, FORBIDDEN_OPS, POLICY_OPS, PRIVACY_POLICY_DATE, PRIVACY_POLICY_DOC, STUDENT_SAFE_FIELDS, peopleOf, policyAllows, privacyGuard } from '../src/privacyPolicy';
 import { existsSync, readFileSync } from 'fs';
 import { API_GRAPH_LIMITS, DATA_ERROR_TTL_MS, GENERIC_ERROR, READ_LATE_MSG, SETTINGS_CHECK_MS, buildCtx, dataTtl, deadlineTokens, featureOpen, forgetAppData, ICtx, needRoster, publicError, settingsMark, withOpDeadline } from '../src/context';
@@ -952,14 +952,14 @@ test('장치 코드(코드 로그인)는 꺼져 있음: 시작·확인 모두 41
 /** 가짜 훅으로 서버 하나 띄우기 */
 async function serve(
   hooks: NonNullable<Parameters<typeof createServer>[0]['hooks']>,
-  fn: (base: string, book: KeyBook, st: DirStore) => Promise<void>
+  fn: (base: string, book: KeyBook, st: DirStore, srv: ReturnType<typeof createServer>) => Promise<void>
 ): Promise<void> {
   const st = store();
   const key = tk();
   const srv = createServer({ store: st, tokenKey: key, auth: { tenantId: 't', clientId: 'c' }, hooks });
   await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
   try {
-    await fn(`http://127.0.0.1:${(srv.address() as AddressInfo).port}`, new KeyBook(st, key), st);
+    await fn(`http://127.0.0.1:${(srv.address() as AddressInfo).port}`, new KeyBook(st, key), st, srv);
   } finally {
     srv.close();
   }
@@ -1224,13 +1224,23 @@ test('내 키 보기·지우기: 로그인한 본인 키만(A-11·R1U)', async (
 test('같은 쓰기 다시 보내기: Idempotency-Key가 있을 때만 하나로, 다른 내용에 같은 키는 422, 504 뒤 다시 보내면 앞 결과(A-13·R2C-14)', async () => {
   let n = 0;
   let slow = 80;
+  // 40회차 R40C-1: 작업이 끝난 때를 시험이 알고 기다림(고정 대기만 두면 과정이 잠깐 멈출 때 작업 끝과 다음 요청이 겹쳐 흔들림)
+  let ended: Promise<void> = Promise.resolve();
+  /** 마지막 send-chat 작업이 끝나고 서버가 끝난 시각(r.at)을 적을 때까지 */
+  const afterEnd = async (): Promise<void> => {
+    await ended;
+    await new Promise((r) => setTimeout(r, 0));
+  };
   await serve(
     {
       runOp: async (_r, _h, op) => {
         if (op === 'send-chat') {
           n++;
           const mine = n;
+          let end!: () => void;
+          ended = new Promise<void>((r) => (end = r));
           await new Promise((r) => setTimeout(r, slow));
+          end();
           return { n: mine };
         }
         return { n };
@@ -1263,7 +1273,7 @@ test('같은 쓰기 다시 보내기: Idempotency-Key가 있을 때만 하나로
         const late = await j(post(`${base}/v1/ops/send-chat`, { to: ['c@x'], text: '늦음' }, key));
         assert.equal(late.status, 504);
         assert.equal(n, 4);
-        await new Promise((r) => setTimeout(r, 150));
+        await afterEnd();
         const again = await j(post(`${base}/v1/ops/send-chat`, { to: ['c@x'], text: '늦음' }, key));
         assert.equal(again.status, 200);
         assert.deepEqual(again.body.result, { n: 4 });
@@ -1274,11 +1284,13 @@ test('같은 쓰기 다시 보내기: Idempotency-Key가 있을 때만 하나로
         const late2 = await j(post(`${base}/v1/ops/send-chat`, { to: ['d@x'], text: '늦음2' }, key));
         assert.equal(late2.status, 504);
         assert.equal(n, 5);
-        await new Promise((r) => setTimeout(r, 250));
+        // 작업이 끝난 뒤 RS_LATE_KEEP_MS(40ms)보다 넉넉히 지나서 보냄. 끝난 때부터 재므로 과정이 멈춰도 사이가 줄지 않음
+        await afterEnd();
+        await new Promise((r) => setTimeout(r, 80));
         const fresh = await j(post(`${base}/v1/ops/send-chat`, { to: ['d@x'], text: '늦음2' }, key));
         assert.equal(fresh.status, 504, '새로 한 작업(한도 30ms)');
         assert.equal(n, 6, '끝난 지 오래된 같은 값은 새 작업');
-        await new Promise((r) => setTimeout(r, 150));
+        await afterEnd();
       } finally {
         if (saved === undefined) delete process.env.RS_OP_TIMEOUT_MS;
         else process.env.RS_OP_TIMEOUT_MS = saved;
@@ -2046,21 +2058,31 @@ test('진짜 작업 경로: 줄에서 기다리다 시간 한도를 넘긴 읽�
 
 test('같은 쓰기 다시 보내기: 답을 받기 전에 연결이 끊긴 요청도 다시 보내면 앞 결과를 한 번 받음(채팅이 두 번 가지 않게, R3C-5)', async () => {
   let n = 0;
+  let started!: () => void;
+  const running = new Promise<void>((r) => (started = r));
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
   await serve(
     {
       runOp: async (_r, _h, op) => {
         if (op === 'send-chat') {
           n++;
           const mine = n;
-          await new Promise((r) => setTimeout(r, 150));
+          started();
+          // 첫 작업은 시험이 풀 때 끝남(40회차 R40C-1: 시간이 아니라 '서버가 끊김을 안 뒤'로 순서를 정함)
+          if (mine === 1) await gate;
           return { n: mine };
         }
         return {};
       }
     },
-    async (base, book) => {
+    async (base, book, _st, srv) => {
       const { key } = await book.create({ role: 'teacher', email: 'me@x', name: '가상선생', refreshToken: 'rt' });
       const body = { to: ['a@x'], text: '안녕' };
+      // 서버가 첫 요청의 연결이 끊긴 것을 알아챘을 때(서버 자신의 'close' 처리는 이 뒤에 같은 차례로 돎)
+      let sawClose!: () => void;
+      const serverClosed = new Promise<void>((r) => (sawClose = r));
+      srv.once('request', (_req, res) => res.once('close', () => sawClose()));
       // 부르는 쪽(피클·Claude)의 시간 제한이 서버보다 짧아 먼저 끊음
       const ac = new AbortController();
       const first = fetch(`${base}/v1/ops/send-chat`, {
@@ -2069,10 +2091,18 @@ test('같은 쓰기 다시 보내기: 답을 받기 전에 연결이 끊긴 요�
         body: JSON.stringify(body),
         signal: ac.signal
       }).catch(() => undefined);
-      await new Promise((r) => setTimeout(r, 40));
+      await running;
       ac.abort();
       await first;
-      await new Promise((r) => setTimeout(r, 200));
+      let cap: NodeJS.Timeout | undefined;
+      await Promise.race([
+        serverClosed,
+        new Promise((_r, no) => (cap = setTimeout(() => no(new Error('서버가 끊긴 연결을 5초 안에 알아채지 못함')), 5000)))
+      ]).finally(() => clearTimeout(cap));
+      // 끊김 처리가 다 돈 뒤에 작업을 끝냄
+      await new Promise((r) => setImmediate(r));
+      release();
+      await new Promise((r) => setTimeout(r, 0));
       assert.equal(n, 1);
       const again = await j(post(`${base}/v1/ops/send-chat`, body, key));
       assert.equal(again.status, 200);
@@ -2627,22 +2657,194 @@ test('학생 찾기: 정식 이름은 전체·낱말 앞부분 3글자 이상만
   assert.equal(pickStudents(roster, ['다가상'], true)[0].num, 3);
 });
 
-test('my-class 답은 학년·반·번호만(이름·계정·정식 이름 없음, 2026-12-17)', async () => {
+// ── 38회차 R38C-2: 담임 반 학생이 통째로 나가는 세 작업을 가짜 자료로 실제로 불러 답에 이름·계정·파일 이름이 없는지 본다 ──
+// 이름·계정·파일 이름은 모두 지어낸 것. Graph는 부르지 않는다(가짜 graph: 참여기록 엑셀만 돌려주고 나머지는 없음)
+
+const R38_NAMES = /가상학생|나가상|다가상|MAPLE|TESTNAME|26_1010|senx0|가상학생 보고서|example\.invalid/;
+
+async function r38ClassCtx(): Promise<{ ctx: ICtx; data: Record<string, unknown> }> {
+  const s1 = { id: '10101', grade: 1, cls: 1, num: 1, name: '가상학생', formalName: 'MAPLE TESTNAME', email: '26_10101@x.kr', senAccount: 'senx01', courses: [] as unknown[] };
+  const s2 = { id: '10102', grade: 1, cls: 1, num: 2, name: '나가상', email: '26_10102@x.kr', courses: [] as unknown[] };
+  // 계정이 없는 학생: 학교 계정 찾기(가짜)가 계정을 붙여도 답에 나가면 안 됨
+  const s3 = { id: '10103', grade: 1, cls: 1, num: 3, name: '다가상', courses: [] as unknown[] };
+  const course = { key: 'k', grade: 1, block: 'A', section: 1, subject: '물리학', short: '물리', teacher: '가상담임', room: '101', course: '', remark: '', students: [s1, s2] };
+  s1.courses.push(course);
+  s2.courses.push(course);
+  const { createLogWorkbook } = await import('../../src/webparts/reportSorter/services/excelSplit');
+  // 참여기록: 1번은 보고서 냄(파일 이름에 학생 이름, 링크), 2번은 미제출 표시
+  const log = await createLogWorkbook('1-1 참여기록', [
+    ['10101', '가상학생', '탐구 보고서', '2026-12-01 09:00', '가상담임', '10101 가상학생 보고서.hwp', 'https://files.example.invalid/10101', '', '', '', ''],
+    ['10102', '나가상', '탐구 보고서', '2026-12-01 09:00', '가상담임', '', '', '', '', '', '미제출']
+  ]);
+  const data: Record<string, unknown> = {
+    settings: {},
+    me: { id: 'me', displayName: '가상담임', userPrincipalName: 't@x.kr' },
+    students: [s1, s2, s3],
+    homerooms: [{ grade: 1, cls: 1, teacherName: '가상담임' }],
+    settingsLoc: {},
+    driveId: 'd',
+    timetable: { courses: [course], students: [s1, s2, s3], byId: { '10101': s1, '10102': s2, '10103': s3 }, unmatchedRows: 0, emptyRows: 0, warnings: [] }
+  };
+  const graph = {
+    findStudentAccount: async (id: string) => (id === '10103' ? '26_10103@x.kr' : undefined),
+    getItemByPath: async (_d: string, path: string) => (/참여기록\.xlsx$/.test(path) ? { id: 'log', name: '참여기록.xlsx' } : undefined),
+    downloadItem: async () => log,
+    listChildren: async () => [],
+    call: async () => ({ value: [] })
+  };
   const ctx = {
     keyRole: 'teacher',
-    access: { admin: false, myClasses: [], myHomerooms: [] },
-    data: {
-      settings: {},
-      students: [
-        { grade: 1, cls: 1, num: 1, name: '가상학생', formalName: 'MAPLE TESTNAME', email: '26_10101@x.kr' },
-        { grade: 1, cls: 1, num: 2, name: '나가상', email: '26_10102@x.kr' }
-      ],
-      homerooms: []
-    }
+    access: { admin: false, myClasses: ['1-1'], myHomerooms: [{ grade: 1, cls: 1, teacherName: '가상담임' }] },
+    cfg: { rootFolder: 'R' },
+    graph,
+    data
   } as unknown as ICtx;
+  return { ctx, data };
+}
+
+function r38NoStudentInfo(label: string, out: unknown, data: Record<string, unknown>): void {
+  const text = JSON.stringify(out);
+  assert.doesNotMatch(text, R38_NAMES, `${label}: 학생 이름·계정·파일 이름·링크가 답에 있음`);
+  assert.doesNotMatch(text, /"(name|email|formalName|senAccount|acctFound|url|fileName)":"[^"]*(가상학생|나가상|다가상|@)/, label);
+  const g = privacyGuard(out, peopleOf(data as never));
+  assert.equal(g.removedFields + g.trimmedStudents + g.maskedText, 0, `${label}: 마지막 검사에서 고칠 것이 있음(지침에 어긋난 칸·글)`);
+}
+
+test('my-class 답은 학년·반·번호만: 실제로 불러 이름·계정·정식 이름이 없음(2026-12-17, 38회차 R38C-2)', async () => {
+  const { ctx, data } = await r38ClassCtx();
   assert.equal(findOp('students'), undefined);
   assert.doesNotMatch(findOp('my-class')!.summary, /formalName|email=/);
-  void ctx;
+  const out = await findOp('my-class')!.run(ctx, {});
+  const list = (Array.isArray(out) ? out : (out as { students: unknown[] }).students) as Record<string, unknown>[];
+  assert.deepEqual(list, [
+    { grade: 1, cls: 1, num: 1 },
+    { grade: 1, cls: 1, num: 2 },
+    { grade: 1, cls: 1, num: 3 }
+  ]);
+  r38NoStudentInfo('my-class', out, data);
+});
+
+test('class-reports 답은 활동마다 번호·파일 수만: 실제로 불러 학생 이름·파일 이름·링크가 없음(38회차 R38C-2)', async () => {
+  const { ctx, data } = await r38ClassCtx();
+  const out = (await findOp('class-reports')!.run(ctx, {})) as { class: string; students: number; activities: Record<string, unknown>[] };
+  assert.equal(out.class, '1-1');
+  assert.equal(out.activities.length, 1);
+  const a = out.activities[0];
+  assert.deepEqual([a.name, a.submitted, a.notSubmitted, a.noRecord, a.fileCount], ['탐구 보고서', [1], [2], [3], 1]);
+  assert.deepEqual(Object.keys(a).sort(), ['done', 'fileCount', 'name', 'noRecord', 'notSubmitted', 'submitted', 'teacher']);
+  r38NoStudentInfo('class-reports', out, data);
+  // apiActivity만 따로: 앱 표 모양(이름·파일 이름·링크 있음)을 번호·수로 줄임
+  const m = reportMatrix(data.students as never, [
+    { studentId: '10101', name: '가상학생', activity: '탐구', when: '', teacher: '', fileName: '10101 가상학생.hwp', url: 'https://files.example.invalid/1', description: '', areas: '', remark: '', status: '' }
+  ]);
+  assert.match(JSON.stringify(m.activities[0]), /가상학생/, '앱 표에는 이름이 있음(시험이 헛돌지 않게)');
+  r38NoStudentInfo('apiActivity', apiActivity(m.activities[0]), data);
+});
+
+test('class-teachers 답은 번호·학번만: 실제로 불러 선생님별·학생별 답에 학생 이름이 없고, 이름으로는 찾지 않음(38회차 R38C-2)', async () => {
+  const { ctx, data } = await r38ClassCtx();
+  const out = (await findOp('class-teachers')!.run(ctx, {})) as { teachers: { name: string; duties: { students: unknown }[] }[] };
+  const t = out.teachers.find((x) => x.name === '가상담임');
+  assert.ok(t, JSON.stringify(out));
+  assert.deepEqual(t!.duties[0].students, ['1번', '2번']);
+  r38NoStudentInfo('class-teachers', out, data);
+  const one = (await findOp('class-teachers')!.run(ctx, { student: '10101' })) as { student: unknown; courses: unknown[] };
+  assert.deepEqual(one.student, { num: 1, id: '10101' });
+  assert.equal(one.courses.length, 1);
+  r38NoStudentInfo('class-teachers student', one, data);
+  for (const who of ['가상학생', 'maple testname', '1번 가상학생']) {
+    await assert.rejects(() => findOp('class-teachers')!.run(ctx, { student: who }), (e: { status?: number; message?: string }) => e.status === 400 && !R38_NAMES.test(String(e.message)), who);
+  }
+  // 겹치거나 없는 번호의 오류 글에도 이름이 없음
+  await assert.rejects(() => findOp('class-teachers')!.run(ctx, { student: '9' }), (e: { status?: number; message?: string }) => e.status === 400 && !R38_NAMES.test(String(e.message)));
+  const twin = [
+    { grade: 1, cls: 1, num: 1, name: '가상학생' },
+    { grade: 1, cls: 1, num: 1, name: '나가상' }
+  ];
+  assert.throws(() => pickStudents(twin, ['1']), (e: { status?: number; message?: string }) => e.status === 409 && /1번/.test(String(e.message)) && !R38_NAMES.test(String(e.message)));
+});
+
+test('수업 조회 범위: 같은 이름 선생님 수업(교사 칸에 괄호 없는 같은 이름)은 내 수업으로 보지 않음(38회차 R38F-6·R38C-3)', async () => {
+  // 지어낸 이름: 나 = 가나다(국어), 같은 이름 선생님 가나다(수학)
+  const st = (id: string, cls: number) => ({ id, grade: 1, cls, num: 1, name: `학생${id}`, courses: [] as unknown[] });
+  const s1 = st('10101', 1);
+  const s2 = st('10201', 2);
+  const s3 = st('10301', 3);
+  const mk = (key: string, section: number, teacher: string, students: ReturnType<typeof st>[]) => {
+    const c = { key, grade: 1, block: 'A', section, subject: '국어', short: '국어', teacher, room: '', course: '', remark: '', students };
+    students.forEach((s) => s.courses.push(c));
+    return c;
+  };
+  const a = mk('a', 1, '가나다(국어)', [s1]);
+  const b = mk('b', 2, '가나다', [s2]);
+  const c = mk('c', 3, '가나다(수학)', [s3]);
+  const data = {
+    settings: {},
+    me: { id: 'me', displayName: '가나다(국어)', userPrincipalName: 'k@x.kr' },
+    students: [s1, s2, s3],
+    homerooms: [],
+    timetable: { courses: [a, b, c], students: [s1, s2, s3], byId: { '10101': s1, '10201': s2, '10301': s3 }, unmatchedRows: 0, emptyRows: 0, warnings: [] }
+  };
+  const ctx = { keyRole: 'teacher', access: { admin: false, myClasses: [], myHomerooms: [] }, data } as unknown as ICtx;
+  // 시험이 헛돌지 않게: B 칸은 보기용 판정으로 'shared'(같은 이름 묶음, 누구 것인지 모름)
+  const { mineOf, myTeacherName } = await import('../../src/webparts/reportSorter/services/names');
+  assert.equal(mineOf('가나다', myTeacherName(data as never)), 'shared');
+  const scope = courseScope(ctx);
+  assert.deepEqual([scope.course(a as never), scope.course(b as never), scope.course(c as never)], [true, false, false]);
+  const out = (await findOp('courses')!.run(ctx, { grade: 1, withStudents: true })) as { courses: { teacher: string; roster?: string[] }[]; note?: string };
+  assert.deepEqual(out.courses.map((x) => x.roster || null), [['10101'], null, null]);
+  assert.match(String(out.note), /같은 이름만 있어/);
+  const mine = (await findOp('courses')!.run(ctx, { mine: true, withStudents: true })) as { courses: { roster?: string[] }[] };
+  assert.deepEqual(mine.courses.map((x) => x.roster || null), [['10101'], null], '내 수업 목록에는 같은 이름 수업도 보이되 학생은 없음');
+  // 39회차 R39U-1: 같은 이름 수업 학생은 막되 까닭·푸는 방법을 알림(학번·이름은 글에 넣지 않음). 다른 선생님 수업 학생은 예전 글 그대로
+  await assert.rejects(
+    () => findOp('courses')!.run(ctx, { q: '10201' }),
+    (e: { status?: number; message?: string }) =>
+      e.status === 403 && e.message === COURSE_SHARED_MSG && /같은 이름/.test(e.message) && /이름\(과목\)/.test(e.message) && /적고, 그 이름이 내 계정에 연결돼 있으면/.test(e.message) && /계정 연결만으로는 보이지 않습니다/.test(e.message) && !/연결하면 보입니다/.test(e.message) && !/10201|학생10201/.test(e.message)
+  );
+  await assert.rejects(
+    () => findOp('courses')!.run(ctx, { q: '10301' }),
+    (e: { status?: number; message?: string }) => e.status === 403 && /내 담임 반 학생이나 내가 가르치는 수업 학생만/.test(String(e.message)) && !/같은 이름/.test(String(e.message))
+  );
+  assert.match(String(out.note), /이름\(과목\)/);
+  assert.doesNotMatch(String(out.note), /연결하면 보입니다/);
+  assert.equal(((await findOp('courses')!.run(ctx, { q: '10101' })) as { found: number }).found, 1);
+  // 40회차 R40U-1·R40F-1: 글이 약속하는 대로인지. 계정 연결만으로는 괄호 없는 칸(B)이 풀리지 않고(같은 403·같은 글),
+  // 괄호 칸(A)은 표시 이름에 괄호가 없는 나(누구인지 모름)도 연결하면 보임
+  const linked = (displayName: string, link: boolean): ICtx =>
+    ({
+      ...ctx,
+      data: {
+        ...data,
+        me: { ...data.me, displayName },
+        settings: link ? { homonyms: [{ name: '가나다(국어)', email: 'k@x.kr' }] } : {}
+      }
+    }) as unknown as ICtx;
+  await assert.rejects(
+    () => findOp('courses')!.run(linked('가나다(국어)', true), { q: '10201' }),
+    (e: { status?: number; message?: string }) => e.status === 403 && e.message === COURSE_SHARED_MSG
+  );
+  await assert.rejects(
+    () => findOp('courses')!.run(linked('가나다', true), { q: '10201' }),
+    (e: { status?: number; message?: string }) => e.status === 403 && e.message === COURSE_SHARED_MSG
+  );
+  await assert.rejects(() => findOp('courses')!.run(linked('가나다', false), { q: '10101' }), (e: { status?: number }) => e.status === 403);
+  assert.equal(((await findOp('courses')!.run(linked('가나다', true), { q: '10101' })) as { found: number }).found, 1);
+  // 관리자용 키 + 앱 관리자는 그대로 전체
+  const admin = { ...ctx, keyRole: 'admin', access: { ...ctx.access, admin: true } } as unknown as ICtx;
+  assert.equal(((await findOp('courses')!.run(admin, { q: '10201' })) as { found: number }).found, 1);
+});
+
+test('커넥터·키 화면 글이 닫힌 쓰기와 키 기간대로(38회차 R38U-3)', () => {
+  assert.doesNotMatch(MCP_INSTRUCTIONS, /사용자 확인 뒤에만 부르세요|회람 확인/);
+  assert.match(MCP_INSTRUCTIONS, /읽기 도구만/);
+  const page = connectHtml(false, { pendingId: 'p', name: '가상선생', email: 't@x.kr' });
+  assert.doesNotMatch(page, /채팅 보내기·예약·투표처럼 바꾸거나 보내는 일은/);
+  assert.match(page, /읽기만 합니다/);
+  assert.match(page, /2월 마지막 날/);
+  assert.doesNotMatch(findOp('room-mine')!.summary, /room-cancel/);
+  // 새 키 상자: 지금(시험 시계 2026-12-17) 만든 키의 마지막 날
+  assert.match(setupDoneHtml(false, { key: 'rst_x' }), /2027-02-28\)까지 쓸 수 있습니다/);
 });
 
 test('보고서 올리기: 이름이 약하게 맞은 파일은 미리보기에 check로 알리고, confirm에 적은 것만 올림(12회차 R12C-11·R11C-8)', async () => {
