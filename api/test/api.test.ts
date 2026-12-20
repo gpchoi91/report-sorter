@@ -15,7 +15,7 @@ import { KeyBook, OLD_CONNECTOR_BEFORE, TOUCH_EVERY_MS, isOldConnectorKey, keyCl
 keyClock.now = () => Date.UTC(2026, 11, 17, 3, 0);
 import { API_VERSION, Limiter, clientIp, createServer } from '../src/server';
 import { createHash } from 'crypto';
-import { OPS, TEACHER_KEY_OPS, WRITES_CLOSED, publicOps, choiceArgs, opAllowed, findOp, decodeFiles, formalNameHas, parseClass, pickHomeroom, pickStudents, reportMatrix, gridRows, UPLOAD_BODY_MAX, rosterFromLog, writableYears, checkWritableYear, ITEM_ID_RE, LIST_LIMIT_MAX, uploadChecks } from '../src/ops';
+import { OPS, TEACHER_KEY_OPS, WRITES_CLOSED, publicOps, choiceArgs, opAllowed, findOp, decodeFiles, formalNameHas, parseClass, pickHomeroom, pickStudents, reportMatrix, gridRows, UPLOAD_BODY_MAX, rosterFromLog, writableYears, checkWritableYear, ITEM_ID_RE, uploadChecks } from '../src/ops';
 import { OLD_CONNECTOR_KEYS, OLD_CONNECTOR_MINE, OLD_CONNECTOR_NAME, guideText, keyName, keysHtml, setupDoneHtml, setupHtml } from '../src/pages';
 import { LOOKUP_LANES, classRoster } from '../src/classRoster';
 import type { ILogRow } from '../../src/webparts/reportSorter/services/activities';
@@ -150,9 +150,16 @@ test('권한: 앱에서 안 열린 기능은 API로도 안 열림', () => {
 
 test('개인정보 줄이기(2026-12-17): 학생 찾기·채팅 읽기·비밀번호 바꾸기는 없고, 쓰기 작업은 키 종류와 상관없이 닫힘', () => {
   for (const n of ['students', 'chats-recent', 'chat-messages', 'class-password-reset']) assert.equal(findOp(n), undefined, n);
+  // 관리자 요청으로 뺌: 세특 부탁(전출·전학 여부)·회람(본문)
+  for (const n of ['class-setuk-asks', 'class-setuk-ask-delete', 'setuk-asks-mine', 'setuk-ask-done', 'circulars', 'circular-confirm']) {
+    assert.equal(findOp(n), undefined, n);
+    assert.ok(TEACHER_KEY_OPS.indexOf(n) < 0, n);
+    assert.doesNotMatch(guideText('https://x'), new RegExp(`- ${n}:`), n);
+  }
+  assert.ok(!toolsOf(OPS as never).some((t) => /setuk|circular/.test(String(t.name))), '커넥터 도구에도 없음');
   const all = { chat: { mode: 'all' }, rooms: { mode: 'all' }, upload: { mode: 'all' }, training: { mode: 'all' }, myclass: { mode: 'all' }, circular: { mode: 'all' }, poll: { mode: 'all' } };
   const writes = OPS.filter((o) => o.write && o.name.indexOf('admin-') !== 0);
-  assert.ok(writes.length >= 9, String(writes.length));
+  assert.ok(writes.length >= 6, String(writes.length));
   for (const op of writes) {
     for (const ctx of [fakeCtx('teacher', true, all), fakeCtx('admin', true, all)]) {
       const r = opAllowed(ctx, op);
@@ -197,7 +204,7 @@ test('새 작업은 지침 허용 목록에 넣기 전에는 어느 키로도 �
 test('작업 이름이 겹치지 않고, 쓰기 작업은 표시됨', () => {
   const names = OPS.map((o) => o.name);
   assert.equal(new Set(names).size, names.length);
-  for (const n of ['send-chat', 'poll-vote', 'circular-confirm', 'room-book', 'room-cancel', 'admin-key-revoke']) assert.equal(findOp(n)!.write, true, n);
+  for (const n of ['send-chat', 'poll-vote', 'room-book', 'room-cancel', 'admin-key-revoke']) assert.equal(findOp(n)!.write, true, n);
 });
 
 test('학생 사진은 API 작업·MCP 도구로 열지 않음', () => {
@@ -497,13 +504,9 @@ test('서버: 비밀번호는 주소에 못 넣음, 파일 받는 작업만 큰 
   });
 });
 
-test('우리 반 수강·선생님, 세특 부탁 등: 선생님용 키에도 엶, 세특 부탁 지우기만 관리자용 키(2026-12-13)', () => {
+test('우리 반 수강·선생님 등: 선생님용 키에도 엶(2026-12-13, 세특 부탁은 2026-12-17에 뺌)', () => {
   const want: [string, string | undefined, boolean][] = [
     ['class-teachers', 'myclass', false],
-    ['class-setuk-asks', 'myclass', false],
-    ['class-setuk-ask-delete', 'myclass', true],
-    ['setuk-asks-mine', undefined, false],
-    ['setuk-ask-done', undefined, true],
     ['course-overview', 'lookup', false],
     ['duty-roster', 'duty', false],
     ['room-mine', 'rooms', false]
@@ -740,6 +743,44 @@ test('수업·분반 조회: 학생은 학번만, 이름으로는 찾지 않음(
   assert.deepEqual(JSON.parse(JSON.stringify(await findOp('courses')!.run(ctx, { q: '1-1-2' }))).students.map((s: { id: string }) => s.id), ['10102']);
   await assert.rejects(() => findOp('courses')!.run(ctx, { q: '가상학생01' }), (e: Error & { status?: number }) => e.status === 400 && /이름으로는 찾지 않습니다/.test(e.message));
   assert.doesNotMatch(findOp('courses')!.summary, /email|senAccount/);
+});
+
+test('수업 조회: 선생님은 내 담임 반·내 수업 학생만, 다른 수업은 학생 수만(관리자용 키+관리자는 전체, 2026-12-17)', async () => {
+  // 이름·계정은 모두 지어낸 것
+  const mk = (id: string, grade: number, cls: number, num: number) => ({ id, grade, cls, num, name: `가상${id}`, email: `${id}@x.kr`, courses: [] as unknown[] });
+  const a1 = mk('10101', 1, 1, 1); // 내 수업
+  const b1 = mk('10201', 1, 2, 1); // 남의 수업, 내 담임 반 아님
+  const c1 = mk('10301', 1, 3, 1); // 남의 수업, 내 담임 반(1-3)
+  const mineC = { key: 'm', grade: 1, block: 'A', section: 1, subject: '물리학', short: '물리', teacher: '가상선생', room: '101', course: '', remark: '', students: [a1] };
+  const otherC = { key: 'o', grade: 1, block: 'B', section: 1, subject: '화학', short: '화학', teacher: '다른선생', room: '102', course: '', remark: '', students: [b1, c1] };
+  a1.courses.push(mineC);
+  b1.courses.push(otherC);
+  c1.courses.push(otherC);
+  const data = {
+    settings: {},
+    me: { displayName: '가상선생', userPrincipalName: 't@x.kr' },
+    students: [a1, b1, c1],
+    homerooms: [],
+    timetable: { courses: [mineC, otherC], students: [a1, b1, c1], byId: { '10101': a1, '10201': b1, '10301': c1 }, unmatchedRows: 0, emptyRows: 0, warnings: [] }
+  };
+  const teacher = { keyRole: 'teacher', access: { admin: true, myClasses: [{ grade: 1, cls: 3 }], myHomerooms: [{ grade: 1, cls: 3 }] }, data } as unknown as ICtx;
+  const op = findOp('courses')!;
+  assert.equal(((await op.run(teacher, { q: '10101' })) as { found: number }).found, 1, '내 수업 학생');
+  assert.equal(((await op.run(teacher, { q: '1-3-1' })) as { found: number }).found, 1, '내 담임 반 학생');
+  await assert.rejects(() => op.run(teacher, { q: '10201' }), (e: Error & { status?: number }) => e.status === 403 && /내 담임 반 학생이나 내가 가르치는 수업 학생만/.test(e.message));
+  const g = (await op.run(teacher, { grade: 1, withStudents: true })) as { courses: { subject: string; roster?: string[]; students: number }[]; note?: string };
+  assert.deepEqual(g.courses.find((c) => c.subject === '물리학')!.roster, ['10101']);
+  const other = g.courses.find((c) => c.subject === '화학')!;
+  assert.equal(other.roster, undefined, '남의 수업 학번 명단은 안 나옴');
+  assert.equal(other.students, 2, '학생 수는 나옴');
+  assert.match(String(g.note), /내가 가르치는 수업만/);
+  // 관리자용 키로 부른 앱 관리자는 전체
+  const admin = { ...teacher, keyRole: 'admin' } as unknown as ICtx;
+  assert.equal(((await op.run(admin, { q: '10201' })) as { found: number }).found, 1);
+  assert.deepEqual(((await op.run(admin, { grade: 1, withStudents: true })) as { courses: { subject: string; roster?: string[] }[] }).courses.find((c) => c.subject === '화학')!.roster, ['10201', '10301']);
+  // 관리자용 키여도 앱 관리자가 아니면 선생님과 같음
+  const notAdmin = { ...admin, access: { ...teacher.access, admin: false } } as unknown as ICtx;
+  await assert.rejects(() => op.run(notAdmin, { q: '10201' }), (e: Error & { status?: number }) => e.status === 403);
 });
 
 // ── 1회차 고침(A-1·A-3·A-4·A-5·M-1·M-2) ──
@@ -1668,32 +1709,10 @@ test('투표 보기가 없으면 이상한 범위 안내 대신 까닭(R2C-19)',
   assert.throws(() => choiceArgs({ c: [0] }, 'c', 0, false), failsWith(409, /보기가 없습니다/));
 });
 
-test('회람·투표 id 모양 확인과 목록 개수 한도(M-37)', async () => {
+test('투표 id 모양 확인(M-37, 회람은 2026-12-17에 API에서 뺌)', async () => {
   assert.ok(ITEM_ID_RE.test('20261214-093005-kim.a-x7k'));
   for (const bad of ['../설정', '20261214-093005-a/../../b', 'x', '20261214-093005-..', '20261214-093005-a%2F'])
     await assert.rejects(runOp('poll-vote', driveCtx(new FakeDrive()), { id: bad, choices: [0] }), failsWith(400, /id 모양이 아닙니다/), bad);
-  await assert.rejects(runOp('circular-confirm', driveCtx(new FakeDrive()), { id: '../../권한' }), failsWith(400));
-  const d = new FakeDrive();
-  for (let i = 0; i < 70; i++) {
-    const id = `20261${String(100 + i).slice(1)}-090000-kim`;
-    d.put(`S/회람/${id}/회람.json`, { id, title: `t${i}`, body: '', by: '김', byEmail: 'kim@x.kr', at: '', to: [{ name: '나', email: 'me@x.kr' }], files: [] });
-  }
-  assert.equal(((await runOp('circulars', driveCtx(d), { limit: 1000 })) as unknown[]).length, LIST_LIMIT_MAX);
-  assert.equal(((await runOp('circulars', driveCtx(d), {})) as unknown[]).length, 20);
-});
-
-test('회람 목록: 남의 회람이 많아도 나에게 온·내가 보낸 회람을 찾음(circulars, M-10)', async () => {
-  const d = new FakeDrive();
-  const circ = (id: string, to: string, byEmail = 'kim@x.kr'): void =>
-    d.put(`S/회람/${id}/회람.json`, { id, title: id, body: '', by: '김', byEmail, at: '', to: [{ name: to, email: to }], files: [] });
-  for (let i = 0; i < 30; i++) circ(`20261214-1000${String(i).padStart(2, '0')}-kim`, 'other@x.kr');
-  circ('20261201-090000-kim', 'me@x.kr');
-  circ('20261130-090000-me', 'other@x.kr', 'me@x.kr');
-  d.put('S/회람/20261201-090000-kim/확인 me@x.kr.json', { email: 'me@x.kr', at: '' });
-  const r = (await runOp('circulars', driveCtx(d), { limit: 5 })) as { id: string; sentByMe: boolean; confirmedByMe: boolean }[];
-  assert.deepEqual(r.map((x) => x.id), ['20261201-090000-kim', '20261130-090000-me']);
-  assert.equal(r[0].confirmedByMe, true);
-  assert.equal(r[1].sentByMe, true);
 });
 
 test('투표 목록: 남의 투표가 많아도 내 것을 찾고, 내 응답·결과(볼 수 있을 때만)를 채움(polls, M-6·M-10)', async () => {

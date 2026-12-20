@@ -13,11 +13,14 @@
 - `students`: 전체 학생 찾기, 학생 MS 계정·센스쿨 계정 보기
 - `chats-recent`, `chat-messages`: 선생님 채팅 목록·내용 읽기
 - `class-password-reset`: 학생 비밀번호 바꾸기
+- `class-setuk-asks`, `class-setuk-ask-delete`, `setuk-asks-mine`, `setuk-ask-done`: 세특 부탁(전출·전학 여부가 드러남). 2.4.5에서 뺌
+- `circulars`, `circular-confirm`: 회람(본문이 그대로 나감). 2.4.5에서 뺌
 
 ## 2. 학생은 학년·반·번호만
 
 - API 답에 학생 이름(정식 이름 포함), MS 계정, 센스쿨 계정, 비밀번호를 넣지 않습니다.
 - 학생은 학년·반·번호나 학번(예: 10101)으로만 보여 주고, 학번·학년-반-번호로만 찾습니다. 이름으로는 찾지 않습니다.
+- 선생님용 키로는 내 담임 반 학생과 내가 가르치는 수업 학생만 찾고, 학번 명단도 내가 가르치는 수업만 보여 줍니다(`courses`). 관리자용 키로 부른 앱 관리자만 전체를 봅니다.
 - 어느 깊이에서든 나가면 안 되는 칸 이름: `password`, `newPassword`, `tempPassword`, `initialPassword`, `senAccount`, `msAccount`, `formalName`, `studentName`, `studentNames`, `acctFound`.
 
 ## 3. 쓰기 작업은 닫아 둠
@@ -44,7 +47,6 @@ API 키는 만든 학년도의 끝(2월 마지막 날)까지만 쓸 수 있습�
 | `duties` | 읽기 | 없음 | 예 |
 | `duty-roster` | 읽기 | 없음 | 예 |
 | `weekly-plan` | 읽기 | 없음 | 예 |
-| `circulars` | 읽기 | 없음 | 예 |
 | `polls` | 읽기 | 없음 | 예 |
 | `trainings` | 읽기 | 없음 | 예 |
 | `rooms` | 읽기 | 없음 | 예 |
@@ -54,16 +56,11 @@ API 키는 만든 학년도의 끝(2월 마지막 날)까지만 쓸 수 있습�
 | `class-reports` | 읽기 | 학년·반·번호·학번만 | 예 |
 | `class-teachers` | 읽기 | 학년·반·번호·학번만 | 예 |
 | `course-overview` | 읽기 | 학생 수만 | 예 |
-| `class-setuk-asks` | 읽기 | 학년·반·번호·학번만 | 예 |
-| `setuk-asks-mine` | 읽기 | 학년·반·번호·학번만 | 예 |
 | `courses` | 읽기 | 학년·반·번호·학번만 | 예 |
 | `send-chat` | 쓰기(닫힘) | 없음 | 아니요 |
-| `circular-confirm` | 쓰기(닫힘) | 없음 | 아니요 |
 | `poll-vote` | 쓰기(닫힘) | 없음 | 아니요 |
 | `room-book` | 쓰기(닫힘) | 없음 | 아니요 |
 | `room-cancel` | 쓰기(닫힘) | 없음 | 아니요 |
-| `class-setuk-ask-delete` | 쓰기(닫힘) | 학년·반·번호·학번만 | 아니요 |
-| `setuk-ask-done` | 쓰기(닫힘) | 학년·반·번호·학번만 | 아니요 |
 | `report-upload` | 쓰기(닫힘) | 학생 보고서 파일(쓰기) | 아니요 |
 | `training-submit` | 쓰기(닫힘) | 없음 | 아니요 |
 | `admin-settings` | 관리 | 없음 | 아니요 |

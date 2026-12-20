@@ -240,8 +240,8 @@ jobs:
           call "timetable?name=1-4" "200 404"
           call "courses?mine=true" "200 403 404"
           call trainings "200 403"
-          # 개인정보 줄이기(2026-12-17): 학생 찾기·채팅 읽기·비밀번호 바꾸기는 없는 작업(404), 쓰기 작업은 닫힘(403, 본문이 없어 보내지도 않음)
-          for gone in students chat-messages chats-recent class-password-reset; do
+          # 개인정보 줄이기(2026-12-17): 학생 찾기·채팅 읽기·비밀번호 바꾸기·세특 부탁·회람은 없는 작업(404), 쓰기 작업은 닫힘(403, 본문이 없어 보내지도 않음)
+          for gone in students chat-messages chats-recent class-password-reset class-setuk-asks setuk-asks-mine circulars; do
             c=$(curl -sS -m 30 -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $KEY" "$API_URL/v1/ops/$gone")
             echo "$gone(뺀 작업) → $c"
             [ "$c" = 404 ] || fail=1
@@ -250,10 +250,8 @@ jobs:
           echo "send-chat(닫힌 쓰기 작업) → $w"
           [ "$w" = 403 ] || fail=1
           curl -sS -m 60 -H "Authorization: Bearer $KEY" "$API_URL/v1/ops" | node -e 'let t="";process.stdin.on("data",d=>t+=d).on("end",()=>{const n=JSON.parse(t).result.map(o=>o.name);const bad=["students","chat-messages","chats-recent","class-password-reset","send-chat","room-book","report-upload"].filter(x=>n.includes(x));if(bad.length){console.log("::error::목록에 빼거나 닫은 작업이 남아 있음: "+bad.join(", "));process.exit(1)}console.log("뺀 작업·닫은 쓰기 작업이 목록에 없음")})' || fail=1
-          # 우리 반 수강·선생님, 세특 부탁, 한눈에 보기, 당번표, 내 예약(2026-12-13): 두 키 모두 읽기(내용은 찍지 않음)
+          # 우리 반 수강·선생님, 한눈에 보기, 당번표, 내 예약(2026-12-13): 두 키 모두 읽기(내용은 찍지 않음). 세특 부탁·회람은 2026-12-17에 뺌(위 404 확인)
           call class-teachers "200 403 404 409"
-          call class-setuk-asks "200 403 404 409"
-          call setuk-asks-mine
           call "course-overview?grade=2" "200 403 404"
           call duty-roster "200 403"
           call room-mine "200 403"

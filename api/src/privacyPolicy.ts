@@ -2,7 +2,8 @@
  * 편의 기능 API 개인정보 지침을 코드로 지키는 곳(지침 글: docs/api-privacy-policy.md).
  *
  * 2026-12-17 관리자(최기쁨 선생님) 결정: API 키(피클·Claude 커넥터)로는 학생 개인정보가 드나들지 않게 한다.
- *  - 다시 만들지 않는 작업: 학생 MS·센스쿨 계정, 전체 학생 찾기, 선생님 채팅 읽기, 학생 비밀번호 바꾸기
+ *  - 다시 만들지 않는 작업: 학생 MS·센스쿨 계정, 전체 학생 찾기, 선생님 채팅 읽기, 학생 비밀번호 바꾸기, 세특 부탁, 회람
+ *  - 수업 조회(courses)는 선생님용 키로 내 담임 반·내 수업 학생만(2.4.5)
  *  - 학생은 학년·반·번호·학번만(이름·계정·비밀번호 없음)
  *  - 쓰기 작업은 앱 화면에서 선생님이 승인하는 단계가 생길 때까지 닫음(ops.ts WRITES_CLOSED)
  *  - 키는 만든 학년도 끝(2월 마지막 날)까지만(keys.ts keyExpired)
@@ -17,7 +18,19 @@ export const PRIVACY_POLICY_DOC = 'docs/api-privacy-policy.md';
 export const PRIVACY_POLICY_DATE = '2026-12-17';
 
 /** 다시 만들지 않는 작업(이름을 바꿔 다시 만들어도 지침 위반) */
-export const FORBIDDEN_OPS = ['students', 'chats-recent', 'chat-messages', 'class-password-reset'];
+export const FORBIDDEN_OPS = [
+  'students',
+  'chats-recent',
+  'chat-messages',
+  'class-password-reset',
+  // 2026-12-17 관리자 요청으로 뺌(2.4.5): 세특 부탁(전출·전학 여부)·회람(본문)
+  'class-setuk-asks',
+  'class-setuk-ask-delete',
+  'setuk-asks-mine',
+  'setuk-ask-done',
+  'circulars',
+  'circular-confirm'
+];
 
 /**
  * 학생 정보를 어떻게 다루는지.
@@ -47,7 +60,6 @@ export const POLICY_OPS: { [name: string]: IPolicyOp } = {
   duties: { student: 'none', teacherKey: true },
   'duty-roster': { student: 'none', teacherKey: true },
   'weekly-plan': { student: 'none', teacherKey: true },
-  circulars: { student: 'none', teacherKey: true },
   polls: { student: 'none', teacherKey: true },
   trainings: { student: 'none', teacherKey: true },
   rooms: { student: 'none', teacherKey: true },
@@ -58,17 +70,12 @@ export const POLICY_OPS: { [name: string]: IPolicyOp } = {
   'class-reports': { student: 'numbers', teacherKey: true },
   'class-teachers': { student: 'numbers', teacherKey: true },
   'course-overview': { student: 'counts', teacherKey: true },
-  'class-setuk-asks': { student: 'numbers', teacherKey: true },
-  'setuk-asks-mine': { student: 'numbers', teacherKey: true },
   courses: { student: 'numbers', teacherKey: true },
   // 쓰기 작업: 승인 단계가 생길 때까지 닫힘(WRITES_CLOSED). 선생님용 키로 열지 않음
   'send-chat': { student: 'none', teacherKey: false },
-  'circular-confirm': { student: 'none', teacherKey: false },
   'poll-vote': { student: 'none', teacherKey: false },
   'room-book': { student: 'none', teacherKey: false },
   'room-cancel': { student: 'none', teacherKey: false },
-  'class-setuk-ask-delete': { student: 'numbers', teacherKey: false },
-  'setuk-ask-done': { student: 'numbers', teacherKey: false },
   'report-upload': { student: 'files', teacherKey: false },
   'training-submit': { student: 'none', teacherKey: false },
   // 관리자용 키 전용(키 관리·설정·기록)
