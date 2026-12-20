@@ -707,7 +707,12 @@ describe('40회차 R40F-2 운영 배포: 멈추는 것은 지금 main이 지침�
   });
   // 41회차 R41U-1: 웹만 다시 올린 실행 요약이 실제 상태대로(같은 버전이면 '웹과 API 버전이 다르니' 없음, 같은 뜻 한 번, ② API 확인 없음)
   const DIFF = '웹과 API 버전이 다르니';
-  const NO_API_STEP2 = '② 이 워크플로(이번 실행은 API 서버(피클 연결)를 부르지 않음(rs-api 승인 요청이 오면 거절)';
+  const NO_API_STEP2 = '② 이 워크플로(이번 실행은 API 서버(피클 연결)를 부르지 않음(이 실행 뒤 rs-api 승인 요청이 오면 이 실행이 시작한 것이 아니니 거절. 새로 시작한 운영 배포의 승인은 그 실행 요약대로 함)';
+  // 42회차 R42U-1: 되돌린 상태에서 웹만 다시 올리면 웹·API 버전이 같을 수도 있어 '다를 수 있으니', 지금 운영 API도 대개 지침을 안 지키니 되도록 빨리
+  const MAY_DIFF = '웹과 API 버전이 다를 수 있으니';
+  const LIVE_OLD = '지금 운영 API도 대개 이 버전이거나 그 전 버전이라 더 엄해진 지침을 아직 지키지 않습니다';
+  const WHY = '까닭은 위 확인 결과입니다(대개 지금 main 지침이 이 버전보다 더 엄해져서 생김)';
+  const WEB_ONLY_REDEPLOY_TAIL = '이번처럼 웹만 다시 올린 다시 올리기는 운영 기록·API가 그대로이고 웹도 멈추면 지금 운영 그대로이니 되돌리지 않고';
   const count = (text: string, w: string): number => text.split(w).length - 1;
   itRun('41회차: 다시 올리기·지금 운영 버전 다시 올리기(되돌린 상태 아님)는 웹·API가 같은 버전이라고 찍고, ② API 실행 확인 대신 승인 거절', () => {
     const a = history();
@@ -725,6 +730,8 @@ describe('40회차 R40F-2 운영 배포: 멈추는 것은 지금 main이 지침�
     expect(count(r.sum, 'API(피클·Claude 연결)는 지금 운영 그대로')).toBe(1);
     expect(r.sum).not.toContain('지금 운영 API 그대로');
     expect(r.sum).toContain(NO_API_STEP2);
+    expect(r.sum).toContain(WEB_ONLY_REDEPLOY_TAIL);
+    expect(r.sum).toContain('새로 시작한 운영 배포의 승인은 그 실행 요약대로 함');
     expect(r.sum).not.toContain('② 이 워크플로(rs-api 승인 뒤');
     expect(r.out).toContain('::warning::API 서버는 v2.4.7(으)로 다시 올리지 않았습니다(개인정보 지침)');
     expect(r.out).not.toContain('웹만 v2.4.7(으)로 바꿨습니다');
@@ -746,9 +753,16 @@ describe('40회차 R40F-2 운영 배포: 멈추는 것은 지금 main이 지침�
     const r = release(a.dir, 'v2.4.7');
     expect(r.mode).toBe('redeploy');
     webOnly(r);
-    expect(r.sum).toContain(DIFF);
-    expect(r.sum).toContain('까닭은 지금 main 지침이 이 버전보다 더 엄해졌기 때문입니다');
+    expect(r.sum).not.toContain(DIFF);
+    expect(r.sum).toContain(MAY_DIFF);
+    expect(r.sum).toContain(WHY);
+    expect(r.sum).not.toContain('까닭은 지금 main 지침이 이 버전보다 더 엄해졌기 때문입니다');
+    expect(r.sum).toContain(LIVE_OLD);
+    expect(r.sum).toContain('되도록 빨리 버전 칸을 비우고, 버전 숫자를 올린 지금 main을 올리면 API도 올라갑니다');
+    expect(r.out).toContain('지금 운영 API도 대개 더 엄해진 지침을 아직 지키지 않으니 되도록 빨리');
     expect(r.sum).toContain(NO_API_STEP2);
+    // 되돌린 상태의 다시 올리기는 운영 기록이 바뀌므로 '되돌리지 않고' 꼬리 없음(예전 되돌리기 안내 그대로)
+    expect(r.sum).not.toContain(WEB_ONLY_REDEPLOY_TAIL);
     // 되돌린 것 다시 올리기(운영 v2.4.6을 v2.4.5로 되돌린 뒤 v2.4.6, main 2.4.7)
     const b = history();
     setDeploy(b.dir, [['v2.4.3', b.shas[0]], ['v2.4.6', b.shas[2]], ['v2.4.5', b.shas[1]]], ['v2.4.5', b.shas[1]]);
@@ -756,8 +770,12 @@ describe('40회차 R40F-2 운영 배포: 멈추는 것은 지금 main이 지침�
     const t = release(b.dir, 'v2.4.6');
     expect(t.mode).toBe('restore');
     webOnly(t);
-    expect(t.sum).toContain(DIFF);
-    expect(t.sum).toContain('까닭은 지금 main 지침이 이 버전보다 더 엄해졌기 때문입니다');
+    expect(t.sum).not.toContain(DIFF);
+    expect(t.sum).toContain(MAY_DIFF);
+    expect(t.sum).toContain(WHY);
+    // 지침 전 v2.4.5로 웹만 되돌렸으니 지금 운영 API는 걸린 v2.4.6 그대로: 지금 운영 API도 지침을 안 지킨다고 알림
+    expect(t.sum).toContain(LIVE_OLD);
+    expect(t.sum).toContain('되도록 빨리');
   });
   itRun('41회차: 되돌린 운영 그대로 다시 올리기는 까닭을 맞게(지침 전 버전이면 지침 전, 아니면 되돌린 상태를 끝낼 때 맞춰짐)', () => {
     // 지침 전 버전(v2.4.5)으로 되돌린 운영을 그대로 다시 올림: main 지침은 그대로
@@ -767,7 +785,10 @@ describe('40회차 R40F-2 운영 배포: 멈추는 것은 지금 main이 지침�
     expect(r.mode).toBe('same');
     expect(r.calls).not.toContain('api.yml');
     expect(r.sum).toContain('- ⚠️ **API 서버는 v2.4.5(으)로 다시 올리지 않았습니다(개인정보 지침).**');
-    expect(r.sum).toContain('올릴 버전(v2.4.5)이 개인정보 지침 전 버전이라');
+    expect(r.sum).toContain('올릴 버전(v2.4.5)이 개인정보 지침 전 버전이라 API(피클·Claude 연결)는 지금 운영 그대로');
+    expect(r.sum).toContain('확인 결과: ');
+    expect(r.sum).not.toContain('지침 전 버전이라(');
+    expect(r.sum).not.toContain(LIVE_OLD);
     expect(r.sum).not.toContain('지금 main 지침이 이 버전보다');
     expect(r.sum).not.toContain(HOW);
     expect(r.sum).toContain(DIFF);
@@ -780,9 +801,12 @@ describe('40회차 R40F-2 운영 배포: 멈추는 것은 지금 main이 지침�
     const s2 = release(b.dir, 'v2.4.6');
     expect(s2.mode).toBe('same');
     expect(s2.calls).not.toContain('api.yml');
-    expect(s2.sum).toContain(DIFF);
-    expect(s2.sum).toContain('까닭은 지금 main 지침이 이 버전보다 더 엄해졌기 때문입니다');
-    expect(s2.sum).toContain('되돌린 상태를 끝낼 때');
+    expect(s2.sum).not.toContain(DIFF);
+    expect(s2.sum).toContain(MAY_DIFF);
+    expect(s2.sum).toContain(WHY);
+    expect(s2.sum).toContain(LIVE_OLD);
+    expect(s2.sum).toContain('되돌린 까닭이 풀리는 대로 되도록 빨리 되돌린 상태를 끝냅니다');
+    expect(s2.sum).not.toContain('되돌린 상태를 끝낼 때');
     expect(s2.sum).not.toContain(HOW);
   });
   itRun("41회차: 'API 서버는 그대로 두기'를 켠 지금 main 올리기는 ②에 Run workflow로 새로 시작한 실행만 승인", () => {
