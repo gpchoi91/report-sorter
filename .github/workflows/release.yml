@@ -13,6 +13,9 @@ name: 운영 배포 / 되돌리기
 # API 서버(api.yml, production)도 **기본으로** 같은 커밋으로 다시 올린다(rs-api 환경 승인이 걸려 있으면 승인 뒤, R2F-10).
 #  다만 그 커밋의 API가 지금(main) 개인정보 지침을 지키지 않으면(2.4.5 이하 등) API는 지금 운영 그대로 두고 웹만 바꾼다
 #  (.github/scripts/apiPolicyGate.mjs, 38회차 R38F-1. 'API 서버는 그대로 두기' 칸과 상관없음, 실행 요약에 크게 알림).
+#  지금 main 올리기·다시 올리기·지금 운영 버전 다시 올리기에서 걸리면 웹만 올리지 않고 운영 기록을 남기기 전에 멈춘다(39회차 R39F-2).
+#  옛 'API 서버(피클 연결)' 실행은 Re-run하지 않는다: api.yml은 올리기 전에 지금 main을 따로 받아 운영 기록·지침을 다시 보지만(39회차 R39C-2),
+#  그 확인이 들어가기 전 커밋의 실행(2.4.6 이전에 돈 실행 등)은 Re-run하면 옛 워크플로로 돌아 지침 전 API가 다시 올라갈 수 있다.
 #  웹만 올리고 API를 옛 버전으로 두면 관리자 판정(권한 명단)·파일 형식이 웹과 API에서 달라진다(예: 옛 API는 설정 파일 admins를 그대로 믿음).
 #  'API 서버는 그대로 두기' 칸을 일부러 켰을 때만 건너뛰고, 그때는 실행 요약에 경고를 크게 남긴다.
 # 운영 배포 = 웹 앱 + API. 운영 배포 순서(README):
@@ -192,6 +195,33 @@ jobs:
               exit 1
             fi
           fi
+      - name: 개인정보 지침 확인(지금 main·다시 올리기는 기록 전에)
+        env:
+          VER: ${{ steps.v.outputs.ver }}
+          MODE: ${{ steps.v.outputs.mode }}
+          NEW_SHA: ${{ steps.v.outputs.sha }}
+          ROLLED: ${{ steps.v.outputs.rolled }}
+        run: |
+          # 39회차 R39F-2: 지금 main 올리기·다시 올리기·지금 운영 버전 다시 올리기는 그 커밋의 API가 지금 개인정보 지침을 지켜야 한다.
+          # 걸리면 운영 기록·웹·API 모두 그대로 두고 여기서 멈춘다(예전에는 운영 기록을 먼저 남기고 웹만 올린 뒤 API를 말없이 건너뜀).
+          # 되돌리기(버전 칸에 예전 버전)·되돌린 것 다시 올리기·되돌린 운영 그대로 다시 올리기는 멈추지 않고 '배포 시작'이 API만 건너뜀(웹만)
+          case "$MODE" in
+            main | redeploy) ;;
+            same)
+              if [ "$ROLLED" = 1 ]; then echo "되돌린 운영 그대로 다시 올리기: API는 '배포 시작'에서 개인정보 지침을 보고 정합니다."; exit 0; fi
+              ;;
+            *)
+              echo "되돌리기($MODE): API는 '배포 시작'에서 개인정보 지침을 보고 정합니다."
+              exit 0
+              ;;
+          esac
+          if ! why="$(node .github/scripts/apiPolicyGate.mjs "${sha:-$NEW_SHA}" 2>&1)"; then
+            why="$(echo "$why" | sed '/^$/d' | paste -sd ';' - | sed 's/;/; /g')"
+            echo "::error::$VER 의 API가 지금 개인정보 지침(docs/api-privacy-policy.md)을 지키지 않아(${why:-지침 확인 실패}) 운영에 올리지 않았습니다(운영 기록·웹·API 모두 그대로). 개발 담당이 main의 API·지침 파일(api/src/privacyPolicy.ts)과 검사 스크립트(.github/scripts/apiPolicyGate.mjs)를 맞춘 뒤 다시 실행합니다('API 서버는 그대로 두기'를 켜도 같음)."
+            echo "- ⛔ **운영 배포 멈춤($VER): API가 지금 개인정보 지침을 지키지 않습니다**(${why:-지침 확인 실패}). 운영 기록·웹·API 모두 그대로입니다. 개발 담당이 main을 고친 뒤 다시 실행합니다('API 서버는 그대로 두기'를 켜도 같음)." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          echo "개인정보 지침 확인: $VER 통과"
       - name: 운영 버전 기록
         run: |
           line="${{ steps.v.outputs.ver }} ${sha:-${{ steps.v.outputs.sha }}}"
@@ -250,16 +280,25 @@ jobs:
           # 지침 전 버전(2.4.5 이하)으로 되돌리면 학생 이름·계정·채팅 읽기·비밀번호 바꾸기·열린 쓰기가 되살아나므로
           # 'API 서버는 그대로 두기'를 끈 채여도 API는 지금 운영 그대로 두고 웹만 되돌린다(api.yml production도 같은 검사로 멈춤)
           api_why=""
+          api_started=0
+          # 글은 mode에 맞게(39회차 R39F-2): 되돌리기면 '되돌리지', 그 밖(되돌린 것·되돌린 운영 그대로 다시 올리기)은 '다시 올리지'.
+          # 지금 main·다시 올리기는 앞 '개인정보 지침 확인'에서 이미 멈추므로 여기 오지 않음
+          if [ "$MODE" = version ]; then api_act="되돌리지"; else api_act="다시 올리지"; fi
           if ! api_why="$(node .github/scripts/apiPolicyGate.mjs "${sha:-$NEW_SHA}" 2>&1)"; then
             api_why="$(echo "$api_why" | sed '/^$/d' | paste -sd ';' - | sed 's/;/; /g')"
             [ -n "$api_why" ] || api_why="개인정보 지침 확인을 하지 못했습니다"
-            echo "::warning::API 서버는 $VER(으)로 되돌리지 않았습니다(개인정보 지침): $api_why. API는 지금 운영 그대로 두고 웹만 $VER(으)로 바꿨습니다."
-            echo "- ⚠️ **API 서버는 $VER(으)로 되돌리지 않았습니다(개인정보 지침).** $VER의 API는 지금 개인정보 지침(docs/api-privacy-policy.md)을 지키지 않아($api_why) API(피클·Claude 연결)는 지금 운영 그대로 두고 웹만 $VER(으)로 바꿨습니다('API 서버는 그대로 두기' 칸과 상관없음). Actions › API 서버(피클 연결) › production을 따로 Run workflow로 돌려도 이 버전이면 멈춥니다. API 문제로 되돌리려던 것이면 되돌리지 말고 고친 새 버전을 올립니다. 웹과 API 버전이 다르니 되돌린 동안 피클·Claude 연결에서 이상한 점이 보이면 고친 새 버전을 올려 둘을 다시 맞춥니다." >> "$GITHUB_STEP_SUMMARY"
+            echo "::warning::API 서버는 $VER(으)로 $api_act 않았습니다(개인정보 지침): $api_why. API는 지금 운영 그대로 두고 웹만 $VER(으)로 바꿨습니다."
+            {
+              printf '%s' "- ⚠️ **API 서버는 $VER(으)로 $api_act 않았습니다(개인정보 지침).** $VER의 API는 지금 개인정보 지침(docs/api-privacy-policy.md)을 지키지 않아($api_why) API(피클·Claude 연결)는 지금 운영 그대로 두고 웹만 $VER(으)로 바꿨습니다('API 서버는 그대로 두기' 칸과 상관없음). Actions › API 서버(피클 연결) › production을 따로 Run workflow로 돌려도 이 버전이면 멈춥니다."
+              if [ "$MODE" = version ]; then printf '%s' " API 문제로 되돌리려던 것이면 되돌리지 말고 고친 새 버전을 올립니다."; fi
+              echo " 웹과 API 버전이 다르니 그동안 피클·Claude 연결에서 이상한 점이 보이면 고친 새 버전을 올려 둘을 다시 맞춥니다. Actions에 남은 옛 ‘API 서버(피클 연결)’ 실행은 Re-run하지 않습니다(지침 전 API가 다시 올라갈 수 있음)."
+            } >> "$GITHUB_STEP_SUMMARY"
           elif [ "$SKIP_API" = true ]; then
             echo "::warning::API 서버를 다시 올리지 않았습니다('그대로 두기'를 켬). 웹($VER)과 API 버전이 달라 관리자·담당자 판정과 파일 형식이 서로 다를 수 있습니다. 되도록 빨리 Actions › API 서버(피클 연결)에서 production으로 올리세요."
             echo "- ⚠️ **API 서버는 다시 올리지 않았습니다.** 웹과 API 버전이 다릅니다. Actions › API 서버(피클 연결) › production으로 바로 올려 주세요." >> "$GITHUB_STEP_SUMMARY"
           else
             gh workflow run api.yml --ref main -f mode=production -f confirm=production
+            api_started=1
             echo "API 서버도 운영 버전으로 다시 올립니다(Actions › API 서버(피클 연결))."
             echo "- API 서버: 같은 커밋으로 다시 올리는 중(rs-api 환경 승인이 걸려 있으면 Actions에서 승인해 주세요)" >> "$GITHUB_STEP_SUMMARY"
           fi
@@ -268,7 +307,7 @@ jobs:
           # 되돌린 운영 앱의 체크리스트에는 그 안내가 없을 수 있어 README·테스트 주소(main)를 가리킨다(14회차 R14F-2).
           # main 테스트가 실패해 있으면 테스트 주소도 운영 커밋이라 README를 본다(16회차 R16F-6)
           back_lines() {
-            echo "- $1: 실행기 '자동 작업 다시 준비하기'는 누르지 않습니다(옛 버전 화면이 '새 버전이 있습니다'를 보여도 그대로). 되돌리기 안내는 README(저장소 첫 화면)의 되돌리기 줄과 테스트 주소(지금 main) 앱의 새 학년도 체크리스트 › 운영 배포에 있습니다(되돌린 운영 앱의 체크리스트에는 없을 수 있음. main 단위 테스트가 실패해 있으면 테스트 주소도 운영 커밋이라 그 안내가 없으니 README를 봅니다). 이 되돌리기 전에 시작돼 rs-api 승인(Review deployments)을 기다리는 옛 API 서버(피클 연결) 실행이 있으면 승인하지 말고 거절합니다(승인하면 API만 되돌리기 전 버전으로 올라감. 이 되돌리기가 시작한 실행만 승인)."
+            echo "- $1: 실행기 '자동 작업 다시 준비하기'는 누르지 않습니다(옛 버전 화면이 '새 버전이 있습니다'를 보여도 그대로). 되돌리기 안내는 README(저장소 첫 화면)의 되돌리기 줄과 테스트 주소(지금 main) 앱의 새 학년도 체크리스트 › 운영 배포에 있습니다(되돌린 운영 앱의 체크리스트에는 없을 수 있음. main 단위 테스트가 실패해 있으면 테스트 주소도 운영 커밋이라 그 안내가 없으니 README를 봅니다). 이 되돌리기 전에 시작돼 rs-api 승인(Review deployments)을 기다리는 옛 API 서버(피클 연결) 실행이 있으면 승인하지 말고 거절합니다(승인하면 API만 되돌리기 전 버전으로 올라감. $( [ "$api_started" = 1 ] && echo '이 되돌리기가 시작한 실행만 승인' || echo '이 되돌리기는 API 실행을 시작하지 않았으니 승인을 기다리는 API 실행은 모두 거절')). 옛 API 서버(피클 연결) 실행은 Re-run하지 않습니다(지침 전 API가 다시 올라갈 수 있음)."
             if [ "$VER" = v2.4.1 ]; then
               echo "- 2.4.1로 되돌린 동안: ① 수업 변경 기록의 '못 보냄'(까닭 '보내지 않음') 줄과 ② 시험 감독 기록의 '못 보냄'(까닭 '앱이 바꾸는 중') 줄은 '못 보낸 분께 다시 보내기'를 누르지 않습니다(받는 분께 확인). ③ 학생 계정(M365) 엑셀 '추가 그룹'·'반 그룹', M365 간편 관리센터 '그룹 넣기'·새 학생 '더 넣을 그룹'은 학교 전체 팀·막은 팀을 막지 않으니 그동안 학생을 그룹에 넣지 않습니다. ④ 2.4.1 화면의 '자동 작업 다시 준비하기'(v24로 내림)는 누르지 않고 실행기 설정도 바꾸지 않습니다. 다시 올린 뒤 '학생을 넣을 수 없는 팀' 목록이 그대로인지 확인합니다."
             fi

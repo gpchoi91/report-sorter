@@ -572,6 +572,12 @@ export function courseScope(ctx: ICtx): { student: (s: { grade: number; cls: num
   };
 }
 
+/**
+ * 같은 이름 선생님 수업이라 학생을 보이지 않을 때 알릴 글(39회차 R39U-1). 앱 화면의 같은 이름 안내(HOMONYM_SHARED_MSG)와 같은 방법
+ */
+export const COURSE_SHARED_MSG =
+  '이 학생의 수업 가운데 교사 칸에 같은 이름만 적힌 수업은 같은 이름 선생님이 있어 누구 수업인지 알 수 없어 API로 학생을 보이지 않습니다(개인정보 줄이기). 관리자가 수업 편성표·시간표의 교사 칸을 ‘이름(과목)’처럼 적거나 ⚙️ 관리 › 같은 이름 선생님에서 계정을 연결하면 보입니다. 그동안은 앱 화면에서 봅니다.';
+
 /** 수업 하나를 돌려줄 모양(학생↔수업이 서로 가리켜 JSON으로 못 바꾸므로 평평하게) */
 function courseOut(c: ICourse, withStudents: boolean): Record<string, unknown> {
   return {
@@ -1286,7 +1292,13 @@ export const OPS: IOp[] = [
         const all = searchStudentsAll(tt, qq);
         // 내 담임 반 학생·내가 가르치는 수업 학생만(2026-12-17 관리자 결정: 전교 학생 찾기 막기). 관리자용 키+앱 관리자는 전체
         const hits = all.filter((s) => see.student(s));
-        if (all.length && !hits.length) throw new ApiError(403, '내 담임 반 학생이나 내가 가르치는 수업 학생만 볼 수 있습니다(개인정보 줄이기).');
+        if (all.length && !hits.length) {
+          // 같은 이름 선생님이 있어 교사 칸에 기본 이름만 적힌 수업('shared')은 누구 수업인지 몰라 막는다(38회차 R38F-6).
+          // 막는 것은 그대로 두고, 그 경우에는 까닭과 푸는 방법을 알린다(39회차 R39U-1. 학생 이름·학번은 넣지 않음)
+          const me = myTeacherName(ctx.data);
+          if (all.some((s) => s.courses.some((c) => mineOf(c.teacher, me) === 'shared'))) throw new ApiError(403, COURSE_SHARED_MSG);
+          throw new ApiError(403, '내 담임 반 학생이나 내가 가르치는 수업 학생만 볼 수 있습니다(개인정보 줄이기).');
+        }
         return {
           found: hits.length,
           students: hits.slice(0, 40).map((s) => ({
@@ -1322,7 +1334,7 @@ export const OPS: IOp[] = [
         courses: courses.slice(0, 60).map((c) => courseOut(c, withStudents && see.course(c))),
         ...(hidden
           ? {
-              note: `학생 명단은 내가 가르치는 수업만 보입니다(${hidden}개 수업은 학생 수만${shared ? `. 그 가운데 ${shared}개는 교사 칸에 같은 이름만 있어 누구 수업인지 알 수 없어 학생 명단은 앱에서 봅니다` : ''}).`
+              note: `학생 명단은 내가 가르치는 수업만 보입니다(${hidden}개 수업은 학생 수만${shared ? `. 그 가운데 ${shared}개는 교사 칸에 같은 이름만 있어 누구 수업인지 알 수 없어 학생 명단은 앱에서 봅니다. 교사 칸을 ‘이름(과목)’처럼 적거나 ⚙️ 관리 › 같은 이름 선생님에서 계정을 연결하면 보입니다` : ''}).`
             }
           : {}),
         ...(tt.warnings.length ? { warnings: tt.warnings.slice(0, 5) } : {})

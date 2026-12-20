@@ -14,10 +14,10 @@ name: API 서버(피클 연결)
 
 on:
   pull_request:
-    paths: ['api/**', 'src/webparts/reportSorter/services/**', 'docs/api-privacy-policy.md', '.github/workflows/api.yml', '.github/scripts/apiPolicyGate.mjs']
+    paths: ['api/**', 'src/webparts/reportSorter/services/**', 'docs/api-privacy-policy.md', '.github/workflows/api.yml', '.github/scripts/apiPolicyGate.mjs', '.github/scripts/apiLiveMain.sh']
   push:
     branches: [main]
-    paths: ['api/**', 'src/webparts/reportSorter/services/**', 'docs/api-privacy-policy.md', '.github/workflows/api.yml', '.github/scripts/apiPolicyGate.mjs']
+    paths: ['api/**', 'src/webparts/reportSorter/services/**', 'docs/api-privacy-policy.md', '.github/workflows/api.yml', '.github/scripts/apiPolicyGate.mjs', '.github/scripts/apiLiveMain.sh']
   workflow_dispatch:
     inputs:
       mode:
@@ -48,6 +48,8 @@ jobs:
       deployed_ops: ${{ steps.prod.outputs.ops || steps.testmark.outputs.ops }}
       forbidden_ops: ${{ steps.prod.outputs.forbidden || steps.testmark.outputs.forbidden }}
       deployed_ver: ${{ steps.prod.outputs.ver || steps.testmark.outputs.ver }}
+      # 배포 잡의 '운영 기록·지침 다시 확인'이 비교할 운영 커밋(production 만, 39회차 R39C-2)
+      deployed_sha: ${{ steps.prod.outputs.sha }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -84,21 +86,13 @@ jobs:
         run: |
           read -r ver sha < deploy/production-version
           git cat-file -e "$sha^{commit}" 2>/dev/null || { echo "::error::운영 버전 커밋 '$sha'를 찾을 수 없습니다"; exit 1; }
-          # 개인정보 지침(docs/api-privacy-policy.md)을 지키지 않는 예전 API(2.4.5 이하 등)는 운영에 올리지 않는다(38회차 R38F-1).
-          # 검사는 main(이 워크플로를 부른 작업 폴더)의 지침으로, 바꾸기 전에 한다(옛 커밋에는 검사 스크립트가 없을 수 있음)
-          if ! why="$(node .github/scripts/apiPolicyGate.mjs "$sha" 2>&1)"; then
-            why="$(echo "$why" | sed '/^$/d' | paste -sd ';' - | sed 's/;/; /g')"
-            echo "::error::운영 버전 $ver 의 API는 지금 개인정보 지침(docs/api-privacy-policy.md)을 지키지 않아 올리지 않습니다: ${why:-지침 확인 실패}. API는 지금 운영 그대로 두고, 고친 새 버전을 운영에 올리세요."
-            {
-              echo "### API 운영 배포 멈춤: $ver"
-              echo "- $ver 의 API는 지금 개인정보 지침을 지키지 않아 올리지 않았습니다(${why:-지침 확인 실패}). 지금 운영 API는 그대로입니다."
-            } >> "$GITHUB_STEP_SUMMARY"
-            exit 1
-          fi
-          # 배포 확인 단계가 올린 커밋에 있는 작업만 부르도록(38회차 R38F-2): 올린 커밋의 작업 목록과 지금 지침의 금지 작업
-          echo "ops=$(node .github/scripts/apiPolicyGate.mjs --ops "$sha")" >> "$GITHUB_OUTPUT"
-          echo "forbidden=$(node .github/scripts/apiPolicyGate.mjs --forbidden)" >> "$GITHUB_OUTPUT"
+          # 지금 main을 따로 받아(refs/remotes/live/main) ① 지금 운영 기록이 이 실행의 것과 같은지 ② 그 커밋의 API가 지금 main의
+          # 개인정보 지침(docs/api-privacy-policy.md)을 지키는지(2.4.5 이하 등은 막음, 38회차 R38F-1) 본다. 받지 못하면 멈춤(39회차 R39C-2).
+          # 옛 실행을 Re-run하면 그 실행의 커밋·운영 기록으로 다시 도니, 그 뒤 되돌리기·다른 배포·더 엄해진 지침이 있으면 여기서 멈춘다.
+          # 통과하면 배포 확인 단계가 쓸 올린 커밋의 작업 목록(ops)·지금 지침의 금지 작업(forbidden)을 넘긴다(38회차 R38F-2)
+          LIVE_OUT="$GITHUB_OUTPUT" bash .github/scripts/apiLiveMain.sh "$ver" "$sha" || exit 1
           echo "ver=$ver" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse "$sha^{commit}")" >> "$GITHUB_OUTPUT"
           git checkout --detach "$sha"
           echo "운영 API: $ver ($sha)"
           echo "### API 운영 배포: $ver (\`$sha\`)" >> "$GITHUB_STEP_SUMMARY"
@@ -146,6 +140,20 @@ jobs:
       group: rs-api-deploy
       cancel-in-progress: false
     steps:
+      # 이 잡에서 지금 main을 받으려고 꺼냄(꺼낸 코드는 쓰지 않음. 인증과 확인 스크립트만. production 만)
+      - uses: actions/checkout@v4
+        if: inputs.mode == 'production'
+        with:
+          fetch-depth: 0
+      - name: 운영 기록·지침 다시 확인(production 만, 올리기 직전)
+        if: inputs.mode == 'production'
+        env:
+          BUILT_VER: ${{ needs.build.outputs.deployed_ver }}
+          BUILT_SHA: ${{ needs.build.outputs.deployed_sha }}
+        run: |
+          # 'Re-run failed jobs'로 이 잡만 다시 돌면 빌드 잡의 확인은 다시 돌지 않고 그때 만든 빌드 결과를 올리게 된다(39회차 R39C-2).
+          # 승인(rs-api) 뒤 올리기 직전에 지금 main의 운영 기록·개인정보 지침과 다시 비교하고, 다르거나 받지 못하면 멈춘다(pages.yml '운영 버전 다시 확인'과 같은 까닭)
+          bash .github/scripts/apiLiveMain.sh "$BUILT_VER" "$BUILT_SHA"
       - name: 올릴 함수 앱 고르기(test 는 테스트 함수 앱만)
         id: target
         env:

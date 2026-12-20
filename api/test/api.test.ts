@@ -15,7 +15,7 @@ import { KeyBook, OLD_CONNECTOR_BEFORE, TOUCH_EVERY_MS, isOldConnectorKey, keyCl
 keyClock.now = () => Date.UTC(2026, 11, 17, 3, 0);
 import { API_VERSION, Limiter, clientIp, createServer } from '../src/server';
 import { createHash } from 'crypto';
-import { OPS, TEACHER_KEY_OPS, WRITES_CLOSED, apiActivity, courseScope, publicOps, choiceArgs, opAllowed, findOp, decodeFiles, formalNameHas, parseClass, pickHomeroom, pickStudents, reportMatrix, gridRows, UPLOAD_BODY_MAX, rosterFromLog, writableYears, checkWritableYear, ITEM_ID_RE, uploadChecks } from '../src/ops';
+import { OPS, TEACHER_KEY_OPS, WRITES_CLOSED, COURSE_SHARED_MSG, apiActivity, courseScope, publicOps, choiceArgs, opAllowed, findOp, decodeFiles, formalNameHas, parseClass, pickHomeroom, pickStudents, reportMatrix, gridRows, UPLOAD_BODY_MAX, rosterFromLog, writableYears, checkWritableYear, ITEM_ID_RE, uploadChecks } from '../src/ops';
 import { OLD_CONNECTOR_KEYS, OLD_CONNECTOR_MINE, OLD_CONNECTOR_NAME, connectHtml, guideText, keyName, keysHtml, setupDoneHtml, setupHtml } from '../src/pages';
 import { LOOKUP_LANES, classRoster } from '../src/classRoster';
 import type { ILogRow } from '../../src/webparts/reportSorter/services/activities';
@@ -2766,7 +2766,17 @@ test('수업 조회 범위: 같은 이름 선생님 수업(교사 칸에 괄호 
   assert.match(String(out.note), /같은 이름만 있어/);
   const mine = (await findOp('courses')!.run(ctx, { mine: true, withStudents: true })) as { courses: { roster?: string[] }[] };
   assert.deepEqual(mine.courses.map((x) => x.roster || null), [['10101'], null], '내 수업 목록에는 같은 이름 수업도 보이되 학생은 없음');
-  await assert.rejects(() => findOp('courses')!.run(ctx, { q: '10201' }), (e: { status?: number }) => e.status === 403);
+  // 39회차 R39U-1: 같은 이름 수업 학생은 막되 까닭·푸는 방법을 알림(학번·이름은 글에 넣지 않음). 다른 선생님 수업 학생은 예전 글 그대로
+  await assert.rejects(
+    () => findOp('courses')!.run(ctx, { q: '10201' }),
+    (e: { status?: number; message?: string }) =>
+      e.status === 403 && e.message === COURSE_SHARED_MSG && /같은 이름/.test(e.message) && /이름\(과목\)/.test(e.message) && /같은 이름 선생님에서 계정을 연결/.test(e.message) && !/10201|학생10201/.test(e.message)
+  );
+  await assert.rejects(
+    () => findOp('courses')!.run(ctx, { q: '10301' }),
+    (e: { status?: number; message?: string }) => e.status === 403 && /내 담임 반 학생이나 내가 가르치는 수업 학생만/.test(String(e.message)) && !/같은 이름/.test(String(e.message))
+  );
+  assert.match(String(out.note), /이름\(과목\)/);
   assert.equal(((await findOp('courses')!.run(ctx, { q: '10101' })) as { found: number }).found, 1);
   // 관리자용 키 + 앱 관리자는 그대로 전체
   const admin = { ...ctx, keyRole: 'admin', access: { ...ctx.access, admin: true } } as unknown as ICtx;

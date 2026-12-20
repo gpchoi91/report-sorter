@@ -7,7 +7,9 @@ import * as childProcess from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { API_KEY_YEAR_NOTE, FORMAL_NAME_RULES, NEXT_VERSION_STEP_NOTE, ROLLBACK_24_NOTE, YEAR_STEPS } from './yearChecklist';
+import * as ts from 'typescript';
+import * as vm from 'vm';
+import { API_KEY_YEAR_NOTE, FORMAL_NAME_RULES, NEXT_VERSION_STEP_NOTE, OLD_API_RUN_NOTE, ROLLBACK_24_NOTE, YEAR_STEPS } from './yearChecklist';
 import { handoverFacts } from './handoverDoc';
 
 const ROOT = path.join(__dirname, '../../../..');
@@ -15,6 +17,7 @@ const readRoot = (rel: string): string => fs.readFileSync(path.join(ROOT, rel), 
 const REL = readRoot('.github/workflows/release.yml');
 const API = readRoot('.github/workflows/api.yml');
 const GATE = '.github/scripts/apiPolicyGate.mjs';
+const LIVE = '.github/scripts/apiLiveMain.sh';
 const POLICY = readRoot('api/src/privacyPolicy.ts');
 
 /** 워크플로 한 단계의 run 셸(들여쓰기를 벗김) */
@@ -66,6 +69,7 @@ function fakeRepo(commits: { pkg: string; api: ApiKind }[]): IRepo {
   g('init -q');
   write('deploy/.keep', '');
   write(GATE, readRoot(GATE));
+  write(LIVE, readRoot(LIVE));
   const shas: string[] = [];
   const add = (pkg: string, api: ApiKind, policy: string = POLICY): string => {
     write('package.json', JSON.stringify({ name: 'x', version: pkg }));
@@ -94,6 +98,17 @@ function setDeploy(dir: string, history: [string, string][], current: [string, s
     ['# 운영 배포 기록: 날짜 버전 커밋'].concat(history.map(([v, s], i) => `2026-12-${10 + i} ${v} ${s}`)).join('\n') + '\n'
   );
   fs.writeFileSync(path.join(dir, 'deploy/production-version'), `${current[0]} ${current[1]}\n`);
+}
+
+/** 운영 기록을 main에 커밋하고 origin(자기 자신)을 둠: 워크플로가 지금 main을 따로 받는 것(refs/remotes/live/main)을 흉내(39회차 R39C-2). 그 커밋 */
+function publish(dir: string, msg = '운영 배포: 기록'): string {
+  const r = bash(
+    `${GIT} add -A && ${GIT} commit -q -m '${msg}' && git branch -M main && (git remote get-url origin >/dev/null 2>&1 || git remote add origin "$PWD") && git rev-parse HEAD`,
+    dir,
+    {}
+  );
+  expect([r.status, r.out]).toEqual([0, expect.any(String)]);
+  return r.out.trim().split('\n').pop()!;
 }
 
 function gate(dir: string, args: string): { status: number; out: string } {
@@ -146,6 +161,32 @@ function history(): IRepo {
 
 const NOT_API = '되돌리지 않았습니다(개인정보 지침)';
 
+/** privacyPolicy.ts를 실제로 돌려 얻은 POLICY_OPS 작업 이름(검사 스크립트의 정규식과 다른 길로 읽음, 39회차 R39F-2) */
+function realPolicyOps(text: string): string[] {
+  const js = ts.transpileModule(text, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2019 } }).outputText;
+  const mod: { exports: { POLICY_OPS?: { [k: string]: unknown } } } = { exports: {} };
+  vm.runInNewContext(js, { module: mod, exports: mod.exports, require: () => ({}) });
+  return Object.keys(mod.exports.POLICY_OPS || {});
+}
+
+/**
+ * 지금 저장소 검사(main 단위 시험): 지금 커밋(HEAD)이 자기 개인정보 지침을 통과하고, 검사 스크립트가 POLICY_OPS를 하나도 빠뜨리지 않고 읽는지.
+ * 운영 기록(deploy/production-version)은 보지 않음. 문제가 없으면 빈 목록
+ */
+function repoCheck(dir: string): string[] {
+  const why: string[] = [];
+  const g = bash(`node ${GATE} HEAD`, dir, {});
+  if (g.status !== 0) why.push(`HEAD가 지침 검사에 걸림: ${g.out.trim()}`);
+  const ops = bash(`node ${GATE} --ops HEAD`, dir, {});
+  const text = bash('git show HEAD:api/src/privacyPolicy.ts', dir, {}).out;
+  const real = realPolicyOps(text);
+  const read = ops.out.trim().split(' ').filter(Boolean);
+  if (ops.status !== 0 || !real.length || read.length !== real.length || real.some((n) => read.indexOf(n) < 0)) {
+    why.push(`검사 스크립트가 읽은 작업 ${read.length}개, POLICY_OPS ${real.length}개: ${real.filter((n) => read.indexOf(n) < 0).join(', ')}`);
+  }
+  return why;
+}
+
 describe('R38F-1 지침 전 API로는 되돌리지 않는 문(apiPolicyGate.mjs)', () => {
   itRun('지침 파일이 없는 예전 API(2.4.3·2.4.5)는 막고, 지금 지침을 지키는 2.4.6~은 통과', () => {
     const a = history();
@@ -193,9 +234,8 @@ describe('R38F-1 지침 전 API로는 되돌리지 않는 문(apiPolicyGate.mjs)
     expect(list).not.toContain('students');
     const forbidden = bash(`node ${GATE} --forbidden`, ROOT, {}).out.trim().split(' ');
     expect(forbidden).toEqual(expect.arrayContaining(['students', 'chat-messages', 'chats-recent', 'class-password-reset', 'circulars']));
-    // 지금 저장소의 지금 운영 버전 커밋은 통과(운영 배포가 API를 올림)
-    const cur = readRoot('deploy/production-version').trim().split(/\s+/)[1];
-    if (bash(`git cat-file -e ${cur}^{commit}`, ROOT, {}).status === 0) expect(bash(`node ${GATE} ${cur}`, ROOT, {}).status).toBe(0);
+    // 39회차 R39F-1·R39F-2: 지금 커밋(HEAD)만 봄. 운영 기록 커밋은 보지 않음(지침 전 버전으로 웹만 되돌린 동안·main 지침을 더 엄하게 바꾼 뒤에도 main 시험이 실패하지 않게)
+    expect(repoCheck(ROOT)).toEqual([]);
   });
 });
 
@@ -249,19 +289,22 @@ describe('R38F-1 api.yml production: 운영 버전 커밋이 지침 전 API면 �
   itRun('운영 버전 v2.4.5(되돌린 뒤 손으로 돌림) → ::error::로 멈추고 바꾸지 않음', () => {
     const a = history();
     setDeploy(a.dir, [['v2.4.5', a.shas[1]]], ['v2.4.5', a.shas[1]]);
+    const main = publish(a.dir);
     const r = step(a.dir);
     expect(r.status).toBe(1);
     expect(r.out).toContain('::error::운영 버전 v2.4.5 의 API는 지금 개인정보 지침(docs/api-privacy-policy.md)을 지키지 않아 올리지 않습니다');
-    expect(r.head).toBe(a.shas[3]);
+    expect(r.head).toBe(main);
   });
-  itRun('운영 버전 v2.4.6 → 그 커밋으로 바꾸고 작업 목록·금지 작업·버전을 넘김', () => {
+  itRun('운영 버전 v2.4.6 → 그 커밋으로 바꾸고 작업 목록·금지 작업·버전·커밋을 넘김', () => {
     const a = history();
+    publish(a.dir);
     const r = step(a.dir);
     expect([r.status, r.out]).toEqual([0, expect.any(String)]);
     expect(r.head).toBe(a.shas[2]);
     expect(r.vars).toMatch(/^ops=me meals .*my-class/m);
     expect(r.vars).toMatch(/^forbidden=students chats-recent chat-messages class-password-reset/m);
     expect(r.vars).toContain('ver=v2.4.6');
+    expect(r.vars).toContain(`sha=${a.shas[2]}`);
   });
   it('build 잡이 배포 확인 단계로 작업 목록을 넘기고, 확인 단계는 그 목록에 없는 작업만 경고로 건너뜀', () => {
     expect(API).toContain('deployed_ops: ${{ steps.prod.outputs.ops || steps.testmark.outputs.ops }}');
@@ -379,5 +422,192 @@ describe('R38F-3·R38U-1·R38U-2·R38F-4·R38F-5 체크리스트·인수인계 �
     expect(NEXT_VERSION_STEP_NOTE).not.toContain('저절로 바뀝니다');
     expect(readRoot('README.md')).not.toContain('그 숫자로 저절로 바뀝니다');
     expect(REL).not.toContain('version.ts에서 저절로 바뀜');
+  });
+});
+
+describe('39회차 R39F-1 main 단위 시험은 지금 커밋만 봄(운영 기록 커밋은 보지 않음)', () => {
+  itRun('지침 전 버전(v2.4.3)으로 웹만 되돌린 저장소에서도 지금 저장소 검사가 통과', () => {
+    const a = history();
+    setDeploy(a.dir, [['v2.4.3', a.shas[0]], ['v2.4.6', a.shas[2]], ['v2.4.3', a.shas[0]]], ['v2.4.3', a.shas[0]]);
+    publish(a.dir, '운영 배포: v2.4.3');
+    // 예전 시험(운영 기록 커밋을 지금 지침으로 검사)은 여기서 늘 실패했음
+    expect(gate(a.dir, a.shas[0]).status).toBe(1);
+    expect(repoCheck(a.dir)).toEqual([]);
+  });
+  itRun('main 지침을 더 엄하게 바꾼 뒤(운영 2.4.6은 아직 옛 지침)에도 통과', () => {
+    const a = history();
+    publish(a.dir);
+    const strict = POLICY.replace("  'senAccount',\n", "  'senAccount',\n  'birthDate',\n");
+    expect(strict).not.toBe(POLICY);
+    fs.writeFileSync(path.join(a.dir, 'api/src/privacyPolicy.ts'), strict);
+    publish(a.dir, '지침 더 엄하게');
+    expect(gate(a.dir, a.shas[2]).out).toContain('지금 지침이 막은 칸을 막지 않습니다: birthDate');
+    expect(repoCheck(a.dir)).toEqual([]);
+  });
+  itRun('검사 스크립트가 못 읽는 모양의 작업 줄이 있으면 실패(말없이 빠지지 않게, R39F-2)', () => {
+    const a = history();
+    const odd = POLICY.replace("  me: { student: 'none', teacherKey: true },", "  me: { teacherKey: true, student: 'none' },");
+    expect(odd).not.toBe(POLICY);
+    fs.writeFileSync(path.join(a.dir, 'api/src/privacyPolicy.ts'), odd);
+    publish(a.dir, '모양 바꿈');
+    const why = repoCheck(a.dir);
+    expect(why.join(' ')).toContain('POLICY_OPS');
+    expect(why.join(' ')).toContain('me');
+  });
+});
+
+/** '올릴 버전 정하기'의 출력(가짜 저장소) */
+function decide(dir: string, input: string): { [k: string]: string } {
+  const outFile = path.join(dir, 'gh-output');
+  fs.writeFileSync(outFile, '');
+  const d = bash(runOf(REL, '올릴 버전 정하기'), dir, { INPUT_VERSION: input, GITHUB_OUTPUT: outFile });
+  expect([d.status, d.out]).toEqual([0, expect.any(String)]);
+  const vars: { [k: string]: string } = {};
+  fs.readFileSync(outFile, 'utf8')
+    .split('\n')
+    .filter(Boolean)
+    .forEach((l) => (vars[l.slice(0, l.indexOf('='))] = l.slice(l.indexOf('=') + 1)));
+  return vars;
+}
+
+describe('39회차 R39F-2 운영 배포: 지금 main·다시 올리기는 지침에 걸리면 기록 전에 멈춤', () => {
+  const CHECK = '개인정보 지침 확인(지금 main·다시 올리기는 기록 전에)';
+  const check = (dir: string, input: string): { status: number; out: string; sum: string; mode: string } => {
+    const v = decide(dir, input);
+    const sum = path.join(dir, 'check-summary');
+    fs.writeFileSync(sum, '');
+    const r = bash(runOf(REL, CHECK), dir, { VER: v.ver, MODE: v.mode, NEW_SHA: v.sha, ROLLED: v.rolled, GITHUB_STEP_SUMMARY: sum });
+    return { ...r, sum: fs.readFileSync(sum, 'utf8'), mode: v.mode };
+  };
+  it("이 단계는 '운영 버전 기록'보다 앞에 있음", () => {
+    expect(REL.indexOf(`- name: ${CHECK}`)).toBeGreaterThan(REL.indexOf('- name: 버전 확인'));
+    expect(REL.indexOf(`- name: ${CHECK}`)).toBeLessThan(REL.indexOf('- name: 운영 버전 기록'));
+  });
+  itRun('지침을 지키는 지금 main: 통과', () => {
+    const a = history();
+    const r = check(a.dir, '');
+    expect([r.mode, r.status]).toEqual(['main', 0]);
+  });
+  itRun('지금 main의 API가 지침에 걸리면(쓰기를 엶) ::error::로 멈춤 — 운영 기록·웹·API 모두 그대로', () => {
+    const a = history();
+    a.add('2.4.8', 'policy');
+    fs.writeFileSync(path.join(a.dir, 'api/src/ops.ts'), 'export const WRITES_CLOSED = false;\n');
+    bash(`${GIT} commit -q -am open`, a.dir, {});
+    const r = check(a.dir, '');
+    expect([r.mode, r.status]).toEqual(['main', 1]);
+    expect(r.out).toContain('::error::v2.4.8 의 API가 지금 개인정보 지침(docs/api-privacy-policy.md)을 지키지 않아(쓰기 작업이 닫혀 있지 않습니다(WRITES_CLOSED))');
+    expect(r.sum).toContain('운영 배포 멈춤(v2.4.8)');
+    expect(r.sum).toContain('운영 기록·웹·API 모두 그대로');
+  });
+  itRun('되돌리기(v2.4.3)·되돌린 운영 그대로 다시 올리기는 여기서 멈추지 않음(웹만 되돌림은 배포 시작이 정함)', () => {
+    const a = history();
+    const r = check(a.dir, 'v2.4.3');
+    expect([r.mode, r.status]).toEqual(['version', 0]);
+    const b = history();
+    setDeploy(b.dir, [['v2.4.3', b.shas[0]], ['v2.4.6', b.shas[2]], ['v2.4.3', b.shas[0]]], ['v2.4.3', b.shas[0]]);
+    const s2 = check(b.dir, 'v2.4.3');
+    expect([s2.mode, s2.status]).toEqual(['same', 0]);
+  });
+  itRun("배포 시작 글은 mode에 맞게: 되돌린 운영 그대로 다시 올리기는 '다시 올리지 않았습니다', 되돌리기는 '되돌리지 않았습니다'", () => {
+    const b = history();
+    setDeploy(b.dir, [['v2.4.3', b.shas[0]], ['v2.4.6', b.shas[2]], ['v2.4.3', b.shas[0]]], ['v2.4.3', b.shas[0]]);
+    const same = release(b.dir, 'v2.4.3');
+    expect(same.mode).toBe('same');
+    expect(same.calls).not.toContain('api.yml');
+    expect(same.sum).toContain('API 서버는 v2.4.3(으)로 다시 올리지 않았습니다(개인정보 지침)');
+    expect(same.sum).not.toContain(NOT_API);
+    expect(same.sum).not.toContain('API 문제로 되돌리려던 것이면');
+    const a = history();
+    const back = release(a.dir, 'v2.4.3');
+    expect(back.sum).toContain(NOT_API);
+    expect(back.sum).toContain('API 문제로 되돌리려던 것이면');
+    // API 실행을 시작하지 않은 되돌리기는 '이 되돌리기가 시작한 실행만 승인'이라 쓰지 않음
+    expect(back.sum).toContain('이 되돌리기는 API 실행을 시작하지 않았으니 승인을 기다리는 API 실행은 모두 거절');
+    expect(back.sum).not.toContain('이 되돌리기가 시작한 실행만 승인');
+    const c = history();
+    setDeploy(c.dir, [['v2.4.6', c.shas[2]], ['v2.4.7', c.shas[3]]], ['v2.4.7', c.shas[3]]);
+    const ok = release(c.dir, 'v2.4.6');
+    expect(ok.mode).toBe('version');
+    expect(ok.calls).toContain('api.yml');
+    expect(ok.sum).toContain('이 되돌리기가 시작한 실행만 승인');
+    expect(ok.sum).toContain('옛 API 서버(피클 연결) 실행은 Re-run하지 않습니다');
+  });
+});
+
+describe('39회차 R39C-2 API 운영 배포: 지금 main을 따로 받아 운영 기록·지침을 다시 봄(옛 실행 Re-run 막기)', () => {
+  const build = (dir: string): { status: number; out: string; vars: string; head: string } => {
+    const out = path.join(dir, 'gh-output');
+    const sum = path.join(dir, 'gh-summary');
+    fs.writeFileSync(out, '');
+    fs.writeFileSync(sum, '');
+    const r = bash(runOf(API, '운영 버전 커밋으로 바꾸기(production 만)'), dir, { GITHUB_OUTPUT: out, GITHUB_STEP_SUMMARY: sum });
+    return { ...r, vars: fs.readFileSync(out, 'utf8'), head: bash('git rev-parse HEAD', dir, {}).out.trim() };
+  };
+  const deployCheck = (dir: string, ver: string, sha: string): { status: number; out: string } =>
+    bash(runOf(API, '운영 기록·지침 다시 확인(production 만, 올리기 직전)'), dir, { BUILT_VER: ver, BUILT_SHA: sha, GITHUB_STEP_SUMMARY: path.join(dir, 'gh-summary') });
+  itRun('그 뒤 운영 기록이 바뀐 옛 실행(Re-run): 빌드 잡에서 멈춤', () => {
+    const a = history();
+    const old = publish(a.dir, '운영 배포: v2.4.6');
+    setDeploy(a.dir, [['v2.4.6', a.shas[2]], ['v2.4.7', a.shas[3]]], ['v2.4.7', a.shas[3]]);
+    publish(a.dir, '운영 배포: v2.4.7');
+    bash(`git checkout -q --detach ${old}`, a.dir, {});
+    const r = build(a.dir);
+    expect(r.status).toBe(1);
+    expect(r.out).toContain('이 실행의 운영 버전은 v2.4.6');
+    expect(r.out).toContain('지금 main의 운영 기록은 v2.4.7');
+    expect(r.out).toContain('옛 실행은 Re-run하지 않습니다');
+    expect(r.head).toBe(old);
+    expect(r.vars).not.toContain('ops=');
+  });
+  itRun('운영 기록은 같아도 그 뒤 main 지침이 더 엄해졌으면 지금 main 지침으로 보고 멈춤(옛 실행의 지침으로는 통과)', () => {
+    const a = history();
+    const old = publish(a.dir, '운영 배포: v2.4.6');
+    fs.writeFileSync(path.join(a.dir, 'api/src/privacyPolicy.ts'), POLICY.replace("  'senAccount',\n", "  'senAccount',\n  'birthDate',\n"));
+    publish(a.dir, '지침 더 엄하게');
+    bash(`git checkout -q --detach ${old}`, a.dir, {});
+    // 그 실행의 작업 폴더 지침으로만 보면 통과(예전 검사)
+    expect(gate(a.dir, a.shas[2]).status).toBe(0);
+    const r = build(a.dir);
+    expect(r.status).toBe(1);
+    expect(r.out).toContain('지금 지침이 막은 칸을 막지 않습니다: birthDate');
+    expect(r.head).toBe(old);
+  });
+  itRun('지금 main을 받지 못하면 멈춤', () => {
+    const a = history();
+    publish(a.dir);
+    bash('git remote remove origin', a.dir, {});
+    const r = build(a.dir);
+    expect(r.status).toBe(1);
+    expect(r.out).toContain('지금 main을 받아 오지 못해');
+  });
+  itRun('배포 잡(Re-run failed jobs로 이 잡만 다시 돌 때): 빌드가 넘긴 버전·커밋이 지금 운영 기록과 같고 지침을 지킬 때만 통과', () => {
+    const a = history();
+    publish(a.dir, '운영 배포: v2.4.6');
+    expect(deployCheck(a.dir, 'v2.4.6', a.shas[2]).status).toBe(0);
+    const stale = deployCheck(a.dir, 'v2.4.5', a.shas[1]);
+    expect([stale.status, stale.out]).toEqual([1, expect.stringContaining('옛 실행은 Re-run하지 않습니다')]);
+    expect(deployCheck(a.dir, '', '').status).toBe(1);
+    // 작업 폴더에 확인 때 꺼낸 것이 남지 않음
+    expect(bash('git worktree list', a.dir, {}).out.trim().split('\n')).toHaveLength(1);
+  });
+  it('배포 잡은 지금 main을 받으려고 checkout하고, 확인은 azure 로그인·올리기 앞에 있음. 빌드 잡은 운영 커밋을 넘김', () => {
+    const deploy = API.slice(API.indexOf('\n  deploy:'));
+    expect(deploy.indexOf('- name: 운영 기록·지침 다시 확인(production 만, 올리기 직전)')).toBeLessThan(deploy.indexOf('uses: azure/login'));
+    expect(deploy.indexOf('uses: actions/checkout@v4')).toBeLessThan(deploy.indexOf('- name: 운영 기록·지침 다시 확인'));
+    expect(deploy.indexOf('uses: actions/download-artifact')).toBeGreaterThan(deploy.indexOf('uses: actions/checkout@v4'));
+    expect(API).toContain('deployed_sha: ${{ steps.prod.outputs.sha }}');
+    expect(API).toContain('BUILT_SHA: ${{ needs.build.outputs.deployed_sha }}');
+  });
+  it('옛 API 실행은 Re-run하지 않는다는 안내: 체크리스트 되돌리기·인수인계·README·api/README', () => {
+    const facts = handoverFacts({ rootFolder: '보고서', feedbackEmail: 'boss@test.example', dataFolder: 'D', appRootFolder: 'R' } as never)
+      .map((f) => `${f.label} ${f.value}`)
+      .join(' ');
+    expect(OLD_API_RUN_NOTE).toContain('Re-run하지 않습니다');
+    expect(OLD_API_RUN_NOTE).toContain('2.4.6 이전');
+    expect(OLD_API_RUN_NOTE).toContain('거절');
+    expect(ROLLBACK_24_NOTE).toContain(OLD_API_RUN_NOTE);
+    expect(facts).toContain(OLD_API_RUN_NOTE);
+    expect(readRoot('README.md')).toContain('Re-run하지 않습니다(그때 워크플로로 다시 돌아 개인정보 지침 전 API가 다시 올라갈 수 있음)');
+    expect(readRoot('api/README.md')).toContain('옛 실행은 Re-run하지 말고');
   });
 });

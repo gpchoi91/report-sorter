@@ -130,7 +130,7 @@ describe('R14F-2 release.yml: 지금 main 버전을 버전 칸으로 다시 올�
   });
   itRun('release.yml의 모든 run 셸이 bash 문법에 맞음(실행하지 않고 bash -n)', () => {
     const names = (YML.match(/- name: (.+)\n {8}(?:id: .+\n {8})?(?:if: .+\n {8})?(?:env:\n(?: {10}.+\n)+ {8})?run: \|/g) || []).map((m) => /- name: (.+)/.exec(m)![1]);
-    expect(names).toEqual(['올릴 버전 정하기', '버전 확인', '운영 버전 기록', '배포 시작']);
+    expect(names).toEqual(['올릴 버전 정하기', '버전 확인', '개인정보 지침 확인(지금 main·다시 올리기는 기록 전에)', '운영 버전 기록', '배포 시작']);
     for (const n of names) {
       const sh = runOf(n).replace(/\$\{\{[^}]*\}\}/g, 'X');
       const r = childProcess.spawnSync('bash', ['-n'], { input: sh, encoding: 'utf8' });
