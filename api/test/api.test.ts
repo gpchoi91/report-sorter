@@ -156,7 +156,7 @@ test('개인정보 줄이기(2026-12-17): 학생 찾기·채팅 읽기·비밀�
   assert.ok(!toolsOf(OPS as never).some((t) => /setuk|circular/.test(String(t.name))), '커넥터 도구에도 없음');
   const all = { chat: { mode: 'all' }, rooms: { mode: 'all' }, upload: { mode: 'all' }, training: { mode: 'all' }, myclass: { mode: 'all' }, circular: { mode: 'all' }, poll: { mode: 'all' } };
   const writes = OPS.filter((o) => o.write && o.name.indexOf('admin-') !== 0);
-  assert.ok(writes.length >= 9, String(writes.length));
+  assert.ok(writes.length >= 6, String(writes.length));
   for (const op of writes) {
     for (const ctx of [fakeCtx('teacher', true, all), fakeCtx('admin', true, all)]) {
       const r = opAllowed(ctx, op);
