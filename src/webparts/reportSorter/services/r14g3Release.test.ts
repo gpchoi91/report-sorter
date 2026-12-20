@@ -140,7 +140,7 @@ describe('R14F-2 release.yml: 지금 main 버전을 버전 칸으로 다시 올�
   it('README도 다시 올리기·되돌린 뒤 안내 자리를 적음', () => {
     const readme = readRoot('README.md');
     expect(readme).toContain('`다시 올리기`로 보고 운영 배포 순서를 그대로 찍습니다');
-    expect(readme).toContain('테스트 주소(지금 main) 앱의 새 학년도 체크리스트 › 운영 배포');
+    expect(readme).toContain('테스트 주소(지금 main) 앱의 새 학년도 체크리스트 › 인수인계 문서(Word)의 `배포 권한 넘기기` 항목');
   });
 });
 
