@@ -324,7 +324,7 @@ export function AdminYearChecklist(props: IProps): React.ReactElement {
     <div className={styles.yl}>
       {confirmEl}
       <p className={styles.muted} style={{ marginTop: 0 }}>
-        새 학년도마다 관리자가 할 일을 순서대로 모았습니다. 여기에는 항목마다 할 일 한 줄과 꼭 알 점만 보입니다. 자세한 방법·필요한 권한·주의점과 참고 항목은 <b>인수인계 문서(Word)</b>에 모두 있으니, 하기 전에 그 항목을 문서에서 함께 보세요. 끝낸 항목에 표시하면 누가·언제 했는지 학년도별로 남습니다.
+        항목마다 할 일 한 줄과 꼭 알 점만 보입니다. 자세한 방법·권한·주의와 참고 항목은 <b>인수인계 문서(Word)</b>에 있으니, 하기 전에 같은 번호를 문서에서 보세요. 끝낸 항목에 표시하면 누가·언제 했는지 학년도별로 남습니다.
       </p>
       {test && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline>
@@ -438,7 +438,7 @@ export function AdminYearChecklist(props: IProps): React.ReactElement {
                     )}
                     {r && !editing && (
                       <Link onClick={() => setOpen({ ...open, [s.id]: !open[s.id] })} aria-expanded={!collapsed}>
-                        {collapsed ? '자세히' : '접기'}
+                        {collapsed ? '펼치기' : '접기'}
                       </Link>
                     )}
                   </div>

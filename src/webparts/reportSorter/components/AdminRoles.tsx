@@ -504,7 +504,7 @@ export function RolesPanel(props: IRolesPanelProps): React.ReactElement {
           isMultiline
           actions={<PrimaryButton text="기본 관리자 인수 확인" disabled={busy} onClick={() => run(() => resaveRoles(props.graph, props.data), '기본 관리자 인수를 확인했습니다')} />}
         >
-          선생님이 다음 기본 관리자로 정해졌습니다. &apos;기본 관리자 인수 확인&apos;을 누르면 선생님 이름으로 권한 명단이 한 번 저장됩니다. 그다음 앱을 관리하는 개발 담당에게 &apos;기본 관리자를 내 계정으로 바꿔 다시 배포해 달라&apos;고 알려 주세요(⚙️ 관리 › 새 학년도 체크리스트에 순서가 있습니다).
+          선생님이 다음 기본 관리자로 정해졌습니다. &apos;기본 관리자 인수 확인&apos;을 누르면 선생님 이름으로 권한 명단이 한 번 저장됩니다. 그다음 앱을 관리하는 개발 담당에게 &apos;기본 관리자를 내 계정으로 바꿔 다시 배포해 달라&apos;고 알려 주세요(순서는 ⚙️ 관리 › 새 학년도 체크리스트 › 인수인계 문서(Word)에 있습니다).
         </MessageBar>
       );
     if (st.requests.length && act.approve)

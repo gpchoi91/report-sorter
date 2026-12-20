@@ -757,7 +757,7 @@ export function roleNoteInfo(me: Pick<IAppData['me'], 'mail' | 'userPrincipalNam
   else if (act.takeOver)
     note = info(
       'successor',
-      "선생님이 다음 기본 관리자로 정해졌습니다. ⚙️ 관리 › 담당자·권한 맨 위에서 '기본 관리자 인수 확인'을 눌러 주세요. 그다음 앱을 관리하는 개발 담당에게 '기본 관리자를 내 계정으로 바꿔 다시 배포해 달라'고 알려 주세요(⚙️ 관리 › 새 학년도 체크리스트에 순서가 있습니다)."
+      "선생님이 다음 기본 관리자로 정해졌습니다. ⚙️ 관리 › 담당자·권한 맨 위에서 '기본 관리자 인수 확인'을 눌러 주세요. 그다음 앱을 관리하는 개발 담당에게 '기본 관리자를 내 계정으로 바꿔 다시 배포해 달라'고 알려 주세요(순서는 ⚙️ 관리 › 새 학년도 체크리스트 › 인수인계 문서(Word)에 있습니다)."
     );
   else if (admin && roleStatus().fileDiff.length)
     note = info(
