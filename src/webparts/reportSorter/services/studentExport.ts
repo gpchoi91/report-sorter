@@ -11,12 +11,25 @@ import { sameStudentName } from './studentName';
 
 /**
  * 수업·분반 조회 › 전체 재학생 정보 엑셀(1.74.0 사용자 요청).
- * 학교 명단(학생·MS 계정·센스쿨 계정·담임) + 반별 학생 상세(생년월일·전화) + 동아리 + 수강 과목을 한 줄에 모은다.
+ * 학교 명단(학생·MS 계정·센스쿨 계정·담임) + 반별 학생 상세(생년월일·전화) + 동아리 + 학적을 한 줄에 모으고, 수강 과목은 과목마다 열 하나(듣는 학생 0).
  * 학적변동(전출·자퇴 등)으로 빠진 학생, 들어올 예정인 학생은 넣지 않는다(우리 반 화면과 같은 규칙).
  * 담임이 적은 비고·상담 기록은 넣지 않는다(민감할 수 있음).
  */
-export const EXPORT_HEADERS = ['학번', '학년', '반', '번호', '이름', '담임', 'MS 계정', '센스쿨 계정', '생년월일', '학생 전화', '보호자 전화', '동아리', '동아리 지도 교사', '선택 과목(선생님)', '학적'];
-export const EXPORT_WIDTHS = [8, 6, 6, 6, 10, 12, 28, 16, 13, 15, 15, 14, 16, 60, 16];
+/**
+ * 앞쪽 고정 열. 그 뒤에 선택 과목이 과목(선생님)마다 한 열씩 붙는다(2026-12-21 사용자 요청: 필터로 과목별 학생 보기).
+ * 예전에는 '선택 과목(선생님)' 한 칸에 학생이 듣는 과목을 모두 적었다.
+ */
+export const EXPORT_HEADERS = ['학번', '학년', '반', '번호', '이름', '담임', 'MS 계정', '센스쿨 계정', '생년월일', '학생 전화', '보호자 전화', '동아리', '동아리 지도 교사', '학적'];
+export const EXPORT_WIDTHS = [8, 6, 6, 6, 10, 12, 28, 16, 13, 15, 15, 14, 16, 16];
+/** 과목 열에서 그 과목을 듣는 학생 칸에 적는 표시(사용자 요청 그대로 '0') */
+export const EXPORT_MARK = '0';
+/** 과목 열 너비(머리글은 줄바꿈) */
+export const EXPORT_SUBJECT_WIDTH = 13;
+
+/** 과목 열 머리글: 과목(선생님), 선생님을 모르면 과목만 */
+export function subjectLabel(subject: string, teacher: string): string {
+  return teacher ? `${subject}(${teacher})` : subject;
+}
 
 export interface IExportInput {
   students: IStudent[];
@@ -68,8 +81,10 @@ export function exportClasses(students: IStudent[], homerooms: IHomeroom[]): { g
 }
 
 export function buildExportRows(o: IExportInput): string[][] {
-  const rows: string[][] = [EXPORT_HEADERS.slice()];
   const clubs = o.clubs || [];
+  const people: { base: string[]; subjects: string[] }[] = [];
+  // 과목 열: 이번 파일에 든 학생이 듣는 과목만, 학년 → 과목 이름 → 선생님 순
+  const cols: { [label: string]: { grade: number; subject: string; teacher: string } } = {};
   exportClasses(o.students, o.homerooms).forEach(({ grade, cls }) => {
     const hrs = o.homerooms.filter((h) => h.grade === grade && h.cls === cls).map((h) => h.teacherName).filter((n) => !!n);
     const list = applyEnrollment(mergeClassStudents(o.students, o.details[`${grade}-${cls}`], grade, cls), o.moves, grade, cls, o.today).filter(isActive);
@@ -77,27 +92,41 @@ export function buildExportRows(o: IExportInput): string[][] {
       // 같은 학번의 동아리 줄은 이름까지 같을 때(번호를 이어 쓴 전입생에게 옛 학생 동아리가 붙지 않게)
       const myClubs = clubs.filter((c) => c.id === s.id && (!c.name || !s.name || sameStudentName(s, c.name)));
       const lines = studentLines(o.tt, s.id).filter((l) => l.kind === 'subject' && (!l.course || l.course.block !== COMMON_BLOCK));
-      const subjects = lines.map((l) => (l.teacher ? `${l.subject}(${l.teacher})` : l.subject)).join(', ');
+      const subjects: string[] = [];
+      lines.forEach((l) => {
+        const label = subjectLabel(l.subject, l.teacher);
+        if (!label || subjects.indexOf(label) >= 0) return;
+        subjects.push(label);
+        const g = l.course ? l.course.grade : grade;
+        const cur = cols[label];
+        if (!cur || g < cur.grade) cols[label] = { grade: g, subject: l.subject, teacher: l.teacher };
+      });
       const change = s.joined ? `${s.joined.kind}${s.joined.date ? ` ${s.joined.date}` : ''}` : s.leaving ? `${s.leaving.kind} 예정${s.leaving.date ? ` ${s.leaving.date}` : ''}` : '';
-      rows.push([
-        s.id,
-        String(grade),
-        String(cls),
-        String(s.num),
-        s.name,
-        hrs.join(', '),
-        s.email || '',
-        s.senAccount || '',
-        s.birth || '',
-        s.phone || '',
-        s.parentPhone || '',
-        myClubs.map((c) => c.club).join(', '),
-        myClubs.map((c) => c.teachers.map((t) => t.name).join(', ')).filter((x) => !!x).join(' / '),
-        subjects,
-        change
-      ]);
+      people.push({
+        base: [
+          s.id,
+          String(grade),
+          String(cls),
+          String(s.num),
+          s.name,
+          hrs.join(', '),
+          s.email || '',
+          s.senAccount || '',
+          s.birth || '',
+          s.phone || '',
+          s.parentPhone || '',
+          myClubs.map((c) => c.club).join(', '),
+          myClubs.map((c) => c.teachers.map((t) => t.name).join(', ')).filter((x) => !!x).join(' / '),
+          change
+        ],
+        subjects
+      });
     });
   });
+  const ko = (a: string, b: string): number => a.localeCompare(b, 'ko', { numeric: true });
+  const labels = Object.keys(cols).sort((a, b) => cols[a].grade - cols[b].grade || ko(cols[a].subject, cols[b].subject) || ko(cols[a].teacher, cols[b].teacher) || ko(a, b));
+  const rows: string[][] = [EXPORT_HEADERS.concat(labels)];
+  people.forEach((p) => rows.push(p.base.concat(labels.map((l) => (p.subjects.indexOf(l) >= 0 ? EXPORT_MARK : '')))));
   return rows;
 }
 
@@ -166,7 +195,7 @@ export async function buildStudentExport(graph: Graph, config: IAppConfig, data:
   } else if (ry.stale) {
     notes.push('학교 명단이 아직 지난 학년도라 전입·전출은 반영하지 않았습니다.');
   }
-  if (!data.timetable) notes.push('수업 정보를 읽지 못해 선택 과목 칸은 비어 있습니다.');
+  if (!data.timetable) notes.push('수업 정보를 읽지 못해 선택 과목 열은 넣지 못했습니다.');
 
   const pad = (n: number): string => String(n).padStart(2, '0');
   const today = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
@@ -176,12 +205,13 @@ export async function buildStudentExport(graph: Graph, config: IAppConfig, data:
     ['안내'],
     [`${year}학년도 ${what} 정보 · ${today} 기준 · ${rows.length - 1}명`],
     ['학적변동 엑셀의 전출·자퇴·휴학 등으로 빠진 학생은 넣지 않았고, 전입생은 넣었습니다.'],
-    ['선택 과목 칸에는 반 전체가 함께 듣는 공통 과목은 빼고 이동 수업만 적었습니다.'],
+    ['선택 과목은 과목(선생님)마다 한 열씩 두고, 그 과목을 듣는 학생 칸에 0을 적었습니다. 머리글의 필터 단추에서 0만 고르면 그 과목 학생만 보입니다.'],
+    ['반 전체가 함께 듣는 공통 과목은 빼고 이동 수업만 넣었습니다.'],
     ['이 파일에는 학생 개인정보(생년월일·전화번호)가 들어 있습니다. 쓰고 나면 지우고, 메신저·메일로 주고받거나 출력해 두지 않습니다.'],
     ...notes.map((n) => [n])
   ];
   const buf = await textWorkbook([
-    { name: '재학생', rows, widths: EXPORT_WIDTHS },
+    { name: '재학생', rows, widths: EXPORT_WIDTHS.concat(rows[0].slice(EXPORT_WIDTHS.length).map(() => EXPORT_SUBJECT_WIDTH)), filter: true, freezeCols: 5, wrapHeader: true, centerFrom: EXPORT_HEADERS.length },
     { name: '안내', rows: help, widths: [110] }
   ]);
   const fileWhat = sc.kind === 'all' ? '재학생' : sc.classes.map((c) => `${c.grade}-${c.cls}`).join(',') + '반 학생';

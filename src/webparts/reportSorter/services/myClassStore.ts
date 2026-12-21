@@ -97,7 +97,22 @@ async function writeAt(graph: Graph, loc: IStoreLocation, rel: string, data: Arr
 }
 
 /** 시트들을 글자 칸으로만 된 엑셀로(전화 앞 0·날짜 모양을 엑셀이 바꾸지 않게) */
-export async function textWorkbook(sheets: { name: string; rows: string[][]; widths?: number[]; plain?: boolean }[]): Promise<ArrayBuffer> {
+export interface ITextSheet {
+  name: string;
+  rows: string[][];
+  widths?: number[];
+  plain?: boolean;
+  /** 머리글 줄에 필터 단추 */
+  filter?: boolean;
+  /** 왼쪽에서 이만큼 열 고정(머리글 줄 고정과 함께) */
+  freezeCols?: number;
+  /** 머리글 글자 줄바꿈(긴 머리글이 좁은 열에 보이게) */
+  wrapHeader?: boolean;
+  /** 이 열(0부터)부터 가운데 정렬 */
+  centerFrom?: number;
+}
+
+export async function textWorkbook(sheets: ITextSheet[]): Promise<ArrayBuffer> {
   const ExcelJS = await loadExcelJS();
   const wb = new ExcelJS.Workbook();
   for (const s of sheets) {
@@ -109,8 +124,20 @@ export async function textWorkbook(sheets: { name: string; rows: string[][]; wid
         c.numFmt = '@';
       });
       if (i === 0 && !s.plain) row.font = { bold: true };
+      // 줄바꿈한 머리글은 엑셀이 줄 높이를 늘리지 않을 수 있어 세 줄 높이로 둔다
+      if (i === 0 && s.wrapHeader) row.height = 48;
+      if (s.centerFrom !== undefined || (i === 0 && s.wrapHeader)) {
+        const from = s.centerFrom === undefined ? Infinity : s.centerFrom;
+        row.eachCell((c, n) => {
+          const center = n - 1 >= from;
+          const wrap = i === 0 && !!s.wrapHeader;
+          if (center || wrap) c.alignment = { ...(center ? { horizontal: 'center' as const } : {}), ...(wrap ? { wrapText: true, vertical: 'middle' as const } : {}) };
+        });
+      }
     });
-    if (!s.plain) ws.views = [{ state: 'frozen', ySplit: 1 }];
+    if (!s.plain) ws.views = [{ state: 'frozen', ySplit: 1, ...(s.freezeCols ? { xSplit: s.freezeCols } : {}) }];
+    const cols = s.rows.length ? s.rows[0].length : 0;
+    if (s.filter && cols && s.rows.length > 1) ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: cols } };
     (s.widths || []).forEach((w, i) => (ws.getColumn(i + 1).width = w));
   }
   return (await wb.xlsx.writeBuffer()) as ArrayBuffer;

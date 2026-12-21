@@ -1,5 +1,7 @@
 jest.mock('uuid', () => ({ v4: () => `u${Math.random().toString(16).slice(2)}` }));
-import { EXPORT_HEADERS, buildExportRows, exportClasses } from './studentExport';
+import { EXPORT_HEADERS, EXPORT_MARK, buildExportRows, exportClasses } from './studentExport';
+import { loadExcelJS } from './excelSplit';
+import { textWorkbook } from './myClassStore';
 import { COMMON_BLOCK, ICourse, ITimetable, ITTStudent } from './timetable';
 import { IStudent, IHomeroom } from './classify';
 import { IClubRow, IStudentDetail } from './myClass';
@@ -135,15 +137,77 @@ describe('전체 재학생 엑셀', () => {
     expect(r[0][col('동아리')]).toBe('');
   });
 
-  it('선택 과목은 공통 빼고 과목(선생님)', () => {
+  it('선택 과목은 공통 빼고 과목(선생님)마다 한 열, 듣는 학생은 0', () => {
     const t = tt([{ id: '20101', name: '김가', courses: [[COMMON_BLOCK, '국어', '박국'], ['A', '물리학Ⅰ', '김물'], ['B', '경제', '']] }]);
-    const r = body(buildExportRows({ students: [st(2, 1, 1, '김가')], homerooms: [], details: {}, tt: t, today: TODAY }));
-    expect(r[0][col('선택 과목(선생님)')]).toBe('물리학Ⅰ(김물), 경제');
+    const all = buildExportRows({ students: [st(2, 1, 1, '김가')], homerooms: [], details: {}, tt: t, today: TODAY });
+    expect(all[0]).toEqual(EXPORT_HEADERS.concat(['경제', '물리학Ⅰ(김물)']));
+    expect(all[0]).not.toContain('국어(박국)');
+    expect(all[1].slice(EXPORT_HEADERS.length)).toEqual([EXPORT_MARK, EXPORT_MARK]);
+    expect(EXPORT_MARK).toBe('0');
   });
 
-  it('수업 정보가 없어도 만들어짐', () => {
-    const r = body(buildExportRows({ students: [st(2, 1, 1, '김가')], homerooms: [], details: {}, today: TODAY }));
-    expect(r[0][col('선택 과목(선생님)')]).toBe('');
+  it('머리글 순서: 동아리 지도 교사 → 학적 → 과목들', () => {
+    const t = tt([{ id: '20101', name: '김가', courses: [['A', '역학과 에너지', '이준규']] }]);
+    const h = buildExportRows({ students: [st(2, 1, 1, '김가')], homerooms: [], details: {}, tt: t, today: TODAY })[0];
+    expect(h.indexOf('학적')).toBe(h.indexOf('동아리 지도 교사') + 1);
+    expect(h.indexOf('역학과 에너지(이준규)')).toBe(h.indexOf('학적') + 1);
+    expect(h).not.toContain('선택 과목(선생님)');
+  });
+
+  it('듣지 않는 과목 칸은 빈칸, 같은 과목도 선생님이 다르면 다른 열', () => {
+    const t = tt([
+      { id: '20101', name: '김가', courses: [['A', '물리학Ⅱ', '이준규'], ['B', '경제', '김영']] },
+      { id: '20102', name: '나나', courses: [['A', '물리학Ⅱ', '김애숙']] }
+    ]);
+    const r = buildExportRows({ students: [st(2, 1, 1, '김가'), st(2, 1, 2, '나나')], homerooms: [], details: {}, tt: t, today: TODAY });
+    const c = (h: string): number => r[0].indexOf(h);
+    expect(r[0].slice(EXPORT_HEADERS.length)).toEqual(['경제(김영)', '물리학Ⅱ(김애숙)', '물리학Ⅱ(이준규)']);
+    expect(r[1][c('물리학Ⅱ(이준규)')]).toBe('0');
+    expect(r[1][c('물리학Ⅱ(김애숙)')]).toBe('');
+    expect(r[2][c('물리학Ⅱ(김애숙)')]).toBe('0');
+    expect(r[2][c('경제(김영)')]).toBe('');
+  });
+
+  it('과목 열은 학년 순(2학년 과목이 3학년 과목보다 앞), 아무도 안 듣는 과목은 열 없음', () => {
+    const t = tt([
+      { id: '30101', name: '삼학', courses: [['A', '가나 과목', '선']] },
+      { id: '20101', name: '이학', courses: [['A', '하하 과목', '선']] },
+      { id: '20199', name: '빠진학생', courses: [['B', '아무도 없음', '선']] }
+    ]);
+    const r = buildExportRows({ students: [st(3, 1, 1, '삼학'), st(2, 1, 1, '이학')], homerooms: [], details: {}, tt: t, today: TODAY });
+    expect(r[0].slice(EXPORT_HEADERS.length)).toEqual(['하하 과목(선)', '가나 과목(선)']);
+  });
+
+  it('같은 과목을 두 번(분반 둘) 들어도 열 하나', () => {
+    const t = tt([{ id: '20101', name: '김가', courses: [['A', '경제', '김'], ['C', '경제', '김']] }]);
+    const r = buildExportRows({ students: [st(2, 1, 1, '김가')], homerooms: [], details: {}, tt: t, today: TODAY });
+    expect(r[0].slice(EXPORT_HEADERS.length)).toEqual(['경제(김)']);
+    expect(r[1].slice(EXPORT_HEADERS.length)).toEqual(['0']);
+  });
+
+  it('수업 정보가 없어도 만들어짐(과목 열 없음)', () => {
+    const r = buildExportRows({ students: [st(2, 1, 1, '김가')], homerooms: [], details: {}, today: TODAY });
+    expect(r[0]).toEqual(EXPORT_HEADERS);
+    expect(r[1]).toHaveLength(EXPORT_HEADERS.length);
+  });
+
+  it('엑셀 파일: 필터 단추·머리글과 이름까지 고정·0은 글자', async () => {
+    const t = tt([{ id: '20101', name: '김가', courses: [['A', '역학과 에너지', '이준규']] }]);
+    const rows = buildExportRows({ students: [st(2, 1, 1, '김가')], homerooms: [], details: {}, tt: t, today: TODAY });
+    const buf = await textWorkbook([{ name: '재학생', rows, filter: true, freezeCols: 5, wrapHeader: true, centerFrom: EXPORT_HEADERS.length }]);
+    const ExcelJS = await loadExcelJS();
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(buf);
+    const ws = wb.getWorksheet('재학생')!;
+    expect(ws.autoFilter).toBeTruthy();
+    const v = ws.views[0] as { xSplit?: number; ySplit?: number };
+    expect(v.ySplit).toBe(1);
+    expect(v.xSplit).toBe(5);
+    const mark = ws.getRow(2).getCell(EXPORT_HEADERS.length + 1);
+    expect(mark.value).toBe('0');
+    expect(mark.alignment && mark.alignment.horizontal).toBe('center');
+    expect(ws.getRow(1).getCell(EXPORT_HEADERS.length + 1).alignment.wrapText).toBe(true);
+    expect(ws.getRow(1).height).toBeGreaterThan(30);
   });
 
   it('담임 둘(같은 반 두 줄)은 쉼표', () => {
