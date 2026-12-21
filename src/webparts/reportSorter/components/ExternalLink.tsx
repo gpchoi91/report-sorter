@@ -114,7 +114,10 @@ export function ExternalLinkCatcher(): React.ReactElement {
   return el;
 }
 
-/** 바깥 링크(a). 모양·글은 children·className으로 */
+/**
+ * 바깥 링크(a). 모양·글은 children·className으로.
+ * onClick을 주면 기본 열기 대신 그것을 부른다(누른 뒤 열 주소를 찾는 곳: 팀즈 단체 채팅 열기, 44회차). busy면 찾는 중 표시(aria)
+ */
 export function ExternalLink(props: {
   href: string;
   className?: string;
@@ -122,11 +125,23 @@ export function ExternalLink(props: {
   ariaLabel?: string;
   style?: React.CSSProperties;
   children?: React.ReactNode;
+  onClick?: (e: React.MouseEvent<HTMLElement>) => void;
+  busy?: boolean;
 }): React.ReactElement {
   const [click, el] = useExternalOpen();
   return (
     <>
-      <a className={props.className} style={props.style} href={props.href} target="_blank" rel="noopener noreferrer" title={props.title} aria-label={props.ariaLabel} onClick={click(props.href)}>
+      <a
+        className={props.className}
+        style={props.style}
+        href={props.href}
+        target="_blank"
+        rel="noopener noreferrer"
+        title={props.title}
+        aria-label={props.ariaLabel}
+        aria-busy={props.busy || undefined}
+        onClick={props.onClick || click(props.href)}
+      >
         {props.children}
       </a>
       {el}
@@ -134,13 +149,15 @@ export function ExternalLink(props: {
   );
 }
 
-/** 바깥 링크 단추(Fluent DefaultButton, href가 있어 a로 그려짐) */
-export function ExternalButton(props: { href: string } & Pick<IButtonProps, 'text' | 'title' | 'iconProps' | 'disabled' | 'ariaLabel'>): React.ReactElement {
+/** 바깥 링크 단추(Fluent DefaultButton, href가 있어 a로 그려짐). onClick·busy는 ExternalLink와 같음 */
+export function ExternalButton(
+  props: { href: string; onClick?: (e: React.MouseEvent<HTMLElement>) => void; busy?: boolean } & Pick<IButtonProps, 'text' | 'title' | 'iconProps' | 'disabled' | 'ariaLabel'>
+): React.ReactElement {
   const [click, el] = useExternalOpen();
-  const { href, ...rest } = props;
+  const { href, onClick, busy, ...rest } = props;
   return (
     <>
-      <DefaultButton {...rest} href={href} target="_blank" rel="noopener noreferrer" onClick={click(href)} />
+      <DefaultButton {...rest} aria-busy={busy || undefined} href={href} target="_blank" rel="noopener noreferrer" onClick={onClick || click(href)} />
       {el}
     </>
   );

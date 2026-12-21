@@ -159,10 +159,10 @@ describe('소스: 두 화면 모두 같은 안내 함수, 단추 이름은 화�
   });
   it('우리 반·분반 명단은 단추와 같은 계정 목록으로 GroupChatNote를 그림', () => {
     const my = read('MyClassView.tsx');
-    expect(my).toContain('<GroupChatButtons emails={mails} me={myMail} topic={title} folder />');
+    expect(my).toContain('<GroupChatButtons emails={mails} me={myMail} meId={props.me.id} topic={title} folder graph={props.graph} />');
     expect(my).toContain('<GroupChatNote emails={mails} me={myMail} topic={title} />');
     const lk = read('LookupView.tsx');
-    expect(lk).toContain('<GroupChatButtons emails={allMails} me={myMail} topic={name} />');
+    expect(lk).toContain('<GroupChatButtons emails={allMails} me={myMail} meId={props.me && props.me.id} topic={name} graph={props.graph} />');
     expect(lk).toContain('<GroupChatNote emails={allMails} me={myMail} topic={name} gone={gone} />');
   });
 });

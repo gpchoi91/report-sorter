@@ -930,7 +930,7 @@ export function MyClassAccountTools(props: {
             📋 센스쿨 계정 복사
           </button>
         )}
-        <GroupChatButtons emails={mails} me={myMail} topic={title} folder />
+        <GroupChatButtons emails={mails} me={myMail} meId={props.me.id} topic={title} folder graph={props.graph} />
         {!!props.me.id && ms.length > 0 && <TeamAddButton graph={props.graph} emails={mails} myId={props.me.id} title={title} blocked={noStudentTeamIds(props.settings)} feature="myclass" folder />}
       </div>
       <GroupChatNote emails={mails} me={myMail} topic={title} />

@@ -881,7 +881,7 @@ export function CourseDetail(props: {
             }
           />
           {senCp && <DefaultButton iconProps={{ iconName: 'Copy' }} text="센스쿨 계정 복사" onClick={() => props.copy(`${name} 센스쿨 계정`, senCp.text, senCp.done)} />}
-          {canAct && <GroupChatButtons emails={allMails} me={myMail} topic={name} />}
+          {canAct && <GroupChatButtons emails={allMails} me={myMail} meId={props.me && props.me.id} topic={name} graph={props.graph} />}
           {canAct && props.graph && props.me && props.me.id && allMails.some((x) => !!x) && (
             <TeamAddButton graph={props.graph} emails={allMails} myId={props.me.id} title={name} blocked={props.blocked} feature="lookup" gone={gone} />
           )}

@@ -3,7 +3,7 @@ import { DefaultButton, Dialog, DialogFooter, Dropdown, IButton, IDropdown, IDro
 import styles from './ReportSorter.module.scss';
 import { Graph } from '../services/graph';
 import { audit } from '../services/audit';
-import { GROUP_CHAT_OPEN_LABEL, TEAM_ADD_LABEL, groupChatLinks, groupChatNote } from '../services/teamsChat';
+import { GROUP_CHAT_OPEN_LABEL, IChatLinkPart, TEAM_ADD_LABEL, groupChatLinks, groupChatNote, groupChatOpenUrl } from '../services/teamsChat';
 import {
   CLASS_TEAM_NOTE,
   IAddPlan,
@@ -28,30 +28,80 @@ import {
   teamPickError
 } from '../services/teamMembers';
 import { latestNoStudentTeamIds } from '../services/noStudentGroups';
-import { ExternalButton, ExternalLink } from './ExternalLink';
+import { ExternalButton, ExternalLink, useExternalOpener } from './ExternalLink';
+import { hasHostLinkOpener } from '../services/externalLink';
 import { copyText } from './Confirm';
 import { dialogFooterStyles } from './dialogStyles';
 
 /**
- * 분반 명단 '팀즈 단체 채팅 열기'(11회차 g3). 학생이 많아 주소가 길거나 250명을 넘으면 1/2, 2/2 단추로 나눠 연다.
- * Teams 안에서는 Teams가 채팅 화면을 열고(app.openLink), 밖에서는 새 탭(teams.microsoft.com)
+ * 분반 명단·우리 반 '팀즈 단체 채팅 열기'(11회차 g3). 학생이 많아 주소가 길거나 250명을 넘으면 1/2, 2/2 단추로 나눠 연다.
+ * Teams 안에서는 Teams가 채팅 화면을 열고(app.openLink), 밖에서는 새 탭(teams.microsoft.com).
+ * 누르면 같은 학생들과의 단체 채팅이 이미 있는지 먼저 찾아 그 방을 열고, 없을 때만 새 채팅을 연다(44회차, groupChatOpenUrl).
+ * graph가 없으면 예전처럼 새 채팅 주소를 바로 연다. 링크 주소(href)는 새 채팅 주소 그대로 둔다(오른쪽 단추 복사 등)
  */
-export function GroupChatButtons(props: { emails: (string | undefined)[]; me?: string; topic?: string; folder?: boolean }): React.ReactElement {
+export function GroupChatButtons(props: {
+  emails: (string | undefined)[];
+  me?: string;
+  /** 내 계정 id(채팅 구성원에서 나를 가려 뺄 때) */
+  meId?: string;
+  topic?: string;
+  folder?: boolean;
+  graph?: Graph;
+}): React.ReactElement {
   const links = React.useMemo(() => groupChatLinks(props.emails, { me: props.me, topic: props.topic }), [props.emails, props.me, props.topic]);
+  const opener = useExternalOpener();
+  /** 기존 방을 찾는 중인 단추 번호(찾는 동안 또 눌러 창이 두 개 열리지 않게, 화면에 '찾는 중' 표시) */
+  const [finding, setFinding] = React.useState<number | undefined>();
+  const busy = React.useRef(false);
+  const alive = React.useRef(true);
+  React.useEffect(
+    () => () => {
+      alive.current = false;
+    },
+    []
+  );
   if (!links.parts.length) return <></>;
   const n = links.parts.length;
-  const tip = (count: number): string => `학생 ${count}명을 넣은 새 팀즈 단체 채팅을 엽니다(팀즈 채팅 화면, 메시지를 보내기 전까지는 만들어지지 않음)`;
+  const tip = (count: number): string => `학생 ${count}명과 팀즈 단체 채팅을 엽니다. 전에 같은 학생들과 만든 채팅이 있으면 그 채팅으로 들어갑니다`;
   const label = (i: number, count: number): string => (n === 1 ? GROUP_CHAT_OPEN_LABEL : `단체 채팅 ${i + 1}/${n} (${count}명)`);
+  const shown = (i: number, count: number): string => (finding === i ? '채팅 찾는 중…' : label(i, count));
+  const onClick = (p: IChatLinkPart, i: number): ((e: React.MouseEvent<HTMLElement>) => void) => (e: React.MouseEvent<HTMLElement>): void => {
+    e.preventDefault();
+    if (busy.current) return;
+    busy.current = true;
+    setFinding(i);
+    // Teams 안(데스크톱·웹 Teams)은 찾은 뒤 Teams에게 열게 한다(웹 Teams도 새 탭 없이 Teams 화면이 그 채팅으로 바뀜).
+    // Teams 밖은 누른 그때 빈 창을 먼저 열어 팝업 차단을 피한다(beginOpen)
+    const pending = hasHostLinkOpener() ? undefined : opener.begin();
+    groupChatOpenUrl(props.graph, p, { me: { id: props.meId, mail: props.me }, topic: props.topic })
+      .catch(() => p.url)
+      .then((url) => {
+        busy.current = false;
+        if (alive.current) setFinding(undefined);
+        if (pending) pending.go(url).catch(() => undefined);
+        else opener.open(url);
+      })
+      .catch(() => undefined);
+  };
   // 우리 반: 앱 자체 단추(folderBtn) 모양으로, 같은 줄의 '학생 넣기'·'엑셀로 받기'와 맞춘다. 바깥(팀즈 채팅 화면)으로 가는 단추라 ↗
   if (props.folder)
     return (
       <>
         {links.parts.map((p, i) => (
-          <ExternalLink key={i} className={styles.folderBtn} href={p.url} title={tip(p.count)} ariaLabel={`${label(i, p.count)}(팀즈 채팅 화면)`}>
-            💬 {label(i, p.count)}
+          <ExternalLink
+            key={i}
+            className={styles.folderBtn}
+            href={p.url}
+            title={tip(p.count)}
+            ariaLabel={`${label(i, p.count)}(팀즈 채팅 화면)`}
+            busy={finding === i}
+            onClick={onClick(p, i)}
+          >
+            💬 {shown(i, p.count)}
             <span aria-hidden="true"> ↗</span>
           </ExternalLink>
         ))}
+        {opener.dialog}
       </>
     );
   return (
@@ -61,11 +111,14 @@ export function GroupChatButtons(props: { emails: (string | undefined)[]; me?: s
           key={i}
           href={p.url}
           iconProps={{ iconName: 'Chat' }}
-          text={`${label(i, p.count)} ↗`}
+          text={`${shown(i, p.count)} ↗`}
           ariaLabel={`${label(i, p.count)}(팀즈 채팅 화면)`}
+          busy={finding === i}
           title={tip(p.count)}
+          onClick={onClick(p, i)}
         />
       ))}
+      {opener.dialog}
     </>
   );
 }
