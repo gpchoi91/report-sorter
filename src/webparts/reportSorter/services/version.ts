@@ -1,5 +1,5 @@
 /** 앱 버전(package.json과 같이 올린다) */
-export const APP_VERSION = '2.4.12';
+export const APP_VERSION = '2.4.13';
 
 /** '내 설정' 창 맨 아래에 보이는 버전 글(8회차 더하기 C) */
 export function appVersionLabel(version: string = APP_VERSION): string {
