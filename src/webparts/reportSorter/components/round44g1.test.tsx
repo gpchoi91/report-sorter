@@ -184,6 +184,8 @@ describe('열 주소(groupChatOpenUrl)', () => {
     expect(await groupChatOpenUrl(fakeGraph({}).g as never, part, { me: ME, topic: TOPIC })).toBe(part.url);
     expect(await groupChatOpenUrl(fakeGraph({ fail: true }).g as never, part, { me: ME, topic: TOPIC })).toBe(part.url);
     expect(await groupChatOpenUrl(fakeGraph({ slow: 200, byTopic: [chat('c1', [mail(1), mail(2)])] }).g as never, part, { me: ME, topic: TOPIC, timeoutMs: 20 })).toBe(part.url);
+    // 늦은 찾기는 시간 초과 뒤에도 돌아 방(c1)을 기억하므로, 뒤 시험의 '기존 방 없음'을 깨지 않게 끝날 때까지 기다린다
+    await new Promise((resolve) => setTimeout(resolve, 250));
     expect(await groupChatOpenUrl(undefined, part, { me: ME })).toBe(part.url);
   });
   it('Graph webUrl이 Teams 주소가 아니면 채팅 id로 연다', () => {
