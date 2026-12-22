@@ -583,8 +583,8 @@ function SubmissionMatrix({
         </MessageBar>
       )}
       {visible.length > 0 && (
-      <div className={styles.tableWrap}>
-        <table className={`${styles.table} ${styles.matrix}`}>
+      <div className={`${styles.tableWrap} ${shown.length > 3 ? styles.submitWrap : ''}`}>
+        <table className={`${styles.table} ${styles.matrix} ${styles.submitTable}`}>
           <thead>
             <tr>
               <th className={styles.sticky}>번호 이름</th>

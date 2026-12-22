@@ -2230,6 +2230,22 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
     .subLine.underAcct { display: none; }
   }
 }
+/* 우리 반 › 보고서 › 학생별 제출 현황: 보고서가 많아져도 칸을 좁히지 않고(보고서 칸 폭 고정) 표를 옆으로 밀어 본다.
+   번호·이름 칸은 왼쪽에 붙어 있다(.matrix .sticky). 칸선이 붙은 칸과 함께 움직이게 border-collapse를 나눈다 */
+.table.submitTable {
+  border-collapse: separate; border-spacing: 0;
+  th:not(:first-child):not(:last-child) { min-width: 150px; overflow-wrap: anywhere; }
+  @media (max-width: 600px) {
+    th:not(:first-child):not(:last-child) { min-width: 120px; }
+  }
+}
+/* 마우스를 쓰는 화면: 옆으로 미는 막대가 긴 표 맨 아래에 숨지 않게 표를 화면 높이 안에 두고, 보고서 이름 줄은 위에 붙인다 */
+.submitWrap { scroll-padding: 0 0 0 110px; }
+@media screen and (min-width: 601px) and (pointer: fine) {
+  .submitWrap { max-height: 80vh; overflow: auto; scroll-padding-top: 110px; }
+  .submitWrap .submitTable thead th { position: sticky; top: 0; z-index: 2; }
+  .submitWrap .submitTable thead th.sticky { z-index: 3; }
+}
 // 2회차: 휴대폰 선택 칸 글자 숨김이 .cellBtn span보다 이기게, 어두운 모드 전화 링크, 지우기 빨강, 단어 단위 줄바꿈
 @media (max-width: 600px) {
   .cellBtn .slotBlockText, .slot .slotBlockText { display: none; }
