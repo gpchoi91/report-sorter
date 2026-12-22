@@ -66,7 +66,7 @@ export async function loadWorkbook(fileName: string, data: ArrayBuffer, keep?: (
   if (keep) {
     // 필요한 시트만 남겨 해석 시간을 줄인다(실패하면 통째로 읽는다)
     try {
-      const small = await keepSheets(data, keep);
+      const small = await dropOffMarks(await keepSheets(data, keep));
       const wb = new ExcelJS.Workbook();
       await wb.xlsx.load(small);
       return wb;
@@ -75,8 +75,40 @@ export async function loadWorkbook(fileName: string, data: ArrayBuffer, keep?: (
     }
   }
   const wb = new ExcelJS.Workbook();
-  await wb.xlsx.load(data);
+  await wb.xlsx.load(await dropOffMarks(data));
   return wb;
+}
+
+/** 글자 모양을 '끔'이라고 적은 표시(<strike val="0"/> 등). 표시가 없는 것과 뜻이 같다 */
+const OFF_MARK = /<(b|i|strike|outline|shadow|condense|extend)\s+val\s*=\s*(["'])(?:0|false)\2\s*(?:\/>|>\s*<\/\1\s*>)/g;
+
+/** XML 글에서 '끔' 표시만 뺀다(켬 표시 <strike/>·val="1"은 그대로) */
+export const withoutOffMarks = (xml: string): string => xml.replace(OFF_MARK, '');
+
+/**
+ * ExcelJS(4.4.0)는 글꼴의 <strike val="0"/>(취소선 끔)도 켬으로 읽어, 반별로 나눈 파일의 모든 글자에
+ * 취소선·굵게·기울임이 생겼다(2026-12-22, 보고서 사이트에서 내려받은 엑셀). 읽기 전에 '끔' 표시를 뺀다.
+ * 글꼴이 적히는 곳(styles.xml)과 칸 안의 일부 글자 서식(sharedStrings.xml)만 본다.
+ * 표시가 없거나 zip으로 열리지 않으면(암호·깨진 파일 등) 받은 그대로 돌려준다.
+ */
+export async function dropOffMarks(data: ArrayBuffer): Promise<ArrayBuffer> {
+  try {
+    const JSZip = await loadJSZip();
+    const zip = await JSZip.loadAsync(data);
+    let changed = false;
+    for (const path of ['xl/styles.xml', 'xl/sharedStrings.xml']) {
+      const f = zip.file(path);
+      if (!f) continue;
+      const xml = await f.async('string');
+      const next = withoutOffMarks(xml);
+      if (next === xml) continue;
+      zip.file(path, next);
+      changed = true;
+    }
+    return changed ? await zip.generateAsync({ type: 'arraybuffer', compression: 'STORE' }) : data;
+  } catch {
+    return data;
+  }
 }
 
 /** UTF-16LE 'EncryptedPackage'(암호 걸린 엑셀 안에만 있는 이름)가 들어 있는지 */
