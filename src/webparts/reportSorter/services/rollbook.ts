@@ -28,7 +28,7 @@ function clsNum(id: string): { cls: string; num: string } {
 }
 
 /**
- * 명렬표·체크표 엑셀: '명렬표' 시트(순번·반·번호·이름 + 빈 체크 칸 + 비고, A4 한 장 너비로 인쇄)와 '계정' 시트(학번·이름·MS 계정, 센스쿨 계정이 있으면 그 열도).
+ * 명렬표·체크표 엑셀: '명렬표' 시트(순번·반(학년이 섞이면 학년-반)·번호·이름 + 빈 체크 칸 + 비고, A4 한 장 너비로 인쇄)와 '계정' 시트(학번·이름·MS 계정, 센스쿨 계정이 있으면 그 열도).
  * checkCols = 빈 체크 칸 수(수행평가·제출 확인용)
  */
 export async function buildRollbook(title: string, rows: IRollRow[], checkCols: number = 10): Promise<ArrayBuffer> {
@@ -54,10 +54,12 @@ export async function buildRollbook(title: string, rows: IRollRow[], checkCols: 
     c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFEFEFF7' } };
     c.border = box;
   });
+  // 동아리처럼 학년이 섞인 명단이면 반 칸을 '학년-반'으로(반만 적으면 1학년 2반과 2학년 2반이 같아 보임)
+  const mixed = rows.some((r) => clsNum(r.id).cls && r.id.charAt(0) !== rows[0].id.charAt(0));
   rows.forEach((r, i) => {
     const { cls, num } = clsNum(r.id);
     const row = ws.getRow(i + 3);
-    row.values = [i + 1, cls ? Number(cls) : '', num ? Number(num) : '', r.name, ...Array.from({ length: checkCols }, () => ''), ''];
+    row.values = [i + 1, cls ? (mixed ? `${r.id.charAt(0)}-${cls}` : Number(cls)) : '', num ? Number(num) : '', r.name, ...Array.from({ length: checkCols }, () => ''), ''];
     row.height = 20;
     for (let c = 1; c <= last; c++) {
       const cell = row.getCell(c);

@@ -1,9 +1,9 @@
 import * as React from 'react';
-import { DefaultButton, IconButton, MessageBar, MessageBarType, SearchBox } from '@fluentui/react';
+import { DefaultButton, IconButton, Link, MessageBar, MessageBarType, SearchBox } from '@fluentui/react';
 import { ACCOUNT_SEP, accountCell, courseListHead, msCopyDone, senCopy, showSenColumn } from '../services/accountCells';
 import styles from './ReportSorter.module.scss';
 import { IAppConfig, IAppData } from '../services/config';
-import { Graph } from '../services/graph';
+import { Graph, friendlyError } from '../services/graph';
 import { StudentExportButton } from './StudentExport';
 import {
   COMMON_BLOCK,
@@ -27,9 +27,14 @@ import { GridTab, OverviewTab, StatusTab } from './LookupOverview';
 import { PhotoCell, PhotoContext, StudentAvatar, usePhotoColumn, usePhotoCtx } from './StudentPhoto';
 import { GroupChatButtons, GroupChatNote, TeamAddButton } from './CourseTeamTools';
 import { noStudentTeamIds } from '../services/teamMembers';
+import { ClubTab } from './LookupClubs';
+import { readClubs } from '../services/myClassStore';
+import { rosterYearFor, studentClubRoster } from '../services/clubRoster';
+import { IClubGroup, clubGroups, clubText, clubsOfStudent } from '../services/clubView';
+import { IClubRow, clubKey } from '../services/myClass';
 
 /** 명렬표 엑셀 내려받기 단추 */
-function RollbookButton(props: { title: string; rows: IRollRow[] }): React.ReactElement {
+export function RollbookButton(props: { title: string; rows: IRollRow[] }): React.ReactElement {
   const [busy, setBusy] = React.useState(false);
   return (
     <DefaultButton
@@ -56,7 +61,7 @@ interface IProps {
   config?: IAppConfig;
 }
 
-type Tab = 'student' | 'class' | 'course' | 'grid' | 'status' | 'overview' | 'homeroom';
+type Tab = 'student' | 'class' | 'course' | 'club' | 'grid' | 'status' | 'overview' | 'homeroom';
 
 /**
  * 블록 색: [라이트 글자색, 다크 글자색, 바탕·테두리에 쓰는 원래 색].
@@ -113,6 +118,37 @@ function classesOf(data: IAppData, tt: ITimetable, grade: number): number[] {
     .sort((a, b) => a - b);
 }
 
+/** 동아리 읽기 상태(처음 필요할 때 한 번 읽음). 읽기만 한다: 대기 중인 동아리를 시트에 넣지 않음 */
+export interface IClubState {
+  list?: IClubRow[];
+  groups?: IClubGroup[];
+  err?: string;
+  retry: () => void;
+}
+
+/** 동아리 편성·동아리 목록 읽기. on이 처음 true가 될 때 읽는다(다른 탭만 쓰는 분은 파일을 더 읽지 않게) */
+function useClubs(graph: Graph | undefined, config: IAppConfig | undefined, data: IAppData, on: boolean): IClubState {
+  const [st, setSt] = React.useState<{ list?: IClubRow[]; groups?: IClubGroup[]; err?: string }>({});
+  const [n, setN] = React.useState(0);
+  const year = rosterYearFor(data).year;
+  const [want, setWant] = React.useState(false);
+  React.useEffect(() => {
+    if (on) setWant(true);
+  }, [on]);
+  React.useEffect(() => {
+    if (!want || !graph || !config) return;
+    let alive = true;
+    setSt({});
+    readClubs(graph, data.settingsLoc, year, studentClubRoster(graph, config, data))
+      .then((r) => alive && setSt({ list: r ? r.list : [], groups: r ? clubGroups(r.list, r.dir) : [] }))
+      .catch((e) => alive && setSt({ err: friendlyError(e) }));
+    return () => {
+      alive = false;
+    };
+  }, [want, graph, config, data.settingsLoc, year, n]);
+  return { ...st, retry: () => setN((x) => x + 1) };
+}
+
 export const GRADES = [1, 2, 3].map((g) => ({ key: g, text: `${g}학년` }));
 
 export function LookupView(props: IProps): React.ReactElement {
@@ -125,7 +161,9 @@ export function LookupView(props: IProps): React.ReactElement {
   const who = React.useMemo(() => permissionWho(data, { school }), [data, school]);
   const myName = me.name;
 
-  const firstTab = useFirstTab('lookup') as Tab;
+  // 동아리 탭은 파일을 읽을 수 있을 때만(미리보기·시험처럼 graph가 없으면 숨김)
+  const showTabs = { club: !!props.graph && !!props.config };
+  const firstTab = useFirstTab('lookup', showTabs) as Tab;
   const [tab, setTab] = React.useState<Tab>(firstTab);
   const [msg, setMsg] = React.useState<string | undefined>();
   const [showCopy, copyEl] = useCopyFallback();
@@ -148,6 +186,10 @@ export function LookupView(props: IProps): React.ReactElement {
   const [kBlock, setKBlock] = React.useState<string>('');
   const [kFilter, setKFilter] = React.useState('');
   const [courseKey, setCourseKey] = React.useState<string | undefined>();
+  // 동아리(동아리 탭, 학생 찾기 카드)
+  const clubs = useClubs(props.graph, props.config, data, tab === 'club' || (tab === 'student' && (!!studentId || !!query.trim())));
+  const [clubSel, setClubSel] = React.useState<string | undefined>();
+  const [clubFilter, setClubFilter] = React.useState('');
   // 편성표·분반 현황·한눈에 보기(함께 쓰는 학년)
   const [oGrade, setOGrade] = React.useState<number>(data.myClass?.grade || 2);
 
@@ -178,6 +220,11 @@ export function LookupView(props: IProps): React.ReactElement {
     setMine(myCourses.indexOf(c) >= 0 && mine);
     setCourseKey(c.key);
     setTab('course');
+  };
+  const openClub = (club: string): void => {
+    setClubFilter('');
+    setClubSel(clubKey(club));
+    setTab('club');
   };
   const openClass = (grade: number, cls: number): void => {
     setCGrade(grade);
@@ -231,7 +278,8 @@ export function LookupView(props: IProps): React.ReactElement {
         feature="lookup"
         selected={tab}
         onSelect={(k) => setTab(k as Tab)}
-        icons={{ student: 'Search', class: 'Group', course: 'BulletedList', grid: 'Table', status: 'BarChartVertical', overview: 'ViewDashboard', homeroom: 'ContactList' }}
+        show={showTabs}
+        icons={{ student: 'Search', class: 'Group', course: 'BulletedList', club: 'People', grid: 'Table', status: 'BarChartVertical', overview: 'ViewDashboard', homeroom: 'ContactList' }}
         overflow
       />
 
@@ -246,6 +294,8 @@ export function LookupView(props: IProps): React.ReactElement {
             setStudentId={setStudentId}
             openCourse={openCourse}
             openClass={openClass}
+            openClub={openClub}
+            clubs={showTabs.club ? clubs : undefined}
             copy={copy}
           />
         )}
@@ -294,6 +344,19 @@ export function LookupView(props: IProps): React.ReactElement {
             blocked={noStudentTeamIds(data.settings)}
           />
         )}
+        {tab === 'club' && (
+          <ClubTab
+            tt={tt}
+            state={clubs}
+            filter={clubFilter}
+            setFilter={setClubFilter}
+            selected={clubSel}
+            setSelected={setClubSel}
+            openStudent={openStudent}
+            openClass={openClass}
+            copy={copy}
+          />
+        )}
         {tab === 'grid' && <GridTab tt={tt} grade={oGrade} setGrade={setOGrade} openCourse={openCourse} openClass={openClass} />}
         {tab === 'status' && <StatusTab tt={tt} grade={oGrade} setGrade={setOGrade} openCourse={openCourse} openClass={openClass} />}
         {tab === 'overview' && <OverviewTab tt={tt} grade={oGrade} setGrade={setOGrade} openCourse={openCourse} openClass={openClass} />}
@@ -319,6 +382,9 @@ function StudentTab(props: {
   setStudentId: (id: string | undefined) => void;
   openCourse: (c: ICourse) => void;
   openClass: (g: number, c: number) => void;
+  openClub: (club: string) => void;
+  /** 동아리 읽기 상태. 없으면 동아리 줄을 보이지 않음 */
+  clubs?: IClubState;
   copy: (title: string, text: string, done: string) => Promise<void>;
 }): React.ReactElement {
   const { tt, data } = props;
@@ -374,8 +440,37 @@ function StudentTab(props: {
           <p>학번이나 이름을 넣어 보세요.</p>
         </div>
       )}
-      {sel && <StudentCard key={sel.id} data={data} s={sel} openCourse={props.openCourse} openClass={props.openClass} copy={props.copy} />}
+      {sel && <StudentCard key={sel.id} data={data} s={sel} openCourse={props.openCourse} openClass={props.openClass} openClub={props.openClub} clubs={props.clubs} copy={props.copy} />}
     </>
+  );
+}
+
+/** 학생 찾기 카드의 동아리 줄: '동아리(선생님) · 수업 위치'. 누르면 동아리 탭의 그 동아리로 */
+export function StudentClubLine(props: { s: ITTStudent; clubs: IClubState; openClub: (club: string) => void }): React.ReactElement {
+  const { clubs } = props;
+  const mine = clubs.list ? clubsOfStudent(clubs.list, props.s) : [];
+  return (
+    <div className={styles.personSub} data-student-club="1">
+      <span className={styles.muted}>동아리</span>{' '}
+      {clubs.err ? (
+        <span className={styles.muted}>
+          읽지 못했습니다. <Link onClick={clubs.retry}>다시 시도</Link>
+        </span>
+      ) : !clubs.list ? (
+        <span className={styles.muted}>불러오는 중...</span>
+      ) : !mine.length ? (
+        <span className={styles.muted}>없음</span>
+      ) : (
+        mine.map((c, i) => (
+          <span key={`${c.club}|${i}`}>
+            <button type="button" className={styles.linkBtn} title="이 동아리 학생 보기" onClick={() => props.openClub(c.club)}>
+              {clubText(c)}
+            </button>
+            {c.place && <span className={styles.muted}> · {c.place}</span>}
+          </span>
+        ))
+      )}
+    </div>
   );
 }
 
@@ -384,6 +479,8 @@ function StudentCard(props: {
   s: ITTStudent;
   openCourse: (c: ICourse) => void;
   openClass: (g: number, c: number) => void;
+  openClub: (club: string) => void;
+  clubs?: IClubState;
   copy: (title: string, text: string, done: string) => Promise<void>;
 }): React.ReactElement {
   const { s } = props;
@@ -405,6 +502,7 @@ function StudentCard(props: {
             </button>{' '}
             {s.num}번{hr && ` · 담임 ${hr.teacherName}`}
           </div>
+          {props.clubs && <StudentClubLine s={s} clubs={props.clubs} openClub={props.openClub} />}
           <div className={styles.personSub}>
             {s.email ? (
               <>

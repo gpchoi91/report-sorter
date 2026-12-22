@@ -2205,6 +2205,31 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
 @media (max-width: 600px) {
   .slotBlockText { display: none; }
 }
+/* 우리 반 › 학생 표: 칸이 11개라 넓은 화면에서도(앱 폭 최대 1100px) 오른쪽 칸이 잘렸다. 계정·동아리·비고는 칸 안에서 줄을 바꾸고,
+   창이 좁아지면 동아리·비고 → 계정 차례로 이름 아래 줄로 옮긴다(표를 옆으로 밀지 않아도 모두 보이게).
+   이름 아래 줄(under…)은 .subLine의 display보다 앞서야 하므로 클래스 두 개로 적는다 */
+.table.classListTable {
+  th, td { padding-left: 6px; padding-right: 6px; }
+  td.acctCell, td.senCell, td.clubCell, td.noteCell { white-space: normal; overflow-wrap: anywhere; }
+  td.acctCell { min-width: 114px; }
+  td.senCell { min-width: 84px; }
+  td.clubCell { min-width: 130px; }
+  td.noteCell { min-width: 84px; }
+  .rowActs { display: flex; flex-wrap: wrap; gap: 2px 10px; }
+  .subLine { min-width: 64px; }
+  .subLine.underClub, .subLine.underAcct { display: none; }
+  @media (max-width: 1010px) {
+    .foldClub { display: none; }
+    .subLine.underClub { display: block; min-width: 120px; }
+  }
+  @media (max-width: 860px) {
+    .foldAcct { display: none; }
+    .subLine.underAcct { display: block; min-width: 120px; }
+  }
+  @media (max-width: 600px) {
+    .subLine.underAcct { display: none; }
+  }
+}
 // 2회차: 휴대폰 선택 칸 글자 숨김이 .cellBtn span보다 이기게, 어두운 모드 전화 링크, 지우기 빨강, 단어 단위 줄바꿈
 @media (max-width: 600px) {
   .cellBtn .slotBlockText, .slot .slotBlockText { display: none; }

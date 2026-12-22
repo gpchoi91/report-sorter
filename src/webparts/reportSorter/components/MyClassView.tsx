@@ -78,6 +78,8 @@ import { MyClassDirect } from './MyClassDirect';
 import { ISubOpen, ISubState, SubAdminNote, SubPaused } from './SubFeature';
 import { saveBlob } from '../services/download';
 import { sameStudentName } from '../services/studentName';
+import { clubsOfStudent } from '../services/clubView';
+import { AccountText, ClubText } from './ClubText';
 import { ExternalLink } from './ExternalLink';
 
 /**
@@ -643,11 +645,10 @@ function StudentsTab({ ctx, reload }: { ctx: IMyClassCtx; reload: () => void }):
   // 열어 둔 창의 학생은 늘 지금 목록에서 다시 찾는다('파일 다시 읽기'로 이름이 바뀌었으면 새 값, 못 찾으면 저장을 막음, 11회차 R11U-2)
   const editNow = edit ? reopenStudent(ctx.allStudents, edit) : undefined;
   const counselNow = counsel ? reopenStudent(ctx.allStudents, counsel) : undefined;
-  // 화면에는 수업 위치(동아리 목록)도 함께, 내려받기 칸에는 동아리 이름만
-  const clubOf = (id: string, withPlace?: boolean): string =>
-    clubs
-      .filter((c) => c.id === id)
-      .map((c) => (withPlace && c.place ? `${c.club}(${c.place})` : c.club))
+  // 화면에는 '동아리(선생님)', 내려받기 칸에는 동아리 이름만
+  const clubOf = (s: IClassStudent): string =>
+    clubsOfStudent(clubs, s)
+      .map((c) => c.club)
       .join(', ');
   if (!detail)
     return <Spinner size={SpinnerSize.large} label="학생 정보를 불러오는 중..." />;
@@ -678,7 +679,7 @@ function StudentsTab({ ctx, reload }: { ctx: IMyClassCtx; reload: () => void }):
         s.birth || '',
         s.phone || '',
         s.parentPhone || '',
-        clubOf(s.id),
+        clubOf(s),
         s.note || ''
       ])
     );
@@ -787,26 +788,26 @@ function StudentsTab({ ctx, reload }: { ctx: IMyClassCtx; reload: () => void }):
       />
       <PhotoContext.Provider value={photo}>
       <div className={styles.tableWrap}>
-        <table className={`${styles.table} ${styles.myClassTable}`}>
+        <table className={`${styles.table} ${styles.myClassTable} ${styles.classListTable}`}>
           <thead>
             <tr>
               <th>번호</th>
               {anyPhoto && <th>{PHOTO_HEAD}</th>}
               <th>이름</th>
-              <th className={styles.hideSm}>MS 계정</th>
-              {anySen && <th className={styles.hideSm}>센스쿨 계정</th>}
+              <th className={styles.foldAcct}>MS 계정</th>
+              {anySen && <th className={styles.foldAcct}>센스쿨 계정</th>}
               {has && <th>생년월일</th>}
               {has && <th>학생 전화</th>}
               {has && <th>보호자 전화</th>}
-              <th className={styles.hideSm}>동아리</th>
-              {has && <th className={styles.hideSm}>비고</th>}
-              {has && <th>상담</th>}
-              {canEdit && <th>고치기</th>}
+              <th className={styles.foldClub}>동아리(선생님)</th>
+              {has && <th className={styles.foldClub}>비고</th>}
+              {(has || canEdit) && <th>{has && canEdit ? '상담·고치기' : has ? '상담' : '고치기'}</th>}
             </tr>
           </thead>
           <tbody>
             {list.map((s) => {
               const n = counsels.filter((c) => counselOf(c, s)).length;
+              const myClubs = clubsOfStudent(clubs, s);
               return (
                 <tr key={`${s.id}|${s.name}|${s.staleOf ? 'd' : ''}`} className={s.left || s.coming ? styles.rowOff : undefined}>
                   <td>{s.num}</td>
@@ -818,36 +819,47 @@ function StudentsTab({ ctx, reload }: { ctx: IMyClassCtx; reload: () => void }):
                     <RosterTag s={s} />
                     {s.staleOf && <span className={styles.subLine}>상세 파일에만 있음(같은 학번 학생 명단 이름: {s.staleOf})</span>}
                     {s.mismatch && <span className={styles.subLine}>상세 파일 이름이 {s.mismatch}이라 정보를 붙이지 않았습니다</span>}
-                    {/* 휴대폰에서는 숨긴 칸(동아리·비고)을 이름 아래에 */}
-                    <span className={`${styles.showSm} ${styles.subLine}`}>{[clubOf(s.id, true), s.note].filter((x) => !!x).join(' · ')}</span>
+                    {/* 좁은 화면에서 숨긴 칸을 이름 아래에: 동아리·비고, 더 좁으면 계정도(휴대폰에서는 계정을 보이지 않음) */}
+                    {myClubs.length > 0 && (
+                      <span className={`${styles.subLine} ${styles.underClub}`}>
+                        <ClubText clubs={myClubs} />
+                      </span>
+                    )}
+                    {s.note && <span className={`${styles.subLine} ${styles.underClub}`}>{s.note}</span>}
+                    {(s.email || s.senAccount) && (
+                      <span className={`${styles.subLine} ${styles.underAcct}`}>
+                        {s.email && <AccountText v={s.email} />}
+                        {s.email && s.senAccount && <br />}
+                        {s.senAccount && <AccountText v={s.senAccount} />}
+                      </span>
+                    )}
                   </td>
-                  <td className={styles.hideSm} style={{ overflowWrap: 'anywhere' }}>
-                    {s.email || <span className={styles.muted}>—</span>}
-                  </td>
-                  {anySen && <td className={styles.hideSm}>{s.senAccount || <span className={styles.muted}>{BLANK_CELL}</span>}</td>}
+                  <td className={`${styles.foldAcct} ${styles.acctCell}`}>{s.email ? <AccountText v={s.email} /> : <span className={styles.muted}>—</span>}</td>
+                  {anySen && <td className={`${styles.foldAcct} ${styles.senCell}`}>{s.senAccount ? <AccountText v={s.senAccount} /> : <span className={styles.muted}>{BLANK_CELL}</span>}</td>}
                   {has && <td>{s.birth || <span className={styles.muted}>—</span>}</td>}
                   {has && <td style={{ whiteSpace: 'nowrap' }}>{s.phone ? <a href={telHref(s.phone)}>{s.phone}</a> : <span className={styles.muted}>—</span>}</td>}
                   {has && (
                     <td style={{ whiteSpace: 'nowrap' }}>{s.parentPhone ? <a href={telHref(s.parentPhone)}>{s.parentPhone}</a> : <span className={styles.muted}>—</span>}</td>
                   )}
-                  <td className={styles.hideSm}>{clubOf(s.id, true) || <span className={styles.muted}>—</span>}</td>
-                  {has && <td className={`${styles.hideSm} ${styles.wrapCell}`}>{s.note}</td>}
-                  {has && (
+                  <td className={`${styles.foldClub} ${styles.clubCell}`}>{myClubs.length ? <ClubText clubs={myClubs} /> : <span className={styles.muted}>—</span>}</td>
+                  {has && <td className={`${styles.foldClub} ${styles.noteCell}`}>{s.note}</td>}
+                  {(has || canEdit) && (
                     <td>
-                      <button type="button" className={styles.linkBtn} onClick={() => setCounsel(s)} disabled={!n && !!stuck && stuck.counsel} title={stuck && stuck.counsel ? STUCK_SHORT : undefined}>
-                        📝 {n ? `${n}건` : '쓰기'}
-                      </button>
-                    </td>
-                  )}
-                  {canEdit && (
-                    <td>
-                      {s.mismatch ? (
-                        <span className={styles.muted}>관리자 확인 필요</span>
-                      ) : (
-                        <button type="button" className={styles.linkBtn} onClick={() => setEdit(s)} disabled={!!stuck && stuck.students} title={stuck && stuck.students ? STUCK_SHORT : undefined}>
-                          ✏️ 고치기
-                        </button>
-                      )}
+                      <div className={styles.rowActs}>
+                        {has && (
+                          <button type="button" className={styles.linkBtn} onClick={() => setCounsel(s)} disabled={!n && !!stuck && stuck.counsel} title={stuck && stuck.counsel ? STUCK_SHORT : undefined}>
+                            📝 {n ? `${n}건` : '쓰기'}
+                          </button>
+                        )}
+                        {canEdit &&
+                          (s.mismatch ? (
+                            <span className={styles.muted}>관리자 확인 필요</span>
+                          ) : (
+                            <button type="button" className={styles.linkBtn} onClick={() => setEdit(s)} disabled={!!stuck && stuck.students} title={stuck && stuck.students ? STUCK_SHORT : undefined}>
+                              ✏️ 고치기
+                            </button>
+                          ))}
+                      </div>
                     </td>
                   )}
                 </tr>
