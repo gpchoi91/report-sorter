@@ -91,6 +91,9 @@ describe('수업·분반 조회 › 동아리', () => {
     await press('가나다');
     expect(seen).toEqual(['10101']);
     expect(btn('라마바')).toBeUndefined();
+    await redraw(tab(state(), { selected: '바람부' }));
+    expect(body()).toContain('담당 교사 없음 · 1명');
+    expect(body()).not.toContain('담당 담당');
   });
   it('읽는 중·못 읽음(다시 시도)·동아리 없음을 나눠 보인다', async () => {
     let n = 0;

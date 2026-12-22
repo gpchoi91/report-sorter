@@ -99,7 +99,7 @@ function ClubDetail(props: {
         <div>
           <div className={styles.personName}>{g.club}</div>
           <div className={styles.personSub}>
-            담당 {clubTeacherNames(g) || <span className={styles.muted}>{NO_CLUB_TEACHER}</span>} · {g.members.length}명
+            {clubTeacherNames(g) ? `담당 ${clubTeacherNames(g)}` : NO_CLUB_TEACHER} · {g.members.length}명
           </div>
           {g.place && <div className={styles.muted}>수업 위치 {g.place}</div>}
         </div>
