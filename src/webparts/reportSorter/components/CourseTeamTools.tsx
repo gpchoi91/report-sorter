@@ -166,11 +166,12 @@ export function GroupChatNote(props: { emails: (string | undefined)[]; me?: stri
 
 /** 팀 고르기 칸: 비슷한 팀 이름의 끝이 잘리지 않게 줄을 바꿔 다 보인다(R12U-2) */
 const wrapText: React.CSSProperties = { whiteSpace: 'normal', wordBreak: 'keep-all', overflowWrap: 'anywhere', lineHeight: 1.4 };
+// Fluent styles(merge-styles)는 lineHeight 숫자에 px를 붙인다(1.4 → 1.4px, 글자가 겹치거나 잘림). 배수는 꼭 글자('1.4')로 쓴다
 const teamDropdownStyles: Partial<IDropdownStyles> = {
-  title: { height: 'auto', minHeight: 32, lineHeight: 1.4, paddingTop: 5, paddingBottom: 5, whiteSpace: 'normal' },
+  title: { height: 'auto', minHeight: 32, lineHeight: '1.4', paddingTop: 5, paddingBottom: 5, whiteSpace: 'normal' },
   dropdownItem: { height: 'auto', minHeight: 36, paddingTop: 6, paddingBottom: 6 },
   dropdownItemSelected: { height: 'auto', minHeight: 36, paddingTop: 6, paddingBottom: 6 },
-  dropdownOptionText: { whiteSpace: 'normal', wordBreak: 'keep-all', overflowWrap: 'anywhere', lineHeight: 1.4 }
+  dropdownOptionText: { whiteSpace: 'normal', wordBreak: 'keep-all', overflowWrap: 'anywhere', lineHeight: '1.4' }
 };
 
 /** 이 기능이 남기는 사용 기록의 기능 key(분반 명단 = lookup, 우리 반 = myclass) */

@@ -402,6 +402,27 @@ describe('팀 넣기 창', () => {
     expect(title.textContent).toContain('끝이 잘리기 쉬움');
   });
 
+  it('팀 고르기 칸·펼친 목록의 줄 높이는 글자의 1.4배(1.4px가 되면 팀 이름이 가려짐)', async () => {
+    const { g } = fakeGraph({ members: [mail(1)] });
+    await mount(<TeamAddButton graph={g as never} emails={[mail(1), mail(2)]} myId="me-id" title="물리학 (2-3)" blocked={[]} feature="lookup" />);
+    await click(btn('팀에 구성원 넣기')!);
+    // Fluent가 문서에 실제로 넣은 규칙에서, 그 요소의 class에 걸린 줄 높이를 모은다
+    const lineHeights = (el: HTMLElement): string[] =>
+      Array.from(document.styleSheets)
+        .reduce<CSSRule[]>((all, s) => all.concat(Array.from(s.cssRules)), [])
+        .filter((r) => Array.from(el.classList).some((c) => (r as CSSStyleRule).selectorText === `.${c}`))
+        .map((r) => (r as CSSStyleRule).style.getPropertyValue('line-height'))
+        .filter((v) => !!v);
+    const dd = document.body.querySelector('.ms-Dropdown') as HTMLElement;
+    expect(lineHeights(dd.querySelector('.ms-Dropdown-title') as HTMLElement)).toEqual(['1.4']);
+    await act(async () => {
+      dd.click();
+    });
+    const names = Array.from(document.body.querySelectorAll<HTMLElement>('.ms-Dropdown-optionText'));
+    expect(names.length).toBeGreaterThan(0);
+    names.forEach((n) => expect(lineHeights(n)).toEqual(['1.4']));
+  });
+
   it('창 폭은 Confirm 창과 같은 min(520px, …)', () => {
     const src = readRoot('src/webparts/reportSorter/components/CourseTeamTools.tsx');
     expect(src).toContain('maxWidth="min(520px, calc(100% - 32px))"');
