@@ -1736,6 +1736,77 @@ describe('센스쿨 계정 일괄 저장: 기록·되돌리기', () => {
     expect(rollbackTarget([r.history!])).toBeUndefined();
   });
 
+  /**
+   * 엑셀 서버가 쓰기 직후 한동안 옛 값을 돌려주는 상황(2026-12-24 신고): 쓰기(PATCH) 뒤 late번의 시트 읽기는 그 쓰기 전 내용을 돌려준다.
+   * session이면 엑셀 세션 안의 읽기는 늘 지금 내용
+   */
+  const lateReads = (f: ReturnType<typeof fake>, late: number, session = false): { inSession: () => boolean } => {
+    const g = f.graph as unknown as { call: (m: string, u: string, b?: unknown) => Promise<unknown>; withWorkbookSession?: unknown };
+    const call = g.call.bind(g);
+    let open = 0;
+    let used = false;
+    let left = 0;
+    let old: unknown;
+    if (session)
+      g.withWorkbookSession = async (_d: string, _i: string, fn: () => Promise<unknown>): Promise<unknown> => {
+        open++;
+        used = true;
+        try {
+          return await fn();
+        } finally {
+          open--;
+        }
+      };
+    g.call = async (m, u, b) => {
+      if (m === 'PATCH') {
+        const before = await call('GET', `${u.split('/range(')[0]}/usedRange(valuesOnly=true)`);
+        const out = await call(m, u, b);
+        old = before;
+        left = late;
+        return out;
+      }
+      if (/usedRange/.test(u) && !open && left > 0) {
+        left--;
+        return old;
+      }
+      return call(m, u, b);
+    };
+    return { inSession: () => used };
+  };
+
+  it('쓴 직후 옛 값이 읽혀도 잠시 뒤 다시 읽어 맞으면 성공으로 끝낸다', async () => {
+    const f = fake(sheets(), { ids: true });
+    lateReads(f, 2);
+    const r = await applySenColumn(f.graph, DEFAULT_CONFIG, DATA, 2027, up, undefined, { saveRunning: async () => undefined });
+    expect(r.error).toBeUndefined();
+    expect(r.ok).toBe(true);
+    expect(f.cells['학생']['2,6'].v).toBe('sena01');
+    expect(f.cells['학생']['3,6'].v).toBe('senb02');
+    expect(f.calls.filter((c) => c.indexOf('PATCH') === 0).length).toBe(1);
+  });
+
+  it('쓰기와 다시 읽어 확인하기를 한 엑셀 세션 안에서 한다(세션 밖에서는 옛 값만 읽혀도 성공)', async () => {
+    const f = fake(sheets(), { ids: true });
+    const s = lateReads(f, 1000, true);
+    const r = await applySenColumn(f.graph, DEFAULT_CONFIG, DATA, 2027, up, undefined, { saveRunning: async () => undefined });
+    expect(r.error).toBeUndefined();
+    expect(r.ok).toBe(true);
+    expect(s.inSession()).toBe(true);
+    expect(f.cells['학생']['2,6'].v).toBe('sena01');
+  });
+
+  it('쓰다 멈춘 뒤 옛 값이 읽혀도 바뀐 칸 없음이라 하지 않고, 쓴 칸을 처음 값으로 되돌린다', async () => {
+    const f = fake(sheets3(), { ids: true, failPatch: { at: 2, status: 400 } });
+    lateReads(f, 2);
+    const r = await applySenColumn(f.graph, DEFAULT_CONFIG, DATA, 2027, up3, undefined, { saveRunning: async () => undefined });
+    expect(r.ok).toBe(false);
+    expect(r.error).not.toContain('바뀐 칸 없음');
+    expect(r.error).toContain('처음 값으로 되돌렸습니다');
+    expect(r.restored).toBe(true);
+    expect(f.cells['학생']['2,6']).toBeUndefined();
+    expect(rollbackTarget([r.history!])).toBeUndefined();
+  });
+
   it('H4: restoreSen은 줄이 밀렸거나 다른 값이면 쓰지 않고, 앱이 쓴 값만 처음 값으로 쓴다', async () => {
     const H = ['학번', '학년', '반', '번호', '이름', 'MS 계정', '센스쿨 계정'];
     const rows: string[][] = [H, ['10101', '1', '1', '1', '가', 'a@x.kr', 'new1'], ['10102', '1', '1', '2', '나', 'b@x.kr', 'old2']];
