@@ -468,14 +468,14 @@ describe('R10X-1 인수인계: 배포 순서 맨 앞 ⓪, 네 곳에 맞게', ()
 
 describe('버전 2.4.3', () => {
   it('네 곳이 같은 2.4.3', () => {
-    expect(APP_VERSION).toBe('2.4.15');
+    expect(APP_VERSION).toBe('2.4.16');
     const pkg = JSON.parse(readRoot('package.json'));
     const lock = JSON.parse(readRoot('package-lock.json'));
     const sol = JSON.parse(readRoot('config/package-solution.json'));
-    expect(pkg.version).toBe('2.4.15');
-    expect(lock.version).toBe('2.4.15');
-    expect(lock.packages[''].version).toBe('2.4.15');
-    expect(sol.solution.version).toBe('2.4.15.0');
-    expect(sol.solution.features.map((f: { version: string }) => f.version)).toEqual(['2.4.15.0']);
+    expect(pkg.version).toBe('2.4.16');
+    expect(lock.version).toBe('2.4.16');
+    expect(lock.packages[''].version).toBe('2.4.16');
+    expect(sol.solution.version).toBe('2.4.16.0');
+    expect(sol.solution.features.map((f: { version: string }) => f.version)).toEqual(['2.4.16.0']);
   });
 });
