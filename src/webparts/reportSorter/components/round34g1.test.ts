@@ -463,6 +463,6 @@ describe('소스: 쓰기·예약 목록 읽기는 그대로', () => {
     const body = svc.slice(svc.indexOf('export function protectedGoneReminders('), svc.indexOf('const NO_REMIND'));
     expect(body).not.toMatch(/graph|fetch\(|await /);
     expect(body).toContain('weekKeys');
-    expect(JSON.parse(readSrc('../../../package.json')).version).toBe('2.4.16');
+    expect(JSON.parse(readSrc('../../../package.json')).version).toBe('2.4.17');
   });
 });
