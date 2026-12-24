@@ -35,7 +35,7 @@ import {
   volsOfClass,
   warnsOf
 } from '../services/volunteer';
-import { HWPX_TYPE, fillRegister, registerStudents } from '../services/volunteerRegister';
+import { HWPX_TYPE, fillRegister, registerStudents, RegForm } from '../services/volunteerRegister';
 import { askFix, canEditVol } from '../services/volunteerStore';
 import { featureLink } from '../services/enrollment';
 import { useVolunteer, IVolCtx } from './useVolunteer';
@@ -813,12 +813,18 @@ function SingleSheet({ p, onClose, onDone }: { p: IPart; onClose: () => void; on
   );
 }
 
-/** 봉사활동 관리대장(한글 파일) 받기 */
+const REG_FORMS: { key: RegForm; name: string; note: string }[] = [
+  { key: 'page', name: '학생마다 한 쪽', note: '활동 날짜·장소·내용과 누계 시간, 학생 서명 칸' },
+  { key: 'class', name: '반 전체를 한 표로', note: '학생마다 활동·일자·시간과 누적 시간, 확인자 서명 칸' }
+];
+
+/** 봉사활동 관리대장(한글 파일) 받기: 양식 두 가지 가운데 고른다 */
 function RegisterSheet({ p, teacher, onClose, onSingle }: { p: IPart; teacher: string; onClose: () => void; onSingle: () => void }): React.ReactElement {
   const { v, cls, roster, vols } = p;
   const r = React.useMemo(() => registerStudents(vols, cls, roster), [vols, cls, roster]);
   const has = r.students.filter((s) => s.acts.length);
   const none = r.students.filter((s) => !s.acts.length);
+  const [form, setForm] = React.useState<RegForm>('page');
   const [who, setWho] = React.useState<'all' | 'pick'>('all');
   const [picks, setPicks] = React.useState<number[]>([]);
   const [blank, setBlank] = React.useState(false);
@@ -827,15 +833,19 @@ function RegisterSheet({ p, teacher, onClose, onSingle }: { p: IPart; teacher: s
   const [msg, setMsg] = React.useState<{ ok: boolean; t: string } | undefined>();
   const [grade, c] = cls.split('-').map(Number);
   const list = r.students.filter((s) => (who === 'all' || picks.indexOf(s.num) >= 0) && (blank || s.acts.length > 0));
+  const pickForm = (k: RegForm): void => {
+    setForm(k);
+    setMsg(undefined);
+  };
   const run = async (): Promise<void> => {
     setBusy(true);
     setMsg(undefined);
     try {
-      const f = await fillRegister({ year: v.year, grade, cls: c, teacher: name.trim(), students: list });
-      const file = safeFileName(`${v.year}학년도 봉사활동 관리대장 ${cls}.hwpx`);
+      const f = await fillRegister({ year: v.year, grade, cls: c, teacher: name.trim(), students: list }, form);
+      const file = safeFileName(`${v.year}학년도 봉사활동 관리대장 ${cls}${form === 'class' ? ' (반 전체)' : ''}.hwpx`);
       const hint = saveBlob(new Blob([f.data], { type: HWPX_TYPE }), file, { note: false });
       audit('volunteer', '봉사활동 관리대장 받기', list.length, cls);
-      setMsg({ ok: true, t: `'${file}' 파일 내려받기를 시작했습니다(${list.length}명, ${f.pages}쪽).${hint ? ` ${hint}` : ''}` });
+      setMsg({ ok: true, t: `'${file}' 파일 내려받기를 시작했습니다(${list.length}명${f.pages ? `, ${f.pages}쪽` : ''}).${hint ? ` ${hint}` : ''}` });
     } catch (e) {
       setMsg({ ok: false, t: `관리대장을 만들지 못했습니다. ${friendlyError(e)}` });
     } finally {
@@ -859,9 +869,20 @@ function RegisterSheet({ p, teacher, onClose, onSingle }: { p: IPart; teacher: s
       }
     >
       <p className={styles.muted} style={{ marginTop: 0 }}>
-        학교 양식 그대로, 학생 한 명에 한 쪽씩 채워 한글 파일(hwpx) 하나로 드립니다.
+        {form === 'class' ? '학교 양식 그대로, 반 전체를 한 표에 채워 한글 파일(hwpx) 하나로 드립니다.' : '학교 양식 그대로, 학생 한 명에 한 쪽씩 채워 한글 파일(hwpx) 하나로 드립니다.'}
       </p>
-      <b>누구</b>
+      <b>양식</b>
+      {REG_FORMS.map((x) => (
+        <div key={x.key}>
+          <label className={styles.volCheck}>
+            <input type="radio" name="regForm" checked={form === x.key} disabled={busy} onChange={() => pickForm(x.key)} />
+            <span>
+              {x.name} <span className={styles.muted}>{x.note}</span>
+            </span>
+          </label>
+        </div>
+      ))}
+      <b style={{ display: 'block', marginTop: 10 }}>누구</b>
       <div>
         <label className={styles.volCheck}>
           <input type="radio" name="regWho" checked={who === 'all'} disabled={busy} onChange={() => setWho('all')} />
@@ -887,12 +908,19 @@ function RegisterSheet({ p, teacher, onClose, onSingle }: { p: IPart; teacher: s
       {none.length > 0 && (
         <label className={styles.volCheck}>
           <input type="checkbox" checked={blank} disabled={busy} onChange={(e) => setBlank(e.target.checked)} />
-          봉사가 없는 학생도 빈 쪽으로 넣기{' '}
+          봉사가 없는 학생도 {form === 'class' ? '빈 줄로' : '빈 쪽으로'} 넣기{' '}
           <span className={styles.muted}>
             {none.slice(0, 5).map((s) => `${s.num} ${s.name}`).join(', ')}
             {none.length > 5 ? ` 외 ${none.length - 5}명` : ''}
           </span>
         </label>
+      )}
+      {!list.length && (
+        <p className={styles.volNote}>
+          {who === 'pick' && !picks.length
+            ? '받을 학생을 골라 주세요.'
+            : `확정된 봉사가 있는 학생이 없습니다. 빈 양식이 필요하면 ‘봉사가 없는 학생도 ${form === 'class' ? '빈 줄로' : '빈 쪽으로'} 넣기’를 체크하세요.`}
+        </p>
       )}
       <p style={{ marginBottom: 4 }}>
         <b>받기 전에 확인하세요</b>
@@ -917,7 +945,7 @@ function RegisterSheet({ p, teacher, onClose, onSingle }: { p: IPart; teacher: s
         <span>지도교사</span>
         <input type="text" value={name} maxLength={20} disabled={busy} onChange={(e) => setName(e.target.value)} />
       </label>
-      <p className={styles.muted}>서명하는 (인) 자리는 비워 둡니다. 인쇄해서 받으세요.</p>
+      <p className={styles.muted}>{form === 'class' ? '확인자 서명 칸과 (인) 자리는' : '서명하는 (인) 자리는'} 비워 둡니다. 인쇄해서 받으세요.</p>
       {msg && <MessageBar messageBarType={msg.ok ? MessageBarType.success : MessageBarType.error} isMultiline>{msg.t}</MessageBar>}
     </Sheet>
   );

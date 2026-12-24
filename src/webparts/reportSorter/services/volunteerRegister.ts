@@ -4,6 +4,7 @@ import { IRosterName, IVol, clsOf, endOf, hoursOf, numOf, okHours, sameVolStuden
 /**
  * '학생 봉사활동 기록표(관리대장)' 채우기(사용자 요청 2026-12-24): 학교 양식(hwpx)을 그대로 두고 빈칸만 채운다.
  * 학생 한 명에 한 쪽, 15줄이 넘으면 같은 양식의 다음 쪽으로(연번·누계 시간은 이어짐). (인) 자리는 비워 둔다.
+ * 두 번째 양식(반 전체를 한 표에, 학생마다 활동 수만큼 줄)은 fillClassXml. 받을 때 고른다.
  * 브라우저 안에서만 만든다(학생 정보가 밖으로 나가지 않음).
  */
 export interface IRegAct {
@@ -28,6 +29,9 @@ export interface IRegInput {
   students: IRegStudent[];
 }
 
+/** 양식: page = 학생마다 한 쪽, class = 반 전체를 한 표에 */
+export type RegForm = 'page' | 'class';
+
 export const REG_ROWS = 15;
 /** 한 쪽에서 줄이 늘어나도 되는 높이(HWPUNIT) */
 const SPARE = 5600;
@@ -45,10 +49,10 @@ const esc = (s: string): string =>
 const widthOf = (t: string): number => t.split('').reduce((a, c) => a + (/[ -~]/.test(c) ? 520 : 1000), 0);
 const linesIn = (t: string, width: number): number => Math.max(1, Math.ceil(widthOf(t) / (width * 0.93)));
 
-function joinNames(list: string[]): string {
+function joinNames(list: string[], max: number = 60000): string {
   let k = list.length;
   const text = (n: number): string => list.slice(0, n).join(', ') + (n < list.length ? ` 외 ${list.length - n}개` : '');
-  while (k > 1 && widthOf(text(k)) * 1.1 > 60000) k--;
+  while (k > 1 && widthOf(text(k)) * 1.1 > max) k--;
   return text(k);
 }
 
@@ -179,13 +183,153 @@ export function fillRegisterXml(form: string, o: IRegInput): { xml: string; page
   return { xml: `${out}</hs:sec>`, pages: n };
 }
 
-/** 양식 파일에 채워 hwpx로 */
-export async function fillRegister(o: IRegInput): Promise<{ data: ArrayBuffer; pages: number }> {
+/** 두 번째 양식의 활동 한 줄 */
+export interface IClassRow {
+  name: string;
+  when: string;
+  h: number;
+}
+/** 일자 칸: 10/21~12/23. 학년도(3월~다음 해 2월) 밖의 날짜만 연도를 붙인다 */
+const slash = (d: string, year: number): string => {
+  const y = Number(d.slice(0, 4));
+  const m = Number(d.slice(5, 7));
+  return `${y === (m < 3 ? year + 1 : year) ? '' : `${y}/`}${m}/${Number(d.slice(8, 10))}`;
+};
+/** 같은 이름(학교·개인도 같은) 활동은 한 줄로: 일자를 이어 적고 시간을 더한다 */
+export function classRows(acts: IRegAct[], year: number): IClassRow[] {
+  const by: { [key: string]: { name: string; when: string[]; h: number } } = {};
+  const keys: string[] = [];
+  acts
+    .slice()
+    .sort((a, b) => (a.from < b.from ? -1 : a.from > b.from ? 1 : 0))
+    .forEach((a) => {
+      const k = `${a.kind}|${a.name.trim()}`;
+      if (!by[k]) {
+        by[k] = { name: a.name.trim(), when: [], h: 0 };
+        keys.push(k);
+      }
+      by[k].when.push(slash(a.from, year) + (a.to && a.to !== a.from ? `~${slash(a.to, year)}` : ''));
+      by[k].h += a.h;
+    });
+  return keys.map((k) => ({ name: by[k].name, when: uniq(by[k].when).join(', '), h: by[k].h }));
+}
+
+const CELL = /<hp:tc [\s\S]*?<\/hp:tc>/g;
+const colOf = (tc: string): number => Number((/colAddr="(\d+)"/.exec(tc) || ['', '-1'])[1]);
+/** 칸의 문단을 t의 줄 수만큼 채운다(첫 문단 모양으로) */
+const setCell = (tc: string, t: string[]): string => {
+  const p = (tc.match(/<hp:p [\s\S]*?<\/hp:p>/) || [''])[0] || '';
+  if (!p) return tc;
+  const at = tc.indexOf(p);
+  const end = tc.lastIndexOf('</hp:p>') + 7;
+  return tc.slice(0, at) + t.map((x) => setPara(p, x)).join('') + tc.slice(end);
+};
+const sizeCell = (tc: string, row: number, span: number, h: number): string =>
+  tc
+    .replace(/rowAddr="\d+"/, `rowAddr="${row}"`)
+    .replace(/rowSpan="\d+"/, `rowSpan="${span}"`)
+    .replace(/(<hp:cellSz width="\d+" height=")\d+/, (_, a: string) => a + h);
+/** 학생 줄의 칸 폭(양식에서 읽는다) */
+const cellWidth = (tc: string): number => Number((/<hp:cellSz width="(\d+)"/.exec(tc) || ['', '0'])[1]) - 282;
+const EACH_ROW = [5, 6, 8];
+/** 맨 아래 확인란과 맞닿는 줄의 테두리(양식 header의 borderFill: 아래가 두 줄) */
+const lastBorder = (c: number): string => (c === 0 ? '10' : c === 10 ? '11' : '14');
+
+/** 두 번째 양식 본문(section0.xml)에 채운다: 위 여섯 줄 그대로, 견본 줄을 학생·활동 수만큼, 맨 아래 확인란 */
+export function fillClassXml(form: string, o: IRegInput): string {
+  const src = form.replace(/<hp:linesegarray>[\s\S]*?<\/hp:linesegarray>/g, '');
+  const trs = src.match(/<hp:tr>[\s\S]*?<\/hp:tr>/g) || [];
+  if (trs.length !== 8) throw new Error('관리대장 양식의 모양이 달라 채우지 못했습니다. 관리자에게 알려 주세요.');
+  const all = o.students.reduce((l: IRegAct[], s) => l.concat(s.acts), []).sort((a, b) => (a.from < b.from ? -1 : a.from > b.from ? 1 : 0));
+  const last = all.map((a) => a.to || a.from).sort();
+  const dots = (d: string): string => `${Number(d.slice(0, 4))}. ${Number(d.slice(5, 7))}. ${Number(d.slice(8, 10))}.`;
+  const places = joinNames(uniq(all.map((a) => a.place.trim().replace(/^\((학교|개인)\)\s*/, '')).filter((x) => x)), 88000);
+  const names = joinNames(uniq(all.map((a) => a.name.trim())), 88000);
+  const top: { [row: number]: { [col: number]: string } } = {
+    0: { 7: `${o.grade}(학년)    ${o.cls}(반)` },
+    1: { 5: all.length ? `${dots(all[0].from)} ~ ${dots(last[last.length - 1])}` : `${o.year}.    .    . ~            .    .    .` },
+    2: { 5: places },
+    3: { 5: names }
+  };
+  let sum = 0;
+  const heightOf = (tr: string): number => Number((/<hp:cellSz width="\d+" height="(\d+)"/.exec(tr) || ['', '0'])[1]);
+  const head = trs.slice(0, 6).map((tr, i) => {
+    const text = (top[i] || {})[5];
+    // 장소·활동 이름이 길면 줄 수만큼 높게(11pt, 줄 간격 160%)
+    const h = Math.max(heightOf(tr), (i === 2 || i === 3) && text ? linesIn(text, 28800) * 1760 + 300 : 0);
+    sum += h;
+    return tr.replace(CELL, (tc) => {
+      const t = (top[i] || {})[colOf(tc)];
+      return sizeCell(t === undefined ? tc : setCell(tc, [t]), i, 1, h);
+    });
+  });
+  const proto = trs[6].match(CELL) || [];
+  const wide = (c: number): number => cellWidth(proto.filter((tc) => colOf(tc) === c)[0] || '');
+  const out: string[] = [];
+  const list = o.students.slice().sort((a, b) => a.num - b.num);
+  list.forEach((s, si) => {
+    const rows = classRows(s.acts, o.year);
+    const n = Math.max(1, rows.length);
+    const hs = (rows.length ? rows : [{ name: '', when: '', h: 0 }]).map((r) => {
+      const l = Math.max(linesIn(r.name, wide(5)), linesIn(r.when, wide(6)));
+      return Math.max(n > 1 ? 1600 : 2000, l > 1 ? l * 1000 + 600 : 0);
+    });
+    // 이름(11pt)이 길면 두 줄
+    const need = linesIn(s.name, wide(3) / 1.1) * 1100 + 400;
+    const total = hs.reduce((a, b) => a + b, 0);
+    if (total < need) hs[0] += need - total;
+    const block = Math.max(total, need);
+    sum += block;
+    hs.forEach((h, k) => {
+      const r = rows[k];
+      const row = 6 + out.length;
+      const cells = proto.map((tc) => {
+        const c = colOf(tc);
+        const each = EACH_ROW.indexOf(c) >= 0;
+        if (!each && k) return '';
+        const text: { [col: number]: string[] } = {
+          0: [String(o.grade)],
+          1: [String(o.cls)],
+          2: [String(s.num)],
+          3: [s.name],
+          4: [r ? '참가' : ''],
+          5: [r ? r.name : ''],
+          6: [r ? r.when : ''],
+          8: [r ? `${r.h}시간` : ''],
+          10: n > 1 ? ['누적', `${rows.reduce((a, x) => a + x.h, 0)}시간`] : ['']
+        };
+        const ends = si === list.length - 1 && (!each || k === n - 1);
+        const cell = sizeCell(setCell(tc, text[c] || ['']), row, each ? 1 : n, each ? h : block);
+        return ends ? cell.replace(/borderFillIDRef="\d+"/, `borderFillIDRef="${lastBorder(c)}"`) : cell;
+      });
+      out.push(`<hp:tr>${cells.join('')}</hp:tr>`);
+    });
+  });
+  const count = 7 + out.length;
+  const foot = trs[7].replace(CELL, (tc) => {
+    const t = colOf(tc) === 5 ? setCell(tc, ['', `지도교사 성명         ${o.teacher}      (인)  `]) : tc;
+    return sizeCell(t, count - 1, 1, heightOf(trs[7]));
+  });
+  sum += heightOf(trs[7]);
+  const a = src.indexOf('<hp:tr>');
+  const b = src.lastIndexOf('</hp:tr>') + 8;
+  return (src.slice(0, a) + head.join('') + out.join('') + foot + src.slice(b))
+    .replace(/rowCnt="\d+"/, `rowCnt="${count}"`)
+    .replace(/(<hp:sz width="\d+" widthRelTo="ABSOLUTE" height=")\d+/, (_, x: string) => x + sum)
+    .replace(/\d{4}학년도/g, `${o.year}학년도`);
+}
+
+/** 양식 파일에 채워 hwpx로. pages는 쪽 수를 미리 아는 첫 번째 양식만 */
+export async function fillRegister(o: IRegInput, kind: RegForm = 'page'): Promise<{ data: ArrayBuffer; pages?: number }> {
   if (!o.students.length) throw new Error('관리대장에 넣을 학생이 없습니다.');
   const JSZip = await loadJSZip();
-  const { REGISTER_FORM } = await import(/* webpackChunkName: 'volunteer-form' */ './volunteerForm');
-  const form = await JSZip.loadAsync(REGISTER_FORM, { base64: true });
-  const r = fillRegisterXml(await form.file('Contents/section0.xml')!.async('string'), o);
+  const base64 =
+    kind === 'class'
+      ? (await import(/* webpackChunkName: 'volunteer-class-form' */ './volunteerClassForm')).CLASS_REGISTER_FORM
+      : (await import(/* webpackChunkName: 'volunteer-form' */ './volunteerForm')).REGISTER_FORM;
+  const form = await JSZip.loadAsync(base64, { base64: true });
+  const section = await form.file('Contents/section0.xml')!.async('string');
+  const r: { xml: string; pages?: number } = kind === 'class' ? { xml: fillClassXml(section, o) } : fillRegisterXml(section, o);
   const out = new JSZip();
   const title = `${o.year}학년도 학생 봉사활동 기록표(관리대장)`;
   const names = Object.keys(form.files).filter((f) => !form.files[f].dir);

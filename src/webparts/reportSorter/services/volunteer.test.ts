@@ -36,7 +36,7 @@ import {
   warnsOf
 } from './volunteer';
 import { VolChangedError, canEditVol, classBookRows, upsertVol } from './volunteerStore';
-import { fillRegister, planRegPages, regPlace, regWhen, registerStudents } from './volunteerRegister';
+import { IRegAct, IRegStudent, classRows, fillRegister, planRegPages, regPlace, regWhen, registerStudents } from './volunteerRegister';
 import { ICertPage, certStudents, hwpxRows, interpretCert, matchPeople, matchPerson, mergeCert, placeText, readCat, readCertFile, readWhen, setCertReaders, undecided } from './volunteerCert';
 import { cellRows, findCells, peopleRowCount } from './certGrid';
 
@@ -328,6 +328,106 @@ describe('봉사활동: 관리대장', () => {
     expect((xml.match(/<hp:tbl /g) || []).length).toBe(2);
     expect(xml).not.toContain('홍길동');
     await expect(fillRegister({ year: 2026, grade: 1, cls: 4, teacher: '', students: [] })).rejects.toThrow('학생이 없습니다');
+  });
+});
+
+describe('봉사활동: 관리대장 두 번째 양식(반 전체를 한 표에)', () => {
+  const A = (name: string, from: string, to: string, h: number, kind: string = '학교', place: string = '(학교)대진고등학교'): IRegAct => ({ name, from, to, h, kind, place, what: '내용' });
+  const open2 = async (students: IRegStudent[], teacher: string = '민하늬'): Promise<{ xml: string; cells: { c: number; r: number; cs: number; rs: number; h: number; bf: string; t: string[] }[]; names: string[]; pages?: number }> => {
+    const f = await fillRegister({ year: 2026, grade: 1, cls: 4, teacher, students }, 'class');
+    const zip = await JSZip.loadAsync(f.data);
+    const xml = await zip.file('Contents/section0.xml')!.async('string');
+    const n = (re: RegExp, x: string): number => Number(re.exec(x)![1]);
+    const cells = (xml.match(/<hp:tc [\s\S]*?<\/hp:tc>/g) || []).map((x) => ({
+      c: n(/colAddr="(\d+)"/, x),
+      r: n(/rowAddr="(\d+)"/, x),
+      cs: n(/colSpan="(\d+)"/, x),
+      rs: n(/rowSpan="(\d+)"/, x),
+      h: n(/<hp:cellSz width="\d+" height="(\d+)"/, x),
+      bf: /borderFillIDRef="(\d+)"/.exec(x)![1],
+      t: (x.match(/<hp:p [\s\S]*?<\/hp:p>/g) || []).map((p) => (p.match(/<hp:t>([^<]*)/g) || []).map((y) => y.slice(6)).join(''))
+    }));
+    return { xml, cells, names: Object.keys(zip.files), pages: f.pages };
+  };
+  /** 표의 모든 자리가 한 번씩만 덮이는지 */
+  const tiled = (cells: { c: number; r: number; cs: number; rs: number }[], rows: number): boolean => {
+    const seen: { [k: string]: number } = {};
+    cells.forEach((x) => {
+      for (let r = x.r; r < x.r + x.rs; r++) for (let c = x.c; c < x.c + x.cs; c++) seen[`${r}.${c}`] = (seen[`${r}.${c}`] || 0) + 1;
+    });
+    return Object.keys(seen).length === rows * 11 && Object.keys(seen).every((k) => seen[k] === 1);
+  };
+  it('같은 이름 활동은 한 줄로 모으고 일자를 이어 적는다', () => {
+    expect(classRows([A('헌혈', '2026-09-08', '', 4), A('이음독서', '2026-10-21', '2026-12-23', 8), A('헌혈', '2026-06-16', '2026-06-16', 4)], 2026)).toEqual([
+      { name: '헌혈', when: '6/16, 9/8', h: 8 },
+      { name: '이음독서', when: '10/21~12/23', h: 8 }
+    ]);
+    expect(classRows([A('새해', '2026-12-30', '2027-01-08', 2), A('새해', '2027-01-09', '', 1, '개인'), A('옛', '2025-12-30', '', 1)], 2026).map((r) => r.when)).toEqual(['2025/12/30', '12/30~1/8', '1/9']);
+  });
+  it('활동이 없음·하나·여럿인 학생을 채우고 칸이 빠짐없이 맞는다', async () => {
+    const f = await open2([
+      { num: 7, name: '차은<호>', acts: [A('헌혈', '2026-06-16', '', 4), A('이음독서', '2026-10-21', '2026-12-23', 8), A('헌혈', '2026-09-08', '', 4)] },
+      { num: 2, name: '고아람', acts: [] },
+      { num: 1, name: '강이루', acts: [A('도서관', '2026-03-09', '', 3, '개인', '(개인)새솔도서관')] }
+    ]);
+    const at = (r: number, c: number): string[] | undefined => (f.cells.filter((x) => x.r === r && x.c === c)[0] || { t: undefined }).t;
+    // 위 6줄 + 1번 1줄 + 2번 빈 줄 + 7번 2줄 + 확인란
+    expect(f.xml).toContain('rowCnt="11"');
+    expect((f.xml.match(/<hp:tr>/g) || []).length).toBe(11);
+    expect(tiled(f.cells, 11)).toBe(true);
+    expect([at(0, 7), at(1, 5), at(2, 5), at(3, 5)]).toEqual([['1(학년)    4(반)'], ['2026. 3. 9. ~ 2026. 12. 23.'], ['새솔도서관, 대진고등학교'], ['도서관, 헌혈, 이음독서']]);
+    expect([0, 1, 2, 3, 4, 5, 6, 8, 9, 10].map((c) => at(6, c)!.join('/'))).toEqual(['1', '4', '1', '강이루', '참가', '도서관', '3/9', '3시간', '', '']);
+    expect([0, 1, 2, 3, 4, 5, 6, 8, 9, 10].map((c) => at(7, c)!.join('/'))).toEqual(['1', '4', '2', '고아람', '', '', '', '', '', '']);
+    expect([0, 1, 2, 3, 4, 5, 6, 8, 9, 10].map((c) => at(8, c)!.join('/'))).toEqual(['1', '4', '7', '차은&lt;호&gt;', '참가', '헌혈', '6/16, 9/8', '8시간', '', '누적/16시간']);
+    expect([5, 6, 8].map((c) => at(9, c)!.join('/'))).toEqual(['이음독서', '10/21~12/23', '8시간']);
+    expect(at(9, 3)).toBeUndefined();
+    expect(at(10, 5)![1]).toMatch(/^지도교사 성명 +민하늬 +\(인\)/);
+    // 합친 칸의 높이 = 줄 높이의 합
+    const span = f.cells.filter((x) => x.r === 8 && x.c === 3)[0];
+    expect([span.rs, span.h]).toEqual([2, f.cells.filter((x) => x.c === 5 && (x.r === 8 || x.r === 9)).reduce((a, x) => a + x.h, 0)]);
+    // 확인란과 맞닿는 줄의 아래 테두리(두 줄)는 맨 끝 줄에만
+    expect(f.cells.filter((x) => x.r > 5 && x.r < 10 && ['10', '11', '14'].indexOf(x.bf) >= 0).map((x) => `${x.r}.${x.c}`)).toEqual(['8.0', '8.1', '8.2', '8.3', '8.4', '8.9', '8.10', '9.5', '9.6', '9.8']);
+    expect(f.names[0]).toBe('mimetype');
+    expect(f.names).not.toContain('Preview/PrvImage.png');
+    expect(f.pages).toBeUndefined();
+    expect(f.xml).not.toMatch(/○|예시/);
+  });
+  it('학생 줄마다 글자·문단 모양이 같고 아래 두 줄 테두리 번호가 양식과 맞다', async () => {
+    const f = await open2(Array.from({ length: 30 }, (_, i) => ({ num: i + 1, name: `가상${i}`, acts: Array.from({ length: i % 5 }, (__, k) => A(`활동 ${k}`, `2026-0${k + 3}-10`, '', 2)) })));
+    const looks: { [c: string]: string[] } = {};
+    (f.xml.match(/<hp:tc [\s\S]*?<\/hp:tc>/g) || []).forEach((tc) => {
+      const m = /colAddr="(\d+)" rowAddr="(\d+)"/.exec(tc)!;
+      if (Number(m[2]) < 6 || /확 인 란|지도교사/.test(tc)) return;
+      (tc.match(/<hp:p [\s\S]*?<\/hp:p>/g) || []).forEach((p) => {
+        const k = (p.match(/(?:paraPr|style|charPr)IDRef="\d+"/g) || []).join(' ');
+        const l = (looks[m[1]] = looks[m[1]] || []);
+        if (l.indexOf(k) < 0) l.push(k);
+      });
+    });
+    expect(Object.keys(looks).map((c) => looks[c].length)).toEqual([1, 1, 1, 1, 1, 1, 1, 1, 1, 1]);
+    const { CLASS_REGISTER_FORM } = await import('./volunteerClassForm');
+    const head = await (await JSZip.loadAsync(CLASS_REGISTER_FORM, { base64: true })).file('Contents/header.xml')!.async('string');
+    ['10', '11', '14'].forEach((id) => expect(new RegExp(`<hh:borderFill id="${id}"[\\s\\S]*?</hh:borderFill>`).exec(head)![0]).toMatch(/bottomBorder type="DOUBLE_SLIM"/));
+  });
+  it('긴 활동 이름·긴 이름·활동이 많은 반도 높이를 늘려 채운다', async () => {
+    const f = await open2([
+      { num: 1, name: '남궁가람빛나', acts: [A('교내 환경 보호 캠페인과 학급 분리수거 도우미 활동', '2026-03-09', '', 3)] },
+      { num: 2, name: '고아람', acts: Array.from({ length: 40 }, (_, i) => A(`이름이 조금 긴 봉사활동 ${i}`, '2026-05-01', '', 1)) }
+    ]);
+    const h = (r: number, c: number): number => f.cells.filter((x) => x.r === r && x.c === c)[0].h;
+    expect(h(6, 5)).toBeGreaterThan(2000);
+    expect(h(3, 5)).toBeGreaterThan(2900);
+    expect(h(3, 5)).toBeLessThan(7000);
+    expect(f.cells.filter((x) => x.r === 3 && x.c === 5)[0].t[0]).toMatch(/ 외 \d+개$/);
+    expect(tiled(f.cells, 6 + 41 + 1)).toBe(true);
+    const total = Number(/<hp:sz width="\d+" widthRelTo="ABSOLUTE" height="(\d+)"/.exec(f.xml)![1]);
+    expect(total).toBe(Array.from({ length: 48 }, (_, r) => Math.min(...f.cells.filter((x) => x.r === r && x.rs === 1).map((x) => x.h))).reduce((a, b) => a + b, 0));
+  });
+  it('봉사가 하나도 없으면 빈 양식, 학생이 없으면 막는다', async () => {
+    const f = await open2([{ num: 1, name: '강이루', acts: [] }]);
+    expect(f.xml).toContain('2026.    .    . ~');
+    expect(tiled(f.cells, 8)).toBe(true);
+    await expect(fillRegister({ year: 2026, grade: 1, cls: 4, teacher: '', students: [] }, 'class')).rejects.toThrow('학생이 없습니다');
   });
 });
 

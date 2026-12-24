@@ -524,6 +524,21 @@ describe('우리 반 › 봉사활동', () => {
     expect(text()).toContain('한글 파일 받기 (2명)');
     expect(text()).toContain('아직 확정되지 않은 활동 1개는 빠집니다');
     expect(text()).toContain('도서관(1명)');
+    // 양식 고르기: 두 양식이 같은 선택(누구·봉사 없는 학생·지도교사)을 쓴다
+    expect(text()).toContain('학생 한 명에 한 쪽씩');
+    expect(text()).toContain('빈 쪽으로 넣기');
+    const radio = (label: string): HTMLInputElement => all('[role=dialog] label').filter((l) => (l.textContent || '').indexOf(label) >= 0)[0].querySelector('input') as HTMLInputElement;
+    await act(async () => radio('반 전체를 한 표로').click());
+    expect(text()).toContain('반 전체를 한 표에 채워');
+    expect(text()).toContain('빈 줄로 넣기');
+    expect(text()).toContain('한글 파일 받기 (2명)');
+    const n = NAMES.length;
+    await act(async () => radio('빈 줄로 넣기').click());
+    expect(text()).toContain(`한글 파일 받기 (${n}명)`);
+    await act(async () => radio('빈 줄로 넣기').click());
+    await act(async () => radio('학생 고르기').click());
+    expect(text()).toContain('받을 학생을 골라 주세요');
+    expect(text()).toContain('한글 파일 받기 (0명)');
   });
 
   it("'내용이 달라요'는 담당 선생님께만 간다", async () => {
