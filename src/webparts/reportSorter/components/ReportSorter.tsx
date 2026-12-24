@@ -50,10 +50,13 @@ import { DeptSpaceView } from './DeptSpaceView';
 import { WeeklyPlanView } from './WeeklyPlanView';
 import { useConfirm, useSaveConfirm } from './Confirm';
 import { ViewBoundary } from './ViewBoundary';
+import { VolunteerView } from './VolunteerView';
+import { VolunteerBox } from './VolunteerBox';
+import { askStay } from './useLeaveGuard';
 import { dialogFooterStyles } from './dialogStyles';
 import { appVersionLabel } from '../services/version';
 
-type Role = 'chat' | 'classChange' | 'enrollment' | 'upload' | 'homeroom' | 'myclass' | 'lookup' | 'schedule' | 'duty' | 'circular' | 'rooms' | 'survey' | 'training' | 'm365' | 'admin';
+type Role = 'chat' | 'classChange' | 'enrollment' | 'upload' | 'homeroom' | 'myclass' | 'lookup' | 'schedule' | 'duty' | 'circular' | 'rooms' | 'survey' | 'training' | 'volunteer' | 'm365' | 'admin';
 
 export const APP_NAME = '대진고 편의 기능';
 
@@ -94,6 +97,14 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
     who: '활동을 진행한 선생님',
     desc: '학생 보고서(hwp, hwpx, 엑셀, zip, 폴더)를 올리면 반별로 나눠 저장하고 담임 선생님께 알려 줍니다.',
     color: '#0c7a86'
+  },
+  {
+    key: 'volunteer',
+    icon: '🤝',
+    title: '봉사활동 기록하기',
+    who: '봉사활동을 맡은 선생님',
+    desc: '봉사활동 내용과 학생을 올리면 담임 선생님께 나이스에 넣을 내용을 알려 줍니다. 확인서(hwp, hwpx, PDF, 사진)를 올려 채울 수도 있습니다.',
+    color: '#a14a5e'
   },
   {
     key: 'homeroom',
@@ -367,6 +378,9 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   /** 부모 기능 안에서 처음 열 탭(바로가기·관리 화면 '열기 →'로 탭으로 옮긴 기능을 열 때). n = 같은 탭을 다시 열 때도 바뀌게 */
   // M365 간편 관리센터를 특정 탭으로 열기(처음 화면 학적변동 칸·채팅 바로가기 'm365:enroll')
   const [m365Tab, setM365Tab] = React.useState<{ key: string; n: number } | undefined>(() => (linkFeature === 'm365' && linkArg ? { key: linkArg, n: 0 } : undefined));
+  /** 처음 화면 봉사활동 칸에서 우리 반 › 봉사활동 탭, 내가 기록한 활동으로 열 때 */
+  const [classTab, setClassTab] = React.useState<{ key: string; n: number } | undefined>();
+  const [volMine, setVolMine] = React.useState(false);
   const [subTab, setSubTab] = React.useState<{ key: string; n: number } | undefined>(() => (linkFeature && isSub(linkFeature) ? { key: linkFeature, n: 0 } : undefined));
 
   const load = React.useCallback(() => {
@@ -510,6 +524,8 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
     }
     setDeptOpen(undefined);
     setBackDept(undefined);
+    setClassTab(undefined);
+    setVolMine(false);
     // 탭으로 옮긴 기능은 부모 기능의 그 탭으로
     const sub = pick && isSub(pick) ? pick : undefined;
     setSubTab(sub ? { key: sub, n: Date.now() } : undefined);
@@ -532,6 +548,8 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
     clearWeeklyDirty();
     if (deptDirty.current && !(await askLeave('부서 관리에서 저장하지 않은 변경이 있습니다. 저장하지 않고 나갈까요?', '나가기'))) return;
     clearDeptDirty();
+    // 봉사활동에 적던 내용(보내는 중이면 끝날 때까지 기다리게)
+    if (!(await askStay(askLeave))) return;
     choose(undefined);
   };
   const myName = data ? shortName(data.me.displayName) : '';
@@ -766,7 +784,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
     }
   };
   /** 학생 통합 자료가 있어야 하는 기능 */
-  const needsRoster = role === 'upload' || role === 'homeroom' || role === 'lookup' || role === 'myclass';
+  const needsRoster = role === 'upload' || role === 'homeroom' || role === 'lookup' || role === 'myclass' || role === 'volunteer';
 
   return (
     <ThemeProvider theme={props.isDarkTheme ? darkTheme : lightTheme} style={{ background: 'transparent' }}>
@@ -957,6 +975,29 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
             )}
             {/* 세특 부탁은 '오늘 한눈에'를 접거나 꺼도 보이게 따로(받았을 때만, 모두 쓰면 사라짐) */}
             <SetukAskBox graph={props.graph} data={data} myName={myName} />
+            {(canUse('volunteer') || subState('volunteer').state === 'open') && (
+              <VolunteerBox
+                graph={props.graph}
+                config={props.config}
+                data={data}
+                onClass={
+                  canUse('myclass') && subState('volunteer').state === 'open'
+                    ? () => {
+                        choose('myclass');
+                        setClassTab({ key: 'volunteer', n: Date.now() });
+                      }
+                    : undefined
+                }
+                onMine={
+                  canUse('volunteer')
+                    ? () => {
+                        choose('volunteer');
+                        setVolMine(true);
+                      }
+                    : undefined
+                }
+              />
+            )}
             {(admin || m365Manager) && canUse('m365') && (
               <EnrollTodoBox
                 graph={props.graph}
@@ -1293,10 +1334,11 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
             openTab={subTab && subTab.key === 'survey' ? subTab : undefined}
           />
         )}
+        {data && feature && role === 'volunteer' && <VolunteerView data={data} graph={props.graph} config={props.config} appLink={props.appLink} mine={volMine} />}
         {data && feature && role === 'homeroom' && <HomeroomView data={data} graph={props.graph} config={props.config} />}
         {viewData && feature && role === 'lookup' && <LookupView data={viewData} graph={props.graph} config={props.config} />}
         {data && feature && role === 'myclass' && (
-          <MyClassView data={data} graph={props.graph} config={props.config} appName={APP_NAME} appLink={props.appLink} openArg={linkFeature === 'myclass' ? linkArg || undefined : undefined} reports={subState('homeroom')} openTab={subTab && subTab.key === 'homeroom' ? subTab : undefined} />
+          <MyClassView data={data} graph={props.graph} config={props.config} appName={APP_NAME} appLink={props.appLink} openArg={linkFeature === 'myclass' ? linkArg || undefined : undefined} reports={subState('homeroom')} openTab={subTab && subTab.key === 'homeroom' ? subTab : undefined} volunteer={subState('volunteer')} openVolunteer={classTab} />
         )}
         {data && feature && role === 'chat' && (
           <SendChatView

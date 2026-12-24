@@ -7,6 +7,7 @@ export const FEATURE_NAME: { [k: string]: string } = {
   classChange: '수업 변경·시험 감독 안내',
   upload: '보고서 올리기',
   homeroom: '보고서 확인하기',
+  volunteer: '봉사활동 기록하기',
   lookup: '수업·분반 조회',
   schedule: '시간표 확인',
   enrollment: '학적변동',

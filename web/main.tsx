@@ -16,10 +16,14 @@ import { SINGLE_APP_IDS, SINGLE_APPS, singleAppOf } from '../src/webparts/report
 import { setHostLinkOpener } from '../src/webparts/reportSorter/services/externalLink';
 import { ExternalButton, ExternalLinkCatcher } from '../src/webparts/reportSorter/components/ExternalLink';
 import { copyText } from '../src/webparts/reportSorter/components/Confirm';
+import { setCertReaders } from '../src/webparts/reportSorter/services/volunteerCert';
 
 // 테스트 주소(…/staging/)는 VITE_APP_ENV=test 로 빌드한다(.github/workflows/pages.yml)
 setAppEnv(import.meta.env.VITE_APP_ENV === 'test' ? 'test' : 'production');
 if (isTestEnv()) document.title = `[테스트] ${document.title}`;
+
+// 봉사활동 확인서 읽기 도구(hwp·PDF·사진)는 크기가 커서 확인서를 올릴 때만 받는다
+setCertReaders(() => import('./certReaders').then((m) => m.readers));
 
 /** 기능 하나만 여는 전용 Teams 앱(?app=chat = 「선생님께 채팅」 앱, teams/chat-app/manifest.json) */
 const ONLY = singleAppOf(window.location.search);

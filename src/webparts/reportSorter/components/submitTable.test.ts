@@ -13,4 +13,12 @@ describe('우리 반 › 보고서 › 학생별 제출 현황: 보고서가 많
     expect(block).toMatch(/min-width: 150px/);
     expect(block).toMatch(/overflow: auto/);
   });
+
+  it('우리 반 › 봉사활동 › 학생별 표도 같은 방식을 쓴다', () => {
+    const view = read('MyClassVolunteer.tsx');
+    expect(view).toContain('${styles.submitTable} ${styles.volMatrix}');
+    expect(view).toContain("acts.length > 3 ? styles.submitWrap : ''");
+    expect(view).toContain('<th className={styles.sticky}>번호 이름</th>');
+    expect(read('ReportSorter.module.scss')).toMatch(/\.table\.submitTable\.volMatrix \{[\s\S]*?min-width: 112px/);
+  });
 });

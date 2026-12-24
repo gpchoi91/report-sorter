@@ -106,6 +106,7 @@ export function handoverFacts(o: IHandoverFactsInput): { label: string; value: s
     },
     { label: '앱 설정 폴더', value: o.settingsUrl || '⚙️ 관리 › 파일·연결에서 확인' },
     { label: '보고서 저장 위치', value: `SharePoint 문서 › ${o.rootFolder} › {학년도} › {학년반(담임)} › {활동명} (학년도 폴더는 3월에 저절로 바뀜)` },
+    { label: '봉사활동 저장 위치', value: 'SharePoint 문서 › 19. 봉사활동 › {학년도} › 00. 확인서 원본(활동별 확인서), {학년반(담임)}(반 봉사활동 기록 엑셀, 앱이 다시 만드는 파일이라 손으로 고치지 않음). 활동 내용과 나이스에 넣음 표시는 앱 설정 폴더 › 봉사활동 › {학년도}. 확인서 읽기 도구(PDF.js·Tesseract·rhwp)는 웹 앱 안에 함께 들어 있어 바깥 주소로 내용을 보내지 않음' },
     {
       label: '학교 자료 폴더',
       value: `SharePoint 문서 › ${o.dataFolder}: 학생 통합 자료·선생님 통합 자료(운영). 테스트 주소는 같은 이름 뒤에 (테스트)가 붙은 폴더의 복사본. 지도별 당번표 세 파일은 ${o.appRootFolder} 바로 아래 지금 자리 그대로. 예전 명단·시간표 파일은 그 자리에 그대로 두고 앱과 연결하지 않음(읽지도 쓰지도 않음). 그래서 통합 자료가 깨지면 모든 선생님 앱이 멈춥니다`

@@ -24,10 +24,15 @@
     "@microsoft/sp-property-pane": "1.24.2",
     "@microsoft/sp-webpart-base": "1.24.2",
     "@microsoft/teams-js": "^2.60.0",
+    "@rhwp/core": "^0.9.3",
+    "@tesseract.js-data/eng": "^1.0.0",
+    "@tesseract.js-data/kor": "^1.0.0",
     "exceljs": "^4.4.0",
     "jszip": "^3.10.2",
+    "pdfjs-dist": "^6.5.438",
     "react": "18.3.1",
     "react-dom": "18.3.1",
+    "tesseract.js": "^7.0.0",
     "tslib": "2.3.1"
   },
   "devDependencies": {

@@ -10,3 +10,10 @@ interface ImportMetaEnv {
 interface ImportMeta {
   readonly env: ImportMetaEnv;
 }
+/** 확인서 읽기 도구 파일을 담은 폴더 이름(vite.config.ts의 define) */
+declare const __OCR_DIR__: string;
+declare const __PDF_DIR__: string;
+declare module '*?url' {
+  const url: string;
+  export default url;
+}

@@ -73,8 +73,10 @@ import { audit } from '../services/audit';
 import { isoDate } from '../services/dates';
 import { MyClassNotify } from './MyClassNotify';
 import { MyClassAsks } from './MyClassAsks';
+import { MyClassVolunteer } from './MyClassVolunteer';
 import { MyClassPassword } from './MyClassPassword';
 import { MyClassDirect } from './MyClassDirect';
+import { askStay } from './useLeaveGuard';
 import { ISubOpen, ISubState, SubAdminNote, SubPaused } from './SubFeature';
 import { saveBlob } from '../services/download';
 import { sameStudentName } from '../services/studentName';
@@ -97,15 +99,19 @@ export interface IMyClassProps {
   config: IAppConfig;
   appName: string;
   appLink?: string;
-  /** 바로가기 뒤 글(지금은 쓰지 않음) */
+  /** 바로가기 뒤 글: 'volunteer'면 봉사활동 탭으로 */
   openArg?: string;
   /** 보고서 탭 상태(관리 › 기능 켜기·끄기의 '보고서 확인하기', 1.90.2부터 이 탭) */
   reports?: ISubState;
   /** 처음 열 탭(예전 '보고서 확인하기' 바로가기·관리 화면에서 열 때) */
   openTab?: ISubOpen;
+  /** 봉사활동 탭 상태(관리 › 기능 켜기·끄기의 '봉사활동 기록하기'를 따라 보임) */
+  volunteer?: ISubState;
+  /** 처음 화면 봉사활동 칸에서 열 때 */
+  openVolunteer?: ISubOpen;
 }
 
-type Tab = 'timetable' | 'students' | 'reports' | 'teachers' | 'notify' | 'asks' | 'password' | 'chat';
+type Tab = 'timetable' | 'students' | 'reports' | 'volunteer' | 'teachers' | 'notify' | 'asks' | 'password' | 'chat';
 
 /** 우리 반 화면들이 함께 쓰는 자료 */
 export interface IMyClassCtx extends IMyClassProps {
@@ -202,10 +208,13 @@ export function MyClassView(props: IMyClassProps): React.ReactElement {
   const year = ry.year;
   const isHr = !!hr;
   const rp: ISubState = props.reports || { state: 'open' };
-  const show: { [k: string]: boolean } = { timetable: isHr, students: isHr, reports: isHr && rp.state !== 'hidden', teachers: isHr, notify: isHr, asks: isHr, password: isHr, chat: isHr };
+  const vp: ISubState = props.volunteer || { state: 'hidden' };
+  const show: { [k: string]: boolean } = { timetable: isHr, students: isHr, reports: isHr && rp.state !== 'hidden', volunteer: isHr && vp.state !== 'hidden', teachers: isHr, notify: isHr, asks: isHr, password: isHr, chat: isHr };
   const rpName = useTabName('myclass', 'reports');
+  const vpName = useTabName('myclass', 'volunteer');
+  const toVol = props.openArg === 'volunteer' || !!props.openVolunteer;
   const first = useFirstTab('myclass', show) as Tab;
-  const [tab, setTab] = React.useState<Tab>(props.openTab && show.reports ? 'reports' : first);
+  const [tab, setTab] = React.useState<Tab>(props.openTab && show.reports ? 'reports' : toVol && show.volunteer ? 'volunteer' : first);
   React.useEffect(() => {
     if (props.openTab && show.reports) setTab('reports');
   }, [props.openTab && props.openTab.n, show.reports]);
@@ -214,6 +223,18 @@ export function MyClassView(props: IMyClassProps): React.ReactElement {
   }, [isHr, first]);
   // 이름만 적힌 담임은 학교 계정 확인이 끝난 뒤에야 담임으로 잡힌다: 그때 처음 탭(시간표)으로 옮김
   const pickTab = useFirstTabAfterCheck(first, hrNotes.pending.length > 0, tab, (t) => setTab(t as Tab));
+  // 채팅 바로가기·처음 화면 칸으로 열었으면 봉사활동 탭으로(담임 확인이 늦게 끝나도 그때 한 번)
+  const volMoved = React.useRef(0);
+  const volN = props.openVolunteer ? props.openVolunteer.n : 1;
+  React.useEffect(() => {
+    if (!toVol || !show.volunteer || volMoved.current === volN) return;
+    volMoved.current = volN;
+    setTab('volunteer');
+  }, [toVol, show.volunteer, volN]);
+  const [askTab, askTabEl] = useConfirm();
+  const leaveTab = async (f: () => void): Promise<void> => {
+    if (await askStay(askTab)) f();
+  };
   const myName = shortName(data.me.displayName);
 
   // 동아리 편성(모든 선생님 읽기)
@@ -420,16 +441,17 @@ export function MyClassView(props: IMyClassProps): React.ReactElement {
       {classes.length > 1 && hr && (
         <div className={styles.row} style={{ alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 8 }}>
           <span className={styles.muted}>담임인 반이 {classes.length}개입니다. 볼 반:</span>
-          <Segment items={classes.map((h) => ({ key: classKey(h.grade, h.cls), text: `${h.grade}학년 ${h.cls}반` }))} value={classKey(hr.grade, hr.cls)} onChange={setPicked} />
+          <Segment items={classes.map((h) => ({ key: classKey(h.grade, h.cls), text: `${h.grade}학년 ${h.cls}반` }))} value={classKey(hr.grade, hr.cls)} onChange={(k) => leaveTab(() => setPicked(k))} />
         </div>
       )}
+      {askTabEl}
       {hr && (
       <FeaturePivot
         feature="myclass"
         selected={tab}
-        onSelect={(k) => pickTab(k)}
+        onSelect={(k) => leaveTab(() => pickTab(k))}
         show={show}
-        icons={{ timetable: 'Calendar', students: 'People', reports: 'FolderList', teachers: 'Education', notify: 'Ringer', asks: 'CheckList', password: 'Permissions', chat: 'Chat' }}
+        icons={{ timetable: 'Calendar', students: 'People', reports: 'FolderList', volunteer: 'Heart', teachers: 'Education', notify: 'Ringer', asks: 'CheckList', password: 'Permissions', chat: 'Chat' }}
         wrap
       />
       )}
@@ -447,6 +469,14 @@ export function MyClassView(props: IMyClassProps): React.ReactElement {
           <>
             {rp.adminView && <SubAdminNote name={rpName} view={rp.adminView} />}
             <HomeroomView key={classKey(hr.grade, hr.cls)} data={data} graph={props.graph} config={props.config} embedded={{ grade: hr.grade, cls: hr.cls }} />
+          </>
+        ))}
+        {ctx && tab === 'volunteer' && show.volunteer && (vp.state === 'paused' ? (
+          <SubPaused name={vpName} note={vp.note} />
+        ) : (
+          <>
+            {vp.adminView && <SubAdminNote name={vpName} view={vp.adminView} />}
+            <MyClassVolunteer key={classKey(ctx.hr.grade, ctx.hr.cls)} ctx={ctx} />
           </>
         ))}
         {ctx && tab === 'teachers' && <TeachersTab ctx={ctx} onChat={() => pickTab('chat')} />}
