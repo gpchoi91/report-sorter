@@ -103,6 +103,27 @@ function topParas(s: string): string[] {
 const setPara = (p: string, t: string): string =>
   p.replace(/<hp:run charPrIDRef="(\d+)"(?:\/>|>[\s\S]*?<\/hp:run>)/, (_, c: string) => `<hp:run charPrIDRef="${c}"><hp:t>${esc(t)}</hp:t></hp:run>`);
 
+/**
+ * 활동 줄의 글자·문단 모양. 양식 첫 줄만 날짜·장소·내용이 가는 글꼴(굴림)이라, 둘째 줄 같은 칸의 모양으로 열다섯 줄을 모두 맞춘다.
+ * 번호를 적어 두지 않고 양식에서 읽는다. 둘째 줄을 못 찾으면 그대로 둔다
+ */
+function rowLook(table: string): (tc: string, c: number) => string {
+  const cells = table.match(/<hp:tc [\s\S]*?<\/hp:tc>/g) || [];
+  const REF = /\b(paraPrIDRef|styleIDRef|charPrIDRef)="\d+"/g;
+  const looks: { [ref: string]: string }[] = [];
+  cells.forEach((tc) => {
+    const m = /colAddr="(\d+)" rowAddr="6"/.exec(tc);
+    if (!m) return;
+    const look: { [ref: string]: string } = {};
+    (tc.match(REF) || []).forEach((r) => {
+      const k = r.slice(0, r.indexOf('='));
+      if (!look[k]) look[k] = r;
+    });
+    looks[Number(m[1])] = look;
+  });
+  return (tc, c) => (looks[c] ? tc.replace(REF, (r, k: string) => looks[c][k] || r) : tc);
+}
+
 /** 양식 본문(section0.xml)에 채운다 */
 export function fillRegisterXml(form: string, o: IRegInput): { xml: string; pages: number } {
   const src = form.replace(/<hp:linesegarray>[\s\S]*?<\/hp:linesegarray>/g, '');
@@ -110,6 +131,7 @@ export function fillRegisterXml(form: string, o: IRegInput): { xml: string; page
   const table = top.filter((p) => p.indexOf('<hp:tbl') >= 0)[0];
   const again = top.filter((p, i) => i > 0 && p.indexOf('기록표(관리대장)') >= 0)[0];
   if (!table || !again) throw new Error('관리대장 양식의 모양이 달라 채우지 못했습니다. 관리자에게 알려 주세요.');
+  const look = rowLook(table);
   let out = src.slice(0, src.indexOf(top[0]));
   let n = 0;
   o.students.forEach((s) => {
@@ -124,10 +146,11 @@ export function fillRegisterXml(form: string, o: IRegInput): { xml: string; page
         let i = 0;
         return tc.replace(/<hp:p [\s\S]*?<\/hp:p>/g, (p) => (i < t.length ? setPara(p, t[i++]) : p));
       };
-      const body = table.replace(/(<hp:tbl id=")\d+/, (_, a: string) => a + (1281418184 + n)).replace(/<hp:tc [\s\S]*?<\/hp:tc>/g, (tc) => {
-        const m = /colAddr="(\d+)" rowAddr="(\d+)"/.exec(tc);
+      const body = table.replace(/(<hp:tbl id=")\d+/, (_, a: string) => a + (1281418184 + n)).replace(/<hp:tc [\s\S]*?<\/hp:tc>/g, (raw) => {
+        const m = /colAddr="(\d+)" rowAddr="(\d+)"/.exec(raw);
         const c = m ? Number(m[1]) : -1;
         const row = m ? Number(m[2]) : -1;
+        const tc = row >= 5 && row < 5 + REG_ROWS ? look(raw, c) : raw;
         if (row === 0 && c === 2)
           return cell(tc, [
             acts.length ? `${long(acts[0].from)} ~ ${long(last[last.length - 1])}` : `${o.year}년    월    일 ~        년    월    일`,

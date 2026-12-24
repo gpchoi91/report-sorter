@@ -285,6 +285,33 @@ describe('봉사활동: 관리대장', () => {
     const acts = registerStudents(Array.from({ length: 17 }, (_, i) => act(i + 1)), '1-4', cls14).students[0].acts;
     expect(planRegPages(acts, 2026).map((p) => p.length)).toEqual([15, 2]);
   });
+  it('활동 줄 열다섯 줄의 글자·문단 모양이 다음 쪽까지 모두 같다(양식 첫 줄만 가는 글꼴이던 것)', async () => {
+    const { students } = registerStudents(Array.from({ length: 17 }, (_, i) => act(i + 1)), '1-4', cls14.slice(0, 2));
+    const r = await fillRegister({ year: 2026, grade: 1, cls: 4, teacher: '민하늬', students });
+    expect(r.pages).toBe(4);
+    const xml = await (await JSZip.loadAsync(r.data)).file('Contents/section0.xml')!.async('string');
+    const looks: { [c: string]: string[] } = {};
+    let cells = 0;
+    (xml.match(/<hp:tc [\s\S]*?<\/hp:tc>/g) || []).forEach((tc) => {
+      const m = /colAddr="(\d+)" rowAddr="(\d+)"/.exec(tc)!;
+      if (Number(m[2]) < 5 || Number(m[2]) > 19) return;
+      cells++;
+      const k = (tc.match(/(?:paraPr|style|charPr)IDRef="\d+"/g) || []).join(' ');
+      const l = (looks[m[1]] = looks[m[1]] || []);
+      if (l.indexOf(k) < 0) l.push(k);
+    });
+    expect(cells).toBe(4 * 15 * 6);
+    expect(Object.keys(looks).map((c) => looks[c].length)).toEqual([1, 1, 1, 1, 1, 1]);
+    // 날짜·장소·내용 칸의 글꼴이 연번 칸과 같다
+    const { REGISTER_FORM } = await import('./volunteerForm');
+    const head = await (await JSZip.loadAsync(REGISTER_FORM, { base64: true })).file('Contents/header.xml')!.async('string');
+    const font = (k: string): string => {
+      const id = /charPrIDRef="(\d+)"/.exec(k)![1];
+      const c = new RegExp(`<hh:charPr id="${id}"[\\s\\S]*?</hh:charPr>`).exec(head)![0];
+      return [/height="\d+" textColor="[^"]+"/, /<hh:fontRef [^>]*>/].map((x) => x.exec(c)![0]).join(' ');
+    };
+    [1, 2, 3, 4, 5].forEach((c) => expect(font(looks[c][0])).toBe(font(looks[0][0])));
+  });
   it('양식에 채운다: 누계·총 시간, 태그 막기, 학생마다 새 쪽', async () => {
     const { students } = registerStudents([act(1, 3), act(2, 4), vol({ id: 'p', kind: '개인', place: '새솔<관>', fixedAt: 'x', from: '2026-07-01', to: '', hours: 2, students: [cls14[0]] })], '1-4', cls14.slice(0, 2));
     const r = await fillRegister({ year: 2026, grade: 1, cls: 4, teacher: '민하늬', students });
