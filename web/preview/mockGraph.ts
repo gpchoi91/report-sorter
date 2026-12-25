@@ -6,6 +6,49 @@ const ME = { id: 'u-me', displayName: '최가상(교육정보부)', mail: 'me@sc
 const TEACHERS = ['김하늘', '이바다', '박구름', '정새봄', '한여름', '오가을', '윤겨울', '최가상', '서나래', '문다온'];
 const STUDENTS = ['홍길동', '김나상', '이서연', '박지호', '최하은', '정도윤', '강서준', '조하린', '윤지우', '장다상'];
 
+/** ?seat=1: 자리 배치 미리보기(3-2반 27명, 지어낸 이름과 그림 얼굴, 내 OneDrive는 메모리) */
+const SEAT_DEMO = typeof location !== 'undefined' && new URLSearchParams(location.search).get('seat') === '1';
+const SEAT_NAMES = ['강이루', '고아람', '남다솜', '노을찬', '도하늘', '마루온', '차은호', '문가람', '민새솔', '박한결', '배다온', '서이든', '소예찬', '송아름', '신해솔', '안도담', '양하람', '여울찬', '오새벽', '한가온', '유하늘', '윤슬기', '은가비', '이든솔', '정한울', '채우리', '하도윤'];
+const drive: { [path: string]: { id: string; eTag: string; text: string } } = {};
+let driveN = 0;
+async function facePng(n: number): Promise<Response> {
+  const tone = [['#dfe4f7', '#8f98c9'], ['#e4f1ea', '#86b69c'], ['#fbeadd', '#d0a27d'], ['#f3e4f1', '#b98bb3'], ['#e2f0f5', '#83aebf']][n % 5];
+  const cv = document.createElement('canvas');
+  cv.width = 355;
+  cv.height = 473;
+  const g = cv.getContext('2d')!;
+  g.fillStyle = tone[0];
+  g.fillRect(0, 0, 355, 473);
+  g.fillStyle = tone[1];
+  g.beginPath();
+  g.arc(178, 180, 82, 0, 7);
+  g.fill();
+  g.beginPath();
+  g.ellipse(178, 473, 150, 170, 0, 0, 7);
+  g.fill();
+  return new Response(await new Promise<Blob | null>((ok) => cv.toBlob(ok, 'image/jpeg')), { status: 200, headers: { 'Content-Type': 'application/octet-stream' } });
+}
+async function seatRoute(u: string, method: string, raw: unknown): Promise<Response | undefined> {
+  if (!SEAT_DEMO) return undefined;
+  if (/^\/me\/drive/.test(u)) return json({ id: 'od1' });
+  const item = (p: string): Response => json({ id: drive[p].id, name: p.split('/').pop(), eTag: drive[p].eTag, file: {}, parentReference: { driveId: 'od1' } });
+  const put = async (p: string): Promise<Response> => {
+    drive[p] = { id: drive[p] ? drive[p].id : `od-${++driveN}`, eTag: `"${++driveN}"`, text: await new Response(raw as BodyInit).text() };
+    return item(p);
+  };
+  const byPath = /^\/drives\/od1\/root:\/([^:?]+)(:\/content)?/.exec(u);
+  if (byPath) return method === 'PUT' ? put(byPath[1]) : !drive[byPath[1]] ? json({ error: { code: 'itemNotFound', message: 'x' } }, 404) : byPath[2] ? new Response(drive[byPath[1]].text) : item(byPath[1]);
+  const byId = /^\/drives\/od1\/items\/(od-\d+)(\/content)?/.exec(u);
+  if (byId) {
+    const p = Object.keys(drive).filter((k) => drive[k].id === byId[1])[0];
+    return method === 'PUT' ? put(p) : byId[2] ? new Response(drive[p].text, { headers: { 'Content-Type': 'application/octet-stream' } }) : item(p);
+  }
+  if (/02\. 학생 사진[^/]*\/\d{4}(\?|$)/.test(u)) return json({ id: 'photos', name: /(\d{4})(\?|$)/.exec(u)![1], folder: { childCount: 26 } });
+  if (/\/items\/photos\/children/.test(u)) return json({ value: SEAT_NAMES.slice(0, 26).map((n, i) => ({ id: `pho-${i + 1}`, name: `302${i < 9 ? '0' : ''}${i + 1}_${n}.jpg`, file: {} })) });
+  const ph = /\/items\/pho-(\d+)\/content/.exec(u);
+  return ph ? facePng(Number(ph[1])) : undefined;
+}
+
 /** 가짜 학생 통합 자료(반·담임·학생·수강 시트, 앱이 읽는 지금 모양) */
 export async function rosterXlsx(): Promise<ArrayBuffer> {
   const ExcelJS = await loadExcelJS();
@@ -19,10 +62,10 @@ export async function rosterXlsx(): Promise<ArrayBuffer> {
   s.addRow(['학번', '학년', '반', '번호', '이름', 'MS 계정', '센스쿨 계정', '동아리', '비고']);
   for (let g = 1; g <= 3; g++)
     for (let c = 1; c <= 3; c++)
-      for (let n = 1; n <= 10; n++) {
+      for (let n = 1; n <= (g === 3 && c === 2 && SEAT_DEMO ? SEAT_NAMES.length : 10); n++) {
         const id = `${g}0${c}${n < 10 ? '0' : ''}${n}`;
         const club = g === 3 && c === 2 ? (n % 2 ? '과학탐구반' : '방송반') : '';
-        s.addRow([id, g, c, n, STUDENTS[(n + c) % STUDENTS.length], `26_${id}@school.kr`, n % 3 ? `sen${id}` : '', club, '']);
+        s.addRow([id, g, c, n, g === 3 && c === 2 && SEAT_DEMO ? SEAT_NAMES[n - 1] : STUDENTS[(n + c) % STUDENTS.length], `26_${id}@school.kr`, n % 3 ? `sen${id}` : '', club, '']);
       }
   // 3학년 수강(나이스 학생편성현황 모양, 우리 반 미리 보기용): 공통 문학 + B블록 화작/언매
   const en = wb.addWorksheet('수강');
@@ -120,6 +163,7 @@ const json = (v: unknown, status = 200): Response =>
   new Response(JSON.stringify(v), { status, headers: { 'Content-Type': 'application/json' } });
 
 const SETTINGS = {
+  ...(SEAT_DEMO ? { features: { myclass: { mode: 'all' } } } : {}),
   admins: [{ name: '최가상', email: ME.mail }],
   training: {
     depts: { d1: { id: 'd1', name: '연구부' }, d2: { id: 'd2', name: '교육정보부' }, d3: { id: 'd3', name: '교무부' } },
@@ -449,6 +493,8 @@ export async function route(url: string, method: string, roster: ArrayBuffer, q:
   if (q.get('log')) console.log('URL ' + u);
   await new Promise((r) => setTimeout(r, 30));
   if (q.get('fail') === 'all') return json({ error: { code: 'accessDenied', message: 'Access denied' } }, 403);
+  const seat = await seatRoute(u, method, rawBody);
+  if (seat) return seat;
   const memo = memoryFile(u, method, rawBody);
   if (memo) return memo;
   const body = typeof rawBody === 'string' ? JSON.parse(rawBody) : undefined;

@@ -38,6 +38,21 @@ export function isNoOneDrive(e: unknown): boolean {
   return !!e && typeof e === 'object' && (e as { code?: string }).code === 'noOneDrive';
 }
 
+/** 본인 OneDrive의 앱 자료 폴더(SAVED_DIR). OneDrive가 없으면 NoOneDriveError. 저장한 메시지·자리표가 함께 쓴다 */
+export async function myAppFolder(graph: Pick<Graph, 'myDriveId'>): Promise<IStoreLocation> {
+  let driveId: string;
+  try {
+    driveId = await graph.myDriveId();
+  } catch (e) {
+    // OneDrive가 아직 없는 분(처음 온 선생님, 다른 라이선스): 404·ResourceNotFound·mysite 없음
+    const code = String((e && (e as { code?: string }).code) || '');
+    if (isStatus(e, 404) || /ResourceNotFound|mysite/i.test(code)) throw new NoOneDriveError();
+    throw e;
+  }
+  if (!driveId) throw new NoOneDriveError();
+  return { driveId, path: SAVED_DIR };
+}
+
 const keyOf = (s: ISavedMsg): string => `${s.chatId}\n${s.msgId}`;
 
 function isSaved(x: unknown): x is ISavedMsg {
@@ -89,20 +104,7 @@ export class SavedMsgStore {
 
   /** 본인 OneDrive(없으면 NoOneDriveError). 실패하면 다음에 다시 찾는다 */
   private where(): Promise<IStoreLocation> {
-    if (!this.loc) {
-      this.loc = this.graph.myDriveId().then(
-        (driveId) => {
-          if (!driveId) throw new NoOneDriveError();
-          return { driveId, path: SAVED_DIR };
-        },
-        (e) => {
-          // OneDrive가 아직 없는 분(처음 온 선생님, 다른 라이선스): 404·ResourceNotFound·mysite 없음
-          const code = String((e && (e as { code?: string }).code) || '');
-          if (isStatus(e, 404) || /ResourceNotFound|mysite/i.test(code)) throw new NoOneDriveError();
-          throw e;
-        }
-      );
-    }
+    if (!this.loc) this.loc = myAppFolder(this.graph);
     // 실패하면 다음에 다시 찾는다(로그인·망이 잠깐 안 됐을 수 있음)
     return this.loc.catch((e) => {
       this.loc = undefined;

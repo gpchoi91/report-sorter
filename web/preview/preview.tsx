@@ -10,10 +10,13 @@ import ReportSorter from '../../src/webparts/reportSorter/components/ReportSorte
 import { Graph } from '../../src/webparts/reportSorter/services/graph';
 import { DEFAULT_CONFIG } from '../../src/webparts/reportSorter/services/config';
 import { neisSchedule, rosterXlsx, route } from './mockGraph';
+import { setAppEnv } from '../../src/webparts/reportSorter/services/env';
 import { singleAppOf } from '../../src/webparts/reportSorter/services/singleApp';
 
 initializeIcons();
 const q = new URLSearchParams(window.location.search);
+// ?env=test: 테스트 주소처럼(아직 운영에 열지 않은 기능이 보임)
+if (q.get('env') === 'test') setAppEnv('test');
 const dark = q.get('dark') === '1';
 document.body.style.background = dark ? '#1f1f1f' : '#f5f5f5';
 

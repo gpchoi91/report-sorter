@@ -2970,3 +2970,98 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
 .workNumOk { background: var(--rs-ok-soft); color: var(--rs-ok); }
 .workNumMiss { background: var(--rs-warn-soft); color: var(--rs-warn); }
 .workRowBtn { border: 0; background: transparent; color: var(--rs-accent); font: inherit; font-weight: 600; padding: 6px 0; min-height: 36px; cursor: pointer; text-align: left; white-space: nowrap; &:hover, &:focus-visible { text-decoration: underline; outline: none; } }
+
+// ---------- 우리 반 › 자리 배치 ----------
+.seating {
+  --seat-min: 84px; --seat-aisle: 22px; --seat-head: 46px; --seat-gap: 8px;
+  @media (max-width: 600px) { --seat-min: 46px; --seat-aisle: 8px; --seat-head: 30px; --seat-gap: 3px; }
+  .section { margin: 0 0 12px; }
+}
+.seatTitle {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 4px 0 12px;
+  h3 { margin: 0; font-size: 18px; }
+}
+.seatCols {
+  display: grid; grid-template-columns: 290px minmax(0, 1fr); gap: 14px; align-items: start; margin-top: 10px;
+  @media (max-width: 860px) { display: flex; flex-direction: column; align-items: stretch; gap: 0; }
+}
+.seatSide { min-width: 0; @media (max-width: 860px) { display: contents; } }
+// 좁은 화면 차례: 줄과 칸 → 교실 → 나머지(미리 정한 학생·채우기·바꾸기)
+@media (max-width: 860px) {
+  .seatA { order: 1; }
+  .seatMapBox { order: 2; margin-bottom: 12px; }
+  .seatPair { order: 3; }
+  .seatB { order: 4; }
+  .seatC { order: 5; }
+}
+.seatMapBox { min-width: 0; }
+.seatH { display: block; font-size: 15px; margin-bottom: 8px; }
+.seatStepRow { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; font-size: 14px; > b { width: 32px; } }
+.seatStepper {
+  display: inline-flex; border: 1px solid var(--rs-tab-line); border-radius: 9px; overflow: hidden; background: var(--rs-card);
+  button, span { width: 40px; height: 36px; display: inline-flex; align-items: center; justify-content: center; font: inherit; font-weight: 700; border: 0; background: transparent; color: var(--rs-text); }
+  button { background: var(--rs-sub); cursor: pointer; }
+  button:disabled { opacity: .4; cursor: default; }
+}
+.seatSegs { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 12px; }
+.seatMain, .seatGo {
+  border: 0; border-radius: 10px; padding: 11px 16px; font: inherit; font-weight: 700; color: #fff; background: #5b5fc7; cursor: pointer;
+  &:disabled { opacity: .5; cursor: default; }
+}
+.seatGo { background: #2e7d32; }
+.seatWide { display: flex; width: 100%; justify-content: center; & + & { margin-top: 8px; } }
+.seatBtns { display: flex; flex-wrap: wrap; gap: 8px; }
+.seatChips { display: flex; flex-wrap: wrap; gap: 6px; button { border: 1px solid var(--rs-accent); background: var(--rs-accent-soft); color: var(--rs-text); border-radius: 99px; padding: 6px 12px; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; } }
+.seatCount { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; }
+.seatOk, .seatShort, .seatNow { font-size: 12.5px; font-weight: 600; border-radius: 99px; padding: 2px 10px; background: var(--rs-ok-soft); color: var(--rs-ok); white-space: nowrap; }
+.seatNow { display: inline-block; margin-left: 6px; }
+.seatShort { background: var(--rs-bad-soft); color: var(--rs-bad); }
+.seatMini { border: 1px solid var(--rs-border); background: var(--rs-card); color: var(--rs-text); border-radius: 8px; padding: 7px 11px; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; &:disabled { opacity: .5; cursor: default; } }
+.seatDanger, .folderBtn.seatDanger { color: var(--rs-bad) !important; }
+.seatRoom { background: var(--rs-card); border: 1px solid var(--rs-border); border-radius: 14px; box-shadow: var(--rs-shadow); overflow: hidden; }
+// 칸이 많으면 좁히지 않고 옆으로 민다
+.seatScroll { overflow-x: auto; padding: 14px; @media (max-width: 600px) { padding: 9px 6px; } }
+.seatGrid { display: grid; gap: var(--seat-gap); min-width: min-content; margin: 12px 0; }
+.seatBoard { position: sticky; left: 0; max-width: 320px; width: 44%; margin: 0 auto; text-align: center; background: #2f5d50; color: #fff; font-weight: 700; border-radius: 7px; padding: 6px 0; }
+.seatHead {
+  border: 1px solid var(--rs-tab-line); border-radius: 7px; background: var(--rs-accent-soft); color: var(--rs-text); font: inherit; font-size: 12.5px; font-weight: 600; padding: 3px 0; min-height: 28px; min-width: 0; cursor: pointer; align-self: center; overflow: hidden;
+  &.seatHeadOff { background: var(--rs-sub); color: var(--rs-muted); border-style: dashed; }
+  @media (max-width: 600px) { font-size: 10.5px; letter-spacing: -.5px; }
+}
+.seatSetup { --seat-aisle: 40px; @media (max-width: 600px) { --seat-aisle: 20px; --seat-min: 41px; --seat-head: 27px; } }
+.seatSetup .seatEmpty { border-style: solid; border-color: var(--rs-tab-line); }
+.seat {
+  position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; min-width: 0; min-height: 70px; padding: 6px 3px;
+  border: 1.5px solid var(--rs-tab-line); border-radius: 10px; background: var(--rs-card); color: var(--rs-text); font: inherit; font-size: 14px; line-height: 1.25; text-align: center;
+  @media (max-width: 600px) { font-size: 12.5px; min-height: 58px; padding: 4px 1px; border-radius: 8px; }
+}
+button.seat { cursor: pointer; &:hover { border-color: var(--rs-accent); } }
+.seatBig .seat { min-height: 96px; @media (max-width: 600px) { min-height: 64px; } }
+.seatName { max-width: 100%; overflow-wrap: anywhere; word-break: keep-all; }
+.seatSub { color: var(--rs-muted); font-size: .86em; }
+.seatEmpty, .seatOff { color: var(--rs-muted); font-size: 12.5px; border-style: dashed; border-color: var(--rs-grid); }
+.seatOff { background: var(--rs-sub); }
+.seatPin { border: 2px solid var(--rs-accent); background: var(--rs-accent-soft); }
+.seat.seatPick { border: 3px solid #e07a1f; background: var(--rs-warn-soft); }
+.seatPinMark { position: absolute; top: 2px; right: 3px; font-size: 12px; @media (max-width: 600px) { font-size: 10px; top: 1px; right: 1px; } }
+.seatAisle { min-width: 0; }
+.seatAisleOn { background: var(--rs-sub); border-radius: 6px; min-height: 18px; }
+.seatPhoto { width: 48px; height: 60px; object-fit: cover; border-radius: 6px; flex: none; @media (max-width: 600px) { width: 30px; height: 38px; } }
+.seatPhotoSmall { width: 34px; height: 42px; @media (max-width: 600px) { width: 24px; height: 30px; } }
+.seatNoPhoto { display: inline-flex; align-items: center; justify-content: center; background: var(--rs-sub); font-size: 22px; opacity: .55; @media (max-width: 600px) { font-size: 15px; } }
+.seatPair { border: 2px solid #e07a1f; }
+.seatInput { width: 100%; min-height: 38px; border: 1px solid var(--rs-tab-line); border-radius: 8px; padding: 6px 10px; font: inherit; color: var(--rs-text); background: var(--rs-card); color-scheme: light; }
+.dark .seatInput { color-scheme: dark; }
+.seatPickList {
+  margin-top: 8px; max-height: 46vh; overflow-y: auto;
+  button { display: flex; gap: 8px; align-items: center; width: 100%; min-height: 40px; border: 0; border-bottom: 1px solid var(--rs-line); background: transparent; color: var(--rs-text); font: inherit; text-align: left; padding: 6px 8px; cursor: pointer; }
+  button:hover, .seatPickOn { background: var(--rs-accent-soft); }
+}
+.seatOpts { display: flex; flex-wrap: wrap; gap: 10px 22px; > div { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; } > p { margin: 0; align-self: center; } }
+.seatSaveRow {
+  display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px;
+  label { display: flex; flex-direction: column; gap: 4px; flex: 1 1 150px; }
+  label:first-child { flex-grow: 2; }
+}
+.seatSaved { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; border-top: 1px solid var(--rs-line); padding: 9px 0; margin-top: 8px; & + & { margin-top: 0; } }
+.seatSavedName { flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere; }

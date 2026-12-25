@@ -75,6 +75,7 @@ import { MyClassNotify } from './MyClassNotify';
 import { MyClassAsks } from './MyClassAsks';
 import { MyClassVolunteer } from './MyClassVolunteer';
 import { MyClassPassword } from './MyClassPassword';
+import { MyClassSeating } from './MyClassSeating';
 import { MyClassDirect } from './MyClassDirect';
 import { askStay } from './useLeaveGuard';
 import { ISubOpen, ISubState, SubAdminNote, SubPaused } from './SubFeature';
@@ -111,7 +112,7 @@ export interface IMyClassProps {
   openVolunteer?: ISubOpen;
 }
 
-type Tab = 'timetable' | 'students' | 'reports' | 'volunteer' | 'teachers' | 'notify' | 'asks' | 'password' | 'chat';
+type Tab = 'timetable' | 'students' | 'seats' | 'reports' | 'volunteer' | 'teachers' | 'notify' | 'asks' | 'password' | 'chat';
 
 /** 우리 반 화면들이 함께 쓰는 자료 */
 export interface IMyClassCtx extends IMyClassProps {
@@ -209,7 +210,7 @@ export function MyClassView(props: IMyClassProps): React.ReactElement {
   const isHr = !!hr;
   const rp: ISubState = props.reports || { state: 'open' };
   const vp: ISubState = props.volunteer || { state: 'hidden' };
-  const show: { [k: string]: boolean } = { timetable: isHr, students: isHr, reports: isHr && rp.state !== 'hidden', volunteer: isHr && vp.state !== 'hidden', teachers: isHr, notify: isHr, asks: isHr, password: isHr, chat: isHr };
+  const show: { [k: string]: boolean } = { timetable: isHr, students: isHr, seats: isHr, reports: isHr && rp.state !== 'hidden', volunteer: isHr && vp.state !== 'hidden', teachers: isHr, notify: isHr, asks: isHr, password: isHr, chat: isHr };
   const rpName = useTabName('myclass', 'reports');
   const vpName = useTabName('myclass', 'volunteer');
   const toVol = props.openArg === 'volunteer' || !!props.openVolunteer;
@@ -282,7 +283,7 @@ export function MyClassView(props: IMyClassProps): React.ReactElement {
   const [sched, setSched] = React.useState<ISchedule | undefined>();
   const [schedErr, setSchedErr] = React.useState<string | undefined>();
   // 시간표는 반 시간표·출결 알림, 그리고 선생님 목록 보충(1학년·전입생)에 쓴다
-  const needSched = isHr && tab !== 'students' && tab !== 'reports' && tab !== 'asks' && tab !== 'password';
+  const needSched = isHr && tab !== 'students' && tab !== 'seats' && tab !== 'reports' && tab !== 'asks' && tab !== 'password';
   React.useEffect(() => {
     if (!needSched || sched) return;
     setSchedErr(undefined);
@@ -451,7 +452,7 @@ export function MyClassView(props: IMyClassProps): React.ReactElement {
         selected={tab}
         onSelect={(k) => leaveTab(() => pickTab(k))}
         show={show}
-        icons={{ timetable: 'Calendar', students: 'People', reports: 'FolderList', volunteer: 'Heart', teachers: 'Education', notify: 'Ringer', asks: 'CheckList', password: 'Permissions', chat: 'Chat' }}
+        icons={{ timetable: 'Calendar', students: 'People', seats: 'GridViewMedium', reports: 'FolderList', volunteer: 'Heart', teachers: 'Education', notify: 'Ringer', asks: 'CheckList', password: 'Permissions', chat: 'Chat' }}
       />
       )}
       <div className={styles.lookupBody}>
@@ -462,6 +463,7 @@ export function MyClassView(props: IMyClassProps): React.ReactElement {
         )}
         {ctx && tab === 'timetable' && <TimetableTab ctx={ctx} />}
         {ctx && tab === 'students' && !detailErr && <StudentsTab ctx={ctx} reload={loadDetail} />}
+        {ctx && tab === 'seats' && <MyClassSeating key={classKey(ctx.hr.grade, ctx.hr.cls)} ctx={ctx} />}
         {hr && tab === 'reports' && show.reports && (rp.state === 'paused' ? (
           <SubPaused name={rpName} note={rp.note} />
         ) : (
