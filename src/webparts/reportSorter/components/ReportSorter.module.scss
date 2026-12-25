@@ -3038,11 +3038,12 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
 button.seat { cursor: pointer; &:hover { border-color: var(--rs-accent); } }
 .seatBig .seat { min-height: 96px; @media (max-width: 600px) { min-height: 64px; } }
 .seatName { max-width: 100%; overflow-wrap: anywhere; word-break: keep-all; }
+@media (max-width: 600px) { .seatSetup .seatName { font-size: 11.5px; letter-spacing: -.5px; } }
 .seatSub { color: var(--rs-muted); font-size: .86em; }
 .seatEmpty, .seatOff { color: var(--rs-muted); font-size: 12.5px; border-style: dashed; border-color: var(--rs-grid); }
 .seatOff { background: var(--rs-sub); }
 .seatPin { border: 2px solid var(--rs-accent); background: var(--rs-accent-soft); }
-.seat.seatPick { border: 3px solid #e07a1f; background: var(--rs-warn-soft); }
+.seat.seatPick, button.seat.seatPick:hover { border: 3px solid #e07a1f; background: var(--rs-warn-soft); }
 .seatPinMark { position: absolute; top: 2px; right: 3px; font-size: 12px; @media (max-width: 600px) { font-size: 10px; top: 1px; right: 1px; } }
 .seatAisle { min-width: 0; }
 .seatAisleOn { background: var(--rs-sub); border-radius: 6px; min-height: 18px; }

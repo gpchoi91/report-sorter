@@ -49,7 +49,10 @@ afterEach(() => {
   act(() => root.unmount());
   document.body.innerHTML = '';
 });
-const wait = async (): Promise<void> => act(async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setTimeout(r, 0)); });
+// 안내 막대(MessageBar) 글은 그려진 뒤 한 박자 늦게 나오므로 여러 번 나눠 기다린다
+const wait = async (): Promise<void> => {
+  for (let i = 0; i < 4; i++) await act(async () => { for (let k = 0; k < 4; k++) await new Promise((resolve) => setTimeout(resolve, 1)); });
+};
 const draw = async (ctx: IMyClassCtx): Promise<void> => {
   act(() => root.render(<MyClassSeating ctx={ctx} />));
   await wait();
