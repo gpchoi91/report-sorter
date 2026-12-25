@@ -8,7 +8,7 @@ import {
   IWorkSubmission,
   STATUS_REPLACED,
   buildWorkPlan,
-  classAccounts,
+  classPeople,
   countSubmissions,
   listAssignments,
   listSubmissions,
@@ -126,8 +126,10 @@ describe('팀즈 과제에서 가져오기: 제출물 읽기', () => {
   });
 
   it('구성원 계정은 평소 권한으로 읽는다', async () => {
-    const call = jest.fn(async (..._a: unknown[]) => ({ value: [{ id: 'U1', userPrincipalName: '26_10101@School.kr', mail: null }] }));
-    expect((await classAccounts({ call } as never, 'c')).get('u1')).toEqual(['26_10101@school.kr']);
+    const call = jest.fn(async (..._a: unknown[]) => ({ value: [{ id: 'U1', userPrincipalName: '26_10101@School.kr', mail: null, displayName: ' 강이루 ' }] }));
+    const p = await classPeople({ call } as never, 'c');
+    expect(p.accounts.get('u1')).toEqual(['26_10101@school.kr']);
+    expect(p.names.get('u1')).toBe('강이루');
     expect(call.mock.calls[0][4]).toBeUndefined();
   });
 });
@@ -155,8 +157,16 @@ describe('팀즈 과제에서 가져오기: 학생 맞추기', () => {
     expect(r.noFile.map((s) => s.name)).toEqual(['고아람']);
     expect(r.missing).toEqual(['10203']);
     expect(r.redo.map((s) => s.name)).toEqual(['노을찬']);
-    expect(r.unknown).toBe(2);
+    expect(r.unknown.map((u) => [u.state, u.files])).toEqual([['none', 0], ['in', 0]]);
     expect(Object.keys(r.sent).sort()).toEqual(['10101', '10102']);
+  });
+
+  it('명단에 없는 학생이 낸 파일은 버리지 않고 반 미지정으로 두고, 파일 이름에 팀즈 이름을 붙인다', () => {
+    const r = buildWorkPlan(NOGRAPH, '제안서', subs([raw('zz', 'submitted', DUE, [word('보고서.hwp'), word('도라온 사진.jpg')])]), acc, ROSTER, 2026, new Map([['zz', '도라온']]));
+    expect(r.plan.items.map((i) => [i.fileName, i.grade, i.students.length, i.reason])).toEqual([['보고서_도라온.hwp', undefined, 0, 'none'], ['도라온 사진.jpg', undefined, 0, 'none']]);
+    expect(r.unknown).toEqual([{ name: '도라온', state: 'in', files: 2 }]);
+    expect(r.sent).toEqual({});
+    expect(workChanges({ sent: {} }, r)).toEqual([]);
   });
 
   it('보낸 뒤 새로 냈거나 다시 낸 학생만 고른다', () => {

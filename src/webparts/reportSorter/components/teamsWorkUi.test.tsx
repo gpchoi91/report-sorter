@@ -79,7 +79,7 @@ class Fake {
           self.downloads++;
           return new ArrayBuffer(9);
         }
-        if (/\/groups\/t1\/members/.test(p)) return { value: students.map((s) => ({ id: `10${s.cls}0${s.num}`, userPrincipalName: s.email })) };
+        if (/\/groups\/t1\/members/.test(p)) return { value: students.map((s) => ({ id: `10${s.cls}0${s.num}`, userPrincipalName: s.email })).concat([{ id: '99999', userPrincipalName: 'test@school.kr', displayName: '최시험' } as never]) };
         if (/\/me\/drive\/root\/children/.test(p)) return { value: [{ id: 'bk', name: '빛의 이중성 탐구.xlsx', webUrl: 'https://school-my.sharepoint.com/bk', lastModifiedDateTime: DUE, file: {}, parentReference: { driveId: 'od' } }] };
         if (/^\/drives\/od\/items\/bk/.test(p)) {
           return /content$/.test(p) ? self.book : { id: 'bk', name: '빛의 이중성 탐구.xlsx', webUrl: 'https://school-my.sharepoint.com/bk', lastModifiedDateTime: DUE };
@@ -217,6 +217,32 @@ describe('팀즈 과제에서 가져오기', () => {
     // 한 번 보낸 뒤에는 다시 나오지 않는다
     await click('새로 낸 것 확인');
     await until(has('새로 내거나 고쳐 낸 학생이 없습니다'), '없음');
+  });
+
+  it('명단에 없는 학생이 낸 파일은 이름과 함께 보이고, 반을 고르면 보낸다', async () => {
+    const f = new Fake();
+    f.subs = [{ id: '99999', status: 'submitted', at, files: ['보고서.docx'] }];
+    await open(f);
+    await click('팀즈 과제에서 가져오기', '[role=radio]');
+    await until(has('빛의 이중성 탐구'), '과제');
+    await click('빛의 이중성 탐구', '[role=radio]');
+    await click('낸 보고서 가져오기');
+    await until(has('학생 명단에 없는 구성원 1명'), '확인');
+    expect(text()).toContain('최시험(파일 1개)');
+    expect(text()).toContain('반 미지정');
+    expect(text()).toContain('보고서_최시험.docx');
+    // 반을 고르지 않으면 보낼 수 없다
+    expect(btns().filter((b) => (b.textContent || '').indexOf('저장하고 알림 보내기') >= 0)[0].disabled).toBe(true);
+    const box = (Array.prototype.slice.call(document.body.querySelectorAll('[role=combobox]')) as HTMLElement[]).filter((x) => (x.textContent || '').indexOf('반 미지정') >= 0 || (x.textContent || '').indexOf('반 고르기') >= 0)[0];
+    await act(async () => box.click());
+    await wait();
+    await click('1학년 2반', '[role=option]');
+    await click('저장하고 알림 보내기');
+    if (btns(DIALOG).length) await act(async () => btns(DIALOG).filter((b) => /저장|보내/.test(b.textContent || ''))[0].click());
+    await until(() => f.chats.length === 1 && f.uploads.length === 1, '저장·알림');
+    expect(f.uploads[0].path).toContain('102');
+    expect(f.uploads[0].path.split('/').pop()).toBe('보고서_최시험.docx');
+    expect(f.chats[0].to).toBe('t2@school.kr');
   });
 
   it('권한이 없으면 까닭과 관리자에게 보낼 글을 보인다', async () => {

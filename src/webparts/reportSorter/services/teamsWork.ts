@@ -158,14 +158,25 @@ export async function countSubmissions(graph: G, classId: string, assignmentId: 
   return { done: all.filter((s) => s.state === 'in').length, total: all.length };
 }
 
-/** 팀 구성원 id → 계정(소문자, 로그인 이름과 메일). 평소 권한(GroupMember.Read.All)으로 읽는다 */
-export async function classAccounts(graph: G, classId: string): Promise<Map<string, string[]>> {
-  const list = await getAllPages<{ id: string; userPrincipalName?: string; mail?: string }>(
+export interface IClassPeople {
+  /** 팀 구성원 id → 계정(소문자, 로그인 이름과 메일) */
+  accounts: Map<string, string[]>;
+  /** 팀 구성원 id → 팀즈에 보이는 이름(학생 명단에서 찾지 못한 구성원을 알아보게) */
+  names: Map<string, string>;
+}
+
+/** 팀 구성원의 계정과 이름. 평소 권한(GroupMember.Read.All)으로 읽는다 */
+export async function classPeople(graph: G, classId: string): Promise<IClassPeople> {
+  const list = await getAllPages<{ id: string; displayName?: string; userPrincipalName?: string; mail?: string }>(
     graph,
-    `/groups/${enc(classId)}/members/microsoft.graph.user?$select=id,userPrincipalName,mail&$top=999`
+    `/groups/${enc(classId)}/members/microsoft.graph.user?$select=id,displayName,userPrincipalName,mail&$top=999`
   );
-  const out = new Map<string, string[]>();
-  list.value.forEach((u) => out.set(String(u.id).toLowerCase(), [u.userPrincipalName, u.mail].map((x) => String(x || '').trim().toLowerCase()).filter((x) => !!x)));
+  const out: IClassPeople = { accounts: new Map(), names: new Map() };
+  list.value.forEach((u) => {
+    const id = String(u.id).toLowerCase();
+    out.accounts.set(id, [u.userPrincipalName, u.mail].map((x) => String(x || '').trim().toLowerCase()).filter((x) => !!x));
+    out.names.set(id, String(u.displayName || '').trim());
+  });
   return out;
 }
 
@@ -216,21 +227,23 @@ export interface IWorkResult {
   extraLink: IStudent[];
   /** 다시 내라고 돌려준 학생(새로 내면 가져옴) */
   redo: IStudent[];
-  /** 학생 명단에서 찾지 못한 제출 수 */
-  unknown: number;
+  /** 학생 명단에서 찾지 못한 구성원. 낸 파일은 반 미지정으로 분류에 들어 있어, 선생님이 반을 고르면 보낼 수 있다 */
+  unknown: { name: string; state: WorkState; files: number }[];
 }
 
 let seq = 0;
 
-export function buildWorkPlan(graph: G, title: string, subs: IWorkSubmission[], accounts: Map<string, string[]>, roster: IStudent[], schoolYear: number): IWorkResult {
+export function buildWorkPlan(graph: G, title: string, subs: IWorkSubmission[], accounts: Map<string, string[]>, roster: IStudent[], schoolYear: number, names?: Map<string, string>): IWorkResult {
   const find = studentFinder(roster, schoolYear);
-  const out: IWorkResult = { plan: { items: [], excels: [] }, total: 0, sent: {}, missing: [], late: [], noFile: [], extraLink: [], redo: [], unknown: 0 };
+  const out: IWorkResult = { plan: { items: [], excels: [] }, total: 0, sent: {}, missing: [], late: [], noFile: [], extraLink: [], redo: [], unknown: [] };
   const seen = new Set<string>();
   subs.forEach((s) => {
     if (s.state === 'excused') return;
     const stu = s.userId ? find(accounts.get(s.userId.toLowerCase()) || []) : undefined;
     if (!stu) {
-      out.unknown++;
+      const name = (s.userId && names && names.get(s.userId.toLowerCase())) || '(이름 모름)';
+      out.unknown.push({ name, state: s.state, files: s.files.length });
+      s.files.forEach((f) => out.plan.items.push(workItem(graph, title, undefined, f, name)));
       return;
     }
     const id = toStudentId(stu);
@@ -255,17 +268,23 @@ export function buildWorkPlan(graph: G, title: string, subs: IWorkSubmission[], 
   return out;
 }
 
-function workItem(graph: G, title: string, stu: IStudent, f: IWorkFile): IPlanItem {
+/** 명단에서 찾지 못한 학생의 파일은 누구 것인지 알 수 있게 파일 이름 뒤에 팀즈 이름을 붙인다 */
+const nameTagged = (file: string, name: string): string => {
+  const m = /^(.*?)(\.[a-z0-9]{1,8})?$/i.exec(file)!;
+  return file.indexOf(name) >= 0 ? file : `${m[1]}_${name}${m[2] || ''}`;
+};
+
+function workItem(graph: G, title: string, stu: IStudent | undefined, f: IWorkFile, name: string = ''): IPlanItem {
   return {
     id: `w${++seq}`,
-    source: `팀즈 과제 › ${title} › ${toStudentId(stu)} ${stu.name} › ${f.name}`,
-    fileName: sanitizeName(f.name) || '보고서',
+    source: `팀즈 과제 › ${title} › ${stu ? `${toStudentId(stu)} ${stu.name}` : `${name}(학생 명단에 없음)`} › ${f.name}`,
+    fileName: sanitizeName(stu ? f.name : nameTagged(f.name, name)) || '보고서',
     data: new ArrayBuffer(0),
     load: () => loadWorkFile(graph, f.url),
-    grade: stu.grade,
-    cls: stu.cls,
-    students: [stu],
-    reason: 'account'
+    grade: stu && stu.grade,
+    cls: stu && stu.cls,
+    students: stu ? [stu] : [],
+    reason: stu ? 'account' : 'none'
   };
 }
 
@@ -279,8 +298,8 @@ export async function loadWorkFile(graph: G, url: string): Promise<ArrayBuffer> 
 
 /** 과제 하나의 제출물을 읽어 분류까지 */
 export async function fetchWork(graph: G, classId: string, a: IWorkAssignment, roster: IStudent[], schoolYear: number): Promise<IWorkResult> {
-  const [subs, accounts] = await Promise.all([listSubmissions(graph, classId, a), classAccounts(graph, classId)]);
-  return buildWorkPlan(graph, a.title, subs, accounts, roster, schoolYear);
+  const [subs, people] = await Promise.all([listSubmissions(graph, classId, a), classPeople(graph, classId)]);
+  return buildWorkPlan(graph, a.title, subs, people.accounts, roster, schoolYear, people.names);
 }
 
 // ---------------------------------------------------------------- 보낸 뒤 새로 낸 것
@@ -309,7 +328,9 @@ export interface IWorkChange {
 export function workChanges(rec: Pick<IWorkRecord, 'sent'>, now: IWorkResult): IWorkChange[] {
   const byId = new Map<string, IWorkChange>();
   now.plan.items.forEach((i) => {
-    const stu = i.students[0] as IStudent;
+    const stu = i.students[0] as IStudent | undefined;
+    // 명단에서 찾지 못한 학생은 누구인지 몰라 견주지 않는다
+    if (!stu) return;
     const id = toStudentId(stu);
     const had = Object.prototype.hasOwnProperty.call(rec.sent, id);
     const at = now.sent[id] || '';

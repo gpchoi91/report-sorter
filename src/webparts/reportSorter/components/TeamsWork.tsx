@@ -358,6 +358,7 @@ export function WorkSummary(p: {
   });
   const list = Array.from(rows.entries()).sort((a, b) => a[1].grade - b[1].grade || a[1].cls - b[1].cls);
   const done = Object.keys(result.sent).length;
+  const strays = p.items.filter((i) => !i.grade || !i.cls);
   return (
     <>
       <div className={styles.workNums}>
@@ -413,7 +414,7 @@ export function WorkSummary(p: {
           </tbody>
         </table>
       </div>
-      {!done && <MessageBar>아직 보고서를 낸 학생이 없습니다.</MessageBar>}
+      {!done && !p.items.length && <MessageBar>아직 보고서를 낸 학생이 없습니다.</MessageBar>}
       <p className={styles.muted}>반을 누르면 학생과 파일을 하나씩 보고 뺄 수 있습니다. 원본은 팀즈 과제에 그대로 남습니다.</p>
       {result.noFile.length > 0 && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline>
@@ -430,11 +431,13 @@ export function WorkSummary(p: {
           다시 내라고 돌려준 학생: {names(result.redo)}. 새로 내면 ‘내가 올린 기록’의 ‘새로 낸 것 확인’으로 보낼 수 있습니다.
         </MessageBar>
       )}
-      {result.unknown > 0 && (
+      {result.unknown.length > 0 && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline>
-          학생 명단에서 찾지 못한 구성원 {result.unknown}명은 뺐습니다(전출했거나 학생 명단의 MS 계정이 다를 수 있습니다).
+          <b>학생 명단에 없는 구성원 {result.unknown.length}명</b>: {result.unknown.map((u) => `${u.name}(${u.files ? `파일 ${u.files}개` : u.state === 'in' ? '파일 없이 냄' : '안 냄'})`).join(', ')}. 전출했거나 학생 명단의 MS 계정이 다를 수
+          있습니다. {strays.length > 0 ? '낸 파일은 아래 ‘반 미지정’에 있으니 보낼 반을 골라 주세요. 고르지 않으면 보내지 않습니다.' : '낸 학생과 안 낸 학생 수에는 넣지 않았습니다.'}
         </MessageBar>
       )}
+      {strays.length > 0 && p.renderClass('-')}
       {p.missing.length > 0 && (
         <div style={{ marginTop: 12 }}>
           <Checkbox label={`안 낸 학생 ${p.missing.length}명도 담임 선생님께 함께 알리기`} checked={p.tellMissing} disabled={p.disabled} onChange={(_, c) => p.onTellMissing(!!c)} />
