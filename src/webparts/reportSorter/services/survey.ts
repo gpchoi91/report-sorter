@@ -355,7 +355,7 @@ const colWidth = (header: string): number => Math.min(40, Math.max(10, header.le
  * 열 제목 전체가 이 목록과 같을 때만(공백·대소문자 무시). '좋아하는 작가 이름'·'학번을 쓰는 이유' 같은 질문은 빼지 않는다(1.62 I4).
  */
 const META_RE =
-  /^(id|번호|시작\s*시간|완료\s*시간|마지막\s*(으로\s*)?수정(한|된)?\s*시간|start\s*time|completion\s*time|last\s*modified\s*time|전자\s*메일|이메일|메일|email|e-mail|응답자|respondent|응답자\s*(전자\s*메일|이메일|메일)|이름|성명|성함|name|응답자\s*이름|학생\s*(이름|성명)|학생\s*학번|학번(\s*\([^)]*\))?|총점|total\s*points|퀴즈\s*피드백|quiz\s*feedback|(성적|점수|채점)\s*(이|을)?\s*(게시|공개)(된|한)?\s*시간|grade\s*posted\s*time|student\s*id|full\s*name|타임\s*스탬프|이메일\s*주소|time\s*stamp|e-?mail\s*address)$/i;
+  /^(id|번호|시작\s*시간|완료\s*시간|마지막\s*(으로\s*)?수정(한|된)?\s*시간|start\s*time|completion\s*time|last\s*modified\s*time|전자\s*메일|이메일|메일|email|e-mail|응답자|respondent|응답자\s*(전자\s*메일|이메일|메일)|이름|성명|성함|name|응답자\s*이름|학생\s*(이름|성명)|학생\s*학번|학번(\s*\([^)]*\))?|총\s*점수?|total\s*points|퀴즈\s*피드백|quiz\s*feedback|(성적|점수|채점)\s*(이|을)?\s*(게시|공개)(된|한)?\s*시간|grade\s*posted\s*time|student\s*id|full\s*name|타임\s*스탬프|이메일\s*주소|time\s*stamp|e-?mail\s*address)$/i;
 
 /**
  * 반 파일에 넣을 질문 열 번호(1.62.0: 번호·이름만 남기기).
@@ -363,9 +363,12 @@ const META_RE =
  */
 export function answerCols(header: string[]): number[] {
   const out: number[] = [];
-  header.forEach((h, i) => {
-    const t = (h || '').normalize('NFC').replace(/\s+/g, ' ').trim();
+  const names = header.map((h) => (h || '').normalize('NFC').replace(/\s+/g, ' ').trim());
+  names.forEach((t, i) => {
     if (META_RE.test(t)) return;
+    // '점수 - 질문'(2026-12 한국어 Forms 퀴즈): 같은 이름의 질문 열이 있을 때만 채점 열로 본다
+    const score = /^(?:점수|score)\s*[-–]\s*(.+)$/i.exec(t);
+    if (score && names.indexOf(score[1]) >= 0) return;
     // '포인트 - 질문'·'피드백 - 질문'(퀴즈 채점 열)도 메타
     if (/^(포인트|피드백|points|feedback)\s*[-–]/i.test(t)) return;
     out.push(i);

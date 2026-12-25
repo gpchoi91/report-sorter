@@ -22,6 +22,7 @@ import { Graph } from '../services/graph';
 import { IHomeroom, IStudent, classKey, currentSchoolYear, toStudentId } from '../services/classify';
 import { IPlanItem } from '../services/processor';
 import { pool } from '../services/pool';
+import { quizAnswersUrl } from '../services/teamsQuiz';
 import { IUploadHistory } from '../services/history';
 
 /** 과제 목록에서 '낸 학생 수'를 미리 세어 보일 과제 수(최근 것부터) */
@@ -137,6 +138,8 @@ export function WorkPick(p: {
   const [counts, setCounts] = React.useState<{ [id: string]: { done: number; total: number } | null }>({});
   const [work, setWork] = React.useState<IWorkAssignment | undefined>();
   const [kind, setKind] = React.useState<WorkKind>('file');
+  /** 선생님이 직접 고른 뒤에는 자동으로 바꾸지 않는다 */
+  const kindTouched = React.useRef(false);
   const [all, setAll] = React.useState(false);
   const [busy, setBusy] = React.useState<string | undefined>();
   const [err, setErr] = React.useState<{ e: unknown; retry: () => void } | undefined>();
@@ -201,8 +204,22 @@ export function WorkPick(p: {
       });
   }, [ready]);
 
+  // 과제에 퀴즈가 붙어 있으면 '퀴즈로 답한 과제'를 미리 골라 둔다(모르면 그대로)
+  React.useEffect(() => {
+    if (!team || !work) return undefined;
+    let on = true;
+    kindTouched.current = false;
+    quizAnswersUrl(graph, team.id, work.id)
+      .then((u) => on && !kindTouched.current && setKind(u ? 'quiz' : 'file'))
+      .catch(() => undefined);
+    return () => {
+      on = false;
+    };
+  }, [graph, team, work]);
+
   const fetchNow = (): void => {
     if (!team || !work) return;
+    kindTouched.current = true;
     const my = ++req.current;
     setErr(undefined);
     setBusy('낸 학생을 확인하는 중...');
@@ -299,7 +316,7 @@ export function WorkPick(p: {
                     ['quiz', '📊 퀴즈로 답한 과제', 'Forms 퀴즈 답이 모인 엑셀을 골라 반별로 나눠 보냅니다']
                   ] as [WorkKind, string, string][]
                 ).map(([k, name, desc]) => (
-                  <button key={k} type="button" role="radio" aria-checked={kind === k} disabled={p.disabled} className={`${styles.workPick} ${kind === k ? styles.workOn : ''}`} onClick={() => setKind(k)}>
+                  <button key={k} type="button" role="radio" aria-checked={kind === k} disabled={p.disabled} className={`${styles.workPick} ${kind === k ? styles.workOn : ''}`} onClick={() => { kindTouched.current = true; setKind(k); }}>
                     <span className={styles.workDot} />
                     <span className={styles.workMain}>
                       <b>{name}</b>

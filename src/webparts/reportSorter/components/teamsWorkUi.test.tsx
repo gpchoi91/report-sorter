@@ -314,9 +314,10 @@ describe('팀즈 과제에서 가져오기', () => {
     await click('팀즈 과제에서 가져오기', '[role=radio]');
     await until(has('빛의 이중성 탐구'), '과제');
     await click('빛의 이중성 탐구', '[role=radio]');
-    await click('퀴즈로 답한 과제', '[role=radio]');
+    // 과제에 퀴즈가 붙어 있으면 '퀴즈로 답한 과제'가 미리 골라진다
+    await until(has('답이 모인 엑셀 고르기'), '퀴즈로 미리 고름');
     await click('답이 모인 엑셀 고르기');
-    await until(has('Forms에서 이 퀴즈의 응답 열기'), 'Forms 링크');
+    await until(has('이 퀴즈의 응답 열기'), 'Forms 링크');
     const a = Array.prototype.slice.call(document.querySelectorAll('a')).filter((x: HTMLAnchorElement) => /이 퀴즈의 응답/.test(x.textContent || ''))[0] as HTMLAnchorElement;
     expect(a.href).toBe(`https://forms.cloud.microsoft/Pages/DesignPageV2.aspx?subpage=design&id=${ID}&analysis=true`);
     expect(a.target).toBe('_blank');

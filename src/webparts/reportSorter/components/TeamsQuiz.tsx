@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { DefaultButton, Dropdown, MessageBar, MessageBarButton, MessageBarType, Spinner, SpinnerSize, TextField } from '@fluentui/react';
+import { DefaultButton, Dropdown, MessageBar, MessageBarType, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { ExternalLink } from './ExternalLink';
 import { Graph, friendlyError } from '../services/graph';
@@ -133,66 +133,69 @@ export function BookPick(p: { graph: Graph; teamId: string; assignmentId: string
   };
 
   const books = found ? found.books : [];
-  // 이 퀴즈와 이름이 닮은 엑셀만 먼저 보이고, 상관없어 보이는 것은 눌러야 나온다
+  // 이 퀴즈와 이름이 닮은 엑셀만 바로 보이고, 나머지 찾는 방법은 접어 둔다(처음 쓰는 선생님께 단계가 적게)
   const near = books.filter((b) => looksLike(b.name, title));
-  const shown = all ? books : near.slice(0, SHOW_FIRST);
+  const bookList = (list: IAnswerBook[]): React.ReactElement => (
+    <div className={styles.workList}>
+      {list.map((b) => (
+        <button key={`${b.driveId}/${b.id}`} type="button" disabled={p.disabled} className={styles.workPick} onClick={() => p.onPick(b)}>
+          <span className={styles.workMain}>
+            <b>📊 {b.name}</b>
+            <span className={styles.muted} style={{ display: 'block' }}>
+              {PLACE[b.place]}
+              {b.modified ? ` · ${whenText(b.modified)}에 고침` : ''}
+            </span>
+          </span>
+        </button>
+      ))}
+    </div>
+  );
   return (
     <div>
-      <ol style={{ margin: '0 0 12px', paddingLeft: 20, lineHeight: 1.7 }}>
+      <ol style={{ margin: '0 0 12px', paddingLeft: 20, lineHeight: 1.9 }}>
         <li>
-          {answers ? (
-            <>
-              <ExternalLink href={answers}>Forms에서 이 퀴즈의 응답 열기 ↗</ExternalLink>를 누르고, 열린 화면에서 <b>Excel에서 열기</b>를 누릅니다.
-            </>
-          ) : (
-            <>
-              <ExternalLink href={FORMS_HOME}>Forms 열기 ↗</ExternalLink>를 눌러 이 퀴즈를 고르고 <b>응답 보기</b> › <b>Excel에서 열기</b>를 누릅니다.
-            </>
-          )}
+          <ExternalLink href={answers || FORMS_HOME}>{answers ? '이 퀴즈의 응답 열기 ↗' : 'Forms 열기 ↗'}</ExternalLink>를 누릅니다.{!answers && ' 이 퀴즈를 고르고 ‘응답 보기’를 누릅니다.'}
         </li>
-        <li>엑셀이 컴퓨터로 내려받아지면 아래 칸에 끌어 놓습니다. 원드라이브나 수업 팀 파일에 생겼으면 그 아래 목록에서 고릅니다.</li>
+        <li>
+          열린 화면에서 <b>Excel에서 열기</b>를 누릅니다. 엑셀이 컴퓨터로 내려받아집니다.
+        </li>
+        <li>내려받은 엑셀을 아래 칸에 놓습니다.</li>
       </ol>
       <FileDrop disabled={p.disabled} onFile={p.onFile} />
-      {!found && !err && <Spinner size={SpinnerSize.medium} label="엑셀을 찾는 중..." />}
-      {err && (
-        <MessageBar messageBarType={MessageBarType.error} isMultiline actions={<MessageBarButton text="다시 찾기" onClick={() => setTurn(turn + 1)} />}>
-          {err}
-        </MessageBar>
+      {near.length > 0 && !all && (
+        <>
+          <p style={{ margin: '12px 0 6px' }}>이 퀴즈의 엑셀이 이미 있습니다. 눌러서 골라도 됩니다.</p>
+          {bookList(near.slice(0, SHOW_FIRST))}
+        </>
       )}
-      {found && found.failed && <MessageBar isMultiline>일부 자리는 잠시 오류로 찾아보지 못했습니다. 찾는 엑셀이 없으면 ‘다시 찾기’를 눌러 주세요.</MessageBar>}
-      {found && !near.length && <p className={styles.muted}>원드라이브와 수업 팀 파일에는 이 퀴즈와 이름이 비슷한 엑셀이 없습니다. 내려받은 엑셀을 위 칸에 놓아 주세요.</p>}
-      {shown.length > 0 && (
-        <div className={styles.workList}>
-          {shown.map((b) => (
-            <button key={`${b.driveId}/${b.id}`} type="button" disabled={p.disabled} className={styles.workPick} onClick={() => p.onPick(b)}>
-              <span className={styles.workMain}>
-                <b>📊 {b.name}</b> {looksLike(b.name, title) && <span className={styles.tag}>과제 이름과 비슷함</span>}
-                <span className={styles.muted} style={{ display: 'block' }}>
-                  {PLACE[b.place]}
-                  {b.modified ? ` · ${whenText(b.modified)}에 고침` : ''}
-                </span>
-              </span>
-            </button>
-          ))}
-        </div>
-      )}
-      <div className={styles.row} style={{ alignItems: 'center' }}>
-        {books.length > shown.length && <DefaultButton text={`이름이 다른 엑셀까지 ${books.length - shown.length}개 더 보기`} onClick={() => setAll(true)} />}
-        {found && <DefaultButton text="다시 찾기" iconProps={{ iconName: 'Refresh' }} disabled={p.disabled} onClick={() => setTurn(turn + 1)} />}
-      </div>
       <details style={{ marginTop: 12 }}>
-        <summary className={styles.muted}>찾는 엑셀이 목록에 없나요? 주소로 고르기</summary>
-        <div className={styles.row} style={{ alignItems: 'flex-end', marginTop: 8 }}>
-          <TextField
-            label="엑셀 주소"
-            placeholder="웹에서 연 엑셀의 주소창 주소"
-            value={link}
-            onChange={(_, v) => setLink(v || '')}
-            styles={{ root: { minWidth: 220, flex: 1 } }}
-          />
-          <DefaultButton text={linking ? '찾는 중...' : '이 주소로 고르기'} disabled={!link.trim() || linking || p.disabled} onClick={byLink} />
+        <summary className={styles.muted}>엑셀이 원드라이브나 수업 팀 파일에 있나요?</summary>
+        <div style={{ marginTop: 8 }}>
+          {!found && !err && <Spinner size={SpinnerSize.medium} label="엑셀을 찾는 중..." />}
+          {err && (
+            <MessageBar messageBarType={MessageBarType.error} isMultiline>
+              {err}
+            </MessageBar>
+          )}
+          {found && found.failed && <MessageBar isMultiline>일부 자리는 잠시 오류로 찾아보지 못했습니다. 찾는 엑셀이 없으면 ‘다시 찾기’를 눌러 주세요.</MessageBar>}
+          {found && !near.length && !all && <p className={styles.muted}>이 퀴즈와 이름이 비슷한 엑셀이 없습니다.</p>}
+          {all && bookList(books)}
+          <div className={styles.row} style={{ alignItems: 'center' }}>
+            {!all && books.length > near.length && <DefaultButton text={`이름이 다른 엑셀까지 ${books.length}개 보기`} onClick={() => setAll(true)} />}
+            {(found || err) && <DefaultButton text="다시 찾기" iconProps={{ iconName: 'Refresh' }} disabled={p.disabled} onClick={() => setTurn(turn + 1)} />}
+          </div>
+          <div className={styles.row} style={{ alignItems: 'flex-end', marginTop: 8 }}>
+            <TextField
+              label="엑셀 주소로 고르기"
+              placeholder="웹에서 연 엑셀의 주소창 주소"
+              value={link}
+              onChange={(_, v) => setLink(v || '')}
+              styles={{ root: { minWidth: 220, flex: 1 } }}
+            />
+            <DefaultButton text={linking ? '찾는 중...' : '이 주소로 고르기'} disabled={!link.trim() || linking || p.disabled} onClick={byLink} />
+          </div>
+          {linkErr && <p className={styles.badText}>{linkErr}</p>}
         </div>
-        {linkErr && <p className={styles.badText}>{linkErr}</p>}
       </details>
     </div>
   );

@@ -6,7 +6,9 @@ import styles from './ReportSorter.module.scss';
 import { IAppConfig, IAppData } from '../services/config';
 import { Graph, friendlyError } from '../services/graph';
 import { classKey, currentSchoolYear, sanitizeName, shortName, toClassCode } from '../services/classify';
-import { loadWorkbook, sheetToRows } from '../services/excelSplit';
+import { excelOpenProblem } from '../services/excelSplit';
+import { IPlainSheet, readSheets } from '../services/plainXlsx';
+import { splitDetail, withDetail } from '../services/errorDetail';
 import {
   ISurveyParse,
   classWorkbook,
@@ -115,17 +117,18 @@ export function SurveyView(props: IProps): React.ReactElement {
         buf = r.data;
         b = r.book;
       } else buf = await f.arrayBuffer();
-      let wb: Awaited<ReturnType<typeof loadWorkbook>>;
+      let sheets: IPlainSheet[];
       try {
-        wb = await loadWorkbook(f.name, buf);
+        sheets = await readSheets(f.name, buf);
       } catch (e) {
-        // .xls 안내처럼 앱이 만든 한국어 문구는 그대로, 영어 원문은 쉬운 안내로
+        // .xls 안내처럼 앱이 만든 한국어 문구는 그대로, 영어 원문은 파일 앞부분으로 짐작한 까닭과 함께 '관리자용 자세히'로
         const msg = (e as Error).message || '';
-        throw new Error(
-          /[가-힣]/.test(msg) ? msg : '엑셀 파일을 열 수 없습니다. 파일이 깨졌거나 암호가 걸려 있을 수 있습니다. 엑셀에서 열어 .xlsx로 다시 저장해 올려 주세요.'
-        );
+        setError(/[가-힣]/.test(msg) ? msg : withDetail(excelOpenProblem(f.name, buf).replace('이라 반별로 나눌 수 없습니다', '이라 읽을 수 없습니다'), msg));
+        setParse(undefined);
+        setFile(undefined);
+        return;
       }
-      const table = findTable(wb.worksheets.filter((w) => w.state !== 'hidden').map((w) => ({ name: w.name, rows: sheetToRows(w) })));
+      const table = findTable(sheets);
       if (!table) throw new Error("응답 표를 찾지 못했습니다. 첫 줄에 'ID·전자 메일·이름'이나 '학번' 같은 머리글이 있는 Forms 응답 엑셀인지 확인해 주세요.");
       if (!table.rows.length) throw new Error('응답이 아직 하나도 없습니다. Forms에 응답이 들어온 뒤 다시 받아 주세요.');
       const p = parseResponses(table, data.students);
@@ -276,7 +279,13 @@ export function SurveyView(props: IProps): React.ReactElement {
 
       {error && (
         <MessageBar messageBarType={MessageBarType.error} isMultiline onDismiss={() => setError(undefined)}>
-          {error}
+          {splitDetail(error).text}
+          {splitDetail(error).detail && (
+            <details>
+              <summary>관리자용 자세히</summary>
+              {splitDetail(error).detail}
+            </details>
+          )}
         </MessageBar>
       )}
 
