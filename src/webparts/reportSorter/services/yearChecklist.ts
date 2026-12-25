@@ -51,7 +51,7 @@ export const FLOW_TEST_NOTE =
  * 새 관리자 할 일이 생긴 버전만 그 글을 새로 쓰고(그때 nextVersionName을 다시 씀), 그렇지 않은 버전은 README ‘바뀐 것’만 더한다.
  * 운영에 올린 뒤 그다음 버전 숫자를 올리기 전에 이 값을 올린 버전으로 바꾼다(안 바꾸면 r14g3Release 시험이 멈춤, 38회차 R38F-5)
  */
-export const NEXT_AFTER_VERSION = '2.4.22';
+export const NEXT_AFTER_VERSION = '2.4.23';
 /** ‘다음 버전’ 글에 쓰는 이름: 아직 버전 숫자를 올리지 않았으면 ‘다음 버전’, 올렸으면 그 숫자 */
 export function nextVersionName(app: string = APP_VERSION): string {
   return app === NEXT_AFTER_VERSION ? '다음 버전' : app;

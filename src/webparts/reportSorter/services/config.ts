@@ -1685,6 +1685,8 @@ export const DEFAULT_FEATURE: { [key: string]: IFeatureState } = {
   myclass: { mode: 'admin', hide: true },
   volunteer: { mode: 'admin', hide: true },
   teamsWork: { mode: 'admin', hide: true },
+  // 시간표 짜기는 관리자만(사용자 요청 2026-12-25)
+  ttMake: { mode: 'admin', hide: true },
   // M365 간편 관리센터는 관리자·담당자만(사용자 요청 2026-12-11, '모두 사용'은 고를 수 없음)
   m365: { mode: 'managers' }
 };
@@ -1712,13 +1714,21 @@ export function isM365Manager(settings: IAppSettings, myMail: string): boolean {
 }
 
 /** 기능마다 고를 수 없는 상태('모두 사용' 등) */
-export const FEATURE_NO_ALL = ['m365'];
+export const FEATURE_NO_ALL = ['m365', 'ttMake'];
+/** 관리자만 쓰는 기능(다른 상태로 저장돼 있어도 관리자만) */
+const FEATURE_ADMIN_ONLY = ['ttMake'];
+
+/** 시간표 짜기를 운영에 열었는가. false면 테스트 주소에서만 보인다(운영에 올리라고 하시면 true로) */
+export const TT_MAKE_LIVE: boolean = false;
+/** 아직 운영에 열지 않은 기능인가(기능 목록·도움말에서 뺌) */
+export const notYetLive = (key: string): boolean => key === 'ttMake' && !TT_MAKE_LIVE && !isTestEnv();
 
 export function featureState(settings: IAppSettings, key: string): IFeatureState {
   const saved = settings.features && settings.features[key];
   // 손으로 고치다 깨진 값({} 등, mode가 없거나 틀림)은 없는 것으로 본다
   const ok = !!saved && typeof saved === 'object' && MODES.indexOf(saved.mode) >= 0;
   const st = (ok ? saved : undefined) || DEFAULT_FEATURE[key] || { mode: 'all' };
+  if (FEATURE_ADMIN_ONLY.indexOf(key) >= 0) return { ...st, mode: 'admin' };
   // 예전 '끔'은 '관리자만'으로 본다(끔 선택지는 1.9.3에서 뺌)
   if (st.mode === 'off') return { ...st, mode: 'admin' };
   // 관리자·담당자만 쓰는 기능은 '모두 사용'으로 저장돼 있어도 관리자·담당자만

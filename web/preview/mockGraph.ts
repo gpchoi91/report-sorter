@@ -1,13 +1,28 @@
+import { DEFAULT_CONFIG } from '../../src/webparts/reportSorter/services/config';
+import { buildPlanBook } from '../../src/webparts/reportSorter/services/ttBook';
+import { demoDraft } from '../../src/webparts/reportSorter/services/ttDemo';
+import { TtSolver } from '../../src/webparts/reportSorter/services/ttSolve';
 import { createLogWorkbook, loadExcelJS, loadWorkbook, sheetToRows } from '../../src/webparts/reportSorter/services/excelSplit';
 import { colName, rangeStart } from '../../src/webparts/reportSorter/services/enrollment';
 import { STUDENT_FILE_NAME as STUDENT_FILE, TEACHER_FILE_NAME as TEACHER_FILE } from '../../src/webparts/reportSorter/services/config';
 
-const ME = { id: 'u-me', displayName: '최가상(교육정보부)', mail: 'me@school.kr', userPrincipalName: 'me@school.kr' };
 const TEACHERS = ['김하늘', '이바다', '박구름', '정새봄', '한여름', '오가을', '윤겨울', '최가상', '서나래', '문다온'];
 const STUDENTS = ['홍길동', '김나상', '이서연', '박지호', '최하은', '정도윤', '강서준', '조하린', '윤지우', '장다상'];
 
+/** ?tt=1이면 관리자 전용 기능이 열리게 기본 관리자 계정으로 */
+const MY_MAIL = (typeof location !== 'undefined' && new URLSearchParams(location.search).get('tt') === '1' && DEFAULT_CONFIG.feedbackEmail) || 'me@school.kr';
+const ME = { id: 'u-me', displayName: '최가상(교육정보부)', mail: MY_MAIL, userPrincipalName: MY_MAIL };
+
 /** ?seat=1: 자리 배치 미리보기(3-2반 27명, 지어낸 이름과 그림 얼굴, 내 OneDrive는 메모리) */
 const SEAT_DEMO = typeof location !== 'undefined' && new URLSearchParams(location.search).get('seat') === '1';
+/** ?tt=1: 시간표 짜기 미리보기(지어낸 60명·30개 반의 시간표). */
+const TT_DEMO = typeof location !== 'undefined' && new URLSearchParams(location.search).get('tt') === '1';
+let ttBook: Promise<ArrayBuffer> | undefined;
+const ttScheduleXlsx = async (): Promise<ArrayBuffer> => {
+  const s = new TtSolver(demoDraft(), 6000, 3);
+  while (!s.step(500).done);
+  return buildPlanBook(demoDraft(), s.plan(), '지어낸 시간표');
+};
 const SEAT_NAMES = ['강이루', '고아람', '남다솜', '노을찬', '도하늘', '마루온', '차은호', '문가람', '민새솔', '박한결', '배다온', '서이든', '소예찬', '송아름', '신해솔', '안도담', '양하람', '여울찬', '오새벽', '한가온', '유하늘', '윤슬기', '은가비', '이든솔', '정한울', '채우리', '하도윤'];
 const drive: { [path: string]: { id: string; eTag: string; text: string } } = {};
 let driveN = 0;
@@ -29,7 +44,7 @@ async function facePng(n: number): Promise<Response> {
   return new Response(await new Promise<Blob | null>((ok) => cv.toBlob(ok, 'image/jpeg')), { status: 200, headers: { 'Content-Type': 'application/octet-stream' } });
 }
 async function seatRoute(u: string, method: string, raw: unknown): Promise<Response | undefined> {
-  if (!SEAT_DEMO) return undefined;
+  if (!SEAT_DEMO && !TT_DEMO) return undefined;
   if (/^\/me\/drive/.test(u)) return json({ id: 'od1' });
   const item = (p: string): Response => json({ id: drive[p].id, name: p.split('/').pop(), eTag: drive[p].eTag, file: {}, parentReference: { driveId: 'od1' } });
   const put = async (p: string): Promise<Response> => {
@@ -520,7 +535,7 @@ export async function route(url: string, method: string, roster: ArrayBuffer, q:
   if (/\/items\/det\/content/.test(u)) return bin(await detailXlsx());
   if (/\/items\/club\/content/.test(u)) return bin(await clubXlsx());
   // 두 통합 자료(학생·선생님): 기본 위치 파일 내용과 항목
-  if (/선생님 통합 자료\.xlsx:\/content/.test(u) || /\/items\/sched-item\/content/.test(u)) return bin(await scheduleXlsx());
+  if (/선생님 통합 자료\.xlsx:\/content/.test(u) || /\/items\/sched-item\/content/.test(u)) return bin(await (TT_DEMO ? (ttBook = ttBook || ttScheduleXlsx()) : scheduleXlsx()));
   if (/학생 통합 자료\.xlsx:\/content/.test(u) || /\/items\/roster-item\/content/.test(u)) return new Response(roster, { status: 200, headers: { 'Content-Type': 'application/octet-stream' } });
   if (/\/root:\/.*대진고 학생 통합 자료\.xlsx$/.test(u.split('?')[0])) return json({ id: 'roster-item', name: STUDENT_FILE, webUrl: 'https://example.com/roster' });
   if (/\/root:\/.*대진고 선생님 통합 자료\.xlsx$/.test(u.split('?')[0])) return json({ id: 'sched-item', name: TEACHER_FILE, webUrl: 'https://example.com/sched' });

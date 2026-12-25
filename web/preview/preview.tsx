@@ -11,9 +11,11 @@ import { Graph } from '../../src/webparts/reportSorter/services/graph';
 import { DEFAULT_CONFIG } from '../../src/webparts/reportSorter/services/config';
 import { neisSchedule, rosterXlsx, route } from './mockGraph';
 import { setAppEnv } from '../../src/webparts/reportSorter/services/env';
+import { setTtWorker } from '../../src/webparts/reportSorter/services/ttRun';
 import { singleAppOf } from '../../src/webparts/reportSorter/services/singleApp';
 
 initializeIcons();
+setTtWorker(() => new Worker(new URL('../ttWorker.ts', import.meta.url), { type: 'module' }));
 const q = new URLSearchParams(window.location.search);
 // ?env=test: 테스트 주소처럼(아직 운영에 열지 않은 기능이 보임)
 if (q.get('env') === 'test') setAppEnv('test');

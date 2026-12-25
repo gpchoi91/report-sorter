@@ -1,0 +1,409 @@
+import * as React from 'react';
+import { MessageBarType } from '@fluentui/react';
+import css from './TtMake.module.scss';
+import { Graph, friendlyError } from '../services/graph';
+import { IAppConfig, IAppData } from '../services/config';
+import { saveBlob } from '../services/download';
+import { loadSchedule } from '../services/scheduleSource';
+import { buildHoursBook, readHoursBook, withJobs } from '../services/ttBook';
+import { ITtDraft, ITtJob, classLoads, clsKey, clsName, draftFromSchedule, gradesOf, isBlk, jobsOf, newJobId, rangeText, teacherHours, teachersOf } from '../services/ttMake';
+import { BlockBadge } from './LookupView';
+import { Num, Pick, Seg, TtChange } from './TtParts';
+
+const BLOCKS = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'].map((b) => ({ key: b, text: b }));
+const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+
+interface IProps {
+  draft: ITtDraft;
+  change: TtChange;
+  graph: Graph;
+  config: IAppConfig;
+  data: IAppData;
+  ask: (message: string, okText?: string) => Promise<boolean>;
+  tell: (text: string, type?: MessageBarType, more?: string[]) => void;
+  /** 처음부터 펼칠 선생님(못 넣은 수업의 '시수 고치기') */
+  open?: string;
+}
+
+function Chip({ j }: { j: ITtJob }): React.ReactElement {
+  return (
+    <span className={`${css.chip} ${isBlk(j) ? css.chipBlk : ''}`}>
+      <b>
+        {j.g}학년 {j.sub}
+      </b>
+      {isBlk(j) ? j.blk.map((b) => <BlockBadge key={b} block={b} />) : j.cls.length ? ` ${rangeText(j.cls)}반` : ' 반을 고르세요'} {j.h}시간씩
+    </span>
+  );
+}
+
+function JobEdit(props: { draft: ITtDraft; j: ITtJob; put: (j: ITtJob | undefined) => void }): React.ReactElement {
+  const { draft, j, put } = props;
+  const blk = isBlk(j) || !!j.rooms;
+  const classes = Array.from({ length: draft.classes[j.g] || 0 }, (_, i) => ({ key: i + 1, text: `${i + 1}` }));
+  return (
+    <div className={css.job}>
+      <div className={css.line}>
+        <Seg items={gradesOf(draft).map((g) => ({ key: g, text: `${g}학년` }))} value={j.g} onChange={(g) => put({ ...j, g, cls: j.cls.filter((c) => c <= (draft.classes[g] || 0)) })} />
+        <input type="text" aria-label="과목" placeholder="과목" value={j.sub} maxLength={12} style={{ width: 110 }} onChange={(e) => put({ ...j, sub: e.target.value.replace(/[_\s]/g, '') })} />
+        <Seg
+          items={[
+            { key: 'cls', text: '반 수업' },
+            { key: 'blk', text: '선택과목 묶음' }
+          ]}
+          value={blk ? 'blk' : 'cls'}
+          onChange={(k) => put(k === 'blk' ? { ...j, cls: [], rooms: j.rooms || {} } : { ...j, blk: [], rooms: undefined, parts: undefined })}
+        />
+        <button type="button" className={`${css.text} ${css.push}`} onClick={() => put(undefined)}>
+          이 수업 빼기
+        </button>
+      </div>
+      <div className={css.line}>
+        {blk ? (
+          <Pick label="맡은 묶음" items={BLOCKS} value={j.blk} onChange={(l) => put({ ...j, blk: l.sort(), parts: undefined })} />
+        ) : (
+          <Pick label="맡은 반" items={classes} value={j.cls} onChange={(l) => put({ ...j, cls: l.sort((a, b) => a - b) })} />
+        )}
+        <span className={`${css.line} ${css.push}`}>
+          {blk ? '한 묶음에' : '한 반에'} <Num label="한 주 시간" value={j.h} min={1} max={15} onChange={(h) => put({ ...j, h, parts: undefined })} /> 시간
+        </span>
+      </div>
+      {blk && j.blk.length > 0 && (
+        <div className={css.line}>
+          <span className={css.muted}>강의실</span>
+          {j.blk.map((b) => (
+            <span key={b} className={css.line} style={{ gap: 4 }}>
+              <BlockBadge block={b} />
+              <input type="text" aria-label={`${b} 묶음 강의실`} value={(j.rooms && j.rooms[b]) || ''} maxLength={10} style={{ width: 74 }} onChange={(e) => put({ ...j, rooms: { ...j.rooms, [b]: e.target.value.replace(/\s/g, '') } })} />
+            </span>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function TtHours(props: IProps): React.ReactElement {
+  const { draft, change, tell } = props;
+  const [by, setBy] = React.useState<'t' | 'c'>('t');
+  const [find, setFind] = React.useState(props.open || '');
+  const [open, setOpen] = React.useState<string | undefined>(props.open);
+  const [busy, setBusy] = React.useState<string | undefined>();
+  const [name, setName] = React.useState<{ was?: string; text: string } | undefined>();
+  const file = React.useRef<HTMLInputElement>(null);
+  /** 새로 더한 선생님은 수업을 고를 때까지 표에 이름만 둔다 */
+  const [fresh, setFresh] = React.useState<string[]>([]);
+
+  const have = React.useMemo(() => teachersOf(draft), [draft]);
+  const teachers = fresh.filter((t) => have.indexOf(t) < 0).concat(have);
+  const total = have.reduce((a, t) => a + teacherHours(draft, t), 0);
+  const grades = gradesOf(draft);
+  const loads = React.useMemo(() => classLoads(draft), [draft]);
+  const top = Math.max(20, ...have.map((t) => teacherHours(draft, t)));
+  const q = find.trim();
+  const shown = teachers.filter((t) => !q || t.indexOf(q) >= 0 || t === open || jobsOf(draft, t).some((j) => j.sub.indexOf(q) >= 0));
+
+  const put = (id: string, j: ITtJob | undefined): void => change((d) => ({ ...d, jobs: j ? d.jobs.map((x) => (x.id === id ? j : x)) : d.jobs.filter((x) => x.id !== id) }));
+  const addJob = (t: string): void => change((d) => ({ ...d, jobs: d.jobs.concat({ id: newJobId(), t, sub: (jobsOf(d, t)[0] || { sub: '' }).sub, g: (jobsOf(d, t)[0] || { g: 1 }).g, cls: [], blk: [], h: 1 }) }));
+
+  const run = async (what: string, fn: () => Promise<void>): Promise<void> => {
+    setBusy(what);
+    try {
+      await fn();
+    } catch (e) {
+      tell(`${what} 실패: ${friendlyError(e)}`, MessageBarType.error);
+    } finally {
+      setBusy(undefined);
+    }
+  };
+  const fill = async (): Promise<void> => {
+    if (draft.jobs.length && !(await props.ask('지금 적힌 시수와 짠 시간표를 지우고, 지금 쓰는 시간표에서 다시 채울까요?\n못 하는 시간과 지킬 것은 그대로 둡니다.', '다시 채우기'))) return;
+    await run('지금 시간표에서 채우기', async () => {
+      const s = await loadSchedule(props.graph, props.config, props.data);
+      const r = draftFromSchedule(s, { no: draft.no, rules: draft.rules });
+      change(() => r.draft);
+      setFresh([]);
+      setOpen(undefined);
+      setFind('');
+      tell(`지금 시간표에서 선생님 ${teachersOf(r.draft).length}명의 시수를 채웠습니다. 새 학기에 달라진 것만 고치세요.`, MessageBarType.success, r.notes);
+    });
+  };
+  const upload = async (f: File): Promise<void> => {
+    await run('엑셀 읽기', async () => {
+      const r = await readHoursBook(f.name, await f.arrayBuffer(), draft);
+      if (r.bad.length) {
+        tell('엑셀에 고칠 곳이 있어 아직 넣지 않았습니다.', MessageBarType.warning, r.bad.slice(0, 12).concat(r.bad.length > 12 ? [`외 ${r.bad.length - 12}줄`] : []));
+        return;
+      }
+      if (draft.jobs.length && !(await props.ask(`지금 적힌 시수를 지우고 엑셀의 ${r.jobs.length}줄로 바꿀까요?\n짠 시간표도 지워집니다.`, '바꾸기'))) return;
+      change((d) => withJobs(d, r.jobs));
+      setFresh([]);
+      tell(`엑셀에서 ${r.jobs.length}줄을 넣었습니다.`, MessageBarType.success);
+    });
+  };
+  const saveName = (): void => {
+    if (!name) return;
+    const to = name.text.replace(/\s/g, '');
+    if (!to) return;
+    if (to !== name.was && teachers.indexOf(to) >= 0) {
+      tell(`${to} 선생님이 이미 있습니다. 이름이 같은 분이면 뒤에 과목을 붙여 주세요. 예: ${to}(국어)`, MessageBarType.warning);
+      return;
+    }
+    const was = name.was;
+    if (was)
+      change((d) => {
+        const no = { ...d.no };
+        if (no[was]) {
+          no[to] = no[was];
+          delete no[was];
+        }
+        return { ...d, no, jobs: d.jobs.map((j) => (j.t === was ? { ...j, t: to } : j)) };
+      });
+    else setFresh(fresh.concat(to));
+    // 바꾼 이름의 줄이 바로 보이게
+    setFind(to);
+    setOpen(to);
+    setName(undefined);
+  };
+
+  const nameBox = (
+    <span className={css.line}>
+      <input type="text" autoFocus aria-label="선생님 이름" placeholder="선생님 이름" maxLength={12} value={name ? name.text : ''} style={{ width: 140 }} onChange={(e) => setName({ ...name, text: e.target.value })} onKeyDown={(e) => e.key === 'Enter' && !e.nativeEvent.isComposing && saveName()} />
+      <button type="button" className={`${css.btn} ${css.pri}`} onClick={saveName}>
+        {name && name.was ? '이름 바꾸기' : '더하기'}
+      </button>
+      <button type="button" className={css.btn} onClick={() => setName(undefined)}>
+        취소
+      </button>
+    </span>
+  );
+
+  return (
+    <>
+      <div className={css.stats}>
+        {[
+          [`${have.length}명`, '선생님'],
+          [`${grades.reduce((a, g) => a + draft.classes[g], 0)}개 반`, grades.map((g) => `${g}학년 ${draft.classes[g]}반`).join(', ')],
+          [`${total}시간`, '한 주 수업'],
+          [`${have.length ? Math.round((total / have.length) * 10) / 10 : 0}시간`, '한 분 평균']
+        ].map(([a, b]) => (
+          <div key={b} className={css.stat}>
+            <b>{a}</b>
+            <span>{b}</span>
+          </div>
+        ))}
+      </div>
+      <div className={css.cols}>
+        <div className={css.card}>
+          <div className={css.line} style={{ marginBottom: 12 }}>
+            {by === 't' && <input type="text" aria-label="선생님 이름이나 과목 찾기" placeholder="🔎 선생님 이름이나 과목" value={find} style={{ width: 230, maxWidth: '100%' }} onChange={(e) => setFind(e.target.value)} />}
+            <span className={css.push}>
+              <Seg
+                items={[
+                  { key: 't', text: '선생님별' },
+                  { key: 'c', text: '반별' }
+                ]}
+                value={by}
+                onChange={setBy}
+              />
+            </span>
+          </div>
+          {!draft.jobs.length && !fresh.length ? (
+            <p className={css.muted}>아직 시수가 없습니다. ‘지금 시간표에서 채우기’를 누르면 지난 시간표를 세어 채웁니다.</p>
+          ) : by === 't' ? (
+            <div className={css.scroll}>
+              <table className={css.hours}>
+                <thead>
+                  <tr>
+                    <th>선생님</th>
+                    <th>맡은 수업</th>
+                    <th>한 주 시간</th>
+                    <th aria-label="고치기" />
+                  </tr>
+                </thead>
+                <tbody>
+                  {shown.map((t) => (
+                    <React.Fragment key={t}>
+                      <tr className={open === t ? css.rowOn : undefined}>
+                        <td>{t}</td>
+                        <td>
+                          <span className={css.chips}>
+                            {jobsOf(draft, t).map((j) => (
+                              <Chip key={j.id} j={j} />
+                            ))}
+                          </span>
+                        </td>
+                        <td>
+                          <span className={css.bar} style={{ '--w': `${Math.round((teacherHours(draft, t) / top) * 100)}%` } as React.CSSProperties}>
+                            <i />
+                            <span>
+                              <b>{teacherHours(draft, t)}</b>시간
+                            </span>
+                          </span>
+                        </td>
+                        <td style={{ textAlign: 'right' }}>
+                          <button type="button" className={css.btn} aria-expanded={open === t} aria-label={`${t} 선생님 시수 ${open === t ? '접기' : '고치기'}`} onClick={() => setOpen(open === t ? undefined : t)}>
+                            {open === t ? '접기' : '고치기'}
+                          </button>
+                        </td>
+                      </tr>
+                      {open === t && (
+                        <tr className={css.rowOn}>
+                          <td colSpan={4} style={{ borderTop: 0, whiteSpace: 'normal', fontWeight: 400 }}>
+                            <div className={css.edit}>
+                              {jobsOf(draft, t).map((j) => (
+                                <JobEdit key={j.id} draft={draft} j={j} put={(x) => put(j.id, x)} />
+                              ))}
+                              <div className={css.line} style={{ marginTop: 12 }}>
+                                <button type="button" className={css.add} onClick={() => addJob(t)}>
+                                  + 수업 더하기
+                                </button>
+                                {name && name.was === t ? (
+                                  nameBox
+                                ) : (
+                                  <span className={css.push}>
+                                    <button type="button" className={css.text} onClick={() => setName({ was: t, text: t })}>
+                                      다른 선생님 이름으로 바꾸기
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className={css.text}
+                                      onClick={async () => {
+                                        if (jobsOf(draft, t).length && !(await props.ask(`${t} 선생님과 맡은 수업 ${teacherHours(draft, t)}시간을 뺄까요?`, '빼기'))) return;
+                                        change((d) => ({ ...d, jobs: d.jobs.filter((j) => j.t !== t) }));
+                                        setFresh(fresh.filter((x) => x !== t));
+                                        setOpen(undefined);
+                                      }}
+                                    >
+                                      이 선생님 빼기
+                                    </button>
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                    </React.Fragment>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <div className={css.scroll}>
+              <table className={css.hours}>
+                <thead>
+                  <tr>
+                    <th>반</th>
+                    <th>반 수업</th>
+                    <th>한 주 시간</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {loads.map((x) => (
+                    <tr key={clsKey(x.g, x.c)}>
+                      <td>{clsName(x.g, x.c)}</td>
+                      <td>
+                        <span className={css.chips}>
+                          {draft.jobs
+                            .filter((j) => j.g === x.g && j.cls.indexOf(x.c) >= 0)
+                            .map((j) => (
+                              <span key={j.id} className={css.chip}>
+                                <b>{j.sub}</b> {j.t} {j.h}
+                              </span>
+                            ))}
+                        </span>
+                      </td>
+                      <td>
+                        <Load have={x.have} need={x.need} />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          {by === 't' && (
+            <div className={css.line} style={{ marginTop: 12 }}>
+              {name && !name.was ? (
+                nameBox
+              ) : (
+                <button type="button" className={css.add} onClick={() => setName({ text: '' })}>
+                  + 선생님 더하기
+                </button>
+              )}
+              {shown.length < teachers.length && (
+                <span className={css.muted}>
+                  {shown.length}명만 보이는 중 · 전체 {teachers.length}명
+                </span>
+              )}
+            </div>
+          )}
+        </div>
+        <div className={css.side}>
+          <div className={css.card}>
+            <h3>채우는 방법</h3>
+            <p className={css.muted}>지금 쓰는 시간표에서 선생님, 과목, 반, 시간을 세어 먼저 채워 둡니다. 새 학기에 달라진 것만 고치세요.</p>
+            <button type="button" className={`${css.btn} ${css.pri} ${css.wide}`} disabled={!!busy} onClick={() => void fill()}>
+              {busy === '지금 시간표에서 채우기' ? '채우는 중…' : '🗓️ 지금 시간표에서 채우기'}
+            </button>
+            <button type="button" className={`${css.btn} ${css.wide}`} disabled={!!busy} onClick={() => file.current && file.current.click()}>
+              {busy === '엑셀 읽기' ? '읽는 중…' : '📊 엑셀로 올리기'}
+            </button>
+            <button
+              type="button"
+              className={`${css.btn} ${css.wide}`}
+              disabled={!!busy}
+              onClick={() => void run('엑셀 양식 받기', async () => {
+                saveBlob(new Blob([await buildHoursBook(draft)], { type: XLSX }), '시간표 짜기 시수.xlsx');
+              })}
+            >
+              엑셀 양식 받기
+            </button>
+            <input
+              ref={file}
+              type="file"
+              accept=".xlsx"
+              hidden
+              onChange={(e) => {
+                const f = e.target.files && e.target.files[0];
+                e.target.value = '';
+                if (f) void upload(f);
+              }}
+            />
+          </div>
+          <div className={css.card}>
+            <h3 style={{ marginBottom: 8 }}>반마다 시간이 맞는지</h3>
+            {grades.map((g) => {
+              const l = loads.filter((x) => x.g === g);
+              const bad = l.filter((x) => x.have !== x.need);
+              return (
+                <div key={g} className={css.row}>
+                  <span>
+                    {g}학년 {l.length}개 반
+                  </span>
+                  <span className={css.push}>{bad.length ? <span className={css.badTag}>{bad.length}개 반이 안 맞음</span> : <Load have={l[0].have} need={l[0].need} />}</span>
+                  {bad.length > 0 && (
+                    <span className={css.muted} style={{ width: '100%' }}>
+                      {bad
+                        .slice(0, 5)
+                        .map((x) => `${x.c}반 ${x.have < x.need ? `${x.need - x.have}시간 모자람` : `${x.have - x.need}시간 많음`}`)
+                        .join(', ')}
+                      {bad.length > 5 ? ` 외 ${bad.length - 5}개 반` : ''}
+                    </span>
+                  )}
+                </div>
+              );
+            })}
+            <p className={css.muted} style={{ marginBottom: 0 }}>
+              정해진 수업(자율·동아리)과 선택과목까지 더해 셉니다. 모자란 만큼은 빈 시간으로 남습니다.
+            </p>
+          </div>
+        </div>
+      </div>
+    </>
+  );
+}
+
+function Load({ have, need }: { have: number; need: number }): React.ReactElement {
+  return <span className={have === need ? css.okTag : css.badTag}>{have === need ? `${have}시간 ✓` : `${have}시간 / ${need}칸`}</span>;
+}

@@ -20,6 +20,7 @@ export const FEATURE_NAME: { [k: string]: string } = {
   teamsWork: '팀즈 과제에서 가져오기',
   myclass: '우리 반',
   m365: 'M365 간편 관리센터',
+  ttMake: '시간표 짜기',
   dept: '부서 공간',
   admin: '관리'
 };

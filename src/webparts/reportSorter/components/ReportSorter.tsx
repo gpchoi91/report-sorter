@@ -10,7 +10,7 @@ import { dailyDigestRefresh } from '../services/todayDigest';
 import { MessageBar, MessageBarType, Spinner, SpinnerSize, Link, ThemeProvider, createTheme, Theme } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { IReportSorterProps } from './IReportSorterProps';
-import { DEFAULT_CONFIG, IAppData, REQUEST_AUTO_OFF, dismissRoleNote, effectiveAdmins, onRoleNote, roleNoteInfo, fileLink, FEATURE_NO_ALL, m365Managers, featureState, isM365Manager, loadAppData, nameOnlyAdminMatch, needsRequestAutoOff, orderFeatures, saveSettingsAs, settingsUnavailable } from '../services/config';
+import { DEFAULT_CONFIG, IAppData, REQUEST_AUTO_OFF, dismissRoleNote, effectiveAdmins, onRoleNote, roleNoteInfo, fileLink, FEATURE_NO_ALL, m365Managers, featureState, notYetLive, isM365Manager, loadAppData, nameOnlyAdminMatch, needsRequestAutoOff, orderFeatures, saveSettingsAs, settingsUnavailable } from '../services/config';
 import { friendlyError } from '../services/graph';
 import { AdminView, DEFAULT_SOON } from './AdminView';
 import { shortName } from '../services/classify';
@@ -56,7 +56,10 @@ import { askStay } from './useLeaveGuard';
 import { dialogFooterStyles } from './dialogStyles';
 import { appVersionLabel } from '../services/version';
 
-type Role = 'chat' | 'classChange' | 'enrollment' | 'upload' | 'homeroom' | 'myclass' | 'lookup' | 'schedule' | 'duty' | 'circular' | 'rooms' | 'survey' | 'teamsWork' | 'training' | 'volunteer' | 'm365' | 'admin';
+/** 시간표 짜기는 관리자가 열 때만 받는다(다른 선생님이 받는 앱이 커지지 않게) */
+const TtMakeView = React.lazy(() => import(/* webpackChunkName: 'tt-make' */ './TtMakeView'));
+
+type Role = 'chat' | 'classChange' | 'enrollment' | 'upload' | 'homeroom' | 'myclass' | 'lookup' | 'schedule' | 'duty' | 'circular' | 'rooms' | 'survey' | 'teamsWork' | 'training' | 'volunteer' | 'm365' | 'ttMake' | 'admin';
 
 export const APP_NAME = '대진고 편의 기능';
 
@@ -202,6 +205,15 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
     who: '관리자·담당자',
     desc: '학교 Microsoft 365 계정을 골라 그룹·라이선스·연락처·관리자·비밀번호·로그인을 한 번에 바꾸고, 계정과 그룹을 만듭니다. 바꾸기 전 값은 기록에 남아 되돌릴 수 있습니다.',
     color: '#2b6f6a',
+    managersOnly: true
+  },
+  {
+    key: 'ttMake',
+    icon: '🧩',
+    title: '시간표 짜기',
+    who: '관리자',
+    desc: '선생님별 수업 시수와 조건을 넣으면 새 학기 시간표를 자동으로 짜고, 손으로 고친 뒤 엑셀로 받습니다. 지금 쓰는 시간표는 바뀌지 않습니다.',
+    color: '#5b5fc7',
     managersOnly: true
   },
   {
@@ -604,7 +616,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   const pendingOf = (key: Role): boolean => !!access && (key === 'classChange' ? access.pending.classChange : key === 'duty' ? access.pending.duty : false);
   /** 타일 상태: open = 쓸 수 있음, paused = '점검 중' 회색 타일, checking = 담당자 확인 중, hidden = 안 보임 */
   const tileState = (f: (typeof FEATURES)[number]): 'open' | 'paused' | 'checking' | 'hidden' => {
-    if (!data) return 'hidden';
+    if (!data || notYetLive(f.key)) return 'hidden';
     if (f.key === 'admin') return admin ? 'open' : 'hidden';
     const st = featureState(data.settings, f.key);
     if (st.mode === 'all') return 'open';
@@ -614,7 +626,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   };
   /** 관리자는 '관리자만' 기능을 열 수 있다(회색 타일의 단추나 ⚙️ 관리 › 기능 켜기·끄기에서) */
   const adminCanOpen = (key: string): boolean => {
-    if (!data || !admin || key === 'admin') return false;
+    if (!data || !admin || key === 'admin' || notYetLive(key)) return false;
     return featureState(data.settings, key).mode === 'admin';
   };
   /** 처음 화면에서 바로 들어갈 수 있는 기능인지 */
@@ -631,7 +643,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
     if (!t) return title === f.title ? f : { ...f, title };
     return { ...f, title, who: t.who !== undefined ? t.who : f.who, desc: t.desc !== undefined ? t.desc : f.desc };
   };
-  const ordered = [...orderFeatures(FEATURES.filter((f) => f.key !== 'admin' && !isSub(f.key)), data && data.settings.featureOrder), ...FEATURES.filter((f) => f.key === 'admin')].map(withText);
+  const ordered = [...orderFeatures(FEATURES.filter((f) => f.key !== 'admin' && !isSub(f.key) && !notYetLive(f.key)), data && data.settings.featureOrder), ...FEATURES.filter((f) => f.key === 'admin')].map(withText);
   /** 탭으로 옮긴 기능의 상태: open = 탭이 보이고 씀, paused = 탭에 '점검 중' 안내, hidden = 탭 없음 */
   const subState = (key: string): { state: 'open' | 'paused' | 'hidden'; note?: string } => (data ? subTabState(featureState(data.settings, subStateKey(key)), admin) : { state: 'hidden' });
   // 처음 화면은 관리자 순서 위에 내 순서를 얹는다(⚙️ 관리는 늘 끝)
@@ -1323,7 +1335,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
             subFeatures={FEATURES.filter((f) => isSub(f.key)).map((f) => ({ key: f.key, icon: f.icon, title: f.title, parent: FEATURE_TITLES[parentOf(f.key)], parentKey: parentOf(f.key), stateKey: subStateKey(f.key) }))}
             tileDefaults={TILE_DEFAULTS}
             nameDefaults={FEATURE_TITLES}
-            defaultOrder={FEATURES.filter((f) => f.key !== 'admin' && !isSub(f.key)).map((f) => f.key)}
+            defaultOrder={FEATURES.filter((f) => f.key !== 'admin' && !isSub(f.key) && !notYetLive(f.key)).map((f) => f.key)}
             onOpen={(key) => (adminCanOpen(key) || (isSub(key) && subState(key).state === 'open')) && choose(key as Role)}
             canOpen={canUse}
             onOpenFeature={(key) => (isSub(key) ? subState(key).state === 'open' : canUse(key)) && choose(key as Role)}
@@ -1406,6 +1418,11 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
               .map((x) => x.email || '')
               .filter((x) => !!x)}
           />}
+        {data && feature && role === 'ttMake' && (
+          <React.Suspense fallback={<Spinner size={SpinnerSize.large} label="시간표 짜기를 여는 중..." />}>
+            <TtMakeView data={data} graph={props.graph} config={props.config} dark={props.isDarkTheme} />
+          </React.Suspense>
+        )}
         {data && feature && role === 'rooms' && (
           <RoomsView data={data} graph={props.graph} config={props.config} appName={APP_NAME} appLink={props.appLink} onSettings={(settings) => setData((d) => (d ? { ...d, settings } : d))} />
         )}

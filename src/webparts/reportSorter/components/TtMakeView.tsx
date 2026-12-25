@@ -1,0 +1,267 @@
+import * as React from 'react';
+import { DefaultButton, MessageBar, MessageBarType, Spinner, SpinnerSize } from '@fluentui/react';
+import css from './TtMake.module.scss';
+import { IAppConfig, IAppData } from '../services/config';
+import { Graph, friendlyError } from '../services/graph';
+import { isStoreConflict } from '../services/store';
+import { ITtDraft, ITtPlan, draftSum, emptyDraft } from '../services/ttMake';
+import { ITtRun, runTt } from '../services/ttRun';
+import { TtStore, ttWhere } from '../services/ttStore';
+import { useConfirm } from './Confirm';
+import { Guide } from './Guide';
+import { TtFix } from './TtFix';
+import { TtHours } from './TtHours';
+import { ITtRunning, TtPlanStep } from './TtPlan';
+import { TtRules } from './TtRules';
+import { useLeaveGuard, useStayGate } from './useLeaveGuard';
+
+/** 짜는 시간(다 맞으면 일찍 끝남) */
+const RUN_MS = 30000;
+/** 고친 뒤 저장까지 */
+const SAVE_MS = 1500;
+const UNDO_MAX = 30;
+const STEPS = ['시수', '조건', '자동으로 짜기', '고치고 받기'];
+
+interface IMsg {
+  text: string;
+  type: MessageBarType;
+  more?: string[];
+}
+
+/** 시간표 짜기(관리자만): 시수 → 조건 → 자동으로 짜기 → 고치고 받기 */
+export default function TtMakeView(props: { data: IAppData; graph: Graph; config: IAppConfig; dark?: boolean }): React.ReactElement {
+  const store = React.useMemo(() => new TtStore(props.graph), [props.graph]);
+  const [draft, setDraft] = React.useState<ITtDraft | undefined>();
+  const [failed, setFailed] = React.useState<string | undefined>();
+  const [step, setStep] = React.useState(0);
+  const [msg, setMsg] = React.useState<IMsg | undefined>();
+  const [saving, setSaving] = React.useState<'saved' | 'wait' | 'busy' | 'bad' | 'conflict'>('saved');
+  const [running, setRunning] = React.useState<ITtRunning | undefined>();
+  const [undo, setUndo] = React.useState<ITtPlan[]>([]);
+  const [open, setOpen] = React.useState<{ t: string; n: number } | undefined>();
+  const [ask, askEl] = useConfirm();
+  const run = React.useRef<ITtRun | undefined>();
+  const top = React.useRef<HTMLDivElement>(null);
+  const live = React.useRef(true);
+  const now = React.useRef<ITtDraft | undefined>();
+  now.current = draft;
+
+  // ---- 저장: 고친 뒤 잠깐 쉬면 저절로. 저장하는 동안 더 고치면 끝난 뒤 한 번 더
+  const dirty = React.useRef(false);
+  const saveBusy = React.useRef(false);
+  const stuck = React.useRef(false);
+  const timer = React.useRef<ReturnType<typeof setTimeout> | undefined>();
+  const flag = (r: { current: boolean }, on: boolean): void => {
+    r.current = on;
+  };
+  const show = (s: typeof saving): void => {
+    if (live.current) setSaving(s);
+  };
+  const save = async (): Promise<void> => {
+    if (saveBusy.current || stuck.current || !dirty.current || !now.current) return;
+    saveBusy.current = true;
+    dirty.current = false;
+    show('busy');
+    try {
+      await store.save(now.current);
+      show(dirty.current ? 'wait' : 'saved');
+    } catch (e) {
+      dirty.current = true;
+      if (isStoreConflict(e)) {
+        flag(stuck, true);
+        show('conflict');
+      } else {
+        show('bad');
+        if (live.current) setMsg({ type: MessageBarType.error, text: `저장하지 못했습니다. ${friendlyError(e)} 고친 내용은 이 화면에 남아 있습니다.` });
+      }
+      return;
+    } finally {
+      flag(saveBusy, false);
+    }
+    if (dirty.current) void save();
+  };
+  const saveRef = React.useRef(save);
+  saveRef.current = save;
+  const change = React.useCallback((fn: (d: ITtDraft) => ITtDraft): void => {
+    setDraft((d) => (d ? fn(d) : d));
+    dirty.current = true;
+    if (!stuck.current) setSaving('wait');
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = setTimeout(() => void saveRef.current(), SAVE_MS);
+  }, []);
+
+  const load = React.useCallback(async (): Promise<void> => {
+    setFailed(undefined);
+    try {
+      const d = await store.load();
+      if (!live.current) return;
+      stuck.current = false;
+      dirty.current = false;
+      setDraft(d || emptyDraft());
+      setUndo([]);
+      setSaving('saved');
+      setMsg(undefined);
+    } catch (e) {
+      if (live.current) setFailed(friendlyError(e));
+    }
+  }, [store]);
+  React.useEffect(() => {
+    live.current = true;
+    void load();
+    return () => {
+      live.current = false;
+      if (run.current) run.current.stop();
+      if (timer.current) clearTimeout(timer.current);
+      // 기다리던 저장은 화면을 떠날 때 바로 보낸다
+      void saveRef.current();
+    };
+  }, [load]);
+  useLeaveGuard(saving !== 'saved' || !!running);
+  useStayGate('ttMake', running ? undefined : saving === 'conflict' || saving === 'bad' ? 'dirty' : undefined);
+
+  const tell = (text: string, type: MessageBarType = MessageBarType.info, more?: string[]): void => setMsg({ text, type, more });
+  const go = (n: number): void => {
+    setStep(n);
+    setOpen(undefined);
+    // 아래쪽 '다음'을 눌러도 새 화면의 처음부터 보이게
+    if (top.current && top.current.scrollIntoView) top.current.scrollIntoView({ block: 'start' });
+  };
+
+  const start = async (): Promise<void> => {
+    if (!draft || run.current) return;
+    if (draft.plan && draft.plan.edited && !(await ask(`손으로 ${draft.plan.edited}번 고친 시간표가 있습니다. 다시 짜면 고친 것이 사라집니다. 다시 짤까요?`, '다시 짜기'))) return;
+    const input: ITtDraft = { ...draft, plan: undefined };
+    setMsg(undefined);
+    setRunning({ ratio: 0, miss: -1 });
+    const setRun = (r: ITtRun | undefined): ITtRun | undefined => (run.current = r);
+    try {
+      const plan = await setRun(runTt(input, RUN_MS, Math.floor(Math.random() * 1e9), (o) => live.current && setRunning((r) => (r ? { ...r, ...o } : r))))!.result;
+      if (!live.current) return;
+      change((d) => ({ ...d, plan }));
+      setUndo([]);
+    } catch (e) {
+      if (live.current) tell(friendlyError(e), MessageBarType.error);
+    } finally {
+      setRun(undefined);
+      if (live.current) setRunning(undefined);
+    }
+  };
+  const stop = (): void => {
+    setRunning((r) => (r ? { ...r, stopping: true } : r));
+    if (run.current) run.current.stop();
+  };
+
+  if (failed)
+    return (
+      <MessageBar messageBarType={MessageBarType.error} isMultiline actions={<DefaultButton text="다시 열기" onClick={() => void load()} />}>
+        초안을 열지 못했습니다. {failed}
+      </MessageBar>
+    );
+  if (!draft) return <Spinner size={SpinnerSize.large} label="초안을 여는 중..." />;
+
+  const done = [draft.jobs.length > 0, draft.jobs.length > 0 && (step > 1 || !!draft.plan), !!draft.plan && draft.plan.sum === draftSum(draft), false];
+  const year = new Date();
+  const title = `새 시간표 초안 ${year.getFullYear()}-${`0${year.getMonth() + 1}`.slice(-2)}-${`0${year.getDate()}`.slice(-2)}`;
+  return (
+    <div className={`${css.tt} ${props.dark ? css.dark : ''}`}>
+      {askEl}
+      <Guide id="ttMake" />
+      <div className={css.top}>
+        <span className={css.lock}>🔒 관리자에게만 보임</span>
+        <span className={`${css.saved} ${saving === 'bad' || saving === 'conflict' ? css.savedBad : ''}`} role="status" title={ttWhere()}>
+          {saving === 'saved' ? (draft.jobs.length ? '저장됨' : '') : saving === 'bad' ? '저장 못 함' : saving === 'conflict' ? '저장 멈춤' : '저장하는 중…'}
+        </span>
+        {saving === 'bad' && (
+          <button type="button" className={css.btn} onClick={() => void save()}>
+            다시 저장
+          </button>
+        )}
+      </div>
+      {saving === 'conflict' && (
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginBottom: 12 } }} actions={<DefaultButton text="다시 불러오기" onClick={() => void load()} />}>
+          다른 창이나 기기에서 이 초안을 먼저 고쳤습니다. 그쪽 내용을 덮지 않으려고 저장을 멈췄습니다. 다시 불러오면 이 화면에서 마지막에 고친 것은 사라집니다.
+        </MessageBar>
+      )}
+      {msg && (
+        <MessageBar messageBarType={msg.type} isMultiline styles={{ root: { marginBottom: 12 } }} onDismiss={() => setMsg(undefined)} dismissButtonAriaLabel="닫기">
+          {msg.text}
+          {msg.more && msg.more.length > 0 && (
+            <ul className={css.list}>
+              {msg.more.map((x) => (
+                <li key={x}>{x}</li>
+              ))}
+            </ul>
+          )}
+        </MessageBar>
+      )}
+      <div ref={top} className={css.steps} role="group" aria-label="시간표 짜는 순서">
+        {STEPS.map((s, i) => (
+          <button key={s} type="button" className={`${css.step} ${step === i ? css.stepOn : done[i] ? css.stepOk : ''}`} aria-current={step === i ? 'step' : undefined} disabled={!!running && i !== step} onClick={() => go(i)}>
+            <i aria-hidden="true">{done[i] && step !== i ? '✓' : i + 1}</i>
+            {s}
+          </button>
+        ))}
+      </div>
+      {step === 0 && <TtHours key={open ? open.n : 0} open={open && open.t} draft={draft} change={change} graph={props.graph} config={props.config} data={props.data} ask={ask} tell={tell} />}
+      {step === 1 && <TtRules draft={draft} change={change} />}
+      {step === 2 && (
+        <TtPlanStep
+          draft={draft}
+          running={running}
+          start={() => void start()}
+          stop={stop}
+          toHours={(t) => {
+            setOpen({ t, n: Date.now() });
+            setStep(0);
+          }}
+        />
+      )}
+      {step === 3 &&
+        (draft.plan ? (
+          <TtFix
+            draft={draft}
+            plan={draft.plan}
+            title={title}
+            tell={tell}
+            toPlan={() => go(2)}
+            setPlan={(p) => {
+              setUndo([draft.plan!].concat(undo).slice(0, UNDO_MAX));
+              change((d) => ({ ...d, plan: p }));
+            }}
+            undo={
+              undo.length
+                ? () => {
+                    const back = undo[0];
+                    setUndo(undo.slice(1));
+                    change((d) => ({ ...d, plan: back }));
+                  }
+                : undefined
+            }
+          />
+        ) : (
+          <div className={css.card}>
+            <p>아직 짠 시간표가 없습니다.</p>
+            <button type="button" className={`${css.btn} ${css.pri}`} onClick={() => go(2)}>
+              3. 자동으로 짜기로 가기
+            </button>
+          </div>
+        ))}
+      {!running && (
+        <div className={css.foot}>
+          {step > 0 ? (
+            <button type="button" className={css.btn} onClick={() => go(step - 1)}>
+              ← {STEPS[step - 1]}
+            </button>
+          ) : (
+            <span className={css.muted}>저절로 내 원드라이브에 저장됩니다. 지금 쓰는 시간표는 바뀌지 않습니다.</span>
+          )}
+          {step < 3 && (
+            <button type="button" className={`${css.btn} ${css.go} ${css.push}`} disabled={step === 0 ? !draft.jobs.length : step === 2 && !draft.plan} onClick={() => go(step + 1)}>
+              다음: {STEPS[step + 1]} →
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
