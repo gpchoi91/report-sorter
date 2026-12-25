@@ -5,6 +5,7 @@ import { TextDecoder as TD, TextEncoder as TE } from 'util';
 import JSZip from 'jszip';
 import { GraphError } from './graph';
 import { setAppEnv } from './env';
+import { checkGraphUrl, childPage } from './graphRule.testkit';
 import { clearPhotoCache, mapPhotos, onPhotoListStale, photoFor, rosterCheckOf } from './studentPhotos';
 import {
   IPhotoChoices,
@@ -359,7 +360,8 @@ class Drive {
       },
       call: async (m: string, u: string, b?: { name: string }) => {
         const kids = /items\/F:([^?]+)\/children/.exec(u);
-        if (m === 'GET' && kids) return { value: list(kids[1]) };
+        if (m === 'GET' && kids) return childPage(u, list(kids[1]));
+        checkGraphUrl(u);
         const id = /items\/([^/?]+)/.exec(u)![1];
         if (m === 'GET') return this.files[this.pathOf(id)].data;
         write('');

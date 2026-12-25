@@ -2,14 +2,15 @@
  * @jest-environment jsdom
  */
 /**
- * 사진 3회차 R4: 미리 보기 주소가 낡아 목록을 다시 읽었는데 일시 오류로 같은 항목이 돌아와도
+ * 사진 3회차 R4: 목록을 다시 읽었는데 일시 오류로 같은 항목이 돌아와도
  * 사진 칸이 빈 칸으로 남지 않는다. 사진 파일은 만들지 않고 몇 바이트짜리 지어낸 배열만 쓴다. 학번·이름은 지어낸 값이다.
  */
 import * as React from 'react';
 import { createRoot, Root } from 'react-dom/client';
 import { act as legacyAct } from 'react-dom/test-utils';
 import { PhotoCell, PhotoContext, usePhotoCtx } from './StudentPhoto';
-import { PHOTO_REFRESH_GAP, clearPhotoCache, loadPhotoIndex } from '../services/studentPhotos';
+import { PHOTO_LIST_TTL, clearPhotoCache } from '../services/studentPhotos';
+import { checkGraphUrl, childPage } from '../services/graphRule.testkit';
 import { currentSchoolYear } from '../services/classify';
 import { IAppData } from '../services/config';
 import { Graph } from '../services/graph';
@@ -70,11 +71,11 @@ describe('사진 3회차 R4', () => {
     jest.restoreAllMocks();
   });
 
-  it('미리 보기 주소가 낡고 목록 다시 읽기가 일시 오류여도 원본으로 한 번 다시 받아 사진이 보인다', async () => {
+  it('처음에 받지 못한 사진은, 목록을 다시 읽다 일시 오류로 같은 항목이 돌아와도 한 번 다시 받아 보인다', async () => {
     const year = currentSchoolYear(new Date());
     let clock = 5e9;
     jest.spyOn(Date, 'now').mockImplementation(() => clock);
-    // 미리 보기 주소는 기한이 지나 늘 실패
+    // 미리 보기 주소는 늘 막힌다(원본으로 대신)
     const fetchMock = jest.fn(async () => {
       throw new TypeError('Failed to fetch');
     });
@@ -92,20 +93,18 @@ describe('사진 3회차 R4', () => {
       call: async (m: string, u: string) => {
         if (/\/children/.test(u)) {
           listCalls.push('children');
-          return { value: [{ id: 'I1', name: '10101.jpg', file: {}, thumbnails: [{ small: { url: 'https://thumb.example.com/s' } }] }] };
+          return childPage(u, [{ id: 'I1', name: '10101.jpg', file: {} }]);
         }
+        checkGraphUrl(u);
+        if (/\/thumbnails$/.test(u)) return { value: [{ small: { url: 'https://thumb.example.com/s' } }] };
         if (/\/content$/.test(u)) {
           contentCalls++;
+          if (contentCalls === 1) throw fail(503);
           return TINY;
         }
         throw fail(404);
       }
     } as unknown as Graph;
-    // 목록은 앞서 읽어 두었다(미리 보기 주소가 들어 있음)
-    await loadPhotoIndex(graph, 'D', year, clock);
-    // 시간이 흘러 미리 보기 주소의 기한이 지났고, 그 사이 목록 읽기에 일시 오류가 난다
-    clock += 2 * PHOTO_REFRESH_GAP;
-    down = true;
     const data = {
       rosterDriveId: 'D',
       settings: { newYear: { history: [{ year, parts: ['학생 명단'], status: 'done', at: `${year}-02-20` }] } },
@@ -116,14 +115,21 @@ describe('사진 3회차 R4', () => {
       root!.render(<Harness graph={graph} data={data} />);
     });
     await flush();
-    // 목록을 다시 읽으러 갔고(일시 오류), 같은 사진 항목으로 원본을 한 번 받아 사진이 보인다
-    expect(listCalls.filter((c) => c === 'path').length).toBe(2);
-    expect(host.querySelector('img')).not.toBeNull();
+    expect(host.querySelector('img')).toBeNull();
     expect(contentCalls).toBe(1);
-    // 요청이 몰리지 않는다: 미리 보기는 두 번(처음·다시 받아 보기), 원본은 한 번
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    // 시간이 흘러 창으로 돌아와 목록을 다시 읽는데 일시 오류가 난다
+    clock += PHOTO_LIST_TTL;
+    down = true;
+    act(() => {
+      window.dispatchEvent(new Event('focus'));
+    });
     await flush();
+    expect(listCalls).toEqual(['path', 'children', 'path']);
+    expect(host.querySelector('img')).not.toBeNull();
+    // 요청이 몰리지 않는다: 미리 보기도 원본도 두 번(처음·다시)
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(contentCalls).toBe(1);
+    expect(contentCalls).toBe(2);
+    await flush();
+    expect(contentCalls).toBe(2);
   });
 });

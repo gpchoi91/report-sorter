@@ -5,12 +5,13 @@ import { DetailOk, DetailRead, SAVE_READ_WAITS, readDetailForSave } from './myCl
 
 /**
  * 출결 기록 저장: 담임·관리자만 여는 반 파일('학생 상세 {학년}-{반}.xlsx')의 '출결' 시트만 바꾸고 나머지 시트는 읽은 그대로 다시 쓴다.
+ * 파일이 없으면 만들지 않는다: 반 파일은 관리자가 화면을 열 때 담임·관리자로 잠그므로, 담임이 새로 만들면 그 전까지 다른 선생님이 사유를 볼 수 있다.
  * 담임이 봐야 할 건강 정보라 다른 곳(사용 기록·앱 설정·편의 기능 API)에는 두지 않는다.
  */
 export const attendLogOf = (d: DetailRead | undefined): IAttendLog =>
   readAttendRows(d && d.state === 'ok' ? ((d.others || []).filter((x) => x.name === ATTEND_SHEET)[0] || { rows: undefined }).rows : undefined);
 
-export const ATTEND_NO_FILE = '우리 반 학생 정보 파일이 아직 없거나 열 권한이 없어 기록은 남기지 못했습니다. 서류 받기와 선생님께 알리기는 그대로 쓸 수 있습니다.';
+export const ATTEND_NO_FILE = '우리 반 학생 정보 파일이 아직 없거나 열 권한이 없어 기록은 남기지 못했습니다. 관리자가 우리 반 학생 정보를 올리면 기록도 남습니다. 서류 받기와 선생님께 알리기는 지금도 쓸 수 있습니다.';
 
 export interface IAttendSaveCtx {
   graph: Graph;

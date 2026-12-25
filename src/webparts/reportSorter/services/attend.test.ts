@@ -11,7 +11,9 @@ import { guideDef, tabDefs } from './guides';
 import { ISavedSeal, clearPaper, loadSeal, mySealFor, removeSeal, saveSeal } from './sealStore';
 import { fillRegister } from './volunteerRegister';
 import { loadWorkbook } from './excelSplit';
-import type { Graph } from './graph';
+import { Graph } from './graph';
+import { badGraphUrl } from './graphRule.testkit';
+import { readDetail, saveDetail } from './myClassStore';
 
 const G = global as unknown as { TextEncoder?: unknown; TextDecoder?: unknown };
 if (!G.TextEncoder) G.TextEncoder = util.TextEncoder;
@@ -256,5 +258,91 @@ describe('운영에서는 닫아 두기(허락받기 전)', () => {
     const help = guideDef('myclass')!.lines.map((l) => l.text).join('\n');
     expect(help).toContain('**출결·학적 알림**');
     expect(help).not.toMatch(/질병 신고서|내 직인/);
+  });
+});
+
+describe('서버로 실제 나가는 요청', () => {
+  const old = (global as unknown as { fetch: unknown }).fetch;
+  afterEach(() => {
+    (global as unknown as { fetch: unknown }).fetch = old;
+    setAppEnv('production');
+  });
+  /** Graph 주소를 그대로 받는 가짜 서버: 문서에 있는 꼴(경로·번호로 찾기, 내용 올리기, 지우기)만 받고 나머지는 400 */
+  const server = (): { log: string[]; files: { [k: string]: { data: ArrayBuffer; tag: number } } } => {
+    const log: string[] = [];
+    const files: { [k: string]: { data: ArrayBuffer; tag: number } } = {};
+    let n = 0;
+    const res = (status: number, body?: unknown, type: string = 'application/json'): unknown => ({
+      ok: status < 300,
+      status,
+      statusText: String(status),
+      headers: { get: (h: string) => (h.toLowerCase() === 'content-type' ? type : null) }, // eslint-disable-line @rushstack/no-new-null
+      json: async () => body,
+      arrayBuffer: async () => body
+    });
+    const item = (k: string): unknown => ({ id: encodeURIComponent(k), name: k.split('/').pop(), eTag: `"${files[k].tag}"`, size: files[k].data.byteLength });
+    (global as unknown as { fetch: unknown }).fetch = async (u: string, init: { method?: string; headers?: { [h: string]: string }; body?: ArrayBuffer }) => {
+      const m = (init && init.method) || 'GET';
+      const url = u.replace('https://graph.microsoft.com/v1.0', '');
+      log.push(`${m} ${decodeURIComponent(url)}`);
+      if (badGraphUrl(url)) return res(400, { error: { code: 'invalidRequest', message: '잘못된 요청' } });
+      if (m === 'GET' && url === '/me/drive?$select=id') return res(200, { id: 'od' });
+      const byPath = /^\/drives\/([^/]+)\/root:(\/[^:?]+)(:\/content\?@microsoft\.graph\.conflictBehavior=fail)?$/.exec(url);
+      const byId = /^\/drives\/([^/]+)\/items\/([^/?]+)(\/content)?$/.exec(url);
+      const k = byPath ? `${byPath[1]}:${decodeURIComponent(byPath[2])}` : byId ? decodeURIComponent(byId[2]) : '';
+      if (byPath && m === 'GET' && !byPath[3]) return files[k] ? res(200, item(k)) : res(404, { error: { code: 'itemNotFound', message: '없음' } });
+      if (byPath && m === 'PUT' && byPath[3]) {
+        if (files[k]) return res(409, { error: { code: 'nameAlreadyExists', message: '있음' } });
+        files[k] = { data: init.body!, tag: ++n };
+        return res(201, item(k));
+      }
+      if (byId && files[k]) {
+        if (m === 'GET' && byId[3]) return res(200, files[k].data, 'application/octet-stream');
+        if (m === 'PUT' && byId[3]) {
+          const want = (init.headers || {})['If-Match'];
+          if (want && want !== `"${files[k].tag}"`) return res(412, { error: { code: 'preconditionFailed', message: '바뀜' } });
+          files[k] = { data: init.body!, tag: ++n };
+          return res(200, item(k));
+        }
+        if (m === 'DELETE' && !byId[3]) {
+          delete files[k];
+          return res(204);
+        }
+      }
+      return res(400, { error: { code: 'invalidRequest', message: `문서에 없는 꼴: ${m} ${url}` } });
+    };
+    return { log, files };
+  };
+  it('직인: 폴더도 파일도 없을 때 처음 저장, 다시 저장, 지우기(테스트 주소의 안전장치를 지나서)', async () => {
+    const s = server();
+    setAppEnv('test');
+    const g = new Graph({ getToken: async () => 't' });
+    expect(await loadSeal(g)).toBeUndefined();
+    await saveSeal(g, seal);
+    expect(Object.keys(s.files)).toEqual(['od:/앱 자료/대진고 편의 기능/내 직인(테스트).json']);
+    await saveSeal(g, { ...seal, on: false });
+    expect(await loadSeal(g)).toMatchObject({ png: PNG, on: false });
+    await removeSeal(g);
+    expect(Object.keys(s.files)).toEqual([]);
+    expect(await loadSeal(g)).toBeUndefined();
+    expect(s.log.filter((x) => x.indexOf('PUT') === 0)).toHaveLength(2);
+  });
+  it('출결 기록: 반 파일에 처음 적기와 이어 적기, 그 판일 때만 덮어쓴다', async () => {
+    const s = server();
+    const g = new Graph({ getToken: async () => 't' });
+    const loc = { driveId: 'D', path: '설정' };
+    await saveDetail(g, loc, 2026, 1, 3, [], []);
+    const write = async (a: IAttend): Promise<void> => {
+      const detail = await readDetail(g, loc, 2026, 1, 3);
+      await saveAttendLog(
+        { graph: g, loc, year: 2026, grade: 1, cls: 3, detail, waits: [], save: async (x) => { await saveDetail(g, loc, 2026, 1, 3, x.students, x.counsels, x.item, { others: x.others, raw: x.raw }); } },
+        (l) => putAttend(l, a)
+      );
+    };
+    await write(base);
+    await write({ ...base, key: 'k2', what: '결석', p: 0 });
+    expect(attendLogOf(await readDetail(g, loc, 2026, 1, 3)).list.map((a) => a.key).sort()).toEqual(['k1', 'k2']);
+    expect(Object.keys(s.files)).toHaveLength(1);
+    expect(s.log.filter((x) => /^PUT .*\/items\//.test(x))).toHaveLength(2);
   });
 });

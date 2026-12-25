@@ -74,7 +74,7 @@ function SeatPhoto({ photo, item, small }: { photo: IPhotoCtx; item?: IPhotoItem
       live = false;
       if (made) URL.revokeObjectURL(made);
     };
-    // set.ver: 미리 보기 주소가 낡아 목록을 다시 읽으면 새 주소로 다시 받는다
+    // set.ver: 목록을 다시 읽으면 한 번 다시 받는다(앞에서 받지 못한 사진이 빈 칸으로 남지 않게)
   }, [photo.graph, photo.set.driveId, photo.set.year, photo.set.ver, item]);
   const cls = `${styles.seatPhoto} ${small ? styles.seatPhotoSmall : ''}`;
   return url ? (
