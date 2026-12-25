@@ -12,7 +12,7 @@ import { cleanCellText, dayLabel, weekdayIndex } from './myClass';
  * 운영에 열었는가. false면 테스트 주소에서만 보인다(운영은 예전 '출결·학적 알림' 그대로, 관리대장 직인도 없음).
  * 선생님이 테스트 주소에서 써 보고 운영에 올리라고 하시면 true로 바꾼다
  */
-export const ATTEND_LIVE: boolean = false;
+export const ATTEND_LIVE: boolean = true;
 export const attendOpen = (): boolean => ATTEND_LIVE || isTestEnv();
 
 export type AttendCode = '질병' | '출석인정' | '미인정' | '기타';

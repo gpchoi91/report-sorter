@@ -543,7 +543,7 @@ describe('우리 반 › 봉사활동', () => {
     expect(text()).toContain('한글 파일 받기 (0명)');
   });
 
-  it('관리대장 창의 내 직인: 테스트 주소에서만 보이고, 지도교사가 본인일 때만 찍는다', async () => {
+  it('관리대장 창의 내 직인: 올려 둔 직인이 운영에서도 보이고, 지도교사가 본인일 때만 찍는다', async () => {
     const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
     const g = new FakeGraph();
     g.seed(SCHOOL, { vols: [vol(fixed)] });
@@ -567,15 +567,14 @@ describe('우리 반 › 봉사활동', () => {
       await click('관리대장 받기');
     };
     try {
-      setAppEnv('test');
-      await saveSeal(graph, { png: PNG, w: 1, h: 1 });
       setAppEnv('production');
-      await show(<MyClassVolunteer key="prod" ctx={ctx} />);
+      await show(<MyClassVolunteer key="none" ctx={ctx} />);
       await open();
-      expect(text()).not.toContain('직인');
+      expect(text()).toContain('내 직인 올리기');
+      expect(document.querySelector('[role=dialog] img')).toBeNull();
       const plain = await get();
-      setAppEnv('test');
-      await show(<MyClassVolunteer key="test" ctx={ctx} />);
+      await saveSeal(graph, { png: PNG, w: 1, h: 1 });
+      await show(<MyClassVolunteer key="seal" ctx={ctx} />);
       await open();
       await until(() => !!document.querySelector('[role=dialog] img'), '직인 그림');
       expect(text()).toContain('지도교사 (인) 자리에 내 직인 찍기');
