@@ -13,7 +13,7 @@ import { IStudentRef, sanitizeName, toStudentId } from './classify';
 import { isTestEnv } from './env';
 import { pool } from './pool';
 import { INamedStudent, studentNameKey, studentNameKeys, tidyName } from './studentName';
-import { IPhotoItem, IPhotoListItem, photoFolderName, photoKeyOf, photoListChanged, photoYearPath } from './studentPhotos';
+import { IPhotoItem, IPhotoListItem, PHOTO_FOLDER, photoFolderName, photoKeyOf, photoListChanged, photoYearPath } from './studentPhotos';
 import { expandZip, isJunk, isZipLimit } from './zip';
 
 export type PhotoStudent = IStudentRef & INamedStudent & { name: string };
@@ -391,15 +391,22 @@ export async function tidyPhoto(data: ArrayBuffer): Promise<ArrayBuffer> {
 
 export type PhotoGraph = Pick<Graph, 'call' | 'getItemByPath' | 'ensureFolder' | 'uploadIn'>;
 
-export const NO_ROOT = `앱 설정 폴더에 사진 폴더가 없습니다. 관리자가 SharePoint에서 폴더를 만들고 권한(선생님 읽기, 관리자 편집)을 정한 뒤 다시 해 주세요.`;
+/** 사진 폴더가 없을 때 할 일(폴더 이름과 만들 자리) */
+export const MAKE_ROOT = `SharePoint의 ‘${APP_ROOT_FOLDER}’ 폴더 안에 ‘${PHOTO_FOLDER}’ 폴더를 만들고, 권한을 선생님은 읽기, 관리자는 편집으로 정해 주세요.`;
+export const NO_ROOT = `사진을 넣을 ‘${PHOTO_FOLDER}’ 폴더가 없습니다. ${MAKE_ROOT}`;
 export const NO_RIGHT = '사진 폴더를 고칠 권한이 없습니다. SharePoint에서 사진 폴더 권한(관리자 편집)을 확인해 주세요.';
+
+/** 사진 폴더가 없어 올릴 수 없는지. 테스트 환경은 올릴 때 저절로 만드니 묻지 않는다 */
+export async function photoRootMissing(graph: Pick<Graph, 'getItemByPath'>, driveId: string): Promise<boolean> {
+  return !isTestEnv() && !(await graph.getItemByPath(driveId, `${APP_ROOT_FOLDER}/${photoFolderName()}`));
+}
 
 /**
  * 학년도 사진 폴더(없으면 만듦). 사진 폴더 자체가 없으면 만들지 않고 알린다:
  * 새로 만들면 위 폴더 권한을 이어받아 선생님 누구나 고칠 수 있는 폴더가 될 수 있다(테스트 환경은 만든다)
  */
 export async function photoYearFolder(graph: Pick<Graph, 'getItemByPath' | 'ensureFolder'>, driveId: string, year: number): Promise<string> {
-  if (!isTestEnv() && !(await graph.getItemByPath(driveId, `${APP_ROOT_FOLDER}/${photoFolderName()}`))) throw new Error(NO_ROOT);
+  if (await photoRootMissing(graph, driveId)) throw new Error(NO_ROOT);
   return (await graph.ensureFolder(driveId, photoYearPath(year))).id;
 }
 
