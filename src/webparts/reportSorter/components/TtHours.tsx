@@ -90,7 +90,7 @@ function JobEdit(props: { draft: ITtDraft; j: ITtJob; put: (j: ITtJob | undefine
           )}
         </div>
       )}
-      {blk && pairsOf(j) > 0 && <span className={css.muted}>묶음은 함께 움직이므로, 같은 묶음의 다른 선생님 수업도 이어서 합니다.</span>}
+      {blk && pairsOf(j) > 0 && <span className={css.muted}>이 줄의 묶음 모두 이어서 하고, 같은 묶음의 다른 선생님 수업도 함께 이어집니다. 일부 묶음만이면 줄을 나눠 적으세요.</span>}
       {blk && j.blk.length > 0 && (
         <div className={css.line}>
           <span className={css.muted}>강의실</span>

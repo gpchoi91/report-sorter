@@ -1,4 +1,4 @@
-import { ITtDraft, ITtJob, emptyDraft, sortJobs } from './ttMake';
+import { ITtDraft, ITtJob, emptyDraft, sortJobs, splitBlocks } from './ttMake';
 
 /**
  * 시험과 화면 미리보기에만 쓰는 지어낸 학교(이름은 모두 지어낸 것): 선생님 60명, 30개 반, 한 주 900시간.
@@ -103,7 +103,7 @@ export function demoDouble(): ITtDraft {
   const d = demoDraft();
   const out: ITtJob[] = [];
   d.jobs.forEach((j) => {
-    if (j.sub === '음악' || j.sub === '정보' || (j.g === 2 && j.blk.indexOf('B') >= 0)) j.pair = 1;
+    if (j.sub === '음악' || j.sub === '정보') j.pair = 1;
     if (j.sub !== '진로' || j.cls.length < 2) {
       out.push(j);
       return;
@@ -113,7 +113,7 @@ export function demoDouble(): ITtDraft {
       out.push({ ...j, id: `${j.id}-${i}`, cls, ...(cls.length > 1 ? { join: true } : {}) });
     }
   });
-  d.jobs = out;
+  d.jobs = splitBlocks(out, (g, b) => (g === 2 && b === 'B' ? 1 : 0));
   sortJobs(d);
   return d;
 }

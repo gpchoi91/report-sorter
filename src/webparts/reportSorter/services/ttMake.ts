@@ -243,7 +243,7 @@ export function teacherShort(d: ITtDraft, t: string): string | undefined {
   const room = roomFor(d, t, allSlots(d));
   const pairs = js.reduce((a, j) => a + pairsOf(j) * unitsOf(j), 0);
   if (pairs) {
-    if (d.rules.maxRun < 2 || d.rules.maxDay < 2) return `이어서 하는 수업이 있는데 '쉬지 않고 이어서'나 '하루에 많아도'가 1시간입니다. 2시간부터 이어서 할 수 있습니다.`;
+    if (d.rules.maxRun < 2 || d.rules.maxDay < 2) return `이어서 하는 수업이 있는데 '쉬지 않고 많아도'나 '하루에 많아도'가 1시간입니다. 2시간부터 이어서 할 수 있습니다.`;
     const no = d.no[t] || [];
     let can = 0;
     d.periods.forEach((n, q) => {
@@ -362,7 +362,7 @@ export function auditPlan(d: ITtDraft, plan: ITtPlan, only?: { t: string[]; cls:
         if (on) sum++;
         if (run > d.rules.maxRun) long = true;
       }
-      if (long) a.rule.push(`${t} ${DAYS[q]}요일 이어서 ${d.rules.maxRun}시간 넘음`);
+      if (long) a.rule.push(`${t} ${DAYS[q]}요일 쉬지 않고 ${d.rules.maxRun}시간 넘음`);
       if (sum > d.rules.maxDay) a.rule.push(`${t} ${DAYS[q]}요일 ${sum}시간`);
     });
   });
@@ -725,6 +725,28 @@ export function checkMove(d: ITtDraft, plan: ITtPlan, pick: ITtPick, to: string,
   }
   return warn || no;
 }
+/** 묶음마다 이어서 하는 횟수가 다르면 한 줄로 적힌 묶음 수업을 횟수가 같은 묶음끼리 나눈다 */
+export function splitBlocks(jobs: ITtJob[], pairOf: (g: number, b: string) => number): ITtJob[] {
+  const out: ITtJob[] = [];
+  jobs.forEach((j) => {
+    if (!isBlk(j)) {
+      out.push(j);
+      return;
+    }
+    const by: { [pair: string]: string[] } = {};
+    j.blk.forEach((b) => {
+      const n = Math.min(pairOf(j.g, b), Math.floor(j.h / 2));
+      (by[n] = by[n] || []).push(b);
+    });
+    Object.keys(by).forEach((n, i) => {
+      const rooms: { [b: string]: string } = {};
+      by[n].forEach((b) => j.rooms && j.rooms[b] && (rooms[b] = j.rooms[b]));
+      out.push({ ...j, id: i ? newJobId() : j.id, blk: by[n], pair: Number(n) || undefined, ...(j.rooms ? { rooms } : {}) });
+    });
+  });
+  return out;
+}
+
 /** 고른 수업을 to 칸으로 옮긴 결과(그 칸에 있던 수업은 원래 칸으로). 겹치거나 옮길 수 없으면 undefined */
 export const movePlan = (d: ITtDraft, plan: ITtPlan, pick: ITtPick, to: string): ITtPlan | undefined => checkMove(d, plan, pick, to).plan;
 
@@ -883,13 +905,8 @@ export function draftFromSchedule(s: ISchedule, keep?: Pick<ITtDraft, 'no' | 'ru
       d.jobs.push(j);
     });
   });
-  Object.keys(blk).forEach((k) => {
-    const [g, b] = k.split('|');
-    const pair = pairIn(blk[k]);
-    if (!pair) return;
-    paired++;
-    d.jobs.forEach((j) => j.g === Number(g) && j.blk.indexOf(b) >= 0 && (j.pair = Math.min(pair, Math.floor(j.h / 2))));
-  });
+  d.jobs = splitBlocks(d.jobs, (g, b) => pairIn(blk[`${g}|${b}`] || []));
+  if (d.jobs.some((j) => isBlk(j) && pairsOf(j) > 0)) paired++;
   if (paired) notes.push("지금 시간표에서 두 시간 이어서 하는 수업은 '이어서'로 표시했습니다. 새 학기에 따로 해도 되면 시수의 '고치기'에서 끄세요.");
   const empty = Object.keys(blk).filter((k) => !d.jobs.some((j) => j.g === Number(k.split('|')[0]) && j.blk.indexOf(k.split('|')[1]) >= 0));
   if (empty.length) notes.push(`${empty.map((k) => k.replace('|', '학년 ')).join(', ')} 묶음은 맡은 선생님을 찾지 못했습니다.`);

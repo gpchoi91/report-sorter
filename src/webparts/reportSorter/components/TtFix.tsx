@@ -250,7 +250,7 @@ export function TtFix(props: {
         {picked && (
           <div className={css.card}>
             <h3 style={{ marginBottom: 10 }}>{picked.t} 선생님 한 주</h3>
-            <TeacherWeek draft={draft} plan={plan} t={picked.t} small mark={pick && pick.slot} />
+            <TeacherWeek draft={draft} plan={plan} t={picked.t} small mark={from} />
           </div>
         )}
         <div className={css.card}>

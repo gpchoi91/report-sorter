@@ -293,6 +293,10 @@ describe('시간표 짜기: 이어서 하는 수업과 합반', () => {
     const music = r.draft.jobs.filter((j) => j.sub === '음악' && j.pair === 1).reduce((a, j) => a + j.cls.length, 0);
     expect(music).toBeGreaterThan(5);
     expect(r.draft.jobs.filter((j) => j.g === 2 && j.blk.indexOf('B') >= 0).every((j) => j.pair === 1)).toBe(true);
+    // B만 이어서이고, 한 줄에 함께 적혀 있던 다른 묶음까지 이어서가 되지 않는다(우연히 붙은 묶음은 빼고 본다)
+    Object.keys(p.blocks).forEach((k) => {
+      if (!pairs(p.blocks[k])) expect(r.draft.jobs.filter((j) => j.g === Number(k.charAt(0)) && j.blk.indexOf(k.slice(1)) >= 0).some((j) => pairsOf(j) > 0)).toBe(false);
+    });
   });
   it('시수 양식에 이어서와 합반이 오가고, 잘못 적으면 알려 준다', async () => {
     const r = await readHoursBook('a.xlsx', await buildHoursBook(dbl), dbl);

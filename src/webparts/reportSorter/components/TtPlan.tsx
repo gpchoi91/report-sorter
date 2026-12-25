@@ -110,7 +110,7 @@ export function AllTable(props: { draft: ITtDraft; plan: ITtPlan; by: 't' | 'c' 
 }
 
 /** 선생님 한 분의 칸 */
-export function TeacherWeek(props: { draft: ITtDraft; plan: ITtPlan; t: string; small?: boolean; mark?: string }): React.ReactElement {
+export function TeacherWeek(props: { draft: ITtDraft; plan: ITtPlan; t: string; small?: boolean; mark?: string[] }): React.ReactElement {
   const { draft, plan, t } = props;
   const seats = teacherSeats(draft, plan)[t] || {};
   return (
@@ -121,7 +121,7 @@ export function TeacherWeek(props: { draft: ITtDraft; plan: ITtPlan; t: string; 
         const x = (seats[s] || [])[0];
         const no = (draft.no[t] || []).indexOf(s) >= 0;
         return {
-          tone: `${x && x.b ? css.wBlk : no && !x ? css.wNo : ''} ${props.mark === s ? css.wPick : ''}`,
+          tone: `${x && x.b ? css.wBlk : no && !x ? css.wNo : ''} ${props.mark && props.mark.indexOf(s) >= 0 ? css.wPick : ''}`,
           body: x ? (
             <>
               <b>{props.small && x.cs && x.cs.length > 1 ? `${roomNo(x.job.g, x.c!)}+` : seatShort(x)}</b>

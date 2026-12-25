@@ -98,9 +98,9 @@ export function TtRules(props: { draft: ITtDraft; change: TtChange }): React.Rea
             </span>
           </div>
           <div className={css.row}>
-            <span>쉬지 않고 이어서 많아도</span>
+            <span>쉬지 않고 많아도</span>
             <span className={`${css.line} ${css.push}`}>
-              <Num label="이어서 많아도" value={draft.rules.maxRun} min={1} max={7} onChange={(maxRun) => rule({ maxRun })} /> 시간
+              <Num label="쉬지 않고 많아도" value={draft.rules.maxRun} min={1} max={7} onChange={(maxRun) => rule({ maxRun })} /> 시간
             </span>
           </div>
           {draft.rooms.map((r, i) => (

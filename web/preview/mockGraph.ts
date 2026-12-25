@@ -1,6 +1,6 @@
 import { DEFAULT_CONFIG } from '../../src/webparts/reportSorter/services/config';
 import { buildPlanBook } from '../../src/webparts/reportSorter/services/ttBook';
-import { demoDraft } from '../../src/webparts/reportSorter/services/ttDemo';
+import { demoDouble } from '../../src/webparts/reportSorter/services/ttDemo';
 import { TtSolver } from '../../src/webparts/reportSorter/services/ttSolve';
 import { createLogWorkbook, loadExcelJS, loadWorkbook, sheetToRows } from '../../src/webparts/reportSorter/services/excelSplit';
 import { colName, rangeStart } from '../../src/webparts/reportSorter/services/enrollment';
@@ -19,9 +19,9 @@ const SEAT_DEMO = typeof location !== 'undefined' && new URLSearchParams(locatio
 const TT_DEMO = typeof location !== 'undefined' && new URLSearchParams(location.search).get('tt') === '1';
 let ttBook: Promise<ArrayBuffer> | undefined;
 const ttScheduleXlsx = async (): Promise<ArrayBuffer> => {
-  const s = new TtSolver(demoDraft(), 6000, 3);
+  const s = new TtSolver(demoDouble(), 6000, 2);
   while (!s.step(500).done);
-  return buildPlanBook(demoDraft(), s.plan(), '지어낸 시간표');
+  return buildPlanBook(demoDouble(), s.plan(), '지어낸 시간표');
 };
 const SEAT_NAMES = ['강이루', '고아람', '남다솜', '노을찬', '도하늘', '마루온', '차은호', '문가람', '민새솔', '박한결', '배다온', '서이든', '소예찬', '송아름', '신해솔', '안도담', '양하람', '여울찬', '오새벽', '한가온', '유하늘', '윤슬기', '은가비', '이든솔', '정한울', '채우리', '하도윤'];
 const drive: { [path: string]: { id: string; eTag: string; text: string } } = {};
