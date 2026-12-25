@@ -452,7 +452,6 @@ export function MyClassView(props: IMyClassProps): React.ReactElement {
         onSelect={(k) => leaveTab(() => pickTab(k))}
         show={show}
         icons={{ timetable: 'Calendar', students: 'People', reports: 'FolderList', volunteer: 'Heart', teachers: 'Education', notify: 'Ringer', asks: 'CheckList', password: 'Permissions', chat: 'Chat' }}
-        wrap
       />
       )}
       <div className={styles.lookupBody}>

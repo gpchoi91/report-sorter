@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { Checkbox, ChoiceGroup, DefaultButton, Link, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
+import { SlideTabs } from './SlideTabs';
 import { IAppConfig, IAppData, isAdmin } from '../services/config';
 import { Graph, friendlyError, postCardMessage } from '../services/graph';
 import { chatFailText } from '../services/limits';
@@ -123,18 +124,18 @@ export function PollView(props: IProps): React.ReactElement {
         {props.allMode ? (
           <span className={styles.muted}>모든 선생님이 만든 투표 {list.length}개{more ? '(최근 것부터)' : ''} · 결과를 보고 마감하거나 지울 수 있습니다.</span>
         ) : (
-          <div className={styles.segment}>
+          <SlideTabs className={styles.segment} selected={cur} role="group" label="볼 투표">
             {(
               [
                 ['inbox', `받은 투표${waiting ? ` (${waiting})` : ''}`],
                 ['mine', `내가 만든 투표${mine.length ? ` (${mine.length})` : ''}`]
               ] as [Filter, string][]
             ).map(([k, t]) => (
-              <button key={k} type="button" className={cur === k ? styles.segOn : ''} onClick={() => setFilter(k)}>
+              <button key={k} type="button" aria-pressed={cur === k} className={cur === k ? styles.segOn : ''} onClick={() => setFilter(k)}>
                 {t}
               </button>
             ))}
-          </div>
+          </SlideTabs>
         )}
         <span className={styles.spacer} />
         <button type="button" className={styles.pillBtn} onClick={load}>

@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { Checkbox, SearchBox } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
+import { SlideTabs } from './SlideTabs';
 import { IHomeroom } from '../services/classify';
 import { IGroup, ISavedGroup, ITeacher, deptTree, loadSavedGroups, quickGroups, searchTeachers, storeSavedGroups } from '../services/teachers';
 import { IDeptSetting } from '../services/config';
@@ -212,7 +213,7 @@ export function RecipientPicker(p: IProps): React.ReactElement {
       <div className={styles.groupRow}>{[{ key: 'all', label: '전체 선생님', icon: '🏫', ids: teachers.map((t) => t.id) }, ...groups].map((g) => groupChip(g))}</div>
       <SearchBox placeholder="이름·부서·직함으로 찾기" value={query} onChange={(_, v) => setQuery(v || '')} className={styles.pickSearch} />
       {(p.showSubjects || p.saved) && !q && (
-        <div className={styles.viewSwitch} role="tablist" aria-label="목록 보기">
+        <SlideTabs className={styles.viewSwitch} selected={view} label="목록 보기">
           <button type="button" role="tab" aria-selected={view === 'dept'} className={view === 'dept' ? styles.on : ''} onClick={() => setView('dept')}>
             부서별
           </button>
@@ -226,7 +227,7 @@ export function RecipientPicker(p: IProps): React.ReactElement {
               저장한 묶음{saved.length ? ` ${saved.length}` : ''}
             </button>
           )}
-        </div>
+        </SlideTabs>
       )}
 
       {q ? (

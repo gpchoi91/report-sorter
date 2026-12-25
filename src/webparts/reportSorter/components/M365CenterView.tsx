@@ -313,7 +313,7 @@ export function M365CenterView(props: { data: IAppData; graph: Graph; manager: b
           if (busyAny) return;
           setPreset(undefined);
           setTab(k as Tab);
-        }} suffix={{ log: runs && runs.length ? ` (${runs.length})` : '' }} headersOnly wrap />
+        }} suffix={{ log: runs && runs.length ? ` (${runs.length})` : '' }} headersOnly />
       <div className={styles.lookupBody}>
         {!cd ? (
           !loadErr && <Spinner size={SpinnerSize.medium} label="학교 계정·그룹·라이선스를 읽는 중…" />

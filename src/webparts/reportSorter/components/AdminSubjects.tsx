@@ -2,6 +2,7 @@ import * as React from 'react';
 import { homonymKnown } from '../services/names';
 import { DefaultButton, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
+import { SlideTabs } from './SlideTabs';
 import { reorder, useDragSort } from './DragSort';
 import { DEFAULT_CONFIG, IAppConfig, IAppData, IAppSettings, IDeptSetting, IPerson, ISubjectSetting, saveSettingsAs } from '../services/config';
 import { Graph, friendlyError } from '../services/graph';
@@ -47,14 +48,14 @@ export function SubjectsTab(props: IProps): React.ReactElement {
   const [kind, setKind] = React.useState<'subject' | 'dept'>('subject');
   return (
     <div>
-      <div className={styles.viewSwitch} role="tablist" aria-label="묶음 종류" style={{ marginTop: 0, marginBottom: 10 }}>
+      <SlideTabs className={styles.viewSwitch} selected={kind} label="묶음 종류" style={{ marginTop: 0, marginBottom: 10 }}>
         <button type="button" role="tab" aria-selected={kind === 'subject'} className={kind === 'subject' ? styles.on : ''} onClick={() => setKind('subject')}>
           교과 묶음
         </button>
         <button type="button" role="tab" aria-selected={kind === 'dept'} className={kind === 'dept' ? styles.on : ''} onClick={() => setKind('dept')}>
           부서 묶음
         </button>
-      </div>
+      </SlideTabs>
       {kind === 'subject' ? <SubjectEditor {...props} /> : <DeptEditor {...props} />}
     </div>
   );

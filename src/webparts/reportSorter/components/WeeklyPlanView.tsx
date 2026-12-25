@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { MessageBar, MessageBarType, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
+import { SlideTabs } from './SlideTabs';
 import { Graph, friendlyError } from '../services/graph';
 import { IAppConfig, IAppData, IAppSettings, saveSettingsAs } from '../services/config';
 import { isStoreConflict, readJson } from '../services/store';
@@ -348,7 +349,7 @@ export function WeeklyPlanView(props: IProps): React.ReactElement {
           )}
         </div>
       </div>
-      <div className={styles.segment} role="tablist">
+      <SlideTabs className={styles.segment} selected={tab}>
         {tabs.map((t) => (
           <button
             key={t.k}
@@ -362,7 +363,7 @@ export function WeeklyPlanView(props: IProps): React.ReactElement {
             {t.t}
           </button>
         ))}
-      </div>
+      </SlideTabs>
       {err && <MessageBar messageBarType={MessageBarType.error}>{err}</MessageBar>}
       {!shown.length && (
         <MessageBar messageBarType={MessageBarType.info} isMultiline>

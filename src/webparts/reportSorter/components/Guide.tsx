@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { Link, Pivot, PivotItem } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
+import { useTabSlide } from './SlideTabs';
 import { tileVars } from './tint';
 import { userGet, userSet } from '../services/store';
 import { tabAfterCheck } from '../services/access';
@@ -175,49 +176,18 @@ export function FeaturePivot(p: {
   icons?: { [key: string]: string };
   counts?: { [key: string]: number | undefined };
   headersOnly?: boolean;
-  overflow?: boolean;
-  /** 탭이 많으면 줄을 바꿔 모두 보이기(… 메뉴로 숨기지 않음) */
-  wrap?: boolean;
 }): React.ReactElement {
   const ctx = React.useContext(GuideContext);
   const tabs = featureTabs(p.feature, ctx.texts).filter((t) => !p.show || p.show[t.key] !== false);
   const box = React.useRef<HTMLDivElement>(null);
-  // 휴대폰처럼 탭을 옆으로 밀어 보는 화면에서 선택한 탭이 가려져 있으면 보이게(페이지는 위아래로 움직이지 않음)
-  const menu = !!(p.overflow && !p.wrap);
-  React.useEffect(() => {
-    if (menu) return; // '…' 메뉴 탭은 Fluent가 선택 탭을 줄 안으로 옮김
-    const root = box.current && (box.current.querySelector('.ms-Pivot') as HTMLElement | null);
-    const on = root && (root.querySelector('.ms-Pivot-link.is-selected') as HTMLElement | null);
-    if (!root || !on || root.scrollWidth <= root.clientWidth) return;
-    const r = root.getBoundingClientRect();
-    const t = on.getBoundingClientRect();
-    // 오른쪽 끝 흐린 자리(12%)에 걸쳐도 옮김
-    if (t.left < r.left || t.right > r.right - r.width * 0.12) root.scrollLeft = Math.max(0, root.scrollLeft + (t.left - r.left) - 24);
-  }, [p.selected, menu]);
-  // 오른쪽 흐림은 '더 있음' 표시: 끝까지 밀었거나 다 보이면 뺀다
-  const [end, setEnd] = React.useState(false);
-  React.useEffect(() => {
-    const root = box.current && (box.current.querySelector('.ms-Pivot') as HTMLElement | null);
-    if (menu || p.wrap || !root) return undefined;
-    const check = (): void => setEnd(root.scrollLeft + root.clientWidth >= root.scrollWidth - 2);
-    check();
-    root.addEventListener('scroll', check);
-    window.addEventListener('resize', check);
-    return () => {
-      root.removeEventListener('scroll', check);
-      window.removeEventListener('resize', check);
-    };
-  });
+  // PC는 줄을 바꿔 모두 보이고, 휴대폰은 한 줄로 두고 옆으로 민다(… 메뉴로 숨기지 않음)
+  const fade = useTabSlide(() => box.current && (box.current.querySelector('.ms-Pivot') as HTMLElement | null), '.ms-Pivot-link.is-selected', p.selected);
   return (
-    <div ref={box}>
+    <div ref={box} className={fade || undefined}>
       <Pivot
         selectedKey={p.selected}
         onLinkClick={(i) => i && p.onSelect(String(i.props.itemKey))}
         headersOnly={p.headersOnly}
-        overflowAriaLabel="탭 더 보기"
-        overflowBehavior={p.overflow && !p.wrap ? 'menu' : undefined}
-        styles={p.wrap ? { root: { display: 'flex', flexWrap: 'wrap', whiteSpace: 'normal' } } : undefined}
-        className={menu ? styles.pivotMenu : p.wrap ? styles.pivotWrap : end ? styles.pivotEnd : undefined}
       >
         {tabs.map((t) => (
           <PivotItem
