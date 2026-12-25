@@ -357,9 +357,10 @@ describe('시간표 짜기: 관리자만', () => {
     expect(featureState({ features: { ttMake: { mode: 'all' } } }, 'ttMake').mode).toBe('admin');
     expect(featureState({ features: { ttMake: { mode: 'managers' } } }, 'ttMake').mode).toBe('admin');
   });
-  it('운영에 열기 전에는 테스트 주소에서만 보인다', () => {
+  it('운영에도 열렸다(2.4.28). 운영에서도 관리자만', () => {
     setAppEnv('production');
-    expect(notYetLive('ttMake')).toBe(!TT_MAKE_LIVE);
+    expect([TT_MAKE_LIVE, notYetLive('ttMake')]).toEqual([true, false]);
+    expect(featureState({ features: { ttMake: { mode: 'all' } } }, 'ttMake').mode).toBe('admin');
     expect(notYetLive('m365')).toBe(false);
     setAppEnv('test');
     expect(notYetLive('ttMake')).toBe(false);

@@ -245,19 +245,18 @@ describe('직인', () => {
   });
 });
 
-describe('운영에서는 닫아 두기(허락받기 전)', () => {
+describe('운영에도 열림(2.4.28)', () => {
   afterEach(() => setAppEnv('production'));
-  it('운영은 예전 출결·학적 알림 그대로, 테스트 주소에서만 새 화면', () => {
+  it('운영과 테스트 주소가 같은 탭 이름이고, 도움말에 서류와 직인 이야기가 있다', () => {
     const tab = (): string => tabDefs('myclass').filter((t) => t.key === 'notify')[0].name;
-    expect(ATTEND_LIVE).toBe(false);
-    setAppEnv('production');
-    expect([attendOpen(), tab()]).toEqual([false, '출결·학적 알림']);
-    setAppEnv('test');
-    expect([attendOpen(), tab()]).toEqual([true, '출결 서류·알림']);
-    // 도움말은 운영과 함께 쓰는 글이라 열기 전에는 서류·직인 이야기가 없다
+    expect(ATTEND_LIVE).toBe(true);
+    (['production', 'test'] as const).forEach((env) => {
+      setAppEnv(env);
+      expect([attendOpen(), tab()]).toEqual([true, '출결 서류·알림']);
+    });
     const help = guideDef('myclass')!.lines.map((l) => l.text).join('\n');
-    expect(help).toContain('**출결·학적 알림**');
-    expect(help).not.toMatch(/질병 신고서|내 직인/);
+    expect(help).toMatch(/질병 신고서[^]*내 직인/);
+    expect(help).not.toContain('출결·학적 알림');
   });
 });
 
