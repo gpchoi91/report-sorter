@@ -4,8 +4,8 @@ import { setAppEnv } from './env';
 import { sheetToRows, loadWorkbook } from './excelSplit';
 import { parseSchedule } from './schedule';
 import { buildHoursBook, buildPlanBook, readHoursBook, readHoursRows, withJobs } from './ttBook';
-import { demoDraft } from './ttDemo';
-import { ITtDraft, ITtPlan, allSlots, auditPlan, blockAt, checkMove, classLoads, clsKey, draftFromSchedule, draftSum, emptyDraft, movePlan, parseRange, precheck, rangeText, readDraft, slotsText, teacherHours, teacherSeats, teachersOf, whyMissed } from './ttMake';
+import { demoDouble, demoDraft } from './ttDemo';
+import { ITtDraft, ITtJob, ITtPlan, allSlots, auditPlan, blockAt, checkMove, classLoads, clsKey, draftFromSchedule, draftSum, emptyDraft, isJoin, movePlan, pairsOf, parseRange, precheck, rangeText, readDraft, slotsText, teacherHours, teacherSeats, teachersOf, whyMissed } from './ttMake';
 import { runInline, runTt } from './ttRun';
 import { TtSolver } from './ttSolve';
 
@@ -15,7 +15,14 @@ function overlaps(d: ITtDraft, p: ITtPlan): string[] {
   const put = (k: string): void => {
     seen[k] = (seen[k] || 0) + 1;
   };
-  Object.keys(p.cells).forEach((c) => Object.keys(p.cells[c]).forEach((s) => (put(`${d.jobs.find((j) => j.id === p.cells[c][s])!.t} ${s}`), put(`${c} ${s}`))));
+  // 합반은 맡은 반 모두에 같은 칸이 있어야 하고, 선생님 자리는 한 번만 센다
+  Object.keys(p.cells).forEach((c) => Object.keys(p.cells[c]).forEach((s) => {
+    const j = d.jobs.find((x) => x.id === p.cells[c][s])!;
+    const lead = !j.join || c === clsKey(j.g, j.cls[0]);
+    if (lead) put(`${j.t} ${s}`);
+    if (j.join) j.cls.forEach((k) => (p.cells[clsKey(j.g, k)] || {})[s] !== j.id && (seen[`합반 갈라짐 ${j.t} ${c} ${s}`] = 2));
+    put(`${c} ${s}`);
+  }));
   Object.keys(p.blocks).forEach((k) => {
     const g = Number(k.charAt(0));
     p.blocks[k].forEach((s) => {
@@ -164,23 +171,144 @@ describe('시간표 짜기: 손으로 고치기', () => {
     expect(chained).toBeGreaterThan(0);
   });
   it('묶음을 옮기면 그 학년 모든 반이 함께 움직인다', () => {
-    const from = plan.blocks['2A'][0];
-    const to = allSlots(fit).find((s) => s !== from && blockAt(plan, 2, s) !== 'A' && movePlan(fit, plan, { g: 2, c: 1, slot: from }, s))!;
-    const next = movePlan(fit, plan, { g: 2, c: 1, slot: from }, to)!;
-    expect(blockAt(next, 2, to)).toBe('A');
-    expect(auditPlan(fit, next).cls).toEqual([]);
-    expect(auditPlan(fit, next).count).toEqual([]);
-    // 원래 것은 그대로(되돌리기)
-    expect(blockAt(plan, 2, from)).toBe('A');
+    let n = 0;
+    Object.keys(plan.blocks).forEach((k) => plan.blocks[k].forEach((from) => allSlots(fit).forEach((to) => {
+      const g = Number(k.charAt(0));
+      const next = to === from ? undefined : movePlan(fit, plan, { g, c: 1, slot: from }, to);
+      if (!next) return;
+      n++;
+      expect(blockAt(next, g, to)).toBe(k.slice(1));
+      expect(overlaps(fit, next)).toEqual([]);
+      expect(auditPlan(fit, next).count).toEqual([]);
+      // 원래 것은 그대로(되돌리기)
+      expect(blockAt(plan, g, from)).toBe(k.slice(1));
+    })));
+    expect(n).toBeGreaterThan(0);
   });
   it('못 넣은 수업을 빈 칸에 넣는다', () => {
-    const m = planOver.miss[0];
-    const g = over.jobs.find((j) => j.id === m.job)!.g;
-    const to = allSlots(over).find((s) => movePlan(over, planOver, { g, c: m.c, miss: m.job }, s))!;
-    const next = movePlan(over, planOver, { g, c: m.c, miss: m.job }, to)!;
+    // 넣을 자리가 꼭 있게, 들어 있던 수업 하나를 빼서 못 넣은 것으로 둔다
+    const from: ITtPlan = JSON.parse(JSON.stringify(planOver));
+    const to = Object.keys(from.cells['1-1'])[0];
+    const m = { job: from.cells['1-1'][to], c: 1, n: 1 };
+    delete from.cells['1-1'][to];
+    from.miss.push(m);
+    const next = movePlan(over, from, { g: 1, c: 1, miss: m.job }, to)!;
     const sum = (p: ITtPlan): number => p.miss.reduce((a, x) => a + x.n, 0);
-    expect(sum(next)).toBe(sum(planOver) - 1);
+    expect(sum(next)).toBe(sum(from) - 1);
+    expect(overlaps(over, next)).toEqual([]);
     expect(auditPlan(over, next).count).toEqual([]);
+  });
+});
+
+describe('시간표 짜기: 이어서 하는 수업과 합반', () => {
+  const dbl = demoDouble();
+  let p: ITtPlan;
+  beforeAll(() => {
+    p = solve(dbl, 2600, 3);
+  });
+  /** 그 수업을 이어서 하는 두 시간이 몇 번인지 단순하게 센다. 점심(4교시 뒤)을 사이에 둔 것은 세지 않는다 */
+  const pairs = (l: string[]): number => l.filter((s) => l.indexOf(`${s.split('-')[0]}-${Number(s.split('-')[1]) + 1}`) >= 0 && s.split('-')[1] !== '4').length;
+  const slotsOf = (q: ITtPlan, j: ITtJob, c: number): string[] => Object.keys(q.cells[clsKey(j.g, c)]).filter((s) => q.cells[clsKey(j.g, c)][s] === j.id);
+  const joint = dbl.jobs.filter((j) => isJoin(j));
+  const twos = dbl.jobs.filter((j) => pairsOf(j) && !j.blk.length);
+
+  it('합반은 두 반이 같은 시간에, 선생님 시수는 한 번만 센다', () => {
+    expect(joint.length).toBeGreaterThan(5);
+    const t = teachersOf(dbl).reduce((a, x) => a + teacherHours(dbl, x), 0);
+    expect(t).toBe(900 - joint.reduce((a, j) => a + j.h * (j.cls.length - 1), 0));
+    expect(overlaps(dbl, p)).toEqual([]);
+    const a = auditPlan(dbl, p);
+    expect([a.clash, a.no, a.cls, a.count]).toEqual([[], [], [], []]);
+    expect(a.total).toBe(t);
+    expect(a.placed).toBeGreaterThanOrEqual(t - 3);
+    expect(a.placed + p.miss.reduce((x, m) => x + m.n, 0)).toBe(t);
+  });
+  it('이어서 하는 수업은 붙어 있고 점심을 사이에 두지 않는다', () => {
+    let want = 0;
+    let got = 0;
+    twos.forEach((j) => j.cls.forEach((c) => {
+      want++;
+      if (pairs(slotsOf(p, j, c)) === 1) got++;
+    }));
+    expect(want).toBeGreaterThanOrEqual(20);
+    expect(got).toBeGreaterThanOrEqual(want - 2);
+    expect(pairs(p.blocks['2B'])).toBe(1);
+  });
+  it('손으로 옮기면 이어서 하는 두 시간과 합반이 함께 움직인다', () => {
+    let two = 0;
+    let both = 0;
+    const tryAll = (j: ITtJob, c: number): void => {
+      const at = slotsOf(p, j, c);
+      allSlots(dbl).forEach((to) => {
+        const m = at.length && at.indexOf(to) < 0 ? checkMove(dbl, p, { g: j.g, c, slot: at[0] }, to) : undefined;
+        if (!m || m.kind === 'no') {
+          if (m) expect(m.why).toBeTruthy();
+          return;
+        }
+        expect(overlaps(dbl, m.plan!)).toEqual([]);
+        expect(auditPlan(dbl, m.plan!).count).toEqual([]);
+        if (pairsOf(j)) {
+          expect(m.at!.length).toBe(2);
+          expect(pairs(slotsOf(m.plan!, j, c))).toBe(1);
+          two++;
+        }
+        if (isJoin(j)) both++;
+      });
+    };
+    twos.filter((j) => pairs(slotsOf(p, j, j.cls[0])) === 1 && j.h === 2).slice(0, 6).forEach((j) => tryAll(j, j.cls[0]));
+    joint.slice(0, 8).forEach((j) => tryAll(j, j.cls[1]));
+    expect(two).toBeGreaterThan(0);
+    expect(both).toBeGreaterThan(0);
+  });
+  it('못 넣은 합반은 두 반에 함께 넣는다', () => {
+    const j = joint[0];
+    const s = slotsOf(p, j, j.cls[0])[0];
+    const cut: ITtPlan = JSON.parse(JSON.stringify(p));
+    j.cls.forEach((c) => delete cut.cells[clsKey(j.g, c)][s]);
+    cut.miss.push({ job: j.id, c: j.cls[0], n: 1 });
+    expect(auditPlan(dbl, cut).count).toEqual([]);
+    const m = checkMove(dbl, cut, { g: j.g, c: j.cls[0], miss: j.id }, s);
+    expect(m.kind).not.toBe('no');
+    j.cls.forEach((c) => expect(m.plan!.cells[clsKey(j.g, c)][s]).toBe(j.id));
+    expect(m.plan!.miss.filter((x) => x.job === j.id)).toEqual([]);
+  });
+  it('한 반만 빠진 합반은 겹침 검사에 걸린다', () => {
+    const j = joint[0];
+    const s = slotsOf(p, j, j.cls[0])[0];
+    const cut: ITtPlan = JSON.parse(JSON.stringify(p));
+    delete cut.cells[clsKey(j.g, j.cls[1])][s];
+    const a = auditPlan(dbl, cut);
+    expect(a.cls.length + a.count.length).toBeGreaterThan(0);
+  });
+  it('받은 시간표에서 다시 채우면 합반을 저절로 묶고 이어서를 표시한다', async () => {
+    const wb = await loadWorkbook('a.xlsx', await buildPlanBook(dbl, p, '지어낸 시간표'));
+    const r = draftFromSchedule(parseSchedule(wb.worksheets.map((w) => ({ name: w.name, rows: sheetToRows(w) }))), { no: dbl.no, rules: dbl.rules });
+    const lost = p.miss.reduce((a, m) => a + m.n, 0);
+    const sum = (d: ITtDraft): number => teachersOf(d).reduce((a, t) => a + teacherHours(d, t), 0);
+    expect(sum(r.draft)).toBe(sum(dbl) - lost);
+    const key = (j: ITtJob): string => [j.t, j.g, j.sub, j.cls.join()].join('|');
+    if (!lost) expect(r.draft.jobs.filter((j) => isJoin(j)).map(key).sort()).toEqual(joint.map(key).sort());
+    expect(r.notes.some((x) => /합반으로 보여/.test(x))).toBe(true);
+    expect(r.notes.some((x) => /이어서/.test(x))).toBe(true);
+    const music = r.draft.jobs.filter((j) => j.sub === '음악' && j.pair === 1).reduce((a, j) => a + j.cls.length, 0);
+    expect(music).toBeGreaterThan(5);
+    expect(r.draft.jobs.filter((j) => j.g === 2 && j.blk.indexOf('B') >= 0).every((j) => j.pair === 1)).toBe(true);
+  });
+  it('시수 양식에 이어서와 합반이 오가고, 잘못 적으면 알려 준다', async () => {
+    const r = await readHoursBook('a.xlsx', await buildHoursBook(dbl), dbl);
+    expect(r.bad).toEqual([]);
+    const bare = (l: ITtJob[]): string[] => l.map((j) => JSON.stringify([j.t, j.g, j.sub, j.cls, j.blk, j.h, pairsOf(j), isJoin(j)])).sort();
+    expect(bare(withJobs(dbl, r.jobs).jobs)).toEqual(bare(dbl.jobs));
+    const head = ['선생님', '학년', '과목', '반 또는 묶음', '한 주 시간', '강의실', '이어서(주 몇 번)', '합반'];
+    const x = readHoursRows([head, ['나무', '1', '국어', '1~2', '3', '', '1', 'O'], ['나무', '1', '국어', '3', '3', '', '2', ''], ['나무', '1', '국어', '3', '3', '', '', 'O']]);
+    expect(x.jobs.map((j) => [j.pair, j.join])).toEqual([[1, true]]);
+    expect(x.bad.length).toBe(2);
+  });
+  it('점심 자리를 옮기면 지문이 달라지고, 점심이 없던 옛 저장은 4교시 뒤로 읽는다', () => {
+    expect(draftSum({ ...dbl, lunch: 3 })).not.toBe(draftSum(dbl));
+    const old = JSON.parse(JSON.stringify(dbl));
+    delete old.lunch;
+    expect(readDraft(old)!.lunch).toBe(4);
   });
 });
 
@@ -190,7 +318,8 @@ describe('시간표 짜기: 엑셀', () => {
     const s = parseSchedule(wb.worksheets.map((w) => ({ name: w.name, rows: sheetToRows(w) })));
     expect([s.teacher!.rows.length, s.cls!.rows.length]).toEqual([60, 30]);
     const r = draftFromSchedule(s, { no: fit.no, rules: fit.rules });
-    expect(r.notes).toEqual([]);
+    // 우연히 붙은 두 시간을 이어서로 본다는 알림 말고는 없다
+    expect(r.notes.filter((x) => !/두 시간 이어서/.test(x))).toEqual([]);
     expect([r.draft.classes, r.draft.periods]).toEqual([fit.classes, fit.periods]);
     expect(r.draft.fixed).toEqual(fit.fixed);
     const lost = plan.miss.reduce((a, m) => a + m.n, 0);

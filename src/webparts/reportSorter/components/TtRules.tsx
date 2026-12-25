@@ -225,6 +225,7 @@ export function TtRules(props: { draft: ITtDraft; change: TtChange }): React.Rea
                 ))}
                 <span className={css.muted}>
                   묶음마다 {same(h)}시간, {same(n)}개 수업이 같은 시간에
+                  {l.some((x) => x.pair > 0) ? ` · ${l.filter((x) => x.pair > 0).map((x) => x.b).join(', ')}는 두 시간 이어서` : ''}
                 </span>
               </div>
             );
@@ -232,13 +233,17 @@ export function TtRules(props: { draft: ITtDraft; change: TtChange }): React.Rea
           {!grades.some((g) => blocksOf(draft, g).length) && <p className={css.muted}>선택과목 묶음이 없습니다.</p>}
         </div>
         <div className={css.card}>
-          <h3 style={{ marginBottom: 8 }}>교시 수와 반 수</h3>
+          <h3 style={{ marginBottom: 8 }}>교시 수, 점심, 반 수</h3>
           <div className={css.row}>
             {DAYS.map((x, q) => (
               <span key={x} className={css.line} style={{ gap: 5 }}>
                 {x} <Num label={`${x}요일 교시 수`} value={draft.periods[q]} min={0} max={8} onChange={(n) => change((d) => withPeriods(d, q, n))} />
               </span>
             ))}
+          </div>
+          <div className={css.row}>
+            점심은 <Num label="점심 앞 교시" value={draft.lunch} min={1} max={7} onChange={(lunch) => change((d) => ({ ...d, lunch }))} /> 교시 뒤
+            <span className={css.muted}>이어서 하는 수업은 점심을 사이에 두지 않습니다.</span>
           </div>
           <div className={css.row}>
             {[1, 2, 3].map((g) => (

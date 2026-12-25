@@ -4,7 +4,7 @@ import css from './TtMake.module.scss';
 import { friendlyError } from '../services/graph';
 import { saveBlob } from '../services/download';
 import { buildPlanBook } from '../services/ttBook';
-import { ITtDraft, ITtMove, ITtPick, ITtPlan, allSlots, auditPlan, blockAt, checkMove, clsKey, clsName, draftSum, fixedAt, gradesOf, jobMap, seatRoom, slotName, teacherSeats, teachersOf } from '../services/ttMake';
+import { ITtDraft, ITtMove, ITtPick, ITtPlan, allSlots, auditPlan, blockAt, checkMove, clsKey, clsName, draftSum, fixedAt, gradesOf, isJoin, jobMap, missName, seatShort, slotName, slotsText, slotsWith, teacherSeats, teachersOf } from '../services/ttMake';
 import { Seg, Week } from './TtParts';
 import { TeacherWeek, classCellView } from './TtPlan';
 
@@ -52,6 +52,10 @@ export function TtFix(props: {
     const j = jm[jobAt(g, c, s) || ''];
     return b ? `${g}학년 선택과목 ${b}` : j ? `${j.sub} ${j.t}` : '빈 시간';
   };
+  /** 고른 칸들(이어서 하는 수업이면 두 칸)과 옮겨 갈 칸들 */
+  const from = pick && pick.slot ? slotsWith(draft, plan, pick.g, pick.c, pick.slot) : [];
+  const goal = (to && moves[to] && moves[to].at) || (to ? [to] : []);
+  const textsAt = (g: number, c: number, l: string[]): string => l.map((s) => textAt(g, c, s)).filter((x, i, a) => a.indexOf(x) === i).join(', ');
   const picked = pick && jm[pick.miss || jobAt(pick.g, pick.c, pick.slot || '') || ''];
   const pickedBlk = pick && pick.slot ? blockAt(plan, pick.g, pick.slot) : undefined;
   const apply = (s: string): void => {
@@ -67,13 +71,13 @@ export function TtFix(props: {
   };
   const tone = (s: string): string => {
     if (!pick) return '';
-    if (pick.slot === s) return css.wPick;
+    if (from.indexOf(s) >= 0) return css.wPick;
     const m = moves[s];
     if (!m) return '';
-    return `${m.kind === 'ok' ? css.wGood : m.kind === 'warn' ? css.wWarn : css.wBad} ${to === s ? css.wTo : ''}`;
+    return `${m.kind === 'ok' ? css.wGood : m.kind === 'warn' ? css.wWarn : css.wBad} ${goal.indexOf(s) >= 0 ? css.wTo : ''}`;
   };
   const why = (s: string): React.ReactNode => {
-    const m = pick && pick.slot !== s ? moves[s] : undefined;
+    const m = pick && from.indexOf(s) < 0 ? moves[s] : undefined;
     return m ? <small>{m.kind === 'ok' ? (m.also && m.also.length ? `다른 ${m.also.length}개 반도 함께` : '바꿀 수 있음') : m.why}</small> : null;
   };
 
@@ -87,7 +91,7 @@ export function TtFix(props: {
       const go = !!kind && kind !== 'no';
       return {
         tone: `${v.tone || ''} ${mine ? tone(s) : ''}`,
-        body: <>{v.body}{mine && why(s)}</>,
+        body: <>{v.body}{mine ? why(s) : v.tag ? <small>{v.tag}</small> : null}</>,
         label: `${slotName(s)} ${textAt(cg, cc, s)}`,
         pressed: mine && pick!.slot === s,
         // 옮길 칸이면 자리로, 아니면 새로 고르기
@@ -108,7 +112,7 @@ export function TtFix(props: {
         <>
           {x ? (
             <>
-              <b>{seatRoom(x)}</b>
+              <b>{seatShort(x)}</b>
               <span>{x.b ? `${x.job.sub} (${x.b})` : x.job.sub}</span>
             </>
           ) : no ? (
@@ -118,7 +122,7 @@ export function TtFix(props: {
           {mine && why(s)}
         </>
       ),
-      label: `${slotName(s)} ${x ? `${seatRoom(x)} ${x.job.sub}` : no ? '못 함' : '빈 시간'}`,
+      label: `${slotName(s)} ${x ? `${seatShort(x)} ${x.job.sub}` : no ? '못 함' : '빈 시간'}`,
       pressed: mine && pick!.slot === s,
       onClick: go ? () => target(s) : slotPick ? () => choose(slotPick) : mine ? clear : undefined,
       onDrag: slotPick ? () => (setPick(slotPick), setTo(undefined)) : undefined,
@@ -148,7 +152,7 @@ export function TtFix(props: {
       </div>
     );
 
-  const missHere = plan.miss.filter((m) => jm[m.job] && (by === 'c' ? jm[m.job].g === cg && m.c === cc : jm[m.job].t === who));
+  const missHere = plan.miss.filter((m) => jm[m.job] && (by === 'c' ? jm[m.job].g === cg && (m.c === cc || (isJoin(jm[m.job]) && jm[m.job].cls.indexOf(cc) >= 0)) : jm[m.job].t === who));
   return (
     <div className={`${css.cols} ${css.colsFix}`}>
       <div className={css.card}>
@@ -189,8 +193,8 @@ export function TtFix(props: {
               const p = { g: jm[m.job].g, c: m.c, miss: m.job };
               const on = !!pick && pick.miss === m.job && pick.c === m.c;
               return (
-                <button key={`${m.job}|${m.c}`} type="button" className={`${css.btn} ${on ? css.wPick : ''}`} aria-pressed={on} onClick={() => choose(p)}>
-                  {by === 't' ? `${clsName(p.g, p.c)} ` : ''}
+                <button key={`${m.job}|${m.c}`} type="button" className={`${css.btn} ${on ? css.wPick : ''}`} aria-pressed={on} onClick={() => (setCk(clsKey(p.g, p.c)), choose(p))}>
+                  {by === 't' || isJoin(jm[m.job]) ? `${missName(jm[m.job], p.c)} ` : ''}
                   {jm[m.job].sub} {by === 'c' ? jm[m.job].t : ''} {m.n > 1 ? `${m.n}시간` : ''}
                 </button>
               );
@@ -207,11 +211,11 @@ export function TtFix(props: {
           <div className={`${css.card} ${css.cardPick}`} role="status">
             <h3>{pick.miss ? '넣기' : '서로 바꾸기'}</h3>
             <p style={{ margin: '8px 0 4px' }}>
-              <b>{pick.slot ? slotName(pick.slot) : '못 넣은 수업'}</b> {pick.miss ? `${clsName(pick.g, pick.c)} ${picked ? `${picked.sub} ${picked.t}` : ''}` : textAt(pick.g, pick.c, pick.slot!)}
+              <b>{pick.slot ? slotsText(draft, from) : '못 넣은 수업'}</b> {pick.miss ? `${picked ? `${missName(picked, pick.c)} ${picked.sub} ${picked.t}` : ''}` : textsAt(pick.g, pick.c, from)}
             </p>
             {to ? (
               <p style={{ margin: '4px 0' }}>
-                <b>{slotName(to)}</b> {textAt(pick.g, pick.c, to)}
+                <b>{slotsText(draft, goal)}</b> {textsAt(pick.g, pick.c, goal)}
               </p>
             ) : (
               <p className={css.muted}>옮길 칸을 누르세요.</p>
@@ -219,13 +223,13 @@ export function TtFix(props: {
             {pickedBlk && <p className={css.muted}>선택과목 묶음은 {pick.g}학년 모든 반이 함께 움직입니다.</p>}
             {to && moves[to] && (moves[to].also || []).length > 0 && (
               <div className={css.muted}>
-                선생님이 겹치지 않게 다른 반도 같은 두 시간을 함께 바꿉니다.
+                선생님이 겹치지 않게 다른 반도 같은 시간을 함께 바꿉니다. 합반은 늘 함께 움직입니다.
                 <ul className={css.list}>
                   {moves[to].also!.map((k) => {
                     const [g, c] = k.split('-').map(Number);
                     return (
                       <li key={k}>
-                        {clsName(g, c)}: {textAt(g, c, pick.slot!)} ↔ {textAt(g, c, to)}
+                        {clsName(g, c)}: {textsAt(g, c, from)} ↔ {textsAt(g, c, goal)}
                       </li>
                     );
                   })}

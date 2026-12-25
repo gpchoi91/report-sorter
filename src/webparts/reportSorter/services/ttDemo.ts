@@ -97,3 +97,23 @@ export function demoDraft(fit: boolean = true): ITtDraft {
   sortJobs(d);
   return d;
 }
+
+/** 이어서 하는 수업과 합반을 더한 학교: 음악 2시간·정보 3시간 가운데 두 시간·2학년 B 묶음은 이어서, 진로는 두 반씩 합반 */
+export function demoDouble(): ITtDraft {
+  const d = demoDraft();
+  const out: ITtJob[] = [];
+  d.jobs.forEach((j) => {
+    if (j.sub === '음악' || j.sub === '정보' || (j.g === 2 && j.blk.indexOf('B') >= 0)) j.pair = 1;
+    if (j.sub !== '진로' || j.cls.length < 2) {
+      out.push(j);
+      return;
+    }
+    for (let i = 0; i < j.cls.length; i += 2) {
+      const cls = j.cls.slice(i, i + 2);
+      out.push({ ...j, id: `${j.id}-${i}`, cls, ...(cls.length > 1 ? { join: true } : {}) });
+    }
+  });
+  d.jobs = out;
+  sortJobs(d);
+  return d;
+}

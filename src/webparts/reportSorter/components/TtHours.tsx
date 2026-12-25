@@ -6,9 +6,9 @@ import { IAppConfig, IAppData } from '../services/config';
 import { saveBlob } from '../services/download';
 import { loadSchedule } from '../services/scheduleSource';
 import { buildHoursBook, readHoursBook, withJobs } from '../services/ttBook';
-import { ITtDraft, ITtJob, classLoads, clsKey, clsName, draftFromSchedule, gradesOf, isBlk, jobsOf, newJobId, rangeText, teacherHours, teachersOf } from '../services/ttMake';
+import { ITtDraft, ITtJob, classLoads, clsKey, clsName, draftFromSchedule, gradesOf, isBlk, isJoin, jobsOf, newJobId, pairsOf, rangeText, teacherHours, teachersOf } from '../services/ttMake';
 import { BlockBadge } from './LookupView';
-import { Num, Pick, Seg, TtChange } from './TtParts';
+import { Num, Pick, Seg, Switch, TtChange } from './TtParts';
 
 const BLOCKS = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'].map((b) => ({ key: b, text: b }));
 const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
@@ -31,7 +31,8 @@ function Chip({ j }: { j: ITtJob }): React.ReactElement {
       <b>
         {j.g}학년 {j.sub}
       </b>
-      {isBlk(j) ? j.blk.map((b) => <BlockBadge key={b} block={b} />) : j.cls.length ? ` ${rangeText(j.cls)}반` : ' 반을 고르세요'} {j.h}시간씩
+      {isBlk(j) ? j.blk.map((b) => <BlockBadge key={b} block={b} />) : j.cls.length ? ` ${rangeText(j.cls)}반` : ' 반을 고르세요'} {isJoin(j) ? `합반 ${j.h}시간` : `${j.h}시간씩`}
+      {pairsOf(j) > 0 && ` · 이어서 ${pairsOf(j)}번`}
     </span>
   );
 }
@@ -39,6 +40,7 @@ function Chip({ j }: { j: ITtJob }): React.ReactElement {
 function JobEdit(props: { draft: ITtDraft; j: ITtJob; put: (j: ITtJob | undefined) => void }): React.ReactElement {
   const { draft, j, put } = props;
   const blk = isBlk(j) || !!j.rooms;
+  const maxPair = Math.min(5, Math.floor(j.h / 2));
   const classes = Array.from({ length: draft.classes[j.g] || 0 }, (_, i) => ({ key: i + 1, text: `${i + 1}` }));
   return (
     <div className={css.job}>
@@ -51,7 +53,7 @@ function JobEdit(props: { draft: ITtDraft; j: ITtJob; put: (j: ITtJob | undefine
             { key: 'blk', text: '선택과목 묶음' }
           ]}
           value={blk ? 'blk' : 'cls'}
-          onChange={(k) => put(k === 'blk' ? { ...j, cls: [], rooms: j.rooms || {} } : { ...j, blk: [], rooms: undefined, parts: undefined })}
+          onChange={(k) => put(k === 'blk' ? { ...j, cls: [], join: undefined, rooms: j.rooms || {} } : { ...j, blk: [], rooms: undefined, parts: undefined })}
         />
         <button type="button" className={`${css.text} ${css.push}`} onClick={() => put(undefined)}>
           이 수업 빼기
@@ -67,6 +69,28 @@ function JobEdit(props: { draft: ITtDraft; j: ITtJob; put: (j: ITtJob | undefine
           {blk ? '한 묶음에' : '한 반에'} <Num label="한 주 시간" value={j.h} min={1} max={15} onChange={(h) => put({ ...j, h, parts: undefined })} /> 시간
         </span>
       </div>
+      {(maxPair > 0 || (!blk && j.cls.length > 1)) && (
+        <div className={css.line}>
+          {maxPair > 0 && (
+            <span className={css.line}>
+              <Switch label="두 시간 이어서" on={pairsOf(j) > 0} onChange={(on) => put({ ...j, pair: on ? maxPair : undefined })} /> 두 시간 이어서
+              {pairsOf(j) > 0 && maxPair > 1 && (
+                <>
+                  일주일에 <Num label="이어서 하는 횟수" value={pairsOf(j)} min={1} max={maxPair} onChange={(pair) => put({ ...j, pair })} /> 번
+                </>
+              )}
+              {pairsOf(j) > 0 && j.h > pairsOf(j) * 2 && <span className={css.muted}>나머지 {j.h - pairsOf(j) * 2}시간은 다른 날</span>}
+            </span>
+          )}
+          {!blk && j.cls.length > 1 && (
+            <span className={css.line}>
+              <Switch label="합반" on={!!j.join} onChange={(on) => put({ ...j, join: on || undefined })} /> 합반
+              <span className={css.muted}>{j.join ? `${rangeText(j.cls)}반을 한꺼번에` : '고른 반을 한꺼번에 가르칠 때'}</span>
+            </span>
+          )}
+        </div>
+      )}
+      {blk && pairsOf(j) > 0 && <span className={css.muted}>묶음은 함께 움직이므로, 같은 묶음의 다른 선생님 수업도 이어서 합니다.</span>}
       {blk && j.blk.length > 0 && (
         <div className={css.line}>
           <span className={css.muted}>강의실</span>
@@ -308,7 +332,7 @@ export function TtHours(props: IProps): React.ReactElement {
                             .filter((j) => j.g === x.g && j.cls.indexOf(x.c) >= 0)
                             .map((j) => (
                               <span key={j.id} className={css.chip}>
-                                <b>{j.sub}</b> {j.t} {j.h}
+                                <b>{j.sub}</b> {j.t} {j.h}{isJoin(j) ? ' 합반' : ''}
                               </span>
                             ))}
                         </span>

@@ -2,14 +2,14 @@ import type * as ExcelJSType from 'exceljs';
 import { loadExcelJS, loadWorkbook, sheetToRows } from './excelSplit';
 import { toArrayBuffer } from './graph';
 import { DAYS } from './schedule';
-import { ITtDraft, ITtJob, ITtPlan, allSlots, blockAt, blockSlots, clsKey, clsName, fixedAt, gradesOf, isBlk, jobMap, newJobId, parseRange, rangeText, roomNo, seatRoom, sortJobs, teacherSeats, teachersOf, whyMissed } from './ttMake';
+import { ITtDraft, ITtJob, ITtPlan, allSlots, blockAt, blockSlots, clsKey, clsName, fixedAt, gradesOf, isBlk, isJoin, jobMap, missName, newJobId, pairsOf, parseRange, rangeText, roomNo, seatRoom, sortJobs, teacherSeats, teachersOf, whyMissed } from './ttMake';
 
 /**
  * 시간표 짜기의 엑셀: 시수 양식(받기·올리기)과 다 짠 시간표 받기.
  * 받는 시간표는 선생님 통합 자료의 교사·학급 시간표와 같은 모양이라 새 학기에 그대로 바꿔 넣을 수 있다(schedule.ts의 parseSchedule이 읽음).
  */
 
-const HEAD = ['선생님', '학년', '과목', '반 또는 묶음', '한 주 시간', '강의실'];
+const HEAD = ['선생님', '학년', '과목', '반 또는 묶음', '한 주 시간', '강의실', '이어서(주 몇 번)', '합반'];
 const EDGE: Partial<ExcelJSType.Borders> = { top: { style: 'thin', color: { argb: 'FFD4D8E5' } }, left: { style: 'thin', color: { argb: 'FFD4D8E5' } }, bottom: { style: 'thin', color: { argb: 'FFD4D8E5' } }, right: { style: 'thin', color: { argb: 'FFD4D8E5' } } };
 const FILL = (argb: string): ExcelJSType.Fill => ({ type: 'pattern', pattern: 'solid', fgColor: { argb } });
 const MID: Partial<ExcelJSType.Alignment> = { horizontal: 'center', vertical: 'middle', wrapText: true };
@@ -27,8 +27,8 @@ export async function buildHoursBook(d: ITtDraft): Promise<ArrayBuffer> {
   const wb = new ExcelJS.Workbook();
   const s = wb.addWorksheet('시수', { views: [{ state: 'frozen', ySplit: 1 }] });
   s.addRow(HEAD);
-  [14, 8, 14, 18, 12, 24].forEach((w, i) => (s.getColumn(i + 1).width = w));
-  d.jobs.forEach((j) => s.addRow([j.t, j.g, j.sub, isBlk(j) ? j.blk.join(', ') : rangeText(j.cls), j.h, roomsText(j)]));
+  [14, 8, 14, 18, 12, 24, 18, 8].forEach((w, i) => (s.getColumn(i + 1).width = w));
+  d.jobs.forEach((j) => s.addRow([j.t, j.g, j.sub, isBlk(j) ? j.blk.join(', ') : rangeText(j.cls), j.h, roomsText(j), pairsOf(j) || '', isJoin(j) ? 'O' : '']));
   // '1~3'이 날짜로 바뀌지 않게 글자 칸으로
   for (const c of [4, 6]) s.getColumn(c).numFmt = '@';
   s.eachRow((r, i) =>
@@ -49,6 +49,8 @@ export async function buildHoursBook(d: ITtDraft): Promise<ArrayBuffer> {
     "선택과목은 묶음 글자를 적습니다. 보기: A, C, D",
     "'한 주 시간'은 한 반(한 묶음)에 일주일 몇 시간인지 적습니다. 다 더한 시간이 아닙니다.",
     "'강의실'은 선택과목만 적습니다. 비워도 됩니다. 묶음마다 다르면 A:301, C:302처럼 적습니다.",
+    "'이어서(주 몇 번)'은 두 시간을 붙여서 하는 것이 일주일에 몇 번인지 적습니다. 없으면 비웁니다. 보기: 한 주 3시간인데 두 시간을 붙이고 한 시간은 따로 하면 1",
+    "'합반'은 적은 반을 모두 한꺼번에 가르칠 때만 O를 적습니다. 선생님 시수는 한 번만 셉니다.",
     "앱에서 '엑셀로 올리기'를 누르면 '시수' 시트에 적은 것으로 모두 바뀝니다."
   ].forEach((t) => (h.addRow([t]).getCell(1).alignment = { wrapText: true, vertical: 'middle' }));
   return toArrayBuffer((await wb.xlsx.writeBuffer()) as ArrayBuffer);
@@ -63,8 +65,10 @@ export function readHoursRows(rows: string[][], old?: ITtDraft): { jobs: ITtJob[
   const cg = col(/^학년/);
   const cs = col(/^과목/);
   const cc = col(/^(반|묶음)/);
-  const ch = col(/시간|시수/);
+  const ch = col(/^(한주시간|시간|시수|주당)/);
   const cr = col(/강의실|장소/);
+  const cp = col(/^이어서|^연강/);
+  const cj = col(/^합반/);
   const lost = [[ct, '선생님'], [cg, '학년'], [cs, '과목'], [cc, '반 또는 묶음'], [ch, '한 주 시간']].filter((x) => (x[0] as number) < 0).map((x) => x[1]);
   if (lost.length) return { jobs: [], bad: [`'${lost.join("', '")}' 칸이 없습니다.`] };
   const jobs: ITtJob[] = [];
@@ -80,12 +84,17 @@ export function readHoursRows(rows: string[][], old?: ITtDraft): { jobs: ITtJob[
     const who = v(cc).toUpperCase().replace(/묶음/g, '').trim();
     const blk = /^[A-H](\s*[,·/\s]\s*[A-H])*$/.test(who) ? who.split(/[,·/\s]+/).filter((x, k, l) => l.indexOf(x) === k).sort() : [];
     const cls = blk.length ? [] : parseRange(who);
+    const pt = v(cp).replace(/번$/, '');
+    const pair = !pt || /^[xX-]$/.test(pt) ? 0 : /^[oO○ㅇ]$/.test(pt) ? Math.floor(h / 2) : Number(pt);
+    const join = /^([oO○ㅇ]|예|합반)$/.test(v(cj));
     if (!t || !sub) bad.push(`${line}: 선생님이나 과목이 비었습니다.`);
     else if (!g) bad.push(`${line}(${t}): 학년은 1, 2, 3 가운데 하나로 적어 주세요.`);
     else if (!cls || (!cls.length && !blk.length) || cls.some((c) => c > 20)) bad.push(`${line}(${t}): 반은 1~3, 5처럼, 묶음은 A, C처럼 적어 주세요.`);
     else if (!(h >= 1 && h <= 15 && Math.floor(h) === h)) bad.push(`${line}(${t}): 한 주 시간은 1~15 사이 숫자로 적어 주세요.`);
+    else if (!(pair >= 0 && pair <= Math.min(5, Math.floor(h / 2)) && Math.floor(pair) === pair)) bad.push(`${line}(${t}): 이어서는 한 주 ${h}시간이면 ${Math.min(5, Math.floor(h / 2))}번까지 적을 수 있습니다.`);
+    else if (join && cls.length < 2) bad.push(`${line}(${t}): 합반은 반을 두 개 이상 적은 줄에만 쓸 수 있습니다.`);
     else {
-      const j: ITtJob = { id: newJobId(), t, sub, g, cls, blk, h };
+      const j: ITtJob = { id: newJobId(), t, sub, g, cls, blk, h, ...(pair ? { pair } : {}), ...(join ? { join } : {}) };
       if (blk.length) {
         j.rooms = {};
         const text = v(cr);
@@ -136,7 +145,7 @@ export function teacherCells(d: ITtDraft, plan: ITtPlan): { [t: string]: { [slot
   const out: { [t: string]: { [slot: string]: string } } = {};
   teachersOf(d).forEach((t) => {
     out[t] = {};
-    Object.keys(seats[t] || {}).forEach((s) => (out[t][s] = seats[t][s].map((x) => `${seatRoom(x)} ${x.b ? `${x.b}_` : ''}${x.job.sub}`).join('\n')));
+    Object.keys(seats[t] || {}).forEach((s) => (out[t][s] = seats[t][s].map((x) => `${x.b ? seatRoom(x) : roomNo(x.job.g, x.c!)} ${x.b ? `${x.b}_` : ''}${x.job.sub}`).join('\n')));
   });
   return out;
 }
@@ -191,7 +200,7 @@ export async function buildPlanBook(d: ITtDraft, plan: ITtPlan, title: string): 
     const s = wb.addWorksheet('못 넣은 수업');
     s.addRow(['반', '과목', '선생님', '시간', '까닭']);
     const jm = jobMap(d);
-    plan.miss.forEach((m) => jm[m.job] && s.addRow([clsName(jm[m.job].g, m.c), jm[m.job].sub, jm[m.job].t, m.n, whyMissed(d, plan, m)]));
+    plan.miss.forEach((m) => jm[m.job] && s.addRow([missName(jm[m.job], m.c), jm[m.job].sub, jm[m.job].t, m.n, whyMissed(d, plan, m)]));
     [14, 12, 12, 8, 80].forEach((w, i) => (s.getColumn(i + 1).width = w));
     s.getRow(1).font = { bold: true };
   }

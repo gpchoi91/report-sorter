@@ -20,6 +20,10 @@ export interface ITtJob {
   blk: string[];
   /** 한 반(한 묶음)에 일주일 몇 시간 */
   h: number;
+  /** 두 시간 이어서 하는 것이 일주일에 몇 번인지(한 반마다). 나머지 시간은 다른 날 한 시간씩 */
+  pair?: number;
+  /** 합반: 맡은 반을 모두 한꺼번에 가르친다(같은 시간에 한 번, 시수도 한 번) */
+  join?: boolean;
   /** 묶음마다 강의실 */
   rooms?: { [blk: string]: string };
   /** 묶음 시간 가운데 몇 번째 시간인지(한 수업을 두 분이 나눠 맡을 때만). 없으면 처음부터 h번 */
@@ -58,6 +62,8 @@ export interface ITtDraft {
   classes: { [g: number]: number };
   /** 월~금 교시 수 */
   periods: number[];
+  /** 점심이 몇 교시 뒤인지(이어서 하는 수업은 점심을 사이에 두지 않는다) */
+  lunch: number;
   jobs: ITtJob[];
   /** 선생님 → 수업을 못 하는 칸('요일-교시') */
   no: { [t: string]: string[] };
@@ -100,12 +106,16 @@ export const clsName = (g: number, c: number): string => `${g}학년 ${c}반`;
 export const roomNo = (g: number, c: number): string => `${g}${c < 10 ? '0' : ''}${c}`;
 export const gradesOf = (d: ITtDraft): number[] => Object.keys(d.classes).map(Number).filter((g) => d.classes[g] > 0).sort();
 export const isBlk = (j: ITtJob): boolean => j.blk.length > 0;
-export const unitsOf = (j: ITtJob): number => (isBlk(j) ? j.blk.length : j.cls.length);
+/** 합반인가(두 반부터) */
+export const isJoin = (j: ITtJob): boolean => !!j.join && !isBlk(j) && j.cls.length > 1;
+export const unitsOf = (j: ITtJob): number => (isBlk(j) ? j.blk.length : isJoin(j) ? 1 : j.cls.length);
+/** 일주일에 이어서 하는 횟수(시수보다 많게 적혀 있으면 줄여 본다) */
+export const pairsOf = (j: ITtJob): number => Math.max(0, Math.min(j.pair || 0, Math.floor(j.h / 2), 5));
 export const hoursOfJob = (j: ITtJob): number => j.h * unitsOf(j);
 
 export const DEFAULT_RULES: ITtRules = { once: true, maxDay: 5, maxRun: 3, even: true };
 export function emptyDraft(): ITtDraft {
-  return { v: 1, classes: { 1: 10, 2: 10, 3: 10 }, periods: [7, 7, 6, 7, 5], jobs: [], no: {}, fixed: [], rooms: [], rules: { ...DEFAULT_RULES } };
+  return { v: 1, classes: { 1: 10, 2: 10, 3: 10 }, periods: [7, 7, 6, 7, 5], lunch: 4, jobs: [], no: {}, fixed: [], rooms: [], rules: { ...DEFAULT_RULES } };
 }
 
 let seq = 0;
@@ -117,6 +127,21 @@ export function allSlots(d: ITtDraft): string[] {
   d.periods.forEach((n, q) => {
     for (let p = 1; p <= n; p++) out.push(slotKey(q, p));
   });
+  return out;
+}
+/** 이 교시와 다음 교시를 이어서 쓸 수 있는가(그날 다음 교시가 있고, 사이에 점심이 없음) */
+export const canPair = (d: ITtDraft, day: number, p: number): boolean => p >= 1 && p < d.periods[day] && p !== d.lunch;
+/** 하루의 수업을 앞에서부터 묶어 센다: 이어서 하는 수업 두 시간은 한 번으로. jobAt은 paired=이어서 하기로 한 수업인지 */
+function daySessions(d: ITtDraft, day: number, at: (p: number) => { key: string; paired: boolean } | undefined): { key: string; p: number; n: 1 | 2 }[] {
+  const out: { key: string; p: number; n: 1 | 2 }[] = [];
+  for (let p = 1; p <= d.periods[day]; p++) {
+    const x = at(p);
+    if (!x) continue;
+    const y = x.paired && canPair(d, day, p) ? at(p + 1) : undefined;
+    const two = !!y && y.key === x.key;
+    out.push({ key: x.key, p, n: two ? 2 : 1 });
+    if (two) p++;
+  }
   return out;
 }
 export function fixedAt(d: ITtDraft, g: number, slot: string): ITtFixed | undefined {
@@ -134,19 +159,24 @@ export const jobsOf = (d: ITtDraft, t: string): ITtJob[] => d.jobs.filter((j) =>
 export const teacherHours = (d: ITtDraft, t: string): number => jobsOf(d, t).reduce((a, j) => a + hoursOfJob(j), 0);
 
 /** 학년의 묶음마다 일주일 시간(그 묶음 수업 가운데 가장 긴 것) */
-export function blocksOf(d: ITtDraft, g: number): { b: string; h: number; n: number }[] {
-  const by: { [b: string]: { h: number; n: number } } = {};
+export function blocksOf(d: ITtDraft, g: number): { b: string; h: number; n: number; pair: number }[] {
+  const by: { [b: string]: { h: number; n: number; pair: number } } = {};
   d.jobs.forEach((j) => {
     if (j.g !== g) return;
     j.blk.forEach((b) => {
-      const x = (by[b] = by[b] || { h: 0, n: 0 });
+      const x = (by[b] = by[b] || { h: 0, n: 0, pair: 0 });
       const parts = j.parts && j.parts[b];
       x.h = Math.max(x.h, parts && parts.length ? Math.max(...parts) + 1 : j.h);
+      // 묶음은 함께 움직이므로 한 과목이라도 이어서 하면 그 묶음이 모두 이어진다
+      x.pair = Math.max(x.pair, pairsOf(j));
       x.n++;
     });
   });
   return Object.keys(by).sort().map((b) => ({ b, ...by[b] }));
 }
+
+/** 묶음 하나가 하루에 몇 번까지 */
+export const blockPerDay = (d: ITtDraft, x: { h: number; pair: number }): number => Math.max(1, Math.ceil((x.h - x.pair) / (d.periods.filter((n) => n > 0).length || 1)));
 
 export interface IClassLoad {
   g: number;
@@ -211,6 +241,22 @@ export function teacherShort(d: ITtDraft, t: string): string | undefined {
   const js = jobsOf(d, t);
   const h = js.reduce((a, j) => a + hoursOfJob(j), 0);
   const room = roomFor(d, t, allSlots(d));
+  const pairs = js.reduce((a, j) => a + pairsOf(j) * unitsOf(j), 0);
+  if (pairs) {
+    if (d.rules.maxRun < 2 || d.rules.maxDay < 2) return `이어서 하는 수업이 있는데 '쉬지 않고 이어서'나 '하루에 많아도'가 1시간입니다. 2시간부터 이어서 할 수 있습니다.`;
+    const no = d.no[t] || [];
+    let can = 0;
+    d.periods.forEach((n, q) => {
+      let day = 0;
+      for (let p = 1; p < n; p++)
+        if (canPair(d, q, p) && no.indexOf(slotKey(q, p)) < 0 && no.indexOf(slotKey(q, p + 1)) < 0) {
+          day++;
+          p++;
+        }
+      can += Math.min(day, Math.floor(d.rules.maxDay / 2));
+    });
+    if (pairs > can) return `이어서 하는 수업이 일주일에 ${pairs}번인데 이어서 할 수 있는 자리는 ${can}번뿐입니다. 못 하는 시간을 풀거나 '이어서' 횟수를 줄여 주세요.`;
+  }
   if (h > room) return `맡은 수업이 ${h}시간인데 수업할 수 있는 시간은 ${room}칸입니다. 못 하는 시간이나 하루 최대를 풀거나 시수를 줄여 주세요.`;
   for (const g of gradesOf(d)) {
     const own = js.filter((j) => j.g === g && !isBlk(j)).reduce((a, j) => a + hoursOfJob(j), 0);
@@ -227,8 +273,10 @@ export function teacherShort(d: ITtDraft, t: string): string | undefined {
 /** 선생님·칸마다 수업. 겹치면 둘 이상 */
 export interface ITtSeat {
   job: ITtJob;
-  /** 반 수업이면 반 */
+  /** 반 수업이면 반(합반이면 첫 반) */
   c?: number;
+  /** 합반이면 함께 하는 반 모두 */
+  cs?: number[];
   b?: string;
 }
 export const jobMap = (d: ITtDraft): { [id: string]: ITtJob } => {
@@ -255,13 +303,23 @@ export function teacherSeats(d: ITtDraft, plan: ITtPlan): { [t: string]: { [slot
     const c = Number(ck.split('-')[1]);
     Object.keys(plan.cells[ck]).forEach((s) => {
       const job = jm[plan.cells[ck][s]];
-      if (job) add(job.t, s, { job, c });
+      if (!job) return;
+      if (!isJoin(job)) return add(job.t, s, { job, c });
+      // 합반은 선생님께 한 수업: 같은 시간의 반을 하나로 모은다
+      const same = ((out[job.t] || {})[s] || []).find((x) => x.job.id === job.id);
+      if (same) same.cs!.push(c);
+      else add(job.t, s, { job, c, cs: [c] });
     });
   });
   d.jobs.forEach((job) => job.blk.forEach((b) => blockSlots(plan, job, b).forEach((s) => add(job.t, s, { job, b }))));
   return out;
 }
-export const seatRoom = (x: ITtSeat): string => (x.b ? (x.job.rooms && x.job.rooms[x.b]) || `${x.job.g}학년` : roomNo(x.job.g, x.c!));
+export const seatRoom = (x: ITtSeat): string => (x.b ? (x.job.rooms && x.job.rooms[x.b]) || `${x.job.g}학년` : x.cs && x.cs.length > 1 ? `${roomNo(x.job.g, x.c!)} 합반` : roomNo(x.job.g, x.c!));
+/** 표에 짧게 쓰는 반: 합반이면 '101·102', 셋부터는 '101 외 2' */
+export const seatShort = (x: ITtSeat): string =>
+  !x.cs || x.cs.length < 2 ? seatRoom(x) : x.cs.length === 2 ? x.cs.map((c) => roomNo(x.job.g, c)).join('·') : `${roomNo(x.job.g, x.c!)} 외 ${x.cs.length - 1}`;
+/** 못 넣은 수업의 반 이름(합반이면 함께 하는 반 모두) */
+export const missName = (j: ITtJob, c: number): string => (isJoin(j) ? `${j.g}학년 ${rangeText(j.cls)}반 합반` : clsName(j.g, c));
 /** 그 학년이 그 칸에 하는 묶음 */
 export function blockAt(plan: ITtPlan, g: number, slot: string): string | undefined {
   const k = Object.keys(plan.blocks).find((x) => Number(x.charAt(0)) === g && plan.blocks[x].indexOf(slot) >= 0);
@@ -321,12 +379,27 @@ export function auditPlan(d: ITtDraft, plan: ITtPlan, only?: { t: string[]; cls:
         if (!j || j.g !== g || j.cls.indexOf(c) < 0) a.cls.push(`${nm}: 시수에 없는 수업`);
         else {
           put[`${j.id}|${c}`] = (put[`${j.id}|${c}`] || 0) + 1;
-          const k = `${j.sub}|${slotOf(s).d}`;
-          day[k] = (day[k] || 0) + 1;
+          if (isJoin(j) && j.cls.some((x) => (plan.cells[clsKey(g, x)] || {})[s] !== j.id)) a.cls.push(`${nm}: 합반이 갈라짐`);
         }
         if (slots.indexOf(s) < 0) a.cls.push(`${nm}: 없는 교시`);
         if (fixedAt(d, g, s)) a.cls.push(`${nm}: ${fixedAt(d, g, s)!.name}과 겹침`);
         if (blockAt(plan, g, s)) a.cls.push(`${nm}: ${blockAt(plan, g, s)} 묶음과 겹침`);
+      });
+      const found: { [id: string]: number } = {};
+      d.periods.forEach((_, q) =>
+        daySessions(d, q, (p) => {
+          const j = jm[cells[slotKey(q, p)]];
+          return j && { key: j.id, paired: pairsOf(j) > 0 };
+        }).forEach((x) => {
+          const k = `${jm[x.key].sub}|${q}`;
+          day[k] = (day[k] || 0) + 1;
+          if (x.n === 2) found[x.key] = (found[x.key] || 0) + 1;
+        })
+      );
+      d.jobs.forEach((j) => {
+        if (j.g !== g || !pairsOf(j) || j.cls.indexOf(c) < 0 || (isJoin(j) && j.cls[0] !== c)) return;
+        const n = Math.min(pairsOf(j), Math.floor((put[`${j.id}|${c}`] || 0) / 2));
+        if ((found[j.id] || 0) < n) a.rule.push(`${clsName(g, c)} ${j.sub} 이어서 ${n}번 가운데 ${found[j.id] || 0}번`);
       });
       if (d.rules.once)
         Object.keys(day).forEach((k) => {
@@ -343,15 +416,26 @@ export function auditPlan(d: ITtDraft, plan: ITtPlan, only?: { t: string[]; cls:
         if (slots.indexOf(s) < 0 || fixedAt(d, g, s)) a.cls.push(`${g}학년 ${x.b} 묶음 ${slotName(s)}: 넣을 수 없는 칸`);
       });
       if (at.length !== x.h) a.count.push(`${g}학년 ${x.b} 묶음 ${at.length}/${x.h}시간`);
+      let two = 0;
+      d.periods.forEach((_, q) => {
+        const l = daySessions(d, q, (p) => (at.indexOf(slotKey(q, p)) >= 0 ? { key: x.b, paired: x.pair > 0 } : undefined));
+        two += l.filter((y) => y.n === 2).length;
+        if (d.rules.once && l.length > blockPerDay(d, x)) a.rule.push(`${g}학년 ${DAYS[q]}요일 ${x.b} 묶음 ${l.length}번`);
+      });
+      if (two < x.pair) a.rule.push(`${g}학년 ${x.b} 묶음 이어서 ${x.pair}번 가운데 ${two}번`);
     });
   });
   (only ? [] : d.jobs).forEach((j) => {
     j.cls.forEach((c) => {
       const miss = plan.miss.filter((m) => m.job === j.id && m.c === c).reduce((x, m) => x + m.n, 0);
       const n = put[`${j.id}|${c}`] || 0;
-      a.placed += n;
-      a.total += j.h;
-      if (n + miss !== j.h) a.count.push(`${clsName(j.g, c)} ${j.sub}(${j.t}) ${n}/${j.h}시간`);
+      // 합반은 선생님 시수처럼 한 번만 세고, 못 넣은 것은 첫 반에 적어 둔다
+      const lead = !isJoin(j) || j.cls[0] === c;
+      if (lead) {
+        a.placed += n;
+        a.total += j.h;
+      }
+      if (n + miss !== j.h && (lead || n !== (put[`${j.id}|${j.cls[0]}`] || 0))) a.count.push(`${clsName(j.g, c)} ${j.sub}(${j.t}) ${n}/${j.h}시간`);
     });
     j.blk.forEach((b) => {
       a.placed += blockSlots(plan, j, b).length;
@@ -366,23 +450,23 @@ export function auditPlan(d: ITtDraft, plan: ITtPlan, only?: { t: string[]; cls:
   );
   return a;
 }
-/** 이 반이 이 과목을 하루에 몇 번까지(일주일 시간이 수업 있는 날보다 많으면 두 번) */
+/** 이 반이 이 과목을 하루에 몇 번까지(이어서 하는 두 시간은 한 번으로 센다. 일주일 횟수가 수업 있는 날보다 많으면 두 번) */
 export function perDay(d: ITtDraft, g: number, c: number, sub: string): number {
-  const h = d.jobs.reduce((a, j) => a + (j.g === g && j.sub === sub && j.cls.indexOf(c) >= 0 ? j.h : 0), 0);
+  const h = d.jobs.reduce((a, j) => a + (j.g === g && j.sub === sub && j.cls.indexOf(c) >= 0 ? j.h - pairsOf(j) : 0), 0);
   const days = d.periods.filter((n) => n > 0).length || 1;
   return Math.max(1, Math.ceil(h / days));
 }
 function roomUse(d: ITtDraft, plan: ITtPlan, r: ITtRoom, s: string, seats: { [t: string]: { [slot: string]: ITtSeat[] } }): number {
   let n = 0;
-  Object.keys(seats).forEach((t) => (seats[t][s] || []).forEach((x) => r.subs.indexOf(x.job.sub) >= 0 && n++));
+  Object.keys(seats).forEach((t) => (seats[t][s] || []).forEach((x) => r.subs.indexOf(x.job.sub) >= 0 && (n += x.cs ? x.cs.length : 1)));
   return n;
 }
 
 /** 시수·조건이 그대로인지 견주는 지문(결과·순서는 뺌) */
 export function draftSum(d: ITtDraft): string {
-  const jobs = d.jobs.map((j) => JSON.stringify([j.id, j.t, j.sub, j.g, j.cls.slice().sort((a, b) => a - b), j.blk.slice().sort(), j.h, j.parts || 0])).sort();
+  const jobs = d.jobs.map((j) => JSON.stringify([j.id, j.t, j.sub, j.g, j.cls.slice().sort((a, b) => a - b), j.blk.slice().sort(), j.h, j.parts || 0, pairsOf(j), isJoin(j)])).sort();
   const no = Object.keys(d.no).filter((t) => d.no[t].length).sort().map((t) => [t, d.no[t].slice().sort()]);
-  const t = JSON.stringify([d.classes, d.periods, jobs, no, d.fixed, d.rooms, d.rules]);
+  const t = JSON.stringify([d.classes, d.periods, d.lunch, jobs, no, d.fixed, d.rooms, d.rules]);
   let a = 0x811c9dc5;
   for (let i = 0; i < t.length; i++) a = Math.imul(a ^ t.charCodeAt(i), 0x01000193) >>> 0;
   return `${t.length}:${a.toString(16)}`;
@@ -396,6 +480,7 @@ export function whyMissed(d: ITtDraft, plan: ITtPlan, m: ITtMiss): string {
   if (load && load.have > load.need) return `이 반 수업이 모두 ${load.have}시간인데 일주일은 ${load.need}칸입니다. 시수를 줄여 주세요.`;
   const short = teacherShort(d, j.t);
   if (short) return short;
+  if (isJoin(j)) return '합반은 함께 하는 반이 모두 비고 선생님도 되는 시간이라야 들어갑니다. 다시 짜거나, 그 반들의 다른 수업을 조금 줄여 보세요.';
   const cells = plan.cells[clsKey(j.g, m.c)] || {};
   const free = openSlots(d, j.g).filter((s) => !cells[s] && !blockAt(plan, j.g, s));
   const seats = teacherSeats(d, plan)[j.t] || {};
@@ -415,7 +500,9 @@ export interface ITtMove {
   why?: string;
   /** 바꾼 뒤의 시간표 */
   plan?: ITtPlan;
-  /** 겹치지 않게 같은 두 시간을 함께 맞바꾸는 다른 반 */
+  /** 옮겨 갈 칸(이어서 하는 수업이면 두 칸) */
+  at?: string[];
+  /** 겹치지 않게(또는 합반이라) 같은 시간을 함께 바꾸는 다른 반 */
   also?: string[];
 }
 /** 고른 칸: 한 반의 칸이거나, 묶음이면 그 학년 전체가 함께 움직인다 */
@@ -434,145 +521,212 @@ function clonePlan(p: ITtPlan): ITtPlan {
   Object.keys(p.blocks).forEach((k) => (blocks[k] = p.blocks[k].slice()));
   return { ...p, edited: (p.edited || 0) + 1, cells, blocks, miss: p.miss.map((m) => ({ ...m })) };
 }
-function swapCell(cells: { [slot: string]: string }, a: string, b: string): void {
-  const x = cells[a];
-  const y = cells[b];
-  if (y) cells[a] = y;
-  else delete cells[a];
-  if (x) cells[b] = x;
-  else delete cells[b];
+/** 칸 → 옮겨 갈 칸 */
+type SlotMap = { [from: string]: string };
+/** 칸들을 map대로 한꺼번에 옮긴다 */
+function shift(cells: { [slot: string]: string }, map: SlotMap): void {
+  const old: { [slot: string]: string } = {};
+  Object.keys(map).forEach((s) => {
+    old[s] = cells[s];
+    delete cells[s];
+  });
+  Object.keys(map).forEach((s) => {
+    if (old[s]) cells[map[s]] = old[s];
+  });
 }
-/** 고른 수업을 to 칸으로 옮긴 결과(그 칸에 있던 수업은 원래 칸으로). 옮길 수 없는 칸이면 undefined */
-export function movePlan(d: ITtDraft, plan: ITtPlan, pick: ITtPick, to: string): ITtPlan | undefined {
-  const { g, c } = pick;
-  if (allSlots(d).indexOf(to) < 0 || fixedAt(d, g, to) || pick.slot === to) return undefined;
-  const p = clonePlan(plan);
-  const mine = (p.cells[clsKey(g, c)] = p.cells[clsKey(g, c)] || {});
-  if (pick.miss) {
-    if (blockAt(plan, g, to)) return undefined;
-    const i = p.miss.findIndex((m) => m.job === pick.miss && m.c === c && m.n > 0);
-    if (i < 0) return undefined;
-    // 그 칸에 수업이 있으면 이 반의 빈 칸으로 옮긴다(빈 칸이 없으면 못 넣음)
-    if (mine[to]) {
-      const seats = teacherSeats(d, plan);
-      const y = jobMap(d)[mine[to]];
-      const free = openSlots(d, g).filter((s) => !mine[s] && !blockAt(plan, g, s));
-      const good = free.find((s) => y && !(seats[y.t] && seats[y.t][s]) && (d.no[y.t] || []).indexOf(s) < 0) || free[0];
-      if (!good) return undefined;
-      swapCell(mine, to, good);
-    }
-    mine[to] = pick.miss;
-    if (p.miss[i].n > 1) p.miss[i].n--;
-    else p.miss.splice(i, 1);
-    return p;
-  }
-  const from = pick.slot!;
-  const b1 = blockAt(plan, g, from);
-  const b2 = blockAt(plan, g, to);
-  if (!b1 && b2) return undefined;
-  if (b1) {
-    // 묶음은 그 학년 모든 반이 함께
-    const move = (b: string | undefined, a: string, z: string): void => {
-      if (b) p.blocks[`${g}${b}`] = p.blocks[`${g}${b}`].map((s) => (s === a ? z : s));
-    };
-    if (b1 === b2) return undefined;
-    move(b1, from, to);
-    move(b2, to, from);
-    for (let k = 1; k <= d.classes[g]; k++) swapCell((p.cells[clsKey(g, k)] = p.cells[clsKey(g, k)] || {}), from, to);
-    return p;
-  }
-  if (!mine[from]) return undefined;
-  swapCell(mine, from, to);
-  return p;
+/** 고른 칸이 이어서 하는 두 시간 가운데 하나면 그 두 칸, 아니면 그 칸만 */
+export function slotsWith(d: ITtDraft, plan: ITtPlan, g: number, c: number, slot: string): string[] {
+  const { d: q, p } = slotOf(slot);
+  const jm = jobMap(d);
+  const cells = plan.cells[clsKey(g, c)] || {};
+  const pairs: { [b: string]: number } = {};
+  blocksOf(d, g).forEach((x) => (pairs[x.b] = x.pair));
+  const l = daySessions(d, q, (n) => {
+    const b = blockAt(plan, g, slotKey(q, n));
+    if (b) return { key: `묶음 ${b}`, paired: pairs[b] > 0 };
+    const j = jm[cells[slotKey(q, n)]];
+    return j && { key: j.id, paired: pairsOf(j) > 0 };
+  });
+  const x = l.find((y) => y.p === p || (y.n === 2 && y.p + 1 === p));
+  return x && x.n === 2 ? [slotKey(q, x.p), slotKey(q, x.p + 1)] : [slot];
 }
-
+/** 고른 칸(들)을 to로 옮기는 방법. 이어서 하는 수업은 두 칸이 함께 가므로 to가 앞이 되는 것과 뒤가 되는 것 두 가지 */
+function targets(d: ITtDraft, from: string[], to: string): string[][] {
+  if (from.length < 2) return [[to]];
+  const { d: q, p } = slotOf(to);
+  return [p, p - 1].filter((n) => canPair(d, q, n)).map((n) => [slotKey(q, n), slotKey(q, n + 1)]);
+}
+function mapOf(from: string[], at: string[]): SlotMap {
+  const map: SlotMap = {};
+  from.forEach((s, i) => (map[s] = at[i]));
+  const back = from.filter((s) => at.indexOf(s) < 0);
+  at.filter((s) => from.indexOf(s) < 0).forEach((s, i) => (map[s] = back[i]));
+  return map;
+}
+type Seats = { [t: string]: { [slot: string]: ITtSeat[] } };
 /** 함께 바꿀 수 있는 반 수(이보다 많으면 너무 크게 바뀜) */
 const CHAIN_MAX = 6;
 /**
- * 한 반의 두 시간을 맞바꾸면 선생님이 겹칠 때, 그 선생님이 가르치는 다른 반도 같은 두 시간을 맞바꿔 겹침을 없앤다.
- * 묶음·정해진 수업·못 하는 시간에 걸리면 undefined
+ * 한 반의 칸들을 map대로 옮긴다. 합반이 걸린 반은 늘 함께 옮긴다.
+ * chain이면 선생님이 겹치게 되는 다른 반도 같은 칸들을 함께 옮겨 겹침을 없앤다(묶음·정해진 수업·못 하는 시간에 걸리거나 너무 많으면 undefined)
  */
-function chainPlan(d: ITtDraft, plan: ITtPlan, pick: ITtPick, to: string, seats: { [t: string]: { [slot: string]: ITtSeat[] } }): { plan: ITtPlan; also: string[] } | undefined {
-  const from = pick.slot!;
+function moveClasses(d: ITtDraft, plan: ITtPlan, start: string, map: SlotMap, seats: Seats, chain: boolean): { plan: ITtPlan; also: string[] } | undefined {
   const jm = jobMap(d);
   const p = clonePlan(plan);
-  const seen = [clsKey(pick.g, pick.c)];
+  const slots = Object.keys(map);
+  const seen = [start];
   for (let i = 0; i < seen.length; i++) {
-    if (i > CHAIN_MAX) return undefined;
+    if (chain && i > CHAIN_MAX) return undefined;
     const g = Number(seen[i].charAt(0));
-    if (fixedAt(d, g, from) || fixedAt(d, g, to) || blockAt(plan, g, from) || blockAt(plan, g, to)) return undefined;
+    if (slots.some((s) => !!fixedAt(d, g, s) || !!blockAt(plan, g, s))) return undefined;
     const cells = (p.cells[seen[i]] = p.cells[seen[i]] || {});
-    for (const [s, z] of [[from, to], [to, from]]) {
+    for (const s of slots) {
       const j = jm[cells[s]];
       if (!j) continue;
-      if ((d.no[j.t] || []).indexOf(z) >= 0) return undefined;
-      for (const x of (seats[j.t] || {})[z] || []) {
+      if (isJoin(j)) j.cls.forEach((c) => seen.indexOf(clsKey(j.g, c)) < 0 && seen.push(clsKey(j.g, c)));
+      if (!chain) continue;
+      if ((d.no[j.t] || []).indexOf(map[s]) >= 0) return undefined;
+      for (const x of (seats[j.t] || {})[map[s]] || []) {
         if (x.b) return undefined;
         const k = clsKey(x.job.g, x.c!);
         if (seen.indexOf(k) < 0) seen.push(k);
       }
     }
-    swapCell(cells, from, to);
+    shift(cells, map);
   }
   return { plan: p, also: seen.slice(1) };
 }
+/** 묶음을 옮긴다: 그 학년 모든 반이 함께 */
+function moveGrade(d: ITtDraft, plan: ITtPlan, g: number, map: SlotMap): ITtPlan | undefined {
+  if (Object.keys(map).some((s) => !!fixedAt(d, g, s))) return undefined;
+  const p = clonePlan(plan);
+  Object.keys(p.blocks).forEach((k) => {
+    if (Number(k.charAt(0)) === g) p.blocks[k] = p.blocks[k].map((s) => map[s] || s);
+  });
+  for (let k = 1; k <= d.classes[g]; k++) shift((p.cells[clsKey(g, k)] = p.cells[clsKey(g, k)] || {}), map);
+  return p;
+}
+/** 못 넣은 수업 한 시간을 to 칸에 넣는다. 그 칸에 있던 수업은 이 반의 빈 칸으로 */
+function putMiss(d: ITtDraft, plan: ITtPlan, pick: ITtPick, to: string): ITtPlan | undefined {
+  const { g, c } = pick;
+  const jm = jobMap(d);
+  const job = jm[pick.miss!];
+  if (!job || blockAt(plan, g, to)) return undefined;
+  const p = clonePlan(plan);
+  const i = p.miss.findIndex((m) => m.job === pick.miss && m.c === c && m.n > 0);
+  if (i < 0) return undefined;
+  const cls = isJoin(job) ? job.cls : [c];
+  const cellsOf = (k: number): { [slot: string]: string } => (p.cells[clsKey(g, k)] = p.cells[clsKey(g, k)] || {});
+  // 합반은 함께 하는 반이 모두 비어 있는 시간에만 넣는다
+  if (cls.length > 1 && cls.some((k) => !!cellsOf(k)[to])) return undefined;
+  const y = jm[cellsOf(cls[0])[to]];
+  if (y) {
+    if (isJoin(y)) return undefined;
+    const mine = cellsOf(c);
+    const seats = teacherSeats(d, plan);
+    const free = openSlots(d, g).filter((s) => !mine[s] && !blockAt(plan, g, s));
+    const good = free.find((s) => !(seats[y.t] && seats[y.t][s]) && (d.no[y.t] || []).indexOf(s) < 0) || free[0];
+    if (!good) return undefined;
+    shift(mine, { [to]: good, [good]: to });
+  }
+  cls.forEach((k) => (cellsOf(k)[to] = pick.miss!));
+  if (p.miss[i].n > 1) p.miss[i].n--;
+  else p.miss.splice(i, 1);
+  return p;
+}
 
 const fresh = (a: string[], b: string[]): string | undefined => b.find((x) => a.indexOf(x) < 0);
-const ruleText = (r: string): string => r.replace(/^(\d)학년 (\d+)반 (\S+)요일 (.+) (\d+)번$/, (_, g, c, q, sub, n) => `${roomNo(Number(g), Number(c))} ${q} ${sub} ${n}번`);
+const ruleText = (r: string): string =>
+  r
+    .replace(/^(\d)학년 (\d+)반 (\S+)요일 (.+) (\d+)번$/, (_, g, c, q, sub, n) => `${roomNo(Number(g), Number(c))} ${q} ${sub} ${n}번`)
+    .replace(/^(\d)학년 (\d+)반 (.+) 이어서 \d+번 가운데 \d+번$/, (_, g, c, sub) => `${roomNo(Number(g), Number(c))} ${sub} 이어서가 끊김`)
+    .replace(/ 이어서 \d+번 가운데 \d+번$/, ' 이어서가 끊김');
 
 /** 옮긴 뒤 새로 생기는 문제로 옮겨도 되는지 가린다. before = 지금 시간표를 모두 검사한 것(여러 칸을 볼 때 한 번만 세게) */
 export function checkMove(d: ITtDraft, plan: ITtPlan, pick: ITtPick, to: string, before?: ITtAudit): ITtMove {
   const { g, c } = pick;
+  if (fixedAt(d, g, to)) return { kind: 'no', why: fixedAt(d, g, to)!.name };
   const mine = pick.miss ? undefined : blockAt(plan, g, pick.slot!);
   const theirs = blockAt(plan, g, to);
-  if (fixedAt(d, g, to)) return { kind: 'no', why: fixedAt(d, g, to)!.name };
   if (!mine && theirs) return { kind: 'no', why: '선택과목 묶음' };
   if (mine && mine === theirs) return { kind: 'no', why: '같은 묶음' };
   const jm = jobMap(d);
-  const cells = plan.cells[clsKey(g, c)] || {};
-  const x = jm[pick.miss || cells[pick.slot!]];
-  const y = jm[cells[to]];
-  if (!mine && !pick.miss && x && y && x.t === y.t && x.sub === y.sub) return { kind: 'no', why: '같은 수업' };
-  const next = movePlan(d, plan, pick, to);
-  if (!next) return { kind: 'no', why: pick.miss ? '이 반에 빈 칸이 없음' : '옮길 수 없음' };
   const was = before || auditPlan(d, plan);
   const seats = teacherSeats(d, plan);
-  const look = (p: ITtPlan, cls: string[]): ITtAudit => {
+  /** 옮긴 뒤를 검사한다: 옮긴 칸의 선생님과 반만 */
+  const look = (p: ITtPlan, cls: string[], slots: string[]): ITtAudit => {
     const t: string[] = [];
     const add = (id: string | undefined): void => {
       if (id && jm[id] && t.indexOf(jm[id].t) < 0) t.push(jm[id].t);
     };
-    cls.forEach((k) => (pick.miss ? Object.keys(p.cells[k] || {}) : [pick.slot!, to]).forEach((s) => add((p.cells[k] || {})[s])));
-    if (mine || theirs) d.jobs.forEach((j) => j.g === g && (j.blk.indexOf(mine || '') >= 0 || j.blk.indexOf(theirs || '') >= 0) && add(j.id));
+    cls.forEach((k) => slots.forEach((s) => add((p.cells[k] || {})[s])));
+    if (mine) d.jobs.forEach((j) => j.g === g && slots.some((s) => j.blk.indexOf(blockAt(p, g, s) || '') >= 0) && add(j.id));
     return auditPlan(d, p, { t, cls });
   };
-  const all = Array.from({ length: d.classes[g] }, (_, i) => clsKey(g, i + 1));
-  const rate = (p: ITtPlan, a: ITtAudit, also?: string[]): ITtMove => {
+  const bad = (a: ITtAudit): string | undefined => fresh(was.clash, a.clash) || fresh(was.no, a.no) || fresh(was.cls, a.cls);
+  const rate = (p: ITtPlan, a: ITtAudit, at: string[], also?: string[]): ITtMove => {
     const rule = fresh(was.rule, a.rule);
-    return rule ? { kind: 'warn', why: ruleText(rule), plan: p, also } : { kind: 'ok', plan: p, also };
+    return rule ? { kind: 'warn', why: ruleText(rule), plan: p, at, also } : { kind: 'ok', plan: p, at, also };
   };
-  const now = look(next, mine ? all : [clsKey(g, c)]);
-  const clash = fresh(was.clash, now.clash);
-  const no = fresh(was.no, now.no);
-  const cls = fresh(was.cls, now.cls);
-  if (!clash && !no && !cls) return rate(next, now);
-  if (clash && !no && !cls && !mine && !pick.miss) {
-    const chain = chainPlan(d, plan, pick, to, seats);
-    if (chain) {
-      const a = look(chain.plan, [clsKey(g, c)].concat(chain.also));
-      if (!fresh(was.clash, a.clash) && !fresh(was.no, a.no) && !fresh(was.cls, a.cls)) return rate(chain.plan, a, chain.also);
+  const whyNot = (a: ITtAudit, cls: string[] = []): string => {
+    const clash = fresh(was.clash, a.clash);
+    if (clash) {
+      // 이미 있던 수업의 자리(옮긴 반이 아닌 곳)를 알려 준다
+      const m = /^(.+) \S+ \d+교시: (.+)$/.exec(clash);
+      const own = mine ? [] : cls.map((k) => roomNo(Number(k.split('-')[0]), Number(k.split('-')[1])));
+      const room = m && m[2].split(', ').find((r) => own.indexOf(r.split(' ')[0]) < 0);
+      return m ? `${m[1]} ${room} 수업` : '선생님 겹침';
+    }
+    const no = fresh(was.no, a.no);
+    return no ? `${no.replace(/ \S+ \d+교시$/, '')} 못 하는 시간` : '넣을 수 없는 칸';
+  };
+  if (pick.miss) {
+    const next = putMiss(d, plan, pick, to);
+    if (!next) return { kind: 'no', why: jm[pick.miss] && isJoin(jm[pick.miss]) ? '함께 하는 반이 비어 있지 않음' : '이 반에 빈 칸이 없음' };
+    const ks = isJoin(jm[pick.miss]) ? jm[pick.miss].cls.map((k) => clsKey(g, k)) : [clsKey(g, c)];
+    const a = look(next, ks, allSlots(d));
+    return bad(a) ? { kind: 'no', why: whyNot(a, ks) } : rate(next, a, [to]);
+  }
+  const from = slotsWith(d, plan, g, c, pick.slot!);
+  if (from.indexOf(to) >= 0) return { kind: 'no', why: '같은 수업' };
+  const cells = plan.cells[clsKey(g, c)] || {};
+  let no: ITtMove = { kind: 'no', why: from.length > 1 ? '이어서 할 자리가 아님' : '옮길 수 없음' };
+  let warn: ITtMove | undefined;
+  for (const at of targets(d, from, to)) {
+    const map = mapOf(from, at);
+    const slots = Object.keys(map);
+    if (mine) {
+      const next = moveGrade(d, plan, g, map);
+      if (!next) continue;
+      const a = look(next, Array.from({ length: d.classes[g] }, (_, i) => clsKey(g, i + 1)), slots);
+      const m: ITtMove = bad(a) ? { kind: 'no', why: whyNot(a) } : rate(next, a, at);
+      if (m.kind === 'ok') return m;
+      if (m.kind === 'warn') warn = warn || m;
+      else no = m;
+      continue;
+    }
+    if (at.every((s, i) => !!cells[s] && cells[s] === cells[from[i]])) {
+      no = { kind: 'no', why: '같은 수업' };
+      continue;
+    }
+    for (const chain of [false, true]) {
+      const r = moveClasses(d, plan, clsKey(g, c), map, seats, chain);
+      if (!r) continue;
+      const a = look(r.plan, [clsKey(g, c)].concat(r.also), slots);
+      if (bad(a)) {
+        if (!chain) no = { kind: 'no', why: whyNot(a, [clsKey(g, c)].concat(r.also)) };
+        continue;
+      }
+      const m = rate(r.plan, a, at, r.also);
+      if (m.kind === 'ok') return m;
+      warn = warn || m;
+      break;
     }
   }
-  if (clash) {
-    // 이미 있던 수업의 자리(옮긴 반이 아닌 곳)를 알려 준다
-    const m = /^(.+) \S+ \d+교시: (.+)$/.exec(clash);
-    const own = mine ? '' : roomNo(g, c);
-    const room = m && m[2].split(', ').find((r) => r !== own);
-    return { kind: 'no', why: m ? `${m[1]} ${room} 수업` : '선생님 겹침' };
-  }
-  if (no) return { kind: 'no', why: `${no.replace(/ \S+ \d+교시$/, '')} 못 하는 시간` };
-  return { kind: 'no', why: '넣을 수 없는 칸' };
+  return warn || no;
 }
+/** 고른 수업을 to 칸으로 옮긴 결과(그 칸에 있던 수업은 원래 칸으로). 겹치거나 옮길 수 없으면 undefined */
+export const movePlan = (d: ITtDraft, plan: ITtPlan, pick: ITtPick, to: string): ITtPlan | undefined => checkMove(d, plan, pick, to).plan;
 
 // ---------------------------------------------------------------- 지금 쓰는 시간표에서 채우기
 
@@ -598,8 +752,8 @@ export function draftFromSchedule(s: ISchedule, keep?: Pick<ITtDraft, 'no' | 'ru
     d.classes[x.g] = Math.max(d.classes[x.g] || 0, x.c);
     x.slots.forEach((q) => (d.periods[q.day] = Math.max(d.periods[q.day], q.period)));
   });
-  /** 반 수업: 선생님|학년|과목 → 반 → 시간 */
-  const own: { [k: string]: { [c: number]: number } } = {};
+  /** 반 수업: 선생님|학년|과목 → 반 → 칸들 */
+  const own: { [k: string]: { [c: number]: string[] } } = {};
   /** 학년|묶음 → 칸들 */
   const blk: { [k: string]: string[] } = {};
   const blkAt: { [k: string]: boolean } = {};
@@ -628,9 +782,9 @@ export function draftFromSchedule(s: ISchedule, keep?: Pick<ITtDraft, 'no' | 'ru
         if (names.length && names.indexOf(t) < 0 && unknown.indexOf(t) < 0) unknown.push(t);
         const k = `${t}|${x.g}|${parts.subject}`;
         const o = (own[k] = own[k] || {});
-        o[x.c] = (o[x.c] || 0) + 1;
+        (o[x.c] = o[x.c] || []).push(at);
         const w = `${t}|${at}`;
-        (two[w] = two[w] || []).push(clsName(x.g, x.c));
+        (two[w] = two[w] || []).push(k);
       });
     });
   });
@@ -647,19 +801,48 @@ export function draftFromSchedule(s: ISchedule, keep?: Pick<ITtDraft, 'no' | 'ru
     if (f) f.grades.push(Number(g));
     else d.fixed.push({ name, day, period: p, grades: [Number(g)] });
   });
-  const both = Object.keys(two).filter((k) => two[k].length > 1);
-  if (both.length) {
-    const who = both.map((k) => k.split('|')[0]).filter((t, i, l) => l.indexOf(t) === i);
-    notes.push(`${who.slice(0, 5).join(', ')} 선생님은 두 반을 함께 가르치는 시간이 있습니다(합반). 합반은 아직 따로 세니 시수를 확인해 주세요.`);
-  }
   if (unknown.length) notes.push(`교사 시간표에 없는 이름이 있습니다: ${unknown.slice(0, 5).join(', ')}${unknown.length > 5 ? ` 외 ${unknown.length - 5}명` : ''}`);
-  // 선생님·과목이 같고 시간이 같은 반은 한 줄로
+  /** 칸들 가운데 이어서 하는 두 시간이 몇 번인지 */
+  const pairIn = (at: string[]): number =>
+    d.periods.reduce((a, _, q) => a + daySessions(d, q, (p) => (at.indexOf(slotKey(q, p)) >= 0 ? { key: 'x', paired: true } : undefined)).filter((x) => x.n === 2).length, 0);
+  const joined: string[] = [];
+  let paired = 0;
+  const mixed: string[] = [];
+  // 선생님·과목이 같고 시간이 같은 반은 한 줄로. 늘 같은 시간에 하는 반들은 합반으로 묶는다
   Object.keys(own).forEach((k) => {
     const [t, g, sub] = k.split('|');
-    const byH: { [h: number]: number[] } = {};
-    Object.keys(own[k]).forEach((c) => (byH[own[k][Number(c)]] = byH[own[k][Number(c)]] || []).push(Number(c)));
-    Object.keys(byH).forEach((h) => d.jobs.push({ id: newJobId(), t, sub, g: Number(g), cls: byH[Number(h)].sort((a, b) => a - b), blk: [], h: Number(h) }));
+    const bySlots: { [at: string]: number[] } = {};
+    Object.keys(own[k]).forEach((c) => {
+      const at = own[k][Number(c)].slice().sort(bySlot).join(' ');
+      (bySlots[at] = bySlots[at] || []).push(Number(c));
+    });
+    const line: { [hp: string]: number[] } = {};
+    Object.keys(bySlots).forEach((at) => {
+      const l = at.split(' ');
+      const pair = pairIn(l);
+      const cls = bySlots[at].sort((a, b) => a - b);
+      if (pair) paired++;
+      if (cls.length > 1) {
+        joined.push(`${t}(${g}학년 ${rangeText(cls)}반 ${sub})`);
+        d.jobs.push({ id: newJobId(), t, sub, g: Number(g), cls, blk: [], h: l.length, ...(pair ? { pair } : {}), join: true });
+      } else (line[`${l.length}|${pair}`] = line[`${l.length}|${pair}`] || []).push(cls[0]);
+    });
+    Object.keys(line).forEach((hp) => {
+      const [h, pair] = hp.split('|').map(Number);
+      d.jobs.push({ id: newJobId(), t, sub, g: Number(g), cls: line[hp].sort((a, b) => a - b), blk: [], h, ...(pair ? { pair } : {}) });
+    });
   });
+  // 같은 시간에 두 곳인데 합반으로 묶이지 않은 것(과목·학년이 다르거나 일부 시간만 함께)
+  Object.keys(two).forEach((w) => {
+    if (two[w].length < 2) return;
+    const [t] = w.split('|');
+    const same = two[w].every((k) => k === two[w][0]);
+    const at = w.split('|')[1];
+    const groups = same ? d.jobs.filter((j) => j.t === t && `${j.t}|${j.g}|${j.sub}` === two[w][0]).filter((j) => (own[two[w][0]][j.cls[0]] || []).indexOf(at) >= 0 && isJoin(j)) : [];
+    if (!(same && groups.length === 1 && groups[0].cls.length === two[w].length) && mixed.indexOf(t) < 0) mixed.push(t);
+  });
+  if (joined.length) notes.push(`합반으로 보여 묶었습니다: ${joined.slice(0, 5).join(', ')}${joined.length > 5 ? ` 외 ${joined.length - 5}개` : ''}. 아니면 시수의 '고치기'에서 합반을 끄세요.`);
+  if (mixed.length) notes.push(`${mixed.slice(0, 5).join(', ')} 선생님은 같은 시간에 두 곳에 적힌 때가 있는데 늘 함께 하는 반이 아니라 묶지 않았습니다. 시수를 확인해 주세요.`);
   // 묶음 수업은 교사 시간표에서(강의실·과목)
   Object.keys(blk).forEach((k) => blk[k].sort(bySlot));
   const bj: { [k: string]: { [b: string]: { at: number[]; room: string } } } = {};
@@ -700,6 +883,14 @@ export function draftFromSchedule(s: ISchedule, keep?: Pick<ITtDraft, 'no' | 'ru
       d.jobs.push(j);
     });
   });
+  Object.keys(blk).forEach((k) => {
+    const [g, b] = k.split('|');
+    const pair = pairIn(blk[k]);
+    if (!pair) return;
+    paired++;
+    d.jobs.forEach((j) => j.g === Number(g) && j.blk.indexOf(b) >= 0 && (j.pair = Math.min(pair, Math.floor(j.h / 2))));
+  });
+  if (paired) notes.push("지금 시간표에서 두 시간 이어서 하는 수업은 '이어서'로 표시했습니다. 새 학기에 따로 해도 되면 시수의 '고치기'에서 끄세요.");
   const empty = Object.keys(blk).filter((k) => !d.jobs.some((j) => j.g === Number(k.split('|')[0]) && j.blk.indexOf(k.split('|')[1]) >= 0));
   if (empty.length) notes.push(`${empty.map((k) => k.replace('|', '학년 ')).join(', ')} 묶음은 맡은 선생님을 찾지 못했습니다.`);
   // 체육: 지금 가장 많이 겹치는 반 수를 기본으로
@@ -714,7 +905,6 @@ export function draftFromSchedule(s: ISchedule, keep?: Pick<ITtDraft, 'no' | 'ru
     })
   );
   if (subs.length) d.rooms.push({ name: '체육', subs: subs.sort(), max: Math.max(1, ...Object.keys(pe).map((k) => pe[k])) });
-  // 지금 시간표가 이미 넘는 규칙은 그만큼 풀어 둔다(처음부터 못 짜는 조건이 되지 않게)
   d.rules = { ...DEFAULT_RULES, ...(keep ? keep.rules : {}) };
   if (keep) {
     const ts = teachersOf(d);
@@ -733,7 +923,7 @@ export function readDraft(x: unknown): ITtDraft | undefined {
   if (!d || typeof d !== 'object' || !Array.isArray(d.jobs) || !Array.isArray(d.periods) || !d.classes) return undefined;
   const e = emptyDraft();
   const jobs = d.jobs.filter((j) => j && typeof j.t === 'string' && Array.isArray(j.cls) && Array.isArray(j.blk) && j.h > 0);
-  return { ...e, ...d, v: 1, jobs, no: d.no || {}, fixed: Array.isArray(d.fixed) ? d.fixed : [], rooms: Array.isArray(d.rooms) ? d.rooms : [], rules: { ...e.rules, ...(d.rules || {}) } };
+  return { ...e, ...d, v: 1, lunch: d.lunch > 0 ? d.lunch : e.lunch, jobs, no: d.no || {}, fixed: Array.isArray(d.fixed) ? d.fixed : [], rooms: Array.isArray(d.rooms) ? d.rooms : [], rules: { ...e.rules, ...(d.rules || {}) } };
 }
 
 /** [1,2,3,5] → '1~3, 5' */

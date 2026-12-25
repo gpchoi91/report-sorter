@@ -1,7 +1,7 @@
 import * as React from 'react';
 import css from './TtMake.module.scss';
 import { DAYS } from '../services/schedule';
-import { ITtDraft, ITtPlan, allSlots, auditPlan, blockAt, clsKey, clsName, draftSum, fixedAt, gradesOf, jobMap, precheck, roomNo, seatRoom, slotOf, teacherSeats, teachersOf, whyMissed } from '../services/ttMake';
+import { ITtDraft, ITtPlan, allSlots, auditPlan, blockAt, clsKey, clsName, draftSum, fixedAt, gradesOf, isJoin, jobMap, precheck, roomNo, missName, seatShort, slotOf, slotsWith, teacherSeats, teachersOf, whyMissed } from '../services/ttMake';
 import { IWeekCell, Seg, Week } from './TtParts';
 
 type View = 'tAll' | 'cAll' | 't' | 'c';
@@ -12,13 +12,14 @@ export interface ITtRunning {
 }
 
 /** 반 하나의 칸 */
-export function classCellView(d: ITtDraft, plan: ITtPlan, g: number, c: number, s: string): IWeekCell & { t?: string } {
+export function classCellView(d: ITtDraft, plan: ITtPlan, g: number, c: number, s: string): IWeekCell & { t?: string; tag?: string } {
   const f = fixedAt(d, g, s);
   if (f) return { tone: css.wOff, body: f.name };
   const b = blockAt(plan, g, s);
   if (b) return { tone: css.wBlk, body: <><b>선택 {b}</b><span>{g}학년 함께</span></> };
   const j = jobMap(d)[(plan.cells[clsKey(g, c)] || {})[s]];
-  return j ? { body: <><b>{j.sub}</b><span>{j.t}</span></>, t: j.t } : { body: <span>빈 시간</span> };
+  const tag = j ? [isJoin(j) ? '합반' : '', slotsWith(d, plan, g, c, s).length > 1 ? '이어서' : ''].filter((x) => !!x).join(' · ') : '';
+  return j ? { body: <><b>{j.sub}</b><span>{j.t}</span></>, t: j.t, tag } : { body: <span>빈 시간</span> };
 }
 
 export function AllTable(props: { draft: ITtDraft; plan: ITtPlan; by: 't' | 'c' }): React.ReactElement {
@@ -63,10 +64,10 @@ export function AllTable(props: { draft: ITtDraft; plan: ITtPlan; by: 't' | 'c' 
                       const no = (draft.no[t] || []).indexOf(s) >= 0;
                       const fix = !x && gs.length > 0 && gs.every((g) => !!fixedAt(draft, g, s));
                       return (
-                        <td key={s} className={`${edge(s)} ${x && x.b ? css.tBlk : no ? css.tNo : fix ? css.tFix : ''}`} title={x && x.b ? `${x.job.g}학년 선택 ${x.b}` : undefined}>
+                        <td key={s} className={`${edge(s)} ${x && x.b ? css.tBlk : no ? css.tNo : fix ? css.tFix : ''}`} title={x && x.b ? `${x.job.g}학년 선택 ${x.b}` : x && x.cs ? missName(x.job, x.c!) : undefined}>
                           {x ? (
                             <>
-                              <b>{seatRoom(x)}</b>
+                              <b>{seatShort(x)}</b>
                               {x.job.sub}
                             </>
                           ) : no ? (
@@ -123,7 +124,7 @@ export function TeacherWeek(props: { draft: ITtDraft; plan: ITtPlan; t: string; 
           tone: `${x && x.b ? css.wBlk : no && !x ? css.wNo : ''} ${props.mark === s ? css.wPick : ''}`,
           body: x ? (
             <>
-              <b>{seatRoom(x)}</b>
+              <b>{props.small && x.cs && x.cs.length > 1 ? `${roomNo(x.job.g, x.c!)}+` : seatShort(x)}</b>
               {!props.small && <span>{x.b ? `${x.job.sub} (${x.b})` : x.job.sub}</span>}
             </>
           ) : no ? (
@@ -257,7 +258,7 @@ export function TtPlanStep(props: {
                     <div key={`${m.job}|${m.c}`} className={css.line} style={{ marginTop: 10 }}>
                       <span style={{ flex: 1, minWidth: 220 }}>
                         <b>
-                          {clsName(jm[m.job].g, m.c)} {jm[m.job].sub}
+                          {missName(jm[m.job], m.c)} {jm[m.job].sub}
                         </b>{' '}
                         {jm[m.job].t} 선생님 {m.n > 1 ? `${m.n}시간` : ''}
                         <br />
