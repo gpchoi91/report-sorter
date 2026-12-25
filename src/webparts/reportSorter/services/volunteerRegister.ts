@@ -231,6 +231,11 @@ const sizeCell = (tc: string, row: number, span: number, h: number): string =>
     .replace(/(<hp:cellSz width="\d+" height=")\d+/, (_, a: string) => a + h);
 /** 학생 줄의 칸 폭(양식에서 읽는다) */
 const cellWidth = (tc: string): number => Number((/<hp:cellSz width="(\d+)"/.exec(tc) || ['', '0'])[1]) - 282;
+/** 확인란: 한 줄로 칸 가운데(사용자 요청 2026-12-25). 이름이 길어 줄이 나뉠 것 같으면 사이를 좁힌다 */
+const signLine = (teacher: string, width: number): string => {
+  const t = (a: number, b: number): string => `지도교사 성명${' '.repeat(a)}${teacher}${' '.repeat(b)}(인)`;
+  return linesIn(t(9, 6), width) > 1 ? t(2, 1) : t(9, 6);
+};
 const EACH_ROW = [5, 6, 8];
 /** 맨 아래 확인란과 맞닿는 줄의 테두리(양식 header의 borderFill: 아래가 두 줄) */
 const lastBorder = (c: number): string => (c === 0 ? '10' : c === 10 ? '11' : '14');
@@ -246,7 +251,7 @@ export function fillClassXml(form: string, o: IRegInput): string {
   const places = joinNames(uniq(all.map((a) => a.place.trim().replace(/^\((학교|개인)\)\s*/, '')).filter((x) => x)), 88000);
   const names = joinNames(uniq(all.map((a) => a.name.trim())), 88000);
   const top: { [row: number]: { [col: number]: string } } = {
-    0: { 7: `${o.grade}(학년)    ${o.cls}(반)` },
+    0: { 7: `${o.grade}학년    ${o.cls}반` },
     1: { 5: all.length ? `${dots(all[0].from)} ~ ${dots(last[last.length - 1])}` : `${o.year}.    .    . ~            .    .    .` },
     2: { 5: places },
     3: { 5: names }
@@ -307,7 +312,7 @@ export function fillClassXml(form: string, o: IRegInput): string {
   });
   const count = 7 + out.length;
   const foot = trs[7].replace(CELL, (tc) => {
-    const t = colOf(tc) === 5 ? setCell(tc, ['', `지도교사 성명         ${o.teacher}      (인)  `]) : tc;
+    const t = colOf(tc) === 5 ? setCell(tc, [signLine(o.teacher, cellWidth(tc))]) : tc;
     return sizeCell(t, count - 1, 1, heightOf(trs[7]));
   });
   sum += heightOf(trs[7]);

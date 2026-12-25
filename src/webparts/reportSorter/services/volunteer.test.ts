@@ -375,13 +375,13 @@ describe('봉사활동: 관리대장 두 번째 양식(반 전체를 한 표에)
     expect(f.xml).toContain('rowCnt="11"');
     expect((f.xml.match(/<hp:tr>/g) || []).length).toBe(11);
     expect(tiled(f.cells, 11)).toBe(true);
-    expect([at(0, 7), at(1, 5), at(2, 5), at(3, 5)]).toEqual([['1(학년)    4(반)'], ['2026. 3. 9. ~ 2026. 12. 23.'], ['새솔도서관, 대진고등학교'], ['도서관, 헌혈, 이음독서']]);
+    expect([at(0, 7), at(1, 5), at(2, 5), at(3, 5)]).toEqual([['1학년    4반'], ['2026. 3. 9. ~ 2026. 12. 23.'], ['새솔도서관, 대진고등학교'], ['도서관, 헌혈, 이음독서']]);
     expect([0, 1, 2, 3, 4, 5, 6, 8, 9, 10].map((c) => at(6, c)!.join('/'))).toEqual(['1', '4', '1', '강이루', '참가', '도서관', '3/9', '3시간', '', '']);
     expect([0, 1, 2, 3, 4, 5, 6, 8, 9, 10].map((c) => at(7, c)!.join('/'))).toEqual(['1', '4', '2', '고아람', '', '', '', '', '', '']);
     expect([0, 1, 2, 3, 4, 5, 6, 8, 9, 10].map((c) => at(8, c)!.join('/'))).toEqual(['1', '4', '7', '차은&lt;호&gt;', '참가', '헌혈', '6/16, 9/8', '8시간', '', '누적/16시간']);
     expect([5, 6, 8].map((c) => at(9, c)!.join('/'))).toEqual(['이음독서', '10/21~12/23', '8시간']);
     expect(at(9, 3)).toBeUndefined();
-    expect(at(10, 5)![1]).toMatch(/^지도교사 성명 +민하늬 +\(인\)/);
+    expect(at(10, 5)).toEqual(['지도교사 성명         민하늬      (인)']);
     // 합친 칸의 높이 = 줄 높이의 합
     const span = f.cells.filter((x) => x.r === 8 && x.c === 3)[0];
     expect([span.rs, span.h]).toEqual([2, f.cells.filter((x) => x.c === 5 && (x.r === 8 || x.r === 9)).reduce((a, x) => a + x.h, 0)]);
@@ -422,6 +422,11 @@ describe('봉사활동: 관리대장 두 번째 양식(반 전체를 한 표에)
     expect(tiled(f.cells, 6 + 41 + 1)).toBe(true);
     const total = Number(/<hp:sz width="\d+" widthRelTo="ABSOLUTE" height="(\d+)"/.exec(f.xml)![1]);
     expect(total).toBe(Array.from({ length: 48 }, (_, r) => Math.min(...f.cells.filter((x) => x.r === r && x.rs === 1).map((x) => x.h))).reduce((a, b) => a + b, 0));
+  });
+  it('확인란은 이름이 길어도 한 줄: 사이를 좁힌다', async () => {
+    const sign = async (teacher: string): Promise<string[]> => (await open2([{ num: 1, name: '강이루', acts: [] }], teacher)).cells.slice(-1)[0].t;
+    expect(await sign('남궁가람빛나')).toEqual(['지도교사 성명         남궁가람빛나      (인)']);
+    expect(await sign('남궁가람빛나, 선우하늘바다누리')).toEqual(['지도교사 성명  남궁가람빛나, 선우하늘바다누리 (인)']);
   });
   it('봉사가 하나도 없으면 빈 양식, 학생이 없으면 막는다', async () => {
     const f = await open2([{ num: 1, name: '강이루', acts: [] }]);
