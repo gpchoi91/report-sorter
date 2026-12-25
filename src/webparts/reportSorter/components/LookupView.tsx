@@ -28,6 +28,7 @@ import { PhotoCell, PhotoContext, StudentAvatar, usePhotoColumn, usePhotoCtx } f
 import { GroupChatButtons, GroupChatNote, TeamAddButton } from './CourseTeamTools';
 import { noStudentTeamIds } from '../services/teamMembers';
 import { ClubTab } from './LookupClubs';
+import { LookupPassword, useMyPwGrants } from './LookupPassword';
 import { readClubs } from '../services/myClassStore';
 import { rosterYearFor, studentClubRoster } from '../services/clubRoster';
 import { IClubGroup, clubGroups, clubText, clubsOfStudent } from '../services/clubView';
@@ -61,7 +62,7 @@ interface IProps {
   config?: IAppConfig;
 }
 
-type Tab = 'student' | 'class' | 'course' | 'club' | 'grid' | 'status' | 'overview' | 'homeroom';
+type Tab = 'student' | 'class' | 'course' | 'club' | 'grid' | 'status' | 'overview' | 'password' | 'homeroom';
 
 /**
  * 블록 색: [라이트 글자색, 다크 글자색, 바탕·테두리에 쓰는 원래 색].
@@ -162,7 +163,9 @@ export function LookupView(props: IProps): React.ReactElement {
   const myName = me.name;
 
   // 동아리 탭은 파일을 읽을 수 있을 때만(미리보기·시험처럼 graph가 없으면 숨김)
-  const showTabs = { club: !!props.graph && !!props.config };
+  // 학생 비밀번호 변경 탭은 권한을 받은 선생님께만(받은 기간에만)
+  const pwGrants = useMyPwGrants(props.graph, data);
+  const showTabs = { club: !!props.graph && !!props.config, password: !!pwGrants.length };
   const firstTab = useFirstTab('lookup', showTabs) as Tab;
   const [tab, setTab] = React.useState<Tab>(firstTab);
   const [msg, setMsg] = React.useState<string | undefined>();
@@ -279,7 +282,7 @@ export function LookupView(props: IProps): React.ReactElement {
         selected={tab}
         onSelect={(k) => setTab(k as Tab)}
         show={showTabs}
-        icons={{ student: 'Search', class: 'Group', course: 'BulletedList', club: 'People', grid: 'Table', status: 'BarChartVertical', overview: 'ViewDashboard', homeroom: 'ContactList' }}
+        icons={{ student: 'Search', class: 'Group', course: 'BulletedList', club: 'People', grid: 'Table', status: 'BarChartVertical', overview: 'ViewDashboard', password: 'Permissions', homeroom: 'ContactList' }}
         overflow
       />
 
@@ -360,6 +363,7 @@ export function LookupView(props: IProps): React.ReactElement {
         {tab === 'grid' && <GridTab tt={tt} grade={oGrade} setGrade={setOGrade} openCourse={openCourse} openClass={openClass} />}
         {tab === 'status' && <StatusTab tt={tt} grade={oGrade} setGrade={setOGrade} openCourse={openCourse} openClass={openClass} />}
         {tab === 'overview' && <OverviewTab tt={tt} grade={oGrade} setGrade={setOGrade} openCourse={openCourse} openClass={openClass} />}
+        {tab === 'password' && pwGrants.length > 0 && props.graph && <LookupPassword graph={props.graph} data={data} grants={pwGrants} />}
         {tab === 'homeroom' && <HomeroomTab data={data} tt={tt} openClass={openClass} copy={copy} />}
       </div>
       {copyEl}

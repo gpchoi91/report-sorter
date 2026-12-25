@@ -135,7 +135,8 @@ describe('새 학년도 체크리스트 목록', () => {
     for (const p of newYearParts()) expect(YEAR_STEPS.some((s) => s.go && s.go.part === p)).toBe(true);
   });
   it('관리 탭을 더하면 체크리스트에 넣거나 여기(새 학년도에 할 일 없음)에 적는다', () => {
-    const noYearlyWork = ['texts', 'tabs', 'polls', 'log', 'yearList'];
+    // pwGrants: 임시 권한은 3월 1일을 넘길 수 없어(schoolYearEnd) 새 학년도에 저절로 비어 있음
+    const noYearlyWork = ['texts', 'tabs', 'polls', 'log', 'yearList', 'pwGrants'];
     const used = YEAR_STEPS.map((s) => s.go && s.go.tab).filter((t): t is string => !!t);
     for (const t of ADMIN_TABS) if (noYearlyWork.indexOf(t) < 0) expect(used).toContain(t);
   });

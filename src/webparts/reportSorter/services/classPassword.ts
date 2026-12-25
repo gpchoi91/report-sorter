@@ -82,7 +82,9 @@ export async function resetPasswords(
   password: string,
   force: boolean,
   onStep?: (done: number, total: number) => void,
-  pool: number = 3
+  pool: number = 3,
+  /** 실패 까닭 글(받은 권한으로 바꿀 때는 담임용 안내와 다름) */
+  errorText: (e: unknown) => string = resetErrorText
 ): Promise<IResetResult[]> {
   const out: IResetResult[] = new Array(list.length);
   let i = 0;
@@ -96,7 +98,7 @@ export async function resetPasswords(
         await graph.call('PATCH', `/users/${encodeURIComponent(s.email)}`, { passwordProfile: { password, forceChangePasswordNextSignIn: force } }, undefined, PASSWORD_SCOPES);
         out[k] = { email: s.email, name: s.name, ok: true };
       } catch (e) {
-        out[k] = { email: s.email, name: s.name, ok: false, error: (e as { status?: number }).status === 0 ? String((e as Error).message) : resetErrorText(e) };
+        out[k] = { email: s.email, name: s.name, ok: false, error: (e as { status?: number }).status === 0 ? String((e as Error).message) : errorText(e) };
       }
       done++;
       if (onStep) onStep(done, list.length);

@@ -77,6 +77,7 @@ import { isoDate, shortStamp } from '../services/dates';
 import {
   FEATURE_INTROS,
   FEATURE_TABS,
+  tabDefs,
   GUIDES,
   GuideWho,
   IGuideDef,
@@ -133,6 +134,7 @@ import { AdminAccounts } from './AdminAccounts';
 import { AdminGraphRunner, useAuWantAutoSync } from './AdminGraphRunner';
 import { IRunnerMark, ITaskConfig, RUNNER_MARK_FILE, TASK_FILE, cleanRunnerMark, cleanTaskConfig, oldRunnerText, personWho, runnerDowngradeText } from '../services/graphRunner';
 import { AdminAcademic } from './AdminAcademic';
+import { AdminPwGrants } from './AdminPwGrants';
 import { AdminStudentAccounts } from './AdminStudentAccounts';
 import { clearScheduleCache } from '../services/scheduleSource';
 import { FEATURE_NAME } from '../services/featureLabels';
@@ -173,7 +175,7 @@ interface IProps {
   onOpenDept?: (id: string) => void;
 }
 
-type Tab = 'people' | 'features' | 'texts' | 'tabs' | 'teachers' | 'dutyPool' | 'subjects' | 'deptSpaces' | 'homonyms' | 'polls' | 'files' | 'yearList' | 'newYear' | 'mailRunner' | 'runnerTasks' | 'academic' | 'auto' | 'log' | 'home' | 'check';
+type Tab = 'people' | 'features' | 'texts' | 'tabs' | 'teachers' | 'dutyPool' | 'subjects' | 'deptSpaces' | 'homonyms' | 'pwGrants' | 'polls' | 'files' | 'yearList' | 'newYear' | 'mailRunner' | 'runnerTasks' | 'academic' | 'auto' | 'log' | 'home' | 'check';
 
 /**
  * '새 학년도·학생 자료' 안 갈래 key. 갈래를 더하면 여기에도 key를 넣는다
@@ -258,7 +260,7 @@ export function AdminView(props: IProps): React.ReactElement {
           if (k !== tab) setNyPart(undefined);
           setTab(k as Tab);
         }}
-        icons={{ people: 'People', features: 'Switch', texts: 'Edit', tabs: 'Tab', teachers: 'Group', dutyPool: 'Contact', subjects: 'BulletedTreeList', deptSpaces: 'Org', homonyms: 'ContactLink', polls: 'BarChartVertical', files: 'Link', yearList: 'CheckList', newYear: 'Education', runnerTasks: 'Robot', academic: 'Calendar', auto: 'Ringer', log: 'History', home: 'Megaphone', check: 'Health' }}
+        icons={{ people: 'People', features: 'Switch', texts: 'Edit', tabs: 'Tab', teachers: 'Group', dutyPool: 'Contact', subjects: 'BulletedTreeList', deptSpaces: 'Org', homonyms: 'ContactLink', pwGrants: 'Permissions', polls: 'BarChartVertical', files: 'Link', yearList: 'CheckList', newYear: 'Education', runnerTasks: 'Robot', academic: 'Calendar', auto: 'Ringer', log: 'History', home: 'Megaphone', check: 'Health' }}
         wrap
       />
       <div className={styles.lookupBody}>
@@ -271,6 +273,7 @@ export function AdminView(props: IProps): React.ReactElement {
         {tab === 'subjects' && <SubjectsTab {...props} />}
         {tab === 'deptSpaces' && <DeptSpacesTab {...props} />}
         {tab === 'homonyms' && <HomonymsTab {...props} />}
+        {tab === 'pwGrants' && <AdminPwGrants graph={props.graph} data={props.data} config={props.config} appName={props.appName} appLink={props.appLink} />}
         {tab === 'polls' && <PollView graph={props.graph} data={props.data} config={props.config} appLink={props.appLink} allMode />}
         {tab === 'files' && <FilesTab {...props} />}
         {tab === 'yearList' && (
@@ -280,7 +283,7 @@ export function AdminView(props: IProps): React.ReactElement {
             config={props.config}
             appName={props.appName}
             appLink={props.appLink}
-            tabs={FEATURE_TABS.admin.map((t) => t.key)}
+            tabs={tabDefs('admin').map((t) => t.key)}
             parts={NEW_YEAR_PARTS}
             canOpen={props.canOpen}
             onOpenFeature={props.onOpenFeature}
@@ -916,7 +919,7 @@ function TabOrderTab(props: IProps): React.ReactElement {
   const [tabs, setTabs] = React.useState(init);
   const [save, st] = useSaver(props);
   const subSections = (props.subFeatures || []).map((f) => ({ key: f.key, icon: f.icon, title: `${f.title}(${f.parent} 안)` }));
-  const sections = [...props.features, ...subSections, { key: 'admin', icon: '⚙️', title: '관리' }].filter((f) => !!FEATURE_TABS[f.key] && FEATURE_TABS[f.key].length > 1);
+  const sections = [...props.features, ...subSections, { key: 'admin', icon: '⚙️', title: '관리' }].filter((f) => tabDefs(f.key).length > 1);
   const [sel, setSel] = React.useState(sections.length ? sections[0].key : '');
   const cur = sections.find((f) => f.key === sel) || sections[0];
 
@@ -979,7 +982,7 @@ function TabOrderTab(props: IProps): React.ReactElement {
 }
 
 function TabsEditor(p: { feature: string; list: { key: string; name: string }[]; onChange: (list: { key: string; name: string }[]) => void }): React.ReactElement {
-  const defs = FEATURE_TABS[p.feature] || [];
+  const defs = tabDefs(p.feature);
   const def = (k: string): ITabDef => defs.find((d) => d.key === k) || { key: k, name: k };
   const ds = useDragSort();
   const moveTo = (a: number, b: number): void => p.onChange(reorder(p.list, a, b));

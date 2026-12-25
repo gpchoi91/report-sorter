@@ -6,7 +6,7 @@
  *
  * 다루는 문법만(그 밖은 바로 오류를 던져 잘못 해석한 채 통과하지 않게): function(형식 붙은 매개변수), if/elseif/else, try/catch,
  * foreach, return(,$배열 포함), = / +=, ;·줄바꿈, @(…), @{ 이름 = 값; … }, '글'(''), 숫자, $null/$true/$false, $script:이름, $_(catch 안),
- * .속성·.'글 속성'·.$변수 속성, [색인], 속성·색인에 넣기, .Trim()/.ToLower()/.ToUpper(), .ContainsKey()/.Contains()(표),
+ * .속성·.'글 속성'·.$변수 속성, [색인], 속성·색인에 넣기, 속성에 더하기(+=), .Trim()/.ToLower()/.ToUpper(), .ContainsKey()/.Contains()(표),
  * [regex]::Match/IsMatch(.Success·.Groups[n].Value), [DateTime]::UtcNow/Parse(…).ToUniversalTime()와 두 시각 빼기(.TotalDays),
  * [string] 바꾸기, -is [string], -not -and -or -eq -ne -ge -gt -lt -le -match -notmatch -contains -notcontains, + -, 명령 모양 부르기(이름 인자 인자).
  * PowerShell처럼: 함수 결과는 내보낸 것들(0개 = $null, 1개 = 그 값, 여럿 = 배열), @()는 늘 배열, 글 비교·-match·-contains는 대소문자를 가리지 않음,
@@ -284,6 +284,11 @@ class Parser {
       if (this.peek().t === '=' && (target.k === 'index' || target.k === 'member')) {
         this.next();
         return { k: target.k === 'index' ? 'setIndex' : 'setMember', target, e: this.pipeline() };
+      }
+      // $res.failed += … (속성에 더하기)
+      if (this.peek().t === '+=' && target.k === 'member') {
+        this.next();
+        return { k: 'setMember', target, add: true, e: this.pipeline() };
       }
       this.p = save;
     }
@@ -703,7 +708,9 @@ export class PsMini {
         const o = collapse(this.ev(s.target.o, local)) as Record<string, unknown>;
         if (!o || typeof o !== 'object' || Array.isArray(o) || o instanceof PsDate) throw new Error('속성에 쓸 수 없음');
         const name = this.memberName(s.target, local);
-        o[keyOf(o, name) || name] = collapse(this.ev(s.e, local));
+        const at = keyOf(o, name) || name;
+        const val = collapse(this.ev(s.e, local));
+        o[at] = s.add ? this.plus(o[at], val) : val;
         return;
       }
       case 'setIndex': {

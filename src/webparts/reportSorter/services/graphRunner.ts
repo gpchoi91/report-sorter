@@ -551,17 +551,17 @@ export function scheduleBody(k: TaskKey, s: ITaskSched, now: Date, timeZone: str
   };
 }
 
-const arm = <T>(d: IRunnerDeps, method: string, url: string, body?: unknown, headers?: Record<string, string>, raw?: boolean): Promise<T> =>
+export const arm = <T>(d: IRunnerDeps, method: string, url: string, body?: unknown, headers?: Record<string, string>, raw?: boolean): Promise<T> =>
   d.call<T>(method, url, body, headers, ['https://management.azure.com/user_impersonation'], raw);
 
-interface IJobSchedule {
+export interface IJobSchedule {
   properties?: { jobScheduleId?: string; schedule?: { name?: string }; runbook?: { name?: string }; parameters?: { [k: string]: string } };
 }
 interface ISchedule {
   properties?: { description?: string; isEnabled?: boolean; nextRun?: string; frequency?: string };
 }
 
-async function listJobSchedules(d: IRunnerDeps, c: IRunnerConfig): Promise<IJobSchedule[]> {
+export async function listJobSchedules(d: IRunnerDeps, c: IRunnerConfig): Promise<IJobSchedule[]> {
   const out: IJobSchedule[] = [];
   let url: string | undefined = `${armBase(c)}/jobSchedules?api-version=${AUTOMATION_API}`;
   for (let i = 0; url && i < 20; i++) {

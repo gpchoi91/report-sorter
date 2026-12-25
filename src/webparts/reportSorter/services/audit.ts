@@ -48,10 +48,10 @@ export function initAudit(graph: Graph, loc: IStoreLocation, by: string, email: 
 const monthKey = (d: Date): string => isoMonth(d);
 
 /** 파일 이름의 계정 부분 */
-const fileKey = (email: string): string => email.toLowerCase().replace(/[\\/:*?"<>|#%]/g, '_');
+export const auditFileKey = (email: string): string => email.toLowerCase().replace(/[\\/:*?"<>|#%]/g, '_');
 
 function fileOf(email: string, d: Date): string {
-  return `${AUDIT_FOLDER}/${monthKey(d)}/${fileKey(email)}.json`;
+  return `${AUDIT_FOLDER}/${monthKey(d)}/${auditFileKey(email)}.json`;
 }
 
 let failures = 0;
@@ -104,12 +104,12 @@ export function auditTamperSigns(owner: string, versions: IAuditVersion[], entri
   const others: string[] = [];
   vs.forEach((v) => {
     const by = v.lastModifiedBy && v.lastModifiedBy.user;
-    const mail = by && by.email ? fileKey(by.email) : '';
+    const mail = by && by.email ? auditFileKey(by.email) : '';
     // 메일이 비어 있는 판은 판정하지 않는다(관리 전용 계정 등)
     if (mail && mail !== owner && others.indexOf(mail) < 0) others.push(mail);
   });
   if (others.length) out.push(`다른 계정(${others.join(', ')})이 고친 버전이 있습니다`);
-  const strange = entries.filter((e) => e && e.email && fileKey(e.email) !== owner).length;
+  const strange = entries.filter((e) => e && e.email && auditFileKey(e.email) !== owner).length;
   if (strange) out.push(`파일 계정과 다른 계정의 줄이 ${strange}개 있습니다`);
   return out;
 }

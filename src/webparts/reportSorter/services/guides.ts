@@ -3,6 +3,7 @@
  * 글 속 **글자**는 굵게 보인다.
  */
 import { HELPER_AGENT_NOTE } from './helperAgent';
+import { pwGrantOpen } from './pwGrant';
 
 /** all = 모두, managers = 관리자·담당자만, managerOnly = 담당자만, admin = 관리자만(예전 값) */
 export type GuideWho = 'all' | 'managers' | 'managerOnly' | 'admin';
@@ -528,6 +529,8 @@ export interface ITabDef {
   note?: string;
   /** 나중에 더한 탭: 관리자가 저장한 순서에 없으면 이 탭 바로 뒤에 넣는다 */
   after?: string;
+  /** 아직 열지 않은 기능의 탭: false면 어디에도 없는 탭처럼 다룬다 */
+  open?: () => boolean;
 }
 
 /** 기능마다 탭 기본 이름·순서. 화면 코드는 key로 탭을 찾으므로 key는 바꾸면 안 된다 */
@@ -559,6 +562,7 @@ export const FEATURE_TABS: { [feature: string]: ITabDef[] } = {
     { key: 'grid', name: '이동반 편성표' },
     { key: 'status', name: '분반 현황' },
     { key: 'overview', name: '한눈에 보기' },
+    { key: 'password', name: '학생 비밀번호 변경', note: '권한을 받은 선생님께만, 받은 기간에만 보임(관리 › 학생 비밀번호 권한)', after: 'overview', open: pwGrantOpen },
     { key: 'homeroom', name: '담임 명단' }
   ],
   schedule: [
@@ -625,6 +629,7 @@ export const FEATURE_TABS: { [feature: string]: ITabDef[] } = {
     { key: 'dutyPool', name: '지도 당번 선생님' },
     { key: 'subjects', name: '교과·부서 묶음' },
     { key: 'homonyms', name: '같은 이름 선생님' },
+    { key: 'pwGrants', name: '학생 비밀번호 권한', after: 'homonyms', open: pwGrantOpen },
     // 2.1.0: 부서별 편의 기능(부서 공간) 켜기·끄기·인원·부서 관리자
     { key: 'deptSpaces', name: '부서 공간', after: 'homonyms' },
     { key: 'polls', name: '모든 투표' },
@@ -641,9 +646,12 @@ export const FEATURE_TABS: { [feature: string]: ITabDef[] } = {
   ]
 };
 
+/** 기능의 탭 목록(아직 열지 않은 탭은 뺌). 화면은 FEATURE_TABS를 바로 쓰지 말고 이것을 쓴다 */
+export const tabDefs = (feature: string): ITabDef[] => (FEATURE_TABS[feature] || []).filter((d) => !d.open || d.open());
+
 /** 관리자가 정한 순서·이름을 얹은 탭 목록(모르는 key는 버리고, 빠진 탭은 기본 순서대로 뒤에) */
 export function featureTabs(feature: string, texts?: ITexts): { key: string; name: string }[] {
-  const defs = FEATURE_TABS[feature] || [];
+  const defs = tabDefs(feature);
   const t = (texts && texts.tabs && texts.tabs[feature]) || {};
   const order = (t.order || []).filter((k, i, a) => defs.some((d) => d.key === k) && a.indexOf(k) === i);
   // 저장한 순서에 없는 탭은 뒤에 붙인다. 나중에 더한 탭(after)은 정해 둔 탭 바로 뒤에(예: 회람 확인은 1:1 대화 뒤)
@@ -663,12 +671,12 @@ export function featureTabs(feature: string, texts?: ITexts): { key: string; nam
 /** 처음 열릴 탭 = 보이는 탭 중 맨 앞 */
 export function firstTab(feature: string, texts?: ITexts, show?: { [key: string]: boolean }): string {
   const list = featureTabs(feature, texts).filter((t) => !show || show[t.key] !== false);
-  return list.length ? list[0].key : (FEATURE_TABS[feature] || [{ key: '' }])[0].key;
+  return list.length ? list[0].key : (tabDefs(feature)[0] || { key: '' }).key;
 }
 
 /** 설명 고치기 화면의 탭 목록 → 저장할 값(기본과 같으면 undefined) */
 export function diffTabs(feature: string, draft: { key: string; name: string }[]): ITabText | undefined {
-  const defs = FEATURE_TABS[feature] || [];
+  const defs = tabDefs(feature);
   const out: ITabText = {};
   const order = draft.map((t) => t.key);
   if (order.join() !== defs.map((d) => d.key).join()) out.order = order;
