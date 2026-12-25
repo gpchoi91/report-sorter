@@ -76,14 +76,10 @@ export interface IPhotoItem {
   name: string;
   /** 크게 볼 때 쓰는 원본 형식 */
   type: string;
-  /** Graph가 만든 미리 보기 주소(잠깐 쓰는 주소, 화면 밖으로 내보내지 않음). 없으면 원본으로 대신 */
-  thumbs?: { small?: string; medium?: string };
 }
 
-/** 폴더 목록 한 줄(미리 보기 주소 포함) */
-export interface IPhotoListItem extends Pick<IDriveItem, 'id' | 'name' | 'folder'> {
-  thumbnails?: { small?: { url?: string }; medium?: { url?: string } }[];
-}
+/** 폴더 목록 한 줄 */
+export type IPhotoListItem = Pick<IDriveItem, 'id' | 'name' | 'folder'>;
 
 /** 학번(또는 '학번_이름') → 사진 파일 */
 export type PhotoIndex = { [key: string]: IPhotoItem };
@@ -117,11 +113,7 @@ export function mapPhotos(items: IPhotoListItem[]): PhotoIndex {
     const ext = extOf(name);
     const prev = out[sid];
     if (prev && EXT_RANK[extOf(prev.name)] <= EXT_RANK[ext]) return;
-    const t = (it.thumbnails || [])[0];
-    const url = (v?: { url?: string }): string | undefined => (v && typeof v.url === 'string' && /^https:\/\//.test(v.url) ? v.url : undefined);
-    const small = url(t && t.small);
-    const medium = url(t && t.medium);
-    out[sid] = { id: it.id, name, type: ext === 'png' ? 'image/png' : 'image/jpeg', ...(small || medium ? { thumbs: { ...(small ? { small } : {}), ...(medium ? { medium } : {}) } } : {}) };
+    out[sid] = { id: it.id, name, type: ext === 'png' ? 'image/png' : 'image/jpeg' };
   });
   // 이름을 붙인 파일이 있는 학번은 이름 없는 파일을 빼서, 이름이 맞을 때만 사진이 보이게 한다
   named.forEach((names, id) => {
@@ -157,33 +149,53 @@ export function photoSetOf(driveId: string, year: number, index: PhotoIndex | un
   return index && Object.keys(index).length ? { driveId, year, index, ...(ver !== undefined ? { ver } : {}) } : undefined;
 }
 
-/** 사진 목록을 기억하는 시간(새로 올린 사진이 너무 늦지 않게 보이도록 짧게). 미리 보기 주소도 이 시간쯤 지나면 쓸 수 없다 */
+/** 사진 목록을 기억하는 시간(새로 올린 사진이 너무 늦지 않게 보이도록 짧게) */
 export const PHOTO_LIST_TTL = 10 * 60000;
-/** 미리 보기 주소가 실패해 목록을 다시 읽는 것은 목록을 읽어 본 지 이만큼 지났을 때만(방금 읽은 목록이면 주소가 낡은 것이 아님) */
+/** 일시 오류로 앞 목록을 그대로 쓸 때, 이만큼 지난 뒤 다시 읽는다 */
 export const PHOTO_REFRESH_GAP = 60000;
 /** 작은 사진(표·카드)을 기억하는 개수 상한 */
 const THUMB_MAX = 400;
+/** 작은 사진을 한꺼번에 받는 수(한 반을 열어도 요청이 몰리지 않게) */
+const THUMB_AT_ONCE = 6;
 
 interface IListEntry {
   p: Promise<PhotoIndex>;
   /** 기억 시간을 세는 때(ms). 읽기 시작한 때, 일시 오류로 앞 목록을 그대로 쓰면 PHOTO_REFRESH_GAP 뒤 다시 읽게 앞당긴 때 */
   at: number;
-  /** 마지막으로 읽어 본 때(ms). 미리 보기 주소가 실패했을 때 다시 읽을지는 이 때로 정한다 */
-  tried: number;
-  /** 미리 보기 주소가 실패해 다시 읽기로 한 목록 */
-  stale?: boolean;
-  /** 다시 읽기로 한 때 */
-  staleAt?: number;
 }
 
 const listCache = new Map<string, IListEntry>();
 const thumbCache = new Map<string, Promise<Blob | undefined>>();
 const staleListeners = new Set<(driveId: string, year: number) => void>();
 
+/** 작은 사진 받기 차례. noThumbs: 미리 보기 요청 꼴을 서버가 받지 않음(400) → 이 세션에는 더 묻지 않고 원본으로 */
+const line: { busy: number; waiting: (() => void)[]; noThumbs: boolean; bad: number } = { busy: 0, waiting: [], noThumbs: false, bad: 0 };
+/** 미리 보기 주소로 받은 결과. 세 번 잇달아 받지 못하면(학교 망·브라우저가 막음) 이 세션에는 더 묻지 않는다 */
+const thumbGot = (ok: boolean): void => {
+  line.bad = ok ? 0 : line.bad + 1;
+  if (line.bad >= 3) line.noThumbs = true;
+};
+const leave = (): void => {
+  const next = line.waiting.shift();
+  if (next) next();
+  else line.busy--;
+};
+async function inLine<T>(what: () => Promise<T>): Promise<T> {
+  if (line.busy < THUMB_AT_ONCE) line.busy++;
+  else await new Promise<void>((resolve) => line.waiting.push(resolve));
+  try {
+    return await what();
+  } finally {
+    leave();
+  }
+}
+
 /** 시험용: 기억해 둔 목록·사진을 모두 잊는다 */
 export function clearPhotoCache(): void {
   listCache.clear();
   thumbCache.clear();
+  line.noThumbs = false;
+  line.bad = 0;
 }
 
 /**
@@ -192,7 +204,7 @@ export function clearPhotoCache(): void {
  */
 const lasting = (e: unknown): boolean => isStatus(e, 404) || isStatus(e, 403) || isStatus(e, 410);
 
-/** 그 드라이브의 작은 사진을 잊는다(목록을 새로 읽었을 때: 바뀐 사진·새 미리 보기 주소가 보이게) */
+/** 그 드라이브의 작은 사진을 잊는다(목록을 새로 읽었을 때: 바뀐 사진이 보이게) */
 const dropThumbs = (driveId: string): void => {
   Array.from(thumbCache.keys())
     .filter((k) => k.indexOf(`${driveId}|`) === 0)
@@ -214,13 +226,13 @@ export function photoListChanged(driveId: string, year: number): void {
   });
 }
 
-/** 이 학년도 사진 목록을 다시 읽어야 하는가(읽은 적 없음·기억 시간 지남·미리 보기 주소 실패로 다시 읽기로 함) */
+/** 이 학년도 사진 목록을 다시 읽어야 하는가(읽은 적 없음·기억 시간 지남) */
 export function photoListExpired(driveId: string, year: number, now: number = Date.now()): boolean {
   const e = listCache.get(listKey(driveId, year));
-  return !e || !!e.stale || now - e.at >= PHOTO_LIST_TTL;
+  return !e || now - e.at >= PHOTO_LIST_TTL;
 }
 
-/** 목록을 다시 읽기로 했을 때 알림 받기(화면의 사진 자료가 그 드라이브·학년도 목록을 다시 부른다). 돌려준 함수로 그만 받는다 */
+/** 사진이 바뀌어 목록을 잊었을 때 알림 받기(화면의 사진 자료가 그 드라이브·학년도 목록을 다시 부른다). 돌려준 함수로 그만 받는다 */
 export function onPhotoListStale(fn: (driveId: string, year: number) => void): () => void {
   staleListeners.add(fn);
   return () => {
@@ -229,29 +241,11 @@ export function onPhotoListStale(fn: (driveId: string, year: number) => void): (
 }
 
 /**
- * 미리 보기 주소가 실패했을 때: 그 학년도 목록을 마지막으로 읽어 본 지 PHOTO_REFRESH_GAP이 지났으면 그 목록만 한 번 다시 읽게 한다
- * (같은 드라이브의 다른 학년도 목록은 건드리지 않는다).
- * 'refresh' 지금 다시 읽기로 함, 'pending' 이미 다시 읽는 중, 'no' 목록이 새것이거나 다시 읽기가 오래 일어나지 않음(원본으로 대신)
+ * 폴더 목록 요청. 미리 보기(thumbnails)를 함께 펼치지($expand) 않는다: SharePoint에서는 되지 않는 요청이다(2026-12-25 운영에서 오류 400).
+ * https://learn.microsoft.com/graph/api/driveitem-list-thumbnails 의 'OneDrive for Business and SharePoint' 참고.
+ * 미리 보기는 화면에 보일 때 사진마다 따로 묻는다(loadThumb)
  */
-export function askPhotoListRefresh(driveId: string, year: number, now: number = Date.now()): 'refresh' | 'pending' | 'no' {
-  const e = listCache.get(listKey(driveId, year));
-  if (!e) return 'no';
-  // 다시 읽기로 했는데 GAP이 지나도록 아무도 읽지 않았으면 기다리지 않고 원본으로 대신한다
-  if (e.stale) return now - (e.staleAt || 0) < PHOTO_REFRESH_GAP ? 'pending' : 'no';
-  if (now - e.tried < PHOTO_REFRESH_GAP) return 'no';
-  e.stale = true;
-  e.staleAt = now;
-  staleListeners.forEach((fn) => {
-    try {
-      fn(driveId, year);
-    } catch {
-      /* 알림 하나가 실패해도 나머지는 받는다 */
-    }
-  });
-  return 'refresh';
-}
-
-const PHOTO_FIELDS = 'children?$top=200&$select=id,name,file,folder&$expand=thumbnails(select=small,medium)';
+const PHOTO_FIELDS = 'children?$top=200&$select=id,name,file,folder';
 
 /** 학년도 폴더의 파일 목록 그대로(관리 화면용: 기억하지 않고, 오류를 그대로 던진다). 폴더가 없으면 빈 목록 */
 export async function loadPhotoItems(graph: Pick<Graph, 'call' | 'getItemByPath'>, driveId: string, year: number): Promise<IPhotoListItem[]> {
@@ -270,7 +264,7 @@ export function loadPhotoIndex(graph: Pick<Graph, 'call' | 'getItemByPath'>, dri
   const path = photoYearPath(year);
   const key = listKey(driveId, year);
   const hit = listCache.get(key);
-  if (hit && !hit.stale && now - hit.at < PHOTO_LIST_TTL) return hit.p;
+  if (hit && now - hit.at < PHOTO_LIST_TTL) return hit.p;
   const prev = hit ? hit.p : undefined;
   // 이 읽기의 약속(아래 catch가 지금 기억한 목록이 이 읽기의 것인지 본다)
   const self: { p?: Promise<PhotoIndex> } = {};
@@ -283,7 +277,6 @@ export function loadPhotoIndex(graph: Pick<Graph, 'call' | 'getItemByPath'>, dri
       const exact = !!folder && (folder.name === undefined || String(folder.name).trim() === String(year));
       let index: PhotoIndex = {};
       if (folder && folder.folder && exact && folder.folder.childCount) {
-        // 미리 보기 주소도 목록과 함께 한 번에 받는다(학생마다 따로 묻지 않음)
         const r = await getAllPages<IPhotoListItem>(graph, `/drives/${driveId}/items/${folder.id}/${PHOTO_FIELDS}`);
         index = mapPhotos(r.value);
       }
@@ -298,7 +291,7 @@ export function loadPhotoIndex(graph: Pick<Graph, 'call' | 'getItemByPath'>, dri
       if (prev) {
         // 일시 오류: 같은 학년도의 앞 목록을 그대로 쓰고(작은 사진도 그대로), PHOTO_REFRESH_GAP 뒤 다시 읽는다
         const kept = await prev.catch((): PhotoIndex => ({}));
-        if (cur && self.p && cur.p === self.p) listCache.set(key, { p: self.p, at: now - PHOTO_LIST_TTL + PHOTO_REFRESH_GAP, tried: now });
+        if (cur && self.p && cur.p === self.p) listCache.set(key, { p: self.p, at: now - PHOTO_LIST_TTL + PHOTO_REFRESH_GAP });
         return kept;
       }
       if (cur && self.p && cur.p === self.p) listCache.delete(key);
@@ -306,7 +299,7 @@ export function loadPhotoIndex(graph: Pick<Graph, 'call' | 'getItemByPath'>, dri
     }
   })();
   self.p = p;
-  listCache.set(key, { p, at: now, tried: now });
+  listCache.set(key, { p, at: now });
   return p;
 }
 
@@ -380,14 +373,27 @@ export function msAccountMatchesRows(rows: IAccountRow[] | undefined, ms?: numbe
 
 export type ThumbSize = 'small' | 'medium';
 
+/** 이 사진의 미리 보기 주소(잠깐 쓰는 주소, 화면 밖으로 내보내지 않음). 없으면 undefined */
+async function thumbUrl(graph: Pick<Graph, 'call'>, driveId: string, itemId: string, size: ThumbSize): Promise<string | undefined> {
+  if (line.noThumbs) return undefined;
+  try {
+    const r = await graph.call<{ value?: { small?: { url?: string }; medium?: { url?: string } }[] }>('GET', `/drives/${driveId}/items/${itemId}/thumbnails`);
+    const t = ((r && r.value) || [])[0] || {};
+    const url = [t[size], t.medium, t.small].map((v) => v && v.url).filter((v) => typeof v === 'string' && /^https:\/\//.test(v))[0];
+    return url;
+  } catch (e) {
+    if (isStatus(e, 400)) line.noThumbs = true;
+    return undefined;
+  }
+}
+
 /**
- * 표·카드용 작은 사진(Graph 미리 보기, 목록과 함께 받은 주소). 같은 사진은 한 번만 받는다.
- * - 미리 보기 주소가 실패하면(주소 기한이 지남) 그 학년도 목록을 한 번 다시 읽게 하고 undefined(새 목록의 주소로 다시 받는다).
- * - 목록이 방금 읽은 것이거나 미리 보기가 없으면(방금 올린 파일) 원본으로 대신한다. 원본은 크니 받는 동안만 같이 쓰고 기억하지 않는다.
+ * 표·카드용 작은 사진(Graph 미리 보기). 화면에 보이는 사진만 THUMB_AT_ONCE개씩 받고, 같은 사진은 한 번만 받는다.
+ * 미리 보기가 없거나(방금 올린 파일) 받지 못하면 원본으로 대신한다. 원본은 크니 받는 동안만 같이 쓰고 기억하지 않는다.
  * 그래도 받지 못하면 undefined(빈 칸)
  */
-export function loadThumb(graph: Pick<Graph, 'call'>, photos: Pick<IPhotoSet, 'driveId' | 'year'>, item: IPhotoItem, size: ThumbSize): Promise<Blob | undefined> {
-  const { driveId, year } = photos;
+export function loadThumb(graph: Pick<Graph, 'call'>, photos: Pick<IPhotoSet, 'driveId'>, item: IPhotoItem, size: ThumbSize): Promise<Blob | undefined> {
+  const { driveId } = photos;
   const key = `${driveId}|${item.id}|${size}`;
   const hit = thumbCache.get(key);
   if (hit) return hit;
@@ -396,23 +402,23 @@ export function loadThumb(graph: Pick<Graph, 'call'>, photos: Pick<IPhotoSet, 'd
   const forget = (): void => {
     if (box.mine && thumbCache.get(key) === box.mine) thumbCache.delete(key);
   };
-  const p: Promise<Blob | undefined> = (async (): Promise<Blob | undefined> => {
-    const url = item.thumbs && (item.thumbs[size] || item.thumbs.medium || item.thumbs.small);
+  const p: Promise<Blob | undefined> = inLine(async (): Promise<Blob | undefined> => {
+    const url = await thumbUrl(graph, driveId, item.id, size);
     if (url) {
       try {
         // 미리 보기 주소는 Graph가 준 짧은 시간용 주소라 토큰 없이 받는다
         const res = await fetch(url);
         if (res.ok) {
           const b = await res.blob();
-          if (b.size) return b;
+          if (b.size) {
+            thumbGot(true);
+            return b;
+          }
         }
       } catch {
         /* 아래로 */
       }
-      if (askPhotoListRefresh(driveId, year) !== 'no') {
-        forget();
-        return undefined;
-      }
+      thumbGot(false);
     }
     try {
       const full = await loadFull(graph, driveId, item);
@@ -422,7 +428,7 @@ export function loadThumb(graph: Pick<Graph, 'call'>, photos: Pick<IPhotoSet, 'd
       forget();
       return undefined;
     }
-  })();
+  });
   if (thumbCache.size >= THUMB_MAX) {
     const first = thumbCache.keys().next();
     if (!first.done) thumbCache.delete(first.value);

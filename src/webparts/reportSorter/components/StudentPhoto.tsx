@@ -24,7 +24,7 @@ import {
 /**
  * 학생 사진(읽기 전용). 사진이 하나도 없으면 undefined를 돌려주어 화면에 사진 칸·안내가 전혀 생기지 않게 한다.
  * 학년도 폴더 목록은 기억 시간(PHOTO_LIST_TTL) 동안 한 번 읽는다(studentPhotos.loadPhotoIndex).
- * 기억 시간이 지난 뒤 창으로 돌아오거나, 미리 보기 주소가 실패하면 목록을 다시 읽는다(미리 보기 주소는 기한이 있다)
+ * 기억 시간이 지난 뒤 창으로 돌아오거나, 사진을 올리거나 지우면 목록을 다시 읽는다
  */
 export function usePhotoSet(graph: Graph | undefined, data: IAppData): IPhotoSet | undefined {
   // 학년도를 확실히 알 때만(바꾸기 기록·수강 학년도 칸·MS 계정 앞자리) 사진을 읽는다
@@ -136,16 +136,16 @@ export function PhotoThumb(props: {
     let live = true;
     if (!visible) return undefined;
     const owner = item.id;
-    loadThumb(graph, { driveId: photos.driveId, year: photos.year }, item, size)
+    loadThumb(graph, { driveId: photos.driveId }, item, size)
       .then((b) => {
-        // 미리 보기 주소가 낡아 목록을 다시 읽는 중이면 undefined: 지금 사진은 그대로 두고 새 주소로 다시 받는다
+        // 받지 못했으면 undefined: 지금 사진은 그대로 둔다
         if (live && b) setHeld({ owner, blob: b });
       })
       .catch(() => undefined);
     return () => {
       live = false;
     };
-    // photos.ver: 미리 보기 주소가 낡아 다시 읽은 목록이 일시 오류로 같은 항목을 돌려줘도 한 번 다시 받는다(빈 칸으로 남지 않게)
+    // photos.ver: 목록을 다시 읽었는데 같은 항목이 와도 한 번 다시 받는다(앞에서 받지 못한 사진이 빈 칸으로 남지 않게)
   }, [visible, graph, photos.driveId, photos.year, photos.ver, item, size]);
   const blob = ownedBlob(held, item.id);
   const url = useObjectUrl(blob);

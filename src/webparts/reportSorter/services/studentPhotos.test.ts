@@ -6,10 +6,8 @@ import {
   PHOTO_FOLDER,
   PHOTO_LIST_TTL,
   PHOTO_REFRESH_GAP,
-  askPhotoListRefresh,
   classPhotoColumn,
   clearPhotoCache,
-  onPhotoListStale,
   ownedBlob,
   photoColumnFor,
   photoFor,
@@ -19,6 +17,7 @@ import {
   thumbCacheSize,
   loadFull,
   loadPhotoIndex,
+  loadPhotoItems,
   loadThumb,
   mapPhotos,
   photoFolderName,
@@ -32,6 +31,7 @@ import {
   msAccountMatchesRows,
   showPhotoColumn
 } from './studentPhotos';
+import { badGraphUrl, checkGraphUrl, childPage } from './graphRule.testkit';
 import { APP_ROOT_FOLDER, DATA_FOLDER } from './config';
 import { setAppEnv } from './env';
 import { courseListHead } from './accountCells';
@@ -210,7 +210,7 @@ describe('학생을 바꾸면 앞 학생 사진이 보이지 않는다', () => {
 });
 
 /** 지어낸 Graph: 부른 주소를 적어 두고, 정한 응답을 돌려준다 */
-function fakeGraph(opt: { folder?: unknown; folderErr?: number; kids?: unknown[]; kidsErr?: number; }): {
+function fakeGraph(opt: { folder?: unknown; folderErr?: number; kids?: unknown[]; kidsErr?: number; thumbs?: unknown; thumbErr?: number }): {
   calls: string[];
   g: never;
 } {
@@ -227,7 +227,12 @@ function fakeGraph(opt: { folder?: unknown; folderErr?: number; kids?: unknown[]
       calls.push(`${m} ${u}`);
       if (/\/children/.test(u)) {
         if (opt.kidsErr) throw fail(opt.kidsErr);
-        return { value: opt.kids || [] };
+        return childPage(u, opt.kids || []);
+      }
+      checkGraphUrl(u);
+      if (/\/thumbnails$/.test(u)) {
+        if (opt.thumbErr) throw fail(opt.thumbErr);
+        return { value: opt.thumbs ? [opt.thumbs] : [] };
       }
       if (/\/content$/.test(u)) return TINY;
       throw fail(404);
@@ -260,8 +265,35 @@ describe('사진 목록 읽기', () => {
     expect(b).toBe(a);
     expect(f.calls.filter((c) => /children/.test(c)).length).toBe(1);
     expect(f.calls[0]).toBe(`GET path ${APP_ROOT_FOLDER}/02. 학생 사진/2026`);
-    // 미리 보기 주소도 목록과 함께 한 번에
-    expect(f.calls[1]).toMatch(/\/drives\/D\/items\/F\/children\?.*\$expand=thumbnails/);
+    // SharePoint가 받는 꼴로만 묻는다(미리 보기를 펼치지 않음)
+    expect(f.calls[1]).toBe('GET /drives/D/items/F/children?$top=200&$select=id,name,file,folder');
+  });
+  it('200장이 넘으면 다음 쪽까지 모두 읽는다(관리 화면 목록도 같음)', async () => {
+    const kids = Array.from({ length: 450 }, (_, i) => file(`i${i}`, `1${String(1 + Math.floor(i / 45)).padStart(2, '0')}${String(1 + (i % 45)).padStart(2, '0')}.jpg`));
+    const f = fakeGraph({ folder: { id: 'F', name: '2026', folder: { childCount: 450 } }, kids });
+    expect(Object.keys(await loadPhotoIndex(f.g, 'D', 2026)).length).toBe(450);
+    const l = f.calls.filter((c) => /children/.test(c));
+    expect(l.length).toBe(3);
+    expect(l[1]).toContain('GET https://graph.microsoft.com/v1.0/drives/D/items/F/children?');
+    expect((await loadPhotoItems(f.g, 'D', 2026)).length).toBe(450);
+  });
+  it('가짜 서버는 SharePoint가 받지 않는 요청을 400으로 돌려준다(예전 목록 요청)', () => {
+    expect(badGraphUrl('/drives/D/items/F/children?$top=200&$select=id,name,file,folder&$expand=thumbnails(select=small,medium)')).toBeTruthy();
+    expect(badGraphUrl('/drives/D/items/F/children?$expand=thumbnails')).toBeTruthy();
+    expect(badGraphUrl('/sites/S/lists/L/items?$expand=fields(select=Title)')).toBeTruthy();
+    expect(badGraphUrl('/sites/S/lists/L/items?$expand=fields($select=Title)&$top=999')).toBeUndefined();
+    expect(badGraphUrl('/drives/D/items/F/children?$top=200&$select=id,name')).toBeUndefined();
+  });
+  it('앱 코드 어디에도 그런 요청이 없다', () => {
+    const base = path.join(ROOT, 'src/webparts/reportSorter');
+    const hits: string[] = [];
+    ['services', 'components'].forEach((d) =>
+      fs.readdirSync(path.join(base, d)).filter((n: string) => /\.tsx?$/.test(n) && !/\.(test|testkit)\./.test(n)).forEach((n: string) => {
+        const src: string = fs.readFileSync(path.join(base, d, n), 'utf8');
+        if (/children\?[^'"`\n]*\$?expand=/.test(src) || /\$expand=\w+\((?!\$)/.test(src)) hits.push(n);
+      })
+    );
+    expect(hits).toEqual([]);
   });
   it('일시 오류(503)는 빈 목록이지만 기억하지 않아 다음에 다시 읽는다', async () => {
     const f = fakeGraph({ folder: { id: 'F', name: '2026', folder: { childCount: 1 } }, kidsErr: 503 });
@@ -278,14 +310,9 @@ describe('사진 목록 읽기', () => {
   });
 });
 
-describe('미리 보기 주소 기한과 목록 다시 읽기', () => {
-  const realFetch = global.fetch;
-  afterEach(() => {
-    global.fetch = realFetch;
-  });
-  const kids = (u: string): unknown[] => [{ ...file('a', '10101.jpg'), thumbnails: [{ small: { url: `https://thumb.example/${u}` } }] }];
+describe('목록 다시 읽기', () => {
   it('기억 시간이 지나면 목록을 다시 읽는다', async () => {
-    const f = fakeGraph({ folder: { id: 'F', name: '2026', folder: { childCount: 1 } }, kids: kids('s') });
+    const f = fakeGraph({ folder: { id: 'F', name: '2026', folder: { childCount: 1 } }, kids: [file('a', '10101.jpg')] });
     const t0 = 1000000;
     await loadPhotoIndex(f.g, 'D', 2026, t0);
     expect(photoListExpired('D', 2026, t0 + 1000)).toBe(false);
@@ -294,32 +321,6 @@ describe('미리 보기 주소 기한과 목록 다시 읽기', () => {
     await loadPhotoIndex(f.g, 'D', 2026, t0 + PHOTO_LIST_TTL);
     expect(f.calls.filter((c) => /children/.test(c)).length).toBe(2);
   });
-  it('미리 보기 주소가 실패하면 원본을 받지 않고 목록을 한 번만 다시 읽게 한다', async () => {
-    const f = fakeGraph({ folder: { id: 'F', name: '2026', folder: { childCount: 1 } }, kids: kids('old') });
-    const idx = await loadPhotoIndex(f.g, 'D', 2026, Date.now() - PHOTO_REFRESH_GAP - 1);
-    const heard: string[] = [];
-    const off = onPhotoListStale((d) => heard.push(d));
-    global.fetch = (async () => ({ ok: false, status: 403, blob: async () => new Blob([]) })) as never;
-    const item2 = { ...idx['10101'], id: 'b2' };
-    expect(await loadThumb(f.g, D26, idx['10101'], 'small')).toBeUndefined();
-    expect(await loadThumb(f.g, D26, item2, 'small')).toBeUndefined();
-    off();
-    expect(heard).toEqual(['D']);
-    expect(f.calls.some((c) => /\/content$/.test(c))).toBe(false);
-    expect(thumbCacheSize()).toBe(0);
-    expect(photoListExpired('D', 2026)).toBe(true);
-    expect(askPhotoListRefresh('D', 2026)).toBe('pending');
-  });
-  it('방금 읽은 목록이면 원본으로 대신하고, 원본은 작은 사진 기억에 남기지 않는다', async () => {
-    const f = fakeGraph({ folder: { id: 'F', name: '2026', folder: { childCount: 1 } }, kids: kids('new') });
-    const idx = await loadPhotoIndex(f.g, 'D', 2026);
-    global.fetch = (async () => ({ ok: false, status: 403, blob: async () => new Blob([]) })) as never;
-    const b = await loadThumb(f.g, D26, idx['10101'], 'small');
-    expect(b && b.size).toBe(4);
-    expect(f.calls.filter((c) => /\/content$/.test(c)).length).toBe(1);
-    expect(thumbCacheSize()).toBe(0);
-    expect(askPhotoListRefresh('D', 2026)).toBe('no');
-  });
 });
 
 describe('사진 받기', () => {
@@ -327,24 +328,17 @@ describe('사진 받기', () => {
   afterEach(() => {
     global.fetch = realFetch;
   });
-  const item = { id: 'P1', name: '10101.jpg', type: 'image/jpeg', thumbs: { small: 'https://thumb.example/s', medium: 'https://thumb.example/m' } };
-  it('목록과 함께 받은 미리 보기 주소를 읽는다(https만)', () => {
-    const idx = mapPhotos([
-      { ...file('a', '10101.jpg'), thumbnails: [{ small: { url: 'https://thumb.example/s' }, medium: { url: 'https://thumb.example/m' } }] },
-      { ...file('b', '10102.jpg'), thumbnails: [{ small: { url: 'http://thumb.example/s' } }] },
-      file('c', '10103.jpg')
-    ]);
-    expect(idx['10101'].thumbs).toEqual({ small: 'https://thumb.example/s', medium: 'https://thumb.example/m' });
-    expect(idx['10102'].thumbs).toBeUndefined();
-    expect(idx['10103'].thumbs).toBeUndefined();
-  });
+  const item = { id: 'P1', name: '10101.jpg', type: 'image/jpeg' };
+  const thumbs = { small: { url: 'https://thumb.example/s' }, medium: { url: 'https://thumb.example/m' }, large: { url: 'https://thumb.example/l' } };
+  const ASK = 'GET /drives/D/items/P1/thumbnails';
+  const FULL = 'GET /drives/D/items/P1/content';
   it('표·카드는 미리 보기(작은 사진), 같은 사진은 한 번만 받는다', async () => {
     const got: string[] = [];
     global.fetch = (async (u: string) => {
       got.push(u);
       return { ok: true, blob: async () => new Blob([TINY], { type: 'image/jpeg' }) };
     }) as never;
-    const f = fakeGraph({});
+    const f = fakeGraph({ thumbs });
     const a = await loadThumb(f.g, D26, item, 'small');
     const b = await loadThumb(f.g, D26, item, 'small');
     const c = await loadThumb(f.g, D26, item, 'medium');
@@ -352,18 +346,50 @@ describe('사진 받기', () => {
     expect(b).toBe(a);
     expect(c && c.size).toBe(4);
     expect(got).toEqual(['https://thumb.example/s', 'https://thumb.example/m']);
-    expect(f.calls).toEqual([]);
+    expect(f.calls).toEqual([ASK, ASK]);
+    expect(thumbCacheSize()).toBe(2);
   });
-  it('미리 보기가 없거나 받지 못하면 원본으로 대신한다', async () => {
+  it('미리 보기가 없거나(방금 올린 파일) https가 아니거나 받지 못하면 원본으로 대신하고, 원본은 기억하지 않는다', async () => {
+    global.fetch = (async () => ({ ok: false, status: 403, blob: async () => new Blob([]) })) as never;
+    for (const opt of [{}, { thumbs }, { thumbErr: 404 }, { thumbs: { small: { url: 'http://thumb.example/s' } } }]) {
+      clearPhotoCache();
+      const f = fakeGraph(opt);
+      const a = await loadThumb(f.g, D26, item, 'medium');
+      expect(a && a.size).toBe(4);
+      expect(f.calls).toEqual([ASK, FULL]);
+      expect(thumbCacheSize()).toBe(0);
+    }
+  });
+  it('서버가 미리 보기 요청을 받지 않거나(400) 주소가 세 번 잇달아 막히면 그 뒤로는 바로 원본', async () => {
+    const f = fakeGraph({ thumbErr: 400 });
+    await loadThumb(f.g, D26, item, 'small');
+    await loadThumb(f.g, D26, item, 'small');
+    expect(f.calls).toEqual([ASK, FULL, FULL]);
+    clearPhotoCache();
     global.fetch = (async () => {
       throw new Error('net');
     }) as never;
-    const f = fakeGraph({});
-    const a = await loadThumb(f.g, D26, item, 'medium');
-    expect(a && a.size).toBe(4);
-    const b = await loadThumb(f.g, D26, { id: 'P3', name: '10103.jpg', type: 'image/jpeg' }, 'small');
-    expect(b && b.size).toBe(4);
-    expect(f.calls).toEqual(['GET /drives/D/items/P1/content', 'GET /drives/D/items/P3/content']);
+    const h = fakeGraph({ thumbs });
+    for (let i = 0; i < 5; i++) await loadThumb(h.g, D26, item, 'small');
+    expect(h.calls.filter((c) => c === ASK).length).toBe(3);
+    expect(h.calls.filter((c) => c === FULL).length).toBe(5);
+  });
+  it('한꺼번에 여섯 장까지만 받는다. 실패한 것이 있어도 줄이 막히지 않는다', async () => {
+    let now = 0;
+    let most = 0;
+    const g = {
+      call: async (_m: string, u: string) => {
+        if (/\/thumbnails$/.test(u)) return { value: [] };
+        most = Math.max(most, ++now);
+        await new Promise((resolve) => setTimeout(resolve, 1));
+        now--;
+        if (/P7\//.test(u)) throw new Error('x');
+        return TINY;
+      }
+    } as never;
+    const l = await Promise.all(Array.from({ length: 40 }, (_, i) => loadThumb(g, D26, { ...item, id: `P${i}` }, 'small')));
+    expect(most).toBe(6);
+    expect(l.filter((b) => !!b).length).toBe(39);
   });
   it('크게 볼 때만 원본을 받는다(형식은 파일 확장자대로)', async () => {
     const f = fakeGraph({});
@@ -405,8 +431,6 @@ describe('사진 2회차 Q1: 다시 읽다가 일시 오류가 나면 앞 목록
       expect(f.calls.length).toBe(n);
       expect(photoListExpired('D', 2026, t0 + PHOTO_LIST_TTL + 1000)).toBe(false);
       expect(photoListExpired('D', 2026, t0 + PHOTO_LIST_TTL + PHOTO_REFRESH_GAP)).toBe(true);
-      // 실패 직후에는 미리 보기 실패로 다시 읽게 하지 않는다(원본으로 대신)
-      expect(askPhotoListRefresh('D', 2026, t0 + PHOTO_LIST_TTL + 1000)).toBe('no');
       // 나아지면 새 목록
       delete opt.folderErr;
       opt.kids = [file('a', '10101.jpg')];
@@ -423,8 +447,7 @@ describe('사진 2회차 Q1: 다시 읽다가 일시 오류가 나면 앞 목록
   });
   it('일시 오류 때는 받아 둔 작은 사진도 그대로 두고, 새로 읽으면 잊는다', async () => {
     global.fetch = (async () => ({ ok: true, blob: async () => new Blob([TINY], { type: 'image/jpeg' }) })) as never;
-    const withThumb = [{ ...file('a', '10101.jpg'), thumbnails: [{ small: { url: 'https://thumb.example/s' } }] }];
-    const opt: { folder?: unknown; folderErr?: number; kids?: unknown[] } = { folder, kids: withThumb };
+    const opt: { folder?: unknown; folderErr?: number; kids?: unknown[]; thumbs: unknown } = { folder, kids, thumbs: { small: { url: 'https://thumb.example/s' } } };
     const f = fakeGraph(opt);
     const a = await loadPhotoIndex(f.g, 'D', 2026, t0);
     await loadThumb(f.g, D26, a['10101'], 'small');
@@ -460,38 +483,11 @@ describe('사진 2회차 Q1: 다시 읽다가 일시 오류가 나면 앞 목록
   });
 });
 
-describe('사진 2회차 Q2: 미리 보기 실패로 다시 읽기는 그 학년도만', () => {
-  const folder = { id: 'F', name: '2026', folder: { childCount: 1 } };
-  const t = 9000000;
-  it('다른 학년도 목록에는 표시하지 않고, 다시 읽은 뒤에는 다시 물을 수 있다', async () => {
-    const f = fakeGraph({ folder, kids: [file('a', '10101.jpg')] });
-    await loadPhotoIndex(f.g, 'D', 2025, t);
-    await loadPhotoIndex(f.g, 'D', 2026, t);
-    const heard: string[] = [];
-    const off = onPhotoListStale((d, y) => heard.push(`${d}|${y}`));
-    expect(askPhotoListRefresh('D', 2026, t + PHOTO_REFRESH_GAP)).toBe('refresh');
-    expect(heard).toEqual(['D|2026']);
-    expect(photoListExpired('D', 2026, t + PHOTO_REFRESH_GAP)).toBe(true);
-    expect(photoListExpired('D', 2025, t + PHOTO_REFRESH_GAP)).toBe(false);
-    expect(askPhotoListRefresh('D', 2026, t + PHOTO_REFRESH_GAP + 1)).toBe('pending');
-    // 2026만 다시 읽음: 2025는 'pending'에 묶이지 않는다
-    await loadPhotoIndex(f.g, 'D', 2026, t + PHOTO_REFRESH_GAP + 2);
-    expect(askPhotoListRefresh('D', 2026, t + PHOTO_REFRESH_GAP + 3)).toBe('no');
-    expect(askPhotoListRefresh('D', 2026, t + 3 * PHOTO_REFRESH_GAP)).toBe('refresh');
-    expect(askPhotoListRefresh('D', 2025, t + 3 * PHOTO_REFRESH_GAP)).toBe('refresh');
-    off();
-  });
-  it('다시 읽기로 하고 GAP이 지나도록 아무도 읽지 않으면 기다리지 않는다(원본으로 대신)', async () => {
-    const f = fakeGraph({ folder, kids: [file('a', '10101.jpg')] });
-    await loadPhotoIndex(f.g, 'D', 2026, t);
-    expect(askPhotoListRefresh('D', 2026, t + PHOTO_REFRESH_GAP)).toBe('refresh');
-    expect(askPhotoListRefresh('D', 2026, t + 2 * PHOTO_REFRESH_GAP - 1)).toBe('pending');
-    expect(askPhotoListRefresh('D', 2026, t + 2 * PHOTO_REFRESH_GAP)).toBe('no');
-  });
+describe('사진 2회차 Q2: 사진이 바뀌면 그 학년도만 다시 읽는다', () => {
   it('화면은 그 학년도 알림만 받아 다시 읽는다', () => {
     const src: string = fs.readFileSync(path.join(ROOT, 'src/webparts/reportSorter/components/StudentPhoto.tsx'), 'utf8');
     expect(src).toContain('if (d === driveId && y === year)');
-    expect(src).toContain('loadThumb(graph, { driveId: photos.driveId, year: photos.year }, item, size)');
+    expect(src).toContain('loadThumb(graph, { driveId: photos.driveId }, item, size)');
   });
 });
 
