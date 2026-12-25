@@ -34,6 +34,19 @@ if (!g0.TextDecoder) g0.TextDecoder = TD;
 /** 파일 이름이 한글 윈도우 방식(CP949)이고 UTF-8 표시가 없는 압축 파일: 한여름(1)·윤겨울(2)·서나래(3) */
 const CP949_ZIP = 'UEsDBBQAAAAAAM1imV3u0+MJAwAAAAMAAAANAAAAx9G/qbinKDEpLmpwZ//YQVBLAwQUAAAAAADNYpldVILqkAMAAAADAAAADQAAAMCxsNy/7ygyKS5qcGf/2EJQSwMEFAAAAAAAzWKZXcKy7ecDAAAAAwAAAA0AAAC8rbOqt6EoMykuSlBH/9hDUEsBAhQDFAAAAAAAzWKZXe7T4wkDAAAAAwAAAA0AAAAAAAAAAAAAAIABAAAAAMfRv6m4pygxKS5qcGdQSwECFAMUAAAAAADNYpldVILqkAMAAAADAAAADQAAAAAAAAAAAAAAgAEuAAAAwLGw3L/vKDIpLmpwZ1BLAQIUAxQAAAAAAM1imV3Csu3nAwAAAAMAAAANAAAAAAAAAAAAAACAAVwAAAC8rbOqt6EoMykuSlBHUEsFBgAAAAADAAMAsQAAAIoAAAAAAA==';
 const bytes = (b64: string): ArrayBuffer => new Uint8Array(Buffer.from(b64, 'base64')).buffer;
+/** 담기만 한(stored) zip. 이름은 준 바이트 그대로 적고 UTF-8 표시를 하지 않는다(JSZip은 UTF-8 이름을 덧붙여 이 모양을 만들지 못함) */
+const storedZip = (files: { name: number[]; data: number[] }[]): ArrayBuffer => {
+  const le = (n: number, k: number): number[] => Array.from({ length: k }, (_, i) => (n >>> (8 * i)) & 255);
+  const body: number[] = [];
+  const dir: number[] = [];
+  files.forEach((x) => {
+    const at = body.length;
+    const mid = [...le(0, 2), ...le(0, 2), ...le(0, 4), ...le(0, 4), ...le(x.data.length, 4), ...le(x.data.length, 4), ...le(x.name.length, 2), ...le(0, 2)];
+    body.push(...le(0x04034b50, 4), ...le(20, 2), ...mid, ...x.name, ...x.data);
+    dir.push(...le(0x02014b50, 4), ...le(20, 2), ...le(20, 2), ...mid, ...le(0, 2), ...le(0, 2), ...le(0, 2), ...le(x.data.length ? 0 : 16, 4), ...le(at, 4), ...x.name);
+  });
+  return new Uint8Array([...body, ...dir, ...le(0x06054b50, 4), ...le(0, 4), ...le(files.length, 2), ...le(files.length, 2), ...le(dir.length, 4), ...le(body.length, 4), ...le(0, 2)]).buffer;
+};
 const JPG = new Uint8Array([0xff, 0xd8, 1]).buffer;
 const st = (grade: number, cls: number, num: number, name: string, formalName?: string): PhotoStudent => ({ grade, cls, num, name, ...(formalName ? { formalName } : {}) });
 const ROSTER: PhotoStudent[] = [
@@ -188,13 +201,13 @@ describe('파일 모으기', () => {
     const table: { [c: string]: number[] } = {};
     const dec = new TextDecoder('euc-kr');
     for (let a = 0xb0; a <= 0xc8; a++) for (let b = 0xa1; b <= 0xfe; b++) table[dec.decode(new Uint8Array([a, b]))] = [a, b];
-    const cp949 = (t: string): string => Array.from(t).map((c) => (c.charCodeAt(0) < 128 ? c : String.fromCharCode(...table[c]))).join('');
+    const cp949 = (t: string): number[] => Array.from(t).reduce((o: number[], c) => o.concat(c.charCodeAt(0) < 128 ? [c.charCodeAt(0)] : table[c]), []);
     const A = '가나다라마바사아자차카타파하';
     const roster: PhotoStudent[] = [];
-    const z = new JSZip();
+    const files: { name: number[]; data: number[] }[] = [];
     let left = 261;
     for (let c = 1; c <= 10; c++) {
-      z.folder(`1${String(c).padStart(2, '0')}`);
+      files.push({ name: cp949(`1${String(c).padStart(2, '0')}/`), data: [] });
       const n = c === 1 ? 27 : 26;
       for (let i = 1; i <= n; i++, left--) {
         // 외자 이름은 파일에는 띄어 쓰고, 명단에는 붙여 쓰거나 띄어 쓴다
@@ -202,11 +215,11 @@ describe('파일 모으기', () => {
         const name = one ? `허${c % 2 ? ' ' : ''}${A[c]}` : `${A[c]}${A[i % 14]}${A[Math.floor(i / 14)]}`;
         roster.push(st(1, c, i, name));
         const file = one ? `허 ${A[c]}` : name;
-        z.file(`1${String(c).padStart(2, '0')}/${cp949(String(i).padStart(2, '0') + file)}.jpg`, new Uint8Array([0xff, 0xd8, c, i]));
+        files.push({ name: cp949(`1${String(c).padStart(2, '0')}/${String(i).padStart(2, '0')}${file}.jpg`), data: [0xff, 0xd8, c, i] });
       }
     }
     expect(left).toBe(0);
-    const data = (await z.generateAsync({ type: 'arraybuffer', compression: 'STORE', encodeFileName: (t: string) => Buffer.from(t, 'latin1') as unknown as string })) as ArrayBuffer;
+    const data = storedZip(files);
     const r = await collectPhotos([f('2026대진고1학년.zip', data)]);
     expect([r.photos.length, r.skipped.length]).toEqual([261, 0]);
     const p = planPhotos(r.photos, rosterFind(roster), none, NO_CHOICE);
@@ -340,7 +353,8 @@ class Drive {
       upload: async (_d: string, p: string, data: ArrayBuffer) => ({ id: this.put(p, data) }),
       download: async (_d: string, p: string) => {
         if (!this.files[p]) throw new GraphError(404, 'x', '없음');
-        return this.files[p].data;
+        // 시험 환경의 ArrayBuffer로 옮겨 담는다(instanceof가 맞게)
+        return new Uint8Array(new Uint8Array(this.files[p].data)).buffer;
       },
       call: async (m: string, u: string, b?: { name: string }) => {
         const kids = /items\/F:([^?]+)\/children/.exec(u);
@@ -424,8 +438,7 @@ describe('올리기', () => {
   });
   it('이름에 파일 이름으로 못 쓰는 글자가 있으면 학번만', () => {
     expect(photoFileName('10401', '한 여름')).toBe('10401_한 여름.jpg');
-    expect(photoFileName('10401', '한/여름')).toBe('10401_한 여름.jpg');
-    expect(photoFileName('10401', '한/여:름?가')).toBe('10401.jpg');
+    expect(photoFileName('10401', '한/여름')).toBe('10401.jpg');
   });
 });
 

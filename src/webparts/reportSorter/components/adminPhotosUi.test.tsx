@@ -5,6 +5,11 @@
  * 관리 › 학생 사진 화면 시험. 가짜 드라이브와 몇 바이트짜리 지어낸 사진만 쓴다. 이름·학번은 지어낸 값.
  */
 jest.setTimeout(30000);
+jest.mock('../services/photoUpload', () => {
+  const real = jest.requireActual('../services/photoUpload');
+  // jsdom은 그림을 열지 못하니 다듬기만 건너뛴다
+  return { ...real, uploadPhotos: (g: unknown, d: unknown, y: unknown, j: unknown, i: unknown, o: object) => real.uploadPhotos(g, d, y, j, i, { ...o, tidy: async (x: ArrayBuffer) => x }) };
+});
 import * as React from 'react';
 import { createRoot, Root } from 'react-dom/client';
 import { act } from 'react-dom/test-utils';
@@ -16,11 +21,6 @@ import { clearPhotoCache } from '../services/studentPhotos';
 import { CARRY_FILE } from '../services/photoCarry';
 import { AdminPhotos } from './AdminPhotos';
 
-jest.mock('../services/photoUpload', () => {
-  const real = jest.requireActual('../services/photoUpload');
-  // jsdom은 그림을 열지 못하니 다듬기만 건너뛴다
-  return { ...real, uploadPhotos: (g: unknown, d: unknown, y: unknown, j: unknown, i: unknown, o: object) => real.uploadPhotos(g, d, y, j, i, { ...o, tidy: async (x: ArrayBuffer) => x }) };
-});
 
 const g0 = globalThis as unknown as { TextEncoder?: unknown; TextDecoder?: unknown; IS_REACT_ACT_ENVIRONMENT?: boolean };
 if (!g0.TextEncoder) g0.TextEncoder = TE;
@@ -59,7 +59,7 @@ class Drive {
       upload: async (_d: string, p: string, d: ArrayBuffer) => this.put(p, d),
       download: async (_d: string, p: string) => {
         if (!this.files[p]) throw new GraphError(404, 'x', '없음');
-        return this.files[p].data;
+        return new Uint8Array(new Uint8Array(this.files[p].data)).buffer;
       },
       call: async (m: string, u: string, b?: { name: string }) => {
         const kids = /items\/F:(\d+)\/children/.exec(u);

@@ -10,7 +10,7 @@
 import { Graph } from './graph';
 import { pool } from './pool';
 import { INyStudent, pairStudents } from './newYear';
-import { IPhotoItem, IPhotoListItem, PhotoIndex, RosterCheck, loadFull, loadPhotoItems, mapPhotos, photoFor, photoListChanged, photoYearPath, rosterCheckOf } from './studentPhotos';
+import { IPhotoItem, IPhotoListItem, PhotoIndex, RosterCheck, loadPhotoItems, mapPhotos, photoFor, photoListChanged, photoYearPath, rosterCheckOf } from './studentPhotos';
 import { PhotoStudent, photoFileName, photoYearFolder } from './photoUpload';
 import { readJson, writeJson } from './store';
 
@@ -122,7 +122,8 @@ export async function copyPhotos(graph: Graph, driveId: string, year: number, pa
       const item = from(p);
       try {
         if (!item) throw new Error('없음');
-        const data = await (await loadFull(graph, driveId, item)).arrayBuffer();
+        const data = await graph.call<ArrayBuffer>('GET', `/drives/${driveId}/items/${item.id}/content`, undefined, undefined, undefined, true);
+        if (!data || !data.byteLength) throw new Error('빈 파일');
         const ext = item.type === 'image/png' ? '.png' : '.jpg';
         await graph.uploadIn(driveId, folder, photoFileName(p.b, p.bn).replace(/\.jpg$/, ext), data, 'replace');
         ok++;
