@@ -6,7 +6,7 @@ import { IAppData } from '../services/config';
 import { toStudentId } from '../services/classify';
 import { audit } from '../services/audit';
 import { studentNameKey } from '../services/studentName';
-import { IPhotoItem, IPhotoListItem, PhotoIndex, loadPhotoItems, mapPhotos, photoFor, photoKeyOf, photoListChanged, photoYearOf, photoYearPath, rosterCheckOf } from '../services/studentPhotos';
+import { IPhotoItem, IPhotoListItem, PHOTO_FOLDER, PhotoIndex, loadPhotoItems, mapPhotos, photoFor, photoKeyOf, photoListChanged, photoYearOf, photoYearPath, rosterCheckOf } from '../services/studentPhotos';
 import {
   IClassRef,
   IPhotoChoices,
@@ -14,12 +14,15 @@ import {
   IPhotoPick,
   IRosterFind,
   ISkipped,
+  MAKE_ROOT,
   NO_CHOICE,
+  NO_ROOT,
   PhotoStudent,
   classText,
   collectPhotos,
   movePhoto,
   photoJobs,
+  photoRootMissing,
   planPhotos,
   removePhoto,
   rosterFind,
@@ -174,6 +177,7 @@ export function AdminPhotos(props: { graph: Graph; data: IAppData }): React.Reac
   const ok = React.useMemo(() => rosterCheckOf(data.students), [data.students]);
   const [items, setItems] = React.useState<IPhotoListItem[] | undefined>();
   const [ver, setVer] = React.useState(0);
+  const [noRoot, setNoRoot] = React.useState(false);
   const [loadErr, setLoadErr] = React.useState<string | undefined>();
   const [carry, setCarry] = React.useState<{ file: ICarryFile; old: PhotoIndex } | undefined>();
   const [picked, setPicked] = React.useState<IPicked | undefined>();
@@ -191,6 +195,8 @@ export function AdminPhotos(props: { graph: Graph; data: IAppData }): React.Reac
     if (!driveId || year === undefined) return;
     setLoadErr(undefined);
     try {
+      // 파일을 고른 뒤가 아니라 화면을 열 때 폴더가 있는지부터 본다
+      setNoRoot(await photoRootMissing(graph, driveId));
       const l = await loadPhotoItems(graph, driveId, year);
       setItems(l);
       setVer((n) => n + 1);
@@ -238,6 +244,13 @@ export function AdminPhotos(props: { graph: Graph; data: IAppData }): React.Reac
       if (top.current && top.current.scrollIntoView) top.current.scrollIntoView({ block: 'start' });
     }
   };
+
+  const checkRoot = (): Promise<void> =>
+    act('폴더를 확인하는 중…', async () =>
+      (await photoRootMissing(graph, driveId))
+        ? { ok: false, text: '아직 폴더가 보이지 않습니다. 폴더 이름과 만든 자리를 확인해 주세요.' }
+        : { ok: true, text: '폴더를 찾았습니다. 이제 사진을 올릴 수 있습니다.' }
+    );
 
   const take = async (files: File[], failed: string[]): Promise<void> => {
     if (lock.current) return;
@@ -348,7 +361,19 @@ export function AdminPhotos(props: { graph: Graph; data: IAppData }): React.Reac
           올라간 사진을 읽지 못했습니다. {loadErr}
         </MessageBar>
       )}
-      {done && (
+      {noRoot && (
+        <MessageBar
+          messageBarType={MessageBarType.severeWarning}
+          isMultiline
+          role="alert"
+          actions={<DefaultButton text="다시 확인" disabled={!!busy} onClick={() => checkRoot().catch(() => undefined)} />}
+          styles={{ root: { marginBottom: 8 } }}
+        >
+          <b>사진을 넣을 &lsquo;{PHOTO_FOLDER}&rsquo; 폴더가 없어 아직 올릴 수 없습니다.</b>
+          <div>{MAKE_ROOT} 만든 뒤 &lsquo;다시 확인&rsquo;을 눌러 주세요.</div>
+        </MessageBar>
+      )}
+      {done && !(noRoot && done.text.indexOf(NO_ROOT) >= 0) && (
         <MessageBar messageBarType={done.ok ? MessageBarType.success : MessageBarType.warning} isMultiline role={done.ok ? 'status' : 'alert'} onDismiss={() => setDone(undefined)} styles={{ root: { marginBottom: 8 } }}>
           <b>{done.text}</b>
           {!!done.failed && done.failed.length > 0 && (
@@ -378,7 +403,7 @@ export function AdminPhotos(props: { graph: Graph; data: IAppData }): React.Reac
           find={find}
           thumb={(s, item) => <PhotoThumb key={item.id} graph={graph} photos={{ driveId, year, index, ver }} item={item} name={s.name} size="medium" fallback={<span className={styles.phFace} />} />}
           count={jobs.length}
-          busy={!!busy}
+          busy={!!busy || noRoot}
           onUpload={() => upload().catch(() => undefined)}
           onReset={() => setPicked(undefined)}
         />
@@ -404,7 +429,7 @@ export function AdminPhotos(props: { graph: Graph; data: IAppData }): React.Reac
           )}
           <div className={styles.section}>
             <PhotoDrop
-              disabled={!!busy}
+              disabled={!!busy || noRoot}
               small={!!cs}
               title={cs ? '신입생·전입생 사진을 여기로 끌어 놓으세요' : '사진, 폴더, 압축 파일(zip)을 여기로 끌어 놓으세요'}
               onFiles={(l, f) => take(l, f).catch(() => undefined)}
@@ -453,7 +478,7 @@ export function AdminPhotos(props: { graph: Graph; data: IAppData }): React.Reac
                 missing={missing}
                 find={find}
                 photoOf={photoOfStudent}
-                busy={!!busy}
+                busy={!!busy || noRoot}
                 thumb={(s, item) => <PhotoThumb key={item.id} graph={graph} photos={{ driveId, year, index, ver }} item={item} name={s.name} size="medium" fallback={<span className={styles.phFace} />} />}
                 onSwap={(s, f) => swap(s, f).catch(() => undefined)}
                 onRemove={(s, i) => remove(s, i).catch(() => undefined)}

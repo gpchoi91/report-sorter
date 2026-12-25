@@ -34,6 +34,7 @@ const YEAR = 2026;
 class Drive {
   public files: { [p: string]: { id: string; data: ArrayBuffer } } = {};
   public calls: string[] = [];
+  public noRoot = false;
   private n = 0;
   public put(p: string, data: ArrayBuffer = JPG): void {
     this.files[p] = { id: this.files[p] ? this.files[p].id : `i${++this.n}`, data };
@@ -47,6 +48,7 @@ class Drive {
     return {
       getItemByPath: async (_d: string, p: string) => {
         if (this.files[p]) return { id: this.files[p].id, name: '' };
+        if (this.noRoot && p.indexOf(ROOT) === 0) return undefined;
         const y = Number(p.split('/').slice(-1)[0]);
         return { id: `F:${y || 0}`, name: String(y), folder: { childCount: this.names(y).length } };
       },
@@ -205,6 +207,37 @@ describe('관리 › 학생 사진', () => {
     await press('이 사진 지우기');
     await press('이 사진 지우기', 1);
     expect(d.names(YEAR)).toEqual(['10402_떠난이.jpg', '10402_윤겨울.jpg', '10403_서나래.jpg']);
+  });
+  it('사진 폴더가 없으면 파일을 고르기 전에 폴더 이름과 만들 자리를 알리고, 만든 뒤 다시 확인하면 올릴 수 있다', async () => {
+    const d = new Drive();
+    d.noRoot = true;
+    await show(d);
+    expect(text()).toContain('사진을 넣을 ‘02. 학생 사진’ 폴더가 없어 아직 올릴 수 없습니다.');
+    expect(text()).toContain('SharePoint의 ‘18. 대진고 편의 기능 설정 폴더(관계자 외 손대지 마시오)’ 폴더 안에 ‘02. 학생 사진’ 폴더를 만들고');
+    expect(btn('사진·압축 파일 고르기').disabled).toBe(true);
+    expect(btn('폴더 고르기').disabled).toBe(true);
+    await press('다시 확인');
+    expect(text()).toContain('아직 폴더가 보이지 않습니다.');
+    d.noRoot = false;
+    await press('다시 확인');
+    expect(text()).toContain('폴더를 찾았습니다.');
+    expect(text()).not.toContain('아직 올릴 수 없습니다');
+    expect(btn('사진·압축 파일 고르기').disabled).toBe(false);
+  });
+  it('고른 뒤에 폴더가 없어져도 고른 사진은 남고, 폴더를 만든 뒤 이어서 올릴 수 있다', async () => {
+    const d = new Drive();
+    await show(d);
+    await give(FOLDER, ['104/01한여름.jpg']);
+    d.noRoot = true;
+    await press('1장 올리기');
+    expect(d.names(YEAR)).toEqual([]);
+    expect(text()).toContain('폴더가 없어 아직 올릴 수 없습니다.');
+    expect(text()).not.toContain('폴더가 없습니다');
+    expect(btn('1장 올리기').disabled).toBe(true);
+    d.noRoot = false;
+    await press('다시 확인');
+    await press('1장 올리기');
+    expect(d.names(YEAR)).toEqual(['10401_한여름.jpg']);
   });
   it('학년도를 확실히 모르면 올리기를 막는다', async () => {
     const d = new Drive();

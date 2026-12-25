@@ -12,6 +12,7 @@ import {
   NO_CHOICE,
   NO_RIGHT,
   NO_ROOT,
+  photoRootMissing,
   PhotoStudent,
   classInName,
   classOfGroup,
@@ -418,7 +419,10 @@ describe('올리기', () => {
     const d = new Drive();
     await expect(uploadPhotos(d.graph(), 'D', 2026, [job(ROSTER[0], d)], [], { tidy: same })).rejects.toThrow(NO_ROOT);
     expect(d.folders).toEqual([]);
+    expect(await photoRootMissing(d.graph(), 'D')).toBe(true);
+    expect(NO_ROOT).toContain('‘02. 학생 사진’');
     d.folders = [ROOT, Y];
+    expect(await photoRootMissing(d.graph(), 'D')).toBe(false);
     d.deny = 403;
     await expect(uploadPhotos(d.graph(), 'D', 2026, [job(ROSTER[0], d)], [], { tidy: same })).rejects.toThrow(NO_RIGHT);
   });
