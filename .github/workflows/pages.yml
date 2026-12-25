@@ -98,6 +98,8 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           FROM_RELEASE: ${{ github.event.inputs.release }}
+          # 시험이 6,300가지를 넘어 Node 기본 메모리(4GB)가 모자라 시험이 모두 통과하고도 끝에서 멈췄다(2.4.27). 실행기는 16GB
+          NODE_OPTIONS: --max-old-space-size=8192
           PROD_REF: ${{ steps.prod.outputs.ref }}
         run: |
           if npx heft test --clean; then

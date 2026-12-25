@@ -80,6 +80,8 @@ export interface IAttend {
   told: number;
   /** 처음 적은 날 */
   at: string;
+  /** 한 서류에 함께 넣은 건들의 묶음(한 건이면 없음) */
+  group?: string;
 }
 
 export type AttendDoc = 'sick' | 'excused';
@@ -87,8 +89,17 @@ export type AttendDoc = 'sick' | 'excused';
 export const docOf = (code: AttendCode): AttendDoc | undefined => (code === '질병' ? 'sick' : code === '출석인정' ? 'excused' : undefined);
 export const DOC_NAME: { [k in AttendDoc]: string } = { sick: '질병 신고서', excused: '출석인정 신고서' };
 
-/** 목록에 있는 말에 '을/를' */
-export const WHAT_OBJ: { [k in AttendWhat]: string } = { 결석: '결석을', 조퇴: '조퇴를', 지각: '지각을', 결과: '결과를' };
+const WHAT_OBJ: { [k in AttendWhat]: string } = { 결석: '결석을', 조퇴: '조퇴를', 지각: '지각을', 결과: '결과를' };
+/** 신고서에 적는 순서 */
+export const FORM_WHATS: AttendWhat[] = ['결석', '지각', '조퇴', '결과'];
+/** 여러 건에 든 종류(신고서 순서) */
+export const whatsOf = (l: Pick<IAttend, 'what'>[]): AttendWhat[] => FORM_WHATS.filter((w) => l.some((a) => a.what === w));
+/** '지각, 조퇴를' */
+export const whatObj = (l: Pick<IAttend, 'what'>[]): string => {
+  const w = whatsOf(l);
+  return w.slice(0, -1).concat(WHAT_OBJ[w[w.length - 1]] as AttendWhat).join(', ');
+};
+export const byDate = (l: IAttend[]): IAttend[] => l.slice().sort((a, b) => (a.from < b.from ? -1 : a.from > b.from ? 1 : FORM_WHATS.indexOf(a.what) - FORM_WHATS.indexOf(b.what)));
 
 /** from~to의 평일에서 공휴일을 뺀 날. 방학·재량휴업일은 앱이 몰라 화면에서 날수를 고칠 수 있다 */
 export function schoolDays(from: string, to: string): string[] {
@@ -121,6 +132,16 @@ export function doctorNote(a: Pick<IAttend, 'code' | 'what' | 'days' | 'proofs'>
   return hasDoctor(a) ? undefined : { level: 'tip', text: '지필고사 기간의 질병 결석은 하루라도 의사소견서나 진단서가 필요합니다.' };
 }
 
+/** 여러 건일 때: 한 건이라도 3일 이상이면 그 안내, 나눠 적은 결석을 더해 3일 이상이면 이어진 결석인지 보라고 알린다 */
+export function doctorNoteOf(l: IAttend[]): { level: 'need' | 'ok' | 'tip'; text: string } | undefined {
+  const off = l.filter((a) => a.what === '결석');
+  const one = off.filter(needsDoctor)[0] || off[0];
+  const note = one && doctorNote(one);
+  const sum = off.reduce((n, a) => n + a.days, 0);
+  if (note && note.level === 'tip' && sum >= DOCTOR_DAYS) return { level: 'tip', text: `결석을 모두 더하면 ${sum}일입니다. 이어진 결석이 ${DOCTOR_DAYS}일 이상이거나 지필고사 기간이면 의사소견서나 진단서가 필요합니다.` };
+  return note;
+}
+
 /** 수업 선생님께 알릴 교시(지각 = 그 교시까지, 결과 = 고른 교시) */
 export const missedPeriods = (a: Pick<IAttend, 'what' | 'p' | 'periods'>): number[] =>
   a.what === '지각' ? Array.from({ length: a.p }, (_, i) => i + 1) : a.what === '결과' ? a.periods.slice().sort((x, y) => x - y) : [];
@@ -147,10 +168,25 @@ export function attendProblem(a: IAttend): string | undefined {
   return undefined;
 }
 
+/** 한 서류에 넣을 여러 건 가운데 모자라거나 겹치는 것이 있으면 그 까닭과 그 자리 */
+export function attendProblems(l: IAttend[]): { at: number; text: string } | undefined {
+  for (let i = 0; i < l.length; i++) {
+    const t = attendProblem(l[i]);
+    if (t) return { at: i, text: l.length > 1 && l[i].id ? `${i + 1}번째 건: ${t}` : t };
+    for (let j = 0; j < i; j++) {
+      const [a, b] = [l[j], l[i]];
+      if (a.from > b.to || b.from > a.to) continue;
+      if (a.what === '결석' || b.what === '결석') return { at: i, text: `${i + 1}번째 건이 결석한 날과 겹칩니다. 날짜를 확인해 주세요.` };
+      if (a.what === b.what) return { at: i, text: `${dayLabel(b.from)} ${b.what}이(가) 두 번 들어 있습니다. 날짜를 고치거나 하나를 빼 주세요.` };
+    }
+  }
+  return undefined;
+}
+
 // ---------------------------------------------------------------- 기록 줄('출결' 시트)
 
 export const ATTEND_SHEET = '출결';
-const HEAD = ['기록번호', '날짜', '끝 날', '학번', '이름', '구분', '종류', '날수', '교시', '사유', '첨부 서류', '첨부 서류 글', '확인 방법', '확인 방법 글', '확인한 날', '신고서 날짜', '서류 받음', '안내 보냄', '적은 날'];
+const HEAD = ['기록번호', '날짜', '끝 날', '학번', '이름', '구분', '종류', '날수', '교시', '사유', '첨부 서류', '첨부 서류 글', '확인 방법', '확인 방법 글', '확인한 날', '신고서 날짜', '서류 받음', '안내 보냄', '적은 날', '묶음'];
 /** 이 시트를 읽는 데 꼭 있어야 하는 머리글 */
 const MUST = ['기록번호', '날짜', '학번', '구분', '종류'];
 
@@ -206,7 +242,8 @@ export function readAttendRows(rows: string[][] | undefined): IAttendLog {
       wrote: iso(v('신고서 날짜')),
       got: v('서류 받음') === 'O',
       told: Number(v('안내 보냄')) || 0,
-      at: v('적은 날')
+      at: v('적은 날'),
+      ...(v('묶음') ? { group: v('묶음') } : {})
     });
   });
   return out;
@@ -238,7 +275,8 @@ export function attendRows(log: IAttendLog): string[][] {
           a.wrote,
           a.got ? 'O' : '',
           a.told ? String(a.told) : '',
-          a.at
+          a.at,
+          a.group || ''
         ].map(clean)
       )
     )
@@ -247,6 +285,14 @@ export function attendRows(log: IAttendLog): string[][] {
 
 /** 같은 기록(기록번호)은 그 자리에서 바꾸고, 없으면 더한다 */
 export const putAttend = (l: IAttend[], a: IAttend): IAttend[] => (l.some((x) => x.key === a.key) ? l.map((x) => (x.key === a.key ? a : x)) : l.concat(a));
+/** 같은 서류에 든 건들(날짜 순서). 한 건이면 그것만 */
+export const groupOf = (l: IAttend[], a: IAttend): IAttend[] => (a.group ? byDate(l.filter((x) => x.group === a.group)) : [a]);
+/** 한 서류에 든 건들을 함께 넣는다. 고치면서 뺀 건은 기록에서도 뺀다 */
+export function putAttendAll(l: IAttend[], set: IAttend[]): IAttend[] {
+  const g = set[0].group;
+  const keep = g ? l.filter((x) => x.group !== g || set.some((s) => s.key === x.key)) : l;
+  return set.reduce(putAttend, keep);
+}
 export const newAttendKey = (now: Date = new Date()): string => `${now.getTime().toString(36)}${Math.floor(Math.random() * 46656).toString(36).padStart(3, '0')}`;
 
 /** 기록 거르기: 달('2026-12') 목록과 학년도 전체 */

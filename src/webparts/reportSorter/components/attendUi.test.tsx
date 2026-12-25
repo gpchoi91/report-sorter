@@ -251,3 +251,67 @@ it('기록에서 고치면 같은 줄이 바뀌고, 지우면 그 줄만 없어�
   await until('기록을 지웠습니다');
   expect(log()).toHaveLength(1);
 });
+
+it('지각과 조퇴를 한 번에: 한 서류로 받고, 기록은 두 줄, 선생님마다 자기 시간만 한 번에 알린다', async () => {
+  await press('3 노을찬');
+  await press('지각');
+  await type(field('날짜'), DAY);
+  await press('2교시');
+  expect(box.textContent).not.toContain('누른 건을 아래에서');
+  await press('한 건 더 넣기');
+  // 지각 다음은 같은 날 조퇴로 시작한다
+  expect(box.textContent).toContain('1. 12/28(월) 2교시까지 지각');
+  expect(box.textContent).toContain('2. 12/28(월) 5교시부터 조퇴');
+  await press('7교시');
+  await press('한 건 더 넣기');
+  // 다음 수업일의 같은 종류
+  expect(box.textContent).toContain('3. 12/29(화) 7교시부터 조퇴');
+  act(() => (document.querySelector('[aria-label="3번째 건 빼기"]') as HTMLButtonElement).click());
+  await wait();
+  await type(field('사유'), '감기');
+  await press('서류 받고 선생님께 알리기');
+  await until('이 선생님들께 알릴까요?');
+  expect(files.map((f) => f.name)).toEqual(['질병 신고서 1-3 3번 노을찬 12월 28일 지각·조퇴.hwpx']);
+  expect(log().map((a) => [a.what, a.p, a.reason])).toEqual(expect.arrayContaining([['지각', 2, '감기'], ['조퇴', 7, '감기']]));
+  expect(log()).toHaveLength(2);
+  await press('2분께 알림 보내기');
+  await yes('알림 보내기');
+  await until('2분께 1:1 채팅으로 보냈습니다');
+  // 월요일 1교시 한아을, 2교시와 7교시 남가온
+  const to = (id: string): string => chats.filter((c) => c.to === id).map((c) => c.html).join('');
+  expect(chats).toHaveLength(2);
+  expect(to('t1')).toContain('<b>지각</b>');
+  expect(to('t1')).not.toContain('조퇴');
+  expect(to('t2')).toContain('<b>지각</b>');
+  expect(to('t2')).toContain('7교시부터 <b>조퇴</b>');
+  expect(to('t2')).not.toContain('감기');
+  for (let i = 0; i < 100 && !log().every((a) => a.told); i++) await wait(5);
+  expect(log().filter((a) => a.what === '지각')[0].told).toBe(2);
+  expect(log().filter((a) => a.what === '조퇴')[0].told).toBe(1);
+  for (let i = 0; i < 200 && document.querySelector('.ms-Dialog-main'); i++) await wait(5);
+  await press('마치기');
+  await until('우리 반 출결 기록');
+  expect(box.textContent).toContain('질병 신고서 (2건 함께)');
+  // 고치기를 누르면 두 건이 함께 열리고, 하나를 빼고 다시 받으면 기록도 한 줄
+  await press('고치기');
+  expect(box.textContent).toContain('누른 건을 아래에서');
+  act(() => (document.querySelector('[aria-label="1번째 건 빼기"]') as HTMLButtonElement).click());
+  await wait();
+  await press('서류만 받기');
+  await until('출결 기록에 남겼습니다');
+  expect(log().map((a) => a.what)).toEqual(['조퇴']);
+});
+
+it('겹치게 넣으면 받기 전에 알려 준다', async () => {
+  await press('1 강이루');
+  await press('조퇴');
+  await press('한 건 더 넣기');
+  await type(field('날짜'), (box.querySelector('input[type="date"]') as HTMLInputElement).value);
+  await press('1. ');
+  const d = field('날짜').value;
+  await press('2. ');
+  await type(field('날짜'), d);
+  await press('서류만 받기');
+  await until('두 번 들어 있습니다');
+  expect(files).toHaveLength(0);
+});

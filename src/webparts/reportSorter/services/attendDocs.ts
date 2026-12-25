@@ -1,4 +1,4 @@
-import { AttendDoc, DOC_NAME, IAttend, SICK_HOWS, SICK_PROOFS, WHAT_OBJ, docOf, missedPeriods } from './attend';
+import { AttendDoc, DOC_NAME, FORM_WHATS, IAttend, SICK_HOWS, SICK_PROOFS, byDate, docOf, missedPeriods, whatObj, whatsOf } from './attend';
 import { ISealImage, SEAL_FILE, SEAL_IN_CELL, base64Bytes, putPic, sealManifest, sealPic } from './hwpxSeal';
 import { HWPX_TYPE } from './volunteerRegister';
 import { loadJSZip } from './zip';
@@ -29,23 +29,60 @@ const y = (d: string): number => Number(d.slice(0, 4));
 const md = (d: string): string => `${Number(d.slice(5, 7))}월 ${Number(d.slice(8, 10))}일`;
 const long = (d: string): string => `${y(d)}년 ${md(d)}`;
 
-/** 기간 네 줄의 글(고른 줄만 채우고, 나머지는 연도만 맞춘 빈칸) */
-export function periodTexts(a: IAttend): { [what: string]: string } {
-  const blank = `${y(a.from)}년    월    일`;
-  const out: { [what: string]: string } = {
-    결석: `${blank}  ~     월    일 (   일간 )`,
-    지각: `${blank} (     )교시까지`,
-    조퇴: `${blank} (     )교시부터`,
-    결과: `${blank} (     )교시`
+const spanLine = (a: IAttend): string =>
+  a.what === '결석'
+    ? `${long(a.from)}  ~  ${y(a.to) === y(a.from) ? md(a.to) : long(a.to)} ( ${a.days} 일간 )`
+    : `${long(a.from)} ( ${a.what === '결과' ? missedPeriods(a).join(', ') : a.p} )교시${a.what === '지각' ? '까지' : a.what === '조퇴' ? '부터' : ''}`;
+/** 기간 네 칸의 글(같은 종류가 여러 건이면 여러 줄. 없는 종류는 연도만 맞춘 빈칸) */
+export function periodTexts(l: IAttend[]): { [what: string]: string[] } {
+  const blank = `${y(l[0].from)}년    월    일`;
+  const out: { [what: string]: string[] } = {
+    결석: [`${blank}  ~     월    일 (   일간 )`],
+    지각: [`${blank} (     )교시까지`],
+    조퇴: [`${blank} (     )교시부터`],
+    결과: [`${blank} (     )교시`]
   };
-  if (a.what === '결석') out.결석 = `${long(a.from)}  ~  ${y(a.to) === y(a.from) ? md(a.to) : long(a.to)} ( ${a.days} 일간 )`;
-  else if (a.what === '지각') out.지각 = `${long(a.from)} ( ${a.p} )교시까지`;
-  else if (a.what === '조퇴') out.조퇴 = `${long(a.from)} ( ${a.p} )교시부터`;
-  else out.결과 = `${long(a.from)} ( ${missedPeriods(a).join(', ')} )교시`;
+  whatsOf(l).forEach((w) => (out[w] = byDate(l.filter((a) => a.what === w)).map(spanLine)));
   return out;
 }
 
-const ROWS = ['결석', '지각', '조퇴', '결과'];
+/** 글자 11pt·줄 간격 160% 칸의 높이(HWPUNIT): n줄 + 위아래 여백 */
+const linesHeight = (n: number): number => n * 1100 + (n - 1) * 660 + 282;
+/** 양식의 기간 줄 높이와, 여러 줄이 될 때 높이를 덜어 올 줄(그 줄은 두 줄 글이 들어갈 만큼 남긴다) */
+const ROOM: { [k in AttendDoc]: { row: number; from: [number, number][] } } = {
+  sick: { row: 2331, from: [[4, 3929], [5, 3991], [7, 4274]] },
+  excused: { row: 2614, from: [[4, 10155], [5, 6255]] }
+};
+/** '기타' 괄호에 글을 적은 줄은 세 줄이 될 수 있어 높이를 덜지 않는다 */
+const donors = (doc: AttendDoc, a: IAttend): [number, number][] =>
+  ROOM[doc].from
+    .filter(([r]) => doc === 'excused' || !((r === 5 && a.proofText.trim() && a.proofs.indexOf('기타') >= 0) || (r === 7 && a.howText.trim() && a.hows.indexOf('기타') >= 0)))
+    .map(([r, h]): [number, number] => [r, h - linesHeight(2)]);
+const growth = (doc: AttendDoc, l: IAttend[]): { [what: string]: number } => {
+  const t = periodTexts(l);
+  const out: { [what: string]: number } = {};
+  FORM_WHATS.forEach((w) => (out[w] = Math.max(0, linesHeight(t[w].length) - ROOM[doc].row)));
+  return out;
+};
+const sum = (l: number[]): number => l.reduce((n, x) => n + x, 0);
+/**
+ * 한 장에 들어가는 만큼씩 나눈다(사용자 결정 2026-12-25: 같은 종류는 한 칸에 여러 줄, 넘치면 같은 신고서를 한 장 더).
+ * 늘어난 높이만큼 다른 줄에서 덜어 내 표 전체 높이를 그대로 두므로, 아래 서명 자리가 밀리지 않는다
+ */
+export function attendPages(l: IAttend[]): IAttend[][] {
+  const doc = docOf(l[0].code);
+  if (!doc) return [byDate(l)];
+  const room = sum(donors(doc, l[0]).map((d) => d[1]));
+  const pages: IAttend[][] = [];
+  byDate(l).forEach((a) => {
+    const cur = pages[pages.length - 1];
+    const g = cur && growth(doc, cur.concat(a));
+    if (g && sum(FORM_WHATS.map((w) => g[w])) <= room) cur.push(a);
+    else pages.push([a]);
+  });
+  return pages;
+}
+
 const SIGN: { [k in AttendDoc]: (teacher: string) => string } = {
   sick: (t) => `위와 같이 확인하였습니다.  담임교사   ${t}   (인)`,
   excused: (t) => `담임 :   ${t}   (인)`
@@ -54,7 +91,8 @@ const SIGN: { [k in AttendDoc]: (teacher: string) => string } = {
 /** 문단의 첫 run에 글을 넣는다(글자 모양은 그대로) */
 const setPara = (p: string, t: string): string =>
   p.replace(/<hp:run charPrIDRef="(\d+)"(?:\/>|>[\s\S]*?<\/hp:run>)/, (_, c: string) => `<hp:run charPrIDRef="${c}"><hp:t>${esc(t)}</hp:t></hp:run>`);
-const setCell = (tc: string, t: string): string => tc.replace(/<hp:p [\s\S]*?<\/hp:p>/, (p) => setPara(p, t));
+const setCell = (tc: string, ...t: string[]): string => tc.replace(/<hp:p [\s\S]*?<\/hp:p>/, (p) => t.map((x) => setPara(p, x)).join(''));
+const addHeight = (tc: string, d: number): string => (d ? tc.replace(/(<hp:cellSz [^>]*height=")(\d+)/, (_, h: string, n: string) => h + (Number(n) + d)) : tc);
 const at = (tc: string): string => {
   const m = /colAddr="(\d+)" rowAddr="(\d+)"/.exec(tc);
   return m ? `${m[2]},${m[1]}` : '';
@@ -73,22 +111,39 @@ export const schoolYearOf = (d: string): number => (Number(d.slice(5, 7)) < 3 ? 
 /** 양식 왼쪽 위 '2026서식'을 그 학년도로(사용자 요청 2026-12-25: 학년도가 바뀌면 받는 파일의 연도도 바뀌게) */
 const formYear = (xml: string, d: string): string => xml.replace(/>\d{4}서식</g, `>${schoolYearOf(d)}서식<`);
 
-/** 양식 본문(section0.xml)에 채운다 */
-export function fillAttendXml(form: string, a: IAttend, o: IDocInfo): string {
+/** 양식 본문(section0.xml) 한 장에 채운다. l = 이 장에 넣을 건들(사유·서류·확인은 모두 같다), n = 몇 번째 장(0부터) */
+function fillPage(form: string, l: IAttend[], o: IDocInfo, n: number): string {
+  const a = l[0];
+  const kinds = whatsOf(l);
+  const last = l.reduce((d, x) => (x.to > d ? x.to : d), a.to);
   const doc = docOf(a.code);
   if (!doc) throw new Error('이 구분은 학교 서식이 없습니다.');
   const bad = (): Error => new Error(`${DOC_NAME[doc]} 양식의 모양이 달라 채우지 못했습니다. 관리자에게 알려 주세요.`);
   let hit = 0;
-  const times = periodTexts(a);
+  const times = periodTexts(l);
+  // 여러 줄이 된 칸은 높이고, 그만큼 다른 줄에서 덜어 낸다
+  const grow = growth(doc, l);
+  const more: number[] = FORM_WHATS.map((w) => grow[w]);
+  let owe = sum(more);
+  donors(doc, a).forEach(([r, h]) => {
+    more[r] = -Math.min(h, owe);
+    owe += more[r];
+  });
+  const rowsHeight = (from: number, to: number): number => sum(Array.from({ length: to - from + 1 }, (_, i) => more[from + i] || 0));
   const teacher = SIGN[doc](o.teacher);
   const sign = (p: string, size: number): string => {
     hit++;
     const q = setPara(p, teacher);
-    return o.seal ? putPic(q, sealPic(o.seal, { text: teacher, size, align: 'CENTER', max: doc === 'sick' ? SEAL_IN_CELL : undefined })) : q;
+    return o.seal ? putPic(q, sealPic(o.seal, { text: teacher, size, n, align: 'CENTER', max: doc === 'sick' ? SEAL_IN_CELL : undefined })) : q;
   };
   let xml = formYear(form.replace(/<hp:linesegarray>[\s\S]*?<\/hp:linesegarray>/g, ''), a.from);
   // 제목의 □
-  xml = xml.replace(`□${a.what}`, () => (hit++, `☑${a.what}`));
+  kinds.forEach((w) => {
+    xml = xml.replace(`□${w}`, () => {
+      hit++;
+      return `☑${w}`;
+    });
+  });
   xml = xml.replace(/<hp:tbl [\s\S]*?<\/hp:tbl>/g, (tbl) => {
     if (tbl.indexOf('인적사항') >= 0)
       return tbl.replace(/<hp:tc [\s\S]*?<\/hp:tc>/g, (tc) => {
@@ -99,12 +154,14 @@ export function fillAttendXml(form: string, a: IAttend, o: IDocInfo): string {
         return c === '1,1' ? tc.replace(/성명 :\s*/, () => (hit++, `성명 :  ${esc(a.name)}`)) : tc;
       });
     if (tbl.indexOf('☐ 결석') < 0) return tbl;
-    return tbl.replace(/<hp:tc [\s\S]*?<\/hp:tc>/g, (tc) => {
-      const [r, c] = at(tc).split(',').map(Number);
-      if (r < 4 && c === 1) return ROWS[r] === a.what ? tc.replace('☐', () => (hit++, '☑')) : tc;
+    return tbl.replace(/<hp:tc [\s\S]*?<\/hp:tc>/g, (raw) => {
+      const [r, c] = at(raw).split(',').map(Number);
+      const span = Number((/rowSpan="(\d+)"/.exec(raw) || [])[1]) || 1;
+      const tc = addHeight(raw, rowsHeight(r, r + span - 1));
+      if (r < 4 && c === 1) return kinds.indexOf(FORM_WHATS[r]) >= 0 ? tc.replace('☐', () => (hit++, '☑')) : tc;
       if (r < 4 && c === 2) {
         hit++;
-        return setCell(tc, ` ${times[ROWS[r]]}`);
+        return setCell(tc, ...times[FORM_WHATS[r]].map((t) => ` ${t}`));
       }
       if (r === 4 && c === 1) {
         hit++;
@@ -128,19 +185,40 @@ export function fillAttendXml(form: string, a: IAttend, o: IDocInfo): string {
   });
   // 표 아래 줄들
   const end = xml.lastIndexOf('</hp:tbl>');
-  let tail = xml.slice(end).replace(/\d{4}년\s+월\s+일\s*(?=<\/hp:t>)/, () => (hit++, long(a.wrote || a.to)));
+  let tail = xml.slice(end).replace(/\d{4}년\s+월\s+일\s*(?=<\/hp:t>)/, () => (hit++, long(a.wrote || last)));
   if (doc === 'sick') tail = tail.replace(/학 {2}생 :\s*\(인\)/, () => (hit++, `학  생 :    ${esc(a.name)}     (인)`));
   else tail = tail.replace(/<hp:p (?:(?!<hp:p )[\s\S])*?담임 :(?:(?!<hp:p )[\s\S])*?<\/hp:p>/, (p) => sign(p, 1200));
   let head = xml.slice(0, end);
-  if (doc === 'sick') head = head.replace('(결석 · 지각 · 조퇴 · 결과)을(를)', () => (hit++, WHAT_OBJ[a.what]));
-  // 제목 1, 인적사항 4, 종류 1, 기간 4, 사유·서류 2, 날짜 1, 담임 1 (질병은 확인 일시·방법, 학생 이름, 본문 글이 더 있음)
-  if (hit !== (doc === 'sick' ? 18 : 14)) throw bad();
+  if (doc === 'sick') head = head.replace('(결석 · 지각 · 조퇴 · 결과)을(를)', () => (hit++, whatObj(l)));
+  // 종류마다 제목·종류 칸 1씩, 인적사항 4, 기간 4, 사유·서류 2, 날짜 1, 담임 1 (질병은 확인 일시·방법, 학생 이름, 본문 글이 더 있음)
+  if (hit !== (doc === 'sick' ? 16 : 12) + kinds.length * 2) throw bad();
   return head + tail;
 }
 
-/** 채운 서류 파일 이름: 질병 신고서 1-3 4번 노을찬 12월 28일 조퇴.hwpx */
-export const attendFileName = (a: IAttend, o: Pick<IDocInfo, 'grade' | 'cls' | 'num'>): string =>
-  `${DOC_NAME[docOf(a.code) || 'sick']} ${o.grade}-${o.cls} ${o.num}번 ${a.name} ${md(a.from)} ${a.what}.hwpx`;
+/** 여러 장이면 같은 신고서를 이어 붙인다(둘째 장부터는 새 쪽에서 시작하고 쪽 설정은 첫 장 것을 쓴다) */
+export function fillAttendXml(form: string, l: IAttend[], o: IDocInfo): string {
+  const pages = attendPages(l).map((p, n) => fillPage(form, p, o, n));
+  const start = pages[0].indexOf('<hp:p ');
+  const end = pages[0].lastIndexOf('</hs:sec>');
+  if (pages.length > 1 && (start < 0 || end < 0)) throw new Error('양식의 모양이 달라 여러 장으로 만들지 못했습니다. 관리자에게 알려 주세요.');
+  const rest = pages.slice(1).map((p, n) =>
+    p
+      .slice(start, p.lastIndexOf('</hs:sec>'))
+      .replace(/<hp:secPr [\s\S]*?<\/hp:secPr>/, '')
+      .replace(/<hp:ctrl>\s*<hp:colPr [^>]*\/>\s*<\/hp:ctrl>/, '')
+      .replace('pageBreak="0"', 'pageBreak="1"')
+      .replace(/(<hp:tbl id=")(\d+)/g, (_, t: string, id: string) => t + (Number(id) + n + 1))
+  );
+  return rest.length ? pages[0].slice(0, end) + rest.join('') + pages[0].slice(end) : pages[0];
+}
+
+/** 채운 서류 파일 이름: '질병 신고서 1-3 4번 노을찬 12월 28일 조퇴.hwpx', 여러 건이면 '… 12월 28일 지각·조퇴' 또는 '… 12월 21일 조퇴 외 2건' */
+export function attendFileName(set: IAttend[], o: Pick<IDocInfo, 'grade' | 'cls' | 'num'>): string {
+  const l = byDate(set);
+  const a = l[0];
+  const same = l.every((x) => x.from === a.from);
+  return `${DOC_NAME[docOf(a.code) || 'sick']} ${o.grade}-${o.cls} ${o.num}번 ${a.name} ${md(a.from)} ${same ? whatsOf(l).join('·') : `${a.what} 외 ${l.length - 1}건`}.hwpx`;
+}
 
 /** 양식 파일의 본문만 바꿔 다시 묶는다 */
 async function repack(base64: string, name: string, body: (xml: string) => string, seal?: ISealImage): Promise<ArrayBuffer> {
@@ -162,10 +240,10 @@ async function repack(base64: string, name: string, body: (xml: string) => strin
 }
 
 /** 서류를 채워 hwpx로 */
-export async function fillAttendDoc(a: IAttend, o: IDocInfo): Promise<ArrayBuffer> {
+export async function fillAttendDoc(l: IAttend[], o: IDocInfo): Promise<ArrayBuffer> {
   const forms = await import(/* webpackChunkName: 'attend-forms' */ './attendFillForms');
-  const excused = docOf(a.code) === 'excused';
-  return repack(excused ? forms.EXCUSED_FORM : forms.SICK_FORM, DOC_NAME[excused ? 'excused' : 'sick'], (xml) => fillAttendXml(xml, a, o), o.seal);
+  const excused = docOf(l[0].code) === 'excused';
+  return repack(excused ? forms.EXCUSED_FORM : forms.SICK_FORM, DOC_NAME[excused ? 'excused' : 'sick'], (xml) => fillAttendXml(xml, l, o), o.seal);
 }
 
 /** 채우지 않고 주는 양식(연도만 받는 해로) */

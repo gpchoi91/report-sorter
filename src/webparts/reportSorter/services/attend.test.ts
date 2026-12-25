@@ -1,8 +1,8 @@
 jest.mock('uuid', () => ({ v4: () => `u${Math.random().toString(16).slice(2)}` }));
 import * as util from 'util';
 import JSZip from 'jszip';
-import { ATTEND_LIVE, ATTEND_SHEET, IAttend, attendExport, attendOpen, attendProblem, attendRows, doctorNote, missedPeriods, proofState, putAttend, readAttendRows, schoolDays, spanText } from './attend';
-import { attendFileName, blankForm, fillAttendDoc, periodTexts, schoolYearOf } from './attendDocs';
+import { ATTEND_LIVE, ATTEND_SHEET, IAttend, attendExport, attendOpen, attendProblem, attendProblems, attendRows, doctorNote, doctorNoteOf, groupOf, missedPeriods, proofState, putAttend, putAttendAll, readAttendRows, schoolDays, spanText } from './attend';
+import { attendFileName, attendPages, blankForm, fillAttendDoc, periodTexts, schoolYearOf } from './attendDocs';
 import { attendLogOf, saveAttendLog } from './attendStore';
 import { SEAL_FILE } from './hwpxSeal';
 import { DetailOk, detailBook, readDetailBook } from './myClassStore';
@@ -36,7 +36,7 @@ const open = async (d: ArrayBuffer): Promise<{ zip: JSZip; xml: string; hpf: str
 
 describe('질병 신고서·출석인정 신고서 채우기', () => {
   it('질병 조퇴: 고른 칸만 채우고 학생·보호자 도장 자리는 비워 둔다', async () => {
-    const { zip, xml, hpf, text } = await open(await fillAttendDoc(base, who));
+    const { zip, xml, hpf, text } = await open(await fillAttendDoc([base], who));
     expect(Object.keys(zip.files)[0]).toBe('mimetype');
     expect(text).toContain('질병(□결석 □지각 ☑조퇴 □결과) 신고서');
     expect(text).toContain('조퇴를 하였기에');
@@ -59,7 +59,7 @@ describe('질병 신고서·출석인정 신고서 채우기', () => {
   });
   it('출석인정 결석: 사유·증빙 글, 담임 이름과 직인', async () => {
     const a = { ...base, code: '출석인정' as const, what: '결석' as const, from: '2026-12-21', to: '2026-12-22', days: 2, reason: '감염병 <확진>', proofText: '진료확인서', wrote: '2026-12-23' };
-    const { zip, xml, hpf, text } = await open(await fillAttendDoc(a, { ...who, seal }));
+    const { zip, xml, hpf, text } = await open(await fillAttendDoc([a], { ...who, seal }));
     expect(text).toContain('출석인정(☑결석');
     expect(text).toContain('2026년 12월 21일  ~  12월 22일 ( 2 일간 )');
     expect(xml).toContain('감염병 &lt;확진&gt;');
@@ -73,7 +73,7 @@ describe('질병 신고서·출석인정 신고서 채우기', () => {
     expect(xml).toContain('<hp:sz width="3118" widthRelTo="ABSOLUTE" height="1559"');
   });
   it('기타 서류·방법은 괄호 안에, 결과는 여러 교시', async () => {
-    const { text } = await open(await fillAttendDoc({ ...base, what: '결과', periods: [3, 2], proofs: ['기타', '약봉투'], proofText: '영수증', hows: ['기타'], howText: '문자' }, who));
+    const { text } = await open(await fillAttendDoc([{ ...base, what: '결과', periods: [3, 2], proofs: ['기타', '약봉투'], proofText: '영수증', hows: ['기타'], howText: '문자' }], who));
     expect(text).toContain('( 2, 3 )교시');
     expect(text).toContain('☑ 기타( 영수증 )');
     expect(text).toContain('☑ 약제비 계산서가 인쇄된 약봉투');
@@ -85,13 +85,13 @@ describe('질병 신고서·출석인정 신고서 채우기', () => {
     for (const [d, form] of [['2027-01-05', '2026서식'], ['2027-02-10', '2026서식'], ['2027-03-02', '2027서식'], ['2028-05-08', '2028서식']]) {
       const y = d.slice(0, 4);
       for (const code of ['질병', '출석인정'] as const) {
-        const { text } = await open(await fillAttendDoc({ ...base, code, from: d, to: d, seen: '', wrote: d }, who));
+        const { text } = await open(await fillAttendDoc([{ ...base, code, from: d, to: d, seen: '', wrote: d }], who));
         expect(text).toContain(form);
         // 빈 날짜 칸을 포함해 모든 '○○○○년'이 그 해
         expect(Array.from(new Set(text.match(/\d{4}년/g)))).toEqual([`${y}년`]);
       }
     }
-    const { text } = await open(await fillAttendDoc({ ...base, what: '결석', from: '2026-12-30', to: '2027-01-04', days: 3, wrote: '2027-01-05' }, who));
+    const { text } = await open(await fillAttendDoc([{ ...base, what: '결석', from: '2026-12-30', to: '2027-01-04', days: 3, wrote: '2027-01-05' }], who));
     expect(text).toContain('2026년 12월 30일  ~  2027년 1월 4일 ( 3 일간 )');
     expect(text).toContain('2027년 1월 5일');
   });
@@ -107,9 +107,9 @@ describe('질병 신고서·출석인정 신고서 채우기', () => {
     expect((await open(await blankForm('trip', '2026-12-25'))).text).toContain('7일 이내');
   });
   it('파일 이름과 기간 글', () => {
-    expect(attendFileName(base, who)).toBe('질병 신고서 1-3 4번 노을찬 12월 28일 조퇴.hwpx');
-    expect(periodTexts({ ...base, what: '지각', p: 2 }).지각).toBe('2026년 12월 28일 ( 2 )교시까지');
-    expect(periodTexts(base).결석).toBe('2026년    월    일  ~     월    일 (   일간 )');
+    expect(attendFileName([base], who)).toBe('질병 신고서 1-3 4번 노을찬 12월 28일 조퇴.hwpx');
+    expect(periodTexts([{ ...base, what: '지각', p: 2 }]).지각).toEqual(['2026년 12월 28일 ( 2 )교시까지']);
+    expect(periodTexts([base]).결석).toEqual(['2026년    월    일  ~     월    일 (   일간 )']);
   });
 });
 
@@ -349,5 +349,79 @@ describe('서버로 실제 나가는 요청', () => {
     expect(attendLogOf(await readDetail(g, loc, 2026, 1, 3)).list.map((a) => a.key).sort()).toEqual(['k1', 'k2']);
     expect(Object.keys(s.files)).toHaveLength(1);
     expect(s.log.filter((x) => /^PUT .*\/items\//.test(x))).toHaveLength(2);
+  });
+});
+
+describe('한 번에 여러 건(사용자 요청 2026-12-25)', () => {
+  const late: IAttend = { ...base, key: 'l', what: '지각', p: 2, from: '2026-12-28', to: '2026-12-28' };
+  const out = (d: string, p: number = 5): IAttend => ({ ...base, key: `o${d}`, from: d, to: d, p });
+  /** 신고서 표의 줄마다 높이(한 칸짜리만)와 표 안 줄 합 */
+  const rowHeights = (xml: string): number[] => {
+    const t = (xml.match(/<hp:tbl [\s\S]*?<\/hp:tbl>/g) || []).filter((x) => x.indexOf('사  유') >= 0)[0];
+    const h: number[] = [];
+    (t.match(/<hp:tc [\s\S]*?<\/hp:tc>/g) || []).forEach((tc) => {
+      const r = Number(/rowAddr="(\d+)"/.exec(tc)![1]);
+      if (/rowSpan="1"/.test(tc)) h[r] = Number(/<hp:cellSz [^>]*height="(\d+)"/.exec(tc)![1]);
+    });
+    return h;
+  };
+  const total = (h: number[]): number => h.reduce((n, x) => n + x, 0);
+
+  it('지각과 조퇴를 한 장에: 제목과 칸에 둘 다 표시', async () => {
+    const { text, xml } = await open(await fillAttendDoc([base, late], { ...who, seal }));
+    expect(text).toMatch(/□결석\s*☑지각\s*☑조퇴\s*□결과/);
+    expect(text).toContain('본인은 다음과 같이 지각, 조퇴를 하였기에');
+    expect(text).toContain('2026년 12월 28일 ( 2 )교시까지');
+    expect(text).toContain('2026년 12월 28일 ( 5 )교시부터');
+    expect(text.match(/☑ (지각|조퇴)/g)).toHaveLength(2);
+    expect(text).not.toMatch(/☑ ?(결석|결과)/);
+    expect((xml.match(/<hp:pic /g) || []).length).toBe(1);
+    expect(attendFileName([base, late], who)).toBe('질병 신고서 1-3 4번 노을찬 12월 28일 지각·조퇴.hwpx');
+  });
+  it('조퇴 세 번은 한 칸에 날짜 순서로 세 줄, 표 높이는 그대로라 아래 서명이 밀리지 않는다', async () => {
+    const l = [out('2026-12-28'), out('2026-12-21', 6), out('2026-12-23')];
+    const one = await open(await fillAttendDoc([base], who));
+    const { text, xml } = await open(await fillAttendDoc(l, who));
+    const at = ['12월 21일 ( 6 )교시부터', '12월 23일 ( 5 )교시부터', '12월 28일 ( 5 )교시부터'].map((x) => text.indexOf(x));
+    expect(at.every((x, i) => x > (i ? at[i - 1] : 0))).toBe(true);
+    expect(rowHeights(xml)[2]).toBe(3 * 1100 + 2 * 660 + 282);
+    expect(total(rowHeights(xml))).toBe(total(rowHeights(one.xml)));
+    expect(xml).not.toContain('pageBreak="1"');
+    expect(attendFileName(l, who)).toBe('질병 신고서 1-3 4번 노을찬 12월 21일 조퇴 외 2건.hwpx');
+  });
+  it('넘치면 같은 신고서를 한 장 더: 장마다 이름·직인·서명 자리가 있고 쪽 설정은 하나', async () => {
+    const l = ['2026-12-14', '2026-12-15', '2026-12-16', '2026-12-17', '2026-12-18'].map((d) => out(d));
+    expect(attendPages(l).map((x) => x.length)).toEqual([3, 2]);
+    const { text, xml } = await open(await fillAttendDoc(l, { ...who, seal }));
+    expect((xml.match(/<hp:secPr /g) || []).length).toBe(1);
+    expect((xml.match(/pageBreak="1"/g) || []).length).toBe(1);
+    expect((xml.match(/<hp:pic /g) || []).length).toBe(2);
+    expect((text.match(/학 {2}생 : {4}노을찬/g) || []).length).toBe(2);
+    expect((text.match(/대진고등학교장 귀하/g) || []).length).toBe(2);
+    const ids = (xml.match(/<hp:(?:tbl|pic) id="\d+"/g) || []).map((x) => x.replace(/\D/g, ''));
+    expect(ids.filter((x, i) => ids.indexOf(x) !== i)).toEqual([]);
+    // 출석인정은 사유 칸이 넓어 더 들어간다
+    expect(attendPages(l.map((a) => ({ ...a, code: '출석인정' as const })))).toHaveLength(1);
+    // '기타' 글을 적은 줄은 높이를 덜지 않으니 덜 들어간다
+    expect(attendPages(l.map((a) => ({ ...a, proofs: ['기타'], proofText: '영수증' }))).map((x) => x.length)).toEqual([2, 2, 1]);
+  });
+  it('겹치는 건과 진단서 안내', () => {
+    const off = (from: string, to: string, days: number): IAttend => ({ ...base, key: from, what: '결석', from, to, days });
+    expect(attendProblems([late, base])).toBeUndefined();
+    expect(attendProblems([base, { ...base, key: 'x' }])!.text).toContain('두 번');
+    expect(attendProblems([off('2026-12-21', '2026-12-23', 3), out('2026-12-22')])).toMatchObject({ at: 1, text: expect.stringContaining('겹칩니다') });
+    expect(attendProblems([base, { ...base, key: 'y', what: '결과', periods: [], from: '2026-12-29', to: '2026-12-29' }])!.text).toContain('2번째 건');
+    expect(doctorNoteOf([base, off('2026-12-21', '2026-12-23', 3)])!.level).toBe('need');
+    expect(doctorNoteOf([off('2026-12-21', '2026-12-22', 2), off('2026-12-23', '2026-12-23', 1)])!.text).toContain('모두 더하면 3일');
+    expect(doctorNoteOf([base, late])).toBeUndefined();
+  });
+  it('기록: 건마다 한 줄이고 묶음으로 다시 모인다. 고치며 뺀 건은 기록에서도 빠진다', () => {
+    const set = [late, base].map((a) => ({ ...a, group: 'g' }));
+    const other = { ...base, key: 'z', id: '10301' };
+    const log = readAttendRows(attendRows({ list: putAttendAll([other], set), rest: [] })).list;
+    expect(log).toHaveLength(3);
+    expect(groupOf(log, log.filter((a) => a.key === 'k1')[0]).map((a) => a.key)).toEqual(['l', 'k1']);
+    expect(groupOf(log, log.filter((a) => a.key === 'z')[0])).toHaveLength(1);
+    expect(putAttendAll(log, [set[1]]).map((a) => a.key).sort()).toEqual(['k1', 'z']);
   });
 });

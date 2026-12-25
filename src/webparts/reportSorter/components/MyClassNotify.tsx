@@ -50,16 +50,21 @@ function mergeItems(a: IAttendItem[], b: IAttendItem[]): IAttendItem[] {
 }
 
 /** 출결 서류 화면에서 이어서 알릴 때 정해 온 것(사유는 넘기지 않는다: 선생님들께 가지 않게) */
-export interface IAttendPreset {
+export interface IAttendPart {
   kind: AttendKind;
-  student: { id: string; name: string };
   /** 빠지는 날(주말·공휴일 뺀 것) */
   dates: string[];
   /** 조퇴: 이 교시부터 */
   start: number;
   /** 지각·결과: 빠지는 교시 */
   periods: number[];
-  onSent: (n: number) => void;
+}
+export interface IAttendPreset {
+  student: { id: string; name: string };
+  /** 한 번에 넣은 건들(지각과 조퇴 등) */
+  parts: IAttendPart[];
+  /** 받은 분마다 채팅에 든 출결 */
+  onSent: (items: IAttendItem[][]) => void;
   onDone: () => void;
 }
 /** 보강·교체로 바뀐 선생님을 손으로 더한 것 */
@@ -68,16 +73,17 @@ interface IMoreTeacher {
   email: string;
   date: string;
   period: number;
+  kind: AttendKind;
 }
 
 export function MyClassNotify({ ctx, preset }: { ctx: IMyClassCtx; preset?: IAttendPreset }): React.ReactElement {
   const { data, graph, sched, hr, tt, clubs, row, teacherNames } = ctx;
-  const [kind, setKind] = React.useState<AttendKind>(preset ? preset.kind : '결석');
+  const [kind, setKind] = React.useState<AttendKind>(preset ? preset.parts[0].kind : '결석');
   const [picked, setPicked] = React.useState<string[]>(preset ? [`${preset.student.id}|${preset.student.name}`] : []);
-  const [from, setFrom] = React.useState((preset && preset.dates[0]) || isoDate());
+  const [from, setFrom] = React.useState((preset && preset.parts[0].dates[0]) || isoDate());
   const [to, setTo] = React.useState(isoDate());
-  const [startP, setStartP] = React.useState(preset ? preset.start : 4);
-  const [periods, setPeriods] = React.useState<number[]>(preset ? preset.periods : [1]);
+  const [startP, setStartP] = React.useState(4);
+  const [periods, setPeriods] = React.useState<number[]>([1]);
   const [reason, setReason] = React.useState('');
   const [more, setMore] = React.useState<IMoreTeacher[]>([]);
   const [adding, setAdding] = React.useState(false);
@@ -110,7 +116,7 @@ export function MyClassNotify({ ctx, preset }: { ctx: IMyClassCtx; preset?: IAtt
     const ok = studentsRef.current.map((s) => `${s.id}|${s.name}`);
     setPicked((cur) => (cur.every((k) => ok.indexOf(k) >= 0) ? cur : cur.filter((k) => ok.indexOf(k) >= 0)));
   }, [move]);
-  const sig = [preset ? preset.dates.join(',') : '', hr.grade, hr.cls, kind, picked.slice().sort().join(','), from, kind === '결석' ? fitEnd(from, to) : '', kind === '조퇴' ? startP : '', kind === '지각' || kind === '결과' ? periods.join(',') : '', withSetuk ? setukDue : ''].join('|');
+  const sig = [preset ? JSON.stringify(preset.parts) : '', hr.grade, hr.cls, kind, picked.slice().sort().join(','), from, kind === '결석' ? fitEnd(from, to) : '', kind === '조퇴' ? startP : '', kind === '지각' || kind === '결과' ? periods.join(',') : '', withSetuk ? setukDue : ''].join('|');
   const sent: { [id: string]: boolean } = {};
   Object.keys(sentKeys).forEach((x) => x.indexOf(`${sig}#`) === 0 && (sent[x.slice(sig.length + 1)] = true));
 
@@ -118,9 +124,13 @@ export function MyClassNotify({ ctx, preset }: { ctx: IMyClassCtx; preset?: IAtt
   const maxP = sched && sched.cls ? sched.cls.periods : 7;
   // 끝나는 날이 시작일보다 앞이면 끝나는 날 = 시작일(10회차: 조용히 뒤바꾸지 않음)
   const toEff = fitEnd(from, to);
-  const allDates = preset ? preset.dates.slice(0, MAX_ATTEND_DAYS) : kind === '결석' ? weekdaysBetween(from, toEff) : [from];
-  const dates = allDates;
-  const tooLong = preset ? preset.dates.length > MAX_ATTEND_DAYS : kind === '결석' && dates.length >= MAX_ATTEND_DAYS && toEff > dates[dates.length - 1];
+  const parts: IAttendPart[] = preset
+    ? preset.parts.map((x) => ({ ...x, dates: x.dates.slice(0, MAX_ATTEND_DAYS) }))
+    : [{ kind, dates: kind === '결석' ? weekdaysBetween(from, toEff) : [from], start: startP, periods }];
+  const dates = ([] as string[]).concat(...parts.map((x) => x.dates)).filter((d, i, all) => all.indexOf(d) === i).sort();
+  /** 알리는 것의 이름: '조퇴', 여러 가지면 '지각·조퇴' */
+  const kindName = parts.map((x) => x.kind).filter((x, i, all) => all.indexOf(x) === i).join('·');
+  const tooLong = preset ? preset.parts.some((x) => x.dates.length > MAX_ATTEND_DAYS) : kind === '결석' && dates.length >= MAX_ATTEND_DAYS && toEff > dates[dates.length - 1];
   const pk = (s: { id: string; name: string }): string => `${s.id}|${s.name}`;
   const chosenFull = students.filter((s) => picked.indexOf(pk(s)) >= 0);
   const chosen = chosenFull.map((s) => ({ id: s.id, name: s.name }));
@@ -128,21 +138,37 @@ export function MyClassNotify({ ctx, preset }: { ctx: IMyClassCtx; preset?: IAtt
   const reused = chosenFull.filter((s) => !!s.left && ctx.students.some((x) => x.id === s.id && x.name !== s.name));
   const noPeriod = (kind === '지각' || kind === '결과') && periods.length === 0;
   const badDue = withSetuk && (!/^\d{4}-\d{2}-\d{2}$/.test(setukDue) || setukDue < isoDate());
-  const calc = attendRecipients({ kind, students: chosen, dates, from: startP, periods, row: needSched ? row : undefined, tt, clubs, teacherNames, classList: move ? ctx.classListAll : ctx.classList });
+  const calcs = parts.map((x) => attendRecipients({ kind: x.kind, students: chosen, dates: x.dates, from: x.start, periods: x.periods, row: needSched ? row : undefined, tt, clubs, teacherNames, classList: move ? ctx.classListAll : ctx.classList }));
+  const calc = {
+    unknownSlots: ([] as typeof calcs[0]['unknownSlots']).concat(...calcs.map((c) => c.unknownSlots)),
+    noClass: ([] as string[]).concat(...calcs.map((c) => c.noClass)).filter((x, i, all) => all.indexOf(x) === i)
+  };
   const hom = appHomonyms(data, teacherNames);
   const names = appTeacherNames(data).concat(teacherNames);
   const links = homonymLinks(data.settings);
   const myMail = (data.me.mail || data.me.userPrincipalName || '').toLowerCase();
   const k = (name: string, email?: string): string => (email || name).toLowerCase();
   // 손으로 더한 선생님(보강·교체): 이미 있는 분이면 그 줄에 교시만 더한다
-  const list = calc.list.map((r) => ({ ...r, items: mergeItems([], r.items) }));
+  const list: IAttendRecipient[] = [];
+  const addTo = (r: IAttendRecipient, items: IAttendItem[]): void => {
+    const same = list.find((x) => (r.email && x.email ? x.email.toLowerCase() === r.email.toLowerCase() : x.name === r.name));
+    if (same) {
+      same.items = mergeItems(same.items, items);
+      if (!same.email) same.email = r.email;
+    } else list.push({ ...r, items: mergeItems([], items) });
+  };
+  calcs.forEach((c, i) => c.list.forEach((r) => {
+    const items = r.items.map((it) => (it.kind === '조퇴' ? { ...it, from: parts[i].start } : it));
+    if (i) addTo(r, items);
+    else list.push({ ...r, items: mergeItems([], items) });
+  }));
   more.forEach((m) => {
     const st = chosen[0];
     if (!st) return;
-    const items: IAttendItem[] = [{ id: st.id, name: st.name, date: m.date, kind, periods: [{ period: m.period, subject: '보강·교체' }] }];
-    const same = list.find((r) => (r.email ? r.email.toLowerCase() === m.email.toLowerCase() : r.name === m.name));
-    if (same) same.items = mergeItems(same.items, items);
-    else list.push({ name: m.name, email: m.email, items });
+    const part = parts.find((x) => x.kind === m.kind && x.dates.indexOf(m.date) >= 0);
+    addTo({ name: m.name, email: m.email, items: [] }, [
+      { id: st.id, name: st.name, date: m.date, kind: m.kind, periods: [{ period: m.period, subject: '보강·교체' }], ...(m.kind === '조퇴' && part ? { from: part.start } : {}) }
+    ]);
   });
   const rows = list.map((r) => ({
     r,
@@ -187,7 +213,6 @@ export function MyClassNotify({ ctx, preset }: { ctx: IMyClassCtx; preset?: IAtt
       appName: ctx.appName,
       reason,
       extra,
-      from: kind === '조퇴' ? startP : undefined,
       sharedNote: t.shared ? homonymSentNote(t.shared) : undefined,
       setukDue: withSetuk ? setukDue : undefined,
       doneLink: withSetuk ? featureLink(ctx.appLink, 'today') : undefined,
@@ -284,7 +309,7 @@ export function MyClassNotify({ ctx, preset }: { ctx: IMyClassCtx; preset?: IAtt
       }
     }
     setSentKeys((cur) => ({ ...cur, ...nowSent }));
-    if (preset && ok) preset.onSent(ok);
+    if (preset && ok) preset.onSent(sentNow.map((t) => t.r.items));
     // 같은 내용 묶음은 이번 결과로 바꾸고, 다른 내용 묶음은 그대로 둔다
     setFailedSends((cur) => cur.filter((x) => x.sig !== g.sig).concat(left.length ? [{ ...g, list: left }] : []));
     let askWarn: string | undefined;
@@ -324,7 +349,7 @@ export function MyClassNotify({ ctx, preset }: { ctx: IMyClassCtx; preset?: IAtt
     if (!todo.length) return;
     const shared = todo.filter((t) => t.shared > 0).length;
     const who = todo.map((t) => t.name);
-    const q = `${kind} 안내를 ${todo.length}분께 보냅니다.\n• 받는 분: ${who.slice(0, 50).join(', ')}${who.length > 50 ? ` 외 ${who.length - 50}분` : ''}${
+    const q = `${kindName} 안내를 ${todo.length}분께 보냅니다.\n• 받는 분: ${who.slice(0, 50).join(', ')}${who.length > 50 ? ` 외 ${who.length - 50}분` : ''}${
       shared ? `\n• 같은 이름 선생님께 함께 가는 분이 ${shared}분 있습니다. 가르치지 않는 분은 끄고 보내 주세요.` : ''
     }${withSetuk ? `\n• 세특 작성 부탁(마감 ${dayLabel(setukDue)})을 함께 보냅니다.` : ''}\n• 한 분씩 1:1 채팅으로 가며, 보낸 뒤에는 되돌릴 수 없습니다.`;
     if (!(await ask(q, '알림 보내기'))) return;
@@ -563,8 +588,15 @@ export function MyClassNotify({ ctx, preset }: { ctx: IMyClassCtx; preset?: IAtt
           adding ? (
             <MoreTeacher
               teachers={ctx.teachers}
-              dates={dates}
-              periods={kind === '지각' || kind === '결과' ? periods : Array.from({ length: maxP }, (_, i) => i + 1).filter((p) => kind !== '조퇴' || p >= startP)}
+              slots={([] as IMoreSlot[]).concat(
+                ...parts.map((x) =>
+                  x.dates.map((date) => ({
+                    date,
+                    kind: x.kind,
+                    periods: x.kind === '지각' || x.kind === '결과' ? x.periods : Array.from({ length: maxP }, (_, i) => i + 1).filter((n) => x.kind !== '조퇴' || n >= x.start)
+                  }))
+                )
+              )}
               onAdd={(m) => {
                 setMore((l) => l.concat(m));
                 setAdding(false);
@@ -620,20 +652,30 @@ export function MyClassNotify({ ctx, preset }: { ctx: IMyClassCtx; preset?: IAtt
 }
 
 /** 보강·교체로 바뀐 선생님 한 분 더하기 */
-function MoreTeacher(p: { teachers: ITeacher[]; dates: string[]; periods: number[]; onAdd: (m: IMoreTeacher) => void; onClose: () => void }): React.ReactElement {
-  const [date, setDate] = React.useState(p.dates[0]);
-  const [period, setPeriod] = React.useState(p.periods[0] || 1);
+interface IMoreSlot {
+  date: string;
+  kind: AttendKind;
+  periods: number[];
+}
+function MoreTeacher(p: { teachers: ITeacher[]; slots: IMoreSlot[]; onAdd: (m: IMoreTeacher) => void; onClose: () => void }): React.ReactElement {
+  const [at, setAt] = React.useState(0);
+  const slot = p.slots[at] || p.slots[0];
+  const [own, setPeriod] = React.useState(0);
+  const period = slot.periods.indexOf(own) >= 0 ? own : slot.periods[0] || 1;
+  /** 종류가 섞여 있으면 날짜 옆에 종류도 적는다 */
+  const mixed = p.slots.some((x) => x.kind !== p.slots[0].kind);
   const [q, setQ] = React.useState('');
   const found = searchTeachers(p.teachers, q).slice(0, 8);
   return (
     <div className={styles.attMore}>
-      {p.dates.length > 1 && (
+      {p.slots.length > 1 && (
         <label className={styles.volField}>
           <span>날짜</span>
-          <select value={date} onChange={(e) => setDate(e.target.value)}>
-            {p.dates.map((d) => (
-              <option key={d} value={d}>
-                {dayLabel(d)}
+          <select value={at} onChange={(e) => setAt(Number(e.target.value))}>
+            {p.slots.map((x, i) => (
+              <option key={i} value={i}>
+                {dayLabel(x.date)}
+                {mixed ? ` ${x.kind}` : ''}
               </option>
             ))}
           </select>
@@ -642,7 +684,7 @@ function MoreTeacher(p: { teachers: ITeacher[]; dates: string[]; periods: number
       <label className={styles.volField}>
         <span>교시</span>
         <select value={period} onChange={(e) => setPeriod(Number(e.target.value))}>
-          {p.periods.map((n) => (
+          {slot.periods.map((n) => (
             <option key={n} value={n}>
               {n}교시
             </option>
@@ -659,7 +701,7 @@ function MoreTeacher(p: { teachers: ITeacher[]; dates: string[]; periods: number
       {q.trim() && (
         <div className={styles.attFound}>
           {found.map((t) => (
-            <button key={t.id} type="button" className={styles.seatMini} onClick={() => p.onAdd({ name: t.name, email: t.email, date, period })}>
+            <button key={t.id} type="button" className={styles.seatMini} onClick={() => p.onAdd({ name: t.name, email: t.email, date: slot.date, kind: slot.kind, period })}>
               ＋ {t.name} <span className={styles.muted}>{t.dept || t.email}</span>
             </button>
           ))}

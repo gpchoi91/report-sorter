@@ -1092,6 +1092,8 @@ export interface IAttendItem {
   kind: AttendKind;
   /** 이 선생님 수업 교시와 과목(전출이면 맡은 과목·동아리) */
   periods: { period?: number; subject: string }[];
+  /** 조퇴: 몇 교시부터(날마다 다를 때) */
+  from?: number;
 }
 
 export interface IAttendRecipient {
@@ -1259,7 +1261,7 @@ export function attendHtml(
     }
     const ps = it.periods.map((p) => `${p.period}교시 ${esc(p.subject)}`).join(', ');
     const what =
-      it.kind === '조퇴' && o.from ? `${o.from}교시부터 <b>조퇴</b>` : it.kind === '결과' ? '<b>결과</b>(수업 중 빠짐)' : `<b>${esc(it.kind)}</b>`;
+      it.kind === '조퇴' && (it.from || o.from) ? `${it.from || o.from}교시부터 <b>조퇴</b>` : it.kind === '결과' ? '<b>결과</b>(수업 중 빠짐)' : `<b>${esc(it.kind)}</b>`;
     return `• ${who} 학생이 ${esc(dayLabel(it.date))} ${what}합니다. <span style="color:#777">— 선생님 수업: ${ps}</span>`;
   });
   return [

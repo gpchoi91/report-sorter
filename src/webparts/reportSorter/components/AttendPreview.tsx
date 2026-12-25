@@ -1,7 +1,7 @@
 import * as React from 'react';
 import styles from './ReportSorter.module.scss';
-import { DOC_NAME, IAttend, SICK_HOWS, SICK_PROOFS, WHAT_OBJ, docOf } from '../services/attend';
-import { periodTexts, schoolYearOf } from '../services/attendDocs';
+import { DOC_NAME, IAttend, SICK_HOWS, SICK_PROOFS, docOf, whatObj } from '../services/attend';
+import { attendPages, periodTexts, schoolYearOf } from '../services/attendDocs';
 import type { ISealImage } from '../services/hwpxSeal';
 
 const WHATS = ['결석', '지각', '조퇴', '결과'];
@@ -13,14 +13,43 @@ const Box = ({ on, children }: { on: boolean; children: React.ReactNode }): Reac
   </span>
 );
 /** 채운 줄만 파랗게(고르지 않은 줄은 양식 그대로) */
-const Period = ({ a, what }: { a: IAttend; what: string }): React.ReactElement => {
-  const t = periodTexts(a)[what];
-  return a.what === what ? <F>{t}</F> : <span className={styles.docBlank}>{t}</span>;
-};
+const Period = ({ l, what }: { l: IAttend[]; what: string }): React.ReactElement => (
+  <>
+    {periodTexts(l)[what].map((t, i) => (
+      <div key={i}>{l.some((a) => a.what === what) ? <F>{t}</F> : <span className={styles.docBlank}>{t}</span>}</div>
+    ))}
+  </>
+);
 const day = (d: string, blank: string): string => (d ? `${Number(d.slice(0, 4))}년 ${Number(d.slice(5, 7))}월 ${Number(d.slice(8, 10))}일` : blank);
 
-/** 채워질 서류를 가볍게 그린 미리 보기(실제 파일은 학교 양식 그대로). 파란 글자 = 앱이 채움, 노란 칸 = 비워 두는 자리 */
-export function AttendPreview({ a, grade, cls, num, teacher, seal }: { a: IAttend; grade: number; cls: number; num?: number; teacher: string; seal?: ISealImage }): React.ReactElement | null {
+/** 채워질 서류를 가볍게 그린 미리 보기. 한 장에 다 들어가지 않으면 나뉘는 장마다 그린다(실제 파일은 학교 양식 그대로). 파란 글자 = 앱이 채움, 노란 칸 = 비워 두는 자리 */
+interface IPreview {
+  list: IAttend[];
+  grade: number;
+  cls: number;
+  num?: number;
+  teacher: string;
+  seal?: ISealImage;
+}
+export function AttendPreview(p: IPreview): React.ReactElement {
+  const pages = attendPages(p.list);
+  return (
+    <>
+      {pages.length > 1 && (
+        <p className={styles.attHint} style={{ margin: '0 0 8px' }}>
+          한 장에 다 들어가지 않아 같은 신고서 <b>{pages.length}장</b>으로 나뉩니다. 파일은 하나입니다.
+        </p>
+      )}
+      {pages.map((l, i) => (
+        <Page key={i} {...p} list={l} />
+      ))}
+    </>
+  );
+}
+
+function Page({ list, grade, cls, num, teacher, seal }: IPreview): React.ReactElement | null {
+  const a = list[0];
+  const on = (w: string): boolean => list.some((x) => x.what === w);
   const doc = docOf(a.code);
   if (!doc) return null;
   const sick = doc === 'sick';
@@ -39,7 +68,7 @@ export function AttendPreview({ a, grade, cls, num, teacher, seal }: { a: IAtten
         {a.code} (
         {WHATS.map((w) => (
           <span key={w}>
-            {a.what === w ? <F>☑</F> : '□'}
+            {on(w) ? <F>☑</F> : '□'}
             {w}{' '}
           </span>
         ))}
@@ -87,7 +116,7 @@ export function AttendPreview({ a, grade, cls, num, teacher, seal }: { a: IAtten
       </div>
       {sick && (
         <p>
-          본인은 다음과 같이 <F>{WHAT_OBJ[a.what]}</F> 하였기에 보호자 연서로 신고합니다.
+          본인은 다음과 같이 <F>{whatObj(list)}</F> 하였기에 보호자 연서로 신고합니다.
         </p>
       )}
       <table>
@@ -96,10 +125,10 @@ export function AttendPreview({ a, grade, cls, num, teacher, seal }: { a: IAtten
             <tr key={w}>
               {i === 0 && <th rowSpan={4}>{sick ? '기  간' : '인정 기간'}</th>}
               <td className={styles.docKind}>
-                {a.what === w ? <F>☑</F> : '□'} {w}
+                {on(w) ? <F>☑</F> : '□'} {w}
               </td>
               <td className={styles.docLeft}>
-                <Period a={a} what={w} />
+                <Period l={list} what={w} />
               </td>
             </tr>
           ))}
@@ -152,7 +181,7 @@ export function AttendPreview({ a, grade, cls, num, teacher, seal }: { a: IAtten
         </tbody>
       </table>
       <p className={styles.docMid}>
-        <F>{day(a.wrote || a.to, '')}</F>
+        <F>{day(a.wrote || list[list.length - 1].to, '')}</F>
       </p>
       {sick ? (
         <p className={styles.docRight}>

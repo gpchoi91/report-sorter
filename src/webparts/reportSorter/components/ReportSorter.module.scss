@@ -3132,6 +3132,15 @@ button.phCell { cursor: pointer; }
 .attNarrow { display: none; }
 @media (max-width: 600px) { .attWide { display: none !important; } .attNarrow { display: block; font-size: 16px; min-height: 44px; } }
 .attSegs { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; @media (max-width: 600px) { button { min-height: 40px; } } }
+// 한 서류에 여러 건: 넣은 건 목록(누르면 아래에서 고침)
+.attItems { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; > small { flex: 1 1 100%; } }
+.attItem {
+  display: inline-flex; align-items: stretch; border: 1px solid var(--rs-border); border-radius: 10px; background: var(--rs-card); overflow: hidden;
+  button { font: inherit; font-size: 13.5px; padding: 6px 4px 6px 11px; min-height: 36px; border: 0; background: none; color: var(--rs-text); cursor: pointer; word-break: keep-all; text-align: left; &:focus-visible { outline: 2px solid var(--rs-accent); outline-offset: -2px; } }
+  .attItemX { padding: 6px 10px; color: var(--rs-muted); &:hover:not(:disabled) { color: var(--rs-bad); } }
+}
+.attItemOn { border-color: var(--rs-accent); background: var(--rs-accent-soft); button:first-child { font-weight: 600; color: var(--rs-accent); } }
+.attAdd { display: block; margin-top: 12px; text-align: left; white-space: normal; > small { font-weight: 400; } }
 .attDates { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; margin-top: 12px; .volField { flex: 0 1 170px; } }
 .attForm .attDays { flex: 0 1 80px; }
 .attPer { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; margin-top: 12px; .segment button, .pickChips button { min-height: 36px; } }
@@ -3165,6 +3174,7 @@ button.phCell { cursor: pointer; }
   p { margin: 10px 0; }
   @media (max-width: 600px) { padding: 12px 10px; font-size: 11px; }
 }
+.doc + .doc { margin-top: 10px; }
 .docYear { font-size: 10px; color: #666; }
 .docTitle { text-align: center; font-size: 1.45em; font-weight: 700; margin: 4px 0 12px; }
 .docHead { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 10px; }
