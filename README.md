@@ -65,6 +65,8 @@ Teams 탭은 운영 웹 주소를 여는 탭이라 웹을 올리면 같은 버�
 - 이미 사진이 있는 학생은 바꾸기·그대로 두기를 고름. 바꾸면 새 사진을 먼저 올린 뒤 예전 사진을 SharePoint 휴지통으로 보냄. 이름 없는 사진(번호만 있는 파일)은 건너뜀. 알집 전용 형식(alz·egg)은 읽지 못해 zip으로 다시 압축해 달라고 안내함.
 - 새 학년도 바꾸기: 새 명단을 적용하면 재학생 사진을 새 학번 이름으로 새 학년도 폴더에 복사함(지난 학년도 폴더와 졸업·전출 학생 사진은 그대로 둠). 이름만으로 찾은 학생은 `학생 사진` 탭에서 확인한 뒤에만 옮김.
 - 코드: `services/photoUpload.ts`, `services/photoCarry.ts`, `components/AdminPhotos.tsx`.
+- 우리 반 › `자리 배치`(학생 탭 바로 옆): 줄·칸과 빈자리, 고정 자리를 정하고 섞은 뒤 두 자리를 눌러 바꿈. 자리표는 선생님 본인 OneDrive의 `앱 자료/대진고 편의 기능/자리 배치.json`에 저장하고 인쇄·PDF로 받음. 학생 사진이 있으면 자리에 얼굴이 보임.
+- 코드: `services/seating.ts`, `services/seatStore.ts`, `services/seatSheet.ts`, `components/MyClassSeating.tsx`.
 - 웹만 바뀜. 학생 사진은 개인정보라 API에는 넣지 않음.
 
 ### 2.4.22에서 바뀐 것(짧게, 2026-12-25 운영 반영)

@@ -11,7 +11,7 @@ import { INamedStudent, sameStudentName } from './studentName';
  * 운영에 열었는가. false면 테스트 주소에서만 보인다(탭도 없음).
  * 선생님이 테스트 주소에서 써 보고 운영에 올리라고 하시면 true로 바꾼다
  */
-export const SEATING_LIVE: boolean = false;
+export const SEATING_LIVE: boolean = true;
 export const seatingOpen = (): boolean => SEATING_LIVE || isTestEnv();
 
 export const SEAT_MAX_SIZE = 20;

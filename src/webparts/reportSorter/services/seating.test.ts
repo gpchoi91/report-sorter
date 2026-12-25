@@ -49,11 +49,11 @@ const ids = (p: ISeatPlan): string[] => Object.keys(p.seats).map((k) => p.seats[
 
 afterEach(() => setAppEnv('production'));
 
-describe('운영에는 아직 닫힘', () => {
-  it('테스트 주소에서만 학생 탭 바로 옆에 보인다', () => {
-    expect(SEATING_LIVE).toBe(false);
-    expect(seatingOpen()).toBe(false);
-    expect(featureTabs('myclass').map((t) => t.key)).not.toContain('seats');
+describe('운영에도 열림', () => {
+  it('운영과 테스트 모두 학생 탭 바로 옆에 보인다', () => {
+    expect(SEATING_LIVE).toBe(true);
+    expect(seatingOpen()).toBe(true);
+    expect(featureTabs('myclass').map((t) => t.key).slice(0, 4)).toEqual(['timetable', 'students', 'seats', 'reports']);
     setAppEnv('test');
     expect(featureTabs('myclass').map((t) => t.key).slice(0, 4)).toEqual(['timetable', 'students', 'seats', 'reports']);
     const old = { tabs: { myclass: { order: ['students', 'timetable', 'reports', 'volunteer', 'teachers', 'notify', 'asks', 'password', 'chat'] } } };
