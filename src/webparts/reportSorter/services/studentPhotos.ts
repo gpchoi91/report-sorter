@@ -1,5 +1,5 @@
 /**
- * 학생 사진 보기(읽기 전용, 2.4.0).
+ * 학생 사진 보기(2.4.0). 이 파일은 읽기만 한다. 올리기·바꾸기·지우기는 photoUpload.ts, 새 학년도에 옮기기는 photoCarry.ts(관리 › 학생 사진).
  *
  * 사진 자리: 앱 설정 폴더(APP_ROOT_FOLDER, '01. 학교 자료'와 같은 드라이브·같은 부모 폴더) 안
  *   '02. 학생 사진/{학년도}/{학번}.jpg' 또는 '{학번}_{이름}.jpg'   (테스트 환경은 '02. 학생 사진(테스트)/{학년도}/')
@@ -9,7 +9,7 @@
  * 그런 파일이 하나라도 있는 학번은 '{학번}.jpg'를 쓰지 않는다.
  * 학년도 폴더는 이름이 학년도 숫자와 똑같을 때만 읽는다('2027 쉼'처럼 이름을 바꾸면 사진이 보이지 않는다).
  *
- * - 앱은 사진을 읽기만 한다(올리기·지우기 없음). 권한은 사람이 SharePoint에서 정한다
+ * - 폴더 권한은 사람이 SharePoint에서 정한다. 올리기도 로그인한 관리자 본인의 폴더 권한으로 한다
  *   (선생님 그룹 읽기, 관리자와 M365 간편 관리센터 담당자 편집).
  * - 학년도 폴더가 없거나 비었거나 권한이 없으면(404·403) 사진이 없는 것으로 보고 화면에 아무것도 그리지 않는다.
  *   다시 읽다가 일시 오류(5xx·429·네트워크)가 나면 같은 학년도의 앞 목록을 그대로 쓴다.
@@ -201,6 +201,19 @@ const dropThumbs = (driveId: string): void => {
 
 const listKey = (driveId: string, year: number): string => `${driveId}|${photoYearPath(year)}`;
 
+/** 사진을 올리거나 지운 뒤: 그 학년도 목록과 작은 사진을 잊고, 보고 있는 화면이 새 목록을 읽게 한다 */
+export function photoListChanged(driveId: string, year: number): void {
+  listCache.delete(listKey(driveId, year));
+  dropThumbs(driveId);
+  staleListeners.forEach((fn) => {
+    try {
+      fn(driveId, year);
+    } catch {
+      /* 알림 하나가 실패해도 나머지는 받는다 */
+    }
+  });
+}
+
 /** 이 학년도 사진 목록을 다시 읽어야 하는가(읽은 적 없음·기억 시간 지남·미리 보기 주소 실패로 다시 읽기로 함) */
 export function photoListExpired(driveId: string, year: number, now: number = Date.now()): boolean {
   const e = listCache.get(listKey(driveId, year));
@@ -238,6 +251,15 @@ export function askPhotoListRefresh(driveId: string, year: number, now: number =
   return 'refresh';
 }
 
+const PHOTO_FIELDS = 'children?$top=200&$select=id,name,file,folder&$expand=thumbnails(select=small,medium)';
+
+/** 학년도 폴더의 파일 목록 그대로(관리 화면용: 기억하지 않고, 오류를 그대로 던진다). 폴더가 없으면 빈 목록 */
+export async function loadPhotoItems(graph: Pick<Graph, 'call' | 'getItemByPath'>, driveId: string, year: number): Promise<IPhotoListItem[]> {
+  const folder = await graph.getItemByPath(driveId, photoYearPath(year));
+  if (!folder || !folder.folder || !folder.folder.childCount) return [];
+  return (await getAllPages<IPhotoListItem>(graph, `/drives/${driveId}/items/${folder.id}/${PHOTO_FIELDS}`)).value;
+}
+
 /**
  * 학년도 폴더의 사진 목록(PHOTO_LIST_TTL 동안 기억, 지나면 다시 읽는다). 오류를 던지지 않는다.
  * - 폴더가 없거나(404, 이름이 학년도와 똑같지 않은 폴더 포함) 권한이 없거나(403) 비었으면 빈 목록(사진 기능이 없는 것처럼 보임).
@@ -262,7 +284,7 @@ export function loadPhotoIndex(graph: Pick<Graph, 'call' | 'getItemByPath'>, dri
       let index: PhotoIndex = {};
       if (folder && folder.folder && exact && folder.folder.childCount) {
         // 미리 보기 주소도 목록과 함께 한 번에 받는다(학생마다 따로 묻지 않음)
-        const r = await getAllPages<IPhotoListItem>(graph, `/drives/${driveId}/items/${folder.id}/children?$top=200&$select=id,name,file,folder&$expand=thumbnails(select=small,medium)`);
+        const r = await getAllPages<IPhotoListItem>(graph, `/drives/${driveId}/items/${folder.id}/${PHOTO_FIELDS}`);
         index = mapPhotos(r.value);
       }
       if (prev) dropThumbs(driveId);

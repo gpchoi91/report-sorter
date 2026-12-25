@@ -134,6 +134,7 @@ import { AdminAccounts } from './AdminAccounts';
 import { AdminGraphRunner, useAuWantAutoSync } from './AdminGraphRunner';
 import { IRunnerMark, ITaskConfig, RUNNER_MARK_FILE, TASK_FILE, cleanRunnerMark, cleanTaskConfig, oldRunnerText, personWho, runnerDowngradeText } from '../services/graphRunner';
 import { AdminAcademic } from './AdminAcademic';
+import { AdminPhotos } from './AdminPhotos';
 import { AdminPwGrants } from './AdminPwGrants';
 import { AdminStudentAccounts } from './AdminStudentAccounts';
 import { clearScheduleCache } from '../services/scheduleSource';
@@ -175,7 +176,7 @@ interface IProps {
   onOpenDept?: (id: string) => void;
 }
 
-type Tab = 'people' | 'features' | 'texts' | 'tabs' | 'teachers' | 'dutyPool' | 'subjects' | 'deptSpaces' | 'homonyms' | 'pwGrants' | 'polls' | 'files' | 'yearList' | 'newYear' | 'mailRunner' | 'runnerTasks' | 'academic' | 'auto' | 'log' | 'home' | 'check';
+type Tab = 'people' | 'features' | 'texts' | 'tabs' | 'teachers' | 'dutyPool' | 'subjects' | 'deptSpaces' | 'homonyms' | 'pwGrants' | 'photos' | 'polls' | 'files' | 'yearList' | 'newYear' | 'mailRunner' | 'runnerTasks' | 'academic' | 'auto' | 'log' | 'home' | 'check';
 
 /**
  * '새 학년도·학생 자료' 안 갈래 key. 갈래를 더하면 여기에도 key를 넣는다
@@ -260,7 +261,7 @@ export function AdminView(props: IProps): React.ReactElement {
           if (k !== tab) setNyPart(undefined);
           setTab(k as Tab);
         }}
-        icons={{ people: 'People', features: 'Switch', texts: 'Edit', tabs: 'Tab', teachers: 'Group', dutyPool: 'Contact', subjects: 'BulletedTreeList', deptSpaces: 'Org', homonyms: 'ContactLink', pwGrants: 'Permissions', polls: 'BarChartVertical', files: 'Link', yearList: 'CheckList', newYear: 'Education', runnerTasks: 'Robot', academic: 'Calendar', auto: 'Ringer', log: 'History', home: 'Megaphone', check: 'Health' }}
+        icons={{ people: 'People', features: 'Switch', texts: 'Edit', tabs: 'Tab', teachers: 'Group', dutyPool: 'Contact', subjects: 'BulletedTreeList', deptSpaces: 'Org', homonyms: 'ContactLink', pwGrants: 'Permissions', photos: 'ContactCard', polls: 'BarChartVertical', files: 'Link', yearList: 'CheckList', newYear: 'Education', runnerTasks: 'Robot', academic: 'Calendar', auto: 'Ringer', log: 'History', home: 'Megaphone', check: 'Health' }}
         wrap
       />
       <div className={styles.lookupBody}>
@@ -274,6 +275,7 @@ export function AdminView(props: IProps): React.ReactElement {
         {tab === 'deptSpaces' && <DeptSpacesTab {...props} />}
         {tab === 'homonyms' && <HomonymsTab {...props} />}
         {tab === 'pwGrants' && <AdminPwGrants graph={props.graph} data={props.data} config={props.config} appName={props.appName} appLink={props.appLink} />}
+        {tab === 'photos' && <AdminPhotos graph={props.graph} data={props.data} />}
         {tab === 'polls' && <PollView graph={props.graph} data={props.data} config={props.config} appLink={props.appLink} allMode />}
         {tab === 'files' && <FilesTab {...props} />}
         {tab === 'yearList' && (
