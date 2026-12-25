@@ -105,6 +105,8 @@ import {
   testBlocked,
   withHistory
 } from '../services/newYearApply';
+import { loadPhotoIndex, photoYearOf } from '../services/studentPhotos';
+import { ICarryPair, carryPhotos, oldPhotoOf, planCarry } from '../services/photoCarry';
 import { ExternalFluentLink } from './ExternalLink';
 
 /** 바꾸기 확인 창의 동아리 칸 수. column = 동아리 편성만 지금 '학생' 시트 동아리 칸에, withRoster = 학생 명단과 함께 */
@@ -448,7 +450,9 @@ export function NewYearTab(props: IProps): React.ReactElement {
   const plan = React.useMemo(() => {
     const issues: INyIssue[] = [];
     const sheets: (INySheetPlan & { before: number; blank: string[]; pii: string[] })[] = [];
-    if (!target) return { issues, sheets, clubsInStudent: false, clubStats: undefined as IClubStats | undefined };
+    /** 새 학년도로 이어지는 학생의 지난 학번 → 새 학번(학생 사진 옮기기) */
+    let pairs: ICarryPair[] = [];
+    if (!target) return { issues, sheets, clubsInStudent: false, clubStats: undefined as IClubStats | undefined, pairs };
     const want: { kind: NySheetKind; sheet?: string; records?: ReturnType<typeof studentRecords> }[] = [];
     const at = (k: NySheetKind): string | undefined => sheetOf(config, k, namesIn(target, k));
     if (model.hr && model.hr.list.length) want.push({ kind: 'homeroom', sheet: at('homeroom'), records: homeroomRecords(model.hr.list) });
@@ -466,6 +470,7 @@ export function NewYearTab(props: IProps): React.ReactElement {
       // 정식 이름(비고 '정식 이름: …'): 올린 비고에 없으면 같은 학생의 지금 값을 이어받는다(9회차 R9F-3).
       // 올린 이름이 지금 정식 이름이면 학생 시트 이름(부르는 이름)을 그대로 둔다(10회차 R10C-2)
       const records = studentRecords(model.st.list, keep, sen.senOf, sen.formalOf, sen.nameOf);
+      if (sheetYear !== year) pairs = planCarry(cur ? target.sheets[cur] : undefined, model.st.list, sen.nameOf);
       const senText = senCarryText(sen);
       if (senText) issues.push({ level: 'warn', kind: 'student', text: senText });
       const formalText = formalCarryText(sen);
@@ -588,8 +593,29 @@ export function NewYearTab(props: IProps): React.ReactElement {
     });
     if (model.scheduleFile && !target.scheduleRef) issues.push({ level: 'error', kind: 'schedule', text: `지금 ${FILE_LABEL.schedule} 파일을 찾지 못해 시간표를 바꿀 수 없습니다. ${target.scheduleError || ''}` });
     const withStudent = clubsInStudent && sheets.some((x) => x.kind === 'student');
-    return { issues, sheets, clubsInStudent: withStudent, clubStats: clubStats && (clubStats.mode === 'column' || withStudent) ? clubStats : undefined };
+    return { issues, sheets, clubsInStudent: withStudent, clubStats: clubStats && (clubStats.mode === 'column' || withStudent) ? clubStats : undefined, pairs };
   }, [target, model, config, sheetYear, year, appClubs]);
+
+  // 학생 사진: 지난 학년도 사진 가운데 새 학번으로 옮길 것이 몇 장인지(사진을 쓰지 않는 학교면 아무 말도 하지 않음)
+  const photoFrom = React.useMemo(() => photoYearOf(data), [data.settings, data.rosterYear, data.students]);
+  const photoMoves = plan.pairs.length && photoFrom !== undefined && photoFrom < year ? { from: photoFrom, pairs: plan.pairs } : undefined;
+  const [photoCount, setPhotoCount] = React.useState<{ go: number; ask: number } | undefined>();
+  React.useEffect(() => {
+    setPhotoCount(undefined);
+    if (!plan.pairs.length || photoFrom === undefined || photoFrom >= year) return undefined;
+    let live = true;
+    loadPhotoIndex(graph, data.rosterDriveId, photoFrom)
+      .then((index) => {
+        if (!live) return;
+        const have = oldPhotoOf(index);
+        const mine = plan.pairs.filter((x) => !!have(x));
+        if (mine.length) setPhotoCount({ go: mine.filter((x) => !x.ask).length, ask: mine.filter((x) => !!x.ask).length });
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [graph, data.rosterDriveId, plan.pairs, photoFrom, year]);
 
   // 바꾼 뒤 다시 읽을 때 나와야 할 수(앱과 같은 방법으로 센다)
   const expect = React.useMemo(() => {
@@ -836,6 +862,18 @@ export function NewYearTab(props: IProps): React.ReactElement {
       }
       audit('admin', r.ok ? `새 학년도 바꾸기(${year}학년도: ${r.history ? r.history.parts.join('·') : ''})` : '새 학년도 바꾸기 실패', undefined, r.error);
       if (r.ok) clearScheduleCache();
+      // 학생 사진은 명단을 바꾼 뒤에 옮긴다. 사진이 실패해도 바꾸기는 끝난 것이고, 관리 › 학생 사진에서 이어서 옮길 수 있다
+      if (r.ok && photoMoves) {
+        try {
+          setBusy('학생 사진을 새 학번으로 옮기는 중…');
+          const c = await carryPhotos(graph, data.rosterDriveId, photoMoves.from, year, photoMoves.pairs, (t) => setBusy(t));
+          if (c && c.ok) r.done.push(`재학생 사진 ${c.ok}장을 새 학번으로 옮겼습니다.`);
+          if (c && c.failed) r.warnings.push(`학생 사진 ${c.failed}장을 옮기지 못했습니다. 앱을 새로 연 뒤 관리 › 학생 사진에서 '이어서 옮기기'를 눌러 주세요.`);
+          if (c && c.ask) r.warnings.push(`학생 ${c.ask}명은 이름과 학년으로만 찾아 사진을 아직 옮기지 않았습니다. 앱을 새로 연 뒤 관리 › 학생 사진에서 같은 학생인지 확인해 주세요.`);
+        } catch (e) {
+          r.warnings.push(`학생 사진을 새 학번으로 옮기지 못했습니다(지난 사진은 그대로 있음). 앱을 새로 연 뒤 관리 › 학생 사진을 확인해 주세요. ${friendlyError(e)}`);
+        }
+      }
       setResult(r);
       if (r.ok) {
         setFiles([]);
@@ -1165,6 +1203,17 @@ export function NewYearTab(props: IProps): React.ReactElement {
                 <p>
                   학생(MS 계정으로 비교): 이어지는 학생 <b>{model.diff.kept}</b>명 · 새로 들어오는 학생 <b>{model.diff.added}</b>명 · 빠지는 학생(졸업·전출) <b>{model.diff.removed}</b>명
                   {model.diff.unknown > 0 && ` · 메일이 없어 비교 못 함 ${model.diff.unknown}명`}
+                </p>
+              )}
+              {photoCount && (
+                <p>
+                  🖼️ 재학생 사진도 새 학번으로 함께 옮깁니다(따로 누를 것 없음): <b>{photoCount.go}</b>장
+                  {photoCount.ask > 0 && (
+                    <>
+                      {' '}
+                      · 같은 학생인지 확인할 학생 <b>{photoCount.ask}</b>명(바꾼 뒤 관리 › 학생 사진에서 확인. 새 명단에 &lsquo;지난 학번&rsquo;을 적으면 확인할 학생이 줄어듭니다)
+                    </>
+                  )}
                 </p>
               )}
               {model.hr && (

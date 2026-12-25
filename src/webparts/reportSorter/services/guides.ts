@@ -636,6 +636,7 @@ export const FEATURE_TABS: { [feature: string]: ITabDef[] } = {
     { key: 'subjects', name: '교과·부서 묶음' },
     { key: 'homonyms', name: '같은 이름 선생님' },
     { key: 'pwGrants', name: '학생 비밀번호 권한', after: 'homonyms', open: pwGrantOpen },
+    { key: 'photos', name: '학생 사진', after: 'homonyms' },
     // 2.1.0: 부서별 편의 기능(부서 공간) 켜기·끄기·인원·부서 관리자
     { key: 'deptSpaces', name: '부서 공간', after: 'homonyms' },
     { key: 'polls', name: '모든 투표' },

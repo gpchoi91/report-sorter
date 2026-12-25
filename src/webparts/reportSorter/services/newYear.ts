@@ -951,19 +951,21 @@ const repeatOf = (s: INyStudent): boolean => {
   return REPEAT_COL.some((k) => /^(y|yes|o|v|예|네|유급|1|true|○|●|✓|✔)$/i.test(str(raw[k]).replace(/\s/g, '')));
 };
 
-/**
- * 새 학년도 바꾸기에서 지금 '학생' 시트(curRows)의 센스쿨 계정을 올린 명단(list)으로 이어받는다(검토 6회차 G1).
- * MS 계정은 '학년도 뒤 두 자리_지금 학번'이라 학년 전환 때 학번과 함께 바뀌고, '학생' 시트에는 생년월일이 없다.
- * 그래서 같은 학생을 이 순서로 찾는다(같은 학년도면 학번·이름을 맨 먼저 본다).
- *  1) 올린 명단의 '지난 학번'·'지난 계정' 열(학생 계정 화면과 같은 규칙)을 지금 시트의 학번·MS 계정과 맞춘다(이름도 같을 때)
- *  2) MS 계정이 똑같고 이름도 같은 학생(아직 주소를 바꾸기 전이거나 두 쪽 모두 바꾼 뒤)
- *  3) 다른 학년도면 이름이 같고 지금 학년이 새 학년보다 하나 낮은 학생('유급' 열에 표시한 학생은 같은 학년).
- *     두 쪽 모두에서 그 이름·학년 학생이 한 명뿐일 때만
- *     올린 명단의 '지난 학번'·'지난 계정' 열에 한 명이라도 값이 있는데 그 학생 줄이 비었으면 새로 온 학생(전입생)으로 보고 이 단계를 건너뛴다
- *     (검토 7회차 H1, 8회차 I2: 머리글만 있고 모두 비었으면 이 규칙을 쓰지 않음)
- *  4) 그래도 없으면 비운다. 지금 시트의 한 학생을 둘 이상이 가리키면 모두 비운다(엉뚱한 학생에게 넘어가지 않게).
- */
-export function planSenCarry(curRows: string[][] | undefined, list: INyStudent[], sameYear: boolean): ISenCarry {
+/** 지금 '학생' 시트 학생과 올린 명단 학생의 짝 */
+export interface ISamePairs {
+  cur: INyStudent[];
+  /** 지금 학생의 정식 이름(비고, 없으면 빈 글자) */
+  curFormal: string[];
+  /** 올린 학생 차례 → 지금 학생 차례(못 찾으면 -1) */
+  picks: number[];
+  /** 지금 학생 차례 → 그 학생을 가리킨 올린 학생 수(둘 이상이면 짝으로 쓰지 않는다) */
+  claims: { [i: number]: number };
+  /** 이름과 지난 학년으로만 찾은 올린 학생 차례 */
+  viaName: { [k: number]: true };
+}
+
+/** 같은 학생 찾기(규칙은 planSenCarry 설명의 1)~4)). 센스쿨 계정·정식 이름과 그 밖의 옮기기가 같은 짝을 쓴다 */
+export function pairStudents(curRows: string[][] | undefined, list: INyStudent[], sameYear: boolean): ISamePairs {
   const cur = curRows ? readStudents(curRows).list : [];
   // 이름 비교는 앱 공통 규칙(띄어쓰기·영문 대소문자 무시, 지금 시트 비고의 정식 이름도 같은 학생 이름, 8회차 A·9회차 R9F-3)
   const sq = (v: string | undefined): string => studentNameKey(v);
@@ -1025,6 +1027,23 @@ export function planSenCarry(curRows: string[][] | undefined, list: INyStudent[]
   picks.forEach((i) => {
     if (i >= 0) claims[i] = (claims[i] || 0) + 1;
   });
+  return { cur, curFormal, picks, claims, viaName };
+}
+
+/**
+ * 새 학년도 바꾸기에서 지금 '학생' 시트(curRows)의 센스쿨 계정을 올린 명단(list)으로 이어받는다(검토 6회차 G1).
+ * MS 계정은 '학년도 뒤 두 자리_지금 학번'이라 학년 전환 때 학번과 함께 바뀌고, '학생' 시트에는 생년월일이 없다.
+ * 그래서 같은 학생을 이 순서로 찾는다(같은 학년도면 학번·이름을 맨 먼저 본다).
+ *  1) 올린 명단의 '지난 학번'·'지난 계정' 열(학생 계정 화면과 같은 규칙)을 지금 시트의 학번·MS 계정과 맞춘다(이름도 같을 때)
+ *  2) MS 계정이 똑같고 이름도 같은 학생(아직 주소를 바꾸기 전이거나 두 쪽 모두 바꾼 뒤)
+ *  3) 다른 학년도면 이름이 같고 지금 학년이 새 학년보다 하나 낮은 학생('유급' 열에 표시한 학생은 같은 학년).
+ *     두 쪽 모두에서 그 이름·학년 학생이 한 명뿐일 때만
+ *     올린 명단의 '지난 학번'·'지난 계정' 열에 한 명이라도 값이 있는데 그 학생 줄이 비었으면 새로 온 학생(전입생)으로 보고 이 단계를 건너뛴다
+ *     (검토 7회차 H1, 8회차 I2: 머리글만 있고 모두 비었으면 이 규칙을 쓰지 않음)
+ *  4) 그래도 없으면 비운다. 지금 시트의 한 학생을 둘 이상이 가리키면 모두 비운다(엉뚱한 학생에게 넘어가지 않게).
+ */
+export function planSenCarry(curRows: string[][] | undefined, list: INyStudent[], sameYear: boolean): ISenCarry {
+  const { cur, curFormal, picks, claims, viaName } = pairStudents(curRows, list, sameYear);
   const used: { [i: number]: true } = {};
   const got: { [row: number]: string } = {};
   const gotFormal: { [row: number]: string } = {};
