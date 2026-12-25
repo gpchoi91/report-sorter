@@ -169,7 +169,7 @@ export function ScheduleView(props: IProps): React.ReactElement {
         selected={tab}
         onSelect={(k) => setTab(k as Tab)}
         icons={{ teacher: 'Contact', class: 'Group', free: 'Search', cover: 'AddFriend' }}
-        overflow
+        wrap
       />
       <div className={styles.lookupBody}>
         {tab === 'teacher' &&
