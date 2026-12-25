@@ -276,7 +276,7 @@ describe('서버로 실제 나가는 요청', () => {
       ok: status < 300,
       status,
       statusText: String(status),
-      headers: { get: (h: string) => (h.toLowerCase() === 'content-type' ? type : null) }, // eslint-disable-line @rushstack/no-new-null
+      headers: { get: (h: string) => (h.toLowerCase() === 'content-type' ? type : null) },
       json: async () => body,
       arrayBuffer: async () => body
     });
@@ -297,7 +297,12 @@ describe('서버로 실제 나가는 요청', () => {
         return res(201, item(k));
       }
       if (byId && files[k]) {
-        if (m === 'GET' && byId[3]) return res(200, files[k].data, 'application/octet-stream');
+        if (m === 'GET' && byId[3]) {
+          // 브라우저처럼 화면과 같은 종류의 ArrayBuffer로 돌려준다(시험 환경은 Node의 것과 다름)
+          const out = new Uint8Array(new ArrayBuffer(files[k].data.byteLength));
+          out.set(new Uint8Array(files[k].data));
+          return res(200, out.buffer, 'application/octet-stream');
+        }
         if (m === 'PUT' && byId[3]) {
           const want = (init.headers || {})['If-Match'];
           if (want && want !== `"${files[k].tag}"`) return res(412, { error: { code: 'preconditionFailed', message: '바뀜' } });
