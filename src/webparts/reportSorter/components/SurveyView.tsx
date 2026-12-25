@@ -14,6 +14,7 @@ import {
   missingText,
   outsideResponses,
   parseResponses,
+  placeExtra,
   pct,
   summarize,
   summaryWorkbook,
@@ -31,7 +32,7 @@ import { FeatureIntro, Guide, FeatureTitle } from './Guide';
 import { featureLink } from '../services/enrollment';
 import { ExternalLink } from './ExternalLink';
 import type { IWorkPicked } from './TeamsWork';
-import { BookPick, QuizStatus } from './TeamsQuiz';
+import { BookPick, QuizStatus, UnknownPick } from './TeamsQuiz';
 import { IAnswerBook, checkQuiz, readBook } from '../services/teamsQuiz';
 
 interface IProps {
@@ -42,7 +43,7 @@ interface IProps {
   appLink?: string;
   /** 보고서 올리기 안의 탭으로 열림(제목·소개 없이) */
   embedded?: boolean;
-  /** 팀즈 과제(퀴즈)로 열림: 파일을 올리지 않고 원드라이브·쉐어포인트의 응답 엑셀을 고르고, 과제를 받은 학생만 센다 */
+  /** 팀즈 과제(퀴즈)로 열림: 내려받은 응답 엑셀을 올리거나 원드라이브·쉐어포인트에서 고르고, 과제를 받은 학생만 센다 */
   quiz?: IWorkPicked;
   /** 보내는 중인지(바깥 '다른 과제 고르기'를 막을 때) */
   onBusy?: (busy: boolean) => void;
@@ -66,6 +67,8 @@ export function SurveyView(props: IProps): React.ReactElement {
   const [title, setTitle] = React.useState('');
   /** 고른 응답 엑셀(퀴즈) */
   const [book, setBook] = React.useState<IAnswerBook>();
+  /** 학생 명단에 없는 답을 보낼 반(퀴즈): 엑셀 줄 → 'g-c' */
+  const [placed, setPlaced] = React.useState<{ [line: number]: string }>({});
   const [grades, setGrades] = React.useState<number[]>([]);
   const [off, setOff] = React.useState<string[]>([]);
   const [withMissing, setWithMissing] = React.useState(true);
@@ -84,8 +87,8 @@ export function SurveyView(props: IProps): React.ReactElement {
   const check = React.useMemo(() => (parse && quiz ? checkQuiz(parse, quiz.result, data.students) : undefined), [parse, quiz, data]);
   // 퀴즈는 과제를 받은 학생만 센다(수업을 듣지 않는 학생이 '안 낸 학생'으로 담임께 가지 않게)
   const list = React.useMemo(
-    () => (!parse ? [] : check ? summarize(parse, check.roster, data.homerooms, GRADES) : summarize(parse, data.students, data.homerooms, grades)),
-    [parse, check, data, grades]
+    () => (!parse ? [] : check ? placeExtra(summarize(parse, check.roster, data.homerooms, GRADES), parse, placed, data.homerooms) : summarize(parse, data.students, data.homerooms, grades)),
+    [parse, check, data, grades, placed]
   );
   const chosen = list.filter((s) => off.indexOf(classKey(s.grade, s.cls)) < 0);
   const total = list.reduce((a, s) => a + s.total, 0);
@@ -129,6 +132,7 @@ export function SurveyView(props: IProps): React.ReactElement {
       setFile({ name: f.name, buf });
       setParse(p);
       setBook(b);
+      setPlaced({});
       // 다시 읽을 때 고쳐 적은 이름이 되돌아가지 않게
       if (!quiz) setTitle(surveyNameOf(f.name));
       else if (!parse) setTitle(quiz.assignment.title === '(제목 없음)' ? surveyNameOf(f.name) : quiz.assignment.title);
@@ -168,7 +172,7 @@ export function SurveyView(props: IProps): React.ReactElement {
       setError('이름에 쓸 수 없는 글자만 있습니다. 글자나 숫자를 넣어 주세요.');
       return;
     }
-    const targets = chosen.filter((s) => s.responses.length || s.missing.length || s.check.length);
+    const targets = chosen.filter((s) => s.responses.length || s.missing.length || s.check.length || (s.extra || []).length);
     const again = Object.keys(sent).some((k) => sent[k].chat === 'ok');
     const ok = await confirm(
       (check ? `엑셀에 모인 답 ${check.rows}건${check.last ? `(마지막 답 ${check.last})` : ''}으로 보냅니다.\n` : '') +
@@ -281,7 +285,7 @@ export function SurveyView(props: IProps): React.ReactElement {
           <div className={styles.sectionTitle}>
             <span className={styles.badge}>1</span> 답이 모인 엑셀 고르기
           </div>
-          <BookPick graph={graph} teamId={quiz.team.id} title={quiz.assignment.title} onPick={pick} />
+          <BookPick graph={graph} teamId={quiz.team.id} assignmentId={quiz.assignment.id} title={quiz.assignment.title} onPick={pick} onFile={(f) => open(f).catch(() => undefined)} />
         </div>
       )}
       {!quiz && !parse && (
@@ -332,7 +336,16 @@ export function SurveyView(props: IProps): React.ReactElement {
               </span>
               <DefaultButton text={quiz ? '다른 엑셀 고르기' : '다른 파일 올리기'} iconProps={{ iconName: 'OpenFile' }} disabled={!!busy} onClick={() => { reset(); if (!quiz) inputRef.current?.click(); }} />
             </div>
-            {check && book && <QuizStatus book={book} check={check} sentCount={Object.keys(quiz!.result.sent).length} disabled={!!busy} onReload={() => pick(book)} />}
+            {check && (
+              <QuizStatus
+                book={book}
+                check={check}
+                sentCount={Object.keys(quiz!.result.sent).length}
+                strangers={quiz!.result.unknown.filter((u) => u.state === 'in').length}
+                disabled={!!busy}
+                onReload={() => book && pick(book)}
+              />
+            )}
             <div className={styles.stats} style={{ marginTop: 12 }}>
               <Stat icon="🧑‍🎓" value={`${got}/${total}`} label={`응답한 학생 (${pct(got, total)}%)`} />
               <Stat icon="⏳" value={String(total - got)} label="아직 안 한 학생" />
@@ -343,6 +356,15 @@ export function SurveyView(props: IProps): React.ReactElement {
               <MessageBar messageBarType={MessageBarType.warning} isMultiline>
                 메일 칸과 학번 칸이 없어 이름으로만 학생을 찾았습니다. 이름이 같은 학생은 찾지 못합니다. 다음 설문에는 &lsquo;학번&rsquo; 질문을 넣거나 학교 계정으로만 응답하게 해 주세요.
               </MessageBar>
+            )}
+            {quiz && parse.unknown.length + outside.length > 0 && (
+              <UnknownPick
+                rows={parse.unknown.concat(outside)}
+                homerooms={data.homerooms}
+                placed={placed}
+                disabled={!!busy}
+                onChange={(line, k) => setPlaced({ ...placed, [line]: k })}
+              />
             )}
             {(parse.unknown.length > 0 || parse.duplicates.length > 0) && (
               <details className={styles.muted} style={{ marginTop: 8 }}>
@@ -452,12 +474,13 @@ export function SurveyView(props: IProps): React.ReactElement {
                         <td style={{ whiteSpace: 'nowrap' }}>{s.teacher ? s.teacher.teacherName : <span className={styles.muted}>명단에 없음</span>}</td>
                         <td style={{ whiteSpace: 'nowrap', minWidth: 110 }}>
                           {n}/{s.total} <span className={styles.muted}>({pct(n, s.total)}%)</span>
+                          {(s.extra || []).length > 0 && <span className={styles.muted}> + 명단에 없는 답 {s.extra!.length}건</span>}
                           <span className={styles.circBar} style={{ display: 'block' }}>
                             <span style={{ width: `${pct(n, s.total)}%` }} />
                           </span>
                         </td>
                         <td style={{ fontSize: 12.5 }}>
-                          {s.missing.length ? missingText(s.missing) : s.check.length ? '' : <span className={styles.okText}>모두 응답</span>}
+                          {s.missing.length ? missingText(s.missing) : s.check.length || !s.total ? '' : <span className={styles.okText}>모두 응답</span>}
                           {s.check.length > 0 && (
                             <div className={styles.checkText}>
                               확인 필요(이름 다름):

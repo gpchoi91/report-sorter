@@ -48,6 +48,8 @@ class Fake {
   public asked: string[][] = [];
   public downloads = 0;
   public forbidden = false;
+  /** 과제에 붙은 자료(퀴즈) */
+  public resources: unknown[] = [];
   public book: ArrayBuffer = new ArrayBuffer(0);
   /** 참여기록 엑셀(항목 id마다)의 줄 */
   public logs: { [item: string]: string[][] } = {};
@@ -66,6 +68,7 @@ class Fake {
       call: async (_m: string, p: string): Promise<unknown> => {
         if (p.indexOf('/education/') === 0 && self.forbidden) throw new GraphError(403, 'accessDenied', 'no');
         if (/\/assignments$/.test(p)) return { value: [{ id: 'a1', displayName: '빛의 이중성 탐구', status: 'assigned', dueDateTime: DUE }, { id: 'a0', displayName: '초안', status: 'draft' }] };
+        if (/\/assignments\/a1\/resources$/.test(p)) return { value: self.resources };
         const log = /\/items\/(.+)\/workbook\/tables\/.*\/rows\?/.exec(p);
         if (log) return { value: (self.logs[log[1]] || []).map((x, index) => ({ index, values: [x] })) };
         if (/\/submissions/.test(p))
@@ -259,7 +262,7 @@ describe('팀즈 과제에서 가져오기', () => {
     const wb = new E.Workbook();
     const ws = wb.addWorksheet('Sheet1');
     ws.addRow(['ID', '시작 시간', '완료 시간', '전자 메일', '이름', '총점', '빛은 무엇인가요?', '포인트 - 빛은 무엇인가요?']);
-    rows.forEach(([id, t], i) => ws.addRow([i + 1, t, t, mail(id), NAMES[id], 5, `${NAMES[id]}의 답`, 5]));
+    rows.forEach(([id, t], i) => ws.addRow([i + 1, t, t, NAMES[id] ? mail(id) : 'test@school.kr', NAMES[id] || '최시험', 5, `${NAMES[id]}의 답`, 5]));
     return (await wb.xlsx.writeBuffer()) as unknown as ArrayBuffer;
   };
 
@@ -300,5 +303,45 @@ describe('팀즈 과제에서 가져오기', () => {
     expect(f.chats[0].html).toContain('과제를 받은 학생 3명');
     expect(f.chats[0].html).toContain('남다솜');
     expect(f.chats[1].html).toContain('학생 모두 응답했습니다');
+  });
+
+  it('퀴즈: Forms 링크는 선생님용 응답 화면으로, 내려받은 엑셀을 올려 명단에 없는 답도 반을 골라 보낸다', async () => {
+    const f = new Fake();
+    const ID = 'WeDUCnPp8UG0-ABC_defghijklmnopqrstuv';
+    f.resources = [{ id: 'r', resource: { displayName: '빛의 이중성 탐구', webUrl: `https://forms.office.com/Pages/ResponsePage.aspx?id=${ID}` } }];
+    f.subs = [{ id: '99999', status: 'submitted', at }];
+    await open(f);
+    await click('팀즈 과제에서 가져오기', '[role=radio]');
+    await until(has('빛의 이중성 탐구'), '과제');
+    await click('빛의 이중성 탐구', '[role=radio]');
+    await click('퀴즈로 답한 과제', '[role=radio]');
+    await click('답이 모인 엑셀 고르기');
+    await until(has('Forms에서 이 퀴즈의 응답 열기'), 'Forms 링크');
+    const a = Array.prototype.slice.call(document.querySelectorAll('a')).filter((x: HTMLAnchorElement) => /이 퀴즈의 응답/.test(x.textContent || ''))[0] as HTMLAnchorElement;
+    expect(a.href).toBe(`https://forms.cloud.microsoft/Pages/DesignPageV2.aspx?subpage=design&id=${ID}&analysis=true`);
+    expect(a.target).toBe('_blank');
+    // 내려받은 엑셀을 끌어 놓기
+    const buf = await answers([['99999', `${Y}-12-17 10:00`]]);
+    const drop = btns('[role=button]').filter((x) => /끌어 놓으세요/.test(x.textContent || ''))[0];
+    const e = new Event('drop', { bubbles: true, cancelable: true });
+    Object.defineProperty(e, 'dataTransfer', { value: { files: [{ name: '빛의 이중성 탐구(1-1).xlsx', arrayBuffer: async () => buf }] } });
+    await act(async () => {
+      drop.dispatchEvent(e);
+    });
+    await until(has('학생 명단에 없는 답 1건'), '명단에 없는 답');
+    expect(text()).toContain('냈지만 학생 명단에 없는 구성원 1명');
+    expect(text()).not.toContain('답이 모두 엑셀에 있습니다');
+    const box = document.querySelector('[aria-label$="답을 보낼 반"]') as HTMLElement;
+    await act(async () => box.click());
+    await click('1학년 2반 (담이)', '[role=option]');
+    await until(has('명단에 없는 답 1건 '.trim()), '반');
+    await click('1개 반 저장하고 보내기');
+    await until(() => btns(DIALOG).length > 0, '확인 창');
+    await act(async () => btns(DIALOG).filter((b) => (b.textContent || '').trim() === '저장하고 보내기')[0].click());
+    await until(() => f.chats.length === 1, '채팅');
+    expect(f.uploads.map((u) => u.path.split('/').pop())).toEqual(['빛의 이중성 탐구_102 (1학년 통합과학).xlsx']);
+    expect(f.chats[0].to).toBe('t2@school.kr');
+    expect(f.chats[0].html).toContain('학생 명단에 없는 답 1건');
+    expect(f.chats[0].html).not.toContain('모두 응답했습니다');
   });
 });

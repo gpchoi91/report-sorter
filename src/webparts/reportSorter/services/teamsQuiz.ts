@@ -1,13 +1,15 @@
 import { Graph, IDriveItem, isStatus } from './graph';
 import { IStudent, toStudentId } from './classify';
 import { ISurveyParse, timeValue } from './survey';
-import { IWorkResult } from './teamsWork';
+import { IWorkResult, eduPages } from './teamsWork';
 
 /**
  * 보고서 올리기 '팀즈 과제에서 가져오기' › 퀴즈로 낸 과제: Forms의 'Excel에서 열기'로 원드라이브·쉐어포인트에 모인 응답 엑셀을 골라 읽는다.
  * 반별로 나누기·저장·담임 채팅은 '설문 결과 모으기'(survey.ts·SurveyView)를 그대로 쓴다.
  *  - Forms 응답을 읽는 공식 API는 없어 엑셀만 읽는다(비공식 formapi는 쓰지 않음).
  *  - 엑셀 자리(공식 문서 'Microsoft Forms and Excel workbooks'): 개인 양식은 원드라이브, 그룹 양식은 쉐어포인트(팀 파일).
+ *    그런데 팀즈 과제로 낸 퀴즈(수업 팀이 주인인 사본)는 실제로는 팀 파일에 생기지 않고 컴퓨터로 내려받아졌다(2026-12-25 확인).
+ *    그래서 목록에서 고르기와 내려받은 엑셀 끌어 놓기를 함께 둔다.
  *  - 새 답은 Forms에서 'Excel에서 열기'를 누르거나 엑셀을 다시 열 때 채워진다(같은 문서). 앱은 엑셀을 열어 줄 수 없으므로
  *    팀즈 과제에 낸 학생과 엑셀의 답을 견줘, 엑셀에 아직 없는 학생을 보내기 전에 알린다.
  * 파일 읽기는 평소 권한(Sites.ReadWrite.All)으로만 한다. 새 권한은 필요 없음.
@@ -39,7 +41,47 @@ const squash = (s: string): string => s.normalize('NFC').replace(/[^0-9A-Za-z가
 export function looksLike(book: string, title: string): boolean {
   const a = squash(book.replace(/\.xlsx$/i, ''));
   const b = squash(title);
-  return a.length > 1 && b.length > 1 && (a.indexOf(b) >= 0 || b.indexOf(a) >= 0);
+  // 엑셀 이름이 더 짧을 때는 과제 이름의 절반은 넘어야(‘퀴즈.xlsx’가 모든 퀴즈와 닮은 것이 되지 않게)
+  return a.length > 1 && b.length > 1 && (a.indexOf(b) >= 0 || (b.indexOf(a) >= 0 && a.length * 2 >= b.length));
+}
+
+/** Forms 첫 화면(퀴즈 주소를 모를 때) */
+export const FORMS_HOME = 'https://forms.cloud.microsoft/';
+
+const FORMS_URL = /https:\/\/(?:forms\.cloud\.microsoft|forms\.office\.com|forms\.microsoft\.com)\/[^\s"'<>]+/gi;
+
+/** 글 속의 Forms 주소에서 양식 id들. 학생용 답하기 주소와 선생님용 주소가 같은 id를 쓴다 */
+export function formIdsIn(text: string): string[] {
+  const out: string[] = [];
+  (text.match(FORMS_URL) || []).forEach((u) => {
+    const m = /[?&](?:id|formid)=([^&#]+)/i.exec(u);
+    if (!m) return;
+    let id = m[1];
+    try {
+      id = decodeURIComponent(id);
+    } catch {
+      /* 이미 풀린 글 */
+    }
+    if (/^[\w\-.$@!*=+%]{20,400}$/.test(id) && out.indexOf(id) < 0) out.push(id);
+  });
+  return out;
+}
+
+/** 선생님용 '응답' 화면 주소(학생이 답하는 ResponsePage가 아님) */
+export const formAnswersUrl = (id: string): string => `${FORMS_HOME}Pages/DesignPageV2.aspx?subpage=design&id=${encodeURIComponent(id)}&analysis=true`;
+
+const textsOf = (v: unknown, depth: number = 0): string[] =>
+  typeof v === 'string' ? [v] : v && typeof v === 'object' && depth < 4 ? ([] as string[]).concat(...Object.keys(v).map((k) => textsOf((v as { [k: string]: unknown })[k], depth + 1))) : [];
+
+/**
+ * 과제에 붙은 퀴즈의 응답 화면 주소. 과제 자료(EduAssignments.ReadBasic)에 Forms 양식이 꼭 하나일 때만 그 퀴즈로,
+ * 없거나 여럿이거나 읽지 못하면 undefined(화면은 Forms 첫 화면으로 연다)
+ */
+export async function quizAnswersUrl(graph: G, classId: string, assignmentId: string): Promise<string | undefined> {
+  const list = await eduPages<{ resource?: unknown }>(graph as Graph, `/education/classes/${encodeURIComponent(classId)}/assignments/${encodeURIComponent(assignmentId)}/resources`);
+  const ids: string[] = [];
+  list.forEach((r) => textsOf(r.resource).forEach((t) => formIdsIn(t).forEach((id) => ids.indexOf(id) < 0 && ids.push(id))));
+  return ids.length === 1 ? formAnswersUrl(ids[0]) : undefined;
 }
 
 /**

@@ -1,6 +1,6 @@
 import { IStudent } from './classify';
-import { bookFromLink, checkQuiz, listAnswerBooks, looksLike, readBook, searchWord } from './teamsQuiz';
-import { answerCols, findTable, parseResponses, summarize, surveyChatHtml } from './survey';
+import { bookFromLink, checkQuiz, formIdsIn, listAnswerBooks, looksLike, quizAnswersUrl, readBook, searchWord } from './teamsQuiz';
+import { answerCols, findTable, parseResponses, placeExtra, summarize, surveyChatHtml } from './survey';
 
 // 모두 지어낸 학생
 const stu = (id: string, name: string): IStudent => ({ grade: +id[0], cls: +id.slice(1, 3), num: +id.slice(3), name, email: `26_${id}@school.kr` });
@@ -61,6 +61,36 @@ describe('팀즈 퀴즈 답이 모인 엑셀', () => {
     expect(searchWord("a'b(c) 가")).toBe('a b c 가');
     expect(looksLike('빛의 이중성 퀴즈(1-28).xlsx', '빛의 이중성 퀴즈')).toBe(true);
     expect(looksLike('회의.xlsx', '빛의 이중성 퀴즈')).toBe(false);
+    expect(looksLike('퀴즈.xlsx', '빛의 이중성 퀴즈')).toBe(false);
+    expect(looksLike('통합 문서1.xlsx', '[시험용] 퀴즈 답하기 연습')).toBe(false);
+    expect(looksLike('[시험용] 퀴즈 답하기 연습 (테스트12)(1-1).xlsx', '[시험용] 퀴즈 답하기 연습')).toBe(true);
+  });
+
+  it('과제 자료에 Forms 양식이 꼭 하나일 때만 그 퀴즈의 응답 화면 주소를 만든다', async () => {
+    const A = 'WeDUCnPp8UG0-ABC_defghijklmnopqrstuv';
+    const B = 'WeDUCnPp8UG0-ABC_zzzzzzzzzzzzzzzzzzzz';
+    const page = (id: string): string => `https://forms.office.com/Pages/ResponsePage.aspx?id=${id}&x=1`;
+    expect(formIdsIn(`<a href="${page(A)}">`)).toEqual([A]);
+    // 다른 곳의 주소나 짧은 공유 주소에서는 짐작하지 않는다
+    expect(formIdsIn(`https://evil.example.com/forms.office.com/Pages/x?id=${A} https://forms.office.com/r/abcd https://forms.office.com.evil.kr/p?id=${A}`)).toEqual([]);
+    const g = (...res: unknown[]): never => ({ call: async (_m: string, p: string) => (/\/assignments\/a\/resources$/.test(p) ? { value: res.map((resource) => ({ resource })) } : undefined) }) as never;
+    const url = `https://forms.cloud.microsoft/Pages/DesignPageV2.aspx?subpage=design&id=${A}&analysis=true`;
+    await expect(quizAnswersUrl(g({ webUrl: page(A), nested: { url: page(A) } }), 'c', 'a')).resolves.toBe(url);
+    await expect(quizAnswersUrl(g({ webUrl: page(A) }, { webUrl: page(B) }), 'c', 'a')).resolves.toBeUndefined();
+    await expect(quizAnswersUrl(g({ link: 'https://school.kr' }), 'c', 'a')).resolves.toBeUndefined();
+  });
+
+  it('명단에 없는 답은 고른 반에만 붙고 응답 수에는 들지 않는다', () => {
+    const p = parseResponses(findTable([{ name: 'S', rows: [HEAD, ...ROWS, line('4', '2026-12-18 15:00', 'test@other.kr', '최시험', '밖의 답')] }])!, ROSTER);
+    const l = summarize(p, ROSTER, [], [1]);
+    expect(placeExtra(l, p, {}, []).some((s) => !!s.extra)).toBe(false);
+    const r = placeExtra(l, p, { 5: '1-2' }, []);
+    expect(r.map((s) => [s.cls, s.responses.length, (s.extra || []).map((x) => x.name)])).toEqual([
+      [1, 1, []],
+      [2, 1, ['최시험']]
+    ]);
+    // 과제를 받은 학생이 하나도 없는 반도 고르면 생긴다
+    expect(placeExtra([], p, { 5: '2-3' }, []).map((s) => [s.grade, s.cls, s.total])).toEqual([[2, 3, 0]]);
   });
 
   it('붙여 넣은 주소는 쉐어포인트의 엑셀만 받는다', async () => {

@@ -58,6 +58,8 @@ export interface IClassSummary {
   /** 확인 필요 학생의 응답에서 이름 칸에 적힌 글(학번 '1-1-1' → '이나래')·그 응답 줄(2회차 C10) */
   checkWritten?: { [key: string]: string };
   checkRows?: { [key: string]: string[] };
+  /** 학생 명단에서 찾지 못했지만 선생님이 이 반으로 고른 답(팀즈 퀴즈). 응답 수·재적에는 넣지 않음 */
+  extra?: { name: string; row: string[] }[];
 }
 
 const HEAD_RE = /^(id|번호|시작\s*시간|완료\s*시간|start\s*time|completion\s*time|전자\s*메일|이메일|메일|email|e-mail|이름|성명|성함|name|학번)$/i;
@@ -274,6 +276,23 @@ export function summarize(p: ISurveyParse, roster: IStudent[], homerooms: IHomer
   return Array.from(map.values()).sort((a, b) => a.grade - b.grade || a.cls - b.cls);
 }
 
+/** 학생을 찾지 못한 답을 선생님이 고른 반에 붙인다(placed: 엑셀 줄 → 반 'g-c'). 고르지 않은 답은 어디에도 넣지 않는다 */
+export function placeExtra(list: IClassSummary[], p: ISurveyParse, placed: { [line: number]: string }, homerooms: IHomeroom[]): IClassSummary[] {
+  const out = list.map((s) => ({ ...s }));
+  p.unknown.concat(outsideResponses(p)).forEach((r) => {
+    const [grade, cls] = (placed[r.line] || '').split('-').map(Number);
+    if (!grade || !cls) return;
+    let s = out.find((x) => x.grade === grade && x.cls === cls);
+    if (!s) {
+      s = { grade, cls, teacher: homerooms.find((h) => h.grade === grade && h.cls === cls), total: 0, responses: [], missing: [], check: [] };
+      out.push(s);
+    }
+    const name = (p.cols.name >= 0 && (r.row[p.cols.name] || '').trim()) || r.who;
+    s.extra = [...(s.extra || []), { name, row: r.row }];
+  });
+  return out.sort((a, b) => a.grade - b.grade || a.cls - b.cls);
+}
+
 export const pct = (n: number, d: number): number => (d ? Math.round((n / d) * 100) : 0);
 
 /** 'Forms 이름(1-30).xlsx' → 'Forms 이름' */
@@ -364,6 +383,7 @@ export async function classWorkbook(title: string, header: string[], s: IClassSu
   const a = wb.addWorksheet('응답');
   a.addRow(['번호', '이름', ...qHead]);
   s.responses.forEach((r) => a.addRow([(r.student as IStudentRef).num, nameOf(r.student), ...answers(r.row)]));
+  (s.extra || []).forEach((x) => a.addRow(['', `${x.name}(명단에 없음)`, ...answers(x.row)]));
   styleHead(a, [6, 10, ...qHead.map(colWidth)]);
   const m = wb.addWorksheet('미응답');
   m.addRow(['번호', '이름']);
@@ -462,7 +482,7 @@ export function surveyChatHtml(o: {
     `<p>📊 <b>[${esc(o.title)}]</b> ${quiz ? '팀즈 퀴즈 답을' : '설문 결과를'} ${s.grade}학년 ${s.cls}반 것만 모아 드립니다.</p>`,
     `<p>담당: ${esc(o.sender)} 선생님 · 응답 <b>${n}명</b> / ${quiz ? '과제를 받은 학생' : '재적'} ${s.total}명 (${pct(n, s.total)}%)</p>`
   ];
-  if (o.withMissing) {
+  if (o.withMissing && (s.total || !(s.extra || []).length)) {
     lines.push(
       s.missing.length
         ? `<p>⏳ 아직 응답하지 않은 학생 ${s.missing.length}명: ${esc(missingText(s.missing))}</p>`
@@ -477,6 +497,8 @@ export function surveyChatHtml(o: {
           .join('<br>')}<br>본인이 이름을 다르게 썼는지, 다른 학생이 학번을 잘못 썼는지 확인해 주세요.</p>`
       );
   }
+  const extra = s.extra || [];
+  if (extra.length) lines.push(`<p>➕ 학생 명단에 없는 답 ${extra.length}건도 이 반으로 함께 보냅니다: ${esc(extra.map((x) => x.name).join(', '))}</p>`);
   const note = (o.note || '').trim();
   if (note) lines.push(`<p>💬 ${esc(note).replace(/\n/g, '<br>')}</p>`);
   const links = [o.fileUrl ? `<a href="${esc(o.fileUrl)}">우리 반 응답 엑셀 열기</a>` : '', o.folderUrl ? `<a href="${esc(o.folderUrl)}">폴더 열기</a>` : '']

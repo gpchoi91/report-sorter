@@ -42,7 +42,7 @@ type G = Pick<Graph, 'call'>;
 const ALL_STATUS = { Prefer: 'include-unknown-enum-members' };
 const enc = encodeURIComponent;
 
-async function eduPages<V>(graph: G, path: string): Promise<V[]> {
+export async function eduPages<V>(graph: G, path: string): Promise<V[]> {
   const out: V[] = [];
   let next: string | undefined = path;
   for (let i = 0; next && i < 100; i++) {
