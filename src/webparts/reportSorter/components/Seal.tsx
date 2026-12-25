@@ -19,7 +19,7 @@ export interface ISealState {
 }
 
 /** 내 직인(본인 OneDrive). 출결 서류와 봉사활동 관리대장이 함께 쓴다 */
-export function useSeal(graph: Graph): ISealState {
+export function useSeal(graph: Graph, on: boolean = true): ISealState {
   const [seal, setSeal] = React.useState<ISavedSeal | undefined>();
   const [ready, setReady] = React.useState(false);
   const [err, setErr] = React.useState<string | undefined>();
@@ -29,6 +29,7 @@ export function useSeal(graph: Graph): ISealState {
   React.useEffect(() => {
     live.current = true;
     setErr(undefined);
+    if (!on) return undefined;
     loadSeal(graph)
       .then((s) => live.current && setSeal(s))
       .catch((e) => live.current && setErr(`직인을 불러오지 못했습니다. ${friendlyError(e)}`))
@@ -36,7 +37,7 @@ export function useSeal(graph: Graph): ISealState {
     return () => {
       live.current = false;
     };
-  }, [graph, n]);
+  }, [graph, n, on]);
   const run = async (label: string, f: () => Promise<ISavedSeal | undefined>): Promise<void> => {
     setBusy(label);
     setErr(undefined);

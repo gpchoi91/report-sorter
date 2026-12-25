@@ -3137,7 +3137,7 @@ button.phCell { cursor: pointer; }
 .attPer { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; margin-top: 12px; .segment button, .pickChips button { min-height: 36px; } }
 .attHint { margin: 8px 0 0; font-size: 13px; color: var(--rs-muted); line-height: 1.55; word-break: keep-all; }
 .attLabel { display: block; margin: 14px 0 4px; font-size: 14px; }
-.attChecks { display: flex; flex-wrap: wrap; gap: 4px 16px; .volCheck { min-height: 32px; } }
+.attChecks { display: flex; flex-wrap: wrap; gap: 4px 16px; .volCheck { min-height: 32px; white-space: nowrap; } }
 .attNeed, .attOk, .attTip { margin-top: 12px; padding: 9px 12px; border-radius: 10px; font-size: 13.5px; line-height: 1.55; word-break: keep-all; background: var(--rs-sub); color: var(--rs-text); }
 .attNeed { background: var(--rs-bad-soft); color: var(--rs-bad); font-weight: 600; }
 .attOk { background: var(--rs-ok-soft); }
@@ -3170,7 +3170,7 @@ button.phCell { cursor: pointer; }
 .docHead { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 10px; }
 .doc .docLeft { text-align: left; }
 .doc .docKind { white-space: nowrap; width: 62px; }
-.doc th { width: 70px; }
+.doc th { width: 84px; word-break: keep-all; }
 .docFill { color: #1d4ed8; font-weight: 700; font-family: inherit; }
 .attHint .docFill { color: var(--rs-accent); }
 .docBlank { color: #777; }

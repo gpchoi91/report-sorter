@@ -1,5 +1,6 @@
 import { KR_HOLIDAYS } from './holidays';
 import { fitEnd } from './dates';
+import { isTestEnv } from './env';
 import { cleanCellText, dayLabel, weekdayIndex } from './myClass';
 
 /**
@@ -7,6 +8,13 @@ import { cleanCellText, dayLabel, weekdayIndex } from './myClass';
  * 기록이 남고, 그 시간 수업 선생님께 알릴 준비가 된다. 여기에는 화면과 상관없는 규칙과 기록 줄만 둔다.
  * 기록은 건강 정보가 들 수 있어 담임·관리자만 여는 반 파일('학생 상세 {학년}-{반}.xlsx')의 '출결' 시트에만 두고, 편의 기능 API로 내보내지 않는다.
  */
+/**
+ * 운영에 열었는가. false면 테스트 주소에서만 보인다(운영은 예전 '출결·학적 알림' 그대로, 관리대장 직인도 없음).
+ * 선생님이 테스트 주소에서 써 보고 운영에 올리라고 하시면 true로 바꾼다
+ */
+export const ATTEND_LIVE: boolean = false;
+export const attendOpen = (): boolean => ATTEND_LIVE || isTestEnv();
+
 export type AttendCode = '질병' | '출석인정' | '미인정' | '기타';
 export type AttendWhat = '결석' | '조퇴' | '지각' | '결과';
 export const ATTEND_CODES: AttendCode[] = ['질병', '출석인정', '미인정', '기타'];

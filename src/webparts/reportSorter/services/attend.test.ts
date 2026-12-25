@@ -1,11 +1,13 @@
 jest.mock('uuid', () => ({ v4: () => `u${Math.random().toString(16).slice(2)}` }));
 import * as util from 'util';
 import JSZip from 'jszip';
-import { ATTEND_SHEET, IAttend, attendExport, attendProblem, attendRows, doctorNote, missedPeriods, proofState, putAttend, readAttendRows, schoolDays, spanText } from './attend';
+import { ATTEND_LIVE, ATTEND_SHEET, IAttend, attendExport, attendOpen, attendProblem, attendRows, doctorNote, missedPeriods, proofState, putAttend, readAttendRows, schoolDays, spanText } from './attend';
 import { attendFileName, blankForm, fillAttendDoc, periodTexts, schoolYearOf } from './attendDocs';
 import { attendLogOf, saveAttendLog } from './attendStore';
 import { SEAL_FILE } from './hwpxSeal';
 import { DetailOk, detailBook, readDetailBook } from './myClassStore';
+import { setAppEnv } from './env';
+import { guideDef, tabDefs } from './guides';
 import { ISavedSeal, clearPaper, loadSeal, mySealFor, removeSeal, saveSeal } from './sealStore';
 import { fillRegister } from './volunteerRegister';
 import { loadWorkbook } from './excelSplit';
@@ -181,18 +183,17 @@ describe("기록: 반 파일의 '출결' 시트", () => {
     const d = await book([{ name: '담임 메모', rows: [['가', '나']] }]);
     const buf = await detailBook(d.students, d.counsels, { others: d.others, raw: d.raw });
     const graph = { getItemByPath: async () => ({ id: 'i', name: 'a.xlsx', eTag: 'e1' }), downloadItem: async () => buf } as unknown as Graph;
-    let saved: DetailOk | undefined;
-    const c = { graph, loc: { driveId: 'd', path: 'p' }, year: 2026, grade: 1, cls: 3, detail: d, waits: [], save: async (x: DetailOk) => { saved = x; } };
+    const saves: DetailOk[] = [];
+    const c = { graph, loc: { driveId: 'd', path: 'p' }, year: 2026, grade: 1, cls: 3, detail: d, waits: [], save: async (x: DetailOk) => { saves.push(x); } };
     await saveAttendLog(c, (l) => putAttend(l, base));
-    expect(attendLogOf(saved).list).toEqual([base]);
-    expect((saved!.others || []).map((x) => x.name)).toEqual(['담임 메모', ATTEND_SHEET]);
-    expect(saved!.counsels).toEqual(d.counsels);
+    expect(attendLogOf(saves[0]).list).toEqual([base]);
+    expect((saves[0].others || []).map((x) => x.name)).toEqual(['담임 메모', ATTEND_SHEET]);
+    expect(saves[0].counsels).toEqual(d.counsels);
     await expect(saveAttendLog({ ...c, detail: { state: 'none' } }, (l) => l)).rejects.toThrow('기록은 남기지 못했습니다');
     const bad = await book([{ name: ATTEND_SHEET, rows: [['아무', '표'], ['1', '2']] }]);
     const bbuf = await detailBook(bad.students, bad.counsels, { others: bad.others, raw: bad.raw });
-    saved = undefined;
     await expect(saveAttendLog({ ...c, graph: { ...graph, getItemByPath: async () => ({ id: 'i', name: 'a.xlsx', eTag: 'e1' }), downloadItem: async () => bbuf } as unknown as Graph }, (l) => l)).rejects.toThrow('덮어쓰지 않았습니다');
-    expect(saved).toBeUndefined();
+    expect(saves).toHaveLength(1);
   });
 });
 
@@ -239,5 +240,21 @@ describe('직인', () => {
     await removeSeal(graph);
     expect(calls[calls.length - 1]).toBe('/drives/od/items/i1');
     expect(await loadSeal(graph)).toBeUndefined();
+  });
+});
+
+describe('운영에서는 닫아 두기(허락받기 전)', () => {
+  afterEach(() => setAppEnv('production'));
+  it('운영은 예전 출결·학적 알림 그대로, 테스트 주소에서만 새 화면', () => {
+    const tab = (): string => tabDefs('myclass').filter((t) => t.key === 'notify')[0].name;
+    expect(ATTEND_LIVE).toBe(false);
+    setAppEnv('production');
+    expect([attendOpen(), tab()]).toEqual([false, '출결·학적 알림']);
+    setAppEnv('test');
+    expect([attendOpen(), tab()]).toEqual([true, '출결 서류·알림']);
+    // 도움말은 운영과 함께 쓰는 글이라 열기 전에는 서류·직인 이야기가 없다
+    const help = guideDef('myclass')!.lines.map((l) => l.text).join('\n');
+    expect(help).toContain('**출결·학적 알림**');
+    expect(help).not.toMatch(/질병 신고서|내 직인/);
   });
 });

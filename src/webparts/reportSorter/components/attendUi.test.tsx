@@ -34,6 +34,7 @@ let detail: DetailOk;
 let root: Root;
 let box: HTMLDivElement;
 let graph: Graph;
+let redraw: () => void;
 const ctxOf = (over: object = {}): IMyClassCtx =>
   ({
     graph,
@@ -58,7 +59,7 @@ const ctxOf = (over: object = {}): IMyClassCtx =>
     detail,
     saveStudents: async (_s: unknown, _c: unknown, latest: DetailOk) => {
       detail = latest;
-      draw();
+      redraw();
     },
     ...over
   }) as unknown as IMyClassCtx;
@@ -81,6 +82,12 @@ const press = async (t: string): Promise<void> => {
   act(() => btn(t).click());
   await wait();
 };
+/** 확인창의 단추 */
+const yes = async (t: string): Promise<void> => {
+  const b = Array.from(document.querySelectorAll('.ms-Dialog-main button')).filter((x) => x.textContent === t)[0] as HTMLButtonElement;
+  act(() => b.click());
+  await wait();
+};
 const type = async (el: Element, v: string): Promise<void> => {
   const proto = el instanceof HTMLSelectElement ? HTMLSelectElement.prototype : el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
   act(() => {
@@ -99,6 +106,7 @@ beforeEach(async () => {
   chats = [];
   files = [];
   over = {};
+  redraw = draw;
   detail = { state: 'ok', item: { id: 'i' }, students: [], counsels: [], warnings: [], raw: { name: '학생', rows: [['학번', '이름'], ['10303', '노을찬']] } } as unknown as DetailOk;
   graph = {
     myDriveId: async () => 'od',
@@ -155,7 +163,7 @@ it('질병 조퇴: 서류를 받고, 기록을 남기고, 5교시부터의 선�
   await type(field('선생님 이름'), '윤서');
   await press('윤서리');
   await press('3분께 알림 보내기');
-  await press('알림 보내기');
+  await yes('알림 보내기');
   await until('3분께 1:1 채팅으로 보냈습니다');
   expect(chats.map((c) => c.to).sort()).toEqual(['t1', 't2', 't9']);
   chats.forEach((c) => {
@@ -165,8 +173,12 @@ it('질병 조퇴: 서류를 받고, 기록을 남기고, 5교시부터의 선�
   });
   for (let i = 0; i < 100 && !log()[0].told; i++) await wait(5);
   expect(log()[0].told).toBe(3);
-  await press('마치기');
-  expect(box.textContent).toContain('우리 반 출결 기록');
+  const end = Array.from(document.querySelectorAll('button')).filter((b) => b.textContent === '마치기')[0];
+  expect(end.disabled).toBe(false);
+  // 닫히는 확인창이 사라질 때까지 바깥 단추는 눌리지 않는다
+  for (let i = 0; i < 200 && document.querySelector('.ms-Dialog-main'); i++) await wait(5);
+  act(() => end.click());
+  await until('우리 반 출결 기록');
   expect(box.textContent).toContain('3분 보냄');
   await press('받을 서류 있음');
   await until('다 받음');
@@ -193,7 +205,7 @@ it('미인정은 서류 없이 기록만, 두 번 눌러도 기록은 한 줄', 
   await press('미인정');
   expect(document.querySelector('[role="img"]')).toBeNull();
   expect(box.textContent).toContain('학교 서식이 없어');
-  await type(field('날짜') || field('첫날'), DAY);
+  await type(field('첫날'), DAY);
   await press('기록만 하기');
   await until('출결 기록에 남겼습니다');
   await press('기록만 하기');
@@ -235,8 +247,7 @@ it('기록에서 고치면 같은 줄이 바뀌고, 지우면 그 줄만 없어�
   const del = Array.from(document.querySelectorAll('button')).filter((b) => b.textContent === '지우기')[0];
   act(() => del.click());
   await wait();
-  const yes = Array.from(document.querySelectorAll('.ms-Dialog-main button')).filter((b) => b.textContent === '지우기')[0] as HTMLButtonElement;
-  act(() => yes.click());
+  await yes('지우기');
   await until('기록을 지웠습니다');
   expect(log()).toHaveLength(1);
 });
