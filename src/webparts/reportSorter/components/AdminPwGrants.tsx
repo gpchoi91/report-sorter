@@ -33,7 +33,7 @@ import {
   spanEnd,
   untilText
 } from '../services/pwGrant';
-import { IPwCtx, IPwResult, TAMPERED, endGrant, giveGrant, grantAudit, grantTamper, lastRun, loadGrantFile, resync } from '../services/pwGrantStore';
+import { Given, ILastRun, IPwCtx, IPwResult, TAMPERED, endGrant, givenState, giveGrant, grantAudit, grantTamper, lastRun, loadGrantFile, resync } from '../services/pwGrantStore';
 import { Segment } from './LookupView';
 import { useConfirm } from './Confirm';
 import { useLeaveGuard } from './useLeaveGuard';
@@ -67,6 +67,11 @@ function stateText(g: IPwGrant, s: GrantState, now: number): string {
 const CARD: { [s in GrantState]: string } = { on: 'volDone', wait: 'volReady', over: '', ended: '', cancelled: '' };
 const TAG: { [s in GrantState]: string } = { on: 'volTagOk', wait: 'volTag', over: 'volTag', ended: 'volTag', cancelled: 'volTag' };
 
+/** 기간 안이지만 M365 권한이 다 가지 않은 때의 글(ok면 '쓰는 중' 그대로) */
+const GIVEN_TEXT: { [s in Exclude<Given, 'ok'>]: string } = { no: '⚠ 권한이 가지 않음', part: '⚠ 일부 선생님만 받음', wait: '확인 중 · 권한이 갔는지 아직 모름' };
+const GIVEN_TAG: { [s in Exclude<Given, 'ok'>]: string } = { no: 'volTagBad', part: 'volTagWarn', wait: 'volTagWarn' };
+const GIVEN_CARD: { [s in Exclude<Given, 'ok'>]: string } = { no: 'volBad', part: 'volWait', wait: 'volWait' };
+
 /** 권한을 받은 선생님께 보내는 채팅 */
 export function noticeChat(o: { by: string; what: string; g: Pick<IPwGrant, 'from' | 'until'>; now: number; changed?: boolean; appLink?: string }): string {
   const when = o.g.from > o.now ? `${fromText(o.g.from)}부터 ${untilText(o.g.until)}까지` : `지금부터 ${untilText(o.g.until)}까지`;
@@ -82,9 +87,9 @@ export function AdminPwGrants(props: IProps): React.ReactElement {
   const [loadErr, setLoadErr] = React.useState<string | undefined>();
   const [bad, setBad] = React.useState<string | undefined>();
   const [checked, setChecked] = React.useState(false);
-  const [last, setLast] = React.useState<{ at: string; failed: string[] } | undefined>();
+  const [last, setLast] = React.useState<ILastRun | undefined>();
   const [form, setForm] = React.useState<{ edit?: IPwGrant } | undefined>();
-  const [filter, setFilter] = React.useState<'all' | 'on' | 'wait' | 'off'>('all');
+  const [filter, setFilter] = React.useState<'all' | 'on' | 'bad' | 'wait' | 'off'>('all');
   const [busy, setBusy] = React.useState<string | undefined>();
   const [msg, setMsg] = React.useState<{ ok: boolean; text: string } | undefined>();
   const [logs, setLogs] = React.useState<{ [id: string]: IAuditEntry[] | string }>({});
@@ -218,11 +223,16 @@ export function AdminPwGrants(props: IProps): React.ReactElement {
       </div>
     );
 
-  const rows = file.grants.map((g) => ({ g, s: grantState(g, now) }));
-  const count = (k: 'on' | 'wait' | 'off'): number => rows.filter((r) => (k === 'off' ? r.s !== 'on' && r.s !== 'wait' : r.s === k)).length;
+  // 기간 안의 권한은 실행기 결과까지 보고 '쓰는 중'이라고 한다(테스트 주소에는 실행기가 없어 늘 쓰는 중)
+  const rows = file.grants.map((g) => {
+    const s = grantState(g, now);
+    const v: Given = s === 'on' && !isTestEnv() ? givenState(g, last) : 'ok';
+    return { g, s, v, k: s === 'on' ? (v === 'ok' || v === 'part' ? ('on' as const) : ('bad' as const)) : s === 'wait' ? ('wait' as const) : ('off' as const) };
+  });
+  const count = (k: 'on' | 'bad' | 'wait' | 'off'): number => rows.filter((r) => r.k === k).length;
   const order = (s: GrantState): number => (s === 'on' ? 0 : s === 'wait' ? 1 : 2);
   const list = rows
-    .filter((r) => filter === 'all' || (filter === 'off' ? r.s !== 'on' && r.s !== 'wait' : r.s === filter))
+    .filter((r) => filter === 'all' || r.k === filter)
     .sort((a, b) => order(a.s) - order(b.s) || (order(a.s) < 2 ? a.g.until - b.g.until : (b.g.ended || b.g.until) - (a.g.ended || a.g.until)));
   const locked = !!busy || (!!bad && !checked);
   return (
@@ -244,6 +254,7 @@ export function AdminPwGrants(props: IProps): React.ReactElement {
           items={[
             { key: 'all' as const, text: `모두 ${rows.length}` },
             { key: 'on' as const, text: `쓰는 중 ${count('on')}` },
+            ...(count('bad') || filter === 'bad' ? [{ key: 'bad' as const, text: `안 감·확인 중 ${count('bad')}` }] : []),
             { key: 'wait' as const, text: `예약 ${count('wait')}` },
             { key: 'off' as const, text: `끝남 ${count('off')}` }
           ]}
@@ -255,14 +266,19 @@ export function AdminPwGrants(props: IProps): React.ReactElement {
         </button>
       </div>
       {!list.length && <p className={styles.muted}>{rows.length ? '여기에 해당하는 권한이 없습니다.' : "아직 준 권한이 없습니다. '새로 권한 주기'를 눌러 시작하세요."}</p>}
-      {list.map(({ g, s }) => {
+      {list.map(({ g, s, v }) => {
         const log = logs[g.id];
+        const card = v === 'ok' ? CARD[s] : GIVEN_CARD[v];
+        const run = last && last.grants[g.id];
+        // 예약을 준비하다 실패한 것도 시작 전에 알린다
+        const notReady = s === 'wait' && !!run && run.state === 'failed';
+        const why = (v !== 'ok' || notReady) && run ? run.why : [];
         return (
-          <div key={g.id} className={`${styles.volCard} ${CARD[s] ? styles[CARD[s] as 'volDone'] : ''}`}>
+          <div key={g.id} className={`${styles.volCard} ${card ? styles[card as 'volDone'] : ''}`}>
             <div className={styles.volCardRow}>
               <div className={styles.volCardMain}>
                 <div>
-                  <span className={styles[TAG[s] as 'volTag']}>{stateText(g, s, now)}</span> <b className={styles.volName}>{names(g)}</b>
+                  <span className={styles[(v === 'ok' ? TAG[s] : GIVEN_TAG[v]) as 'volTag']}>{v === 'ok' ? stateText(g, s, now) : GIVEN_TEXT[v]}</span> <b className={styles.volName}>{names(g)}</b>
                 </div>
                 <div>
                   <b>{classesText(g.classes, all)}</b> · {periodText(g)}
@@ -271,6 +287,13 @@ export function AdminPwGrants(props: IProps): React.ReactElement {
                   {g.why ? `${g.why} · ` : ''}
                   {g.by} 선생님이 줌{g.endedBy ? ` · ${g.endedBy} 선생님이 ${s === 'cancelled' ? '취소함' : '거둠'}` : ''}
                 </div>
+                {(v !== 'ok' || notReady) && (
+                  <div role="status">
+                    {notReady ? '⚠ 예약을 준비하지 못했습니다. ' : ''}
+                    {why.length ? why.slice(0, 2).join(' ') : "실행기가 아직 이 권한을 확인하지 않았습니다. 몇 분 뒤에도 그대로면 목록 아래 '지금 다시 맞추기'를 눌러 주세요."}
+                    {v === 'no' ? " 쓰지 않으려면 '지금 거두기'를 누릅니다." : ''}
+                  </div>
+                )}
               </div>
               <div className={styles.volBtns}>
                 {g.from <= now && (
@@ -319,7 +342,7 @@ export function AdminPwGrants(props: IProps): React.ReactElement {
           <DefaultButton text="지금 다시 맞추기" disabled={locked || !!data.rosterError} onClick={() => act(() => resync(x, me, data.students)).catch(() => undefined)} />
           <span className={styles.muted}>
             목록과 M365 권한이 다르거나, 학생 명단이 바뀌었을 때 누릅니다.
-            {last ? ` 마지막으로 맞춘 때: ${shortStamp(new Date(last.at))}${last.failed.length ? ` · ⚠ ${last.failed[0]}` : ''}` : ''}
+            {last ? ` 마지막으로 맞춘 때: ${shortStamp(new Date(last.at))}${last.failed.length ? ' · ⚠ 다 맞추지 못함' : ''}` : ''}
           </span>
         </div>
       )}

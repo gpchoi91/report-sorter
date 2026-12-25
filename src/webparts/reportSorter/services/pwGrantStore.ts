@@ -211,7 +211,7 @@ export async function ensurePwRunbook(d: IRunnerDeps, c: IRunnerConfig, now: num
   await addSchedules(d, c, { [PW_DAILY]: at }, now, PW_DAILY);
 }
 
-interface IPwOut {
+export interface IPwOut {
   ok: boolean;
   error?: string;
   stage?: string;
@@ -221,7 +221,9 @@ interface IPwOut {
   grants?: { id: string; state: string; students?: number; missing?: number; refused?: number; given?: string[]; failed?: string[] }[];
 }
 
-/** 실행기가 남긴 영어 까닭 → 한국어 */
+const AGAIN = "목록 아래 '지금 다시 맞추기'를 눌러 주세요. 계속 같으면 이 글을 개발 담당에게 보내 주세요.";
+
+/** 실행기가 남긴 영어 까닭 → 한국어(할 일까지) */
 export function pwFailText(e?: string): string {
   const m = String(e || '');
   if (/not an admin/.test(m)) return '권한 파일을 관리자가 아닌 분이 마지막으로 고쳐 권한을 주지 않았습니다. 목록을 확인하고 다시 저장해 주세요.';
@@ -233,7 +235,15 @@ export function pwFailText(e?: string): string {
   if (/licen|AadPremium/i.test(m)) return 'M365 라이선스 때문에 반별 권한을 주지 못했습니다(Entra ID P1 필요).';
   if (/Forbidden|403|Authorization_RequestDenied/i.test(m)) return "실행기 권한이 아직 없거나 퍼지지 않았습니다. ⚙️ 관리 › 실행기 자동 작업의 '자동 작업 다시 준비하기'를 누르고 한 시간쯤 뒤 다시 해 주세요.";
   if (/^take away/.test(m)) return `권한을 거두지 못했습니다(${m.slice(0, 160)}).`;
-  return m.slice(0, 200);
+  // 실행 프로그램 1판은 까닭 없이 'error'만 남겼다
+  if (/unit not ready|: 404\b|(^|\s)error$/.test(m)) return `M365가 새로 만든 학생 묶음을 아직 다 준비하지 못해 멈췄습니다. 몇 분 뒤 ${AGAIN}`;
+  if (/no students in unit/.test(m)) return '넣을 수 있는 학생 계정이 하나도 없습니다. 학생 명단의 MS 계정을 확인해 주세요.';
+  if (/: (429|5\d\d)\b|too many requests|throttl|temporar|unavailable|timed? ?out/i.test(m)) return `M365가 잠시 응답하지 않았습니다. 몇 분 뒤 ${AGAIN}`;
+  const raw = `원문: ${m.replace(/^[a-z0-9]{6,20} (?=(unit|unit text|add member|remove member|role|unrole|stopped): )/, '').slice(0, 160)}`;
+  if (/(^|\s)unit(?: text)?: /.test(m)) return `학생 묶음을 만들지 못했습니다. ${AGAIN} (${raw})`;
+  if (/(^|\s)(add|remove) member: /.test(m)) return `학생을 묶음에 맞추지 못했습니다. ${AGAIN} (${raw})`;
+  if (/(^|\s)(un)?role: /.test(m)) return `선생님께 비밀번호 역할을 맞추지 못했습니다. ${AGAIN} (${raw})`;
+  return `실행기가 도중에 멈췄습니다. ${AGAIN} (${raw})`;
 }
 
 /** 실행 프로그램을 지금 한 번 돌리고 결과를 기다린다. 마감까지 안 끝나면 undefined */
@@ -319,7 +329,7 @@ export async function giveGrant(x: IPwCtx, g: IPwGrant, by: string, roster: Stud
   const bad = (one ? one.failed || [] : out.failed || []).concat(out.error ? [out.error] : []);
   const why = Array.from(new Set(bad.map(pwFailText))).slice(0, 3).join(' ');
   const given = (one && one.given) || [];
-  if (!one || one.state === 'failed') return { saved: true, ok: false, text: `저장은 했지만 권한을 주지 못했습니다. ${why || '실행기 결과를 확인해 주세요.'}`, given };
+  if (!one || one.state === 'failed') return { saved: true, ok: false, text: `저장은 했지만 권한은 아직 가지 않았습니다. ${why || pwFailText('stopped: no reason')} 선생님께 알리는 채팅도 보내지 않았습니다.`, given };
   const skipped = (one.missing || 0) + (one.refused || 0);
   const tail = `${skipped ? ` 학생 ${skipped}명은 계정을 찾지 못했거나 넣을 수 없는 계정이라 빠졌습니다.` : ''}${why ? ` 다만 ${why}` : ''}`;
   if (g.from <= now && one.state === 'waiting') return { saved: true, ok: false, text: "저장은 했지만 실행기가 아직 시작 전으로 봤습니다(이 기기 시계가 빠른지 확인). 몇 분 뒤 목록의 '지금 다시 맞추기'를 눌러 주세요." };
@@ -363,7 +373,7 @@ export async function endGrant(x: IPwCtx, g: IPwGrant, by: string, roster: Stude
   if (!out) return { ok: false, text: `실행기가 아직 도는 중이라 M365 권한을 거뒀는지 확인하지 못했습니다. 몇 분 뒤 ${again}` };
   const bad = (out.failed || []).filter((y) => y.indexOf(`take away ${g.id}`) === 0 || /not an admin|unreadable/.test(y)).concat(out.error ? [out.error] : []);
   if (bad.length) return { ok: false, text: `M365 권한을 다 거두지 못했습니다. ${pwFailText(bad[0])} ${again}` };
-  return { ok: true, text: wait ? '예약을 취소했습니다.' : '권한을 거뒀습니다. 열어 둔 화면에서는 길면 한 시간까지 더 될 수 있습니다.' };
+  return { ok: true, text: wait ? '예약을 취소했습니다.' : '권한을 거뒀습니다. 열어 둔 화면에서는 길면 한 시간 반까지 더 될 수 있습니다.' };
 }
 
 /** 지금 다시 맞추기: 실행 프로그램·예약을 확인하고 한 번 돌린다(명단이 바뀌었으면 학생도 새로 적음) */
@@ -393,7 +403,7 @@ export async function resync(x: IPwCtx, by: string, roster: Student[], now: numb
     if (!out) return { ok: true, text: '실행기가 아직 도는 중입니다. 몇 분 뒤 다시 확인해 주세요.' };
     const bad = (out.failed || []).concat(out.error ? [out.error] : []);
     if (bad.length) return { ok: false, text: Array.from(new Set(bad.map(pwFailText))).slice(0, 3).join(' ') };
-    return { ok: true, text: '목록과 M365 권한을 맞췄습니다.' };
+    return { ok: true, text: '목록과 M365 권한을 맞췄습니다. 선생님께 알리는 채팅은 보내지 않았습니다.' };
   } catch (e) {
     return { ok: false, text: armErrorText(e) };
   }
@@ -403,10 +413,34 @@ export async function resync(x: IPwCtx, by: string, roster: Student[], now: numb
 
 export const PW_RESULT_FILE = `${CENTER_FOLDER}/실행기 결과 - ${PW_RUN_TASK}.json`;
 /** 실행기가 마지막으로 맞춘 때와 못 한 일(없으면 undefined) */
-export async function lastRun(graph: Graph, loc: IStoreLocation): Promise<{ at: string; failed: string[] } | undefined> {
+export interface ILastRun {
+  at: string;
+  failed: string[];
+  /** 권한마다 실행기가 실제로 한 일(권한 번호 → 결과) */
+  grants: { [id: string]: { state: string; given: string[]; why: string[] } };
+}
+export async function lastRun(graph: Graph, loc: IStoreLocation): Promise<ILastRun | undefined> {
   const r = await readJson<IPwOut & { at?: string }>(graph, loc, PW_RESULT_FILE);
   if (!r || !r.at) return undefined;
-  return { at: r.at, failed: Array.from(new Set((r.failed || []).concat(r.error ? [r.error] : []).map(pwFailText))) };
+  const grants: ILastRun['grants'] = {};
+  (Array.isArray(r.grants) ? r.grants : []).forEach((g) => {
+    if (g && g.id) grants[g.id] = { state: String(g.state || ''), given: (g.given || []).map((m) => String(m).toLowerCase()), why: Array.from(new Set((g.failed || []).map(pwFailText))) };
+  });
+  return { at: r.at, failed: Array.from(new Set((r.failed || []).concat(r.error ? [r.error] : []).map(pwFailText))), grants };
+}
+
+/**
+ * 기간 안에 있는 권한이 M365에 실제로 갔는지. 목록에 저장된 것만으로 '쓰는 중'이라고 하지 않는다.
+ *  ok = 모두 받음, part = 일부만 받음, no = 아무도 못 받음, wait = 실행기가 아직 확인하지 않음
+ */
+export type Given = 'ok' | 'part' | 'no' | 'wait';
+export function givenState(g: Pick<IPwGrant, 'id' | 'from' | 'teachers'>, last: ILastRun | undefined): Given {
+  const r = last && last.grants[g.id];
+  if (!last || !r) return 'wait';
+  // 시작 전에 돈 결과(예약 준비)는 아직 준 것이 아님
+  if (r.state === 'waiting') return 'wait';
+  const got = g.teachers.filter((t) => r.given.indexOf(t.email.toLowerCase()) >= 0).length;
+  return got === g.teachers.length ? 'ok' : got ? 'part' : 'no';
 }
 
 /** 이 권한으로 바꾼 기록(받은 선생님들의 사용 기록 파일만 읽는다, 새것부터) */

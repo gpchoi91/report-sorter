@@ -16,7 +16,11 @@ import { ROLES } from './classPassword';
  * 아래 PowerShell은 psMiniRun이 아는 문법만 쓴다(시험에서 그대로 돌려 봄). 역따옴표와 '$' 다음 '{'는 쓰지 않는다.
  */
 export const PW_RUNBOOK_NAME = 'rs-password-grants';
-export const PW_RUNBOOK_VERSION = 1;
+/**
+ * 1: 처음(2.4.19). 방금 만든 관리 단위의 구성원을 바로 읽다가 404로 멈춰, 빈 단위만 만들고 권한을 주지 못했다(2026-12-25 첫 시험).
+ * 2(2.4.20): 새로 만든 단위는 M365에 퍼질 때까지 기다리고(MS 문서: 새 개체는 복제되는 데 몇 분 걸릴 수 있고 그동안 404), 멈춘 까닭을 결과에 남긴다.
+ */
+export const PW_RUNBOOK_VERSION = 2;
 export const PW_RUN_TASK = 'pwgrant';
 
 const b64 = (s: string): string => btoa(unescape(encodeURIComponent(s)));
@@ -28,7 +32,7 @@ $PW_MARK = (K '__PW_MARK__')
 $PW_AU_NAME = (K '__PW_AU_NAME__')
 $PW_ROLE = '__PW_ROLE__'
 $PW_MAX_SECONDS = __PW_MAX_SECONDS__
-$PW_WAIT = 4
+$PW_WAIT = 2
 function Pw-Now() { return [long][DateTimeOffset]::UtcNow.ToUnixTimeSeconds() }
 function Pw-Accounts() {
   $map = @{}
@@ -68,6 +72,7 @@ function Pw-Give($g, $students, $au, [hashtable]$ids, [hashtable]$admins, $now) 
     $r = G 'POST' '/directory/administrativeUnits' @{ displayName = ($PW_AU_NAME + [string]$g.id); description = $desc }
     if (-not (Pw-Ok $r)) { $out.state = 'failed'; $out.failed += ('unit: ' + [string]$r.e); return $out }
     $auId = [string]$r.b.id
+    if (-not (Pw-Ready $auId)) { $out.state = 'failed'; $out.failed += 'unit not ready'; return $out }
   }
   # students of the chosen classes only: student-shaped accounts without a tenant admin role
   $want = @{}
@@ -84,7 +89,7 @@ function Pw-Give($g, $students, $au, [hashtable]$ids, [hashtable]$admins, $now) 
     }
   }
   $has = @{}
-  foreach ($m in (G-All ('/directory/administrativeUnits/' + $auId + '/members?$select=id&$top=999'))) {
+  foreach ($m in (Pw-List ('/directory/administrativeUnits/' + $auId + '/members?$select=id&$top=999'))) {
     $mid = [string]$m.id
     $has[$mid] = $true
     if (-not $want.ContainsKey($mid)) {
@@ -92,13 +97,21 @@ function Pw-Give($g, $students, $au, [hashtable]$ids, [hashtable]$admins, $now) 
       if (-not ((Pw-Ok $r) -or $r.s -eq 404)) { $out.failed += ('remove member: ' + [string]$r.e) }
     }
   }
+  $lost = $false
+  $badAdds = 0
   foreach ($id in $wantList) {
     if ($has.ContainsKey($id)) { $out.students += 1 }
-    else {
+    elseif (-not $lost) {
       $r = Pw-Post ('/directory/administrativeUnits/' + $auId + '/members/$ref') @{ '@odata.id' = ($GRAPH + '/v1.0/directoryObjects/' + $id) }
-      if ((Pw-Ok $r) -or ([string]$r.e -match 'already exist')) { $out.students += 1 } else { $out.failed += ('add member: ' + [string]$r.e) }
+      if ((Pw-Ok $r) -or ([string]$r.e -match 'already exist')) { $out.students += 1 }
+      elseif ($r.s -eq 404) { $lost = $true }
+      else { $badAdds += 1; if ($badAdds -le 3) { $out.failed += ('add member: ' + [string]$r.e) } }
     }
   }
+  # the unit is still unknown to some servers, or nobody could be put in: give no new right (it would help nobody)
+  $can = $true
+  if ($lost) { $can = $false; $out.failed += 'unit not ready' }
+  elseif ($out.students -eq 0) { $can = $false; $out.failed += 'no students in unit' }
   # who should hold the right now (nobody before the start)
   $hold = @{}
   $holdList = @()
@@ -113,7 +126,7 @@ function Pw-Give($g, $students, $au, [hashtable]$ids, [hashtable]$admins, $now) 
     }
   }
   $held = @{}
-  foreach ($a in (G-All (Pw-RolesPath $auId))) {
+  foreach ($a in (Pw-List (Pw-RolesPath $auId))) {
     $p = [string]$a.principalId
     if ($hold.ContainsKey($p) -and [string]$a.roleDefinitionId -eq $PW_ROLE) { $held[$p] = $true }
     else {
@@ -123,14 +136,14 @@ function Pw-Give($g, $students, $au, [hashtable]$ids, [hashtable]$admins, $now) 
   }
   foreach ($p in $holdList) {
     $good = $held.ContainsKey($p)
-    if (-not $good) {
+    if ($can -and -not $good) {
       $r = Pw-Post '/roleManagement/directory/roleAssignments' @{ roleDefinitionId = $PW_ROLE; principalId = $p; directoryScopeId = ('/administrativeUnits/' + $auId) }
       if ((Pw-Ok $r) -or ([string]$r.e -match 'already exist|conflict')) { $good = $true } else { $out.failed += ('role: ' + [string]$r.e) }
     }
     if ($good) { $out.given += $hold[$p] }
   }
   if ($holdList.Count -gt 0) { if (@($out.given).Count -gt 0) { $out.state = 'given' } else { $out.state = 'failed' } }
-  elseif ($now -ge $g.from) { $out.state = 'failed' }
+  elseif ($now -ge $g.from -or -not $can) { $out.state = 'failed' }
   return $out
 }
 function Task-PwGrant() {
@@ -187,7 +200,7 @@ function Task-PwGrant() {
     $admins = Tenant-Admins
     foreach ($g in $live) {
       $one = $null
-      try { $one = Pw-Give $g $students $units[[string]$g.id] $ids $admins $now } catch { $one = @{ id = [string]$g.id; state = 'failed'; given = @(); failed = @('error') } }
+      try { $one = Pw-Give $g $students $units[[string]$g.id] $ids $admins $now } catch { $one = @{ id = [string]$g.id; state = 'failed'; given = @(); failed = @('stopped: ' + [string]$_.Exception.Message) } }
       $res.grants += $one
       foreach ($x in @($one.failed)) { $res.failed += ([string]$g.id + ' ' + [string]$x) }
       if (@($one.given).Count -gt 0) { $active += @{ id = [string]$g.id; emails = @($one.given); classes = @($g.classes); from = $g.from; until = $g.until } }
@@ -211,15 +224,34 @@ const once = (s: string, a: string, b: string): string => {
 
 const HELPERS = String.raw`function Pw-Esc([string]$s) { return [uri]::EscapeDataString($s) }
 function Pw-Num([string]$s) { return [long]$s }
-# a unit made a moment ago can be unknown (404) for a few seconds
+# a unit made a moment ago can be unknown (404) on some servers for a while (Microsoft: up to several minutes, wait and double)
 function Pw-Post([string]$path, $body) {
   $r = $null
   for ($t = 0; $t -lt 5; $t++) {
     $r = G 'POST' $path $body
-    if ($r.s -ne 404) { return $r }
-    Start-Sleep -Seconds $PW_WAIT
+    # a role on a new unit can also be refused as 400 while the unit is not known everywhere
+    if (-not ($r.s -eq 404 -or ($r.s -eq 400 -and [string]$r.e -match 'does not exist|not found|directoryScopeId|invalid scope'))) { return $r }
+    if ($t -lt 4) { Start-Sleep -Seconds ($PW_WAIT * [Math]::Pow(2, $t)) }
   }
   return $r
+}
+# wait until a new unit can be read (its members too), about two and a half minutes at most
+function Pw-Ready([string]$au) {
+  $good = 0
+  for ($t = 0; $t -lt 12; $t++) {
+    $r = G 'GET' ('/directory/administrativeUnits/' + $au + '/members?$select=id&$top=1') $null
+    if ($r.s -lt 300 -and $r.s -gt 0) { $good++; if ($good -ge 2) { return $true } } else { $good = 0 }
+    Start-Sleep -Seconds ([Math]::Min(20, $PW_WAIT * ($t + 1)))
+  }
+  return $false
+}
+# G-All that waits out a 404
+function Pw-List([string]$path) {
+  for ($t = 0; $t -lt 5; $t++) {
+    try { return ,(G-All $path) }
+    catch { if ($t -ge 4 -or -not ([string]$_.Exception.Message -match ': 404( |\z)')) { throw } }
+    Start-Sleep -Seconds ($PW_WAIT * [Math]::Pow(2, $t))
+  }
 }
 `;
 

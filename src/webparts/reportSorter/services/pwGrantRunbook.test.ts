@@ -35,6 +35,10 @@ class World {
   public notice: { grants: { id: string; emails: string[]; classes: string[]; until: number }[] } | undefined;
   public writes: string[] = [];
   public fail: { [k: string]: { s: number; e: string } } = {};
+  /** 새 단위가 M365에 퍼졌는지(false면 못 기다림) */
+  public ready = true;
+  /** 이 글자가 든 목록 읽기는 실패 */
+  public failList = '';
   private n = 0;
   private ps: PsMini;
   constructor() {
@@ -71,10 +75,13 @@ class World {
         return undefined;
       })
       .stub('G-All', (p) => this.list(String(p)))
+      .stub('Pw-List', (p) => this.list(String(p)))
+      .stub('Pw-Ready', () => this.ready)
       .stub('G', (m, p, b) => this.graph(String(m), String(p), b));
   }
   private list(path: string): unknown[] {
     const p = decodeURIComponent(path);
+    if (this.failList && p.indexOf(this.failList) >= 0) throw new PsError(`GET ${p}: 503 busy`);
     const mem = /^\/directory\/administrativeUnits\/([^/]+)\/members/.exec(p);
     if (mem) return this.aus.filter((a) => a.id === mem[1])[0].members.map((id) => ({ id }));
     if (/^\/directory\/administrativeUnits\?/.test(p)) return this.aus.map((a) => ({ ...a }));
@@ -229,6 +236,53 @@ describe('권한을 몰래 만들 수 없음', () => {
     w.file = file([grant({ until: T0 + 40 * 86400 }), grant({ id: "x' or 1" })]);
     const r = w.run();
     expect([r.ok, w.mine(), r.failed.length]).toEqual([false, [], 2]);
+  });
+});
+
+describe('새 관리 단위가 M365에 아직 퍼지지 않았을 때(2026-12-25 첫 시험)', () => {
+  it('준비될 때까지 못 기다리면 까닭을 남기고, 다음 실행이 같은 단위로 이어서 줌', () => {
+    const w = new World();
+    w.now = T0 + 4000;
+    w.file = file([grant()]);
+    w.ready = false;
+    let r = w.run();
+    expect([r.ok, r.grants[0].state, r.grants[0].failed, r.failed]).toEqual([false, 'failed', ['unit not ready'], ['abcdef1234 unit not ready']]);
+    expect([w.mine().length, w.mine()[0].members, w.holders(), w.notice!.grants]).toEqual([1, [], [], []]);
+    r = w.run();
+    expect([r.ok, r.grants[0].state, w.mine().length, w.mine()[0].members, w.holders()]).toEqual([true, 'given', 1, ['s1', 's2'], ['t1']]);
+  });
+  it('학생 넣기가 계속 404면 한 명에서 멈추고 역할도 주지 않음', () => {
+    const w = new World();
+    w.now = T0 + 4000;
+    w.file = file([grant()]);
+    w.fail = { 'POST /directory/administrativeUnits/': { s: 404, e: 'nf' } };
+    const r = w.run();
+    expect([r.grants[0].state, r.grants[0].failed, w.holders()]).toEqual(['failed', ['unit not ready'], []]);
+    expect(w.writes.filter((x) => /members/.test(x)).length).toBe(1);
+  });
+  it('넣을 학생이 하나도 없으면 역할을 주지 않음. 뺀 선생님은 그때도 거둠', () => {
+    const w = new World();
+    w.now = T0 + 4000;
+    w.file = file([grant()]);
+    w.run();
+    w.file = file([grant({ classes: ['9-9'], teachers: [{ email: 'tch2@school.kr' }] })]);
+    const r = w.run();
+    expect([r.grants[0].state, r.grants[0].failed, w.holders()]).toEqual(['failed', ['no students in unit'], []]);
+  });
+  it('도중에 멈추면 멈춘 까닭이 결과에 남음', () => {
+    const w = new World();
+    w.now = T0 + 4000;
+    w.file = file([grant()]);
+    w.failList = '/members';
+    const r = w.run();
+    expect(r.grants[0].state).toBe('failed');
+    expect(r.grants[0].failed[0]).toMatch(/^stopped: .*503 busy/);
+  });
+  it('기다리는 부분: 새 단위는 두 번 이어서 읽혀야 하고, 404는 늘려 가며 다시', () => {
+    const ready = psSlice(SCRIPT, 'function Pw-Ready(', 'function Pw-List(');
+    expect(ready).toContain('/members?');
+    expect(ready).toContain('$good -ge 2');
+    expect(psSlice(SCRIPT, 'function Pw-Post(', '# wait until a new unit')).toContain('[Math]::Pow(2, $t)');
   });
 });
 

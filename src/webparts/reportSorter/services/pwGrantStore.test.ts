@@ -8,7 +8,7 @@ import { IRunnerConfig, IRunnerDeps } from './exoRunner';
 import { TASK_FILE } from './graphRunner';
 import * as gate from './pwGrant';
 import { IPwGrant, PW_GRANT_FILE, PW_NOTICE_FILE, secOf } from './pwGrant';
-import { GONE, IPwCtx, PW_DAILY, TAMPERED, endGrant, endSched, giveGrant, loadGrantFile, loadMyGrants, pwFailText, resync, startSched } from './pwGrantStore';
+import { GONE, ILastRun, IPwCtx, PW_DAILY, PW_RESULT_FILE, TAMPERED, endGrant, endSched, giveGrant, givenState, lastRun, loadGrantFile, loadMyGrants, pwFailText, resync, startSched } from './pwGrantStore';
 import { PW_RUNBOOK_NAME, PW_RUNBOOK_VERSION } from './pwGrantRunbook';
 
 const g0 = globalThis as unknown as { TextEncoder?: unknown; TextDecoder?: unknown };
@@ -282,6 +282,33 @@ describe('운영(가짜 Azure)', () => {
     await resync(ctx(), '관리', ROSTER.concat([{ grade: 1, cls: 1, email: '26_10130@school.kr' }]), NOW);
     expect(file(drive).students).toEqual({ '1-1': ['26_10101@school.kr', '26_10130@school.kr'] });
   });
+});
+
+describe('실제로 권한이 갔는지', () => {
+  const run = (g: object | undefined): ILastRun => ({ at: 'x', failed: [], grants: g ? { abcdef1234: { state: 'given', given: [], why: [], ...g } } : {} });
+  const two = G({ teachers: [{ name: '한여름', email: 'Tch1@school.kr' }, { name: '윤겨울', email: 'tch2@school.kr' }] });
+  it('실행기 결과로만 정함', () => {
+    expect(givenState(two, undefined)).toBe('wait');
+    expect(givenState(two, run(undefined))).toBe('wait');
+    expect(givenState(two, run({ state: 'waiting' }))).toBe('wait');
+    expect(givenState(two, run({ state: 'failed' }))).toBe('no');
+    expect(givenState(two, run({ given: ['tch1@school.kr'] }))).toBe('part');
+    expect(givenState(two, run({ given: ['tch1@school.kr', 'tch2@school.kr'] }))).toBe('ok');
+  });
+  it('실행 프로그램 1판이 남긴 error도 까닭과 할 일로', async () => {
+    drive.put(`설정/${PW_RESULT_FILE}`, { ok: false, at: '2026-12-25T09:12:00Z', failed: ['abcdef1234 error'], grants: [{ id: 'abcdef1234', state: 'failed', given: [], failed: ['error'] }] });
+    const l = (await lastRun(drive.graph(), { driveId: 'd', path: '설정' }))!;
+    expect(l.grants.abcdef1234.why).toEqual([expect.stringMatching(/학생 묶음.*지금 다시 맞추기/)]);
+    expect(l.failed).toEqual(l.grants.abcdef1234.why);
+    expect(givenState(G(), l)).toBe('no');
+  });
+});
+
+it('까닭 글에는 늘 할 일이 있고 영어만 남지 않음', () => {
+  ['error', 'abcdef1234 unit not ready', 'stopped: GET /x: 404 nf', 'stopped: GET /x: 503 busy', 'unit: bad', 'add member: bad', 'role: bad', 'abcdef1234 role: bad', 'stopped: odd'].forEach((e) => {
+    expect([e, pwFailText(e)]).toEqual([e, expect.stringMatching(/^[가-힣M].*지금 다시 맞추기/)]);
+  });
+  expect(pwFailText('no students in unit')).toContain('학생 명단');
 });
 
 it('영어 까닭을 우리말로', () => {

@@ -25,6 +25,7 @@ import { setAppEnv } from '../services/env';
 import * as gate from '../services/pwGrant';
 import { initAudit, stopAudit } from '../services/audit';
 import { IPwGrant, IPwNotice, PW_GRANT_FILE, PW_NOTICE_FILE, dayStart, nowSec } from '../services/pwGrant';
+import { PW_RESULT_FILE } from '../services/pwGrantStore';
 import { AdminPwGrants } from './AdminPwGrants';
 import { LookupPassword, useMyPwGrants } from './LookupPassword';
 
@@ -237,6 +238,38 @@ describe('관리자 화면', () => {
     expect(btn('🔑 권한 주기').disabled).toBe(true);
     await type(field('끝나는 날'), '');
     expect(text()).toContain('끝나는 날을 확인해');
+  });
+  it('운영: 저장만 되고 M365 권한이 안 갔으면 쓰는 중이라고 하지 않고 까닭과 할 일을 보임', async () => {
+    setAppEnv('production');
+    const now = nowSec();
+    const g = { id: 'abcdef1234', teachers: [{ name: '한여름', email: 'tch1@school.kr' }], classes: ['1-1'], from: now - 300, until: now + 90000, by: '관리', byMail: 'adm@school.kr', at: '' };
+    fake.put(GRANT, { v: 1, grants: [g], students: {} });
+    await show();
+    expect(text()).toContain('쓰는 중 0');
+    expect(text()).toContain('확인 중 · 권한이 갔는지 아직 모름');
+    const result = (o: object): unknown => fake.put(`설정/${PW_RESULT_FILE}`, { ok: false, at: new Date().toISOString(), failed: [], grants: [{ id: 'abcdef1234', ...o }] });
+    const again = async (): Promise<void> => {
+      await act(async () => root.render(<div />));
+      await show();
+    };
+    result({ state: 'failed', given: [], failed: ['error'] });
+    await again();
+    expect(text()).toContain('안 감·확인 중 1');
+    expect(text()).toContain('⚠ 권한이 가지 않음');
+    expect(text()).toContain("'지금 다시 맞추기'를 눌러");
+    expect(text()).toContain("'지금 거두기'를 누릅니다");
+    expect(text()).not.toMatch(/일 남음|\berror\b/);
+    result({ state: 'given', given: ['tch1@school.kr'], failed: [] });
+    await again();
+    expect(text()).toContain('쓰는 중 1');
+    expect(text()).toMatch(/쓰는 중 · .*남음/);
+    expect(text()).not.toContain('안 감·확인 중');
+    // 예약을 준비하지 못한 것도 시작 전에 알림
+    fake.put(GRANT, { v: 1, grants: [{ ...g, from: now + 7200 }], students: {} });
+    result({ state: 'failed', given: [], failed: ['unit not ready'] });
+    await again();
+    expect(text()).toContain('예약을 준비하지 못했습니다');
+    expect(fake.outside).toEqual([]);
   });
   it('관리자가 아닌 분이 고친 목록: 살펴봤다고 해야 단추가 열림', async () => {
     fake.put(GRANT, { v: 1, grants: [], students: {} }, 'tch2@school.kr');
