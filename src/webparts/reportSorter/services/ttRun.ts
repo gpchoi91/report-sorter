@@ -34,8 +34,8 @@ export function setTtWorker(f: (() => Worker) | undefined): void {
 /** 화면과 같은 곳에서 잠깐씩 나눠 돌리기 */
 export function runInline(draft: ITtDraft, ms: number, seed: number, on: (o: ITtRunOut) => void, slice: number = 12): () => void {
   let stop = false;
-  import(/* webpackChunkName: 'tt-solve' */ './ttSolve').then(
-    ({ TtSolver }) => {
+  import(/* webpackChunkName: 'tt-solve' */ './ttSolve')
+    .then(({ TtSolver }) => {
       const s = new TtSolver(draft, ms, seed);
       const turn = (): void => {
         const r = s.step(slice);
@@ -44,9 +44,9 @@ export function runInline(draft: ITtDraft, ms: number, seed: number, on: (o: ITt
         if (!end) setTimeout(turn, 0);
       };
       turn();
-    },
-    () => on({ ratio: 1, miss: -1, cost: -1, done: true })
-  );
+    })
+    // 풀이 코드를 못 받았거나 풀 수 없는 자료: 결과 없이 끝났다고 알린다(화면이 '짜는 중'에 멈춰 있지 않게)
+    .catch(() => on({ ratio: 1, miss: -1, cost: -1, done: true }));
   return () => {
     stop = true;
   };

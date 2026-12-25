@@ -6,7 +6,7 @@ import { parseSchedule } from './schedule';
 import { buildHoursBook, buildPlanBook, readHoursBook, readHoursRows, withJobs } from './ttBook';
 import { demoDraft } from './ttDemo';
 import { ITtDraft, ITtPlan, allSlots, auditPlan, blockAt, checkMove, classLoads, clsKey, draftFromSchedule, draftSum, emptyDraft, movePlan, parseRange, precheck, rangeText, readDraft, slotsText, teacherHours, teacherSeats, teachersOf, whyMissed } from './ttMake';
-import { runInline } from './ttRun';
+import { runInline, runTt } from './ttRun';
 import { TtSolver } from './ttSolve';
 
 /** 앱의 검사(auditPlan)와 따로, 가장 단순하게 다시 세는 겹침 검사: 선생님·칸마다 몇 곳, 반·칸마다 몇 수업 */
@@ -117,6 +117,11 @@ describe('시간표 짜기: 자동으로 짜기', () => {
     expect(a.count).toEqual([]);
     expect(p.miss.reduce((x, m) => x + m.n, 0)).toBe(2);
     expect(whyMissed(small, p, p.miss[0])).toContain('시수를 줄여');
+  });
+  it('풀 수 없는 자료면 짜는 중에 멈춰 있지 않고 실패로 끝난다', async () => {
+    const bad: ITtDraft = { ...fit, periods: [2, 2, 0, 2, 2], fixed: [] };
+    expect(precheck(bad).some((x) => x.stop)).toBe(true);
+    await expect(runTt(bad, 1000, 1, () => undefined).result).rejects.toThrow('시간표를 짜지 못했습니다');
   });
   it('일꾼 없이 나눠 돌려도 끝나고, 멈추면 그때까지의 결과를 준다', async () => {
     const got = await new Promise<ITtPlan>((resolve) => {
