@@ -44,10 +44,13 @@ export interface IPlanItem {
   source: string;
   fileName: string;
   data: ArrayBuffer;
+  /** 저장할 때 내용을 받는 함수(팀즈 과제처럼 파일이 많을 때 미리 다 받아 두지 않게). 있으면 data 대신 쓴다 */
+  load?: () => Promise<ArrayBuffer>;
   grade?: number;
   cls?: number;
   students: (IStudent | IStudentRef)[];
-  reason: IClassifyResult['reason'] | 'excel';
+  /** excel = 엑셀에서 나눔, account = 팀즈 과제를 낸 계정으로 찾음 */
+  reason: IClassifyResult['reason'] | 'excel' | 'account';
   /** 엑셀 분리로 생긴 항목이면 원본 엑셀 키 */
   excelKey?: string;
   /** 참고 안내(반은 정했지만 한 번 보면 좋은 것) */
@@ -934,7 +937,7 @@ export async function runPlan(items: IPlanItem[], o: IRunOptions): Promise<IClas
           path = fitPath(actPath, item.fileName, MAX_PATH, `_${sid ? `${sid}_` : ''}${k}`);
         }
         usedPaths.add(path.toLowerCase());
-        const { item: up, existed } = await uploadOnce(o.graph, o.driveId, path, item.data);
+        const { item: up, existed } = await uploadOnce(o.graph, o.driveId, path, item.load ? await item.load() : item.data);
         if (existed) {
           // 다시 시도: 파일은 이미 있으니 다시 만들지 않는다. 참여기록에 빠진 줄과 담임 알림은 다시 채운다
           res.already = (res.already || 0) + 1;

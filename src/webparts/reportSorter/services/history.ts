@@ -1,5 +1,7 @@
 import { IClassResult } from './processor';
+import { IActivityMeta } from './processor';
 import { userGet, userSet } from './store';
+import type { IWorkRecord } from './teamsWork';
 
 /** 이 선생님이 올린 기록. 앱 설정 폴더의 내 설정 파일에 저장한다(예전에는 브라우저) */
 export interface IUploadHistory {
@@ -19,9 +21,27 @@ export interface IUploadHistory {
     notified: boolean | 'self';
     errors: number;
   }[];
+  /** 팀즈 과제에서 가져온 활동: 어느 과제인지와 보낸 학생(학번·낸 때만). '새로 낸 것 확인'에 쓴다 */
+  work?: IWorkRecord;
+  /** work가 있을 때: 나중에 더 보낼 때도 같은 설명·영역으로 */
+  meta?: IActivityMeta;
 }
 
 const MAX = 50;
+/** 과제 정보(학생마다 한 줄)는 최근 것만 남긴다: 내 설정 파일이 커지지 않게 */
+const MAX_WORK = 12;
+
+/** 오래된 기록의 과제 정보를 뺀다(기록 줄은 그대로) */
+function trimWork(list: IUploadHistory[]): IUploadHistory[] {
+  let n = 0;
+  return list.map((h) => {
+    if (!h.work || ++n <= MAX_WORK) return h;
+    const out = { ...h };
+    delete out.work;
+    delete out.meta;
+    return out;
+  });
+}
 
 export function loadHistory(_user: string): IUploadHistory[] {
   const list = userGet('history');
@@ -32,7 +52,7 @@ function store(list: IUploadHistory[]): void {
   userSet('history', list);
 }
 
-export function addHistory(user: string, year: number, activity: string, results: IClassResult[]): IUploadHistory[] {
+export function addHistory(user: string, year: number, activity: string, results: IClassResult[], work?: IWorkRecord, meta?: IActivityMeta): IUploadHistory[] {
   const entry: IUploadHistory = {
     at: new Date().toISOString(),
     year,
@@ -49,9 +69,22 @@ export function addHistory(user: string, year: number, activity: string, results
       folderUrl: r.folderUrl,
       notified: r.notified,
       errors: r.errors.length
-    }))
+    })),
+    ...(work ? { work, meta } : {})
   };
-  const list = [entry, ...loadHistory(user)].slice(0, MAX);
+  const list = trimWork([entry, ...loadHistory(user)].slice(0, MAX));
+  store(list);
+  return list;
+}
+
+/** 팀즈 과제 기록에 나중에 더 보낸 학생을 더한다 */
+export function addHistoryMore(user: string, at: string, activity: string, sent: { [id: string]: string }, files: number): IUploadHistory[] {
+  const n = Object.keys(sent).length;
+  const list = loadHistory(user).map((h) =>
+    h.at === at && h.activity === activity && h.work
+      ? { ...h, fileCount: h.fileCount + files, work: { ...h.work, sent: { ...h.work.sent, ...sent }, more: [...(h.work.more || []), { at: new Date().toISOString(), n }].slice(-5) } }
+      : h
+  );
   store(list);
   return list;
 }

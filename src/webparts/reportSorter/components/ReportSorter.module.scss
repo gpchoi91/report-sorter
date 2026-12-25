@@ -2946,3 +2946,27 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
 .volCard a { color: var(--rs-accent); }
 .volChip .chipX { min-width: 24px; min-height: 24px; padding: 0 4px; }
 .volHourBad { border-color: var(--rs-bad); background: var(--rs-bad-soft); }
+
+// ---------- 보고서 올리기 › 팀즈 과제에서 가져오기 ----------
+.workSrc { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px; }
+.workPick {
+  display: flex; align-items: center; gap: 12px; width: 100%; box-sizing: border-box; min-height: 56px; padding: 10px 14px;
+  border: 2px solid var(--rs-border); border-radius: var(--rs-radius-sm); background: var(--rs-card); color: var(--rs-text);
+  font: inherit; text-align: left; cursor: pointer;
+  &:hover:not(:disabled), &:focus-visible { border-color: var(--rs-accent); outline: none; }
+  &:disabled { opacity: .6; cursor: default; }
+  &.workOn { border-color: var(--rs-accent); background: var(--rs-accent-soft); }
+  b { font-size: 15px; word-break: keep-all; overflow-wrap: anywhere; }
+}
+.workMain { flex: 1; min-width: 0; }
+.workRight { flex: none; text-align: right; white-space: nowrap; }
+.workDot {
+  flex: none; width: 18px; height: 18px; box-sizing: border-box; border-radius: 50%; border: 2px solid var(--rs-muted); background: var(--rs-card);
+  .workOn & { border: 5px solid var(--rs-accent); }
+}
+.workList { display: grid; gap: 8px; margin: 4px 0 12px; }
+.workNums { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 10px; margin: 8px 0 12px; }
+.workNum { border-radius: var(--rs-radius-sm); padding: 8px 14px; background: var(--rs-sub); b { display: block; font-size: 24px; line-height: 1.3; } span { font-size: 13px; } }
+.workNumOk { background: var(--rs-ok-soft); color: var(--rs-ok); }
+.workNumMiss { background: var(--rs-warn-soft); color: var(--rs-warn); }
+.workRowBtn { border: 0; background: transparent; color: var(--rs-accent); font: inherit; font-weight: 600; padding: 6px 0; min-height: 36px; cursor: pointer; text-align: left; white-space: nowrap; &:hover, &:focus-visible { text-decoration: underline; outline: none; } }

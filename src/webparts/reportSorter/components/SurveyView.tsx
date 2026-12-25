@@ -30,6 +30,9 @@ import { FeatureIntro, Guide, FeatureTitle } from './Guide';
 
 import { featureLink } from '../services/enrollment';
 import { ExternalLink } from './ExternalLink';
+import type { IWorkPicked } from './TeamsWork';
+import { BookPick, QuizStatus } from './TeamsQuiz';
+import { IAnswerBook, checkQuiz, readBook } from '../services/teamsQuiz';
 
 interface IProps {
   graph: Graph;
@@ -39,6 +42,10 @@ interface IProps {
   appLink?: string;
   /** 보고서 올리기 안의 탭으로 열림(제목·소개 없이) */
   embedded?: boolean;
+  /** 팀즈 과제(퀴즈)로 열림: 파일을 올리지 않고 원드라이브·쉐어포인트의 응답 엑셀을 고르고, 과제를 받은 학생만 센다 */
+  quiz?: IWorkPicked;
+  /** 보내는 중인지(바깥 '다른 과제 고르기'를 막을 때) */
+  onBusy?: (busy: boolean) => void;
 }
 
 interface ISent {
@@ -53,10 +60,12 @@ type Level = 'info' | 'ok' | 'warn' | 'error';
 const GRADES = [1, 2, 3];
 
 export function SurveyView(props: IProps): React.ReactElement {
-  const { graph, config, data } = props;
+  const { graph, config, data, quiz, onBusy } = props;
   const [file, setFile] = React.useState<{ name: string; buf: ArrayBuffer }>();
   const [parse, setParse] = React.useState<ISurveyParse>();
   const [title, setTitle] = React.useState('');
+  /** 고른 응답 엑셀(퀴즈) */
+  const [book, setBook] = React.useState<IAnswerBook>();
   const [grades, setGrades] = React.useState<number[]>([]);
   const [off, setOff] = React.useState<string[]>([]);
   const [withMissing, setWithMissing] = React.useState(true);
@@ -64,6 +73,7 @@ export function SurveyView(props: IProps): React.ReactElement {
   const [busy, setBusy] = React.useState<string>();
   // 반별로 보내는 동안 창을 닫으면 일부 반만 가니 한 번 묻는다(M-29)
   useLeaveWarning(!!busy);
+  React.useEffect(() => onBusy && onBusy(!!busy), [busy]);
   const [error, setError] = React.useState<string>();
   const [log, setLog] = React.useState<{ text: string; level: Level }[]>([]);
   const [sent, setSent] = React.useState<{ [k: string]: ISent }>({});
@@ -71,7 +81,12 @@ export function SurveyView(props: IProps): React.ReactElement {
   const inputRef = React.useRef<HTMLInputElement>(null);
   const [confirm, confirmEl] = useConfirm();
 
-  const list = React.useMemo(() => (parse ? summarize(parse, data.students, data.homerooms, grades) : []), [parse, data, grades]);
+  const check = React.useMemo(() => (parse && quiz ? checkQuiz(parse, quiz.result, data.students) : undefined), [parse, quiz, data]);
+  // 퀴즈는 과제를 받은 학생만 센다(수업을 듣지 않는 학생이 '안 낸 학생'으로 담임께 가지 않게)
+  const list = React.useMemo(
+    () => (!parse ? [] : check ? summarize(parse, check.roster, data.homerooms, GRADES) : summarize(parse, data.students, data.homerooms, grades)),
+    [parse, check, data, grades]
+  );
   const chosen = list.filter((s) => off.indexOf(classKey(s.grade, s.cls)) < 0);
   const total = list.reduce((a, s) => a + s.total, 0);
   const got = list.reduce((a, s) => a + s.responses.length, 0);
@@ -80,17 +95,23 @@ export function SurveyView(props: IProps): React.ReactElement {
   const mismatched = parse ? parse.mismatched : [];
   const safeTitle = sanitizeName(title.trim());
 
-  const open = async (f: File): Promise<void> => {
+  const open = async (f: { name: string; arrayBuffer: () => Promise<ArrayBuffer> }, picked?: IAnswerBook): Promise<void> => {
     setError(undefined);
     setSent({});
     setLog([]);
+    let b = picked;
     if (!/\.(xlsx|xlsm|xls)$/i.test(f.name)) {
       setError('엑셀 파일(.xlsx)만 올릴 수 있습니다. Forms에서 받은 응답 엑셀을 골라 주세요.');
       return;
     }
     setBusy('엑셀을 읽는 중...');
     try {
-      const buf = await f.arrayBuffer();
+      let buf: ArrayBuffer;
+      if (picked) {
+        const r = await readBook(graph, picked);
+        buf = r.data;
+        b = r.book;
+      } else buf = await f.arrayBuffer();
       let wb: Awaited<ReturnType<typeof loadWorkbook>>;
       try {
         wb = await loadWorkbook(f.name, buf);
@@ -107,7 +128,10 @@ export function SurveyView(props: IProps): React.ReactElement {
       const p = parseResponses(table, data.students);
       setFile({ name: f.name, buf });
       setParse(p);
-      setTitle(surveyNameOf(f.name));
+      setBook(b);
+      // 다시 읽을 때 고쳐 적은 이름이 되돌아가지 않게
+      if (!quiz) setTitle(surveyNameOf(f.name));
+      else if (!parse) setTitle(quiz.assignment.title === '(제목 없음)' ? surveyNameOf(f.name) : quiz.assignment.title);
       setGrades(GRADES.filter((g) => p.matched.some((r) => r.grade === g && !r.outside)));
       setOff([]);
     } catch (e) {
@@ -122,9 +146,13 @@ export function SurveyView(props: IProps): React.ReactElement {
   const reset = (): void => {
     setFile(undefined);
     setParse(undefined);
+    setBook(undefined);
     setSent({});
     setLog([]);
     setError(undefined);
+  };
+  const pick = (b: IAnswerBook): void => {
+    open({ name: b.name, arrayBuffer: () => Promise.reject(new Error('')) }, b).catch(() => undefined);
   };
 
   const downloadSummary = async (): Promise<void> => {
@@ -137,19 +165,23 @@ export function SurveyView(props: IProps): React.ReactElement {
     if (!parse || !title.trim()) return;
     const name = safeTitle;
     if (!name) {
-      setError('설문 이름에 쓸 수 없는 글자만 있습니다. 글자나 숫자를 넣어 주세요.');
+      setError('이름에 쓸 수 없는 글자만 있습니다. 글자나 숫자를 넣어 주세요.');
       return;
     }
     const targets = chosen.filter((s) => s.responses.length || s.missing.length || s.check.length);
     const again = Object.keys(sent).some((k) => sent[k].chat === 'ok');
     const ok = await confirm(
+      (check ? `엑셀에 모인 답 ${check.rows}건${check.last ? `(마지막 답 ${check.last})` : ''}으로 보냅니다.\n` : '') +
+        (check && check.behind.length ? `⚠ 팀즈에 냈는데 엑셀에 답이 없는 학생이 ${check.behind.length}명 있습니다.\n` : '') +
       `${targets.length}개 반에 '${name}' 반별 응답 엑셀을 저장하고 담임 선생님께 1:1 채팅으로 알립니다.\n` +
-        '• 같은 설문 이름이면 반 파일을 새 응답으로 바꾸고, 이미 받은 반에도 채팅이 다시 갑니다.' +
+        `• 같은 ${quiz ? '활동명' : '설문 이름'}이면 반 파일을 새 응답으로 바꾸고, 이미 받은 반에도 채팅이 다시 갑니다.` +
         (again ? '\n• 실패한 반만 다시 보내려면 표에서 그 반만 골라 주세요.' : ''),
       '저장하고 보내기'
     );
     if (!ok) return;
     const year = currentSchoolYear();
+    // 같은 퀴즈를 분반마다 다른 팀에 냈을 때, 한 반 파일을 서로 덮어쓰지 않게 팀 이름을 붙인다
+    const part = quiz ? ` (${sanitizeName(quiz.team.displayName).slice(0, 40).trim() || quiz.team.id.slice(0, 8)})` : '';
     const out: { [k: string]: ISent } = {};
     const lines: { text: string; level: Level }[] = [];
     const add = (text: string, level: Level = 'info'): void => {
@@ -188,7 +220,7 @@ export function SurveyView(props: IProps): React.ReactElement {
         const folder = await graph.ensureFolder(data.driveId, path);
         r.folderUrl = folder.webUrl;
         const buf = await classWorkbook(name, parse.table.header, s);
-        const up = await graph.upload(data.driveId, `${path}/${name}_${toClassCode(s.grade, s.cls)}.xlsx`, buf, 'replace');
+        const up = await graph.upload(data.driveId, `${path}/${name}_${toClassCode(s.grade, s.cls)}${part}.xlsx`, buf, 'replace');
         r.fileUrl = up.webUrl;
         add(`${label}: 응답 ${s.responses.length}명 · 미응답 ${s.missing.length}명 파일 저장`, 'ok');
         seen();
@@ -209,7 +241,7 @@ export function SurveyView(props: IProps): React.ReactElement {
           await graph.sendOneOnOne(
             data.me.id,
             user.id,
-            surveyChatHtml({ title: name, s, sender: shortName(data.me.displayName), fileUrl: r.fileUrl, folderUrl: r.folderUrl, withMissing, note, appName: props.appName, appLink: featureLink(props.appLink, 'homeroom') })
+            surveyChatHtml({ title: name, s, sender: shortName(data.me.displayName), fileUrl: r.fileUrl, folderUrl: r.folderUrl, withMissing, note, quiz: !!quiz, appName: props.appName, appLink: featureLink(props.appLink, 'homeroom') })
           );
           r.chat = 'ok';
           chats++;
@@ -225,7 +257,7 @@ export function SurveyView(props: IProps): React.ReactElement {
       setSent({ ...out });
     }
     setBusy(undefined);
-    audit('survey', '설문 결과 보냄', chats, name.slice(0, 40));
+    audit('survey', quiz ? '팀즈 퀴즈 답 보냄' : '설문 결과 보냄', chats, name.slice(0, 40));
     const failed = Object.keys(out).filter((k) => out[k].error).length;
     add(failed ? `끝났습니다. ${failed}개 반은 위 표의 빨간 글씨를 확인해 주세요.` : `끝났습니다. ${targets.length}개 반 모두 저장했습니다.`, failed ? 'warn' : 'ok');
   };
@@ -236,7 +268,7 @@ export function SurveyView(props: IProps): React.ReactElement {
     <div>
       {!props.embedded && <FeatureTitle feature="survey" icon="📊" name="설문 결과 모으기" />}
       {!props.embedded && <FeatureIntro feature="survey" />}
-      <Guide id="survey" />
+      {!quiz && <Guide id="survey" />}
 
       {error && (
         <MessageBar messageBarType={MessageBarType.error} isMultiline onDismiss={() => setError(undefined)}>
@@ -244,7 +276,15 @@ export function SurveyView(props: IProps): React.ReactElement {
         </MessageBar>
       )}
 
-      {!parse && (
+      {quiz && !parse && !busy && (
+        <div className={styles.section}>
+          <div className={styles.sectionTitle}>
+            <span className={styles.badge}>1</span> 답이 모인 엑셀 고르기
+          </div>
+          <BookPick graph={graph} teamId={quiz.team.id} title={quiz.assignment.title} onPick={pick} />
+        </div>
+      )}
+      {!quiz && !parse && (
         <div
           className={`${styles.drop} ${dragOver ? styles.active : ''}`}
           role="button"
@@ -290,8 +330,9 @@ export function SurveyView(props: IProps): React.ReactElement {
               <span>
                 📄 <b>{file.name}</b> <span className={styles.muted}>· 시트 &lsquo;{parse.table.sheet}&rsquo; · 응답 {parse.table.rows.length}건</span>
               </span>
-              <DefaultButton text="다른 파일 올리기" iconProps={{ iconName: 'OpenFile' }} disabled={!!busy} onClick={() => { reset(); inputRef.current?.click(); }} />
+              <DefaultButton text={quiz ? '다른 엑셀 고르기' : '다른 파일 올리기'} iconProps={{ iconName: 'OpenFile' }} disabled={!!busy} onClick={() => { reset(); if (!quiz) inputRef.current?.click(); }} />
             </div>
+            {check && book && <QuizStatus book={book} check={check} sentCount={Object.keys(quiz!.result.sent).length} disabled={!!busy} onReload={() => pick(book)} />}
             <div className={styles.stats} style={{ marginTop: 12 }}>
               <Stat icon="🧑‍🎓" value={`${got}/${total}`} label={`응답한 학생 (${pct(got, total)}%)`} />
               <Stat icon="⏳" value={String(total - got)} label="아직 안 한 학생" />
@@ -358,9 +399,9 @@ export function SurveyView(props: IProps): React.ReactElement {
               <span className={styles.badge}>1</span> 반별 응답
             </div>
             <p className={styles.muted} style={{ margin: '0 0 8px' }}>
-              담임 폴더에 저장하는 반 파일에는 번호·이름과 답만 들어갑니다. 메일·학번·응답 시간은 넣지 않습니다.
+              담임 폴더에 저장하는 반 파일에는 번호·이름과 답만 들어갑니다. 메일·학번·응답 시간{quiz ? '·점수' : ''}은 넣지 않습니다.
             </p>
-            <div className={styles.row} style={{ alignItems: 'center', marginBottom: 8 }}>
+            {!quiz && <div className={styles.row} style={{ alignItems: 'center', marginBottom: 8 }}>
               <span className={styles.muted}>대상 학년(응답이 없는 반도 미응답으로 셉니다):</span>
               <div style={{ display: 'flex', gap: 16 }}>
                 {GRADES.map((g) => (
@@ -373,7 +414,7 @@ export function SurveyView(props: IProps): React.ReactElement {
                   />
                 ))}
               </div>
-            </div>
+            </div>}
             <div className={styles.tableWrap}>
               <table className={styles.table}>
                 <thead>
@@ -463,7 +504,7 @@ export function SurveyView(props: IProps): React.ReactElement {
             </div>
             <div className={styles.row}>
               <TextField
-                label="설문 이름(반 폴더·파일 이름)"
+                label={quiz ? '활동명(반 폴더·파일 이름)' : '설문 이름(반 폴더·파일 이름)'}
                 value={title}
                 onChange={(_, v) => setTitle(v || '')}
                 disabled={!!busy}

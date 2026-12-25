@@ -31,6 +31,11 @@ export const ADMIN_CONSENT_SCOPES: { scope: string; why: string; missing: string
     scope: 'TeamMember.ReadWrite.All',
     why: '팀에 구성원 넣기(분반 명단·우리 반 › 학생, Team.ReadBasic.All과 함께)',
     missing: '팀에 구성원 넣기만 안 됨(다른 기능은 그대로)'
+  },
+  {
+    scope: 'EduAssignments.ReadBasic',
+    why: '보고서 올리기의 팀즈 과제에서 가져오기(내가 교사인 수업 팀의 과제·제출물 읽기, 성적은 읽지 않음)',
+    missing: '팀즈 과제에서 가져오기만 안 됨(다른 기능은 그대로)'
   }
 ];
 

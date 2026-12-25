@@ -56,7 +56,7 @@ import { askStay } from './useLeaveGuard';
 import { dialogFooterStyles } from './dialogStyles';
 import { appVersionLabel } from '../services/version';
 
-type Role = 'chat' | 'classChange' | 'enrollment' | 'upload' | 'homeroom' | 'myclass' | 'lookup' | 'schedule' | 'duty' | 'circular' | 'rooms' | 'survey' | 'training' | 'volunteer' | 'm365' | 'admin';
+type Role = 'chat' | 'classChange' | 'enrollment' | 'upload' | 'homeroom' | 'myclass' | 'lookup' | 'schedule' | 'duty' | 'circular' | 'rooms' | 'survey' | 'teamsWork' | 'training' | 'volunteer' | 'm365' | 'admin';
 
 export const APP_NAME = '대진고 편의 기능';
 
@@ -178,6 +178,14 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
     who: '설문을 받은 선생님',
     desc: 'Forms 응답 엑셀을 올리면 반별로 나눠 담임 선생님께 보내고, 반마다 아직 응답하지 않은 학생을 알려 줍니다.',
     color: '#8c4bb8'
+  },
+  {
+    key: 'teamsWork',
+    icon: '📘',
+    title: '팀즈 과제에서 가져오기',
+    who: '활동을 진행한 선생님',
+    desc: '팀즈 수업 팀 과제로 받은 학생 보고서를 내려받지 않고 바로 반별로 나눠 담임 선생님께 보냅니다.',
+    color: '#0c7a86'
   },
   {
     key: 'training',
@@ -1332,6 +1340,8 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
             appName={APP_NAME}
             survey={subState('survey')}
             openTab={subTab && subTab.key === 'survey' ? subTab : undefined}
+            teamsWork={subState('teamsWork')}
+            openWork={subTab && subTab.key === 'teamsWork' ? subTab : undefined}
           />
         )}
         {data && feature && role === 'volunteer' && <VolunteerView data={data} graph={props.graph} config={props.config} appLink={props.appLink} mine={volMine} />}

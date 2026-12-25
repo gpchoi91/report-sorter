@@ -32,11 +32,11 @@ export interface IOwnedTeam {
 
 type G = Pick<Graph, 'call'>;
 
-async function allPages<V>(graph: G, path: string): Promise<V[]> {
+async function allPages<V>(graph: G, path: string, scopes: string[] = TEAM_MEMBER_SCOPES): Promise<V[]> {
   const out: V[] = [];
   let next: string | undefined = path;
   for (let i = 0; next && i < 50; i++) {
-    const page: { value?: V[]; '@odata.nextLink'?: string } = await graph.call('GET', next, undefined, undefined, TEAM_MEMBER_SCOPES);
+    const page: { value?: V[]; '@odata.nextLink'?: string } = await graph.call('GET', next, undefined, undefined, scopes);
     out.push(...((page && page.value) || []));
     next = page && page['@odata.nextLink'];
   }
@@ -87,13 +87,13 @@ export interface ITeamSpec {
 }
 
 /** 팀 한 개의 종류(specialization)·보관 여부를 읽는다 */
-export async function readTeamSpec(graph: G, teamId: string): Promise<ITeamSpec> {
+export async function readTeamSpec(graph: G, teamId: string, scopes: string[] = TEAM_MEMBER_SCOPES): Promise<ITeamSpec> {
   return graph.call<ITeamSpec>(
     'GET',
     `/teams/${encodeURIComponent(teamId)}?$select=id,displayName,specialization,isArchived`,
     undefined,
     undefined,
-    TEAM_MEMBER_SCOPES
+    scopes
   );
 }
 
@@ -128,13 +128,13 @@ export interface IClassTeams {
 /**
  * '팀에 구성원 넣기' 창의 팀 목록: 내가 소유자인 팀 가운데 수업 팀(educationClass)이고 막힌 팀·보관한 팀이 아닌 것만.
  * 종류를 읽지 못한 팀은 고를 수 없게 빼되(안전 쪽) unknown으로 따로 돌려준다(화면이 '확인하지 못한 팀'과 다시 확인 단추를 보임).
- * 권한 문제(403·동의)는 그대로 알린다
+ * 권한 문제(403·동의)는 그대로 알린다. scopes = 이 목록을 읽을 때 받을 권한(팀즈 과제에서 가져오기는 다른 묶음)
  */
-export async function listClassTeams(graph: G, myId: string, blocked: readonly string[]): Promise<IClassTeams> {
-  const mine = await listOwnedTeams(graph, myId);
+export async function listClassTeams(graph: G, myId: string, blocked: readonly string[], scopes: string[] = TEAM_MEMBER_SCOPES): Promise<IClassTeams> {
+  const mine = await listOwnedTeams(graph, myId, scopes);
   const owned = mine.filter((t) => !isBlockedTeam(t.id, blocked));
   const specs = await pool(owned, 4, (t) =>
-    readTeamSpec(graph, t.id).catch((e): ITeamSpec | undefined => {
+    readTeamSpec(graph, t.id, scopes).catch((e): ITeamSpec | undefined => {
       if (isTeamPermError(e)) throw e;
       return undefined;
     })
@@ -189,11 +189,11 @@ export async function assertClassTeam(graph: G, teamId: string, blocked: readonl
 
 
 /** 내가 소유자인 팀(이름 순). myId는 로그인한 선생님의 사용자 id */
-export async function listOwnedTeams(graph: G, myId: string): Promise<IOwnedTeam[]> {
-  const joined = await allPages<IOwnedTeam>(graph, '/me/joinedTeams?$select=id,displayName');
+export async function listOwnedTeams(graph: G, myId: string, scopes: string[] = TEAM_MEMBER_SCOPES): Promise<IOwnedTeam[]> {
+  const joined = await allPages<IOwnedTeam>(graph, '/me/joinedTeams?$select=id,displayName', scopes);
   let owned: IOwnedTeam[];
   try {
-    const groups = await allPages<{ id: string }>(graph, '/me/ownedObjects/microsoft.graph.group?$select=id');
+    const groups = await allPages<{ id: string }>(graph, '/me/ownedObjects/microsoft.graph.group?$select=id', scopes);
     const ids: { [id: string]: boolean } = {};
     groups.forEach((g) => (ids[String(g.id).toLowerCase()] = true));
     owned = joined.filter((t) => ids[String(t.id).toLowerCase()]);

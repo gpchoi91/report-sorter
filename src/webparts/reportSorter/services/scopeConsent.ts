@@ -1,3 +1,4 @@
+import { WORK_PERM, workConsentText, workDeclinedText, workNoticeText, workStoppedText } from './teamsWorkPerm';
 import { TEAM_CONSENT_NOTICE, TEAM_CONSENT_NOTICE_TEAMS, teamConsentText, teamDeclinedText, teamPopupBlockedText, teamStoppedText } from './teamMembers';
 
 /**
@@ -10,10 +11,11 @@ import { TEAM_CONSENT_NOTICE, TEAM_CONSENT_NOTICE_TEAMS, teamConsentText, teamDe
  *    관리자 동의 안내로 멈추고(앱을 다시 열기 전까지 창을 다시 띄우지 않음), 창을 닫은 것(user_cancelled)·거절은 실수일 수 있어
  *    처음 한 번은 멈추지 않는다: 같은 단추를 다시 누르면 창을 한 번 더 띄우고, 그때도 닫으면 멈춘다(13회차 g2, R13C-7).
  *  - 'channel': 채널 권한(ChannelMessage.Send·Team.ReadBasic.All·Channel.ReadBasic.All)이 하나라도 있는 묶음(예전 규칙 그대로).
+ *  - 'work': EduAssignments.ReadBasic이 들어 있는 묶음(팀즈 과제에서 가져오기). 관리자 동의가 있어야 하고, 이 기능을 쓸 때만 받는다.
  *  - 'other': 그 밖(SharePoint 권한 등).
  * 묶음마다 멈춤·거절 수를 따로 세므로, 팀 넣기에서 창을 닫아도 채널 보내기는 막히지 않고 그 반대도 같다.
  */
-export type ConsentGroup = 'channel' | 'teamMember' | 'other';
+export type ConsentGroup = 'channel' | 'teamMember' | 'work' | 'other';
 
 const scopeName = (s: string): string => String(s || '').toLowerCase().split('/').pop() || '';
 
@@ -21,6 +23,7 @@ const scopeName = (s: string): string => String(s || '').toLowerCase().split('/'
 export function consentGroupOf(scopes: readonly string[], channelScopes: readonly string[]): ConsentGroup {
   const names = scopes.map(scopeName);
   if (names.indexOf('teammember.readwrite.all') >= 0) return 'teamMember';
+  if (names.indexOf(WORK_PERM.toLowerCase()) >= 0) return 'work';
   const ch = channelScopes.map(scopeName);
   return names.some((n) => ch.indexOf(n) >= 0) ? 'channel' : 'other';
 }
@@ -95,15 +98,20 @@ export function teamMemberConsentRules(inTeams = false): IConsentRules {
   };
 }
 
+/** 팀즈 과제에서 가져오기 묶음 규칙: 팀 넣기와 같다(승인 필요면 곧바로 멈춤, 창 닫기는 두 번째에 멈춤) */
+export function workConsentRules(): IConsentRules {
+  return { admin: workConsentText, stopped: workStoppedText, declined: workDeclinedText(), notice: workNoticeText(), declineStops: 2 };
+}
+
 /** 묶음별 멈춤 상태(앱을 연 동안). 앱을 다시 열면 새로 만든다 */
 export class ConsentGate {
   private stops: { [g: string]: 'admin' | 'declined' | undefined } = {};
   private declines: { [g: string]: number } = {};
 
-  public constructor(private rules: { channel: IConsentRules; teamMember: IConsentRules }) {}
+  public constructor(private rules: { channel: IConsentRules; teamMember: IConsentRules; work?: IConsentRules }) {}
 
   private rule(g: ConsentGroup): IConsentRules | undefined {
-    return g === 'channel' ? this.rules.channel : g === 'teamMember' ? this.rules.teamMember : undefined;
+    return g === 'channel' ? this.rules.channel : g === 'teamMember' ? this.rules.teamMember : g === 'work' ? this.rules.work || workConsentRules() : undefined;
   }
 
   /** 이 묶음을 멈춘 까닭('admin'·'declined'). 시험·진단용 */

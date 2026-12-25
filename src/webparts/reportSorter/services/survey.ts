@@ -336,7 +336,7 @@ const colWidth = (header: string): number => Math.min(40, Math.max(10, header.le
  * 열 제목 전체가 이 목록과 같을 때만(공백·대소문자 무시). '좋아하는 작가 이름'·'학번을 쓰는 이유' 같은 질문은 빼지 않는다(1.62 I4).
  */
 const META_RE =
-  /^(id|번호|시작\s*시간|완료\s*시간|마지막\s*(으로\s*)?수정(한|된)?\s*시간|start\s*time|completion\s*time|last\s*modified\s*time|전자\s*메일|이메일|메일|email|e-mail|응답자|respondent|응답자\s*(전자\s*메일|이메일|메일)|이름|성명|성함|name|응답자\s*이름|학생\s*(이름|성명)|학생\s*학번|학번(\s*\([^)]*\))?|총점|total\s*points|퀴즈\s*피드백|quiz\s*feedback|student\s*id|full\s*name|타임\s*스탬프|이메일\s*주소|time\s*stamp|e-?mail\s*address)$/i;
+  /^(id|번호|시작\s*시간|완료\s*시간|마지막\s*(으로\s*)?수정(한|된)?\s*시간|start\s*time|completion\s*time|last\s*modified\s*time|전자\s*메일|이메일|메일|email|e-mail|응답자|respondent|응답자\s*(전자\s*메일|이메일|메일)|이름|성명|성함|name|응답자\s*이름|학생\s*(이름|성명)|학생\s*학번|학번(\s*\([^)]*\))?|총점|total\s*points|퀴즈\s*피드백|quiz\s*feedback|(성적|점수|채점)\s*(이|을)?\s*(게시|공개)(된|한)?\s*시간|grade\s*posted\s*time|student\s*id|full\s*name|타임\s*스탬프|이메일\s*주소|time\s*stamp|e-?mail\s*address)$/i;
 
 /**
  * 반 파일에 넣을 질문 열 번호(1.62.0: 번호·이름만 남기기).
@@ -453,12 +453,14 @@ export function surveyChatHtml(o: {
   note?: string;
   appName: string;
   appLink?: string;
+  /** 팀즈 과제(퀴즈)로 받은 답: 셈은 과제를 받은 학생 안에서만 하므로 '재적' 대신 '과제를 받은 학생' */
+  quiz?: boolean;
 }): string {
-  const { s } = o;
+  const { s, quiz } = o;
   const n = s.responses.length;
   const lines = [
-    `<p>📊 <b>[${esc(o.title)}]</b> 설문 결과를 ${s.grade}학년 ${s.cls}반 것만 모아 드립니다.</p>`,
-    `<p>담당: ${esc(o.sender)} 선생님 · 응답 <b>${n}명</b> / 재적 ${s.total}명 (${pct(n, s.total)}%)</p>`
+    `<p>📊 <b>[${esc(o.title)}]</b> ${quiz ? '팀즈 퀴즈 답을' : '설문 결과를'} ${s.grade}학년 ${s.cls}반 것만 모아 드립니다.</p>`,
+    `<p>담당: ${esc(o.sender)} 선생님 · 응답 <b>${n}명</b> / ${quiz ? '과제를 받은 학생' : '재적'} ${s.total}명 (${pct(n, s.total)}%)</p>`
   ];
   if (o.withMissing) {
     lines.push(
@@ -466,7 +468,7 @@ export function surveyChatHtml(o: {
         ? `<p>⏳ 아직 응답하지 않은 학생 ${s.missing.length}명: ${esc(missingText(s.missing))}</p>`
         : (s.check || []).length
           ? '<p>✅ 미응답 학생은 없습니다.</p>'
-          : '<p>✅ 반 학생 모두 응답했습니다.</p>'
+          : `<p>✅ ${quiz ? '과제를 받은' : '반'} 학생 모두 응답했습니다.</p>`
     );
     if ((s.check || []).length)
       lines.push(
@@ -482,6 +484,6 @@ export function surveyChatHtml(o: {
     .join(' · ');
   if (links) lines.push(`<p>📎 ${links}</p>`);
   if (o.appLink) lines.push(`<p>👉 <a href="${esc(o.appLink)}">${esc(o.appName)} › 우리 반 › 보고서</a>에서도 볼 수 있습니다.</p>`);
-  lines.push(`<p style="color:#888;font-size:12px">※ ${esc(o.appName)} 앱의 '보고서 올리기 › 설문 결과 모으기'로 보낸 알림입니다. 엑셀의 '미응답' 시트에 응답하지 않은 학생이 있습니다.</p>`);
+  lines.push(`<p style="color:#888;font-size:12px">※ ${esc(o.appName)} 앱의 '보고서 올리기 › ${quiz ? '팀즈 과제에서 가져오기' : '설문 결과 모으기'}'로 보낸 알림입니다. 엑셀의 '미응답' 시트에 응답하지 않은 학생이 있습니다.</p>`);
   return lines.join('');
 }

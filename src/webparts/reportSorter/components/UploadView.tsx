@@ -41,6 +41,10 @@ import { featureLink } from '../services/enrollment';
 import { effectiveMissing, refFromId } from '../services/participants';
 import { MissingPanel } from './MissingPanel';
 import { ExternalFluentLink } from './ExternalLink';
+import { IWorkPicked, WorkPick, WorkSource, WorkSummary } from './TeamsWork';
+import type { IWorkRecord } from '../services/teamsWork';
+import { WorkHistory, workRecord } from './TeamsWorkHistory';
+import { WORK_NAME, WORK_SCOPES } from '../services/teamsWorkPerm';
 
 interface IProps {
   data: IAppData;
@@ -53,6 +57,10 @@ interface IProps {
   survey?: ISubState;
   /** 처음 열 탭(예전 설문 결과 모으기 바로가기·관리 화면에서 열 때) */
   openTab?: ISubOpen;
+  /** '팀즈 과제에서 가져오기' 상태(관리 › 기능 켜기·끄기). 없으면 숨김 */
+  teamsWork?: ISubState;
+  /** 관리 화면 '열기 →'로 바로 팀즈 과제 고르기부터 열 때 */
+  openWork?: ISubOpen;
 }
 
 type UpTab = 'upload' | 'history' | 'survey';
@@ -60,6 +68,7 @@ type UpTab = 'upload' | 'history' | 'survey';
 const ACCEPT = '.hwp,.hwpx,.xlsx,.xls,.xlsm,.zip,.pdf,.doc,.docx,.ppt,.pptx,.jpg,.jpeg,.png,.txt';
 const UNASSIGNED = '-';
 const STEPS = ['활동 정보', '파일 선택', '분류 확인', '완료'];
+const WORK_STEPS = ['가져올 곳', '과제 고르기', '확인하고 보내기', '완료'];
 /** 활동 묶음마다 다른 색 */
 const ACT_COLORS = ['#5b5fc7', '#0f9d58', '#e8710a', '#c239b3', '#0078d4', '#b4009e'];
 
@@ -79,7 +88,8 @@ const reasonText: Record<IPlanItem['reason'], string> = {
   'name-weak': '짧은 이름으로만 찾음(학번 없음)',
   'id-unknown': '명단에 없는 학번',
   'id-dup': '명단에 같은 학번 학생이 둘',
-  conflict: '학번과 이름이 서로 다른 학생'
+  conflict: '학번과 이름이 서로 다른 학생',
+  account: '제출한 계정으로 찾음'
 };
 
 /** 확인이 필요한 근거의 자세한 설명(짧은 표시의 '▸ 자세히'를 누르면 펼쳐 보인다) */
@@ -110,6 +120,8 @@ interface IActBlock extends IActivityMeta {
   plan?: IPlan;
   /** 활동은 했지만 보고서를 내지 않은 학생(학번) */
   missing?: string[];
+  /** 팀즈 과제에서 가져온 묶음(files는 비어 있고 plan에 제출 파일이 들어 있음) */
+  work?: IWorkPicked;
 }
 
 interface IActResult {
@@ -118,6 +130,7 @@ interface IActResult {
   results: IClassResult[];
   backup?: { saved: number; folderUrl?: string; errors: string[] };
   meta?: IActivityMeta;
+  work?: IWorkPicked;
 }
 
 let blockSeq = 0;
@@ -173,10 +186,11 @@ export function UploadView(props: IProps): React.ReactElement {
             </>
           )
         ) : tab === 'upload' ? (
-          <UploadFlow {...props} onSaved={(year, act, r) => setHistory(addHistory(user, year, act, r))} />
+          <UploadFlow {...props} history={history} onSaved={(year, act, r, work, meta) => setHistory(addHistory(user, year, act, r, work, meta))} />
         ) : (
           <HistoryList
             list={history}
+            renderWork={props.teamsWork && props.teamsWork.state === 'open' ? (h) => <WorkHistory {...props} entry={h} onDone={setHistory} user={user} /> : undefined}
             onClear={async () => {
               if (!(await confirm('올리기 기록을 모두 지웁니다.\n• SharePoint에 저장된 파일은 그대로 남습니다.', '기록 모두 지우기'))) return;
               clearHistory(user);
@@ -198,8 +212,12 @@ function UploadFlow({
   graph,
   config,
   appLink,
+  appName,
+  teamsWork,
+  openWork,
+  history,
   onSaved
-}: IProps & { onSaved: (year: number, activity: string, r: IClassResult[]) => void }): React.ReactElement {
+}: IProps & { history: IUploadHistory[]; onSaved: (year: number, activity: string, r: IClassResult[], work?: IWorkRecord, meta?: IActivityMeta) => void }): React.ReactElement {
   const thisYear = currentSchoolYear();
   const [year, setYear] = React.useState<number>(thisYear);
   // 두 반 담임이면 두 반 모두 '내 반'(담임 알림 미리보기에서 '보내지 않음')
@@ -238,6 +256,15 @@ function UploadFlow({
   const [confirm, confirmEl] = useConfirm();
   /** 취소하는 동작의 확인창: 닫는 단추를 '닫기'로(useConfirm의 cancelText 옵션) */
   const askWith = confirm as (message: string, okText?: string, opts?: { cancelText?: string }) => Promise<boolean>;
+  /** 보고서를 가져올 곳: 내 컴퓨터 파일(지금 방식) / 팀즈 과제(켜져 있을 때만 고를 수 있음) */
+  const workOn = !!teamsWork && teamsWork.state === 'open';
+  const [source, setSource] = React.useState<'pc' | 'teams'>(workOn && openWork ? 'teams' : 'pc');
+  /** 팀즈 과제를 누른 때 바로 받기 시작한 권한 */
+  const [workAsked, setWorkAsked] = React.useState<Promise<void> | undefined>();
+  const byTeams = workOn && source === 'teams';
+  /** 퀴즈로 답한 과제: 답이 모인 엑셀을 골라 '설문 결과 모으기'와 같은 방법으로 보낸다 */
+  const [quiz, setQuiz] = React.useState<IWorkPicked | undefined>();
+  const [quizBusy, setQuizBusy] = React.useState(false);
 
   // 저장하는 동안 창을 닫으려 하면 한 번 묻는다(파일만 저장되고 담임 알림이 안 가는 일을 막음)
   React.useEffect(() => {
@@ -293,7 +320,7 @@ function UploadFlow({
     blocks.forEach((b) => b.name.trim() && seen.set(nameKey(b.name), (seen.get(nameKey(b.name)) || 0) + 1));
     return Array.from(seen.values()).some((n) => n > 1);
   })();
-  const step = results ? 3 : planned ? 2 : blocks.some((b) => b.name.trim()) ? 1 : 0;
+  const step = results ? 3 : byTeams ? (planned || quiz ? 2 : 1) : planned ? 2 : blocks.some((b) => b.name.trim()) ? 1 : 0;
   const running = !!progress;
 
   const addFiles = (id: number, list: File[]): void => {
@@ -427,7 +454,7 @@ function UploadFlow({
           out.map((x) => ({ activity: x.activity, meta: x.meta, results: x.results }))
         );
       }
-      out.forEach((x) => onSaved(year, x.activity, x.results));
+      out.forEach((x) => onSaved(year, x.activity, x.results, x.work && workRecord(x.work, x.results), x.meta));
       out.forEach((x) => audit('upload', '보고서 올림', x.results.length, `${x.activity} (${x.results.length}개 반)`));
     };
     try {
@@ -456,6 +483,7 @@ function UploadFlow({
         // 다시 시도해도 같은 백업 폴더에 이어서 보관(같은 파일은 다시 만들지 않음)
         const stamp = backupStamps.current.get(b.id) || nowStamp();
         backupStamps.current.set(b.id, stamp);
+        // 팀즈 과제는 원본이 팀즈에 그대로 있어 따로 백업하지 않는다
         const backup = b.files.length === 0 ? undefined : await backupOriginals(
           { graph, driveId: data.driveId, rootFolder: config.rootFolder, year, activity: act, me: data.me, onLog: (t, l) => onLog(`[${act}] ${t}`, l) },
           b.files.map((f) => ({ path: pathOf(f), data: () => f.arrayBuffer() })),
@@ -465,7 +493,7 @@ function UploadFlow({
           },
           stamp
         );
-        out.push({ activity: act, color: ACT_COLORS[blocks.indexOf(b) % ACT_COLORS.length], results: r, backup, meta });
+        out.push({ activity: act, color: ACT_COLORS[blocks.indexOf(b) % ACT_COLORS.length], results: r, backup, meta, work: b.work });
       }
       await finish();
       setResults(out);
@@ -563,7 +591,31 @@ function UploadFlow({
     setNotice(undefined);
     setSelected(new Set());
     setNote('');
+    setQuiz(undefined);
     backupStamps.current.clear();
+  };
+
+  const changeSource = async (v: 'pc' | 'teams'): Promise<void> => {
+    // 넣어 둔 파일·가져온 보고서가 있으면 한 번 묻는다. 묻고 나서는 누른 때가 지나 권한 창이 막힐 수 있어 '수업 팀 불러오기' 단추부터
+    const dirty = blocks.some((b) => b.files.length || b.name.trim() || b.plan) || !!quiz;
+    if (dirty && !(await confirm('지금 넣은 활동과 파일을 비우고 바꿉니다.', '바꾸기'))) return;
+    setWorkAsked(v === 'teams' && !dirty ? graph.askScopes(WORK_SCOPES) : undefined);
+    reset(false);
+    setSource(v);
+  };
+
+  /** 고른 과제의 제출 파일을 분류 결과로 */
+  const takeWork = (w: IWorkPicked): void => {
+    if (w.kind === 'quiz') {
+      setError(undefined);
+      setQuiz(w);
+      return;
+    }
+    const b = newBlock(w.assignment.title === '(제목 없음)' ? '' : w.assignment.title);
+    setBlocks([{ ...b, plan: w.result.plan, missing: w.result.missing, work: w }]);
+    setSelected(new Set());
+    setError(undefined);
+    setYear(thisYear);
   };
 
   // ---------- 결과 화면 ----------
@@ -575,7 +627,7 @@ function UploadFlow({
     const sent = new Set(flat.filter((r) => r.notified === true).map((r) => classKey(r.grade, r.cls))).size;
     return (
       <>
-        <Steps steps={STEPS} current={4} />
+        <Steps steps={byTeams ? WORK_STEPS : STEPS} current={4} />
         <div className={styles.hero}>
           <div className={styles.heroIcon}>{ok === flat.length ? '🎉' : '⚠️'}</div>
           <div>
@@ -601,7 +653,11 @@ function UploadFlow({
           <Stat icon="🏫" label="반" value={classCount} />
           <Stat icon="💬" label="보낸 알림" value={sent} />
         </div>
-        <Guide id="upload4" />
+        {byTeams ? (
+          <p className={styles.muted}>나중에 새로 내거나 고쳐 낸 학생은 위 ‘내가 올린 기록’ 탭의 ‘새로 낸 것 확인’에서 그 학생만 더 보낼 수 있습니다. 원본은 팀즈 과제에 그대로 있습니다.</p>
+        ) : (
+          <Guide id="upload4" />
+        )}
         {results.map((x) => (
           <div key={x.activity} className={styles.section} style={{ borderTop: `4px solid ${x.color}` }}>
             <h3 className={styles.h3}>
@@ -623,7 +679,7 @@ function UploadFlow({
         ))}
         <LogBox log={log} />
         <div className={styles.row}>
-          <PrimaryButton text="같은 활동으로 더 올리기" iconProps={{ iconName: 'Add' }} onClick={() => reset(true)} />
+          {!byTeams && <PrimaryButton text="같은 활동으로 더 올리기" iconProps={{ iconName: 'Add' }} onClick={() => reset(true)} />}
           <DefaultButton text="새 활동 올리기" iconProps={{ iconName: 'Refresh' }} onClick={() => reset(false)} />
         </div>
       </>
@@ -632,14 +688,16 @@ function UploadFlow({
 
   return (
     <>
-      <Steps steps={STEPS} current={step} />
-      {step === 0 && (
+      <Steps steps={byTeams ? WORK_STEPS : STEPS} current={step} />
+      {workOn && teamsWork!.adminView && <SubAdminNote name={WORK_NAME} view={teamsWork!.adminView} />}
+      {workOn && <WorkSource value={source} disabled={running || !!busy || quizBusy} onChange={changeSource} />}
+      {!byTeams && step === 0 && (
         <Guide id="upload1" />
       )}
-      {step === 1 && (
+      {!byTeams && step === 1 && (
         <Guide id="upload2" />
       )}
-      {step === 2 && (
+      {!byTeams && step === 2 && (
         <Guide id="upload3" />
       )}
       {error && (
@@ -653,7 +711,62 @@ function UploadFlow({
         </MessageBar>
       )}
 
+      {/* 팀즈 과제: 수업 팀·과제 고르기 → 활동명·생기부 영역만 간단히 */}
+      {byTeams && !planned && !quiz && <WorkPick graph={graph} data={data} history={history} asked={workAsked} onPicked={takeWork} />}
+      {byTeams && quiz && (
+        <>
+          <div className={styles.row} style={{ alignItems: 'center' }}>
+            <DefaultButton text="다른 과제 고르기" iconProps={{ iconName: 'Back' }} disabled={quizBusy} onClick={() => reset(false)} />
+            <span className={styles.muted}>
+              📘 {quiz.team.displayName} › {quiz.assignment.title}
+            </span>
+          </div>
+          <SurveyView graph={graph} config={config} data={data} appName={appName || ''} appLink={appLink} embedded quiz={quiz} onBusy={setQuizBusy} />
+        </>
+      )}
+      {byTeams && planned && (
+        <div className={styles.section}>
+          <div className={styles.sectionTitle}>
+            <span className={styles.badge}>1</span> 간단히 적기
+            <span className={styles.muted} style={{ fontWeight: 400 }}>
+              📘 {blocks[0].work!.team.displayName} › {blocks[0].work!.assignment.title}
+            </span>
+          </div>
+          {mismatch.length > 0 && (
+            <MessageBar messageBarType={MessageBarType.warning} isMultiline>
+              명단이 새 학년도로 바뀌었을 수 있습니다. 반 나누기는 지금 명단으로 하니 반을 꼭 확인해 주세요.
+            </MessageBar>
+          )}
+          <ActivityBlock
+            index={0}
+            block={blocks[0]}
+            color={ACT_COLORS[0]}
+            known={known}
+            others={[]}
+            disabled={running}
+            canRemove={false}
+            noFiles
+            onName={(name) => update(blocks[0].id, (x) => ({ ...x, name }))}
+            onMeta={(m) => update(blocks[0].id, (x) => ({ ...x, ...m }))}
+            graph={graph}
+            onFiles={() => undefined}
+            onRemoveFiles={() => undefined}
+            onClear={() => undefined}
+            onRemove={() => undefined}
+            onBusy={setBusy}
+            onError={setError}
+            roster={data.students}
+          />
+          <div className={styles.row} style={{ alignItems: 'center' }}>
+            <DefaultButton text="다른 과제 고르기" iconProps={{ iconName: 'Back' }} disabled={running} onClick={() => reset(false)} />
+            {!namesOk && !badNames.length && <span className={styles.badText}>활동명을 적어 주세요.</span>}
+            {badNames.length > 0 && <span className={styles.badText}>활동명 &apos;{badNames.join("', '")}&apos;은(는) 폴더 이름으로 쓸 수 없습니다. 글자나 숫자를 넣어 주세요.</span>}
+          </div>
+        </div>
+      )}
+
       {/* ① 활동 정보 + ② 파일 선택 */}
+      {!byTeams && (
       <div className={styles.section}>
         <div className={styles.sectionTitle}>
           <span className={styles.badge}>1</span> 활동과 파일
@@ -724,6 +837,7 @@ function UploadFlow({
           {dupNames && <span className={styles.badText}>같은 활동명이 두 번 있습니다. 하나로 합치거나 이름을 바꿔 주세요.</span>}
         </div>
       </div>
+      )}
 
       {totalSize > BIG_TOTAL && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline>
@@ -737,7 +851,7 @@ function UploadFlow({
       {planned && (
         <div className={styles.section}>
           <div className={styles.sectionTitle}>
-            <span className={styles.badge}>2</span> 분류 결과
+            <span className={styles.badge}>2</span> {byTeams ? '가져온 보고서 확인' : '분류 결과'}
             <span className={styles.muted} style={{ fontWeight: 400 }}>
               활동 {filled.length}개 · 파일 {allItems.length}개
               {allItems.some((i) => !i.grade) && (
@@ -773,6 +887,21 @@ function UploadFlow({
             const plan = b.plan as IPlan;
             const groups = groupByClass(plan.items, data.homerooms);
             const color = ACT_COLORS[blocks.indexOf(b) % ACT_COLORS.length];
+            const card = (g: IGroup): React.ReactElement => (
+              <ClassCard
+                key={g.key}
+                group={g}
+                selected={selected}
+                onToggle={toggle}
+                onToggleAll={(on) => g.items.forEach((i) => toggle(i.id, on))}
+                classOptions={classOptions}
+                onMove={(id, key) => moveItems([id], key)}
+                onRemove={removeItem}
+                locked={running}
+                isMine={!!g.hr && mine.some((h) => h.grade === g.hr!.grade && h.cls === g.hr!.cls)}
+                startOpen={!!b.work}
+              />
+            );
             const excelWarnings = plan.excels.flatMap((e) =>
               e.analysis.sheets
                 .filter((s) => s.mode === 'unknown' || s.unassignedRows.length > 0)
@@ -817,23 +946,22 @@ function UploadFlow({
                     )}
                   </MessageBar>
                 ))}
-                <div className={styles.cardGrid}>
-                  {groups.map((g) => (
-                    <ClassCard
-                      key={g.key}
-                      group={g}
-                      selected={selected}
-                      onToggle={toggle}
-                      onToggleAll={(on) => g.items.forEach((i) => toggle(i.id, on))}
-                      classOptions={classOptions}
-                      onMove={(id, key) => moveItems([id], key)}
-                      onRemove={removeItem}
-                      locked={running}
-                      isMine={!!g.hr && mine.some((h) => h.grade === g.hr!.grade && h.cls === g.hr!.cls)}
-                    />
-                  ))}
-                </div>
-                <MissingPanel
+                {b.work ? (
+                  <WorkSummary
+                    picked={b.work}
+                    items={plan.items}
+                    missing={b.work.result.missing}
+                    roster={data.students}
+                    homerooms={data.homerooms}
+                    tellMissing={(b.missing || []).length > 0}
+                    disabled={running}
+                    onTellMissing={(on) => update(b.id, (x) => ({ ...x, missing: on ? x.work!.result.missing : [] }))}
+                    renderClass={(key) => groups.filter((g) => g.key === key).map(card)}
+                  />
+                ) : (
+                  <div className={styles.cardGrid}>{groups.map(card)}</div>
+                )}
+                {!b.work && <MissingPanel
                   activity={b.name.trim()}
                   items={plan.items}
                   missing={b.missing || []}
@@ -841,7 +969,7 @@ function UploadFlow({
                   homerooms={data.homerooms}
                   disabled={running}
                   onChange={(ids) => update(b.id, (x) => ({ ...x, missing: ids }))}
-                />
+                />}
               </div>
             );
           })}
@@ -922,7 +1050,8 @@ function ActivityBlock({
   onBusy,
   onError,
   onNotice,
-  roster
+  roster,
+  noFiles
 }: {
   index: number;
   block: IActBlock;
@@ -944,6 +1073,8 @@ function ActivityBlock({
   onNotice?: (s: string) => void;
   /** 학생 명단(Copilot에 보낼 파일 이름에서 학생 이름을 가릴 때) */
   roster?: IStudent[];
+  /** 파일 넣는 칸 없이(팀즈 과제에서 가져온 묶음) */
+  noFiles?: boolean;
 }): React.ReactElement {
   const [dragOver, setDragOver] = React.useState(false);
   const inputRef = React.useRef<HTMLInputElement>(null);
@@ -1010,6 +1141,7 @@ function ActivityBlock({
 
       <ActivityMeta block={block} onMeta={onMeta} graph={graph} disabled={disabled} roster={roster} />
 
+      {!noFiles && (<>
       <div
         className={`${styles.drop} ${dragOver ? styles.active : ''}`}
         role="button"
@@ -1095,6 +1227,7 @@ function ActivityBlock({
           </Link>
         </p>
       )}
+      </>)}
     </div>
   );
 }
@@ -1516,7 +1649,8 @@ function ClassCard({
   onMove,
   onRemove,
   locked,
-  isMine
+  isMine,
+  startOpen
 }: {
   group: IGroup;
   selected: Set<string>;
@@ -1528,12 +1662,14 @@ function ClassCard({
   /** 올리는 중: 고치는 단추를 모두 막는다(U-6: 실행 중 목록이 바뀌어 결과와 화면이 어긋나지 않게) */
   locked?: boolean;
   isMine: boolean;
+  /** 처음부터 펼쳐 둘지(팀즈 과제 표에서 반을 눌러 연 카드) */
+  startOpen?: boolean;
 }): React.ReactElement {
   const unassigned = group.key === UNASSIGNED;
   // 담임 명단에 없는 반(졸업·삭제 반)은 저장되지 않으므로 반 미지정처럼 다시 고르게 한다
   const noHr = !unassigned && !group.hr;
   const bad = unassigned || noHr;
-  const [open, setOpen] = React.useState(bad || group.items.length <= 4);
+  const [open, setOpen] = React.useState(bad || !!startOpen || group.items.length <= 4);
   const allOn = group.items.every((i) => selected.has(i.id));
   const gradeCls = group.hr ? (styles as unknown as Record<string, string>)[GRADE_CLASS[group.hr.grade]] || '' : '';
   return (
@@ -1749,9 +1885,12 @@ function ChatPreview({
 function HistoryList({
   list,
   onClear,
-  onRemove
+  onRemove,
+  renderWork
 }: {
   list: IUploadHistory[];
+  /** 팀즈 과제로 보낸 기록에 붙일 '새로 낸 것 확인' */
+  renderWork?: (h: IUploadHistory) => React.ReactNode;
   onClear: () => void;
   onRemove: (h: IUploadHistory) => void;
 }): React.ReactElement {
@@ -1787,6 +1926,7 @@ function HistoryList({
               ✕
             </button>
           </summary>
+          {h.work && renderWork && renderWork(h)}
           <div className={styles.tableWrap}>
             <table className={styles.table}>
               <thead>

@@ -6,7 +6,7 @@ import { entraAppWhere } from '../services/env';
 import { CHANNEL_SCOPES } from '../services/enrollment';
 import { ADMIN_CONSENT_SCOPES, REQUIRED_SCOPES } from '../services/version';
 import { isConsentError } from '../services/scopeConsent';
-import { TEAM_MEMBER_PERM, TEAM_MEMBER_PERM_NAMES } from '../services/teamMembers';
+import { TEAM_MEMBER_PERM_NAMES } from '../services/teamMembers';
 
 /** 관리자 동의 권한을 동의가 아닌 까닭으로 확인하지 못했을 때 표 칸(짧게, R16U-6) */
 export const ADMIN_UNKNOWN_CELL = '❔ 확인하지 못함(추가 로그인·연결 문제일 수 있음, 아래 안내)';
@@ -20,7 +20,7 @@ export const ADMIN_UNKNOWN_NOTE =
 /**
  * 관리 › 점검·정보 '🔑 앱 권한(지금 로그인 기준)' 표(AdminView에서 뺌, 13회차 g2).
  * 평소 권한(REQUIRED_SCOPES)과, 기능을 쓸 때 받는 권한 가운데 관리자 동의가 꼭 있어야 하는 것(ADMIN_CONSENT_SCOPES:
- * 팀에 구성원 넣기 TeamMember.ReadWrite.All)을 함께 보여, 관리자가 운영 배포 순서 ⓪-2 뒤 동의됐는지 확인한다(R13F-1·R13C-6).
+ * 팀에 구성원 넣기 TeamMember.ReadWrite.All, 팀즈 과제에서 가져오기 EduAssignments.ReadBasic)을 함께 보여, 관리자가 운영 배포 순서 ⓪-2 뒤 동의됐는지 확인한다(R13F-1·R13C-6).
  * 모든 권한은 동의 창 없이만 본다(관리 화면을 열기만 했는데 창이 뜨지 않게).
  * '✅ 이 계정에 있음'은 지금 로그인한 계정이 그 권한 토큰을 받는다는 뜻일 뿐이다: 관리자가 자기만 동의했어도 ✅라서
  * 학교 전체(조직) 동의인지는 표 아래 글대로 Entra '상태' 칸에서 본다(R14U-1·R14F-1).
@@ -31,22 +31,26 @@ export function AdminScopeTable(props: { graph: Pick<Graph, 'grantedScopes' | 'c
   const { graph } = props;
   const [scopes, setScopes] = React.useState<string[] | undefined>();
   /** 관리자 동의 권한을 조용히 받다가 동의가 아닌 까닭으로 실패했는지(R14C-8) */
-  const [adminUnknown, setAdminUnknown] = React.useState(false);
+  const [unknown, setUnknown] = React.useState<string[]>([]);
+  const adminUnknown = unknown.length > 0;
 
   React.useEffect(() => {
     // 채널 권한은 동의 창 없이만 본다(R4C-8·R4F-5): 관리 화면을 열기만 했는데 동의 창·팝업 차단 안내가 뜨지 않게.
     // 못 받으면 '아직 동의 없음'(채널 기능을 처음 쓸 때 묻거나 관리자가 미리 동의).
     // 팀에 구성원 넣기 권한(관리자 동의 필요)도 창 없이 따로 본다: 관리자가 운영 배포 순서 ⓪-2 뒤 동의됐는지 여기서 확인(R13F-1)
-    setAdminUnknown(false);
+    // 권한마다 따로 본다(하나가 동의 전이라고 다른 하나까지 '없음'으로 보이지 않게)
+    setUnknown([]);
     Promise.all([
       graph.grantedScopes(),
       graph.grantedScopes(silentScopes(CHANNEL_SCOPES)).catch(() => [] as string[]),
-      graph.grantedScopes(silentScopes([`https://graph.microsoft.com/${TEAM_MEMBER_PERM}`]), true).catch((e) => {
-        if (!isConsentError(e)) setAdminUnknown(true);
-        return [] as string[];
-      })
+      ...ADMIN_CONSENT_SCOPES.map((r) =>
+        graph.grantedScopes(silentScopes([`https://graph.microsoft.com/${r.scope}`]), true).catch((e) => {
+          if (!isConsentError(e)) setUnknown((prev) => prev.concat(r.scope));
+          return [] as string[];
+        })
+      )
     ])
-      .then(([a, b, c]) => setScopes(Array.from(new Set(a.concat(b, c)))))
+      .then(([a, ...rest]) => setScopes(Array.from(new Set(a.concat(...rest)))))
       .catch(() => setScopes([]));
   }, [graph]);
 
@@ -96,7 +100,7 @@ export function AdminScopeTable(props: { graph: Pick<Graph, 'grantedScopes' | 'c
                   <td>
                     {has(r.scope) ? (
                       <span className={styles.okText}>✅ 이 계정에 있음</span>
-                    ) : adminUnknown ? (
+                    ) : unknown.indexOf(r.scope) >= 0 ? (
                       // 칸 안은 짧게(좁은 팀즈 탭), 할 일은 표 아래 문단에 한 번만(R16U-6)
                       <span className={styles.muted} data-admin-unknown="1">
                         {ADMIN_UNKNOWN_CELL}

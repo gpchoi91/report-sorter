@@ -1684,6 +1684,7 @@ export const DEFAULT_FEATURE: { [key: string]: IFeatureState } = {
   training: { mode: 'admin', hide: true },
   myclass: { mode: 'admin', hide: true },
   volunteer: { mode: 'admin', hide: true },
+  teamsWork: { mode: 'admin', hide: true },
   // M365 간편 관리센터는 관리자·담당자만(사용자 요청 2026-12-11, '모두 사용'은 고를 수 없음)
   m365: { mode: 'managers' }
 };

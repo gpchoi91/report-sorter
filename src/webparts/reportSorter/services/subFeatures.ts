@@ -7,6 +7,8 @@ import { IFeatureState } from './config';
 export const SUB_FEATURES: { [key: string]: { parent: string; tab: string; stateKey?: string } } = {
   circular: { parent: 'chat', tab: 'circular' },
   survey: { parent: 'upload', tab: 'survey' },
+  // 팀즈 과제에서 가져오기: 따로 탭이 아니라 '보고서 올리기' 탭 안의 고르기(켜기·끄기는 여기서)
+  teamsWork: { parent: 'upload', tab: 'upload' },
   // 1.90.2: '보고서 확인하기'는 우리 반 › 보고서 탭과 같은 내용이라 탭으로 합침.
   // 켜기·끄기는 새 칸(features.homeroomTab)에: 예전 타일을 '숨김'으로 둔 학교에서 우리 반의 보고서 탭까지 사라지지 않게
   homeroom: { parent: 'myclass', tab: 'reports', stateKey: 'homeroomTab' }
