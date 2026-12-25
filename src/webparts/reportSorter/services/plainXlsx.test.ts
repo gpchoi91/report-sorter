@@ -4,7 +4,7 @@ jest.mock('uuid', () => ({ v4: () => `u${Math.random().toString(16).slice(2)}` }
 import { TextDecoder as TD, TextEncoder as TE } from 'util';
 import { loadExcelJS, loadWorkbook } from './excelSplit';
 import { readPlainXlsx, readSheets } from './plainXlsx';
-import { answerCols, findTable, parseResponses } from './survey';
+import { IClassSummary, answerCols, classWorkbook, findTable, parseResponses } from './survey';
 import { loadJSZip } from './zip';
 
 const g0 = globalThis as unknown as { TextEncoder?: unknown; TextDecoder?: unknown };
@@ -70,5 +70,14 @@ describe('값만 읽는 엑셀 읽기', () => {
   it('엑셀이 아니거나 깨진 파일은 처음 오류를 그대로 낸다', async () => {
     await expect(readSheets('a.xlsx', new TE().encode('아님').buffer as ArrayBuffer)).rejects.toThrow();
     await expect(readSheets('a.xls', await base())).resolves.toHaveLength(1);
+  });
+
+  it('담임용 엑셀: 명단 밖 이름과 긴 질문 제목이 잘리지 않게 칸을 넓히고 제목 줄을 높인다', async () => {
+    const long = '낮과 밤이 생기는 까닭을 한 문장으로 적고, 그렇게 생각한 까닭도 함께 적어 주세요.';
+    const sum = { grade: 1, cls: 4, total: 0, responses: [], missing: [], extra: [{ name: '최시험', row: ['최시험', '답'] }] } as unknown as IClassSummary;
+    const ws = (await loadWorkbook('a.xlsx', await classWorkbook('퀴즈', ['이름', long], sum))).worksheets[0];
+    expect(ws.getCell('B2').text).toBe('최시험(명단에 없음)');
+    expect(ws.getColumn(2).width).toBeGreaterThanOrEqual(20);
+    expect(ws.getRow(1).height).toBeGreaterThan(30);
   });
 });

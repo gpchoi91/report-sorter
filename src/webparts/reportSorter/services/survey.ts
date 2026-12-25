@@ -335,6 +335,9 @@ export function checkLines(s: IClassSummary, max: number = 50): string[] {
 
 type Ws = ExcelJSType.Worksheet;
 
+/** 엑셀 칸 너비로 센 글자 폭(한글 2, 영문·숫자 1) */
+const wide = (t: string): number => Array.from(t || '').reduce((n, c) => n + (c.charCodeAt(0) > 0x2e7f ? 2 : 1), 0);
+
 function styleHead(ws: Ws, widths: number[]): void {
   const h = ws.getRow(1);
   h.font = { bold: true };
@@ -343,6 +346,10 @@ function styleHead(ws: Ws, widths: number[]): void {
     c.alignment = { vertical: 'middle', wrapText: true };
   });
   widths.forEach((w, i) => (ws.getColumn(i + 1).width = w));
+  // 긴 질문이 두 줄 이상이면 제목 줄을 그만큼 높인다(한글은 두 칸, 오른쪽 거르기 단추 자리 3칸을 뺌)
+  const lines = widths.map((w, i) => Math.ceil(wide(h.getCell(i + 1).text) / Math.max(4, w - 3)));
+  const most = Math.min(8, Math.max(1, ...lines));
+  if (most > 1) h.height = most * 16 + 4;
   ws.views = [{ state: 'frozen', ySplit: 1 }];
   if (ws.rowCount > 1) ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: Math.max(1, widths.length) } };
 }
@@ -387,7 +394,7 @@ export async function classWorkbook(title: string, header: string[], s: IClassSu
   a.addRow(['번호', '이름', ...qHead]);
   s.responses.forEach((r) => a.addRow([(r.student as IStudentRef).num, nameOf(r.student), ...answers(r.row)]));
   (s.extra || []).forEach((x) => a.addRow(['', `${x.name}(명단에 없음)`, ...answers(x.row)]));
-  styleHead(a, [6, 10, ...qHead.map(colWidth)]);
+  styleHead(a, [6, (s.extra || []).length ? 24 : 10, ...qHead.map(colWidth)]);
   const m = wb.addWorksheet('미응답');
   m.addRow(['번호', '이름']);
   s.missing.forEach((x) => m.addRow([x.num, x.name]));
