@@ -1,0 +1,63 @@
+name: 보호 파일 확인
+
+# 무엇이 합격인지 정하는 파일(배포·시험·개인정보 지침)을 바꾸는 PR은 사람이 승인해야 합칠 수 있다.
+# 코드 주인 검토(CODEOWNERS)를 쓰지 않는 까닭: 클로드의 PR도 선생님 계정으로 올라가, 본인 PR은 본인이 승인할 수 없다.
+# pull_request_target 이라 늘 main에 있는 이 파일과 검사 스크립트로 돈다(PR에서 이 파일을 고쳐도 그 PR에는 먹지 않음).
+# PR의 코드는 꺼내거나 실행하지 않고 바뀐 파일 목록만 읽는다. 꺼내면 PR이 저장소 권한을 쓸 수 있게 되니 더하지 않는다.
+# 규칙(Settings › Rules › Rulesets)의 필수 점검 이름은 아래 잡 이름 guard 다.
+
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, reopened, synchronize]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: guard-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  look:
+    runs-on: ubuntu-latest
+    outputs:
+      touched: ${{ steps.list.outputs.touched }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+      - id: list
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls/$PR/files?per_page=100" > "$RUNNER_TEMP/files.json"
+          node .github/scripts/protectedFiles.mjs "$RUNNER_TEMP/files.json"
+
+  owner-ok:
+    needs: look
+    if: needs.look.outputs.touched == 'true'
+    runs-on: ubuntu-latest
+    # Settings › Environments › protected-files 의 Required reviewers 가 승인할 때까지 기다린다
+    environment: protected-files
+    steps:
+      - run: echo "보호 파일을 바꾸는 것을 승인했습니다."
+
+  guard:
+    needs: [look, owner-ok]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          LOOK: ${{ needs.look.result }}
+          TOUCHED: ${{ needs.look.outputs.touched }}
+          OK: ${{ needs.owner-ok.result }}
+        run: |
+          if [ "$LOOK" = success ] && [ "$TOUCHED" = false ]; then echo "보호 파일을 바꾸지 않았습니다."; exit 0; fi
+          if [ "$LOOK" = success ] && [ "$TOUCHED" = true ] && [ "$OK" = success ]; then echo "보호 파일 변경을 승인받았습니다."; exit 0; fi
+          echo "::error::보호 파일을 바꾸는 PR인데 승인받지 못했거나, 바뀐 파일을 확인하지 못했습니다."
+          exit 1

@@ -90,11 +90,17 @@ concurrency:
 jobs:
   release:
     runs-on: ubuntu-latest
+    # 운영 승인: Settings › Environments › production 의 Required reviewers 가 승인해야 아래 단계가 시작된다.
+    # (실행 단추는 누구나, 클로드도 누를 수 있어서 여기서 사람을 기다린다. 환경 설정을 켜기 전에는 전처럼 바로 돈다)
+    environment: production
     steps:
       - uses: actions/checkout@v4
         with:
           ref: main
           fetch-depth: 0
+          # main 이 'PR만 받음'으로 보호되면 기본 토큰으로는 '운영 버전 기록'을 main에 쓸 수 없다. 규칙의 예외인 배포 키로 쓴다.
+          # 키는 production 환경 비밀값이라 승인 뒤에만 읽힌다. 비어 있으면 전처럼 기본 토큰을 쓴다
+          ssh-key: ${{ secrets.RELEASE_DEPLOY_KEY }}
       - name: 올릴 버전 정하기
         id: v
         env:
@@ -248,7 +254,8 @@ jobs:
             echo "$(TZ=Asia/Seoul date +%F) $line" >> deploy/production-history
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git commit -am "운영 배포: ${{ steps.v.outputs.ver }}"
+            # 배포 키로 올린 커밋은 기본 토큰과 달리 push 실행을 또 부른다. 아래 '배포 시작'이 따로 부르므로 겹치지 않게 건너뛴다
+            git commit -am "운영 배포: ${{ steps.v.outputs.ver }}" -m "[skip ci]"
             git push origin HEAD:main
           fi
       - name: 배포 시작
