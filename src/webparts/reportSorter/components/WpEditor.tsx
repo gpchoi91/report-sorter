@@ -1,5 +1,6 @@
 import * as React from 'react';
 import styles from './ReportSorter.module.scss';
+import { SlideTabs } from './SlideTabs';
 import { imageToDataUrl, sanitizeWp } from './wpHtml';
 import { columnEdges, ensureCols, fixTableWidth } from './wpTable';
 import { lostImages } from '../services/weeklyHtml';
@@ -586,13 +587,13 @@ export const WpEditor = React.forwardRef<IWpEditorHandle, IWpEditorProps>(functi
             </>
           ) : (
             <>
-              <div className={styles.wpSymTabs} role="tablist">
+              <SlideTabs className={styles.wpSymTabs} selected={String(symCat)}>
                 {WP_SYMBOL_GROUPS.map((g, i) => (
                   <button key={g.name} type="button" role="tab" aria-selected={i === symCat} className={i === symCat ? styles.wpSymTabOn : undefined} onClick={() => setSymCat(i)}>
                     {g.name}
                   </button>
                 ))}
-              </div>
+              </SlideTabs>
               <div className={styles.wpSymGrid}>
                 {WP_SYMBOL_GROUPS[symCat].chars.map((c, i) => (
                   <button key={`${c}${i}`} type="button" className={styles.wpSym} title={c} onClick={() => insertSymbol(c)}>

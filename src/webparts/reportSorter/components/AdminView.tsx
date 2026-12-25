@@ -262,7 +262,6 @@ export function AdminView(props: IProps): React.ReactElement {
           setTab(k as Tab);
         }}
         icons={{ people: 'People', features: 'Switch', texts: 'Edit', tabs: 'Tab', teachers: 'Group', dutyPool: 'Contact', subjects: 'BulletedTreeList', deptSpaces: 'Org', homonyms: 'ContactLink', pwGrants: 'Permissions', photos: 'ContactCard', polls: 'BarChartVertical', files: 'Link', yearList: 'CheckList', newYear: 'Education', runnerTasks: 'Robot', academic: 'Calendar', auto: 'Ringer', log: 'History', home: 'Megaphone', check: 'Health' }}
-        wrap
       />
       <div className={styles.lookupBody}>
         {tab === 'people' && <PeopleTab {...props} />}

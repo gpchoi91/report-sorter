@@ -1901,10 +1901,6 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
 @media print {
   .app :global(.ms-Pivot-link.is-selected), .tabPreview > span.tabOn, .dark .tabPreview > span.tabOn { color: #000 !important; background: none !important; border: 2px solid #000 !important; box-shadow: none; }
 }
-// '…' 메뉴로 넘기는 탭 묶음은 한 줄 유지(줄바꿈되면 메뉴 계산이 어긋남)
-// (Fluent는 className을 .ms-Pivot의 바깥 div에 붙임)
-.app .pivotMenu :global(.ms-Pivot) { flex-wrap: nowrap; width: auto; }
-.app .pivotMenu :global(.ms-Pivot-link) { flex: none; max-width: calc(100% - 58px); }
 
 .guideHead button, .guideHead a { white-space: nowrap; flex: none; }
 
@@ -1935,10 +1931,6 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
 }
 .table :global(.ms-Button) { min-width: 64px; flex: none; }
 .table :global(.ms-Button-label) { white-space: nowrap; }
-// 탭을 줄바꿈해 모두 보이기(wrap): 휴대폰 '옆으로 밀기' 규칙보다 앞서게 클래스 3개
-.app .pivotWrap :global(.ms-Pivot) { flex-wrap: wrap; overflow-x: visible; }
-.app .pivotWrap :global(.ms-Pivot-link) { flex: 0 1 auto; max-width: 100%; }
-
 // 보조 단추: 흰 바탕 + 옅은 테두리, 올리면 연보라. 주 단추(채움)는 Fluent 기본 그대로
 .app :global(.ms-Button--default) {
   border-color: var(--rs-border);
@@ -1965,14 +1957,20 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
 .chips span { font-size: 13px; padding: 2px 9px; }
 
 // ---------- 4회차 전: 탭 끝 흐림(옆으로 밀 수 있다는 표시), 휴대폰 단추 폭, 다크 안내 상자 ----------
+// 가려진 탭이 있는 쪽만 흐림(SlideTabs.tsx의 useTabSlide가 fadeL·fadeR를 붙임, 폭은 TAB_FADE와 같게)
+.fadeL { --rs-fade-l: 40px; }
+.fadeR { --rs-fade-r: 40px; }
 @media (max-width: 600px) {
-  .app :global(.ms-Pivot) {
-    -webkit-mask-image: linear-gradient(to right, #000 88%, transparent);
-    mask-image: linear-gradient(to right, #000 88%, transparent);
-    padding-right: 24px;
+  .app :global(.ms-Pivot), .slideTabs.slideTabs {
+    -webkit-mask-image: linear-gradient(to right, transparent, #000 var(--rs-fade-l, 0px), #000 calc(100% - var(--rs-fade-r, 0px)), transparent);
+    mask-image: linear-gradient(to right, transparent, #000 var(--rs-fade-l, 0px), #000 calc(100% - var(--rs-fade-r, 0px)), transparent);
   }
-  // 끝까지 밀었거나 탭이 다 보일 때는 흐리지 않음
-  .app .pivotEnd :global(.ms-Pivot) { -webkit-mask-image: none; mask-image: none; }
+  // 기능 안 작은 탭도 한 줄로 두고 옆으로 밀기
+  .slideTabs.slideTabs {
+    display: flex; flex-wrap: nowrap; width: fit-content; max-width: 100%; box-sizing: border-box;
+    overflow-x: auto; overflow-y: hidden; -webkit-overflow-scrolling: touch;
+    > button { flex: none; white-space: nowrap; }
+  }
   .ccSummary > :global(.ms-Button) { flex: 1 1 100%; }
 }
 .dark .guide { background: var(--rs-sub); border-color: var(--rs-border); }

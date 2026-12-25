@@ -39,14 +39,20 @@ describe('화면 규칙', () => {
     expect(bad).toEqual([]);
   });
 
-  it("탭을 '…' 메뉴에 숨기지 않는다: PC는 줄바꿈, 휴대폰은 한 줄로 옆으로 밀기(2026-12-25 선생님 결정)", () => {
-    const files = fs.readdirSync(COMPONENTS).filter((f) => f.endsWith('.tsx'));
+  it("탭을 '…' 메뉴에 숨기지 않는다: PC는 줄바꿈, 휴대폰은 모든 기능에서 한 줄로 옆으로 밀기(2026-12-25 선생님 결정)", () => {
     const scss = fs.readFileSync(path.join(COMPONENTS, 'ReportSorter.module.scss'), 'utf8');
-    const uses = files.map((f) => ({ f, t: fs.readFileSync(path.join(COMPONENTS, f), 'utf8') })).filter((x) => x.f !== 'Guide.tsx' && x.t.indexOf('<FeaturePivot') >= 0);
-    expect(uses.length).toBeGreaterThan(5);
-    const bad = uses.filter((x) => x.t.split('<FeaturePivot').slice(1).some((s) => /\boverflow\b/.test(s.slice(0, s.indexOf('/>')))));
-    expect(bad.map((x) => x.f)).toEqual([]);
+    const guide = fs.readFileSync(path.join(COMPONENTS, 'Guide.tsx'), 'utf8');
+    expect(guide).not.toMatch(/overflowBehavior/);
+    expect(guide).toMatch(/useTabSlide\(/);
+    expect(scss).not.toMatch(/pivotMenu|pivotWrap/);
     expect(scss).toMatch(/@media \(max-width: 600px\) \{[^@]*\.app :global\(\.ms-Pivot\) \{ flex-wrap: nowrap; overflow-x: auto;/);
+    // 단추로 만든 작은 탭도 SlideTabs로(특별실·부서처럼 하나를 고르는 단추 묶음은 탭이 아니라 그대로)
+    const files = fs.readdirSync(COMPONENTS).filter((f) => f.endsWith('.tsx') && !/\.test\.tsx$/.test(f) && f !== 'SlideTabs.tsx');
+    const own = files.filter((f) => /<div[^>]*role="tablist"/.test(fs.readFileSync(path.join(COMPONENTS, f), 'utf8')));
+    expect(own.sort()).toEqual(['RoomsView.tsx', 'TrainingManage.tsx']);
+    // 흐린 폭은 코드와 스타일이 같게
+    expect(scss.match(/--rs-fade-[lr]: 40px;/g)).toHaveLength(2);
+    expect(fs.readFileSync(path.join(COMPONENTS, 'SlideTabs.tsx'), 'utf8')).toMatch(/TAB_FADE = 40;/);
   });
 
   it('기능 안 탭은 FeaturePivot(Guide.tsx) 한 곳에서만 Pivot을 쓴다(공통 탭 모양 1.64)', () => {
@@ -71,8 +77,6 @@ describe('화면 규칙', () => {
     const link = block('.app :global(.ms-Pivot-link),\n');
     expect(link).toMatch(/white-space: normal;/);
     expect(scss).not.toMatch(/ms-Pivot[^{]*\{[^}]*(text-overflow|ellipsis)/);
-    // '…' 메뉴 탭 묶음은 바깥 div(className)를 거쳐 .ms-Pivot을 잡아야 함
-    expect(scss).toMatch(/\.pivotMenu :global\(\.ms-Pivot\)/);
     // 어두운 모드 선택 탭은 다른 선택 단추와 같은 진한 보라 + 흰 글씨
     const dark = block('.dark :global(.ms-Pivot-link.is-selected),\n');
     expect(dark).toMatch(/background: #5b5fc7;/);
