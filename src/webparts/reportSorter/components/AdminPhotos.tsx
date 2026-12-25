@@ -724,6 +724,11 @@ function Browse(props: {
   const [sel, setSel] = React.useState<string | undefined>();
   const [moving, setMoving] = React.useState(false);
   const file = React.useRef<HTMLInputElement>(null);
+  const box = React.useRef<HTMLDivElement>(null);
+  // 휴대폰에서는 고치는 칸이 사진들 아래에 있으니, 이름을 누르면 그 칸이 보이게 민다
+  React.useEffect(() => {
+    if (sel && box.current && box.current.scrollIntoView) box.current.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }, [sel]);
   const k = studentNameKey(q);
   const list = find.all
     .filter((s) => (missing ? !photoOf(s) : true))
@@ -731,7 +736,7 @@ function Browse(props: {
   const one = sel ? find.byId(sel) : undefined;
   const item = one && photoOf(one);
   const panel = one && list.indexOf(one) >= 0 && (
-    <div className={styles.phPanel}>
+    <div className={styles.phPanel} ref={box}>
       {item ? <span className={styles.phBig}>{props.thumb(one, item)}</span> : <span className={`${styles.phFace} ${styles.phNone}`}>없음</span>}
       <b>{who(one)}</b>
       <DefaultButton text={item ? '다른 사진으로 바꾸기' : '사진 올리기'} disabled={props.busy} onClick={() => file.current && file.current.click()} />
