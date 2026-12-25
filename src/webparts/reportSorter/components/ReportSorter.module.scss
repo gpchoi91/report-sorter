@@ -3123,3 +3123,60 @@ button.phCell { cursor: pointer; }
   .phPanel, .phTip { flex: 1 1 100%; }
   .phItem > .phChoices { flex: 1 1 100%; }
 }
+
+// ---------- 우리 반 › 출결 서류·알림 ----------
+.attTop { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; margin-bottom: 12px; }
+.attBlank { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; > .muted { font-size: 13px; } }
+.attForm { border: 0; padding: 0; margin: 0; min-width: 0; .volField input, .volField select { background: var(--rs-card); } }
+.attCols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; align-items: start; @media (max-width: 960px) { display: block; } }
+.attNarrow { display: none; }
+@media (max-width: 600px) { .attWide { display: none !important; } .attNarrow { display: block; font-size: 16px; min-height: 44px; } }
+.attSegs { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; @media (max-width: 600px) { button { min-height: 40px; } } }
+.attDates { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; margin-top: 12px; .volField { flex: 0 1 170px; } }
+.attForm .attDays { flex: 0 1 80px; }
+.attPer { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; margin-top: 12px; .segment button, .pickChips button { min-height: 36px; } }
+.attHint { margin: 8px 0 0; font-size: 13px; color: var(--rs-muted); line-height: 1.55; word-break: keep-all; }
+.attLabel { display: block; margin: 14px 0 4px; font-size: 14px; }
+.attChecks { display: flex; flex-wrap: wrap; gap: 4px 16px; .volCheck { min-height: 32px; } }
+.attNeed, .attOk, .attTip { margin-top: 12px; padding: 9px 12px; border-radius: 10px; font-size: 13.5px; line-height: 1.55; word-break: keep-all; background: var(--rs-sub); color: var(--rs-text); }
+.attNeed { background: var(--rs-bad-soft); color: var(--rs-bad); font-weight: 600; }
+.attOk { background: var(--rs-ok-soft); }
+.attGo {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-top: 8px;
+  > .muted { flex: 1 1 180px; text-align: right; font-size: 13px; word-break: keep-all; }
+  .folderBtn { font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; }
+  @media (max-width: 600px) { flex-direction: column-reverse; align-items: stretch; .folderBtn, .volGo { justify-content: center; min-height: 44px; } > .muted { flex: none; text-align: center; } }
+}
+.attTold { margin: 8px 0 12px; padding: 10px 14px; border-radius: 10px; background: var(--rs-accent-soft); font-size: 14px; }
+.attMore { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; margin: 10px 0; padding: 12px; border: 1px solid var(--rs-line); border-radius: 10px; background: var(--rs-sub); .volField { flex: 0 1 180px; } }
+.attFound { flex: 1 1 100%; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.attTable { min-width: 860px; td, th { white-space: nowrap; } }
+.attState { border: 0; font-family: inherit; cursor: pointer; min-height: 28px; &:hover:not(:disabled) { text-decoration: underline; } &:focus-visible { outline: 2px solid var(--rs-accent); } }
+.attRowBtns { > button + button { margin-left: 10px; } }
+.sealBox { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 14px; padding: 10px 12px; border: 1px solid var(--rs-line); border-radius: 10px; background: var(--rs-sub); font-size: 13.5px; > small { flex: 1 1 100%; word-break: keep-all; } }
+.sealText { flex: 1 1 200px; min-width: 0; line-height: 1.5; word-break: keep-all; }
+.sealImg { width: 48px; height: 48px; object-fit: contain; background: #fff; border: 1px solid var(--rs-border); border-radius: 8px; flex: none; }
+.sealNo { display: block; color: var(--rs-warn); font-size: 13px; }
+// 종이 모양 미리 보기: 어두운 테마에서도 흰 종이
+.doc {
+  background: #fff; color: #222; border: 1px solid #d4d8e5; padding: 18px 20px; font-family: 'Batang', 'Nanum Myeongjo', serif; font-size: 12px; line-height: 1.6; word-break: keep-all; overflow-wrap: anywhere;
+  table { width: 100%; border-collapse: collapse; }
+  td, th { border: 1px solid #444; padding: 4px 6px; text-align: center; font-weight: 400; color: #222; background: #fff; }
+  p { margin: 10px 0; }
+  @media (max-width: 600px) { padding: 12px 10px; font-size: 11px; }
+}
+.docYear { font-size: 10px; color: #666; }
+.docTitle { text-align: center; font-size: 1.45em; font-weight: 700; margin: 4px 0 12px; }
+.docHead { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 10px; }
+.doc .docLeft { text-align: left; }
+.doc .docKind { white-space: nowrap; width: 62px; }
+.doc th { width: 70px; }
+.docFill { color: #1d4ed8; font-weight: 700; font-family: inherit; }
+.attHint .docFill { color: var(--rs-accent); }
+.docBlank { color: #777; }
+.docBox { display: inline-block; margin-right: 12px; }
+.docWait { background: #fdf0a8; color: #7a5c00; }
+.docStamp { position: relative; display: inline-block; img { position: absolute; left: 50%; top: 50%; width: 34px; height: 34px; object-fit: contain; transform: translate(-50%, -50%); } }
+.docMid { text-align: center; }
+.docRight { text-align: right; }
+.docTo { text-align: center; font-size: 1.25em; font-weight: 700; letter-spacing: 3px; }

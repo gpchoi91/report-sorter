@@ -43,6 +43,8 @@ import { IVolDone, VolDoneBar, VolunteerForm } from './VolunteerForm';
 import { ExternalLink } from './ExternalLink';
 import { copyText, useConfirm } from './Confirm';
 import { askStay } from './useLeaveGuard';
+import { SealBox, useSeal } from './Seal';
+import { mySealFor } from '../services/sealStore';
 import { Sheet } from './Sheet';
 import type { IMyClassCtx } from './MyClassView';
 
@@ -193,7 +195,7 @@ export function MyClassVolunteer({ ctx }: { ctx: IMyClassCtx }): React.ReactElem
           }}
         />
       )}
-      {form === 'register' && <RegisterSheet p={p} teacher={shortName(ctx.hr.teacherName)} onClose={() => setForm(undefined)} onSingle={() => setForm('single')} />}
+      {form === 'register' && <RegisterSheet p={p} ctx={ctx} teacher={shortName(ctx.hr.teacherName)} onClose={() => setForm(undefined)} onSingle={() => setForm('single')} />}
     </>
   );
 }
@@ -819,7 +821,7 @@ const REG_FORMS: { key: RegForm; name: string; note: string }[] = [
 ];
 
 /** 봉사활동 관리대장(한글 파일) 받기: 양식 두 가지 가운데 고른다 */
-function RegisterSheet({ p, teacher, onClose, onSingle }: { p: IPart; teacher: string; onClose: () => void; onSingle: () => void }): React.ReactElement {
+function RegisterSheet({ p, ctx, teacher, onClose, onSingle }: { p: IPart; ctx: IMyClassCtx; teacher: string; onClose: () => void; onSingle: () => void }): React.ReactElement {
   const { v, cls, roster, vols } = p;
   const r = React.useMemo(() => registerStudents(vols, cls, roster), [vols, cls, roster]);
   const has = r.students.filter((s) => s.acts.length);
@@ -829,6 +831,7 @@ function RegisterSheet({ p, teacher, onClose, onSingle }: { p: IPart; teacher: s
   const [picks, setPicks] = React.useState<number[]>([]);
   const [blank, setBlank] = React.useState(false);
   const [name, setName] = React.useState(teacher);
+  const seal = useSeal(ctx.graph);
   const [busy, setBusy] = React.useState(false);
   const [msg, setMsg] = React.useState<{ ok: boolean; t: string } | undefined>();
   const [grade, c] = cls.split('-').map(Number);
@@ -841,7 +844,7 @@ function RegisterSheet({ p, teacher, onClose, onSingle }: { p: IPart; teacher: s
     setBusy(true);
     setMsg(undefined);
     try {
-      const f = await fillRegister({ year: v.year, grade, cls: c, teacher: name.trim(), students: list }, form);
+      const f = await fillRegister({ year: v.year, grade, cls: c, teacher: name.trim(), students: list, seal: mySealFor(seal.seal, ctx.myName, name) }, form);
       const file = safeFileName(`${v.year}학년도 봉사활동 관리대장 ${cls}${form === 'class' ? ' (반 전체)' : ''}.hwpx`);
       const hint = saveBlob(new Blob([f.data], { type: HWPX_TYPE }), file, { note: false });
       audit('volunteer', '봉사활동 관리대장 받기', list.length, cls);
@@ -945,7 +948,8 @@ function RegisterSheet({ p, teacher, onClose, onSingle }: { p: IPart; teacher: s
         <span>지도교사</span>
         <input type="text" value={name} maxLength={20} disabled={busy} onChange={(e) => setName(e.target.value)} />
       </label>
-      <p className={styles.muted}>{form === 'class' ? '확인자 서명 칸과 (인) 자리는' : '서명하는 (인) 자리는'} 비워 둡니다. 인쇄해서 받으세요.</p>
+      <SealBox s={seal} myName={ctx.myName} name={name} place="지도교사" />
+      <p className={styles.muted}>{form === 'class' ? '확인자 서명 칸은' : '학생 서명 (인) 자리는'} 비워 둡니다. 인쇄해서 받으세요.</p>
       {msg && <MessageBar messageBarType={msg.ok ? MessageBarType.success : MessageBarType.error} isMultiline>{msg.t}</MessageBar>}
     </Sheet>
   );

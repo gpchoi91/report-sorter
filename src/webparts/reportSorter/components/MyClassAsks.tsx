@@ -61,7 +61,7 @@ export function MyClassAsks({ ctx }: { ctx: IMyClassCtx }): React.ReactElement {
     <>
       {askEl}
       <p className={styles.muted} style={{ marginTop: 0 }}>
-        출결·학적 알림에서 전출·전학 학생 세특 작성을 부탁하면 여기에 나옵니다. 부탁받은 선생님은 앱 처음 화면 맨 위 ✍️ 세특 부탁 칸에서 ✅ 작성했어요를 누릅니다.
+        출결 서류·알림의 알림만 보내기에서 전출·전학 학생 세특 작성을 부탁하면 여기에 나옵니다. 부탁받은 선생님은 앱 처음 화면 맨 위 ✍️ 세특 부탁 칸에서 ✅ 작성했어요를 누릅니다.
       </p>
       {msg && (
         <MessageBar messageBarType={msg.type} isMultiline onDismiss={() => setMsg(undefined)}>
