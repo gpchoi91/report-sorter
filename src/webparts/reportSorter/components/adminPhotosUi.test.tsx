@@ -19,6 +19,7 @@ import { IAppData } from '../services/config';
 import { IStudent } from '../services/classify';
 import { clearPhotoCache } from '../services/studentPhotos';
 import { CARRY_FILE } from '../services/photoCarry';
+import { checkGraphUrl, childPage } from '../services/graphRule.testkit';
 import { AdminPhotos } from './AdminPhotos';
 
 
@@ -65,7 +66,9 @@ class Drive {
       },
       call: async (m: string, u: string, b?: { name: string }) => {
         const kids = /items\/F:(\d+)\/children/.exec(u);
-        if (kids) return { value: this.names(Number(kids[1])).map((name) => ({ id: this.files[`${ROOT}/${kids[1]}/${name}`].id, name, file: {} })) };
+        if (kids) return childPage(u, this.names(Number(kids[1])).map((name) => ({ id: this.files[`${ROOT}/${kids[1]}/${name}`].id, name, file: {} })));
+        checkGraphUrl(u);
+        if (/\/thumbnails$/.test(u)) return { value: [] };
         const p = at(/items\/([^/?]+)/.exec(u)![1]);
         if (m === 'GET') return this.files[p].data;
         this.calls.push(`${m} ${p.split('/').slice(-1)[0]}`);
@@ -154,6 +157,20 @@ describe('관리 › 학생 사진', () => {
     expect(text()).toContain('사진 3장을 올렸습니다.');
     expect(d.names(YEAR)).toEqual(['10401_한여름.jpg', '10402_윤겨울.jpg', '10403_서나래.jpg']);
     expect(text()).toContain('학생 5명 가운데 3명');
+  });
+  it('한 학년 261장을 올린 뒤에도 목록을 끝까지 읽어 보여 준다(200장이 넘어 두 쪽)', async () => {
+    const d = new Drive();
+    const data = dataOf();
+    const A = '가나다라마바사아자차카타파하';
+    data.students = Array.from({ length: 261 }, (_, i) => stu(YEAR, 1 + Math.floor(i / 27), 1 + (i % 27), `${A[i % 14]}${A[Math.floor(i / 14) % 14]}${A[Math.floor(i / 196)]}`));
+    await show(d, data);
+    const n2 = (n: number): string => String(n).padStart(2, '0');
+    await give(FOLDER, data.students.map((s) => `2026대진고1학년/1${n2(s.cls)}/${n2(s.num)}${s.name}.jpg`));
+    await press('261장 올리기');
+    for (let i = 0; i < 20 && text().indexOf('올렸습니다') < 0; i++) await flush();
+    expect(text()).toContain('사진 261장을 올렸습니다.');
+    expect(text()).not.toContain('읽지 못했습니다');
+    expect(text()).toContain('학생 261명 가운데 261명');
   });
   it('이미 있는 사진은 그대로 둘 수 있다', async () => {
     const d = new Drive();
