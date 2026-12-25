@@ -16,8 +16,8 @@ import { isTestEnv } from './env';
  * 편의 기능 API(키·Claude 커넥터)에는 연결하지 않는다(docs/api-privacy-policy.md).
  */
 
-/** 운영에 열기. false인 동안 운영에서는 탭·관리 화면이 보이지 않고 아무 일도 하지 않는다(테스트 주소에서만 보임) */
-export const PW_GRANT_LIVE: boolean = false;
+/** 운영에 열림(2.4.19, 사용자 결정 2026-12-25). false로 되돌리면 운영에서는 탭·관리 화면이 보이지 않고 아무 일도 하지 않는다(테스트 주소에서만 보임) */
+export const PW_GRANT_LIVE: boolean = true;
 export const pwGrantOpen = (): boolean => PW_GRANT_LIVE || isTestEnv();
 
 /** 'centerFolder.CENTER_FOLDER/…'. guides.ts가 이 파일을 읽어 순환을 피하려고 글로 적는다(시험으로 같은지 확인) */

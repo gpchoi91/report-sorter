@@ -22,6 +22,7 @@ import { Graph, GraphError } from '../services/graph';
 import { DEFAULT_CONFIG, IAppConfig, IAppData } from '../services/config';
 import { IStudent } from '../services/classify';
 import { setAppEnv } from '../services/env';
+import * as gate from '../services/pwGrant';
 import { initAudit, stopAudit } from '../services/audit';
 import { IPwGrant, IPwNotice, PW_GRANT_FILE, PW_NOTICE_FILE, dayStart, nowSec } from '../services/pwGrant';
 import { AdminPwGrants } from './AdminPwGrants';
@@ -290,10 +291,15 @@ describe('선생님 화면', () => {
     notice({ from: nowSec() + 600 });
     await show();
     expect(text()).toBe('탭 없음');
+    // 스위치를 끄면 받은 분께도 안 보임. 운영도 켜 두면(2.4.19부터) 테스트 주소처럼 보임
     setAppEnv('production');
     notice();
+    const off = jest.spyOn(gate, 'pwGrantOpen').mockReturnValue(false);
     await show();
+    off.mockRestore();
     expect(text()).toBe('탭 없음');
+    await show();
+    expect(text()).toContain('학생의 비밀번호를');
   });
   it('받은 반 학생만 보이고, 고른 학생만 바꾸고, 기록에 비밀번호와 이름이 없음', async () => {
     notice();

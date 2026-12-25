@@ -140,7 +140,10 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 
-describe('운영에서 닫혀 있는 동안', () => {
+describe('닫아 두었을 때(스위치를 끔)', () => {
+  beforeEach(() => {
+    jest.spyOn(gate, 'pwGrantOpen').mockReturnValue(false);
+  });
   it('주기·거두기·맞추기·탭 읽기가 모두 아무 일도 하지 않음', async () => {
     await expect(giveGrant(ctx(), G(), '관리', ROSTER, false, NOW)).rejects.toThrow('아직 열리지 않은');
     await expect(endGrant(ctx(), G(), '관리', ROSTER, NOW)).rejects.toThrow('아직 열리지 않은');
@@ -193,10 +196,8 @@ describe('테스트 주소', () => {
   });
 });
 
-describe('운영에 열었을 때(가짜 Azure)', () => {
-  beforeEach(() => {
-    jest.spyOn(gate, 'pwGrantOpen').mockReturnValue(true);
-  });
+describe('운영(가짜 Azure)', () => {
+  it('운영에 열려 있음', () => expect(gate.pwGrantOpen()).toBe(true));
   it('예약: 실행 프로그램을 올리고 날마다·시작·끝 예약을 만든 뒤 저장·실행', async () => {
     az.out = given({ state: 'waiting', given: [] });
     const r = await giveGrant(ctx(), G(), '관리', ROSTER, false, NOW);

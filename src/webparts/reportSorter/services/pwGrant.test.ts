@@ -1,5 +1,5 @@
 /**
- * 학생 비밀번호 변경 권한: 날짜·반·목록 규칙과 '운영에서는 닫혀 있음'. 이름·계정은 모두 지어낸 값.
+ * 학생 비밀번호 변경 권한: 날짜·반·목록 규칙과 운영에 열고 닫는 스위치. 이름·계정은 모두 지어낸 값.
  */
 import * as fs from 'fs';
 import * as path from 'path';
@@ -55,14 +55,22 @@ const NOW = at('2026-12-25', '14:00');
 
 afterEach(() => setAppEnv('production'));
 
-describe('운영에서는 닫혀 있다', () => {
-  it('운영: 두 탭이 어디에도 없음, 테스트 주소: 있음', () => {
-    expect(PW_GRANT_LIVE).toBe(false);
-    expect(pwGrantOpen()).toBe(false);
-    expect(tabDefs('lookup').map((t) => t.key)).not.toContain('password');
-    expect(tabDefs('admin').map((t) => t.key)).not.toContain('pwGrants');
-    expect(featureTabs('lookup').map((t) => t.key)).not.toContain('password');
-    setAppEnv('test');
+describe('운영에 열고 닫기', () => {
+  it('스위치를 끄면 두 탭이 어디에도 없음', () => {
+    jest.isolateModules(() => {
+      jest.doMock('./pwGrant', () => ({ ...jest.requireActual<object>('./pwGrant'), pwGrantOpen: () => false }));
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const g = require('./guides') as { tabDefs: typeof tabDefs; featureTabs: typeof featureTabs };
+      expect(g.tabDefs('lookup').map((t) => t.key)).not.toContain('password');
+      expect(g.tabDefs('admin').map((t) => t.key)).not.toContain('pwGrants');
+      expect(g.featureTabs('lookup').map((t) => t.key)).not.toContain('password');
+    });
+    jest.dontMock('./pwGrant');
+  });
+  it.each(['production', 'test'] as const)('%s: 열려 있음(2.4.19부터), 탭은 한눈에 보기 바로 오른쪽', (env) => {
+    setAppEnv(env);
+    expect(PW_GRANT_LIVE).toBe(true);
+    expect(pwGrantOpen()).toBe(true);
     const keys = featureTabs('lookup').map((t) => t.key);
     // 한눈에 보기 바로 오른쪽(사용자 요청)
     expect(keys[keys.indexOf('overview') + 1]).toBe('password');
