@@ -1971,12 +1971,9 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
     mask-image: linear-gradient(to right, #000 88%, transparent);
     padding-right: 24px;
   }
+  // 끝까지 밀었거나 탭이 다 보일 때는 흐리지 않음
+  .app .pivotEnd :global(.ms-Pivot) { -webkit-mask-image: none; mask-image: none; }
   .ccSummary > :global(.ms-Button) { flex: 1 1 100%; }
-}
-// 줄바꿈 탭(wrap)은 옆으로 밀 것이 없으니 오른쪽 흐림을 빼고, 휴대폰에서는 단추를 조금 작게 해 줄 수를 줄임
-@media (max-width: 600px) {
-  .app .pivotWrap :global(.ms-Pivot) { -webkit-mask-image: none; mask-image: none; padding-right: 6px; }
-  .app .pivotWrap :global(.ms-Pivot-link) { padding: 8px 9px; font-size: 13px; }
 }
 .dark .guide { background: var(--rs-sub); border-color: var(--rs-border); }
 

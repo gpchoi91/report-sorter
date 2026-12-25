@@ -39,6 +39,16 @@ describe('화면 규칙', () => {
     expect(bad).toEqual([]);
   });
 
+  it("탭을 '…' 메뉴에 숨기지 않는다: PC는 줄바꿈, 휴대폰은 한 줄로 옆으로 밀기(2026-12-25 선생님 결정)", () => {
+    const files = fs.readdirSync(COMPONENTS).filter((f) => f.endsWith('.tsx'));
+    const scss = fs.readFileSync(path.join(COMPONENTS, 'ReportSorter.module.scss'), 'utf8');
+    const uses = files.map((f) => ({ f, t: fs.readFileSync(path.join(COMPONENTS, f), 'utf8') })).filter((x) => x.f !== 'Guide.tsx' && x.t.indexOf('<FeaturePivot') >= 0);
+    expect(uses.length).toBeGreaterThan(5);
+    const bad = uses.filter((x) => x.t.split('<FeaturePivot').slice(1).some((s) => /\boverflow\b/.test(s.slice(0, s.indexOf('/>')))));
+    expect(bad.map((x) => x.f)).toEqual([]);
+    expect(scss).toMatch(/@media \(max-width: 600px\) \{[^@]*\.app :global\(\.ms-Pivot\) \{ flex-wrap: nowrap; overflow-x: auto;/);
+  });
+
   it('기능 안 탭은 FeaturePivot(Guide.tsx) 한 곳에서만 Pivot을 쓴다(공통 탭 모양 1.64)', () => {
     const files = fs.readdirSync(COMPONENTS).filter((f) => f.endsWith('.tsx') && f !== 'Guide.tsx');
     const bad = files.filter((f) => /<Pivot[\s>]/.test(fs.readFileSync(path.join(COMPONENTS, f), 'utf8')));

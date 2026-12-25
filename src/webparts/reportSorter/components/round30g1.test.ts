@@ -544,6 +544,6 @@ describe('화면 글', () => {
       true
     ).join('\n');
     expect(texts).not.toMatch(/R\d{2}[A-Z]?-?\d?|round\d/i);
-    expect(JSON.parse(readSrc('../../../package.json')).version).toBe('2.4.20');
+    expect(JSON.parse(readSrc('../../../package.json')).version).toBe('2.4.21');
   });
 });

@@ -191,8 +191,23 @@ export function FeaturePivot(p: {
     if (!root || !on || root.scrollWidth <= root.clientWidth) return;
     const r = root.getBoundingClientRect();
     const t = on.getBoundingClientRect();
-    if (t.left < r.left || t.right > r.right) root.scrollLeft = Math.max(0, root.scrollLeft + (t.left - r.left) - 24);
+    // 오른쪽 끝 흐린 자리(12%)에 걸쳐도 옮김
+    if (t.left < r.left || t.right > r.right - r.width * 0.12) root.scrollLeft = Math.max(0, root.scrollLeft + (t.left - r.left) - 24);
   }, [p.selected, menu]);
+  // 오른쪽 흐림은 '더 있음' 표시: 끝까지 밀었거나 다 보이면 뺀다
+  const [end, setEnd] = React.useState(false);
+  React.useEffect(() => {
+    const root = box.current && (box.current.querySelector('.ms-Pivot') as HTMLElement | null);
+    if (menu || p.wrap || !root) return undefined;
+    const check = (): void => setEnd(root.scrollLeft + root.clientWidth >= root.scrollWidth - 2);
+    check();
+    root.addEventListener('scroll', check);
+    window.addEventListener('resize', check);
+    return () => {
+      root.removeEventListener('scroll', check);
+      window.removeEventListener('resize', check);
+    };
+  });
   return (
     <div ref={box}>
       <Pivot
@@ -202,7 +217,7 @@ export function FeaturePivot(p: {
         overflowAriaLabel="탭 더 보기"
         overflowBehavior={p.overflow && !p.wrap ? 'menu' : undefined}
         styles={p.wrap ? { root: { display: 'flex', flexWrap: 'wrap', whiteSpace: 'normal' } } : undefined}
-        className={menu ? styles.pivotMenu : p.wrap ? styles.pivotWrap : undefined}
+        className={menu ? styles.pivotMenu : p.wrap ? styles.pivotWrap : end ? styles.pivotEnd : undefined}
       >
         {tabs.map((t) => (
           <PivotItem

@@ -283,7 +283,6 @@ export function LookupView(props: IProps): React.ReactElement {
         onSelect={(k) => setTab(k as Tab)}
         show={showTabs}
         icons={{ student: 'Search', class: 'Group', course: 'BulletedList', club: 'People', grid: 'Table', status: 'BarChartVertical', overview: 'ViewDashboard', password: 'Permissions', homeroom: 'ContactList' }}
-        wrap
       />
 
       <div className={styles.lookupBody}>
