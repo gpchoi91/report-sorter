@@ -67,7 +67,15 @@ export function AllTable(props: { draft: ITtDraft; plan: ITtPlan; by: 't' | 'c' 
                         <td key={s} className={`${edge(s)} ${x && x.b ? css.tBlk : no ? css.tNo : fix ? css.tFix : ''}`} title={x && x.b ? `${x.job.g}학년 선택 ${x.b}` : x && x.cs ? missName(x.job, x.c!) : undefined}>
                           {x ? (
                             <>
-                              <b>{seatShort(x)}</b>
+                              {/* 합반 '301·302'는 좁은 칸에서 번호 가운데가 아니라 점 뒤에서 줄이 바뀌게 */}
+                              <b>
+                                {seatShort(x).split('·').map((r, i, l) => (
+                                  <span key={r} style={{ display: 'inline-block', whiteSpace: 'nowrap' }}>
+                                    {r}
+                                    {i < l.length - 1 ? '·' : ''}
+                                  </span>
+                                ))}
+                              </b>
                               {x.job.sub}
                             </>
                           ) : no ? (

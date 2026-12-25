@@ -19,8 +19,14 @@ const SEAT_DEMO = typeof location !== 'undefined' && new URLSearchParams(locatio
 const TT_DEMO = typeof location !== 'undefined' && new URLSearchParams(location.search).get('tt') === '1';
 let ttBook: Promise<ArrayBuffer> | undefined;
 const ttScheduleXlsx = async (): Promise<ArrayBuffer> => {
-  const s = new TtSolver(demoDouble(), 6000, 2);
-  while (!s.step(500).done);
+  let s = new TtSolver(demoDouble(), 6000, 2);
+  // 다 들어간 것이 나올 때까지(컴퓨터 빠르기에 따라 한두 시간이 남기도 함)
+  for (let seed = 3; seed < 9; seed++) {
+    let r = s.step(500);
+    while (!r.done) r = s.step(500);
+    if (!r.miss) break;
+    s = new TtSolver(demoDouble(), 6000, seed);
+  }
   return buildPlanBook(demoDouble(), s.plan(), '지어낸 시간표');
 };
 const SEAT_NAMES = ['강이루', '고아람', '남다솜', '노을찬', '도하늘', '마루온', '차은호', '문가람', '민새솔', '박한결', '배다온', '서이든', '소예찬', '송아름', '신해솔', '안도담', '양하람', '여울찬', '오새벽', '한가온', '유하늘', '윤슬기', '은가비', '이든솔', '정한울', '채우리', '하도윤'];
