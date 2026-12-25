@@ -1,5 +1,13 @@
 # report-sorter 작업 메모
 
+## 시험과 합치기
+
+- 빠른 점검은 `bash scripts/check.sh`, 웹 시험 전체는 `NODE_OPTIONS=--max-old-space-size=8192 npx heft test --clean`. 시험이 많아 기본 메모리로는 다 통과하고도 끝에서 멈춘다.
+- main에는 PR로만 합친다. main에 들어가면 테스트 주소가 바로 바뀌고, 다른 스레드도 main에서 가지를 따기 때문이다.
+- 운영 배포(`release.yml`)는 바뀌는 내용을 보여 드리고 선생님이 하라고 하신 뒤에만 실행하고, 승인 단추는 선생님이 누른다. 학교 선생님들이 바로 쓰는 앱이고, API는 학생 정보와 닿아 있기 때문이다.
+- `deploy/`는 `release.yml`만 고친다. 손으로 고쳐 합치면 승인 없이 운영 웹이 바뀐다.
+- 시험이 틀렸다고 보이면 건너뛰거나 지우지 말고 까닭을 적어 여쭌다. 시험, 배포, 개인정보 지침을 바꾸는 PR은 `guard` 점검이 선생님 승인을 기다린다(`.github/scripts/protectedFiles.mjs`).
+
 ## 편의 기능 API(피클 연결, `api/`)
 
 앱에 새 기능을 넣거나 기능의 권한·흐름을 바꾸면 API에는 저절로 들어가지 않는다. 바꾼 뒤 `api/README.md`의 "앱에 새 기능이 생기면"을 따른다.
