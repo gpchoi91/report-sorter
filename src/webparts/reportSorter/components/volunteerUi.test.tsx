@@ -20,6 +20,8 @@ import { setCertReaders } from '../services/volunteerCert';
 import { VolunteerView } from './VolunteerView';
 import { VolunteerBox, staleVols } from './VolunteerBox';
 import { MyClassVolunteer } from './MyClassVolunteer';
+import { setAppEnv } from '../services/env';
+import { saveSeal } from '../services/sealStore';
 import type { IMyClassCtx } from './MyClassView';
 
 const g0 = globalThis as unknown as { TextEncoder?: unknown; TextDecoder?: unknown; IS_REACT_ACT_ENVIRONMENT?: boolean };
@@ -539,6 +541,52 @@ describe('우리 반 › 봉사활동', () => {
     await act(async () => radio('학생 고르기').click());
     expect(text()).toContain('받을 학생을 골라 주세요');
     expect(text()).toContain('한글 파일 받기 (0명)');
+  });
+
+  it('관리대장 창의 내 직인: 테스트 주소에서만 보이고, 지도교사가 본인일 때만 찍는다', async () => {
+    const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+    const g = new FakeGraph();
+    g.seed(SCHOOL, { vols: [vol(fixed)] });
+    const graph = Object.assign(g.asGraph(), { myDriveId: async () => 'od' });
+    const ctx = { ...ctxOf(g), graph, myName: '담일' } as IMyClassCtx;
+    const sizes: number[] = [];
+    const u = URL as unknown as { createObjectURL: unknown };
+    const old = u.createObjectURL;
+    u.createObjectURL = (b: Blob) => (sizes.push(b.size), 'blob:x');
+    const link = jest.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
+    const get = async (): Promise<number> => {
+      const n = sizes.length;
+      await click('한글 파일 받기');
+      await until(() => sizes.length > n, '받기');
+      await wait(20);
+      return sizes[n];
+    };
+    const open = async (): Promise<void> => {
+      await until(() => text().indexOf('학생별') >= 0, '화면');
+      await click('학생별');
+      await click('관리대장 받기');
+    };
+    try {
+      setAppEnv('test');
+      await saveSeal(graph, { png: PNG, w: 1, h: 1 });
+      setAppEnv('production');
+      await show(<MyClassVolunteer key="prod" ctx={ctx} />);
+      await open();
+      expect(text()).not.toContain('직인');
+      const plain = await get();
+      setAppEnv('test');
+      await show(<MyClassVolunteer key="test" ctx={ctx} />);
+      await open();
+      await until(() => !!document.querySelector('[role=dialog] img'), '직인 그림');
+      expect(text()).toContain('지도교사 (인) 자리에 내 직인 찍기');
+      expect(await get()).toBeGreaterThan(plain);
+      await type('지도교사', '두담이');
+      expect(await get()).toBeLessThanOrEqual(plain + 20);
+    } finally {
+      setAppEnv('production');
+      link.mockRestore();
+      u.createObjectURL = old;
+    }
   });
 
   it("'내용이 달라요'는 담당 선생님께만 간다", async () => {

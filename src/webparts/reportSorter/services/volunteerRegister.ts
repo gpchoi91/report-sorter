@@ -1,9 +1,11 @@
 import { loadJSZip } from './zip';
+import { ISealImage, SEAL_FILE, SEAL_IN_CELL, base64Bytes, putPic, sealManifest, sealPic } from './hwpxSeal';
 import { IRosterName, IVol, clsOf, endOf, hoursOf, numOf, okHours, sameVolStudent, uniq } from './volunteer';
 
 /**
  * '학생 봉사활동 기록표(관리대장)' 채우기(사용자 요청 2026-12-24): 학교 양식(hwpx)을 그대로 두고 빈칸만 채운다.
- * 학생 한 명에 한 쪽, 15줄이 넘으면 같은 양식의 다음 쪽으로(연번·누계 시간은 이어짐). (인) 자리는 비워 둔다.
+ * 학생 한 명에 한 쪽, 15줄이 넘으면 같은 양식의 다음 쪽으로(연번·누계 시간은 이어짐). 학생과 확인자 (인) 자리는 비워 두고,
+ * 지도교사 (인)에는 올려 둔 직인이 있을 때만 찍는다(사용자 요청 2026-12-25).
  * 두 번째 양식(반 전체를 한 표에, 학생마다 활동 수만큼 줄)은 fillClassXml. 받을 때 고른다.
  * 브라우저 안에서만 만든다(학생 정보가 밖으로 나가지 않음).
  */
@@ -26,6 +28,8 @@ export interface IRegInput {
   grade: number;
   cls: number;
   teacher: string;
+  /** 지도교사 (인)에 찍을 직인(없으면 비워 둠) */
+  seal?: ISealImage;
   students: IRegStudent[];
 }
 
@@ -172,7 +176,11 @@ export function fillRegisterXml(form: string, o: IRegInput): { xml: string; page
           return cell(tc, [['', a.when, a.where, a.what, String(a.h)][c] || '']);
         }
         if (row === 20 && c === 2) return cell(tc, [`학생 서명 : ${o.grade}학년     ${o.cls}반       ${s.num}번 ${s.name}     (인)`]);
-        if (row === 21) return cell(tc, [`지도교사 서명 :    ${o.teacher}   (인)`]);
+        if (row === 21) {
+          const text = `지도교사 서명 :    ${o.teacher}   (인)`;
+          const done = cell(tc, [text]);
+          return o.seal ? putPic(done, sealPic(o.seal, { text, size: 1000, align: 'RIGHT', n, max: SEAL_IN_CELL })) : done;
+        }
         return tc;
       });
       out += head + body;
@@ -312,7 +320,9 @@ export function fillClassXml(form: string, o: IRegInput): string {
   });
   const count = 7 + out.length;
   const foot = trs[7].replace(CELL, (tc) => {
-    const t = colOf(tc) === 5 ? setCell(tc, [signLine(o.teacher, cellWidth(tc))]) : tc;
+    const text = signLine(o.teacher, cellWidth(tc));
+    let t = colOf(tc) === 5 ? setCell(tc, [text]) : tc;
+    if (o.seal && colOf(tc) === 5) t = putPic(t, sealPic(o.seal, { text, size: 1000, align: 'CENTER', max: SEAL_IN_CELL }));
     return sizeCell(t, count - 1, 1, heightOf(trs[7]));
   });
   sum += heightOf(trs[7]);
@@ -344,9 +354,13 @@ export async function fillRegister(o: IRegInput, kind: RegForm = 'page'): Promis
     let body: string | Uint8Array = await form.files[f].async('uint8array');
     if (f === 'Contents/section0.xml') body = r.xml;
     else if (f === 'Preview/PrvText.txt') body = title;
-    else if (f === 'Contents/content.hpf') body = (await form.files[f].async('string')).replace(/\d{4}학년도/g, `${o.year}학년도`);
+    else if (f === 'Contents/content.hpf') {
+      const hpf = (await form.files[f].async('string')).replace(/\d{4}학년도/g, `${o.year}학년도`);
+      body = o.seal ? sealManifest(hpf) : hpf;
+    }
     out.file(f, body, { compression: f === 'mimetype' ? 'STORE' : 'DEFLATE', createFolders: false });
   }
+  if (o.seal) out.file(SEAL_FILE, base64Bytes(o.seal.png), { compression: 'STORE', createFolders: false });
   return { data: await out.generateAsync({ type: 'arraybuffer', mimeType: HWPX_TYPE }), pages: r.pages };
 }
 

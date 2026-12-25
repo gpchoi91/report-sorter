@@ -11,6 +11,7 @@ import { Segment } from './LookupView';
 import { ATTEND_KINDS, AttendKind, IAttendItem, IAttendRecipient, MAX_ATTEND_DAYS, attendHtml, attendRecipients, dayLabel, idLabel, isMoveKind, weekdaysBetween } from '../services/myClass';
 import { addDays } from '../services/duty';
 import { RESOLVE_NOTE, resolveTeacher } from '../services/myClassSend';
+import { ITeacher, searchTeachers } from '../services/teachers';
 import type { IMyClassCtx } from './MyClassView';
 import { SchedNote } from './MyClassView';
 import { IAskSnapshot, ISetukAsk, SetukAskStore, askSnapshot, asksFromSnapshot, joinAskSnapshot, mergeAsk } from '../services/setukAsk';
@@ -48,15 +49,38 @@ function mergeItems(a: IAttendItem[], b: IAttendItem[]): IAttendItem[] {
   return out;
 }
 
-export function MyClassNotify({ ctx }: { ctx: IMyClassCtx }): React.ReactElement {
+/** 출결 서류 화면에서 이어서 알릴 때 정해 온 것(사유는 넘기지 않는다: 선생님들께 가지 않게) */
+export interface IAttendPreset {
+  kind: AttendKind;
+  student: { id: string; name: string };
+  /** 빠지는 날(주말·공휴일 뺀 것) */
+  dates: string[];
+  /** 조퇴: 이 교시부터 */
+  start: number;
+  /** 지각·결과: 빠지는 교시 */
+  periods: number[];
+  onSent: (n: number) => void;
+  onDone: () => void;
+}
+/** 보강·교체로 바뀐 선생님을 손으로 더한 것 */
+interface IMoreTeacher {
+  name: string;
+  email: string;
+  date: string;
+  period: number;
+}
+
+export function MyClassNotify({ ctx, preset }: { ctx: IMyClassCtx; preset?: IAttendPreset }): React.ReactElement {
   const { data, graph, sched, hr, tt, clubs, row, teacherNames } = ctx;
-  const [kind, setKind] = React.useState<AttendKind>('결석');
-  const [picked, setPicked] = React.useState<string[]>([]);
-  const [from, setFrom] = React.useState(isoDate());
+  const [kind, setKind] = React.useState<AttendKind>(preset ? preset.kind : '결석');
+  const [picked, setPicked] = React.useState<string[]>(preset ? [`${preset.student.id}|${preset.student.name}`] : []);
+  const [from, setFrom] = React.useState((preset && preset.dates[0]) || isoDate());
   const [to, setTo] = React.useState(isoDate());
-  const [startP, setStartP] = React.useState(4);
-  const [periods, setPeriods] = React.useState<number[]>([1]);
+  const [startP, setStartP] = React.useState(preset ? preset.start : 4);
+  const [periods, setPeriods] = React.useState<number[]>(preset ? preset.periods : [1]);
   const [reason, setReason] = React.useState('');
+  const [more, setMore] = React.useState<IMoreTeacher[]>([]);
+  const [adding, setAdding] = React.useState(false);
   const [extra, setExtra] = React.useState('');
   /** 전출·전학: 그 학생 세특 작성 부탁을 함께(기본 켬) */
   const [askSetuk, setAskSetuk] = React.useState(true);
@@ -70,7 +94,9 @@ export function MyClassNotify({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
   React.useEffect(() => {
     ctx.needTeachers();
   }, []);
-  React.useEffect(() => setPicked([]), [hr.grade, hr.cls]);
+  React.useEffect(() => {
+    if (!preset) setPicked([]);
+  }, [hr.grade, hr.cls]);
   // 보내는 동안 고른 내용을 바꿔도 '보냄' 표시가 엉뚱한 알림에 붙지 않게 내용 서명을 열쇠에 넣는다
   const move = isMoveKind(kind);
   const withSetuk = move && askSetuk;
@@ -84,7 +110,7 @@ export function MyClassNotify({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
     const ok = studentsRef.current.map((s) => `${s.id}|${s.name}`);
     setPicked((cur) => (cur.every((k) => ok.indexOf(k) >= 0) ? cur : cur.filter((k) => ok.indexOf(k) >= 0)));
   }, [move]);
-  const sig = [hr.grade, hr.cls, kind, picked.slice().sort().join(','), from, kind === '결석' ? fitEnd(from, to) : '', kind === '조퇴' ? startP : '', kind === '지각' || kind === '결과' ? periods.join(',') : '', withSetuk ? setukDue : ''].join('|');
+  const sig = [preset ? preset.dates.join(',') : '', hr.grade, hr.cls, kind, picked.slice().sort().join(','), from, kind === '결석' ? fitEnd(from, to) : '', kind === '조퇴' ? startP : '', kind === '지각' || kind === '결과' ? periods.join(',') : '', withSetuk ? setukDue : ''].join('|');
   const sent: { [id: string]: boolean } = {};
   Object.keys(sentKeys).forEach((x) => x.indexOf(`${sig}#`) === 0 && (sent[x.slice(sig.length + 1)] = true));
 
@@ -92,9 +118,9 @@ export function MyClassNotify({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
   const maxP = sched && sched.cls ? sched.cls.periods : 7;
   // 끝나는 날이 시작일보다 앞이면 끝나는 날 = 시작일(10회차: 조용히 뒤바꾸지 않음)
   const toEff = fitEnd(from, to);
-  const allDates = kind === '결석' ? weekdaysBetween(from, toEff) : [from];
+  const allDates = preset ? preset.dates.slice(0, MAX_ATTEND_DAYS) : kind === '결석' ? weekdaysBetween(from, toEff) : [from];
   const dates = allDates;
-  const tooLong = kind === '결석' && dates.length >= MAX_ATTEND_DAYS && toEff > dates[dates.length - 1];
+  const tooLong = preset ? preset.dates.length > MAX_ATTEND_DAYS : kind === '결석' && dates.length >= MAX_ATTEND_DAYS && toEff > dates[dates.length - 1];
   const pk = (s: { id: string; name: string }): string => `${s.id}|${s.name}`;
   const chosenFull = students.filter((s) => picked.indexOf(pk(s)) >= 0);
   const chosen = chosenFull.map((s) => ({ id: s.id, name: s.name }));
@@ -108,7 +134,17 @@ export function MyClassNotify({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
   const links = homonymLinks(data.settings);
   const myMail = (data.me.mail || data.me.userPrincipalName || '').toLowerCase();
   const k = (name: string, email?: string): string => (email || name).toLowerCase();
-  const rows = calc.list.map((r) => ({
+  // 손으로 더한 선생님(보강·교체): 이미 있는 분이면 그 줄에 교시만 더한다
+  const list = calc.list.map((r) => ({ ...r, items: mergeItems([], r.items) }));
+  more.forEach((m) => {
+    const st = chosen[0];
+    if (!st) return;
+    const items: IAttendItem[] = [{ id: st.id, name: st.name, date: m.date, kind, periods: [{ period: m.period, subject: '보강·교체' }] }];
+    const same = list.find((r) => (r.email ? r.email.toLowerCase() === m.email.toLowerCase() : r.name === m.name));
+    if (same) same.items = mergeItems(same.items, items);
+    else list.push({ name: m.name, email: m.email, items });
+  });
+  const rows = list.map((r) => ({
     r,
     key: k(r.name, r.email),
     res: ctx.teachers ? resolveTeacher(r.name, r.email, { teachers: ctx.teachers, hom, names, homerooms: data.homerooms, links, allowShared: true }) : undefined
@@ -248,6 +284,7 @@ export function MyClassNotify({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
       }
     }
     setSentKeys((cur) => ({ ...cur, ...nowSent }));
+    if (preset && ok) preset.onSent(ok);
     // 같은 내용 묶음은 이번 결과로 바꾸고, 다른 내용 묶음은 그대로 둔다
     setFailedSends((cur) => cur.filter((x) => x.sig !== g.sig).concat(left.length ? [{ ...g, list: left }] : []));
     let askWarn: string | undefined;
@@ -320,6 +357,14 @@ export function MyClassNotify({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
       {askEl}
       {/* 보내는 동안 입력을 모두 잠근다(C-18: 보내는 중에 바꾸어 내용이 섞이지 않게) */}
       <fieldset disabled={!!busy} aria-busy={!!busy || undefined} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
+      {preset ? (
+        <div className={styles.section}>
+          <div className={styles.sectionTitle}>덧붙일 말(선택)</div>
+          <TextField ariaLabel="덧붙일 말(선택)" multiline rows={2} value={extra} onChange={(_, v) => setExtra((v || '').slice(0, 1000))} placeholder="없으면 비워 두세요" />
+          <p className={styles.muted} style={{ margin: '6px 0 0' }}>질병·출석인정 같은 구분과 사유는 선생님들께 보내지 않습니다.</p>
+        </div>
+      ) : (
+      <>
       <div className={styles.section}>
         <div className={styles.sectionTitle}>1. 무엇을 알릴까요?</div>
         <Segment items={ATTEND_KINDS.map((a) => ({ key: a.key, text: `${a.icon} ${a.key}` }))} value={kind} onChange={setKind} />
@@ -411,9 +456,24 @@ export function MyClassNotify({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
         <TextField label="사유(적으면 함께 보냄, 비워 두면 보내지 않음)" value={reason} onChange={(_, v) => setReason((v || '').slice(0, 100))} placeholder="예: 질병, 체험학습" />
         <TextField label="덧붙일 말(선택)" multiline rows={2} value={extra} onChange={(_, v) => setExtra((v || '').slice(0, 1000))} />
       </div>
+      </>
+      )}
       </fieldset>
       <div className={styles.section}>
-        <div className={styles.sectionTitle}>4. 받는 선생님 확인</div>
+        <div className={styles.sectionTitle}>{preset ? '이 선생님들께 알릴까요?' : '4. 받는 선생님 확인'}</div>
+        {preset && ctx.schedErr && (
+          <MessageBar messageBarType={MessageBarType.error} isMultiline>
+            시간표를 읽지 못해 교시별 선생님을 알 수 없습니다: {ctx.schedErr} <Link onClick={ctx.retry}>다시 시도</Link>
+          </MessageBar>
+        )}
+        {preset && !sched && !ctx.schedErr && <Spinner size={SpinnerSize.small} label="시간표를 불러오는 중..." labelPosition="right" styles={{ root: { justifyContent: 'flex-start' } }} />}
+        {preset && sched && !row && (
+          <MessageBar messageBarType={MessageBarType.warning} isMultiline>
+            시간표에서 {hr.grade}학년 {hr.cls}반을 찾지 못해 교시별 선생님을 알 수 없습니다. 아래 &apos;선생님 더하기&apos;로 넣을 수 있습니다.
+          </MessageBar>
+        )}
+        {preset && tooLong && <p className={styles.badText}>한 번에 {MAX_ATTEND_DAYS}일까지만 알립니다. 그 뒤 날짜는 &apos;알림만 보내기&apos;에서 나눠 보내 주세요.</p>}
+        {preset && dates.length === 0 && <p className={styles.muted}>고른 날이 주말이나 공휴일이라 수업이 없습니다.</p>}
         {picked.length === 0 && <p className={styles.muted}>학생을 고르면 그 학생 수업에 들어가는 선생님이 나옵니다.</p>}
         {picked.length > 0 && !ctx.teachers && !ctx.teacherErr && <Spinner size={SpinnerSize.small} label="선생님 계정을 찾는 중..." />}
         {picked.length > 0 && ctx.teacherErr && (
@@ -436,7 +496,9 @@ export function MyClassNotify({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
         {picked.length > 0 && move && ctx.teachers && rows.length === 0 && <p className={styles.badText}>고른 학생의 수업·동아리 선생님을 찾지 못했습니다.</p>}
         {picked.length > 0 && needSched && (
           <p className={styles.muted} style={{ margin: '0 0 6px' }}>
-            수업 변경(보강·교체)은 반영되지 않습니다. 바뀐 시간이 있으면 원래 선생님을 끄고 채팅 보내기로 바뀐 선생님께 따로 알려 주세요.
+            {preset
+              ? '수업 변경(보강·교체)은 반영되지 않습니다. 바뀐 시간이 있으면 원래 선생님을 끄고 바뀐 선생님을 더해 주세요.'
+              : '수업 변경(보강·교체)은 반영되지 않습니다. 바뀐 시간이 있으면 원래 선생님을 끄고 채팅 보내기로 바뀐 선생님께 따로 알려 주세요.'}
           </p>
         )}
         {ctx.teachers && rows.length > 0 && (
@@ -497,6 +559,31 @@ export function MyClassNotify({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
             </table>
           </div>
         )}
+        {preset && ctx.teachers && dates.length > 0 && (
+          adding ? (
+            <MoreTeacher
+              teachers={ctx.teachers}
+              dates={dates}
+              periods={kind === '지각' || kind === '결과' ? periods : Array.from({ length: maxP }, (_, i) => i + 1).filter((p) => kind !== '조퇴' || p >= startP)}
+              onAdd={(m) => {
+                setMore((l) => l.concat(m));
+                setAdding(false);
+              }}
+              onClose={() => setAdding(false)}
+            />
+          ) : (
+            <div style={{ margin: '8px 0' }}>
+              <button type="button" className={styles.seatMini} disabled={!!busy} onClick={() => setAdding(true)}>
+                ＋ 선생님 더하기
+              </button>
+              {more.length > 0 && (
+                <button type="button" className={styles.linkBtn} style={{ marginLeft: 10 }} disabled={!!busy} onClick={() => setMore([])}>
+                  더한 선생님 {more.length}분 빼기
+                </button>
+              )}
+            </div>
+          )
+        )}
         {todo.length > 0 && !noPeriod && !badDue && <ChatPreview from={ctx.myName} items={todo.map((t) => ({ key: t.id, name: t.name, html: htmlFor(t) }))} title="보낼 채팅 미리 보기" />}
         {result && (
           <MessageBar messageBarType={result.type} isMultiline onDismiss={() => setResult(undefined)}>
@@ -518,11 +605,67 @@ export function MyClassNotify({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
           </div>
         )}
         {picked.length > 0 && (
-          <div style={{ marginTop: 8 }}>
+          <div className={styles.attGo}>
+            {preset && (
+              <button type="button" className={styles.folderBtn} disabled={!!busy} onClick={preset.onDone}>
+                {Object.keys(sent).length ? '마치기' : '알리지 않고 마치기'}
+              </button>
+            )}
             <PrimaryButton text={busy || `📣 ${todo.length}분께 알림 보내기`} disabled={!!busy || !todo.length || noPeriod || badDue} onClick={() => send()} />
           </div>
         )}
       </div>
     </>
+  );
+}
+
+/** 보강·교체로 바뀐 선생님 한 분 더하기 */
+function MoreTeacher(p: { teachers: ITeacher[]; dates: string[]; periods: number[]; onAdd: (m: IMoreTeacher) => void; onClose: () => void }): React.ReactElement {
+  const [date, setDate] = React.useState(p.dates[0]);
+  const [period, setPeriod] = React.useState(p.periods[0] || 1);
+  const [q, setQ] = React.useState('');
+  const found = searchTeachers(p.teachers, q).slice(0, 8);
+  return (
+    <div className={styles.attMore}>
+      {p.dates.length > 1 && (
+        <label className={styles.volField}>
+          <span>날짜</span>
+          <select value={date} onChange={(e) => setDate(e.target.value)}>
+            {p.dates.map((d) => (
+              <option key={d} value={d}>
+                {dayLabel(d)}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      <label className={styles.volField}>
+        <span>교시</span>
+        <select value={period} onChange={(e) => setPeriod(Number(e.target.value))}>
+          {p.periods.map((n) => (
+            <option key={n} value={n}>
+              {n}교시
+            </option>
+          ))}
+        </select>
+      </label>
+      <label className={styles.volField}>
+        <span>선생님 이름</span>
+        <input type="text" value={q} maxLength={20} placeholder="이름을 적으면 나옵니다" onChange={(e) => setQ(e.target.value)} />
+      </label>
+      <button type="button" className={styles.seatMini} onClick={p.onClose}>
+        닫기
+      </button>
+      {q.trim() && (
+        <div className={styles.attFound}>
+          {found.map((t) => (
+            <button key={t.id} type="button" className={styles.seatMini} onClick={() => p.onAdd({ name: t.name, email: t.email, date, period })}>
+              ＋ {t.name} <span className={styles.muted}>{t.dept || t.email}</span>
+            </button>
+          ))}
+          {!found.length && <span className={styles.muted}>그 이름의 선생님을 찾지 못했습니다.</span>}
+        </div>
+      )}
+    </div>
   );
 }

@@ -72,6 +72,8 @@ import { RESOLVE_NOTE, resolveTeacher } from '../services/myClassSend';
 import { audit } from '../services/audit';
 import { isoDate } from '../services/dates';
 import { MyClassNotify } from './MyClassNotify';
+import { MyClassAttend } from './MyClassAttend';
+import { attendOpen } from '../services/attend';
 import { MyClassAsks } from './MyClassAsks';
 import { MyClassVolunteer } from './MyClassVolunteer';
 import { MyClassPassword } from './MyClassPassword';
@@ -482,7 +484,7 @@ export function MyClassView(props: IMyClassProps): React.ReactElement {
         ))}
         {ctx && tab === 'teachers' && <TeachersTab ctx={ctx} onChat={() => pickTab('chat')} />}
         {ctx && (tab === 'notify' || tab === 'chat') && <EnrollPending ctx={ctx} />}
-        {ctx && tab === 'notify' && <MyClassNotify ctx={ctx} />}
+        {ctx && tab === 'notify' && (attendOpen() ? <MyClassAttend key={classKey(ctx.hr.grade, ctx.hr.cls)} ctx={ctx} /> : <MyClassNotify ctx={ctx} />)}
         {ctx && tab === 'asks' && <MyClassAsks ctx={ctx} />}
         {ctx && tab === 'password' && <MyClassPassword ctx={ctx} />}
         {ctx && tab === 'chat' && <ChatTab ctx={ctx} />}

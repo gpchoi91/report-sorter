@@ -1,0 +1,253 @@
+/**
+ * @jest-environment jsdom
+ */
+/** 우리 반 › 출결 서류·알림 화면 시험. 가짜 자료만 쓰고 채팅은 보내는 척만 한다. 이름은 지어낸 값 */
+jest.setTimeout(60000);
+jest.mock('uuid', () => ({ v4: () => `u${Math.random().toString(16).slice(2)}` }));
+
+import * as React from 'react';
+import { createRoot, Root } from 'react-dom/client';
+import { act } from 'react-dom/test-utils';
+import { TextDecoder as TD, TextEncoder as TE } from 'util';
+import { Graph } from '../services/graph';
+import { IAttend, attendRows, newAttendKey, readAttendRows } from '../services/attend';
+import { DetailOk, detailBook } from '../services/myClassStore';
+import { MyClassAttend } from './MyClassAttend';
+import { stayWhy } from './useLeaveGuard';
+import type { IMyClassCtx } from './MyClassView';
+
+const g0 = globalThis as unknown as { TextEncoder?: unknown; TextDecoder?: unknown; IS_REACT_ACT_ENVIRONMENT?: boolean };
+if (!g0.TextEncoder) g0.TextEncoder = TE;
+if (!g0.TextDecoder) g0.TextDecoder = TD;
+g0.IS_REACT_ACT_ENVIRONMENT = true;
+
+const DAY = '2026-12-28';
+const names = ['강이루', '고아람', '노을찬'];
+const students = names.map((name, i) => ({ id: `1030${i + 1}`, name, grade: 1, cls: 3, num: i + 1 }));
+const T = (id: string, name: string): object => ({ id, name, displayName: name, email: `${id}@x`, dept: '과학부', title: '' });
+const cells = (l: string[]): { day: number; period: number; text: string }[] => ([] as { day: number; period: number; text: string }[]).concat(...[0, 1, 2, 3, 4].map((day) => l.map((text, i) => ({ day, period: i + 1, text }))));
+const row = { name: '1-3', slots: cells(['국어 한아을', '수학 남가온', '영어 하늘빛', '체육 마한별', '과학 봄가람', '국어 한아을', '수학 남가온']) };
+
+let chats: { to: string; html: string }[];
+let files: { name: string }[];
+let detail: DetailOk;
+let root: Root;
+let box: HTMLDivElement;
+let graph: Graph;
+let redraw: () => void;
+const ctxOf = (over: object = {}): IMyClassCtx =>
+  ({
+    graph,
+    data: { students: [], settings: {}, settingsLoc: { driveId: 'd', path: 'p' }, homerooms: [], me: { id: 'me', displayName: '봄가람', mail: 'me@x', userPrincipalName: 'me@x' } },
+    config: {},
+    appName: '대진고 편의 기능',
+    hr: { grade: 1, cls: 3, teacherName: '봄가람' },
+    myName: '봄가람',
+    year: 2026,
+    students,
+    allStudents: students,
+    notifyStudents: students,
+    clubs: [],
+    classList: [],
+    classListAll: [],
+    sched: { cls: { periods: 7, rows: [row] } },
+    row,
+    teacherNames: ['한아을', '남가온', '하늘빛', '마한별', '봄가람'],
+    teachers: [T('t1', '한아을'), T('t2', '남가온'), T('t3', '하늘빛'), T('t4', '마한별'), T('me', '봄가람'), T('t9', '윤서리')],
+    needTeachers: () => undefined,
+    retry: () => undefined,
+    detail,
+    saveStudents: async (_s: unknown, _c: unknown, latest: DetailOk) => {
+      detail = latest;
+      redraw();
+    },
+    ...over
+  }) as unknown as IMyClassCtx;
+let over: object;
+const draw = (): void => root.render(<MyClassAttend ctx={ctxOf(over)} />);
+const wait = async (ms: number = 1): Promise<void> => {
+  for (let i = 0; i < 5; i++) await act(async () => { for (let k = 0; k < 4; k++) await new Promise((resolve) => setTimeout(resolve, ms)); });
+};
+/** 서류를 만들고 저장하는 데 걸리는 동안 글이 나올 때까지 */
+const until = async (t: string): Promise<void> => {
+  for (let i = 0; i < 200 && (document.body.textContent || '').indexOf(t) < 0; i++) await wait(5);
+  expect(document.body.textContent).toContain(t);
+};
+const btn = (t: string): HTMLButtonElement => {
+  const b = Array.from(document.querySelectorAll('button')).filter((x) => (x.textContent || '').indexOf(t) >= 0)[0] as HTMLButtonElement;
+  if (!b) throw new Error(`단추 없음: ${t}`);
+  return b;
+};
+const press = async (t: string): Promise<void> => {
+  act(() => btn(t).click());
+  await wait();
+};
+/** 확인창의 단추 */
+const yes = async (t: string): Promise<void> => {
+  const b = Array.from(document.querySelectorAll('.ms-Dialog-main button')).filter((x) => x.textContent === t)[0] as HTMLButtonElement;
+  act(() => b.click());
+  await wait();
+};
+const type = async (el: Element, v: string): Promise<void> => {
+  const proto = el instanceof HTMLSelectElement ? HTMLSelectElement.prototype : el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+  act(() => {
+    Object.getOwnPropertyDescriptor(proto, 'value')!.set!.call(el, v);
+    el.dispatchEvent(new Event(el instanceof HTMLSelectElement ? 'change' : 'input', { bubbles: true }));
+  });
+  await wait();
+};
+const field = (label: string): HTMLInputElement => {
+  const l = Array.from(document.querySelectorAll('label')).filter((x) => (x.textContent || '').indexOf(label) === 0)[0];
+  return l.querySelector('input, select') as HTMLInputElement;
+};
+const log = (): IAttend[] => readAttendRows(((detail.others || []).filter((x) => x.name === '출결')[0] || { rows: [] }).rows).list;
+
+beforeEach(async () => {
+  chats = [];
+  files = [];
+  over = {};
+  redraw = draw;
+  detail = { state: 'ok', item: { id: 'i' }, students: [], counsels: [], warnings: [], raw: { name: '학생', rows: [['학번', '이름'], ['10303', '노을찬']] } } as unknown as DetailOk;
+  graph = {
+    myDriveId: async () => 'od',
+    getItemByPath: async (d: string) => (d === 'od' ? undefined : { id: 'i', name: 'a.xlsx', eTag: 'e' }),
+    downloadItem: async () => detailBook([], [], { others: detail.others, raw: detail.raw }),
+    sendOneOnOne: async (_me: string, to: string, html: string) => {
+      chats.push({ to, html });
+    }
+  } as unknown as Graph;
+  (URL as unknown as { createObjectURL: unknown }).createObjectURL = () => 'blob:x';
+  (URL as unknown as { revokeObjectURL: unknown }).revokeObjectURL = () => undefined;
+  jest.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+    files.push({ name: this.download });
+  });
+  box = document.createElement('div');
+  document.body.appendChild(box);
+  root = createRoot(box);
+  act(draw);
+  await wait();
+});
+afterEach(() => {
+  act(() => root.unmount());
+  document.body.innerHTML = '';
+  jest.restoreAllMocks();
+});
+
+it('질병 조퇴: 서류를 받고, 기록을 남기고, 5교시부터의 선생님께만 사유 없이 알린다', async () => {
+  expect(btn('서류만 받기').disabled).toBe(true);
+  await press('3 노을찬');
+  await press('조퇴');
+  await type(field('날짜'), DAY);
+  await press('5교시');
+  await type(field('사유'), '감기로 병원 진료');
+  act(() => field('전화').click());
+  await wait();
+  // 미리 보기에 채워짐
+  const doc = document.querySelector('[role="img"]')!.textContent!;
+  expect(doc).toContain('2026년 12월 28일 ( 5 )교시부터');
+  expect(doc).toContain('감기로 병원 진료');
+  expect(stayWhy('attend')).toBe('dirty');
+  await press('서류 받고 선생님께 알리기');
+  await until('이 선생님들께 알릴까요?');
+  expect(files.map((f) => f.name)).toEqual(['질병 신고서 1-3 3번 노을찬 12월 28일 조퇴.hwpx']);
+  expect(stayWhy('attend')).toBeUndefined();
+  expect(log()).toHaveLength(1);
+  expect(log()[0]).toMatchObject({ id: '10303', code: '질병', what: '조퇴', from: DAY, p: 5, reason: '감기로 병원 진료', hows: ['전화'], told: 0 });
+  // 학생 시트는 그대로
+  expect(detail.raw!.rows[1]).toEqual(['10303', '노을찬']);
+  await until('2분께 알림 보내기');
+  expect(box.textContent).toContain('본인(보내지 않음)');
+  // 교체로 바뀐 선생님 더하기
+  await press('선생님 더하기');
+  await type(field('교시'), '6');
+  await type(field('선생님 이름'), '윤서');
+  await press('윤서리');
+  await press('3분께 알림 보내기');
+  await yes('알림 보내기');
+  await until('3분께 1:1 채팅으로 보냈습니다');
+  expect(chats.map((c) => c.to).sort()).toEqual(['t1', 't2', 't9']);
+  chats.forEach((c) => {
+    expect(c.html).toContain('5교시부터 <b>조퇴</b>');
+    expect(c.html).not.toContain('감기');
+    expect(c.html).not.toContain('질병');
+  });
+  for (let i = 0; i < 100 && !log()[0].told; i++) await wait(5);
+  expect(log()[0].told).toBe(3);
+  const end = Array.from(document.querySelectorAll('button')).filter((b) => b.textContent === '마치기')[0];
+  expect(end.disabled).toBe(false);
+  // 닫히는 확인창이 사라질 때까지 바깥 단추는 눌리지 않는다
+  for (let i = 0; i < 200 && document.querySelector('.ms-Dialog-main'); i++) await wait(5);
+  act(() => end.click());
+  await until('우리 반 출결 기록');
+  expect(box.textContent).toContain('3분 보냄');
+  await press('받을 서류 있음');
+  await until('다 받음');
+  expect(log()[0].got).toBe(true);
+});
+
+it('질병 결석 3일이면 진단서 안내, 날수는 공휴일을 빼고 고칠 수 있다', async () => {
+  await press('1 강이루');
+  await type(field('첫날'), '2026-12-23');
+  expect(box.textContent).toContain('지필고사 기간');
+  await type(field('마지막 날'), '2026-12-28');
+  // 12/23·24·28 (성탄절과 주말 제외)
+  expect(field('날수').value).toBe('3');
+  expect(box.querySelector('[role="alert"]')!.textContent).toContain('의사소견서나 진단서가 꼭 필요합니다');
+  act(() => field('진단서').click());
+  await wait();
+  expect(box.querySelector('[role="alert"]')).toBeNull();
+  await type(field('날수'), '2');
+  expect(document.querySelector('[role="img"]')!.textContent).toContain('( 2 일간 )');
+});
+
+it('미인정은 서류 없이 기록만, 두 번 눌러도 기록은 한 줄', async () => {
+  await press('2 고아람');
+  await press('미인정');
+  expect(document.querySelector('[role="img"]')).toBeNull();
+  expect(box.textContent).toContain('학교 서식이 없어');
+  await type(field('첫날'), DAY);
+  await press('기록만 하기');
+  await until('출결 기록에 남겼습니다');
+  await press('기록만 하기');
+  await until('출결 기록에 남겼습니다');
+  expect(files).toHaveLength(0);
+  expect(log()).toHaveLength(1);
+});
+
+it('빈 양식 두 개와, 반 파일이 없을 때: 서류는 되고 기록은 못 남긴다고 알린다', async () => {
+  await press('보호자 의견서');
+  await until('보호자 의견서 빈 양식');
+  await press('교외체험학습 신청서·보고서');
+  await until('교외체험학습 신청서·보고서 빈 양식');
+  expect(files.map((f) => f.name)).toEqual(['보호자 의견서 (빈 양식).hwpx', '교외체험학습 신청서·보고서 (빈 양식).hwpx']);
+  over = { detail: { state: 'none' } };
+  act(draw);
+  await press('1 강이루');
+  await press('출석인정');
+  await press('감염병');
+  expect(field('증빙 서류').value).toBe('진료확인서');
+  await type(field('첫날'), DAY);
+  await press('서류만 받기');
+  await until('기록은 남기지 못했습니다');
+  expect(files[2].name).toBe('출석인정 신고서 1-3 1번 강이루 12월 28일 결석.hwpx');
+});
+
+it('기록에서 고치면 같은 줄이 바뀌고, 지우면 그 줄만 없어진다', async () => {
+  const one: IAttend = { key: newAttendKey(), id: '10301', name: '강이루', code: '질병', what: '결석', from: DAY, to: DAY, days: 1, p: 1, periods: [], reason: '몸살', proofs: [], proofText: '', hows: [], howText: '', seen: '', wrote: DAY, got: false, told: 0, at: DAY };
+  detail = { ...detail, others: [{ name: '출결', rows: attendRows({ list: [one, { ...one, key: 'zz', id: '10302', name: '고아람' }], rest: [] }) }] };
+  act(draw);
+  await press('출결 기록');
+  await press('고치기');
+  expect(field('사유').value).toBe('몸살');
+  await type(field('사유'), '독감');
+  await press('서류만 받기');
+  await until('출결 기록에 남겼습니다');
+  expect(log().map((x) => x.reason).sort()).toEqual(['독감', '몸살']);
+  await press('📋 출결 기록');
+  const del = Array.from(document.querySelectorAll('button')).filter((b) => b.textContent === '지우기')[0];
+  act(() => del.click());
+  await wait();
+  await yes('지우기');
+  await until('기록을 지웠습니다');
+  expect(log()).toHaveLength(1);
+});
