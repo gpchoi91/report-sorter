@@ -496,6 +496,6 @@ describe("(다) 알림 없는 날 줄만이면 링크 없음, 원래 선생님�
       true
     ).join('\n');
     expect(texts).not.toMatch(/R\d{2}[A-Z]?-?\d?|round\d/i);
-    expect(JSON.parse(readSrc('../../../package.json')).version).toBe('2.4.25');
+    expect(JSON.parse(readSrc('../../../package.json')).version).toBe('2.4.27');
   });
 });

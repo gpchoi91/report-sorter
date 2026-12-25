@@ -443,6 +443,6 @@ describe('화면 글', () => {
     expect(line).toContain('끈 선생님 6명(');
     expect(line).not.toContain(' 외 ');
     six.forEach((x) => expect(line).toContain(`12/11 ${x.name}`));
-    expect(JSON.parse(readSrc('../../../package.json')).version).toBe('2.4.25');
+    expect(JSON.parse(readSrc('../../../package.json')).version).toBe('2.4.27');
   });
 });

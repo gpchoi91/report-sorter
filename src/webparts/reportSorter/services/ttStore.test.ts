@@ -1,17 +1,20 @@
 jest.mock('uuid', () => ({ v4: () => `u${Math.random().toString(16).slice(2)}` }));
+import { TextDecoder as TD, TextEncoder as TE } from 'util';
 import { Graph, GraphError } from './graph';
-import { checkGraphUrl } from './graphFakeRules';
+import { checkGraphUrl } from './graphRule.testkit';
 import { StoreConflictError } from './store';
 import { demoDouble } from './ttDemo';
 import { emptyDraft } from './ttMake';
 import { TtStore } from './ttStore';
+
+Object.assign(globalThis, { TextEncoder: TE, TextDecoder: TD });
 
 /** 실제 Graph 클래스에 가짜 서버를 물린다: 나가는 주소를 그대로 보고, SharePoint가 받지 않는 꼴이면 400 */
 function fake(): { g: Graph; calls: string[]; files: { [path: string]: { id: string; eTag: string; text: string } } } {
   const files: { [path: string]: { id: string; eTag: string; text: string } } = {};
   const calls: string[] = [];
   let n = 0;
-  const g = new Graph(async () => 'x');
+  const g = new Graph({ getToken: async () => 'x' });
   (g as unknown as { call: unknown }).call = async (m: string, u: string, body?: ArrayBuffer, headers?: { [k: string]: string }): Promise<unknown> => {
     calls.push(`${m} ${decodeURIComponent(u)}`);
     checkGraphUrl(u);
@@ -22,11 +25,11 @@ function fake(): { g: Graph; calls: string[]; files: { [path: string]: { id: str
     const f = at && files[at];
     if (m === 'GET') {
       if (!f) throw new GraphError(404, '없음', 'itemNotFound');
-      return /\/content/.test(u) ? new TextEncoder().encode(f.text).buffer : { id: f.id, eTag: f.eTag, name: at!.split('/').pop() };
+      return /\/content/.test(u) ? Uint8Array.from(new TextEncoder().encode(f.text)).buffer : { id: f.id, eTag: f.eTag, name: at!.split('/').pop() };
     }
     if (f && /conflictBehavior=fail/.test(u)) throw new GraphError(409, '이미 있음', 'nameAlreadyExists');
     if (f && headers && headers['If-Match'] && headers['If-Match'] !== f.eTag) throw new GraphError(412, '바뀜', 'preconditionFailed');
-    files[at!] = { id: f ? f.id : `I${++n}`, eTag: `"e${++n}"`, text: new TextDecoder().decode(body) };
+    files[at!] = { id: f ? f.id : `I${++n}`, eTag: `"e${++n}"`, text: new TextDecoder().decode(new Uint8Array(body!)) };
     return { id: files[at!].id, eTag: files[at!].eTag };
   };
   return { g, calls, files };
