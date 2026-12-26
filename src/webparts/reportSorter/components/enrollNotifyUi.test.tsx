@@ -170,3 +170,25 @@ it('응답이 끊겨 이미 갔을 수 있는 분은 화면을 옮겼다 와도 
   await confirmIfAsked('그래도 보내기');
   expect(chats).toHaveLength(2);
 });
+
+it('1:1 알림의 덧붙일 말은 학생을 더 기록해도 남고, 모두 보낸 뒤에는 비어 다음 학생 안내에 따라가지 않는다', async () => {
+  const note = (): HTMLTextAreaElement => {
+    const l = els<HTMLLabelElement>('label').filter((x) => (x.textContent || '').indexOf('덧붙일 말') === 0);
+    return document.getElementById(l[l.length - 1].htmlFor) as HTMLTextAreaElement;
+  };
+  await record('10307', '가람이');
+  await click('담임·교과 선생님께 1:1로도');
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')!.set!.call(note(), '월요일부터 나옵니다');
+    note().dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await record('10308', '나루이');
+  await sendChat();
+  expect(chats).toHaveLength(1);
+  expect(chats[0].html).toContain('월요일부터 나옵니다');
+  expect(note().value).toBe('');
+  await record('10309', '다솔이');
+  await sendChat();
+  expect(chats).toHaveLength(2);
+  expect(chats[1].html).not.toContain('월요일부터 나옵니다');
+});

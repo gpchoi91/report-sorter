@@ -654,6 +654,8 @@ function InputTab(
   const headDate = React.useRef(koDate(new Date()));
   const [head, setHead] = React.useState(() => (savedHead ? savedHead.replace(/\{날짜\}/g, headDate.current) : defaultHead()));
   const [extra, setExtra] = React.useState('');
+  /** 1:1 알림의 덧붙일 말. 고른 학생이 바뀌면 아래 칸을 새로 만들므로 여기서 들고 있다 */
+  const [chatExtra, setChatExtra] = React.useState('');
   const [image, setImage] = React.useState<(IBannerImage & { dataUrl: string; name: string }) | undefined>();
   const [postMsg, setPostMsg] = React.useState<{ type: MessageBarType; text: string } | undefined>();
   const [imgOver, setImgOver] = React.useState(false);
@@ -688,7 +690,7 @@ function InputTab(
   const [posted, setPosted] = React.useState<IEnrollDone[]>([]);
   // 적던 학생(고치는 중이면 고친 것이 있을 때만)이나 덧붙일 말이 있으면 떠나기 전에 묻는다
   const typed = editing ? !sameEntry(editing, e) : [e.id, e.name, e.birth, e.reason].some((v) => !!v.trim());
-  useLeaveGuard(saving || checking || posting ? 'busy' : (typed || (!!extra.trim() && !posted.length)) && 'dirty');
+  useLeaveGuard(saving || checking || posting ? 'busy' : (typed || !!extra.trim() || !!chatExtra.trim()) && 'dirty');
   const [picked, setPicked] = React.useState<boolean[]>([]);
   const [sheetPick, setSheetPick] = React.useState(book.sheet);
   const [switching, setSwitching] = React.useState(false);
@@ -1002,6 +1004,8 @@ function InputTab(
       if (r === 'plain' && !subject.trim()) text.plain = `${where} 채널에 올렸습니다.`;
       setPostMsg({ type: MessageBarType.success, text: text[r] });
       setPosted(chosen);
+      // 다음 학생 알림에 따라가지 않게 비운다(올리는 사이 고친 말은 남긴다)
+      setExtra((x) => (x === extra ? '' : x));
       props.setPending(pending.filter((_, i) => picked[i] === false));
       // 머리말을 바꿨으면 날짜 부분을 {날짜}로 바꿔 저장해 다음에도 쓴다
       const tmpl = head.split(headDate.current).join('{날짜}');
@@ -1255,7 +1259,7 @@ function InputTab(
             />
           </div>
           {(chosen.length > 0 || posted.length > 0) && (
-            <EnrollChatNotify key={(chosen.length ? chosen : posted).map((x) => x.id).join(',')} {...props} entries={chosen.length ? chosen : posted} />
+            <EnrollChatNotify key={(chosen.length ? chosen : posted).map((x) => x.id).join(',')} {...props} entries={chosen.length ? chosen : posted} extra={chatExtra} setExtra={setChatExtra} />
           )}
         </div>
       </div>
@@ -1265,12 +1269,11 @@ function InputTab(
 
 // ---------------------------------------------------------------- 담임·교과 선생님께 1:1 알림
 
-function EnrollChatNotify(props: IProps & { entries: IEnrollDone[]; chatSent: { [k: string]: boolean }; setChatSent: (m: { [k: string]: boolean }) => void }): React.ReactElement {
-  const { data, graph, config, entries } = props;
+function EnrollChatNotify(props: IProps & { entries: IEnrollDone[]; chatSent: { [k: string]: boolean }; setChatSent: (m: { [k: string]: boolean }) => void; extra: string; setExtra: React.Dispatch<React.SetStateAction<string>> }): React.ReactElement {
+  const { data, graph, config, entries, extra, setExtra } = props;
   const [open, setOpen] = React.useState(false);
   const [teachers, setTeachers] = React.useState<ITeacher[] | undefined>();
   const [off, setOff] = React.useState<{ [k: string]: boolean }>({});
-  const [extra, setExtra] = React.useState('');
   const [sending, setSending] = React.useState(false);
   useLeaveGuard(sending);
   const [result, setResult] = React.useState<{ type: MessageBarType; text: string } | undefined>();
@@ -1349,6 +1352,8 @@ function EnrollChatNotify(props: IProps & { entries: IEnrollDone[]; chatSent: { 
       }
     }
     props.setChatSent(nowSent);
+    // 모두 갔으면 비운다(다음 학생 알림에 따라가지 않게)
+    if (ok && !failed.length) setExtra((x) => (x === extra ? '' : x));
     audit('enrollment', '담임·교과 선생님께 알림', ok, `학적변동 ${entries.length}건(${Array.from(new Set(entries.map((e) => e.kind))).join(', ')})`);
     setResult(
       failed.length

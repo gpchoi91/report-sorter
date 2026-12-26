@@ -1530,6 +1530,14 @@ describe('새 학년도 바꾸기: 검토 2회차(Y1·Y2·Y15)', () => {
     expect(r.done.join(' ')).toContain('거의 겹치지 않아');
   });
 
+  it('번호만 거의 다 바뀐 확정 명단은 같은 학년도로 본다(지난 학년도로 보고 동아리를 옮기지 않음)', async () => {
+    const f = fake(oldSheet());
+    const r = await run(f, plan(now, [['10105', '1', '1', '5', '가상학생01', '', '미술부'], ['10106', '1', '1', '6', '가상학생02', '', '']]));
+    expect(r.error).toBeUndefined();
+    expect(r.done.join(' ')).not.toContain('거의 겹치지 않아');
+    expect(f.calls.some((c) => c === `UPLOAD 설정/${memberPath(now - 1)}`)).toBe(false);
+  });
+
   it('Y1: 바꾸기 직전에 새로 읽은 설정의 기록으로 시트 학년도를 정한다', async () => {
     const f = fake(oldSheet());
     const hist: INyHistory = { at: 'x', by: '나', year: now + 1, parts: ['학생 명단'], backups: [], status: 'done' };

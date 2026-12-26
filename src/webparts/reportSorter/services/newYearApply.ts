@@ -7,7 +7,7 @@ import { parseSchedule } from './schedule';
 import { buildTimetable, enrollSheetYear, findLabelValue } from './timetable';
 import { isTestEnv } from './env';
 import { pathMarked } from './testGuard';
-import { loadExcelJS, loadWorkbook, sameBookContent, sheetToRows } from './excelSplit';
+import { isHiddenSheet, loadExcelJS, loadWorkbook, sameBookContent, sheetToRows } from './excelSplit';
 import { CLUB_LIST_FILE, CLUB_LIST_HEADERS, CLUB_MEMBER_FILE, CLUB_MEMBER_HEADERS, DETAIL_FOLDER, DETAIL_HEADERS, colOf, fillBlankClubs, getDetailWriter, targetHeader } from './newYear';
 import { ISenPlan, ISenRow, planSenColumn } from './midYear';
 import { CLUB_LIST_SHEET, CLUB_MEMBER_SHEET, clubListRows, rosterSheetYearOf } from './myClass';
@@ -890,7 +890,9 @@ export async function applyPlan(
       // 같은 학년도로 보이는데 지금 학생과 올린 학생이 거의 겹치지 않으면 지난 학년도 명단으로 본다
       if (sheetYear === plan.year && old && old.list.length) {
         const neu = readClubColumn([stPlan.header, ...stPlan.rows]);
-        if (neu && neu.list.length && rosterOverlap(old.list, neu.list) < 0.5) {
+        // 번호만 많이 바뀐 확정 명단(반과 이름은 그대로)은 같은 학년도다
+        const byClass = (l: IClubSheetRow[]): Pick<IClubSheetRow, 'id' | 'name'>[] => l.map((x) => ({ id: x.id.slice(0, 3), name: x.name }));
+        if (neu && neu.list.length && rosterOverlap(old.list, neu.list) < 0.5 && rosterOverlap(byClass(old.list), byClass(neu.list)) < 0.5) {
           sheetYear = plan.year - 1;
           done.push(`지금 '학생' 시트 학생이 올린 명단과 거의 겹치지 않아 ${sheetYear}학년도 명단으로 보았습니다.`);
         }
@@ -977,7 +979,7 @@ export async function applyPlan(
       }
       const count = async (): Promise<{ t: number; c: number; lost: string[] }> => {
         const wb = await loadWorkbook('schedule.xlsx', await downloadRef(graph, sref));
-        const sc = parseSchedule(wb.worksheets.map((w) => ({ name: w.name, rows: sheetToRows(w) })));
+        const sc = parseSchedule(wb.worksheets.map((w) => ({ name: w.name, rows: sheetToRows(w), hidden: isHiddenSheet(w) })));
         const names = wb.worksheets.map((w) => w.name);
         return { t: sc.teacher ? sc.teacher.rows.length : 0, c: sc.cls ? sc.cls.rows.length : 0, lost: merged.kept.filter((x) => names.indexOf(x) < 0) };
       };

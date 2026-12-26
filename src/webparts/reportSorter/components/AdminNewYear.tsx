@@ -26,7 +26,7 @@ import { shortName } from '../services/classify';
 import { IRosterYearData, planClubCells, readClubColumn, rosterFileYearFor } from '../services/clubRoster';
 import { notEnrolled, rosterSheetYearOf } from '../services/myClass';
 import { formalNameFromNote } from '../services/studentName';
-import { loadWorkbook, sheetToRows } from '../services/excelSplit';
+import { loadWorkbook, sheetToRows, visibleFirst } from '../services/excelSplit';
 import { parseHomerooms, parseStudents } from '../services/roster';
 import { buildTimetable, enrollSheetYear, findLabelValue } from '../services/timetable';
 import { parseGrid, parseSchedule } from '../services/schedule';
@@ -384,7 +384,8 @@ export function NewYearTab(props: IProps): React.ReactElement {
       try {
         const buf = await f.arrayBuffer();
         const wb = await loadWorkbook(f.name, buf);
-        const sheets = wb.worksheets.map((w) => ({ file: f.name, sheet: w.name, rows: sheetToRows(w) }));
+        // 숨긴 옛 시트보다 보이는 시트를 먼저(넣을 때의 gridMerge와 같은 순서)
+        const sheets = visibleFirst(wb.worksheets).map((w) => ({ file: f.name, sheet: w.name, rows: sheetToRows(w) }));
         let scheduleOk = false;
         try {
           const s = parseSchedule(sheets.map((x) => ({ name: x.sheet, rows: x.rows })));
