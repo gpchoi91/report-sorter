@@ -375,19 +375,33 @@ export const markKey = (r: IEaRow): string => {
   // 날짜가 둘 다 빈 지난 학년도 줄은 올해 같은 줄과 겹치지 않게 학년도를 붙인다(날짜가 있으면 그 해에 표시한 열쇠 그대로)
   return r.year && !String(r.inDate || '').trim() && !String(r.outDate || '').trim() ? `${k}|y${r.year}` : k;
 };
-/** 학적변동 한 줄이 할 일 목록에서 쓰는 열쇠(IEaItem.key) */
-export function rowItemKey(r: IEaRow): string {
+/** 이번 학년도 줄의 학생 명단 학생(학번이 같고 성명이 학생 시트 이름이나 정식 이름과 같은 학생이 꼭 한 명일 때만) */
+function rosterStudentOf(roster: IStudent[] | undefined, r: IEaRow): IStudent | undefined {
+  if (r.year || !roster) return undefined;
+  const id = String(r.id || '').trim();
+  const hit = roster.filter((s) => studentId(s) === id && sameStudentName(s, String(r.name || '').trim()));
+  return hit.length === 1 ? hit[0] : undefined;
+}
+/** 계정 표시 이름과 견줄 이름: 학적변동 성명과, 명단 학생이면 그 학생의 다른 이름(학생 시트 이름 또는 정식 이름) */
+export function rowWho(r: IEaRow, roster?: IStudent[]): INamedStudent {
+  const s = rosterStudentOf(roster, r);
+  if (!s) return { name: r.name };
+  return { name: r.name, formalName: studentNameKey(s.name) === studentNameKey(r.name) ? s.formalName : s.name };
+}
+/** 학적변동 한 줄이 할 일 목록에서 쓰는 열쇠(IEaItem.key). roster를 주면 정식 이름으로 적은 줄도 학생 시트 이름 열쇠로(enrollTodo와 같게, R2H-2) */
+export function rowItemKey(r: IEaRow, roster?: IStudent[]): string {
   const id = String(r.id || '').trim();
   const name = String(r.name || '').trim();
   const kind = String(r.kind || '').trim();
   if (IN_KINDS.concat(OUT_KINDS).indexOf(kind) < 0 || !parseId(id)) return `bad:${r.year ? `${r.year}-` : ''}${r.row || id}:${name}`;
-  return `e:${id}|${nameOf(name)}`;
+  const s = rosterStudentOf(roster, r);
+  return `e:${id}|${nameOf(s ? s.name : name)}`;
 }
 /** 학생(학번|이름)마다 가장 나중 줄 */
-export function latestRows(rows: IEaRow[]): { [key: string]: IEaRow } {
+export function latestRows(rows: IEaRow[], roster?: IStudent[]): { [key: string]: IEaRow } {
   const last: { [k: string]: IEaRow } = {};
   rows.forEach((r) => {
-    const k = rowItemKey(r);
+    const k = rowItemKey(r, roster);
     if (k.indexOf('e:') !== 0) return;
     const row = { ...r, kind: String(r.kind).trim(), id: String(r.id).trim() };
     if (!last[k] || laterRow(row, last[k])) last[k] = row;
@@ -426,6 +440,21 @@ export function classGroupsToCheck(rows: IEaRow[], groups: ICGroup[]): string[] 
   return Object.keys(out);
 }
 
+/**
+ * 전입·편입한 학생의 계정이 벌써 다음 학년도 주소로 바뀌었는가(2월 학생 계정 학년 전환 뒤, 달력은 아직 올해. R2H-3).
+ * 이름이 같고 로그인되는 학생 계정이 하나뿐이고, 그 앞자리가 올해보다 크고 학년이 하나 오른(유급이면 그대로) 학번일 때만.
+ * 명단에 같은 이름의 다른 학생이 있으면 그 학생 계정일 수 있어 아니라고 본다(계정 만들기 할 일을 그대로 보임)
+ */
+function movedOn(inp: IEaInput, r: IEaRow, who: INamedStudent, grade: number): boolean {
+  const twins = inp.users.filter((u) => isStudentUpn(u.userPrincipalName) && enabled(u) && sameName(u, who));
+  if (twins.length !== 1 || !/^\d{2}$/.test(inp.prefix)) return false;
+  const m = /^(\d{2})_(\d{5})@/.exec(lower(twins[0].userPrincipalName));
+  if (!m || Number(m[1]) !== (Number(inp.prefix) + 1) % 100) return false;
+  const g = Number(m[2].charAt(0));
+  if (g !== grade && g !== grade + 1) return false;
+  return !(inp.roster || []).some((s) => [who.name, who.formalName || ''].some((n) => !!n && sameStudentName(s, n)) && studentId(s) !== r.id && studentId(s) !== m[2]);
+}
+
 /** 학적변동 기록 → 할 일. 같은 학생(학번+이름)은 가장 나중 줄(날짜 → 행 순)만 본다 */
 export function enrollTodo(inp: IEaInput): IEaItem[] {
   const ix = index(inp.users);
@@ -435,18 +464,6 @@ export function enrollTodo(inp: IEaInput): IEaItem[] {
   const latest: { [k: string]: IEaRow } = {};
   const bad: IEaItem[] = [];
   const known = IN_KINDS.concat(OUT_KINDS);
-  // 이번 학년도 줄의 학생 명단 학생(학번이 같고 성명이 학생 시트 이름이나 정식 이름과 같은 학생이 꼭 한 명일 때만)
-  const rosterOf = (r: IEaRow, id: string, name: string): IStudent | undefined => {
-    if (r.year || !inp.roster) return undefined;
-    const hit = inp.roster.filter((s) => studentId(s) === id && sameStudentName(s, name));
-    return hit.length === 1 ? hit[0] : undefined;
-  };
-  // 계정 표시 이름과 견줄 이름: 학적변동 성명과, 명단 학생이면 그 학생의 다른 이름(학생 시트 이름 또는 정식 이름)
-  const whoOf = (r: IEaRow): INamedStudent => {
-    const s = rosterOf(r, r.id, r.name);
-    if (!s) return { name: r.name };
-    return { name: r.name, formalName: studentNameKey(s.name) === studentNameKey(r.name) ? s.formalName : s.name };
-  };
   inp.rows.forEach((r) => {
     const id = String(r.id || '').trim();
     const name = String(r.name || '').trim();
@@ -467,8 +484,7 @@ export function enrollTodo(inp: IEaInput): IEaItem[] {
       return;
     }
     // 같은 학생을 학생 시트 이름과 정식 이름으로 적은 두 줄은 한 학생(학생 시트 이름 열쇠)으로 묶는다
-    const rs = rosterOf(r, id, name);
-    const k = `${id}|${nameOf(rs ? rs.name : name)}`;
+    const k = rowItemKey(r, inp.roster).slice(2);
     const cur = latest[k];
     const row = { ...r, kind, id, name };
     if (!cur || laterRow(row, cur)) latest[k] = row;
@@ -487,7 +503,7 @@ export function enrollTodo(inp: IEaInput): IEaItem[] {
       // 다른 주소로 만든 계정(표시에 적힌 주소)도 같은 학생 계정으로 본다
       const alias = inp.aliases && inp.aliases[`${id}|${nameOf(name)}`];
       // 별칭도 학생 계정 모양일 때만(표시 파일이 잘못되거나 고쳐져도 선생님·관리자 계정을 막기·삭제 대상으로 잡지 않게)
-      const who = whoOf(r);
+      const who = rowWho(r, inp.roster);
       const same =
         pickSame(cands, who, want) || (alias && isStudentUpn(alias) ? inp.users.find((u) => isStudentUpn(u.userPrincipalName) && lower(u.userPrincipalName) === lower(alias)) : undefined);
       const twins = cands.filter((u) => sameName(u, who));
@@ -507,6 +523,7 @@ export function enrollTodo(inp: IEaInput): IEaItem[] {
           out.push({ ...base, date, action: 'unblock', user: same, note: `계정이 있지만 로그인이 막혀 있습니다. 로그인을 풀고 라이선스를 다시 줍니다.${old}` });
           return;
         }
+        if (movedOn(inp, r, who, p.grade)) return;
         out.push(createItem({ ...base, date }, inp, ix));
         return;
       }
@@ -545,7 +562,7 @@ export function enrollTodo(inp: IEaInput): IEaItem[] {
       if (r.kind === '휴학') {
         // 휴학 뒤 다시 풀었으면(복학) 다시 막자고 하지 않는다
         const al = allowedAt(inp.runs, same.id, inp.test);
-        if (enabled(same) && !(al && al.slice(0, 10) >= date)) out.push({ ...base, date, action: 'hold', user: same, note: more });
+        if (enabled(same) && !(al && al.slice(0, 10) >= date)) out.push({ ...base, date, action: 'hold', user: same, note: ["휴학했다 돌아와 다니는 학생이면 막지 말고 '이미 처리함'을 체크해 주세요.", more || ''].filter((x) => !!x).join(' ') });
         return;
       }
       if (enabled(same) || directSkus(same).length) {

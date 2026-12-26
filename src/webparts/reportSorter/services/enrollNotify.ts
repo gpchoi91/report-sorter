@@ -15,6 +15,24 @@ export interface IEnrollRecipient {
   shared?: { sent: number; missing: number };
 }
 
+/** 이번에 기록한 학생 한 줄(row = 엑셀 행 번호: 그 줄을 고치거나 지우면 같이 바꾼다) */
+export type IEnrollDone = IEnrollEntry & { row?: number };
+
+/** 엑셀의 그 줄을 고쳤으면(e) 이번에 기록한 학생도 새 내용으로, 지웠으면(e 없음) 뺀다(고치기 전 내용으로 알림이 가지 않게, R2H-1) */
+export function patchDone(list: IEnrollDone[], row: number, e?: IEnrollEntry): IEnrollDone[] {
+  if (!list.some((x) => x.row === row)) return list;
+  return e ? list.map((x) => (x.row === row ? { ...e, row } : x)) : list.filter((x) => x.row !== row);
+}
+
+/** 1:1로 보낸 기록의 열쇠: 학생 줄(알림에 적힌 내용까지, 고친 줄은 새 줄로 봄) + 받는 분(찾은 학교 계정 메일, 모르면 이름) */
+export const sentKeyOf = (e: IEnrollDone, who: string): string => [e.row || '', e.kind, e.id, e.name, rowDate(e), who.trim().toLowerCase()].join('|');
+
+/** 받는 분에게서 이미 보낸 학생 줄을 뺀 것(R2H-5: 학생을 더 기록해도 앞에 알린 학생 안내가 다시 가지 않게). 모두 보냈으면 undefined */
+export function unsentOf(r: IEnrollRecipient, sent: { [k: string]: boolean }, who: string): IEnrollRecipient | undefined {
+  const items = r.items.filter((x) => !sent[sentKeyOf(x.entry, who)]);
+  return items.length ? { ...r, items } : undefined;
+}
+
 const keyOf = (name: string, email?: string): string => (email || name).trim().toLowerCase();
 
 /**

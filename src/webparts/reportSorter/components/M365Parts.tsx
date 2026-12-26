@@ -256,7 +256,7 @@ export function TargetPicker(p: { data: ICenterData; list: ICUser[]; onChange: (
             disabled={p.disabled}
             onChange={(_, v) => setPaste(v || '')}
             ariaLabel="주소·학번 목록"
-            placeholder={'엑셀에서 복사해 붙여 넣으세요. 한 줄에 하나씩(쉼표·띄어쓰기로 나눠도 됨)\n예: kim@학교주소, 26_30101, 30101(학번만 적으면 같은 학번이 하나일 때만)\n24_* 처럼 끝에 *를 붙이면 그렇게 시작하는 계정 모두(예: 2024학년도 입학생)'}
+            placeholder={'엑셀에서 복사해 붙여 넣으세요. 한 줄에 하나씩(쉼표·띄어쓰기로 나눠도 됨)\n예: kim@학교주소, 26_30101, 30101(학번만 적으면 같은 학번이 하나일 때만)\n26_3* 처럼 끝에 *를 붙이면 그렇게 시작하는 계정 모두(예: 2026학년도 3학년)'}
           />
           <DefaultButton text="목록의 계정 넣기" disabled={!paste.trim() || p.disabled} onClick={addPasted} styles={{ root: { marginTop: 4 } }} />
         </div>

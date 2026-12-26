@@ -49,6 +49,7 @@ import {
   enrollTodo,
   latestRows,
   rowItemKey,
+  rowWho,
   sameName,
   isClassMail,
   rosterCheck,
@@ -339,13 +340,13 @@ export function EnrollTab(p: IProps): React.ReactElement {
   const list = React.useMemo((): IListRow[] => {
     const itemBy: { [k: string]: IEaItem } = {};
     rawItems.forEach((x) => (itemBy[x.key] = x));
-    const last = latestRows(rows || []);
+    const last = latestRows(rows || [], app.students);
     const mk = (r: IEaRow, no: number): IListRow => {
-      const k = rowItemKey(r);
+      const k = rowItemKey(r, app.students);
       const latest = k.indexOf('bad:') === 0 || (!!last[k] && last[k].row === r.row && last[k].year === r.year);
       const id = String(r.id || '').trim();
       const name = String(r.name || '').trim();
-      const user = data.users.find((u) => isStudentUpn(u.userPrincipalName) && idOfUpn(u.userPrincipalName) === id && sameName(u, name));
+      const user = data.users.find((u) => isStudentUpn(u.userPrincipalName) && idOfUpn(u.userPrincipalName) === id && sameName(u, rowWho(r, app.students)));
       const isIn = IN_KINDS.indexOf(String(r.kind).trim()) >= 0;
       const item = latest ? itemBy[k] : undefined;
       return {
@@ -432,7 +433,7 @@ export function EnrollTab(p: IProps): React.ReactElement {
   const [clubDone, setClubDone] = React.useState<{ tone: 'success' | 'warning' | 'error'; text: string } | undefined>();
   /** 만들 학생의 동아리(만든 뒤 학생 시트 동아리 칸이나 대기에 적음) */
   const [clubText, setClubText] = React.useState('');
-  const clubs = useClubDir(graph, app);
+  const clubs = useClubDir(graph, app, [prefix]);
   const [childBusy, setChildBusy] = React.useState(false);
   const [pwBar, setPwBar] = React.useState<IPwSavedBar | undefined>();
   React.useEffect(() => {
