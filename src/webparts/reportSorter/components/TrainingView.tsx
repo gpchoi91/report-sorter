@@ -19,7 +19,7 @@ import { Sheet } from './Sheet';
 import { BlockedLink } from './BlockedLink';
 import { FeatureIntro, FeaturePivot, FeatureTitle, Guide, useFirstTab } from './Guide';
 import { useConfirm } from './Confirm';
-import { IProps, ICtx, Tab, lower, when, fmtSize, period, StatusChip, Tag, deptNameOf, writable, manageable, armReminders, heldForMe, HELD_MINE_NOTE, HOLD_ICON } from './TrainingParts';
+import { IProps, ICtx, Tab, lower, when, fmtSize, period, StatusChip, Tag, deptNameOf, writable, manageable, rearmNote, heldForMe, HELD_MINE_NOTE, HOLD_ICON } from './TrainingParts';
 import { DeptTab } from './TrainingDepts';
 import { ManageTab } from './TrainingManage';
 import { ExternalLink, useExternalOpener } from './ExternalLink';
@@ -463,10 +463,10 @@ function SubmitSheet({ ctx, s, onClose }: { ctx: ICtx; s: ITrainState; onClose: 
       setSub(undefined);
       // 대상이면 예약 독촉을 다시 건다(취소한 뒤에도 마감 전 알림을 받게)
       const latest = r ? r.t : t;
-      if (isTarget(latest, ctx.myEmail, ctx.teachers && ctx.teachers.length ? ctx.teachers.map((x) => x.email) : undefined) && !isExempt(latest, ctx.myEmail))
-        armReminders(ctx, latest, [{ name: ctx.myName, email: ctx.myEmail, id: ctx.data.me.id }]).catch(() => undefined);
+      const due = isTarget(latest, ctx.myEmail, ctx.teachers && ctx.teachers.length ? ctx.teachers.map((x) => x.email) : undefined) && !isExempt(latest, ctx.myEmail);
+      const note = due ? await rearmNote(ctx, latest, { name: ctx.myName, email: ctx.myEmail, id: ctx.data.me.id }) : '';
       audit('training', '연수증 제출 취소', 1, t.title.slice(0, 40));
-      setMsg({ ok: true, text: '제출을 취소했습니다.' });
+      setMsg({ ok: true, text: `제출을 취소했습니다.${note}` });
     } catch (e) {
       setMsg({ ok: false, text: isGone(e) ? '담당자가 그사이 이 연수를 지웠습니다.' : friendlyError(e) });
     } finally {

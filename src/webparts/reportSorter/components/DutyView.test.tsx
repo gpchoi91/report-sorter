@@ -591,6 +591,97 @@ describe('지도 당번 화면(동작)', () => {
     save.mockRestore();
   }, 30000);
 
+  const GATE = DUTY_KINDS.find((k) => k.key === 'gate')!;
+  const trimmed = (t: string): HTMLButtonElement[] => buttons().filter((b) => (b.textContent || '').trim() === t);
+  const fill = async (el: Element, v: string): Promise<void> => {
+    const P = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement : HTMLInputElement;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(P.prototype, 'value')!.set!.call(el, v);
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await flush();
+  };
+
+  it("R4D-1 당번 정하기: '이 지도 선생님' 창을 연 채 지도를 바꾸면 닫히고, 다시 열면 바꾼 지도 명단이 나온다", async () => {
+    const wrote: string[] = [];
+    const { ctx } = makeCtx({
+      days: [],
+      store: { load: jest.fn(async () => undefined), writeKindTeachers: async (k: { key: string }, l: { name: string }[]) => wrote.push(`${k.key}:${l.map((x) => x.name).join()}`) }
+    });
+    ctx.myKinds = [LUNCH, GATE];
+    ctx.book = { days: [], requests: [], teachers: [], kindTeachers: { lunch: [{ name: '가나', email: 'a@x' }], gate: [{ name: '다라', email: 'b@x' }] }, files: {} };
+    const Plan = DutyViewParts.PlanTab as unknown as React.FC<Record<string, unknown>>;
+    await render(<Plan {...ctx} />);
+    await click(button(`👥 ${LUNCH.short} 선생님`));
+    expect(bodyText()).toContain(`${LUNCH.name}에 들어가는 선생님`);
+    await click(button(GATE.name));
+    expect(bodyText()).not.toContain('에 들어가는 선생님 (');
+    await click(button(`👥 ${GATE.short} 선생님`));
+    await click(trimmed('저장').pop()!);
+    expect(wrote).toEqual(['gate:다라']);
+    // 고르던 것이 있으면 지도를 바꾸기 전에 묻는다
+    await click(button('모두 빼기'));
+    await click(button(LUNCH.name));
+    expect(bodyText()).toContain('적던 내용이 있습니다');
+    await click(button('계속 적기'));
+    await settle();
+    expect(bodyText()).toContain(`${GATE.name}에 들어가는 선생님 (0명)`);
+  }, 30000);
+
+  it('R4D-2 당번 정하기: 자리 설정 저장이 실패한 뒤 다른 지도로 옮기면 다시 저장 단추가 없고, 돌아오면 그 지도 자리로 저장한다', async () => {
+    const saves: unknown[] = [];
+    let down = true;
+    const locked: boolean[] = [];
+    const renameSlots = async (): Promise<number> => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      // 저장하는 동안 적으면 끝날 때 지워지므로 그동안은 칸을 막는다(R4B-3과 같은 꼴)
+      locked.push((host.querySelector('input[placeholder^="예: 본관"]') as HTMLInputElement).disabled);
+      return 1;
+    };
+    const save = jest.spyOn(config, 'saveSettingsAs').mockImplementation(async (_g, _d, s) => {
+      if (down) throw new Error('연결 끊김');
+      saves.push((s as { duty: { slots: unknown } }).duty.slots);
+      return s;
+    });
+    const { ctx } = makeCtx({ days: [], store: { load: jest.fn(async () => undefined), renameSlots } });
+    ctx.myKinds = [LUNCH, GATE];
+    const Plan = DutyViewParts.PlanTab as unknown as React.FC<Record<string, unknown>>;
+    await render(<Plan {...ctx} />);
+    await fill(host.querySelector('input[value="지도 1"]')!, '급식실 앞');
+    await click(button('자리 저장'));
+    expect(button('자리 설정 다시 저장')).toBeTruthy();
+    await click(button(GATE.name));
+    await click(button('저장하지 않고 닫기'));
+    await settle();
+    expect(trimmed('자리 설정 다시 저장').length).toBe(0);
+    await click(button(LUNCH.name));
+    down = false;
+    await click(button('자리 설정 다시 저장'));
+    expect(locked).toEqual([true, true]);
+    expect(saves).toEqual([{ lunch: [{ name: '급식실 앞' }, { name: '지도 2' }] }]);
+    expect(bodyText()).toContain(`${LUNCH.name} 자리를 2개로 저장했습니다`);
+    expect(trimmed('자리 설정 다시 저장').length).toBe(0);
+    save.mockRestore();
+  }, 30000);
+
+  it('R4B-3 안내 문구·예약 알림 문구: 저장하는 동안 이어서 적은 글은 저장이 끝나도 남는다', async () => {
+    let finish: () => void = () => undefined;
+    const save = jest.spyOn(config, 'saveSettingsAs').mockImplementation((_g, _d, s) => new Promise((resolve) => (finish = () => resolve(s))));
+    const { ctx } = makeCtx({ days: [day('2026-12-21', { '지도 1': '가나' })] });
+    await render(<Notice {...ctx} />);
+    const boxes = (): HTMLTextAreaElement[] => (Array.prototype.slice.call(host.querySelectorAll('textarea')) as HTMLTextAreaElement[]).filter((x) => /안내/.test(x.placeholder));
+    for (const [i, name] of [[0, '안내 문구 저장'], [1, '예약 알림 문구 저장']] as [number, string][]) {
+      await fill(boxes()[i], '첫 글');
+      await click(button(name));
+      await fill(boxes()[i], '첫 글과 이어 적은 글');
+      finish();
+      await flush();
+      expect(boxes()[i].value).toBe('첫 글과 이어 적은 글');
+    }
+    expect(save).toHaveBeenCalledTimes(2);
+    save.mockRestore();
+  }, 30000);
+
   it('DUT-14 지금 보내기: 계정을 못 찾은 분과 연결 문제로 못 보낸 분을 나눠 알린다', async () => {
     const { ctx } = makeCtx({ days: [day('2026-12-21', { '지도 1': '가나', '지도 2': '바사' })] });
     ctx.chat = jest.fn(async () => Promise.reject(new Error('잠깐 연결이 끊겼습니다')));

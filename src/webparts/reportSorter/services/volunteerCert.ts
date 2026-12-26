@@ -28,6 +28,8 @@ export interface ICertRead {
   title?: string;
   from: string;
   to: string;
+  /** 뒤에 다른 날이 더 적혀 있는데 읽지 못함(하루짜리로 보지 않는다) */
+  more?: boolean;
   hours?: number;
   place: string;
   what: string;
@@ -221,14 +223,35 @@ const iso = (y: number, m: number, d: number): string => {
   return `${y}-${pad2(m)}-${pad2(d)}`;
 };
 
+/** 첫 날짜 뒤에 더 적힌 날 */
+const MORE_DAY = [
+  // 물결·쉼표·'부터' 다음의 '2026. 5. 14.', '14일', '5. 14.', '5/14', '14.', '14(목)'
+  /(?:[~∼〜–—,、·ㆍ/&-]|및|와|과|부터)\s*['‘’]?(?:20\d{2}\s*(?:년|[./-])\s*\d{1,2}\s*[월./-]|\d{1,2}\s*[월일]|(?:1[0-2]|0?[1-9])\s*[./-]\s*(?:[12]\d|3[01]|0?[1-9])(?![\d:])|\d{1,2}\s*\.(?!\d)|\d{1,2}\s*\([월화수목금토일]\))/,
+  /[,、]\s*\d{1,2}(?=\s*(?:[,、~∼〜]|$))/,
+  // 줄만 바꿔 이어 적은 날
+  /\d{1,2}\s*월\s*\d{1,2}\s*일/,
+  /[\s)](?:1[0-2]|0?[1-9])\s*\.\s*(?:[12]\d|3[01]|0?[1-9])\s*\.(?!\d)/,
+  // 첫 날짜 바로 뒤 '~13'
+  /^\s*(?:\([월화수목금토일]\)\s*)?[~∼〜–—]\s*\d{1,2}(?!\d|\.\d)/
+];
+/** 첫 날짜 뒤에 다른 날이 더 적혀 있는지(시각·교시·시간·'1일'은 뺀다) */
+const moreDays = (tail: string): boolean => {
+  const t = tail
+    .replace(/\d{1,2}\s*:\s*\d{2}|\d{1,2}\s*시(?!간)(?:\s*\d{1,2}\s*분)?/g, ' ')
+    .replace(/(?:\d{1,2}\s*[,、·ㆍ~∼〜-]\s*)*\d{1,2}\s*교시|\d+(?:\.\d+)?\s*\)?\s*(?:시간|분|명|회)/g, ' ')
+    .replace(/(^|[^\d~∼〜월\s])\s*1일/g, ' ');
+  return MORE_DAY.some((re) => re.test(t));
+};
+
 /** '2026년 3월 9일 ~ 2026년 12월 18일 총 ( 10 또는 5 )시간' → 날짜·시간 */
-export function readWhen(text: string): { from: string; to: string; hours?: number } {
+export function readWhen(text: string): { from: string; to: string; more?: boolean; hours?: number } {
   const t = String(text || '').normalize('NFKC').replace(/\s+/g, ' ');
   // 스캔에서 읽은 글은 사이에 점이 끼거나 '일'이 다른 글자로 읽힐 수 있다(2026년 . 3월 . 9밀)
   const full = /(20\d{2})\s*(?:년|[.\-/])[\s.,]*(\d{1,2})\s*(?:월|[.\-/])[\s.,]*(\d{1,2})\s*(?:일|\.)?/g;
   const dates: string[] = [];
   let year = 0;
   let end = 0;
+  let more = false;
   let m = full.exec(t);
   while (m) {
     const d = iso(Number(m[1]), Number(m[2]), Number(m[3]));
@@ -240,16 +263,19 @@ export function readWhen(text: string): { from: string; to: string; hours?: numb
     m = full.exec(t);
   }
   if (dates.length === 1) {
-    // 뒤 날짜에 해가 없는 모양: 2026. 3. 9. ~ 12. 18. / ~ 18일
+    // 뒤 날짜에 해가 없는 모양: 2026. 3. 9. ~ 12. 18. / ~ 18일 / ~ 13.(금) / 2026-03-09 ~ 03-13
     const tail = t.slice(end);
-    const md = /^[^~∼〜-]*[~∼〜-]\s*(\d{1,2})\s*(?:월|[./])\s*(\d{1,2})/.exec(tail);
-    const only = /^[^~∼〜-]*[~∼〜-]\s*(\d{1,2})\s*일/.exec(tail);
+    const md =
+      /^[^~∼〜-]*[~∼〜-]\s*(\d{1,2})\s*(?:월|[./])\s*(\d{1,2})(?!\d|\s*시간)/.exec(tail) || /^[^~∼〜-]*[~∼〜]\s*(\d{1,2})\s*-\s*(\d{1,2})(?!\d|\s*[:시교])/.exec(tail);
+    const only = /^[^~∼〜-]*[~∼〜-]\s*(\d{1,2})\s*(?:일|\.?\s*\(\s*[월화수목금토일]\s*\))/.exec(tail) || /^[^~∼〜-]*[~∼〜]\s*(\d{1,2})\s*\.(?!\d)/.exec(tail);
     let d = '';
     if (md) {
       d = iso(year, Number(md[1]), Number(md[2]));
       if (d && d < dates[0]) d = iso(year + 1, Number(md[1]), Number(md[2]));
     } else if (only) d = iso(year, Number(dates[0].slice(5, 7)), Number(only[1]));
-    if (d) dates.push(d);
+    // 앞 날짜보다 이르면('3월 28일 ~ 3일') 잘못 읽은 것이다
+    if (d && d >= dates[0]) dates.push(d);
+    else more = moreDays(tail);
   }
   // '10 또는 5'처럼 여럿이면 쓰지 않는다(학생마다 다름)
   // '1.5시간', '3시간 30분', '90분'은 읽지 않고 비워 둔다
@@ -258,7 +284,7 @@ export function readWhen(text: string): { from: string; to: string; hours?: numb
     /(?:총|합계|계)\s*:?\s*\(?\s*(\d{1,3})\s*\)?\s*시간/.exec(bare) || /\(\s*(\d{1,3})\s*\)?\s*시간/.exec(bare) || (/또는/.test(bare) ? null : /(?:^|[^\d])(\d{1,3})\s*시간/.exec(bare));
   const h = hm ? Number(hm[1]) : undefined;
   const list = dates.sort();
-  return { from: list[0] || '', to: list.length > 1 ? list[list.length - 1] : '', ...(okHours(h) ? { hours: h } : {}) };
+  return { from: list[0] || '', to: list.length > 1 ? list[list.length - 1] : '', ...(more ? { more } : {}), ...(okHours(h) ? { hours: h } : {}) };
 }
 
 const CATS: { name: string; re: RegExp }[] = [
@@ -408,6 +434,7 @@ export function interpretCert(pages: ICertPage[]): ICertRead {
         if (!out.from) {
           out.from = w.from;
           out.to = w.to;
+          out.more = w.more;
         }
         if (w.hours !== undefined && out.hours === undefined) out.hours = w.hours;
       } else if (/장소|주관기관|봉사기관|기관명/.test(label) && label.length <= 14) out.place = out.place || schoolName(value);
@@ -423,6 +450,7 @@ export function interpretCert(pages: ICertPage[]): ICertRead {
       if (w.from) {
         out.from = w.from;
         out.to = w.to;
+        out.more = w.more;
         if (out.hours === undefined && w.hours !== undefined) out.hours = w.hours;
         break;
       }
@@ -534,8 +562,8 @@ export function mergeCert(v: IVol, r: ICertRead, students: IVolStudent[], replac
     } else if (squash(old) !== squash(val)) differ.push({ label, key, now: old, cert: val });
   };
   put('from', '시작일자', r.from);
-  // 하루짜리 확인서: 종료일자도 같은 날로
-  put('to', '종료일자', r.to || (r.from && r.from === next.from ? r.from : ''));
+  // 하루짜리 확인서: 종료일자도 같은 날로(다른 날이 더 적혀 있는데 못 읽었으면 비워 두고 직접 적게)
+  put('to', '종료일자', r.to || (!r.more && r.from && r.from === next.from ? r.from : ''));
   put('place', '장소', placeText(r.place));
   put('what', '봉사활동내용', r.what);
   if (r.cat) next.cat = r.cat;
