@@ -46,7 +46,7 @@ import { useConfirm } from './Confirm';
 import { Segment } from './LookupView';
 import { Sheet } from './Sheet';
 import { IPhotoCtx, usePhotoCtx } from './StudentPhoto';
-import { useLeaveGuard, useStayGate } from './useLeaveGuard';
+import { useLeaveGuard } from './useLeaveGuard';
 import type { IMyClassCtx } from './MyClassView';
 import { enrollFailed } from './MyClassView';
 
@@ -351,8 +351,7 @@ export function MyClassSeating({ ctx }: { ctx: IMyClassCtx }): React.ReactElemen
   const seated = plan ? Object.keys(plan.seats).length : 0;
   const old = !!plan && !isMine(plan);
   const dirty = !!plan && !old && seated > 0 && planText(plan) !== base;
-  useStayGate('seating', busy === 'save' ? 'busy' : dirty ? 'dirty' : undefined);
-  useLeaveGuard(busy === 'save' || dirty);
+  useLeaveGuard(busy === 'save' || busy === 'del' ? 'busy' : dirty && 'dirty', 'seating');
 
   if (!ready || !plan) return <Spinner size={SpinnerSize.large} label="자리표를 불러오는 중..." />;
 

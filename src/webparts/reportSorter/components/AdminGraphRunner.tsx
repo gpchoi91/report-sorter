@@ -613,7 +613,7 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
   // 다른 곳에서 설정만 저장한 경우는 바꾼 것이 없어도 '켜기/끄기·요일·시각 저장'을 다시 누를 수 있게(R9F-12)
   const resave = !!down && down.kind === 'save';
   const dirty = !!draft && !!saved && (metaDirty || JSON.stringify(sigOf(draft)) !== JSON.stringify(sigOf(saved)));
-  useLeaveGuard(!!busy || dirty);
+  useLeaveGuard(busy || keepBusy ? 'busy' : dirty && 'dirty');
   const featDirty = (k: TaskKey): boolean => !!draft && !!saved && JSON.stringify(sigOf({ ...saved, features: { ...saved.features, [k]: draft.features[k] } })) !== JSON.stringify(sigOf(saved));
   const setFeat = (k: TaskKey, patch: Partial<ITaskConfig['features'][TaskKey]>): void =>
     setDraft((t) => (t ? { ...t, features: { ...t.features, [k]: { ...t.features[k], ...patch } } } : t));
@@ -1250,6 +1250,7 @@ function AuExtra(p: { graph: Graph; data: IAppData; allowed: string[]; busy: boo
   const [cur, setCur] = React.useState<{ roleId: string; at?: string; by?: string; n: number } | undefined>();
   const [note, setNote] = React.useState<string | undefined>();
   const [working, setWorking] = React.useState(false);
+  useLeaveGuard(working);
   const load = React.useCallback(() => {
     readAuWant(graph, data.settingsLoc)
       .then((w) => setCur(w ? { roleId: w.roleId, at: w.at, by: w.by, n: (w.classes || []).length } : undefined))

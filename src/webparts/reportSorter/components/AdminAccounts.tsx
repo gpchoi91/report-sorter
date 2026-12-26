@@ -255,7 +255,7 @@ export function AdminAccounts(props: IProps): React.ReactElement {
   const [mailOps, setMailOps] = React.useState<{ key: string; ops: IMailOp[] } | undefined>();
   const [mailDone, setMailDone] = React.useState(false);
   // 메일 그룹을 아직 바꾸지 않았는데 화면을 떠나면 상자가 사라진다
-  useLeaveGuard(!!mailOps && !mailDone);
+  useLeaveGuard(!!mailOps && !mailDone && 'dirty', 'mailOps', '메일 그룹을 아직 바꾸지 않았습니다. 나가면 바꿀 목록이 사라집니다. 그래도 나갈까요?');
   const loc = data.settingsLoc;
 
   const loadUsers = React.useCallback(async (): Promise<IAcctUser[]> => {

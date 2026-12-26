@@ -33,7 +33,7 @@ import { safeChatHtml } from './safeHtml';
 import { BlockedLink } from './BlockedLink';
 import { audit } from '../services/audit';
 import { ExternalFluentLink, ExternalLink, useExternalOpener } from './ExternalLink';
-import { useStayGate } from './useLeaveGuard';
+import { useCloseGuard, useStayGate } from './useLeaveGuard';
 
 interface IProps {
   graph: Graph;
@@ -151,8 +151,6 @@ export function DirectChatView(props: IProps): React.ReactElement {
   const curSel = React.useRef<string>();
   /** 보내는 사이 다른 화면으로 옮긴 뒤 못 보낸 까닭: 그 선생님을 다시 고르면 보인다 */
   const failNotes = React.useRef<{ [userId: string]: string }>({});
-  // 이 화면을 떠나면 쓰던 글이 사라지므로 묻는다
-  useStayGate('direct', step ? 'busy' : (sel && (hasText || files.length || pasted.length)) || Object.keys(drafts.current).length ? 'dirty' : undefined);
   const addImages = (list: File[]): void => {
     Promise.all(list.map((f, i) => prepareImage(f, pasted.length + i + 1)))
       .then((x) => setPasted((cur) => cur.concat(x)))
@@ -176,6 +174,9 @@ export function DirectChatView(props: IProps): React.ReactElement {
   const [fwd, setFwd] = React.useState<IChatMsg>();
   const [del, setDel] = React.useState<IChatMsg>();
   const [deleting, setDeleting] = React.useState(false);
+  // 이 화면을 떠나면 쓰던 글이 사라지므로 묻는다
+  useCloseGuard(!!step || deleting);
+  useStayGate('direct', step || deleting ? 'busy' : (sel && (hasText || files.length || pasted.length)) || Object.keys(drafts.current).length ? 'dirty' : undefined);
   // 저장한 메시지는 본인 OneDrive의 정해진 폴더에 둔다(공용 설정 폴더의 옛 목록은 처음 열 때 옮기고 지움)
   const savedStore = React.useMemo(() => new SavedMsgStore(graph), [graph]);
   const [saved, setSaved] = React.useState<ISavedMsg[]>(() => legacySaved());

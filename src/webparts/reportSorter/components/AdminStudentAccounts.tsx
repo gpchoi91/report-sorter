@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { loadPrimaryPassword, savePrimaryPassword } from '../services/primaryPassword';
 import { IPwSavedBar, pwSavedBar } from './M365Parts';
+import { useLeaveGuard } from './useLeaveGuard';
 import type * as ExcelJSType from 'exceljs';
 import { Checkbox, DefaultButton, Dropdown, MessageBar, MessageBarType, PrimaryButton, ProgressIndicator, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
@@ -240,6 +241,8 @@ async function resultBook(plan: ISaPlan, run?: ISaRun): Promise<ArrayBuffer> {
   return (await wb.xlsx.writeBuffer()) as ArrayBuffer;
 }
 
+const RECHECKING = '주소·메일 별칭을 다시 확인하는 중…';
+
 export function AdminStudentAccounts(props: IProps): React.ReactElement {
   const { data, graph } = props;
   const test = isTestEnv();
@@ -290,6 +293,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
   const [trialDone, setTrialDone] = React.useState(false);
   const [skipTrial, setSkipTrial] = React.useState(false);
   const [progress, setProgress] = React.useState<{ done: number; total: number; text: string } | undefined>();
+  useLeaveGuard(!!progress || busy === RECHECKING);
   const [run, setRun] = React.useState<ISaRun | undefined>();
   const [runPlan, setRunPlan] = React.useState<ISaPlan | undefined>();
   const [history, setHistory] = React.useState<ISaHistory | undefined>();
@@ -652,7 +656,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
   };
 
   const doRecheck = async (r: ISaRun): Promise<void> => {
-    setBusy('주소·메일 별칭을 다시 확인하는 중…');
+    setBusy(RECHECKING);
     try {
       const out = await recheckRun(deps(), r.at);
       setHistory(await loadHistory());

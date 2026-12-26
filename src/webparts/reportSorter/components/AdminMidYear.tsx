@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { Checkbox, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
+import { useLeaveGuard } from './useLeaveGuard';
 import { PagedRows, pageFirst } from './Pager';
 import { FILE_LABEL, IAppConfig, IAppData, IAppSettings, configSheet, enrollSheetOf, missingSheetText, peekSettings, saveSettingsAs, settingsUnavailable, sheetOf } from '../services/config';
 import { Graph, friendlyError } from '../services/graph';
@@ -108,6 +109,7 @@ export function AdminMidYear(props: {
   const lock = React.useRef(false);
   // 저장 중(확인창 포함)이면 아래 동아리 칸으로 가져오기를, 가져오는 중이면 저장을 막는다(같은 동아리 칸을 함께 쓰지 않게)
   const [saving, setSaving] = React.useState(false);
+  useLeaveGuard(saving);
   const [importing, setImporting] = React.useState(false);
   const setLock = (v: boolean): void => {
     lock.current = v;
@@ -950,6 +952,7 @@ function ClubFileImport(p: {
 }): React.ReactElement | null {
   const [info, setInfo] = React.useState<IClubData | undefined>();
   const [busy, setBusyState] = React.useState(false);
+  useLeaveGuard(busy);
   const [msg, setMsg] = React.useState<{ ok: boolean; muted?: boolean; text: string } | undefined>();
   const [n, setN] = React.useState(0);
   const [takeDiff, setTakeDiff] = React.useState(false);

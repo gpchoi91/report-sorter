@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { Checkbox, ChoiceGroup, DefaultButton, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
+import { useLeaveGuard } from './useLeaveGuard';
 import { DEFAULT_CONFIG, IAppConfig, IAppData, IAppSettings, isAdmin, saveSettingsAs } from '../services/config';
 import { Graph, clockSkewOf, friendlyError, serverNowOf } from '../services/graph';
 import { offDayNote } from '../services/classChange';
@@ -92,6 +93,8 @@ export function ExamView(props: IProps): React.ReactElement {
   const [imgOver, setImgOver] = React.useState(false);
   const [preview, setPreview] = React.useState<string | undefined>();
   const [busy, setBusy] = React.useState(false);
+  // 감독 선생님께 보내는 중에 옮기면 누구에게 못 갔는지 볼 수 없다
+  useLeaveGuard(busy);
   const [result, setResult] = React.useState<{ ok: boolean; text: string } | undefined>();
   const today = isoDate();
   // 화면을 오래 열어 두어도 고를 수 있는 시각이 지금에 맞게(1분마다 다시 그림, R11F-9). 시험 날이 오늘일 때만

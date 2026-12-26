@@ -50,7 +50,7 @@ export interface INotifyResult {
 }
 
 /** 보내지 못한 분께만 다시 보내기 단추. 이미 받았을 수 있는 분이 있으면 한 번 더 묻는다 */
-export function RetryFailed(props: { sent: INotifyResult; onDone: (r: INotifyResult) => void }): React.ReactElement {
+export function RetryFailed(props: { sent: INotifyResult; onDone: (r: INotifyResult) => void; /** 보내는 중(창을 닫지 못하게) */ onBusy: (b: boolean) => void }): React.ReactElement {
   const { sent } = props;
   const [busy, setBusy] = React.useState(false);
   const [armed, setArmed] = React.useState(false);
@@ -63,11 +63,13 @@ export function RetryFailed(props: { sent: INotifyResult; onDone: (r: INotifyRes
       return;
     }
     setBusy(true);
+    props.onBusy(true);
     try {
       const r = await sent.retry!();
       props.onDone({ ...r, ok: sent.ok + r.ok });
     } finally {
       setBusy(false);
+      props.onBusy(false);
       setArmed(false);
     }
   };
@@ -152,6 +154,7 @@ export function MeetingSheet(props: IProps): React.ReactElement {
   const [result, setResult] = React.useState<{ joinUrl?: string; webLink?: string; sent?: INotifyResult; notifyErr?: string }>();
   // 모임을 만들고 알리는 동안 창을 닫으면 일부만 알림이 가니 한 번 묻는다(M-29)
   useLeaveWarning(phase === 'saving');
+  const [retrying, setRetrying] = React.useState(false);
 
   // 부모가 다시 그려질 때마다 새 배열이 와도 같은 사람이면 다시 읽지 않는다
   const who = attendees.map((t) => `${t.name}|${t.email.toLowerCase()}|${(t.upn || '').toLowerCase()}`).join(',');
@@ -326,7 +329,7 @@ export function MeetingSheet(props: IProps): React.ReactElement {
   const [close, closeEl] = useSheetClose(typed, props.onClose);
   const footer =
     phase === 'done' ? (
-      <PrimaryButton text="닫기" onClick={props.onClose} />
+      <PrimaryButton text="닫기" disabled={retrying} onClick={props.onClose} />
     ) : (
       <>
         <PrimaryButton text={phase === 'saving' ? '만드는 중...' : '📅 모임 만들기'} disabled={!!problem || phase !== 'edit'} onClick={() => create()} />
@@ -335,7 +338,7 @@ export function MeetingSheet(props: IProps): React.ReactElement {
     );
 
   return (
-    <Sheet title="📅 모임 예약" onClose={close} busy={phase === 'saving'} width={760} footer={footer}>
+    <Sheet title="📅 모임 예약" onClose={close} busy={phase === 'saving' || retrying} width={760} footer={footer}>
       {phase === 'done' && result ? (
         <div>
           <MessageBar messageBarType={(result.sent && result.sent.fail.length) || result.notifyErr ? MessageBarType.warning : MessageBarType.success} isMultiline>
@@ -345,7 +348,7 @@ export function MeetingSheet(props: IProps): React.ReactElement {
             {result.sent && result.sent.fail.length > 0 && ` 채팅을 못 보낸 분: ${result.sent.fail.join(', ')}`}
             {result.notifyErr && ` 다만 채팅 알림은 보내지 못했습니다: ${result.notifyErr} 모임을 다시 만들지 말고, 필요하면 채팅으로 따로 알려 주세요.`}
           </MessageBar>
-          {result.sent && <RetryFailed sent={result.sent} onDone={(sent) => setResult((x) => (x ? { ...x, sent } : x))} />}
+          {result.sent && <RetryFailed sent={result.sent} onDone={(sent) => setResult((x) => (x ? { ...x, sent } : x))} onBusy={setRetrying} />}
           <p>
             {result.joinUrl && (
               <ExternalFluentLink href={result.joinUrl}>

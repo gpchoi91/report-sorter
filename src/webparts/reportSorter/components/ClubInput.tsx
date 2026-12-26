@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { ChoiceGroup, DefaultButton, Dropdown, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
+import { useLeaveGuard } from './useLeaveGuard';
 import { Graph, friendlyError } from '../services/graph';
 import { FILE_LABEL, IAppData } from '../services/config';
 import { currentSchoolYear } from '../services/classify';
@@ -126,6 +127,7 @@ export function ClubEditBox(p: { graph: Graph; app: IAppData; students: { id: st
   const [value, setValue] = React.useState('');
   const [preview, setPreview] = React.useState<({ sig: string; changes: IClubEditChange[]; newClubs: string[] } & IClubSave) | undefined>();
   const [busy, setBusy] = React.useState(false);
+  useLeaveGuard(busy);
   const [ask, setAsk] = React.useState(false);
   const [bar, setBar] = React.useState<{ tone: 'success' | 'warning' | 'error'; text: string } | undefined>();
   const want = cleanClubs([value]);

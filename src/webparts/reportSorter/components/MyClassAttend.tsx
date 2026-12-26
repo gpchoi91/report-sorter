@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { MessageBar, MessageBarType, Spinner, SpinnerSize } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
+import { useStay } from './useStay';
 import { friendlyError } from '../services/graph';
 import { audit } from '../services/audit';
 import { fitEnd, isoDate } from '../services/dates';
@@ -41,7 +42,7 @@ import { useConfirm } from './Confirm';
 import { Segment } from './LookupView';
 import { MyClassNotify } from './MyClassNotify';
 import { SealBox, useSeal } from './Seal';
-import { useLeaveGuard, useStayGate } from './useLeaveGuard';
+import { useLeaveGuard } from './useLeaveGuard';
 import type { IMyClassCtx } from './MyClassView';
 
 type View = 'form' | 'log' | 'notify';
@@ -139,8 +140,9 @@ export function MyClassAttend({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
   const doc = docOf(a.code);
   const st = ctx.students.filter((s) => s.id === a.id && s.name === a.name)[0];
   const numOf = (x: IAttend): number => Number(x.id.slice(-2)) || 0;
-  useStayGate('attend', busy ? 'busy' : dirty ? 'dirty' : undefined);
-  useLeaveGuard(!!busy || dirty);
+  useLeaveGuard(busy ? 'busy' : dirty && 'dirty', 'attend');
+  // 적던 서류는 이 화면이 들고 있어 갈래를 오가도 남는다. 알리는 중·기록을 고치는 중이면 결과를 볼 수 있게 기다린다
+  const [stay, stayEl] = useStay(['attend']);
   React.useEffect(() => {
     ctx.needTeachers();
   }, []);
@@ -340,8 +342,9 @@ export function MyClassAttend({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
   return (
     <>
       {askEl}
+      {stayEl}
       <div className={styles.attTop}>
-        <Segment items={VIEWS} value={view} onChange={setView} />
+        <Segment items={VIEWS} value={view} onChange={(v) => stay(() => setView(v))} />
         <div className={styles.attBlank}>
           <span className={styles.muted}>빈 양식 받기(학생이 직접 쓰는 서류)</span>
           {BLANK_FORMS.map((f) => (
@@ -632,7 +635,7 @@ function AttendLog(p: {
       setBusy(undefined);
     }
   };
-  useStayGate('attendLog', busy ? 'busy' : undefined);
+  useLeaveGuard(!!busy, 'attendLog');
   if (!ctx.detail && !ctx.detailErr) return <Spinner size={SpinnerSize.medium} label="기록을 불러오는 중..." />;
   if (!ctx.detail || ctx.detail.state !== 'ok')
     return (

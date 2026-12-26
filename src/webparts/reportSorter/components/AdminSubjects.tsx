@@ -2,6 +2,7 @@ import * as React from 'react';
 import { homonymKnown } from '../services/names';
 import { DefaultButton, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
+import { useLeaveGuard } from './useLeaveGuard';
 import { SlideTabs } from './SlideTabs';
 import { reorder, useDragSort } from './DragSort';
 import { DEFAULT_CONFIG, IAppConfig, IAppData, IAppSettings, IDeptSetting, IPerson, ISubjectSetting, saveSettingsAs } from '../services/config';
@@ -74,6 +75,7 @@ function SubjectEditor(props: IProps): React.ReactElement {
   const [loadMsg, setLoadMsg] = React.useState<string>();
   const [pick, setPick] = React.useState<{ g: number; c: number }>();
   const [busy, setBusy] = React.useState(false);
+  useLeaveGuard(busy);
   const [msg, setMsg] = React.useState<{ ok: boolean; text: string }>();
   const [dirty, setDirty] = React.useState(false);
   const [ask, confirmEl] = useConfirm();
@@ -291,6 +293,7 @@ function DeptEditor(props: IProps): React.ReactElement {
   const [teachers, setTeachers] = React.useState<ITeacher[]>();
   const [pick, setPick] = React.useState<number>();
   const [busy, setBusy] = React.useState(false);
+  useLeaveGuard(busy);
   const [msg, setMsg] = React.useState<{ ok: boolean; text: string }>();
   const [dirty, setDirty] = React.useState(false);
   const [ask, confirmEl] = useConfirm();

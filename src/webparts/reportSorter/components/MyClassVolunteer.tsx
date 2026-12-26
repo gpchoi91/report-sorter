@@ -42,7 +42,7 @@ import { useVolunteer, IVolCtx } from './useVolunteer';
 import { IVolDone, VolDoneBar, VolunteerForm } from './VolunteerForm';
 import { ExternalLink } from './ExternalLink';
 import { copyText, useConfirm } from './Confirm';
-import { askStay } from './useLeaveGuard';
+import { askStay, useLeaveGuard } from './useLeaveGuard';
 import { SealBox, useSeal } from './Seal';
 import { mySealFor } from '../services/sealStore';
 import { attendOpen } from '../services/attend';
@@ -219,11 +219,13 @@ interface IPart {
 function Acts({ p, only, orphans, onDone }: { p: IPart; only?: VolState; orphans: ReturnType<typeof orphanPuts>; onDone: (r: IVolDone | undefined) => void }): React.ReactElement {
   const [open, setOpen] = React.useState<string | undefined>();
   const [busy, setBusy] = React.useState(false);
+  useLeaveGuard(busy, 'volActs');
   const [err, setErr] = React.useState<string | undefined>();
   const { v, cls, roster } = p;
   const [ask, askEl] = useConfirm();
   const pickOpen = async (id: string): Promise<void> => {
-    if (await askStay(ask)) setOpen(open === id ? undefined : id);
+    // 넣음 표시를 적는 중이어도 이 화면의 결과는 남는다
+    if (await askStay(ask, undefined, ['volActs'])) setOpen(open === id ? undefined : id);
   };
   /** 넣음 표시를 바꾸고, 반 폴더 엑셀의 '넣은 날'도 뒤이어 고친다 */
   const change = async (fn: (put: IClassVol['put']) => IClassVol['put'], what: string, count: number, name: string): Promise<boolean> => {
@@ -583,6 +585,7 @@ function Differ({ vol, v, cls }: { vol: IVol; v: IVolCtx; cls: string }): React.
   const [open, setOpen] = React.useState(false);
   const [text, setText] = React.useState('');
   const [busy, setBusy] = React.useState(false);
+  useLeaveGuard(busy);
   const [msg, setMsg] = React.useState<{ ok: boolean; t: string } | undefined>();
   const send = async (): Promise<void> => {
     setBusy(true);
@@ -700,6 +703,7 @@ function SingleSheet({ p, onClose, onDone }: { p: IPart; onClose: () => void; on
   const [h, setH] = React.useState('');
   const [already, setAlready] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
+  useLeaveGuard(busy);
   const [err, setErr] = React.useState<string | undefined>();
   const set = (o: Partial<IVol>): void => setD((x) => ({ ...x, ...o }));
   const miss = missingOf({ ...d, name: d.name || d.what });

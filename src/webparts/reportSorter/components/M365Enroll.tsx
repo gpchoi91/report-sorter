@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { Checkbox, ChoiceGroup, DefaultButton, Dropdown, MessageBar, MessageBarType, PrimaryButton, ProgressIndicator, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
+import { useLeaveGuard } from './useLeaveGuard';
 import { Graph, friendlyError } from '../services/graph';
 import { IAppData } from '../services/config';
 import { audit } from '../services/audit';
@@ -634,6 +635,7 @@ export function EnrollTab(p: IProps): React.ReactElement {
 
   // '이미 처리함' 표시하기·지우기
   const [markBusy, setMarkBusy] = React.useState<string | undefined>();
+  useLeaveGuard(!!busy || pwSaving || !!markBusy);
   const toggleMark = async (x: IListRow, on: boolean, memo = ''): Promise<void> => {
     if (!x.markKey || markBusy) return;
     setMarkBusy(x.key);

@@ -10,7 +10,7 @@ import { ITellResult, canEditVol } from '../services/volunteerStore';
 import { FeatureIntro, FeaturePivot, FeatureTitle, Guide, useFirstTab } from './Guide';
 import { ExternalLink } from './ExternalLink';
 import { useConfirm } from './Confirm';
-import { askStay, useLeaveGuard, useStayGate } from './useLeaveGuard';
+import { askStay, useLeaveGuard } from './useLeaveGuard';
 import { IVolCtx, useVolunteer } from './useVolunteer';
 import { isoDate } from '../services/dates';
 import { IVolDone, VolDoneBar, VolunteerForm, unsavedText } from './VolunteerForm';
@@ -59,7 +59,7 @@ export function VolunteerView(props: IProps): React.ReactElement {
       <FeatureTitle feature="volunteer" icon="🤝" name="봉사활동 기록하기" />
       <FeatureIntro feature="volunteer" />
       <Guide id="volunteer" />
-      <FeaturePivot feature="volunteer" selected={tab} onSelect={(k) => setTab(k as Tab)} suffix={{ mine: mine.length ? ` (${mine.length})` : '' }} icons={{ new: 'Edit', mine: 'FolderOpen' }} headersOnly />
+      <FeaturePivot feature="volunteer" selected={tab} onSelect={(k) => setTab(k as Tab)} keeps="all" suffix={{ mine: mine.length ? ` (${mine.length})` : '' }} icons={{ new: 'Edit', mine: 'FolderOpen' }} headersOnly />
       <div style={{ marginTop: 12 }}>
         {done && <VolDoneBar r={done} onClose={() => setDone(undefined)} />}
         {err && (
@@ -109,8 +109,7 @@ function MyVols(p: { v: IVolCtx; vols: IVol[]; mine: IVol[]; onChange: (x: IVol)
   const [ask, askEl] = useConfirm();
   const [busy, setBusy] = React.useState<{ id: string; text: string } | undefined>();
   const [err, setErr] = React.useState<string | undefined>();
-  useLeaveGuard(!!busy);
-  useStayGate('list', busy ? 'busy' : undefined);
+  useLeaveGuard(!!busy, 'list');
   /** 펼친 폼이 저장하거나 보내는 중 */
   const [saving, setSaving] = React.useState(false);
   const off = !!busy || saving;

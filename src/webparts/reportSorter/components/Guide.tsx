@@ -2,6 +2,8 @@ import * as React from 'react';
 import { Link, Pivot, PivotItem } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { useTabSlide } from './SlideTabs';
+import { useStay } from './useStay';
+import { Keeps } from './useLeaveGuard';
 import { tileVars } from './tint';
 import { userGet, userSet } from '../services/store';
 import { tabAfterCheck } from '../services/access';
@@ -164,7 +166,10 @@ export function useFirstTabAfterCheck(first: string, pending: boolean, tab: stri
   };
 }
 
-/** 기능 안 탭 줄. 이름·순서는 관리자가 ⚙️ 관리 › 설명 고치기에서 바꾼다 */
+/**
+ * 기능 안 탭 줄. 이름·순서는 관리자가 ⚙️ 관리 › 설명 고치기에서 바꾼다.
+ * 보내거나 저장하는 중이면 탭을 옮기지 않고 기다리게, 적던 내용이 있으면 묻고 옮긴다(확인창도 여기서 그림).
+ */
 export function FeaturePivot(p: {
   feature: string;
   selected: string;
@@ -176,7 +181,10 @@ export function FeaturePivot(p: {
   icons?: { [key: string]: string };
   counts?: { [key: string]: number | undefined };
   headersOnly?: boolean;
+  /** 탭을 옮겨도 화면이 남아 결과가 사라지지 않는 문 이름(useLeaveGuard의 key, 모두면 'all'): 묻지 않고 옮긴다 */
+  keeps?: Keeps;
 }): React.ReactElement {
+  const [stay, stayEl] = useStay(p.keeps);
   const ctx = React.useContext(GuideContext);
   const tabs = featureTabs(p.feature, ctx.texts).filter((t) => !p.show || p.show[t.key] !== false);
   const box = React.useRef<HTMLDivElement>(null);
@@ -186,7 +194,11 @@ export function FeaturePivot(p: {
     <div ref={box} className={fade || undefined}>
       <Pivot
         selectedKey={p.selected}
-        onLinkClick={(i) => i && p.onSelect(String(i.props.itemKey))}
+        onLinkClick={(i) => {
+          const k = i && String(i.props.itemKey);
+          if (k === p.selected) p.onSelect(k);
+          else if (k) stay(() => p.onSelect(k));
+        }}
         headersOnly={p.headersOnly}
       >
         {tabs.map((t) => (
@@ -199,6 +211,7 @@ export function FeaturePivot(p: {
           />
         ))}
       </Pivot>
+      {stayEl}
     </div>
   );
 }

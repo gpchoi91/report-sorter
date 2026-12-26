@@ -11,7 +11,7 @@ import { IMyGrant, PW_AUDIT_ACTION, auditDetail, classesText, clsKey, isoDay, no
 import { loadMyGrants } from '../services/pwGrantStore';
 import { exportClasses } from '../services/studentExport';
 import { useConfirm } from './Confirm';
-import { useLeaveGuard, useStayGate } from './useLeaveGuard';
+import { useLeaveGuard } from './useLeaveGuard';
 import { ExternalFluentLink } from './ExternalLink';
 
 /** 지금 내가 받은 권한(화면을 열 때 한 번 읽음). 닫힌 기능이면 파일도 읽지 않는다 */
@@ -77,8 +77,7 @@ export function LookupPassword(props: { graph: Graph; data: IAppData; grants: IM
   const [err, setErr] = React.useState<string | undefined>();
   const [results, setResults] = React.useState<IResetResult[] | undefined>();
   const [ask, askEl] = useConfirm();
-  useLeaveGuard(!!busy);
-  useStayGate('lookupPassword', busy ? 'busy' : undefined);
+  useLeaveGuard(!!busy, 'lookupPassword');
   const lock = React.useRef(false);
 
   const q = query.replace(/\s/g, '');

@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { Checkbox, DefaultButton, Link, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
+import { useLeaveGuard } from './useLeaveGuard';
 import { APP_ROOT_FOLDER, DATA_FOLDER, IAppConfig, IAppData } from '../services/config';
 import { Graph, friendlyError } from '../services/graph';
 import { readText, writeJson, IStoreLocation } from '../services/store';
@@ -92,6 +93,7 @@ export function AdminYearChecklist(props: IProps): React.ReactElement {
   const [broken, setBroken] = React.useState(false);
   const [loadErr, setLoadErr] = React.useState<string | undefined>();
   const [busy, setBusy] = React.useState<string | undefined>();
+  useLeaveGuard(!!busy);
   const [msg, setMsg] = React.useState<{ ok: boolean; text: string } | undefined>();
   const [noteEdit, setNoteEdit] = React.useState<{ id: string; text: string } | undefined>();
   const [docBusy, setDocBusy] = React.useState(false);

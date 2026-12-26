@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { ITextFieldStyleProps, ITextFieldStyles, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField, Link } from '@fluentui/react';
 import { AppComboBox } from './Combo';
+import { useStay } from './useStay';
 import { ACCOUNT_SEP, BLANK_CELL, PHOTO_HEAD, msCopyDone, senCopy } from '../services/accountCells';
 import { GroupChatButtons, GroupChatNote, TeamAddButton } from './CourseTeamTools';
 import { noStudentTeamIds } from '../services/teamMembers';
@@ -79,7 +80,7 @@ import { MyClassVolunteer } from './MyClassVolunteer';
 import { MyClassPassword } from './MyClassPassword';
 import { MyClassSeating } from './MyClassSeating';
 import { MyClassDirect } from './MyClassDirect';
-import { askStay, useLeaveGuard, useStayGate } from './useLeaveGuard';
+import { useLeaveGuard } from './useLeaveGuard';
 import { ISubOpen, ISubState, SubAdminNote, SubPaused } from './SubFeature';
 import { saveBlob } from '../services/download';
 import { sameStudentName } from '../services/studentName';
@@ -235,10 +236,7 @@ export function MyClassView(props: IMyClassProps): React.ReactElement {
     volMoved.current = volN;
     setTab('volunteer');
   }, [toVol, show.volunteer, volN]);
-  const [askTab, askTabEl] = useConfirm();
-  const leaveTab = async (f: () => void): Promise<void> => {
-    if (await askStay(askTab)) f();
-  };
+  const [stay, stayEl] = useStay();
   const myName = shortName(data.me.displayName);
 
   // 동아리 편성(모든 선생님 읽기)
@@ -445,15 +443,15 @@ export function MyClassView(props: IMyClassProps): React.ReactElement {
       {classes.length > 1 && hr && (
         <div className={styles.row} style={{ alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 8 }}>
           <span className={styles.muted}>담임인 반이 {classes.length}개입니다. 볼 반:</span>
-          <Segment items={classes.map((h) => ({ key: classKey(h.grade, h.cls), text: `${h.grade}학년 ${h.cls}반` }))} value={classKey(hr.grade, hr.cls)} onChange={(k) => leaveTab(() => setPicked(k))} />
+          <Segment items={classes.map((h) => ({ key: classKey(h.grade, h.cls), text: `${h.grade}학년 ${h.cls}반` }))} value={classKey(hr.grade, hr.cls)} onChange={(k) => stay(() => setPicked(k))} />
         </div>
       )}
-      {askTabEl}
+      {stayEl}
       {hr && (
       <FeaturePivot
         feature="myclass"
         selected={tab}
-        onSelect={(k) => leaveTab(() => pickTab(k))}
+        onSelect={pickTab}
         show={show}
         icons={{ timetable: 'Calendar', students: 'People', seats: 'GridViewMedium', reports: 'FolderList', volunteer: 'Heart', teachers: 'Education', notify: 'Ringer', asks: 'CheckList', password: 'Permissions', chat: 'Chat' }}
       />
@@ -1050,6 +1048,7 @@ function AddStudent(props: { ctx: IMyClassCtx; onClose: () => void; onSaved: (ms
   const [name, setName] = React.useState('');
   const [email, setEmail] = React.useState('');
   const [busy, setBusy] = React.useState(false);
+  useLeaveGuard(busy);
   const [err, setErr] = React.useState<string | undefined>();
   /** '파일 다시 읽기' 뒤 안내(R10X-5) */
   const [okNote, setOkNote] = React.useState<string | undefined>();
@@ -1166,6 +1165,7 @@ export function EditStudent(props: {
   const [note, setNote] = React.useState(s.note || '');
   const [mark, setMark] = React.useState<string>(s.mark || '');
   const [busy, setBusy] = React.useState(false);
+  useLeaveGuard(busy);
   const [err, setErr] = React.useState<string | undefined>();
   /** '파일 다시 읽기' 뒤 안내(R10X-5) */
   const [okNote, setOkNote] = React.useState<string | undefined>();
@@ -1354,6 +1354,7 @@ function CounselSheet(props: { ctx: IMyClassCtx; s: IClassStudent; renamedFrom?:
   const [kind, setKind] = React.useState(COUNSEL_KINDS[0]);
   const [text, setText] = React.useState('');
   const [busy, setBusy] = React.useState(false);
+  useLeaveGuard(busy);
   // 단추를 빨리 두 번 눌러도(화면이 busy로 다시 그려지기 전) 저장이 겹치지 않게
   const busyRef = React.useRef(false);
   const [err, setErr] = React.useState<string | undefined>();
@@ -1624,9 +1625,10 @@ function ChatTab({ ctx }: { ctx: IMyClassCtx }): React.ReactElement {
   const [busy, setBusy] = React.useState<string | undefined>();
   const [result, setResult] = React.useState<{ type: MessageBarType; text: string } | undefined>();
   // 보내는 동안 창을 닫으려 하면 한 번 묻는다(C-8)
-  useLeaveGuard(!!busy);
-  useStayGate('classChat', busy ? 'busy' : undefined);
+  useLeaveGuard(!!busy, 'classChat');
   const [ask, askEl] = useConfirm();
+  // 보내는 중에 받는 분 종류를 바꾸면 못 보낸 분 안내가, 1:1 대화를 떠나면 쓰던 글이 사라진다
+  const [stay, stayEl] = useStay();
   React.useEffect(() => {
     ctx.needTeachers();
   }, []);
@@ -1707,6 +1709,7 @@ function ChatTab({ ctx }: { ctx: IMyClassCtx }): React.ReactElement {
   return (
     <>
       {askEl}
+      {stayEl}
       <div className={styles.filterRow}>
         <Segment<'teacher' | 'student' | 'direct'>
           items={[
@@ -1715,10 +1718,12 @@ function ChatTab({ ctx }: { ctx: IMyClassCtx }): React.ReactElement {
             { key: 'direct', text: '💬 학생과 1:1 대화' }
           ]}
           value={target}
-          onChange={(v) => {
-            setTarget(v);
-            setResult(undefined);
-          }}
+          onChange={(v) =>
+            stay(() => {
+              setTarget(v);
+              setResult(undefined);
+            })
+          }
         />
       </div>
       {target === 'direct' ? (

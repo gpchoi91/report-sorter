@@ -302,6 +302,34 @@ describe('관리자 화면', () => {
       spy.mockRestore();
     }
   });
+  it("R2F-5 '수업·분반 조회'가 닫혀 있으면 알리고, 권한은 주되 채팅은 보내지 않음", async () => {
+    setAppEnv('production');
+    const spy = jest.spyOn(store, 'giveGrant').mockResolvedValue({ ok: true, saved: true, text: '1분께 권한을 줬습니다.' });
+    const showWith = async (mode: string): Promise<void> => {
+      const d = dataOf('adm@school.kr', '관리');
+      const settings = { ...d.settings, features: { lookup: { mode } } } as unknown as IAppData['settings'];
+      await act(async () => root.render(<AdminPwGrants key={mode} graph={fake.graph()} data={{ ...d, settings }} config={config} appName="앱" />));
+      await wait();
+    };
+    const give = async (): Promise<void> => {
+      await make();
+      if (/한 시간도/.test(text())) await click('이틀');
+      await click('🔑 권한 주기');
+      await until(() => /권한을 줬습니다/.test(text()), '줌');
+    };
+    try {
+      await showWith('admin');
+      expect(text()).toContain("'수업·분반 조회'가 닫혀 있어 권한을 받은 선생님이 비밀번호를 바꿀 수 없습니다");
+      await give();
+      expect(fake.chats).toEqual([]);
+      await showWith('all');
+      expect(text()).not.toContain('닫혀 있어');
+      await give();
+      expect(fake.chats.length).toBe(1);
+    } finally {
+      spy.mockRestore();
+    }
+  });
   it('읽지 못하면 빈 목록처럼 보이지 않음', async () => {
     fake.failRead = true;
     await show();

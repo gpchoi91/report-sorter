@@ -51,7 +51,7 @@ export function DeptSpacesTab(props: IProps): React.ReactElement {
   const [msg, setMsg] = React.useState<{ ok: boolean; text: string }>();
   const [newName, setNewName] = React.useState('');
   const [ask, confirmEl] = useConfirm();
-  useLeaveGuard(dirty);
+  useLeaveGuard(busy ? 'busy' : dirty && 'dirty');
 
   React.useEffect(() => {
     const upn = data.me.userPrincipalName || data.me.mail || '';

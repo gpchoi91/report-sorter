@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { Checkbox, ChoiceGroup, DefaultButton, IComboBoxOption, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
+import { useLeaveGuard } from './useLeaveGuard';
 import { AppComboBox } from './Combo';
 import { DetailText } from './ViewBoundary';
 import { ConfirmRun, when } from './M365Parts';
@@ -97,6 +98,7 @@ export function DeleteGroupTab(p: ITabProps): React.ReactElement {
   const [typed, setTyped] = React.useState('');
   const [ack, setAck] = React.useState(false);
   const [busy, setBusy] = React.useState<string | undefined>();
+  useLeaveGuard(!!busy);
   const [note, setNote] = React.useState<string | undefined>();
   const [result, setResult] = React.useState<ICApplyResult | undefined>();
   /** 메일 그룹 지우기: 확인한 뒤 실행기 상자(고정) */

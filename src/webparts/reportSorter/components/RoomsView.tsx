@@ -14,6 +14,7 @@ import {
   TextField
 } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
+import { useLeaveGuard } from './useLeaveGuard';
 import { reorder, useDragSort } from './DragSort';
 import { IAppConfig, IAppData, IAppSettings, isAdmin, peekSettings, saveSettingsAs } from '../services/config';
 import { Graph, friendlyError } from '../services/graph';
@@ -171,9 +172,13 @@ function BookTab(p: ITabProps & { admin: boolean }): React.ReactElement {
 
   /** 관리자가 남의 예약을 취소할 때: 사유(선택)를 받는 확인창 */
   const [adminAsk, setAdminAsk] = React.useState<{ date: string; period: number; b: IBooking } | undefined>();
+  /** 취소하고 예약한 선생님께 알리는 중: 탭을 옮기면 '직접 알려 주세요' 안내를 못 본다 */
+  const [cancelling, setCancelling] = React.useState(false);
+  useLeaveGuard(cancelling);
   const cancel = async (date: string, period: number, b: IBooking, reason?: string): Promise<void> => {
     const mine = isBooker(b, me);
     if (mine && !(await ask(`${room.name} ${dayLabel(date)} ${period}교시 예약을 취소할까요?`, '예약 취소하기', { cancelText: '닫기' }))) return;
+    setCancelling(true);
     try {
       // 화면에서 본 그 예약일 때만 지운다(그사이 다른 분이 새로 잡았으면 지우지 않음)
       const w = await store.cancel(room.id, date, period, { byEmail: b.byEmail, at: b.at, byId: b.byId });
@@ -212,6 +217,8 @@ function BookTab(p: ITabProps & { admin: boolean }): React.ReactElement {
       }
     } catch (e) {
       setMsg({ ok: false, text: friendlyError(e) });
+    } finally {
+      setCancelling(false);
     }
   };
 
@@ -525,7 +532,7 @@ function BookDialog(
             disabled={busy || !slotsOf().length || clashes === undefined || clashes.length > 0 || (notify.on && !notify.ids.length)}
             onClick={go}
           />
-          <DefaultButton text="닫기" onClick={p.onDismiss} />
+          <DefaultButton text="닫기" disabled={busy} onClick={p.onDismiss} />
         </>
       }
     >
@@ -767,6 +774,7 @@ function SetupTab(p: IProps): React.ReactElement {
     return out.length ? out : undefined;
   };
   const [busy, setBusy] = React.useState(false);
+  useLeaveGuard(busy);
   const [msg, setMsg] = React.useState<IBarMsg | undefined>();
   const [ask, askEl] = useConfirm();
   const store = React.useMemo(() => new RoomStore(p.graph, p.data.settingsLoc), [p.graph, p.data.settingsLoc]);

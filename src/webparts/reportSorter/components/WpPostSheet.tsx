@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { MessageBar, MessageBarType, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
+import { useLeaveGuard } from './useLeaveGuard';
 import { Graph, friendlyError, isStatus, silentScopes } from '../services/graph';
 import { IAppData, IAppSettings, saveSettingsAs } from '../services/config';
 import { safeUrl } from '../services/safeUrl';
@@ -52,6 +53,7 @@ export function PostSheet(
   const [image, setImage] = React.useState<(IBannerImage & { dataUrl: string; name: string }) | undefined>();
   const [over, setOver] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
+  useLeaveGuard(busy);
   /** 결과 막대: ok = 올렸음(초록), warn = 고칠 것 안내(노랑), err = 못 올림(빨강, admin = 관리자용 자세히). 진행 중은 progress(돌림표, R2U-16) */
   const [msg, setMsg] = React.useState<{ level: 'ok' | 'warn' | 'err'; text: string; admin?: string } | undefined>();
   const [progress, setProgress] = React.useState<string | undefined>();

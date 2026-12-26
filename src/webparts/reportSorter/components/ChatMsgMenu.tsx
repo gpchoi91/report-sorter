@@ -2,6 +2,7 @@ import * as React from 'react';
 import { safeUrl } from '../services/safeUrl';
 import { Checkbox, PrimaryButton, DefaultButton, TextField, MessageBar, MessageBarType } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
+import { useLeaveGuard } from './useLeaveGuard';
 import { Sheet } from './Sheet';
 import { friendlyError } from '../services/graph';
 import { ITeacher } from '../services/teachers';
@@ -93,6 +94,7 @@ export function ForwardSheet(props: {
   const [picked, setPicked] = React.useState<ITeacher[]>([]);
   const [note, setNote] = React.useState('');
   const [step, setStep] = React.useState<string>();
+  useLeaveGuard(!!step, 'sending');
   const [done, setDone] = React.useState<{ ok: number; fail: string[] }>();
   const [err, setErr] = React.useState<string>();
   const term = q.trim().toLowerCase();

@@ -22,6 +22,7 @@ import {
   TextField
 } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
+import { useStay } from './useStay';
 import { reorder, useDragSort } from './DragSort';
 import { AppComboBox } from './Combo';
 import { CountPanel, Draft, KindTeachersButton, OffDayCell, PlanExcelTools, useNeisEvents, useNeisOff } from './DutyPlanTools';
@@ -115,7 +116,7 @@ import { ManagerPicker } from './ManagerPicker';
 import { Segment } from './LookupView';
 import { FeatureIntro, FeaturePivot, Guide, useFirstTab, useFirstTabAfterCheck, FeatureTitle } from './Guide';
 import { useConfirm } from './Confirm';
-import { useLeaveGuard } from './useLeaveGuard';
+import { useCloseGuard, useLeaveGuard } from './useLeaveGuard';
 
 interface IProps {
   data: IAppData;
@@ -532,6 +533,7 @@ export function DutyView(props: IProps): React.ReactElement {
         selected={tab}
         onSelect={(k) => pickTab(k)}
         show={{ requests: myKinds.length > 0, plan: myKinds.length > 0, notice: myKinds.length > 0 }}
+        keeps={['dutyPlan']}
         counts={{ requests: pending.length || undefined }}
         headersOnly
       />
@@ -1499,6 +1501,7 @@ function AutoAcceptToggle(p: { ctx: ICtx; kind: IDutyKind }): React.ReactElement
   const { ctx, kind } = p;
   const on = autoAcceptOn(ctx.data.settings, kind.key);
   const [busy, setBusy] = React.useState(false);
+  useLeaveGuard(busy);
   const [err, setErr] = React.useState<string | undefined>();
   const save = async (v: boolean): Promise<void> => {
     setBusy(true);
@@ -1756,6 +1759,7 @@ function SlotEditor(p: { ctx: ICtx; kind: IDutyKind; onSaved: (renamed: ISlotRen
   const init = (): { name: string; desc: string; orig?: string }[] => saved.map((s) => ({ name: s.name, desc: s.desc || '', orig: s.name }));
   const [rows, setRows] = React.useState(init);
   const [busy, setBusy] = React.useState(false);
+  useLeaveGuard(busy, 'dutyPlan');
   const [msg, setMsg] = React.useState<{ level: 'ok' | 'warn' | 'err'; text: string } | undefined>();
   React.useEffect(() => setRows(init()), [kind.key, ctx.data.settings.duty]);
   const dirty = JSON.stringify(rows.map((r) => [r.name.trim(), r.desc.trim()])) !== JSON.stringify(saved.map((s) => [s.name, s.desc || '']));
@@ -2261,7 +2265,10 @@ function PlanTab(ctx: ICtx): React.ReactElement {
     }
   };
   // 저장하지 않은 칸이 있으면 창을 닫거나 새로 고칠 때 한 번 묻는다(D-26)
-  useLeaveGuard(nChanged > 0 || busy);
+  // 적던 칸은 앱 안에서 옮겨도 남아 있다(아래 keepPlanDraft)
+  useCloseGuard(nChanged > 0);
+  useLeaveGuard(busy, 'dutyPlan');
+  const [stay, stayEl] = useStay();
   // 앱 안에서 다른 기능·처음 화면으로 나가도 저장하지 않은 칸이 사라지지 않게 창 안에 적어 둔다(돌아오면 다시 불러옴)
   const changesKey = JSON.stringify(changes);
   React.useEffect(() => keepPlanDraft(draftStore(), draftKey, kind.key, month, changes, cur), [changesKey, kind.key, month, draftKey]);
@@ -2269,6 +2276,7 @@ function PlanTab(ctx: ICtx): React.ReactElement {
   return (
     <div>
       {askEl}
+      {stayEl}
       <datalist id="duty-names">
         <option value={NO_DUTY} />
         {known.map((n) => (
@@ -2277,12 +2285,12 @@ function PlanTab(ctx: ICtx): React.ReactElement {
       </datalist>
       {myKinds.length > 1 && (
         <div className={styles.filterRow}>
-          <Segment items={myKinds.map((k) => ({ key: k.key, text: `${k.icon} ${k.name}` }))} value={kindKey} onChange={(v) => switchTo(() => setKindKey(v))} />
+          <Segment items={myKinds.map((k) => ({ key: k.key, text: `${k.icon} ${k.name}` }))} value={kindKey} onChange={(v) => stay(() => switchTo(() => setKindKey(v)))} />
         </div>
       )}
       <SlotEditor ctx={ctx} kind={kind} onSaved={(renamed, list) => setDraft((x) => draftAfterSlots(x, kind.key, renamed, list))} />
       <div className={styles.filterRow}>
-        <MonthNav month={month} onChange={(m) => switchTo(() => setMonth(m))} />
+        <MonthNav month={month} onChange={(m) => stay(() => switchTo(() => setMonth(m)))} />
       </div>
       {msg && (
         <MessageBar messageBarType={barType(msg)} onDismiss={() => setMsg(undefined)} isMultiline>
@@ -2519,6 +2527,8 @@ const RECANCEL_NOTE = "당번표를 다시 저장하거나 '예약하기'를 누
 function NoticeTab(ctx: ICtx): React.ReactElement {
   const { book, myKinds, data, graph } = ctx;
   const [ask, askEl] = useConfirm();
+  // 보내거나 예약하는 중에 지도를 바꾸면 결과가 다른 지도에 붙는다
+  const [stay, stayEl] = useStay(['dutyPlan']);
   const [kindKey, setKindKey] = React.useState(myKinds[0].key);
   const kind = myKinds.find((k) => k.key === kindKey) || myKinds[0];
   const slots = ctx.slots(kind);
@@ -2550,6 +2560,7 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
   const [cc, setCc] = React.useState<boolean>(remindSaved.cc);
   const [off, setOff] = React.useState<string[]>([]);
   const [busy, setBusy] = React.useState(false);
+  useLeaveGuard(busy);
   /** '예약하기'를 누른 뒤 확인 창 전에 걸린 알림을 읽는 중(아직 예약하지 않음, R3U-16) */
   const [checking, setChecking] = React.useState(false);
   const [result, setResult] = React.useState<BarMsg | undefined>();
@@ -3001,9 +3012,10 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
   return (
     <div>
       {askEl}
+      {stayEl}
       <div className={styles.filterRow}>
         {myKinds.length > 1 && (
-          <Segment items={myKinds.map((k) => ({ key: k.key, text: `${k.icon} ${k.short}` }))} value={kindKey} onChange={setKindKey} />
+          <Segment items={myKinds.map((k) => ({ key: k.key, text: `${k.icon} ${k.short}` }))} value={kindKey} onChange={(k) => stay(() => setKindKey(k))} />
         )}
         <span className={styles.ccDate}>
           <input
