@@ -306,7 +306,7 @@ export const rowText = (r: ITtRow): string => `[${r.n}] ${r.cells.length === 1 &
 const firstCol = (rows: ITtRow[]): number => Math.min(...rows.filter((r) => r.cells.length > 1).map((r) => r.cells[0].c), 99);
 /** 머리글에서 이름이 적힌 열과 그 줄 번호(차례). 못 찾으면 맨 왼쪽 열 */
 export function nameCol(rows: ITtRow[]): { c: number; at: number } {
-  for (let i = 0; i < Math.min(rows.length, 12); i++) {
+  for (let i = 0; i < Math.min(rows.length, 60); i++) {
     const x = rows[i].cells.find((q) => rows[i].cells.length > 1 && /^(성명|이름|교사|교사명|교사성명|담당|담당교사|담당자|선생님)$/.test(q.text.replace(/\s/g, '')));
     if (x) return { c: x.c, at: i };
   }
@@ -324,7 +324,23 @@ function headFor(all: ITtRow[], from: ITtRow, head: ITtRow[]): ITtRow[] {
   }
   return head.concat(more.sort((a, b) => a.n - b.n));
 }
-const headOf = (rows: ITtRow[]): ITtRow[] => rows.slice(0, Math.min(14, Math.max(4, nameCol(rows).at + 3)));
+/** 표가 바뀌는 줄(성명·교사 칸이 있는 머리글) */
+const isHead = (r: ITtRow): boolean => r.cells.length > 1 && r.cells.some((q) => /^(성명|이름|교사|교사명|교사성명|담당교사|선생님)$/.test(q.text.replace(/\s/g, '')));
+/** 머리글 줄과 그 위의 제목(한 칸짜리 두 줄까지), 아래 두 줄 */
+const headAt = (rows: ITtRow[], at: number): ITtRow[] => {
+  let a = at;
+  while (a > 0 && at - a < 2 && rows[a - 1].cells.length === 1) a--;
+  return rows.slice(a, at + 3);
+};
+const headOf = (rows: ITtRow[]): ITtRow[] => {
+  const { at } = nameCol(rows);
+  return at < 5 ? rows.slice(0, Math.max(4, at + 3)) : headAt(rows, at);
+};
+/** 그 줄이 든 표의 머리글: 표가 여럿이면(학년마다 표 하나) 바로 위의 것 */
+const headBy = (rows: ITtRow[], n: number): ITtRow[] => {
+  const at = rows.reduce((x, r, i) => (r.n < n && isHead(r) ? i : x), -1);
+  return (at <= nameCol(rows).at ? headOf(rows) : headAt(rows, at)).filter((r) => r.n < n);
+};
 /** 자료를 덩이로 나눈다. 이름 칸이 비지 않은 줄에서만 끊어 한 선생님이 두 덩이로 갈리지 않게 */
 export function partsOf(sheets: ITtSheet[]): IPart[] {
   const out: IPart[] = [];
@@ -332,9 +348,8 @@ export function partsOf(sheets: ITtSheet[]): IPart[] {
     const name = nameCol(s.rows).c;
     let cur: ITtRow[] = [];
     let size = 0;
-    const head = headOf(s.rows);
     const push = (): void => {
-      if (cur.length) out.push({ sheet, rows: cur, head: cur[0] === s.rows[0] ? [] : headFor(s.rows, cur[0], head.filter((r) => r.n < cur[0].n)) });
+      if (cur.length) out.push({ sheet, rows: cur, head: cur[0] === s.rows[0] ? [] : headFor(s.rows, cur[0], headBy(s.rows, cur[0].n)) });
       cur = [];
       size = 0;
     };
@@ -435,7 +450,7 @@ export async function askTt(o: IAskTt): Promise<IAiRaw> {
         // 한 선생님이 갈리지 않게 이름이 적힌 줄에서 나눈다
         const near = p.rows.findIndex((r, i) => i >= half && has(r, name));
         const mid = near > 0 ? near : half;
-        const head = headFor(rows, p.rows[mid], headOf(rows).filter((r) => r.n < p.rows[mid].n));
+        const head = headFor(rows, p.rows[mid], headBy(rows, p.rows[mid].n));
         await one({ ...p, rows: p.rows.slice(0, mid) }, depth + 1);
         await one({ sheet: p.sheet, head, rows: p.rows.slice(mid) }, depth + 1);
         return;
@@ -646,7 +661,7 @@ export function buildAi(d: ITtDraft, raw: IAiRaw, sheets: ITtSheet[], answers: A
   const grades = hours.map((x) => x.g).filter((g, i, l) => l.indexOf(g) === i);
   const squash = (s: string): string => s.replace(/\s/g, '');
   // 머리글이나 제목에 '국어(4)', '3학점'처럼 시간이 적힌 표
-  const headText = sheets.map((s) => `${s.file} ${s.part} ${headOf(s.rows).map((r) => r.cells.map((c) => c.text).join(' ')).join(' ')}`);
+  const headText = sheets.map((s) => `${s.file} ${s.part} ${headOf(s.rows).concat(s.rows.filter(isHead)).map((r) => r.cells.map((c) => c.text).join(' ')).join(' ')}`);
   const inHead = (sheet: number, h: number): boolean => new RegExp(`[(\\[]\\s*${h}\\s*(?:시간|학점|단위|h)?\\s*[)\\]]|(?<!\\d)${h}\\s*(?:시간|학점|단위)`).test(headText[sheet]);
   const cols = sheets.map((s) => nameCol(s.rows));
   /** 그 줄의 이름 칸(비었으면 바로 위에 적힌 이름) */
@@ -687,16 +702,18 @@ export function buildAi(d: ITtDraft, raw: IAiRaw, sheets: ITtSheet[], answers: A
         like.blk = like.blk.concat(x.blk).sort();
       } else jobs.push({ id: newJobId(), t, sub: x.sub, g: x.g, cls: x.cls.slice(), blk: x.blk.slice(), h: x.h, ...(x.pair ? { pair: x.pair } : {}), ...(x.join ? { join: true } : {}) });
     };
+    /** 두 줄이 다른 표에 있음(선생님별 표와 반별 표를 한 파일에 함께 적은 것) */
+    const apart = (x: IHour, y: IHour): boolean => sheets[x.sheet].rows.some((r) => r.n > Math.min(x.n!, y.n!) && r.n < Math.max(x.n!, y.n!) && isHead(r));
     const clash: { [k: string]: { x: IHour; y: IHour } } = {};
     mine.forEach((x) => unitKeys(x).forEach((k) => {
       if (!seen[k]) seen[k] = x;
-      else if (seen[k].h === x.h && seen[k].sheet === x.sheet && x.n && seen[k].n && seen[k].n !== x.n) doubt(`${x.g}학년 ${x.sub}이 같은 반에 두 번 적혀 있음`);
+      else if (seen[k].h === x.h && seen[k].sheet === x.sheet && x.n && seen[k].n && seen[k].n !== x.n && !apart(x, seen[k])) doubt(`${x.g}학년 ${x.sub}${josa(x.sub, '이', '가')} 같은 반에 두 번 적혀 있음`);
       else if (seen[k].h !== x.h && !clash[`${x.g}|${x.sub}`]) clash[`${x.g}|${x.sub}`] = { x: seen[k], y: x };
     }));
     Object.keys(clash).forEach((k) => {
       const { x, y } = clash[k];
       if (x.sheet === y.sheet) {
-        doubt(`${x.g}학년 ${x.sub}이 같은 반에 두 번 적혀 있음`);
+        doubt(`${x.g}학년 ${x.sub}${josa(x.sub, '이', '가')} 같은 반에 두 번 적혀 있음`);
         return;
       }
       const id = `h|${t}|${k}`;
@@ -1101,7 +1118,8 @@ export function buildAi(d: ITtDraft, raw: IAiRaw, sheets: ITtSheet[], answers: A
           }
           const t = w.t || nameOf(f[0]);
           const bad = (why: string): void => {
-            weak.push({ g: gg, sub, t });
+            // 자료에 없는 과목 이름이면 무엇을 넘겨받는지 알 수 없어 그 학년의 빼기를 모두 멈춘다
+            weak.push({ g: gg, sub: d.jobs.some((j) => j.g === gg && j.sub === sub) ? sub : '', t });
             fail(why);
           };
           const u = unitsIn(gg, f[3], full.classes[gg]);

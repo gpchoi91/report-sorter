@@ -182,6 +182,26 @@ describe('적은 말 → 조건', () => {
     const half = { ...d, no: { 황슬기: ['2-1', '2-2', '2-3', '2-4'] } };
     expect(step(6, step(4, half)).no['황슬기'].length).toBe(4);
   });
+  it('표가 여럿이거나 앞에 긴 글이 있어도 덩이마다 제 머리글을 붙인다', () => {
+    const cells = (l: string[]): ITtSheet['rows'][0]['cells'] => l.map((text, c) => ({ c, text }));
+    const rows: ITtSheet['rows'] = [];
+    const add = (...l: string[]): void => { rows.push({ n: rows.length + 1, cells: cells(l) }); };
+    for (let i = 0; i < 14; i++) add(`운영 방침 ${i + 1}번 글입니다`);
+    [1, 2, 3].forEach((g) => {
+      add(`${g}학년`);
+      add('성명', '과목', '반', '시수');
+      for (let i = 0; i < 60; i++) add(`가나${String.fromCharCode(0xac00 + i * 28)}`, '과목이름이조금긴것', '1,2,3,4,5,6,7,8', '2');
+    });
+    const parts = partsOf([{ file: 'a.hwpx', part: '', rows }]);
+    expect(parts.length).toBeGreaterThan(2);
+    parts.filter((x) => x.rows[0].cells.length > 1).forEach((x) => {
+      const grade = rows.filter((r) => r.n < x.rows[0].n && /^[123]학년$/.test(r.cells[0].text)).pop()!.cells[0].text;
+      const head = x.head.map((r) => r.cells[0].text);
+      expect(head).toContain(grade);
+      expect(head).toContain('성명');
+      expect(head.filter((t) => /^[123]학년$/.test(t))).toEqual([grade]);
+    });
+  });
   it('순서가 달라도, 시각이나 모르는 줄이 섞여도 말없이 틀리지 않는다', () => {
     const a = put(d, '못함|구단비|수 1|x', '나옴|구단비|월·수 종일|x').no['구단비'];
     expect(a.indexOf('2-1') >= 0).toBe(true);

@@ -88,7 +88,7 @@ export async function readTtFile(file: File, onStatus: (s: string) => void = () 
     out = [{ file: file.name, part: '', rows: toRows(csvRows(text.replace(/^\ufeff/, ''), ext === 'csv' ? ',' : '\t')) }];
   } else {
     let r;
-    if (ext === 'hwp' || ext === 'hwpx') r = await readCertFile(file, () => onStatus('한글 파일을 읽는 중...'));
+    if (ext === 'hwp' || ext === 'hwpx') r = await readCertFile(file, () => onStatus('한글 파일을 읽는 중...'), true);
     else {
       const tool: ICertReaders = await loadCertReaders();
       if (!tool.readPlain) throw new CertReadError('이 화면에서는 이 파일을 읽을 수 없습니다. 엑셀로 올려 주세요.');
@@ -118,7 +118,7 @@ const nameRe = (n: string, flag: string = ''): RegExp => {
   const l = Array.from(n.replace(/\s/g, '')).map(esc);
   if (COMMON.indexOf(n) >= 0) return new RegExp(`(?<=학생\\s*)${l.join('')}|(?<![가-힣])${l.join('')}(?=\\s*학생)`, flag);
   // 세 글자부터는 앞뒤에 무엇이 붙어도 가린다. '이동수업', '정기고사' 같은 말만 빼고(잘못 가린 것은 화면에서 풀 수 있다)
-  return new RegExp(l.length > 2 ? `${l.join('\\s*')}(?!업|사)` : `${before}${l.join('')}${after}|(?<![가-힣]|[가-힣] )${l.join('\\s+')}${after}`, flag);
+  return new RegExp(l.length > 2 ? `${l.join('\\s*')}(?!(?<=수)업|(?<=고)사)` : `${before}${l.join('')}${after}|(?<![가-힣]|[가-힣] )${l.join('\\s+')}${after}`, flag);
 };
 /** 학번이 있는 줄에 홀로 적힌 이름(흔한 말과 같아도 이름이 맞다) */
 const withId = (line: string): boolean => new RegExp(ID.source).test(line) || /[1-3]-\d{1,2}-\d{1,2}/.test(line);

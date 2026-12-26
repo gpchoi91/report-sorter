@@ -106,7 +106,7 @@ function paraText(xml: string): string {
     const re = /<hp:t(?:\s[^>]*)?>([\s\S]*?)<\/hp:t>|<hp:(?:lineBreak|tab)\b[^>]*>/g;
     let m = re.exec(p);
     while (m) {
-      parts.push(m[1] === undefined ? ' ' : unesc(m[1].replace(/<[^>]+>/g, ' ')));
+      parts.push(m[1] === undefined ? ' ' : unesc(m[1].replace(/<\/?hp:markpen[^>]*>/g, '').replace(/<[^>]+>/g, ' ')));
       m = re.exec(p);
     }
     if (parts.length) out.push(parts.join(''));
@@ -134,8 +134,8 @@ function blocks(xml: string, tag: 'tbl' | 'tc'): { start: number; end: number; b
   return out;
 }
 
-/** hwpx 본문(section XML)의 표를 줄로. 표 밖의 문단은 한 칸짜리 줄로 넣는다. 칸 안에 든 표는 뒤에 따로 읽는다 */
-export function hwpxRows(xml: string): ICertRow[] {
+/** hwpx 본문(section XML)의 표를 줄로. 표 밖의 문단은 한 칸짜리 줄로 넣는다. 칸 안에 든 표는 뒤에 따로 읽는다. span = 합친 칸의 글을 그 자리마다 되풀이하고 표 이름도 읽는다(시수표) */
+export function hwpxRows(xml: string, span: boolean = false): ICertRow[] {
   const out: ICertRow[] = [];
   const text = (t: string): void => {
     paraText(t)
@@ -149,6 +149,7 @@ export function hwpxRows(xml: string): ICertRow[] {
     const inner = tb.body.slice(tb.body.indexOf('>') + 1);
     const rows: { [r: number]: ICertRow } = {};
     const nested: string[] = [];
+    if (span) text(inner.split(/<hp:tr[\s>]/)[0]);
     blocks(inner, 'tc').forEach((tc) => {
       let body = tc.body;
       blocks(body, 'tbl').forEach((n) => {
@@ -158,19 +159,22 @@ export function hwpxRows(xml: string): ICertRow[] {
       const m = /<hp:cellAddr[^>]*colAddr="(\d+)"[^>]*rowAddr="(\d+)"/.exec(body);
       if (!m) return;
       const r = Number(m[2]);
-      (rows[r] = rows[r] || []).push({ c: Number(m[1]), text: paraText(body) });
+      const over = (k: string): number => (span ? Math.min(400, Number((new RegExp(`<hp:cellSpan[^>]*${k}="(\\d+)"`).exec(body) || [])[1]) || 1) : 1);
+      const word = paraText(body);
+      const [down, wide] = [over('rowSpan'), over('colSpan')];
+      for (let i = 0; i < down; i++) for (let j = 0; j < wide; j++) (rows[r + i] = rows[r + i] || []).push({ c: Number(m[1]) + j, text: word });
     });
     Object.keys(rows)
       .map(Number)
       .sort((a, b) => a - b)
       .forEach((r) => out.push(rows[r].sort((a, b) => a.c - b.c)));
-    nested.forEach((n) => hwpxRows(n).forEach((r) => out.push(r)));
+    nested.forEach((n) => hwpxRows(n, span).forEach((r) => out.push(r)));
   });
   text(xml.slice(at));
   return out;
 }
 
-async function readHwpx(data: ArrayBuffer): Promise<ICertFile> {
+async function readHwpx(data: ArrayBuffer, span: boolean): Promise<ICertFile> {
   const JSZip = await loadJSZip();
   let zip;
   try {
@@ -178,20 +182,22 @@ async function readHwpx(data: ArrayBuffer): Promise<ICertFile> {
   } catch {
     throw new CertReadError('hwpx 파일을 열지 못했습니다. 한글에서 열리는지 확인하고 다시 저장해 올려 주세요.');
   }
-  const names = Object.keys(zip.files).filter((n) => /^Contents\/section\d+\.xml$/i.test(n)).sort();
-  if (!names.length) throw new CertReadError('hwpx 파일에서 본문을 찾지 못했습니다. 암호가 걸려 있으면 풀어서 다시 저장해 주세요.');
+  const names = Object.keys(zip.files).filter((n) => /^Contents\/section\d+\.xml$/i.test(n)).sort((a, b) => Number(a.replace(/\D/g, '')) - Number(b.replace(/\D/g, '')));
+  const list = zip.files['META-INF/manifest.xml'];
+  const locked = !!list && (await list.async('string')).indexOf('encryption-data') >= 0;
+  if (!names.length || locked) throw new CertReadError(locked ? '암호가 걸린 파일입니다. 암호를 풀어 다시 저장해 올려 주세요.' : 'hwpx 파일에서 본문을 찾지 못했습니다. 암호가 걸려 있으면 풀어서 다시 저장해 주세요.');
   const rows: ICertRow[] = [];
-  for (const n of names) hwpxRows(await zip.files[n].async('string')).forEach((r) => rows.push(r));
+  for (const n of names) hwpxRows(await zip.files[n].async('string'), span).forEach((r) => rows.push(r));
   return { pages: [{ rows }], ocr: false };
 }
 
 /** 확인서 파일을 읽는다. 읽을 수 없는 파일이면 CertReadError(파일은 그대로 보관하고 직접 적게) */
-export async function readCertFile(file: File, onStatus: (s: string) => void = () => undefined): Promise<ICertFile> {
+export async function readCertFile(file: File, onStatus: (s: string) => void = () => undefined, span: boolean = false): Promise<ICertFile> {
   const ext = extOf(file.name);
   if (!isCertFile(file.name)) throw new CertReadError('hwp, hwpx, pdf, 사진(jpg, png)만 읽을 수 있습니다.');
   if (file.size > 40 * 1024 * 1024) throw new CertReadError('파일이 너무 큽니다(40MB까지). 확인서만 따로 스캔해 올려 주세요.');
   onStatus('확인서를 읽는 중...');
-  if (ext === 'hwpx') return readHwpx(await file.arrayBuffer());
+  if (ext === 'hwpx') return readHwpx(await file.arrayBuffer(), span);
   onStatus('읽는 도구를 준비하는 중...');
   const tool = await loadCertReaders();
   if (ext === 'hwp') {
@@ -200,9 +206,9 @@ export async function readCertFile(file: File, onStatus: (s: string) => void = (
     try {
       x = await tool.hwpToHwpx(await file.arrayBuffer());
     } catch {
-      throw new CertReadError('hwp 파일을 열지 못했습니다. 한글에서 hwpx나 PDF로 저장해 다시 올려 주세요.');
+      throw new CertReadError('hwp 파일을 열지 못했습니다. 암호가 있으면 풀고, 한글에서 hwpx나 PDF로 저장해 다시 올려 주세요.');
     }
-    return readHwpx(x);
+    return readHwpx(x, span);
   }
   if (ext === 'pdf') return tool.readPdf(await file.arrayBuffer(), onStatus);
   return tool.readImage(file, onStatus);

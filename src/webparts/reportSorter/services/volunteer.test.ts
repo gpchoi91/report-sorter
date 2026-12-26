@@ -528,6 +528,11 @@ describe('봉사활동: 확인서 읽기', () => {
     expect(rows[0]).toEqual([{ c: 0, text: '제목 & 글' }]);
     expect(rows[1]).toEqual([{ c: 0, text: '활동\n장소' }, { c: 2, text: 'A<B' }]);
     expect(rows[3]).toEqual([{ c: 0, text: '속' }]);
+    // 시수표는 합친 칸의 글을 자리마다 되풀이하고 표 이름도 읽는다
+    const big = tc(0, 0, p('1학년')).replace('colSpan="1" rowSpan="1"', 'colSpan="2" rowSpan="2"');
+    const two = `<hp:tbl id="1"><hp:caption>${p('1학년 시수')}</hp:caption><hp:tr>${big}</hp:tr><hp:tr>${tc(2, 1, p('3'))}</hp:tr></hp:tbl>`;
+    expect(hwpxRows(two, true)).toEqual([[{ c: 0, text: '1학년 시수' }], [{ c: 0, text: '1학년' }, { c: 1, text: '1학년' }], [{ c: 0, text: '1학년' }, { c: 1, text: '1학년' }, { c: 2, text: '3' }]]);
+    expect(hwpxRows(two)).toEqual([[{ c: 0, text: '1학년' }], [{ c: 2, text: '3' }]]);
   });
   it('읽을 수 없는 파일은 까닭을 알려 준다', async () => {
     const f = (name: string, size = 3): File => ({ name, size, arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer }) as unknown as File;
