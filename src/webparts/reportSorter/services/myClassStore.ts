@@ -968,7 +968,7 @@ export interface INumberMove {
 /**
  * 같은 학년도 '학생' 시트 두 벌(바꾸기 전·뒤)에서 번호만 바뀐 학생을 찾는다(R5B-1).
  * 그 이름이 그 학년에 두 벌 모두 한 명뿐이고 반이 같을 때만(동명이인은 누구인지 알 수 없어 옮기지 않는다).
- * unsure = 이름은 같은데 동명이인이거나 반이 바뀌어 옮기지 않는 학생(to는 비움)
+ * unsure = 이름은 같은데 동명이인이거나 반이 바뀌어 옮기지 않는 학생(to는 비움). 다른 반 동명이인만 번호가 바뀌고 자기 반은 그대로면 넣지 않는다(R6B-2)
  */
 export function numberMoves(old: IStudent[], now: IStudent[]): { moves: INumberMove[]; unsure: INumberMove[] } {
   const moves: INumberMove[] = [];
@@ -981,6 +981,9 @@ export function numberMoves(old: IStudent[], now: IStudent[]): { moves: INumberM
     // 그 이름의 번호 가운데 없어진 것과 새로 생긴 것이 모두 있어야 번호가 바뀐 것(전출만·전입만이면 아님)
     const missing = (a: IStudent[], b: IStudent[]): boolean => a.some((x) => !b.some((y) => toStudentId(y) === toStudentId(x)));
     if (!missing(was, next) || !missing(next, was)) return;
+    // 이 반에서 그 이름의 번호가 그대로면 이 학생은 바뀐 것이 아님
+    const here = (l: IStudent[]): IStudent[] => l.filter((x) => x.cls === s.cls);
+    if (!missing(here(was), here(next)) && !missing(here(next), here(was))) return;
     const names = [s.name, s.formalName || ''].filter((n) => !!normName(n));
     const one = was.length === 1 && next.length === 1 && like(old, next[0]).length === 1;
     if (one && next[0].cls === s.cls) moves.push({ grade: s.grade, cls: s.cls, from, to: toStudentId(next[0]), names });

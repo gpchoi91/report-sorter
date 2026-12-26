@@ -606,7 +606,7 @@ describe('지도 당번 화면(동작)', () => {
     const wrote: string[] = [];
     const { ctx } = makeCtx({
       days: [],
-      store: { load: jest.fn(async () => undefined), writeKindTeachers: async (k: { key: string }, l: { name: string }[]) => wrote.push(`${k.key}:${l.map((x) => x.name).join()}`) }
+      store: { loadFor: jest.fn(async () => undefined), writeKindTeachers: async (k: { key: string }, l: { name: string }[]) => wrote.push(`${k.key}:${l.map((x) => x.name).join()}`) }
     });
     ctx.myKinds = [LUNCH, GATE];
     ctx.book = { days: [], requests: [], teachers: [], kindTeachers: { lunch: [{ name: '가나', email: 'a@x' }], gate: [{ name: '다라', email: 'b@x' }] }, files: {} };

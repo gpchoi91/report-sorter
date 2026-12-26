@@ -3,12 +3,13 @@ import { DefaultButton, MessageBar, MessageBarType, PrimaryButton, SearchBox, Sp
 import styles from './ReportSorter.module.scss';
 import { useLeaveGuard } from './useLeaveGuard';
 import { useStay } from './useStay';
+import { useConfirm } from './Confirm';
 import { follow, same, useFollow } from './follow';
 import { IAppConfig, IAppData, IAppSettings, ITeacherSource, saveSettingsAs } from '../services/config';
 import { dutyPoolNames } from '../services/dutyPoolSync';
 import { Graph, IDirUser, friendlyError } from '../services/graph';
 import { shortName } from '../services/classify';
-import { ITeacher, loadTeacherList } from '../services/teachers';
+import { ITeacher, dutyTeacherSource, loadTeacherList } from '../services/teachers';
 import { DUTY_KINDS, DutyStore, IDutyKind, dutyFileOf, dutyPool } from '../services/duty';
 import { appHomonyms, homonymLinks } from '../services/names';
 import { audit } from '../services/audit';
@@ -47,6 +48,8 @@ export function SourceEditor(p: {
   /** 지금 저장된 것: 이것과 다르면 떠날 때 묻는다 */
   saved: ITeacherSource;
   intro: React.ReactNode;
+  /** 그룹이 없으면 학교 계정 전체가 아니라 더한 분만(지도 당번 선생님, R6C-2) */
+  addedOnly?: boolean;
   footer: (src: ITeacherSource, preview: ITeacher[] | undefined) => React.ReactNode;
 }): React.ReactElement {
   const { data, graph } = p.props;
@@ -110,7 +113,7 @@ export function SourceEditor(p: {
     let live = true;
     setPreview(undefined);
     setErr(undefined);
-    loadTeacherList(graph, { groups: src.groups, include: src.include || [], exclude: src.exclude || [] }, upn)
+    loadTeacherList(graph, p.addedOnly ? dutyTeacherSource(src) : { groups: src.groups, include: src.include || [], exclude: src.exclude || [] }, upn)
       .then((list) => {
         addNames(list.map((t) => ({ name: t.name, mail: t.email })));
         if (live) setPreview(list);
@@ -171,7 +174,7 @@ export function SourceEditor(p: {
       <div className={styles.chatSplit}>
         <div className={styles.pickPanel}>
           <div className={styles.panelTitle}>👥 그룹</div>
-          {src.groups.length === 0 && <p className={styles.muted}>그룹 없음 → 학교 계정 전체</p>}
+          {src.groups.length === 0 && <p className={styles.muted}>{p.addedOnly ? '그룹 없음 → 아래에 더한 선생님만' : '그룹 없음 → 학교 계정 전체'}</p>}
           {src.groups.map((g) => (
             <div key={g.mail} className={styles.tRow}>
               <span className={styles.tName}>{g.name || g.mail}</span>
@@ -333,13 +336,14 @@ export function DutyPoolPanel(props: IBase & { config?: IAppConfig; onSettings: 
   const [files, setFiles] = React.useState<{ [kind: string]: { webUrl: string } | undefined } | undefined>();
   React.useEffect(() => {
     store
-      .load()
+      .loadSome()
       .then((b) => setFiles(b ? b.files : {}))
       .catch(() => setFiles({}));
   }, [store]);
   const [syncOpen, setSyncOpen] = React.useState(false);
   // 다른 지도로 옮기면 저장하지 않은 그룹·뺀 분이 사라진다
   const [stay, stayEl] = useStay();
+  const [ask, askEl] = useConfirm();
   const [syncFrom, setSyncFrom] = React.useState<IDutyKind>(DUTY_KINDS[0]);
   const [ver, setVer] = React.useState(0);
   /** 동기화: 고른 지도의 '선생님' 시트 명단(과 그룹 설정)을 다른 두 지도에 똑같이 */
@@ -407,8 +411,8 @@ export function DutyPoolPanel(props: IBase & { config?: IAppConfig; onSettings: 
       const merged =
         !fin || same(fin, pool[kind.key])
           ? list
-          : await loadTeacherList(graph, { groups: fin.groups || [], include: fin.include || [], exclude: fin.exclude || [] }, data.me.userPrincipalName || data.me.mail || '');
-      await store.load();
+          : await loadTeacherList(graph, dutyTeacherSource(fin), data.me.userPrincipalName || data.me.mail || '');
+      await store.loadFor(targets);
       // 같은 이름 선생님은 계정 이름 대신 괄호 이름으로(담임 명단·지금 시트·연결표의 이메일로 찾기)
       const named = dutyPoolNames(dutyPool(merged), {
         homerooms: data.homerooms,
@@ -443,9 +447,40 @@ export function DutyPoolPanel(props: IBase & { config?: IAppConfig; onSettings: 
       setBusy(false);
     }
   };
+  /** 그룹 없이 더한 분만 넣을 때, 지금 엑셀 명단에서 빠지는 분이 있으면 먼저 묻는다(예전에는 모두 들어가 있었으므로 한꺼번에 빠질 수 있음, R6C-2) */
+  const saveAsked = async (src: ITeacherSource, list: ITeacher[]): Promise<void> => {
+    if (!src.groups.length) {
+      setBusy(true);
+      setSheet(undefined);
+      try {
+        await store.loadFor([kind]);
+      } catch (e) {
+        setSheet({ ok: false, text: `당번표 엑셀을 읽지 못해 저장하지 않았습니다: ${friendlyError(e)}` });
+        return;
+      } finally {
+        setBusy(false);
+      }
+      const next = dutyPool(list);
+      const key = (t: { name: string; email?: string }): string => (t.email || '').trim().toLowerCase() || t.name;
+      const now = (store.book && store.book.kindTeachers[kind.key]) || [];
+      const gone = now.filter((t) => !next.some((x) => key(x) === key(t) || (!t.email && x.name === t.name)));
+      if (
+        gone.length &&
+        !(await ask(
+          `그룹이 없어 더한 선생님 ${next.length}명만 들어갑니다. 지금 ${kind.short} 엑셀 '선생님' 명단에서 ${gone.length}명이 빠집니다. 저장할까요?\n` +
+            `• 빠지는 분: ${gone.slice(0, 10).map((t) => t.name).join(', ')}${gone.length > 10 ? ` 외 ${gone.length - 10}명` : ''}\n` +
+            '• 이름 고르기·횟수에서만 빠지고, 이미 짠 당번은 그대로입니다.',
+          '저장하기'
+        ))
+      )
+        return;
+    }
+    await apply(src, list);
+  };
   return (
     <div>
       {stayEl}
+      {askEl}
       <p className={styles.muted} style={{ marginTop: 0, wordBreak: 'keep-all' }}>
         여기서 정한 그룹·더한 분·뺀 분은 관리 › 실행기 자동 작업의 &lsquo;🧑‍🏫 지도 당번 선생님 명단 맞추기&rsquo;가 켜져 있으면 정한 요일·시각에 각 지도 엑셀 &lsquo;선생님&rsquo; 시트에 맞춥니다(켜고 끄는 것은 관리자). 바로 넣으려면 아래 &lsquo;저장하고 (지도) 엑셀에 반영&rsquo;을 누르세요.
       </p>
@@ -496,7 +531,7 @@ export function DutyPoolPanel(props: IBase & { config?: IAppConfig; onSettings: 
               <DutyOpenLink key={k.key} kind={k} url={files[k.key]!.webUrl} />
             ) : (
               <span key={k.key} className={styles.muted}>
-                {k.icon} {dutyFileOf(k)} 없음(지도 당번 화면에서 만들기)
+                {k.icon} {dutyFileOf(k)} {store.failed.some((f) => f.kind === k) ? '읽지 못함' : '없음(지도 당번 화면에서 만들기)'}
               </span>
             )
           )}
@@ -529,9 +564,10 @@ export function DutyPoolPanel(props: IBase & { config?: IAppConfig; onSettings: 
         props={props}
         initial={pools[kind.key] || { groups: [], include: [], exclude: [] }}
         saved={pools[kind.key] || { groups: [], include: [], exclude: [] }}
+        addedOnly
         intro={
           <React.Fragment>
-            <b>{kind.name}</b>에 들어가는 선생님을 정합니다. 그룹을 고르면 그 구성원이 모두 들어가고, 오른쪽 명단에서 ✕로 뺄 분을 뺍니다. 저장하면{' '}
+            <b>{kind.name}</b>에 들어가는 선생님을 정합니다. 그룹을 고르면 그 구성원이 모두 들어가고, 몇 분만 정하려면 그룹 없이 선생님만 더합니다. 오른쪽 명단에서 ✕로 뺄 분을 뺍니다. 저장하면{' '}
             <b>{dutyFileOf(kind)}</b>의 &lsquo;선생님&rsquo; 시트(당번 고르기 목록·횟수)에 반영됩니다. 교사 계정(t000@)만 넣습니다.
           </React.Fragment>
         }
@@ -540,12 +576,14 @@ export function DutyPoolPanel(props: IBase & { config?: IAppConfig; onSettings: 
             <div className={styles.composeSend} style={{ marginTop: 12 }}>
               <PrimaryButton
                 text={busy || st.busy ? '저장 중...' : `저장하고 ${kind.short} 엑셀에 반영`}
-                disabled={busy || st.busy || !preview || (!src.groups.length && !(src.include || []).length)}
-                onClick={() => preview && apply(src, preview)}
+                disabled={busy || st.busy || !preview || (!src.groups.length && !dutyPool(preview).length)}
+                onClick={() => preview && saveAsked(src, preview)}
               />
               <LastChange settings={data.settings} k={`duty.pool.${kind.key}`} />
             </div>
-            {!src.groups.length && !(src.include || []).length && <p className={styles.muted}>그룹을 하나 이상 고르거나 선생님을 더해 주세요(학교 계정 전체가 들어가지 않도록).</p>}
+            {!src.groups.length && (preview ? !dutyPool(preview).length : !(src.include || []).length) && (
+              <p className={styles.muted}>그룹을 하나 이상 고르거나 선생님(교사 계정 t000@)을 더해 주세요. 그룹이 없으면 더한 선생님만 들어갑니다.</p>
+            )}
             <SaveMsg msg={sheet || st.msg} />
           </React.Fragment>
         )}

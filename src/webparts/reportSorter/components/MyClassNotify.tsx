@@ -557,7 +557,7 @@ export function MyClassNotify({ ctx, preset }: { ctx: IMyClassCtx; preset?: IAtt
         )}
         {calc.unknownSlots.length > 0 && (
           <MessageBar messageBarType={MessageBarType.warning} isMultiline>
-            선생님을 모르는 교시가 있어 빠집니다(수강 명단에 그 학생의 블록 수업이 없거나 번호가 다름):{' '}
+            선생님을 모르는 교시가 있어 빠집니다(수강 명단에 그 학생의 블록 수업이 없거나 번호나 이름이 다름):{' '}
             {calc.unknownSlots.map((u) => `${idLabel(u.id)} ${dayLabel(u.date)} ${u.period}교시 ${u.subject}`).join(', ')}
           </MessageBar>
         )}

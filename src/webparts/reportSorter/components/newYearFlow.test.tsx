@@ -627,6 +627,7 @@ describe('생년월일·전화 없이 올린 확정 명단(R5B-1)', () => {
     const t = await apply();
     expect(t).toContain('번호가 바뀐 학생 2명의 우리 반 전화·상담·출결 기록도 바뀐 번호로 옮겼습니다.');
     expect(t).toContain('번호나 반이 바뀐 학생 2명(바뀌기 전 학번 20101, 20102)은 같은 이름 학생이 있거나');
+    expect(t).toContain('생년월일이나 전화번호를 함께 넣은 학생 명단을 한 번 더 올리면 새 번호로 옮겨집니다. 나머지는 담임 선생님께');
     const l = S27.rows.filter((r) => r.id.slice(0, 3) === '201').map((r) => r.p);
     const w = want(FINAL).filter((x) => l.slice(2).some((p) => x.indexOf(`${p}:`) === 0));
     expect(await read()).toEqual(want(S27).filter((x) => l.slice(0, 2).some((p) => x.indexOf(`${p}:`) === 0)).concat(w).sort());
