@@ -331,7 +331,7 @@ const isHead = (r: ITtRow): boolean => {
   if (w.some((x) => /^(성명|이름|교사명|교사성명|담당교사)(\(.*\))?$/.test(x))) return true;
   // 반이 가로로 늘어선 표(칸마다 선생님 이름)
   if (w.filter((x) => /^(\d{1,2}반|[1-3]-\d{1,2}반?)$/.test(x)).length > 2 && w.some((x) => /^(교과|과목|과목명|구분|시수|단위|학점|반|학급)$/.test(x))) return true;
-  return w.some((x) => /^(교사|선생님|담당|담당자)$/.test(x)) && (w.some((x) => /^(교과|과목|과목명|담당과목|학년|반|담당반|시수|계|합계)$/.test(x)) || (w.filter((x) => /^[1-3]학년/.test(x)).length > 1 && !w.some((x) => /^\d+([,~-]\d+)*$/.test(x))));
+  return w.some((x) => /^(교사|선생님|담당|담당자)$/.test(x)) && (w.some((x) => /^(교과|과목|과목명|담당과목|학년|반|담당반|시수|계|합계)$/.test(x)) || (w.filter((x) => /^[1-3]학년/.test(x)).length > 1 && !w.some((x) => /^\d+([,~-]\d+)*(반|시간)?$/.test(x))));
 };
 /** 제목이나 학년 줄: 한 칸짜리, 옆으로 합친 것, 1학년·고1이 든 것 */
 const isTitle = (r: ITtRow): boolean => r.cells.every((q) => q.text === r.cells[0].text) || r.cells.some((q) => /^고?\s*[1-3]\s*학년|^고\s*[1-3]$/.test(q.text));
@@ -819,7 +819,12 @@ export function buildAi(d: ITtDraft, raw: IAiRaw, sheets: ITtSheet[], answers: A
   sheets.forEach((s, i) => {
     if (!hours.some((x) => x.sheet === i)) {
       // 다른 자료에서는 시수를 찾았는데 이름과 숫자가 있는 이 자료에서는 하나도 못 찾음
-      if (hours.length && nameCol(s.rows).at >= 0 && s.rows.filter((r) => isHead(r)).length && unused(s.rows, () => false).filter((r) => r.cells.some((c) => /^\d{1,2}(시간)?$/.test(c.text))).length > 2 && !raw.got.some((x) => x.sheet === i && x.lines.length)) notes.push(`${sheetName(s)}에서는 시수를 찾지 못했습니다. 시수표이면 그 파일만 다시 올려 주세요.`);
+      const top = s.rows.filter(isHead).map((r) => r.cells.map((c) => squash(c.text)).join('|')).join('|');
+      // 시수표처럼 생겼거나(머리글에 시수·단위, 또는 학년과 반), 시수표의 이어지는 쪽
+      const like = /시수|시간|단위|학점/.test(top) || (/학년/.test(top) && /반|학급/.test(top)) || (!top && /쪽$/.test(s.part) && hours.some((x) => sheets[x.sheet].file === s.file));
+      const said = raw.failed.concat(raw.cut || []).some((x) => x.indexOf(sheetName(s)) === 0);
+      const many = s.rows.filter((r) => r.cells.length > 2 && r.cells.some((c) => /^\d{1,2}(시간)?$/.test(c.text))).length > 2;
+      if (hours.length && like && many && !said && !raw.got.some((x) => x.sheet === i && x.lines.length)) notes.push(`${sheetName(s)}에서는 시수를 찾지 못했습니다. 빠진 선생님이 없는지 봐 주세요.`);
       return;
     }
     const lost = unused(s.rows, (n) => !!cited[`${i}|${n}`]);

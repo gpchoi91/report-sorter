@@ -6,6 +6,7 @@ import { rowsPrompt, ttNow, wishPrompt } from './ttAiGuide';
 import { demoDouble, demoDraft } from './ttDemo';
 import { ITtDraft, avoidOf, emptyDraft, isJoin, jobsOf, pairsOf, teacherHours, teachersOf, withPeriods } from './ttMake';
 import { ITtSheet, maskSheets, maskText, readTtFile, sheetText, studentNamesIn } from './ttRead';
+import { setCertReaders } from './volunteerCert';
 
 (globalThis as unknown as { TextDecoder: unknown }).TextDecoder = TextDecoder;
 
@@ -230,6 +231,25 @@ describe('적은 말 → 조건', () => {
     const r = heads(make([['번호', '직위', '성명', '학년', '과목', '반', '시수', '비고']], (i) => [`${i + 1}`, '교사', nm(i), '3학년', '과목이름이긴것', '1,2,3,4,5,6', '3', '1학년 3반 담임'], 160));
     expect(r.length).toBeGreaterThan(0);
     r.forEach((x) => expect(x).toContain('번호 직위 성명'));
+  });
+  it('여러 쪽 PDF는 칸 수가 같은 쪽을 한 자료로 잇고, 못 읽은 시수표는 알린다', async () => {
+    const page = (n: number, l: string[][]): { rows: { c: number; text: string }[][] } => ({ rows: l.map((r) => r.map((text, c) => ({ c, text }))).slice(0, n) });
+    const body = [['가나래', '국어', '1', '1,2', '4'], ['고다솜', '수학', '1', '1,2', '4']];
+    const tool = (last: string[][]): void => setCertReaders(async () => ({ readPlain: async () => ({ ocr: false, pages: [page(9, [['성명', '과목', '학년', '반', '시수'], ...body]), page(9, last)] }) }) as never);
+    const file = { name: '시수표.pdf', size: 9 } as unknown as File;
+    tool([['권마루', '영어', '1', '1,2', '4']]);
+    const one = await readTtFile(file);
+    expect(one).toHaveLength(1);
+    expect(one[0].rows.map((r) => r.n)).toEqual([1, 2, 3, 4]);
+    tool([['권마루', '영어', '1'], ['김새론', '영어', '2'], ['나노을', '영어', '3']]);
+    const two = await readTtFile(file);
+    expect(two.map((s) => s.part)).toEqual(['1쪽', '2쪽']);
+    setCertReaders(undefined);
+    const got = (sheets: ITtSheet[]): string[] => buildAi(emptyDraft(), { got: [{ sheet: 0, lines: readAnswer('시수|가나래|1|국어|1,2|4|-|-|2\n시수|고다솜|1|수학|1,2|4|-|-|3\n끝').lines }, { sheet: 1, lines: [] }], failed: [] }, sheets).notes;
+    expect(got(two).join()).toContain('시수표 2쪽에서는 시수를 찾지 못했습니다');
+    // 시수표가 아닌 참고 자료는 알리지 않는다
+    const other = sheet([['순', '성명', '업무', '비고'], ...['가', '나', '다', '라'].map((x, i) => [`${i + 1}`, `${x}나래`, '업무', '없음'])], '업무분장.xlsx');
+    expect(got([two[0], other]).join()).not.toContain('찾지 못했습니다');
   });
   it('순서가 달라도, 시각이나 모르는 줄이 섞여도 말없이 틀리지 않는다', () => {
     const a = put(d, '못함|구단비|수 1|x', '나옴|구단비|월·수 종일|x').no['구단비'];

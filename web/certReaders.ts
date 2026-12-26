@@ -522,7 +522,13 @@ async function plainPages(pages: IDrawn[], onStatus: (s: string) => void): Promi
         await ocr.kor.setParameters({ tessedit_pageseg_mode: PSM.SINGLE_COLUMN });
         loose = looseRows(await ocrChars(ocr, table.length ? withoutTable(g.canvas, table) : g.canvas));
       }
-      const rows = table.map((r, k) => ({ y: Math.max(...r.map((b) => b.y)), row: r.map((b, j) => ({ c: colAt(b.x), text: text[k][j] })) }));
+      // 옆으로 합친 머리글(1학년, 2학년)은 걸친 칸마다 되풀이한다(엑셀에서 읽을 때와 같은 모양). 숫자는 되풀이하지 않는다
+      const spread = (b: ICellBox, t: string): ICertRow => {
+        const from = colAt(b.x);
+        const to = /[가-힣]/.test(t) ? Math.max(from, colAt(b.x + b.w - g.gray.w * 0.012)) : from;
+        return Array.from({ length: to - from + 1 }, (_, j) => ({ c: from + j, text: t }));
+      };
+      const rows = table.map((r, k) => ({ y: Math.max(...r.map((b) => b.y)), row: r.reduce((a: ICertRow, b, j) => a.concat(spread(b, text[k][j])), []) }));
       out.push({ rows: rows.concat(loose).sort((a, b) => a.y - b.y).map((x) => x.row) });
     }
   } finally {

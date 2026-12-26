@@ -95,7 +95,17 @@ export async function readTtFile(file: File, onStatus: (s: string) => void = () 
       r = await tool.readPlain(file, ext === 'pdf', onStatus);
     }
     const ocr = r.ocr;
-    out = r.pages.map((p, i) => ({ file: file.name, part: r.pages.length > 1 ? `${i + 1}쪽` : '', rows: toRows(p.rows), ...(ocr ? { ocr } : {}) }));
+    // 머리글이 첫 쪽에만 있는 표가 많아, 칸 수가 같은 쪽은 한 자료로 잇는다
+    const wide = (l: ICertRow[]): number => Math.max(0, ...l.map((x) => (x.length > 1 ? x[x.length - 1].c : 0)));
+    const joined: { from: number; to: number; rows: ICertRow[] }[] = [];
+    r.pages.forEach((p, i) => {
+      const last = joined[joined.length - 1];
+      if (last && (!wide(p.rows) || !wide(last.rows) || wide(p.rows) === wide(last.rows))) {
+        last.rows = last.rows.concat(p.rows);
+        last.to = i + 1;
+      } else joined.push({ from: i + 1, to: i + 1, rows: p.rows });
+    });
+    out = joined.map((p) => ({ file: file.name, part: joined.length > 1 ? `${p.from}${p.to > p.from ? `~${p.to}` : ''}쪽` : '', rows: toRows(p.rows), ...(ocr ? { ocr } : {}) }));
   }
   out = out.filter((s) => s.rows.length > 0);
   if (!out.length) throw new CertReadError(ext === 'xlsx' ? '엑셀에 글자가 없습니다.' : '글자를 찾지 못했습니다. 엑셀이나 더 또렷한 파일로 올려 주세요.');
