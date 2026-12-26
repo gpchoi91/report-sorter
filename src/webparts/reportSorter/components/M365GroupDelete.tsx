@@ -2,6 +2,7 @@ import * as React from 'react';
 import { Checkbox, ChoiceGroup, DefaultButton, IComboBoxOption, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { useLeaveGuard } from './useLeaveGuard';
+import { useStay } from './useStay';
 import { AppComboBox } from './Combo';
 import { DetailText } from './ViewBoundary';
 import { ConfirmRun, when } from './M365Parts';
@@ -48,6 +49,7 @@ function appUseOf(app: IAppData | undefined): (g: ICGroup) => string | undefined
 /** 그룹 만들기/삭제 탭(1.97.3): 위에서 할 일을 고른다 */
 export function GroupMakeDeleteTab(p: ITabProps): React.ReactElement {
   const [mode, setMode] = React.useState<'create' | 'delete'>('create');
+  const [stay, stayEl] = useStay();
   const [busy, setBusy] = React.useState(false);
   return (
     <div>
@@ -59,9 +61,10 @@ export function GroupMakeDeleteTab(p: ITabProps): React.ReactElement {
           { key: 'create', text: '그룹 만들기' },
           { key: 'delete', text: '그룹 지우기' }
         ]}
-        onChange={(_, o) => o && setMode(o.key as 'create' | 'delete')}
+        onChange={(_, o) => o && o.key !== mode && stay(() => setMode(o.key as 'create' | 'delete'))}
         styles={{ flexContainer: { display: 'flex', gap: 16, flexWrap: 'wrap' } }}
       />
+      {stayEl}
       <div style={{ marginTop: 8 }}>
         {mode === 'create' ? (
           <NewGroupTab
