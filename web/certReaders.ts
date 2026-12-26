@@ -295,14 +295,18 @@ async function readPages(pages: { canvas: HTMLCanvasElement; chars?: IChar[] }[]
 }
 
 /** 스캔 PDF면 그 그림의 원래 폭. 원래 크기 그대로 그려야 글자가 뭉개지지 않는다 */
-async function scanWidth(page: pdfjs.PDFPageProxy): Promise<number | undefined> {
+async function imageWidth(page: pdfjs.PDFPageProxy): Promise<number> {
   const ops = await page.getOperatorList();
   let w = 0;
   ops.fnArray.forEach((fn, i) => {
     if (fn === pdfjs.OPS.paintImageXObject) w = Math.max(w, Number(ops.argsArray[i][1]) || 0);
   });
-  return w >= 1200 && w <= 3600 ? w : undefined;
+  return w;
 }
+const scanWidth = async (page: pdfjs.PDFPageProxy): Promise<number | undefined> => {
+  const w = await imageWidth(page);
+  return w >= 1200 && w <= 3600 ? w : undefined;
+};
 
 type IDrawn = { canvas: HTMLCanvasElement; chars?: IChar[] };
 async function readPdf(data: ArrayBuffer, onStatus: (s: string) => void, use: (pages: IDrawn[], onStatus: (s: string) => void) => Promise<ICertFile> = readPages, whole: boolean = false): Promise<ICertFile> {
@@ -323,7 +327,9 @@ async function readPdf(data: ArrayBuffer, onStatus: (s: string) => void, use: (p
       onStatus(`PDF를 여는 중... ${n}/${Math.min(doc.numPages, MAX_PAGES)}쪽`);
       const page = await doc.getPage(n);
       const items = (await page.getTextContent()).items;
-      const hasText = items.reduce((n, it) => n + ('str' in it ? it.str.replace(/\s/g, '').length : 0), 0) >= 30;
+      const count = items.reduce((n, it) => n + ('str' in it ? it.str.replace(/\s/g, '').length : 0), 0);
+      // 시수표의 마지막 쪽은 한두 줄만 있기도 하다. 스캔한 그림이 없으면 글자가 적어도 글자로 읽는다
+      const hasText = count >= 30 || (whole && count > 0 && (await imageWidth(page)) < 400);
       const width = (!hasText && (await scanWidth(page))) || WIDTH;
       const viewport = page.getViewport({ scale: width / page.getViewport({ scale: 1 }).width });
       const [canvas, ctx] = canvasOf(Math.round(viewport.width), Math.round(viewport.height));
@@ -522,13 +528,14 @@ async function plainPages(pages: IDrawn[], onStatus: (s: string) => void): Promi
         await ocr.kor.setParameters({ tessedit_pageseg_mode: PSM.SINGLE_COLUMN });
         loose = looseRows(await ocrChars(ocr, table.length ? withoutTable(g.canvas, table) : g.canvas));
       }
+      // 살짝 기운 스캔에서 옆 칸을 덮지 않게 바로 다음 칸 앞까지만.
       // 옆으로 합친 머리글(1학년, 2학년)은 걸친 칸마다 되풀이한다(엑셀에서 읽을 때와 같은 모양). 숫자는 되풀이하지 않는다
-      const spread = (b: ICellBox, t: string): ICertRow => {
+      const spread = (b: ICellBox, t: string, next?: ICellBox): ICertRow => {
         const from = colAt(b.x);
-        const to = /[가-힣]/.test(t) ? Math.max(from, colAt(b.x + b.w - g.gray.w * 0.012)) : from;
+        const to = /[가-힣]/.test(t) ? Math.max(from, Math.min(colAt(b.x + b.w - g.gray.w * 0.012), next ? colAt(next.x) - 1 : 99)) : from;
         return Array.from({ length: to - from + 1 }, (_, j) => ({ c: from + j, text: t }));
       };
-      const rows = table.map((r, k) => ({ y: Math.max(...r.map((b) => b.y)), row: r.reduce((a: ICertRow, b, j) => a.concat(spread(b, text[k][j])), []) }));
+      const rows = table.map((r, k) => ({ y: Math.max(...r.map((b) => b.y)), row: r.reduce((a: ICertRow, b, j) => a.concat(spread(b, text[k][j], r[j + 1])), []) }));
       out.push({ rows: rows.concat(loose).sort((a, b) => a.y - b.y).map((x) => x.row) });
     }
   } finally {
