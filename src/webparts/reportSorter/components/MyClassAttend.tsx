@@ -31,7 +31,7 @@ import {
   whenText
 } from '../services/attend';
 import { BLANK_FORMS, BlankForm, attendFileName, blankForm, fillAttendDoc } from '../services/attendDocs';
-import { ATTEND_NO_FILE, attendLogOf, saveAttendLog } from '../services/attendStore';
+import { ATTEND_NO_FILE, ATTEND_NOT_READ, attendLogOf, saveAttendLog } from '../services/attendStore';
 import { HWPX_TYPE } from '../services/volunteerRegister';
 import { mySealFor } from '../services/sealStore';
 import { shortName } from '../services/classify';
@@ -50,6 +50,11 @@ const SPAN: (keyof IAttend)[] = ['what', 'from', 'to', 'days', 'p', 'periods'];
 /** 손으로 고친 날짜. 'old'는 전에 적은 기록에 있던 신고서 날짜(마지막 날이 그 뒤로 늘면 다시 맞춘다) */
 type Own = { wrote?: boolean | 'old'; seen?: boolean };
 type Msg = { type: MessageBarType; text: string };
+/** was: 학생을 바꿔 받았는데 저장하지 못했을 때, 그 앞 학생의 남긴 기록(그 학생으로 되돌아오면 이어 쓴다) */
+type Base = { list: IAttend[]; saved: boolean; edit?: boolean; was?: Base };
+
+/** 알리기 화면에는 다시 누를 단추가 없어 ATTEND_NOT_READ의 앞 문장만 쓴다 */
+const NOT_READ = '우리 반 학생 정보 파일을 아직 읽지 못했습니다.';
 
 const VIEWS: { key: View; text: string }[] = [
   { key: 'form', text: '✏️ 출결 입력' },
@@ -118,7 +123,7 @@ export function MyClassAttend({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
   const [own, setOwn] = React.useState<Own>({});
   const [dirty, setDirty] = React.useState(false);
   /** 마지막으로 받은 것(또는 기록에서 '고치기'로 연 것). 이어 고치면 그 기록을 고치지만, 학생을 바꾸면 새 기록으로 넣는다 */
-  const [base, setBase] = React.useState<{ list: IAttend[]; saved: boolean; edit?: boolean } | undefined>();
+  const [base, setBase] = React.useState<Base | undefined>();
   const other = !!base && (a.id !== base.list[0].id || a.name !== base.list[0].name);
   const [ask, askEl] = useConfirm();
   const [busy, setBusy] = React.useState<string | undefined>();
@@ -127,8 +132,14 @@ export function MyClassAttend({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
   const [tell, setTell] = React.useState<IAttend[] | undefined>();
   /** 이번 알리기 화면에서 보낸 분(기록번호 → 계정). 다시 보내거나 더 보내도 한 분은 한 번만 센다 */
   const toldNow = React.useRef<{ [key: string]: string[] }>({});
-  const openTell = (x: IAttend[]): void => {
+  /** 알리는 중인 기록을 앞에서 저장하지 못했는지(알림을 보낼 때 함께 저장하고, 그래도 안 되면 입력을 지우지 않는다) */
+  const unsaved = React.useRef(false);
+  /** 보낸 뒤 저장하는 중(마치기는 이것이 끝난 뒤에) */
+  const saving = React.useRef<Promise<void> | undefined>();
+  const openTell = (x: IAttend[], notSaved: boolean = false): void => {
     toldNow.current = {};
+    unsaved.current = notSaved;
+    saving.current = undefined;
     setTell(x);
   };
   const seal = useSeal(graph);
@@ -171,7 +182,16 @@ export function MyClassAttend({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
     if (v.from !== undefined || v.to !== undefined || v.what !== undefined) n.days = n.what === '결석' ? schoolDays(n.from, n.to).length : 1;
     if (v.what === '조퇴' && a.what !== '조퇴') n.p = Math.min(5, maxP);
     if (v.what === '지각' && a.what !== '지각') n.p = 1;
-    fill(l.map((x, i) => ({ ...(i === at ? n : x), ...both })), { ...own, ...mine });
+    // 다른 학생으로 바꿔 받다가 저장하지 못한 뒤 앞 학생으로 되돌아오면 앞 학생의 기록을 이어 고친다(두 줄이 되지 않게)
+    const was = base && base.was;
+    const back = was && v.id === was.list[0].id && v.name === was.list[0].name ? was : undefined;
+    if (back) setBase(back);
+    const marks = (i: number): Partial<IAttend> => {
+      if (!back) return {};
+      const b = back.list[i];
+      return { key: b ? b.key : '', at: b ? b.at : '', got: !!b && b.got, told: b ? b.told : 0, group: back.list[0].group };
+    };
+    fill(l.map((x, i) => ({ ...(i === at ? n : x), ...both, ...marks(i) })), { ...own, ...mine });
   };
   /** 한 건 더: 지각 다음은 같은 날 조퇴, 나머지는 다음 수업일에 같은 종류로 시작한다(고칠 수 있음) */
   const addOne = (): void => {
@@ -253,6 +273,8 @@ export function MyClassAttend({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
     setMsg(undefined);
     const done: string[] = [];
     let warn = false;
+    /** 다시 하면 남길 수 있는 실패(반 파일이 없는 것은 다시 해도 안 됨) */
+    let failed = false;
     try {
       if (doc) done.push(await getDoc(x));
     } catch (e) {
@@ -267,15 +289,19 @@ export function MyClassAttend({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
     } catch (e) {
       warn = true;
       const t = friendlyError(e);
-      done.push(t === ATTEND_NO_FILE ? t : `기록은 저장하지 못했습니다. ${t}`);
+      failed = t !== ATTEND_NO_FILE;
+      if (!failed) done.push(t);
+      else if (next) done.push(`기록은 아직 저장하지 못했습니다(알림을 보낼 때 다시 저장합니다). ${t === ATTEND_NOT_READ ? NOT_READ : t}`);
+      else done.push(`기록은 저장하지 못했습니다. ${t}`);
     }
     // 같은 내용을 다시 받아도 기록이 두 줄이 되지 않게 기록번호를 이어 쓴다
     setL(x);
-    setBase((cur) => (warn && !fresh && cur ? cur : { list: x, saved: !warn }));
-    setDirty(false);
+    setBase((cur) => (warn && !fresh && cur ? cur : { list: x, saved: !warn, was: warn && other && cur ? (cur.saved ? cur : cur.was) : undefined }));
+    // 저장하지 못했으면 적은 것이 아직 이 화면에만 있다
+    setDirty(failed);
     setBusy(undefined);
     setMsg({ type: warn ? MessageBarType.warning : MessageBarType.success, text: done.join(' ') });
-    if (next) openTell(x);
+    if (next) openTell(x, failed);
   };
   const getBlank = async (k: BlankForm, name: string): Promise<void> => {
     setMsg(undefined);
@@ -319,17 +345,47 @@ export function MyClassAttend({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
                     if (ids.indexOf(g.id) < 0) ids.push(g.id);
                   })
               );
-              saveLog((old) => old.map((x) => (now[x.key] ? { ...x, told: now[x.key].length } : x))).catch((e) => {
-                const t = friendlyError(e);
-                // 반 파일이 없으면 기록도 없다(서류를 받을 때 이미 알림)
-                if (t !== ATTEND_NO_FILE) setMsg({ type: MessageBarType.warning, text: `채팅은 보냈지만 출결 기록에 '보냄' 표시를 남기지 못했습니다. 기록에 '알리기'가 남아 있어도 다시 보내지 않으셔도 됩니다. ${t}` });
-              });
+              const late = unsaved.current;
+              saving.current = saveLog((old) => (late ? putAttendAll(old, tell) : old).map((x) => (now[x.key] ? { ...x, told: now[x.key].length } : x))).then(
+                () => {
+                  if (!late) return;
+                  unsaved.current = false;
+                  setDirty(false);
+                  setMsg({ type: MessageBarType.success, text: '앞에서 저장하지 못한 것까지 출결 기록에 남겼습니다.' });
+                },
+                (e) => {
+                  const t = friendlyError(e);
+                  // 반 파일이 없으면 기록도 없다(서류를 받을 때 이미 알림)
+                  if (t === ATTEND_NO_FILE) return;
+                  setMsg({
+                    type: MessageBarType.warning,
+                    text: late
+                      ? `채팅은 보냈지만 출결 기록은 아직 저장하지 못했습니다. ${t === ATTEND_NOT_READ ? NOT_READ : t}`
+                      : `채팅은 보냈지만 출결 기록에 '보냄' 표시를 남기지 못했습니다. 기록에 '알리기'가 남아 있어도 다시 보내지 않으셔도 됩니다. ${t}`
+                  });
+                }
+              );
             },
-            onDone: () => {
+            onDone: async () => {
+              const late = unsaved.current;
+              if (late && saving.current) {
+                setMsg({ type: MessageBarType.info, text: '출결 기록을 저장하는 중입니다. 잠시만 기다려 주세요.' });
+                await saving.current;
+              }
               setTell(undefined);
+              if (unsaved.current) {
+                // 적은 것이 기록에 없으므로 지우지 않고 입력 화면으로 돌아가 다시 저장하게 한다
+                const sent = Object.keys(toldNow.current).length > 0;
+                setMsg({
+                  type: MessageBarType.warning,
+                  text: `아직 출결 기록에 남기지 못했습니다. 아래 '${doc ? '서류만 받기' : '기록만 하기'}'를 다시 눌러 주세요.${sent ? " 알림은 이미 보냈으니 기록에 '알리기'가 보여도 다시 보내지 않으셔도 됩니다." : ''}`
+                });
+                setView('form');
+                return;
+              }
               setMsg(undefined);
               // 기록에서 바로 알렸으면 입력 화면에 적던 것은 그대로 둔다
-              if (!dirty) reset();
+              if (!dirty || late) reset();
               setView('log');
             }
           }}
