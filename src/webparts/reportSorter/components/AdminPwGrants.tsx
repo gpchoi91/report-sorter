@@ -10,7 +10,8 @@ import { ITeacher, loadTeacherList, messageHtml, searchTeachers, teacherSource }
 import { isStudentUpn } from '../services/noStudentGroups';
 import { exportClasses } from '../services/studentExport';
 import { shortStamp } from '../services/dates';
-import { rosterYearMarksFor } from '../services/clubRoster';
+import { rosterYearFor } from '../services/clubRoster';
+import { rosterSheetYearOf } from '../services/myClass';
 import {
   GrantState,
   IPwGrant,
@@ -102,8 +103,9 @@ export function AdminPwGrants(props: IProps): React.ReactElement {
   const admins = React.useMemo(() => effectiveAdmins(config, data.settings).map((p) => String(p.email).trim().toLowerCase()), [config, data.settings]);
   const sig = file ? JSON.stringify(file.grants) : '';
   const checked = !!bad && seen === sig;
-  const marks = rosterYearMarksFor(data);
-  const rosterYear = Math.max(marks.histLast || 0, marks.fileYear || 0) || undefined;
+  // 우리 반·봉사활동과 같은 명단 학년도(R2F-1). 달로 짐작한 것뿐이면 '명단이 바뀌었는지' 견주지 않는다
+  const ry = rosterYearFor(data);
+  const rosterYear = ry.guess ? undefined : rosterSheetYearOf(ry);
   const x: IPwCtx = { graph, loc: data.settingsLoc, admins, checked, ...(checked ? { seen } : {}), rosterYear, onStep: setBusy };
   const all = React.useMemo(() => exportClasses(data.students, data.homerooms).map((c) => clsKey(c.grade, c.cls)), [data.students, data.homerooms]);
   const me = shortName(data.me.displayName);

@@ -371,15 +371,18 @@ export function rosterSwitchedTo(history: RosterHistory, year: number): boolean 
 
 /**
  * 명단 학년도를 알려 주는 표시(사진 2회차 Q4): 앱에서 '학생 명단'을 바꾼 마지막 학년도(histLast)와
- * 수강 시트 학년도 칸(fileYear, 수강만 바꾼 기록과 같은 학년도면 빼고). 둘 다 없으면 rosterYearOf의 학년도는 달로 짐작한 것이다
+ * 수강 시트 학년도 칸(fileYear, 수강만 바꾼 기록과 같은 학년도면 빼고). 둘 다 없으면 rosterYearOf의 학년도는 달로 짐작한 것이다.
+ * now(지금 학년도): 수강만 바꾼 기록이 있어도 그 학년도가 이미 지난 학년도면 빼지 않는다. '학생' 시트는 그보다 새것일 수 없다
+ * (새것이면 '학생 명단'을 바꾼 기록이 있음). 전입생 수강만 앱에서 올린 학교도 3월에 지난 학년도 명단으로 알게(R2F-1)
  */
-export function rosterYearMarks(history: RosterHistory, fileYear?: number): { histLast?: number; fileYear?: number } {
+export function rosterYearMarks(history: RosterHistory, fileYear?: number, now?: number): { histLast?: number; fileYear?: number } {
   const live = liveHistory(history);
   const done = live.filter((h) => (h.parts || []).indexOf('학생 명단') >= 0);
   const histLast = done.length ? Math.max(...done.map((h) => h.year)) : undefined;
   let fy = typeof fileYear === 'number' && isFinite(fileYear) ? fileYear : undefined;
   // 수강 시트만 새 학년도로 바꾼 기록이 있으면 그 학년도는 '학생' 시트 학년도가 아니다
-  if (fy !== undefined && (histLast === undefined || histLast < fy) && live.some((h) => h.year === fy && (h.parts || []).indexOf('수업(수강)') >= 0)) fy = undefined;
+  const past = fy !== undefined && now !== undefined && fy < now;
+  if (fy !== undefined && !past && (histLast === undefined || histLast < fy) && live.some((h) => h.year === fy && (h.parts || []).indexOf('수업(수강)') >= 0)) fy = undefined;
   return { ...(histLast !== undefined ? { histLast } : {}), ...(fy !== undefined ? { fileYear: fy } : {}) };
 }
 
@@ -393,15 +396,19 @@ export function rosterYearMarks(history: RosterHistory, fileYear?: number): { hi
  * fileYear: 학생 통합 자료 '수강' 시트의 학년도(파일 자체가 말하는 학년도). 기록이 없을 때(앱 밖에서 처음 만든 파일 등)에도
  * 명단 학년도를 알 수 있게 기록과 함께 본다. 둘 중 늦은 학년도를 쓴다(명단은 앞으로만 바뀜).
  * 파일 학년도로 지난 학년도임을 알면 5월 뒤에도 stale로 둔다(파일이 직접 말하므로).
- * 수강만 바꾼 기록(학생 명단은 안 바꿈)과 같은 학년도면 '학생' 시트 학년도가 아니므로 파일 학년도를 쓰지 않는다
+ * 수강만 바꾼 기록(학생 명단은 안 바꿈)과 같은 학년도면 '학생' 시트 학년도가 아니므로 파일 학년도를 쓰지 않는다(이미 지난 학년도면 씀)
+ * account: '학생' 시트 MS 계정으로 확실히 아는 학년도(accountRosterYear). 있으면 기록·달보다 먼저 따른다: 계정 속 학번이 줄 학번과
+ * 맞으니 시트 학번이 그 학년도의 학번이다(R2F-1: 사진만 이것을 봐서 봉사활동·우리 반·과제와 학년도가 갈렸다)
  */
 export function rosterYearOf(
   history: RosterHistory,
   now: number,
   today: Date = new Date(),
-  fileYear?: number
+  fileYear?: number,
+  account?: number
 ): { year: number; stale?: number; guess?: boolean } {
-  const { histLast, fileYear: fy } = rosterYearMarks(history, fileYear);
+  if (account !== undefined) return account < now ? { year: now, stale: account } : { year: account };
+  const { histLast, fileYear: fy } = rosterYearMarks(history, fileYear, now);
   const m = today.getMonth();
   // 기록도 파일 학년도(수강 시트 학년도 칸)도 없으면 3·4월에는 아직 지난 학년도 명단일 수 있다고 본다(알고 있는 stale과 같게)
   // 이때 stale은 짐작뿐이라 guess를 붙인다(학기 중 센스쿨 계정은 막지 않고 확인만 받음, 검토 8회차 I1)

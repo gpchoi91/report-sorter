@@ -22,7 +22,7 @@ import {
 } from '../services/config';
 import { Graph, friendlyError } from '../services/graph';
 import { shortName } from '../services/classify';
-import { planClubCells, readClubColumn, rosterYearFor } from '../services/clubRoster';
+import { planClubCells, readClubColumn, rosterFileYearFor } from '../services/clubRoster';
 import { rosterSheetYearOf } from '../services/myClass';
 import { loadWorkbook, sheetToRows } from '../services/excelSplit';
 import { parseHomerooms, parseStudents } from '../services/roster';
@@ -182,8 +182,8 @@ export function NewYearTab(props: IProps): React.ReactElement {
   const { data, graph, config } = props;
   const accounts = useSchoolAccounts();
   const [year, setYear] = React.useState<number>(props.initialYear || nextSchoolYear());
-  /** 지금 '학생' 시트가 담고 있는 학년도(새 학년도 바꾸기 기록과 학생 통합 자료 수강 시트의 학년도로 정함) */
-  const sheetYear = React.useMemo(() => rosterSheetYearOf(rosterYearFor(data)), [data.settings, data.rosterYear]);
+  /** 지금 '학생' 시트가 담고 있는 학년도(MS 계정, 새 학년도 바꾸기 기록, 학생 통합 자료 수강 시트의 학년도로 정함) */
+  const sheetYear = React.useMemo(() => rosterSheetYearOf(rosterFileYearFor(data)), [data.settings, data.rosterYear, data.students, data.loadedAt]);
   const [files, setFiles] = React.useState<IUpFile[]>([]);
   const [picks, setPicks] = React.useState<{ [k: string]: Pick }>({});
   const [target, setTarget] = React.useState<ITarget | undefined>();

@@ -1577,7 +1577,7 @@ export function searchCenterUsers(users: ICUser[], q: string, max: number = 30):
  * 붙여 넣은 목록으로 찾기: 줄·쉼표·띄어쓰기로 나눈 낱말마다
  * - 메일 주소(계정 주소·메일·별칭)와 같으면 그 계정
  * - @ 없는 글자는 계정 이름(@ 앞)과 같거나 '_뒤'가 같으면(예: 30101 → 26_30101@…) 그 계정, 여럿이면 '헷갈림'
- * - 끝이 *이면 앞부분이 같은 계정 모두(예: 24_* → 2024학년도 입학생)
+ * - 끝이 *이면 앞부분이 같은 계정 모두(예: 26_3* → 2026학년도 3학년. 학생 주소는 해마다 지금 학년도·학번으로 바뀜)
  */
 export function matchPasted(users: ICUser[], text: string): { found: ICUser[]; missing: string[]; ambiguous: string[] } {
   const words = String(text || '')

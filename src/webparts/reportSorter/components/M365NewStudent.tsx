@@ -112,7 +112,7 @@ export function NewStudentBox(p: ITabProps): React.ReactElement {
   const yy = String(year % 100).padStart(2, '0');
   const prefixOff = !!prefix && prefix !== yy;
   const [prefixOk, setPrefixOk] = React.useState(false);
-  const clubs = useClubDir(graph, app);
+  const clubs = useClubDir(graph, app, [prefix]);
 
   const [rows, setRows] = React.useState<IStudentRow[]>([blank()]);
   const [paste, setPaste] = React.useState('');

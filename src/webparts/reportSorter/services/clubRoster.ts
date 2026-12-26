@@ -3,6 +3,7 @@ import { DEFAULT_CONFIG, FILE_LABEL, IAppConfig, IAppData, configSheet, isLegacy
 import { currentSchoolYear, toStudentId } from './classify';
 import { colName, rangeStart } from './enrollment';
 import { rosterSheetYearOf, rosterSwitchedTo, rosterYearMarks, rosterYearOf } from './myClass';
+import { IAccountRow, accountRosterYear } from './midYear';
 import { joinClubCell, splitClubCell } from './roster';
 import type { IClubMember } from './clubEdit';
 import { formalNameFromNote, sameStudentName } from './studentName';
@@ -182,43 +183,72 @@ export function clubSkipText(w: Pick<IClubWrite, 'missing' | 'mismatch' | 'dupId
   return out;
 }
 
-/**
- * 앱 전체가 함께 쓰는 명단 학년도: 새 학년도 바꾸기 기록과 학생 통합 자료 '수강' 시트의 학년도(data.rosterYear)로 정한다.
- * 우리 반·동아리 입력·내보내기·API·새 학년도 바꾸기가 모두 이것을 쓴다(학년도가 서로 갈리지 않게)
- */
-export function rosterYearFor(data: Pick<IAppData, 'settings'> & { rosterYear?: number }, now: Date = new Date()): { year: number; stale?: number; guess?: boolean } {
+/** 명단 학년도를 정하는 데 쓰는 자료(IAppData에서) */
+export type IRosterYearData = Pick<IAppData, 'settings'> & { rosterYear?: number; students?: IAccountRow[]; loadedAt?: number };
+
+/** 예전 파일을 바꾼 기록은 지금 통합 자료의 학년도가 아니므로 빼고 센다(검토 8회차 I13) */
+const rosterHist = (data: Pick<IAppData, 'settings'>): NonNullable<NonNullable<IAppData['settings']['newYear']>['history']> => {
   const ny = data.settings && data.settings.newYear;
-  // 예전 파일을 바꾼 기록은 지금 통합 자료의 학년도가 아니므로 빼고 센다(검토 8회차 I13)
-  const hist = ny && Array.isArray(ny.history) ? ny.history.filter((h) => !isLegacyHistory(h)) : [];
-  return rosterYearOf(hist, currentSchoolYear(now), now, data.rosterYear);
+  return ny && Array.isArray(ny.history) ? ny.history.filter((h) => !isLegacyHistory(h)) : [];
+};
+
+/** rosterYearFor의 답(r)과 그것이 기댄 표시: 바꾸기 기록·수강 시트 학년도(marks)와 '학생' 시트 MS 계정(account). 모두 없으면 달로 짐작한 것(사진 2회차 Q4) */
+export function rosterFactsFor(
+  data: IRosterYearData,
+  now: Date = new Date()
+): { r: { year: number; stale?: number; guess?: boolean }; marks: { histLast?: number; fileYear?: number }; account?: number } {
+  const hist = rosterHist(data);
+  const cur = currentSchoolYear(now);
+  const marks = rosterYearMarks(hist, data.rosterYear, cur);
+  const base = rosterYearOf(hist, cur, now, data.rosterYear);
+  const known = marks.histLast !== undefined || marks.fileYear !== undefined;
+  const account = accountRosterYear(data.students, known ? rosterSheetYearOf(base) : undefined);
+  return { r: account !== undefined ? rosterYearOf(hist, cur, now, data.rosterYear, account) : base, marks, ...(account !== undefined ? { account } : {}) };
 }
 
-/** rosterYearFor가 기댄 표시(바꾸기 기록·수강 시트 학년도). 둘 다 없으면 그 학년도는 달로 짐작한 것(사진 2회차 Q4) */
-export function rosterYearMarksFor(data: Pick<IAppData, 'settings'> & { rosterYear?: number }): { histLast?: number; fileYear?: number } {
-  const ny = data.settings && data.settings.newYear;
-  const hist = ny && Array.isArray(ny.history) ? ny.history.filter((h) => !isLegacyHistory(h)) : [];
-  return rosterYearMarks(hist, data.rosterYear);
+/**
+ * 앱 전체가 함께 쓰는 명단 학년도: 앱을 열 때 읽은 학생 명단(data.students)이 어느 학년도 것인지.
+ * '학생' 시트 MS 계정(믿을 수 있을 때), 새 학년도 바꾸기 기록, 학생 통합 자료 '수강' 시트의 학년도(data.rosterYear)로 정한다.
+ * 우리 반·봉사활동·과제·사진·비밀번호 권한·동아리 입력·내보내기·API가 모두 이것을 쓴다(학년도가 서로 갈리지 않게).
+ * 반 기록을 읽고 쌓을 학년도는 rosterRecordYearOf(rosterYearFor(data)), 시트 학년도는 rosterSheetYearOf(rosterYearFor(data))
+ */
+export function rosterYearFor(data: IRosterYearData, now: Date = new Date()): { year: number; stale?: number; guess?: boolean } {
+  return rosterFactsFor(data, now).r;
+}
+
+/**
+ * 지금 학생 통합 자료 '파일'의 명단 학년도. 이 창을 연 뒤 앱에서 명단을 바꾸거나 되돌렸으면 기억한 학생·수강 학년도는
+ * 바꾸기 전 것이라 빼고 바꾸기 기록으로 정한다. 그 밖에는 rosterYearFor와 같다. 파일을 고치는 관리 화면만 쓴다
+ */
+export function rosterFileYearFor(data: IRosterYearData, now: Date = new Date()): { year: number; stale?: number; guess?: boolean } {
+  const at = data.loadedAt;
+  const after = (t: string | undefined): boolean => at !== undefined && !!t && Date.parse(t) > at;
+  const moved = rosterHist(data).some(
+    (h) =>
+      h.status === 'done' &&
+      (h.parts || []).indexOf('학생 명단') >= 0 &&
+      (after(h.at) || after(h.rolledBackAt) || (h.backups || []).some((b) => b.kind === 'roster' && (after(b.afterAt) || after(b.rolledBackAt))))
+  );
+  return rosterYearFor(moved ? { settings: data.settings } : data, now);
 }
 
 /** 앱에서 '학생 명단'을 그 학년도로 바꾼 기록이 있는가(학기 중 센스쿨 계정 판단, 검토 11회차 L6) */
 export function rosterSwitchedFor(data: Pick<IAppData, 'settings'>, year: number): boolean {
-  const ny = data.settings && data.settings.newYear;
-  const hist = ny && Array.isArray(ny.history) ? ny.history.filter((h) => !isLegacyHistory(h)) : [];
-  return rosterSwitchedTo(hist, year);
+  return rosterSwitchedTo(rosterHist(data), year);
 }
 
 const safeText = (v: string): string => (/^[=+\-@]/.test(v) ? `'${v}` : v);
 
 /**
- * 학생 통합 자료 '학생' 시트를 동아리 자리로 쓰는 것. year는 그 시트가 담은 학년도(rosterYearFor, 우리 반과 같게).
+ * 학생 통합 자료 '학생' 시트를 동아리 자리로 쓰는 것. year는 그 시트가 담은 학년도(rosterFileYearFor, 지금 파일).
  */
 export function studentClubRoster(
   graph: Graph,
   cfg: IAppConfig,
-  data: Pick<IAppData, 'rosterDriveId' | 'settings'> & { rosterYear?: number },
+  data: Pick<IAppData, 'rosterDriveId'> & IRosterYearData,
   now: Date = new Date()
 ): IClubRoster {
-  const year = rosterSheetYearOf(rosterYearFor(data, now));
+  const year = rosterSheetYearOf(rosterFileYearFor(data, now));
   const item = async (): Promise<{ driveId: string; id: string }> => {
     const it = await resolveConfiguredFile(graph, cfg, data, 'roster');
     return { driveId: it.driveId, id: it.id };
@@ -321,6 +351,6 @@ export function studentClubRoster(
 }
 
 /** 앱 데이터를 읽을 때 쓴 구성으로 동아리 자리를 만든다(구성이 없으면 기본 위치) */
-export function clubRosterOf(graph: Graph, data: Pick<IAppData, 'rosterDriveId' | 'settings' | 'config' | 'rosterYear'>, now: Date = new Date()): IClubRoster {
+export function clubRosterOf(graph: Graph, data: Pick<IAppData, 'rosterDriveId' | 'config'> & IRosterYearData, now: Date = new Date()): IClubRoster {
   return studentClubRoster(graph, data.config || DEFAULT_CONFIG, data, now);
 }

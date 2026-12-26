@@ -1,11 +1,10 @@
 import { Graph, IDriveItem, friendlyError, getAllPages, inWorkbookSession, isStatus } from './graph';
 import { classFolderPath } from './classFolder';
-import { rosterYearFor } from './clubRoster';
+import { IRosterYearData, rosterYearFor } from './clubRoster';
 import { IHomeroom, IStudent, classKey, sanitizeName, shortName, toClassCode, toStudentId, yearFolderName } from './classify';
 import { activityKey, normStudentId } from './activities';
-import type { IAppData } from './config';
 import { LOG_TABLE } from './excelSplit';
-import { rosterSheetYearOf } from './myClass';
+import { rosterRecordYearOf } from './myClass';
 import { logKind } from './participants';
 import { pool } from './pool';
 import { BACKUP_FOLDER, IClassResult, INotifyOptions, IPlan, IPlanItem, IRunOptions, notifyTeachers, nowStamp, runPlan } from './processor';
@@ -220,9 +219,8 @@ export function studentFinder(roster: IStudent[], schoolYear: number): (accounts
  * 계정의 앞자리 학년도와 견줄, 지금 학생 명단이 담은 학년도. 2월에 새 명단으로 바꾸면 달력보다 먼저 새 학년도가 된다.
  * 달로 짐작한 것뿐이면(guess) 달력 학년도 그대로
  */
-export function workSchoolYear(data: Pick<IAppData, 'settings'> & { rosterYear?: number }, now: Date = new Date()): number {
-  const r = rosterYearFor(data, now);
-  return r.guess ? r.year : rosterSheetYearOf(r);
+export function workSchoolYear(data: IRosterYearData, now: Date = new Date()): number {
+  return rosterRecordYearOf(rosterYearFor(data, now));
 }
 
 export interface IWorkResult {

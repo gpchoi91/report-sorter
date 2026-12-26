@@ -3,7 +3,7 @@ import { IAppConfig, IAppData, fileLink, homonymDeniedClasses, isAdmin, myClasse
 import { IMyName, resolveMyName } from './names';
 import { EnrollmentStore, isNoYearSheet } from './enrollment';
 import { Graph, friendlyError } from './graph';
-import { IClubRow, IEnrollMove, IStudentDetail, applyEnrollment, isActive, mergeClassStudents, studentLines } from './myClass';
+import { IClubRow, IEnrollMove, IStudentDetail, applyEnrollment, isActive, mergeClassStudents, rosterRecordYearOf, studentLines } from './myClass';
 import { readClubs, readDetail, textWorkbook } from './myClassStore';
 import { rosterYearFor, studentClubRoster } from './clubRoster';
 import { COMMON_BLOCK, ITimetable } from './timetable';
@@ -144,7 +144,8 @@ export async function buildStudentExport(graph: Graph, config: IAppConfig, data:
   const sc = scope || exportScope(config, data);
   if (sc.kind === 'none') throw new Error(sc.why);
   const ry = rosterYearFor(data, now);
-  const year = ry.year;
+  // 우리 반과 같은 학년도: 3월에 명단을 바꾸기 전이면 지난 학년도 파일(R2H-4)
+  const year = rosterRecordYearOf(ry);
   const notes: string[] = [];
   const inScope = (g: number, c: number): boolean => sc.kind === 'all' || sc.classes.some((x) => x.grade === g && x.cls === c);
   const students = data.students.filter((s) => inScope(s.grade, s.cls));
@@ -176,7 +177,7 @@ export async function buildStudentExport(graph: Graph, config: IAppConfig, data:
 
   let clubs: IClubRow[] | undefined;
   try {
-    const r = await readClubs(graph, data.settingsLoc, year, studentClubRoster(graph, config, data), { applyPending: 'try' });
+    const r = await readClubs(graph, data.settingsLoc, year, studentClubRoster(graph, config, data, now), { applyPending: 'try' });
     clubs = r ? r.list : [];
     if (!r) notes.push('학생 동아리 편성이 아직 없어 동아리 칸은 비어 있습니다.');
   } catch (e) {

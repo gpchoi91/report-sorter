@@ -247,9 +247,10 @@ describe('팀즈 과제에서 가져오기', () => {
     await until(() => /저장을 마쳤습니다/.test((box() || document.createElement('i')).textContent || ''), '숨은 결과 화면');
     expect(f.chats).toHaveLength(1);
     expect(btns().filter((b) => /새로 낸 것 확인/.test(b.textContent || '')).length).toBeGreaterThan(0);
-    // 달력은 그대로인데 학생 명단만 새 학년도로 바뀐 때(2월 말)
+    // 달력은 그대로인데 학생 명단만 새 학년도로 바뀐 때(2월 말): 계정 앞자리도 새 학년도(학년도는 이것을 먼저 봄)
+    const next = students.map((s) => ({ ...s, email: String(s.email).replace(`${YY}_`, `${(Y + 1) % 100}_`) }));
     await act(async () => {
-      root.render(<UploadView data={{ ...data, rosterYear: Y + 1 }} graph={f.asGraph()} config={DEFAULT_CONFIG} appLink="" appName="편의 기능" teamsWork={{ state: 'open' }} />);
+      root.render(<UploadView data={{ ...data, students: next, rosterYear: Y + 1 }} graph={f.asGraph()} config={DEFAULT_CONFIG} appLink="" appName="편의 기능" teamsWork={{ state: 'open' }} />);
     });
     await wait();
     expect(btns().filter((b) => /새로 낸 것 확인/.test(b.textContent || ''))).toHaveLength(0);

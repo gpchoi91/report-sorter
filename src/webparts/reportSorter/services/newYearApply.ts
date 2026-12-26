@@ -25,7 +25,7 @@ import {
   saveClubSnapshot
 } from './myClassStore';
 import { GRID_REFERENCE_NOTE, mergeGridSheets } from './gridMerge';
-import { IClubSheetRow, clubSkipText, planClubCells, readClubColumn, rosterYearFor, studentClubRoster } from './clubRoster';
+import { IClubSheetRow, clubSkipText, planClubCells, readClubColumn, rosterFileYearFor, rosterYearFor, studentClubRoster } from './clubRoster';
 import type { IClubMember } from './clubEdit';
 
 /**
@@ -633,16 +633,28 @@ export async function sheetBook(headers: string[], rows: string[][], sheet: stri
   return (await wb.xlsx.writeBuffer()) as ArrayBuffer;
 }
 
-/** 내려받은 학생 통합 자료 내용에서 '수강' 시트의 학년도(못 읽으면 undefined) */
-export async function rosterFileYear(cfg: IAppConfig, buf: ArrayBuffer): Promise<number | undefined> {
+/** 내려받은 학생 통합 자료 내용에서 한 시트의 줄(시트가 없으면 undefined) */
+async function rosterFileRows(cfg: IAppConfig, buf: ArrayBuffer, kind: 'enroll' | 'student'): Promise<string[][] | undefined> {
   const names: string[] = [];
   const wb = await loadWorkbook('roster.xlsx', buf, (n) => {
     names.push(n);
-    return sheetOf(cfg, 'enroll', [n]) === n;
+    return sheetOf(cfg, kind, [n]) === n;
   });
-  const at = sheetOf(cfg, 'enroll', names);
+  const at = sheetOf(cfg, kind, names);
   const ws = at ? wb.getWorksheet(at) : undefined;
-  return ws ? enrollSheetYear(sheetToRows(ws)) : undefined;
+  return ws ? sheetToRows(ws) : undefined;
+}
+
+/** 내려받은 학생 통합 자료 내용에서 '수강' 시트의 학년도(못 읽으면 undefined) */
+export async function rosterFileYear(cfg: IAppConfig, buf: ArrayBuffer): Promise<number | undefined> {
+  const rows = await rosterFileRows(cfg, buf, 'enroll');
+  return rows ? enrollSheetYear(rows) : undefined;
+}
+
+/** 내려받은 학생 통합 자료 내용에서 '학생' 시트 학생(명단 학년도를 MS 계정으로 알기 위해) */
+async function rosterFileStudents(cfg: IAppConfig, buf: ArrayBuffer): Promise<ReturnType<typeof parseStudents> | undefined> {
+  const rows = await rosterFileRows(cfg, buf, 'student');
+  return rows ? parseStudents(rows) : undefined;
 }
 
 /**
@@ -713,7 +725,7 @@ export async function applyPlan(
     if (r) r.touched = true;
   };
   /** 지금 '학생' 시트가 담은 학년도(바꾸기 직전 설정 기록 + 지금 파일 수강 시트의 학년도). 2-1 단계에서 정한다 */
-  let sheetYear = rosterSheetYearOf(rosterYearFor(data));
+  let sheetYear = rosterSheetYearOf(rosterFileYearFor(data));
   const hasMembers = !!(plan.clubMembers && plan.clubMembers.length);
   /** 학생 명단 없이 동아리 편성만 지금 '학생' 시트 학년도로 올림(동아리 칸에 씀) */
   const clubColumnOnly = hasMembers && !plan.roster && !plan.clubsInStudent && sheetYear === plan.year;
@@ -799,10 +811,11 @@ export async function applyPlan(
     // 2-1) 새 학년도 '학생' 시트로 바꿀 때(시트가 아직 지난 학년도 명단이면)
     //  지난 학년도 동아리 칸을 앱 설정 폴더 지난 학년도 학생 동아리 편성 파일로 옮겨 둔다(못 하면 시작하지 않음).
     //  새 학년도 동아리를 함께 올리지 않았으면, 3월에 앱에서 미리 넣어 둔 새 학년도 동아리(앱 설정 폴더·대기)를 빈 칸에 채운다.
-    //  시트 학년도는 바꾸기 기록이 없어도 알 수 있게 방금 내려받은 파일의 수강 시트 학년도와 함께 본다
+    //  시트 학년도는 바꾸기 기록이 없어도 알 수 있게 방금 내려받은 파일의 수강 시트 학년도·'학생' 시트 MS 계정과 함께 본다
     if (current.roster) {
       const fy = await rosterFileYear(cfg, current.roster).catch(() => undefined);
-      sheetYear = rosterSheetYearOf(rosterYearFor({ settings: data.settings, rosterYear: fy !== undefined ? fy : data.rosterYear }));
+      const students = await rosterFileStudents(cfg, current.roster).catch(() => undefined);
+      sheetYear = rosterSheetYearOf(rosterYearFor({ settings: data.settings, rosterYear: fy !== undefined ? fy : data.rosterYear, students }));
     }
     const stPlan = plan.roster ? plan.roster.sheets.find((x) => x.kind === 'student') : undefined;
     if (stPlan && now.roster) {
