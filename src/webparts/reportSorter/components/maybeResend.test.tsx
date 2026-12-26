@@ -252,6 +252,33 @@ it('우리 반 전출 알림: 못 보낸 분과 확인이 필요한 분을 나�
   expect(find(/확인이 필요한/)).toBeUndefined();
 });
 
+it('우리 반 출결 알림: 앞 학생에 적은 사유·덧붙일 말은 다음 학생 선생님들께 따라가지 않는다(5회차)', async () => {
+  const html: string[] = [];
+  const chat = { ...fakeChat({}), sendOneOnOne: async (_m: string, _t: string, h: string) => html.push(h) };
+  await show(<MyClassNotify ctx={classCtx({ ...chat, call: async () => ({ value: [] }) })} />);
+  await click(/전출/);
+  await click(/한별/);
+  const box1 = (l: string): HTMLInputElement => {
+    const el = (Array.prototype.slice.call(document.querySelectorAll('label')) as HTMLLabelElement[]).filter((x) => nameOf(x).indexOf(l) === 0)[0];
+    return document.getElementById(el.htmlFor) as HTMLInputElement;
+  };
+  await act(async () => (box.querySelector('input[type=checkbox]') as HTMLInputElement).click());
+  await typeIn(box1('사유') as any, '집안 사정');
+  await typeIn(box1('덧붙일 말') as any, '비밀로 해 주세요');
+  await click(/3분께 알림 보내기/);
+  await answer('알림 보내기');
+  expect(html.length).toBe(3);
+  expect(html[0]).toContain('집안 사정');
+  // 같은 학생을 보는 동안은 그대로, 다른 학생으로 바꾸면 비운다
+  expect([box1('사유').value, box1('덧붙일 말').value]).toEqual(['집안 사정', '비밀로 해 주세요']);
+  await click(/한별/);
+  expect([box1('사유').value, box1('덧붙일 말').value]).toEqual(['', '']);
+  // 보내기 전에 적은 말은 학생을 바꿔도 남는다
+  await typeIn(box1('덧붙일 말') as any, '새 말');
+  await click(/한별/);
+  expect(box1('덧붙일 말').value).toBe('새 말');
+});
+
 it('우리 반 채팅: 다시 누르면 이미 받았을 수 있는 분을 묻고, 체크를 빼면 묻지 않는다(R3G-1)', async () => {
   const chat = fakeChat({ b: [504], c: [403] });
   await show(<ChatTab ctx={classCtx(chat)} />);

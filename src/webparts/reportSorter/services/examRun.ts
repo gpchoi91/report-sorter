@@ -13,6 +13,9 @@ import { REMIND_LOG_TITLE } from './remindLog';
 
 export type ExamWhen = 'morning' | 'now' | 'none';
 
+/** 이번에 하는 쪽(개인 채팅·채널)의 옛 예약인지. '보내지 않기'·'올리지 않기'로 둔 쪽의 예약은 지우지 않는다(R5D-1) */
+export const examSideOn = (x: IExamItem, personal: ExamWhen, chWhen: ExamWhen): boolean => (x.channel ? chWhen : personal) !== 'none';
+
 /** 경고 한 줄에 적는 이름 수(넘으면 ' 외 n건', R15U-11) */
 export const NAME_MAX = 10;
 
@@ -470,7 +473,8 @@ export async function runExamSend(d: IExamRunDeps, o: IExamRunInput): Promise<IE
     if (!res.ok) channelDone = false;
   }
   // 바꿔 걸기: 위에서 잡지 않은 나머지 옛 예약(이번에 보내지 않은 분 등)은 새 예약·보내기가 된 뒤에 지운다.
-  // 읽은 판(If-Match)을 걸어, 그사이 흐름이 보낸 줄은 보낸 기록으로 남긴다(R12C-10). 채널을 못 올렸으면 채널 옛 예약은 그대로
+  // 읽은 판(If-Match)을 걸어, 그사이 흐름이 보낸 줄은 보낸 기록으로 남긴다(R12C-10). 채널을 못 올렸으면 채널 옛 예약은 그대로.
+  // 이번에 하지 않는 쪽(채널만 올릴 때의 개인 예약, 개인만 걸 때의 채널 예약)은 새로 거는 것이 없으니 건드리지 않는다(R5D-1)
   if (replaceOld) {
     const notRemoved: string[] = [];
     /** 지우려 했는데 그사이 자동 보내기가 먼저 보낸 이전 예약(받는 분 이름, R14U-7) */
@@ -480,7 +484,7 @@ export async function runExamSend(d: IExamRunDeps, o: IExamRunInput): Promise<IE
     /** 지웠는지 확인하지 못한 이전 예약(결과를 모르는 실패가 이어짐·다시 읽기 실패, R15U-5) */
     const unreadOld: string[] = [];
     for (const x of old) {
-      if (handled.indexOf(x.id) >= 0 || (x.channel && !channelDone)) continue;
+      if (handled.indexOf(x.id) >= 0 || !examSideOn(x, personal, chWhen) || (x.channel && !channelDone)) continue;
       try {
         // 412면 다시 읽어 보냈는지·아직 안 갔는지(실패 횟수만 올라감) 가리고, 안 갔고 내용이 그대로면 새 판으로 다시 지운다(R13C-1·R14C-2).
         // 시각이 비면 07:30(R15C-5: 그사이 다른 화면이 다시 보내기로 시각을 바꾼 줄은 지우지 않음)

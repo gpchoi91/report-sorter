@@ -573,6 +573,7 @@ export function AdminAcademic(props: IProps): React.ReactElement {
                 placeholder="학사력 계정 메일 주소"
                 ariaLabel="학사력 계정 메일 주소"
                 value={mail}
+                disabled={findBusy}
                 onChange={(_, v) => {
                   setMail(v || '');
                   setCals(undefined);

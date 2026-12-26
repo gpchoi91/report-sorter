@@ -266,7 +266,7 @@ export function OffDayCell(p: {
   if (edit !== undefined)
     return (
       <span className={styles.offEdit}>
-        <input className={styles.dutyInput} value={edit} placeholder="예: 개교기념일" autoFocus onChange={(e) => setEdit(e.target.value)} />
+        <input className={styles.dutyInput} value={edit} placeholder="예: 개교기념일" autoFocus disabled={saving} onChange={(e) => setEdit(e.target.value)} />
         <button type="button" className={styles.dutyBtn} disabled={saving} onClick={() => save(edit.trim() || '당번 없음')}>
           {saving ? '저장 중' : '없음으로'}
         </button>
@@ -306,6 +306,11 @@ export function OffDayCell(p: {
   );
 }
 
+/** 옛 목록(was)에서 내가 더하고 뺀 이름만 지금 목록(now)에 얹는다 */
+export function mergeNames(mine: string[], was: string[], now: string[]): string[] {
+  return now.filter((n) => was.indexOf(n) < 0 || mine.indexOf(n) >= 0).concat(mine.filter((n) => was.indexOf(n) < 0 && now.indexOf(n) < 0));
+}
+
 /**
  * 당번 정하기 › 이 지도 선생님: 지도마다 들어가는 선생님이 다르므로 그 지도 당번표 엑셀의 '선생님' 시트를 고친다.
  * 고르기 목록·횟수·순번 채우기·엑셀 양식이 이 명단을 쓴다.
@@ -316,12 +321,15 @@ export function KindTeachersButton(p: {
   current: { name: string; email: string }[] | undefined;
   /** true = pool(지도 당번 선생님 명단)에 있는 분만 고르기 목록에 보임(뺀 분은 안 보임) */
   poolOnly?: boolean;
-  onSave: (list: { name: string; email: string }[]) => Promise<void>;
+  /** list = 고른 분, before = 창을 열 때(또는 저장한 때) 있던 이름. 엑셀에 실제로 넣은 명단을 돌려준다 */
+  onSave: (list: { name: string; email: string }[], before: string[]) => Promise<{ name: string; email: string }[]>;
 }): React.ReactElement {
   const [open, setOpen] = React.useState(false);
   const [picked, setPicked] = React.useState<string[]>([]);
   /** 창을 열 때(또는 저장한 때) 고른 것: 지금 고른 것과 다르면 떠날 때 묻는다 */
   const [was, setWas] = React.useState<string[]>([]);
+  /** 그때 시트에 있던 이름 모두(고르기 목록에 안 보이는 분도): 저장할 때 내가 더하고 뺀 분을 가린다 */
+  const [before, setBefore] = React.useState<string[]>([]);
   const [busy, setBusy] = React.useState(false);
   useLeaveGuard(busy ? 'busy' : open && picked.slice().sort().join('|') !== was.slice().sort().join('|') && 'dirty', 'dutyPlan');
   const [msg, setMsg] = React.useState<{ ok: boolean; text: string } | undefined>();
@@ -334,6 +342,7 @@ export function KindTeachersButton(p: {
     const now = (p.current && p.current.length ? p.current : p.pool).map((t) => t.name).filter((n) => !p.poolOnly || p.pool.some((t) => t.name === n));
     setPicked(now);
     setWas(now);
+    setBefore((p.current && p.current.length ? p.current : p.pool).map((t) => t.name));
     setMsg(undefined);
     setOpen(!open);
   };
@@ -343,9 +352,13 @@ export function KindTeachersButton(p: {
     setMsg(undefined);
     try {
       const list = all.filter((t) => picked.indexOf(t.name) >= 0);
-      await p.onSave(list);
-      setWas(picked);
-      setMsg({ ok: true, text: `${p.kind.short} 선생님 ${list.length}명을 저장했습니다(${p.kind.short} 당번표 엑셀 '선생님' 시트).` });
+      const names = (await p.onSave(list, before)).map((t) => t.name);
+      const now = names.filter((n) => !p.poolOnly || p.pool.some((t) => t.name === n));
+      // 저장하는 사이 더 고른 것은 남기고, 다른 분이 더하고 뺀 분은 따라간다
+      setPicked((x) => mergeNames(x, picked, now));
+      setWas(now);
+      setBefore(names);
+      setMsg({ ok: true, text: `${p.kind.short} 선생님 ${names.length}명을 저장했습니다(${p.kind.short} 당번표 엑셀 '선생님' 시트).` });
     } catch (e) {
       setMsg({ ok: false, text: friendlyError(e) });
     } finally {

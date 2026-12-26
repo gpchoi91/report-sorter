@@ -1,9 +1,10 @@
-import type { IAppSettings, IDeptSetting, ISubjectSetting } from './config';
+import type { IAppSettings, IDeptSetting, ISubjectSetting, ITeacherSource } from './config';
+import { DUTY_KINDS, IDutySlot } from './dutyBase';
 import { mergePeople } from './roleGuard';
 import { mergeChanged } from './store';
 
 /**
- * 설정의 줄 목록(부서 묶음·교과 묶음·특별실·선생님 명단) 3-way 합치기(R4H-1).
+ * 설정의 줄 목록(부서 묶음·교과 묶음·특별실·선생님 명단·지도 당번 선생님·당번 자리) 3-way 합치기(R4H-1·R5D-2).
  * mergeChanged는 배열을 통째로 바꾸므로, 두 관리자가 다른 줄을 고치면 나중에 저장한 쪽이 앞 저장을 지웠다.
  */
 
@@ -108,6 +109,39 @@ export function mergeSubjects(mine: ISubjectSetting[], base: ISubjectSetting[], 
 }
 
 /**
+ * 그룹: 그룹이 하나도 없으면 학교 계정 전체라는 뜻이라(loadTeacherList), 두 분이 서로 다른 그룹을 빼 합친 것이 비면 내 그룹을 그대로 쓴다(명단이 넓어지지 않게).
+ * 줄마다 합칠 수 없으면 undefined
+ */
+function mergeGroups(mine: ITeacherSource['groups'], base: ITeacherSource['groups'], latest: ITeacherSource['groups']): ITeacherSource['groups'] | undefined {
+  const r = mergeKeyedRows(mine, base, latest) as ITeacherSource['groups'] | undefined;
+  return r && !r.length && mine.length && !same(mine, base) ? mine : r;
+}
+
+/**
+ * 지도 당번 선생님 한 지도: 그룹·더한 분·뺀 분을 내가 더하고 뺀 것만 최신에 얹는다.
+ * 설정 파일과 권한 명단의 보호값(roleGuard.mergeGuard)이 같은 계산을 써야 한다(다르면 보호값으로 되돌아가 저장한 것이 사라짐)
+ */
+export function mergePool(mine: ITeacherSource, base: ITeacherSource | undefined, latest: ITeacherSource): Required<ITeacherSource> {
+  const list = <T>(x: T[] | undefined): T[] => (Array.isArray(x) ? x.filter((r) => !!r) : []);
+  const b: Partial<ITeacherSource> = base || {};
+  const [mi, bi, li] = [list(mine.include), list(b.include), list(latest.include)];
+  const groups = mergeGroups(list(mine.groups), list(b.groups), list(latest.groups)) || list(mine.groups);
+  const include = (mergeKeyedRows(mi, bi, li) as typeof mi | undefined) || mergePeople(mi, bi, li);
+  // 한 분은 그룹을, 한 분은 더한 분을 모두 빼 합친 것이 비면(정하지 않음 = 모든 선생님) 내 것을 그대로 쓴다
+  const none = !groups.length && !include.length;
+  return {
+    groups: none ? list(mine.groups) : groups,
+    include: none ? mi : include,
+    exclude: (mergeKeyedRows(list(mine.exclude), list(b.exclude), list(latest.exclude)) as string[] | undefined) || list(mine.exclude)
+  };
+}
+
+/** 당번 자리: 이름으로 알아본다(이름만 바꾼 자리는 옛 이름으로). 합친 뒤 같은 이름이 둘이면 앞의 것만 */
+export function mergeSlots(mine: IDutySlot[], base: IDutySlot[], latest: IDutySlot[]): IDutySlot[] {
+  return mergeRows(mine, base, latest, nameOf, fieldsOf, namesBefore(mine, base)).filter((s, i, a) => a.map(nameOf).indexOf(nameOf(s)) === i);
+}
+
+/**
  * 설정 파일 저장(config.writeSettingsFile): 칸별로 합친 결과(next)에서 줄 목록 칸만 줄마다 다시 합친다.
  * 내가 바꾸지 않은 칸, 어느 한쪽에 목록이 없는 칸(자동으로 되돌림 등)은 next 그대로
  */
@@ -126,10 +160,23 @@ export function withListMerge(next: IAppSettings, mine: IAppSettings, base: IApp
   if (out.teacherSource && ms && ls && !same(ms, bs)) {
     const src = { ...out.teacherSource };
     (['groups', 'include', 'exclude'] as const).forEach((k) => {
-      const r = same(ms[k] || [], (bs && bs[k]) || []) ? undefined : mergeKeyedRows(ms[k] || [], (bs && bs[k]) || [], ls[k] || []);
+      if (same(ms[k] || [], (bs && bs[k]) || [])) return;
+      const r = k === 'groups' ? mergeGroups(ms.groups || [], (bs && bs.groups) || [], ls.groups || []) : mergeKeyedRows(ms[k] || [], (bs && bs[k]) || [], ls[k] || []);
       if (r) (src as { [f: string]: unknown })[k] = r;
     });
     out.teacherSource = src;
   }
+  // 지도 당번: 지도마다 선생님(그룹·더한 분·뺀 분)과 자리를 줄마다(R5D-2)
+  const [md, bd, ld] = [mine.duty || {}, base.duty || {}, latest.duty || {}];
+  Object.keys(md.pool || {}).forEach((k) => {
+    const [m, b, l] = [md.pool![k], bd.pool && bd.pool[k], ld.pool && ld.pool[k]];
+    if (m && !same(m, b)) out.duty = { ...out.duty, pool: { ...(out.duty && out.duty.pool), [k]: l ? mergePool(m, b, l) : m } };
+  });
+  Object.keys(md.slots || {}).forEach((k) => {
+    const kind = DUTY_KINDS.filter((x) => x.key === k)[0];
+    const [m, b, l] = [md.slots![k], bd.slots && bd.slots[k], ld.slots && ld.slots[k]];
+    // 저장한 적 없는 지도는 화면에 기본 자리가 보였다(slotsOf): 그것을 기준으로 본다
+    if (both(m, b, l)) out.duty = { ...out.duty, slots: { ...(out.duty && out.duty.slots), [k]: mergeSlots(list(m), list(b || (kind && kind.defaults.map((name) => ({ name })))), list(l)) } };
+  });
   return out;
 }

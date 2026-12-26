@@ -105,6 +105,16 @@ export function MyClassNotify({ ctx, preset }: { ctx: IMyClassCtx; preset?: IAtt
   const [result, setResult] = React.useState<{ type: MessageBarType; text: string } | undefined>();
   /** 보내기에 성공한 '알림 내용#계정 id'와 그분께 간 교시(내용이 바뀌거나 교시를 더하면 자연히 새 알림) */
   const [sentKeys, setSentKeys] = React.useState<{ [k: string]: IAttendItem[] }>({});
+  /** 이미 보낸 학생과 그때의 사유·덧붙일 말: 다른 학생으로 바꾸면 비운다(앞 학생 사유가 다음 학생 선생님들께 가지 않게, R5E-2와 같음) */
+  const sentText = React.useRef<{ who: string; reason: string; extra: string } | undefined>();
+  const whoKey = [`${hr.grade}-${hr.cls}`].concat(picked.slice().sort()).join(',');
+  React.useEffect(() => {
+    const was = sentText.current;
+    if (!was || was.who === whoKey) return;
+    sentText.current = undefined;
+    setReason((x) => (x === was.reason ? '' : x));
+    setExtra((x) => (x === was.extra ? '' : x));
+  }, [whoKey]);
   const [ask, askEl] = useConfirm();
   React.useEffect(() => {
     ctx.needTeachers();
@@ -300,8 +310,8 @@ export function MyClassNotify({ ctx, preset }: { ctx: IMyClassCtx; preset?: IAtt
   /** 못 보낸 분: 보낸 때의 채팅 글·세특 부탁 내용 그대로 묶어 둔다(화면을 바꾼 뒤 다시 보내도 같은 내용이 가게, C-3) */
   const [failedSends, setFailedSends] = React.useState<IFailedGroup[]>([]);
 
-  /** 받는 분마다 정해 둔 글(list)을 보내고, 세특 부탁이면 보낸 때 내용으로 기록한다. rest = 같은 묶음에서 이번에 다시 보내지 않아 그대로 남길 분 */
-  const deliver = async (g: IFailedGroup, label: string, rest: IFailedGroup['list'] = []): Promise<void> => {
+  /** 받는 분마다 정해 둔 글(list)을 보내고, 세특 부탁이면 보낸 때 내용으로 기록한다. rest = 같은 묶음에서 이번에 다시 보내지 않아 그대로 남길 분. 보낸 수를 돌려준다 */
+  const deliver = async (g: IFailedGroup, label: string, rest: IFailedGroup['list'] = []): Promise<number> => {
     setResult(undefined);
     let ok = 0;
     const failed: string[] = [];
@@ -361,6 +371,7 @@ export function MyClassNotify({ ctx, preset }: { ctx: IMyClassCtx; preset?: IAtt
           }
         : { type: MessageBarType.success, text: `${ok}분께 1:1 채팅으로 보냈습니다. NEIS 출결은 따로 입력해 주세요.${askNote}` }
     );
+    return ok;
   };
 
   const send = async (): Promise<void> => {
@@ -376,7 +387,7 @@ export function MyClassNotify({ ctx, preset }: { ctx: IMyClassCtx; preset?: IAtt
     }${withSetuk ? `\n• 세특 작성 부탁(마감 ${dayLabel(setukDue)})을 함께 보냅니다.` : ''}\n• 한 분씩 1:1 채팅으로 가며, 보낸 뒤에는 되돌릴 수 없습니다.${unsure.length ? `\n• ⚠ ${maybeAskText(unsure.map((t) => t.name))}` : ''}`;
     if (!(await ask(q, unsure.length ? '그래도 보내기' : '알림 보내기'))) return;
     // 보내기를 누른 때의 글·학생·종류·마감을 묶는다(보내는 사이·보낸 뒤 화면을 바꿔도 이 값으로 보내고 기록)
-    await deliver(
+    const ok = await deliver(
       {
         sig,
         kind,
@@ -386,6 +397,7 @@ export function MyClassNotify({ ctx, preset }: { ctx: IMyClassCtx; preset?: IAtt
       },
       `${kind} 알림`
     );
+    if (ok) sentText.current = { who: whoKey, reason, extra };
   };
 
   /** 확실히 못 받은 분(maybe 아님) / 이미 받았을 수 있어 확인이 필요한 분(maybe)만 추린 묶음 */

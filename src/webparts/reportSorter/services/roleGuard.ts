@@ -3,6 +3,7 @@ import { DUTY_KINDS } from './dutyBase';
 import { IAppData, IAppSettings, IDeptSetting, IFeatureState, IPerson, SETTINGS_FILE, featureState } from './config';
 import type { Graph } from './graph';
 import { cleanNoStudentTeams } from './noStudentGroups';
+import { mergePool } from './settingsLists';
 
 /**
  * 권한 명단 곁가지(R2F-6·R2F-7): 담당자 인수인계 요청과, 권한을 넓히는 설정 칸(기능 공개 범위·부서 인원·같은 이름 연결·자료 링크) 보호.
@@ -325,7 +326,8 @@ export function mergeGuard(cur: IRoleGuard, base: IRoleGuard, mine: IRoleGuard):
   } else {
     const d = { ...cur.dutyPool };
     pk.forEach((k) => {
-      if (mp[k]) d[k] = mp[k];
+      // 다른 관리자가 그사이 같은 지도에서 더하고 뺀 분·그룹을 되돌리지 않게 내가 바꾼 것만 얹는다(설정 파일과 같은 계산, R5D-2)
+      if (mp[k]) d[k] = d[k] ? cleanPool(mergePool(mp[k], bp[k], d[k])) : mp[k];
       else delete d[k];
     });
     out.dutyPool = sortPools(d);

@@ -2,6 +2,7 @@ import * as React from 'react';
 import { ITextFieldStyleProps, ITextFieldStyles, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField, Link } from '@fluentui/react';
 import { AppComboBox } from './Combo';
 import { useStay } from './useStay';
+import { restText } from './follow';
 import { ACCOUNT_SEP, BLANK_CELL, PHOTO_HEAD, msCopyDone, senCopy } from '../services/accountCells';
 import { GroupChatButtons, GroupChatNote, TeamAddButton } from './CourseTeamTools';
 import { noStudentTeamIds } from '../services/teamMembers';
@@ -1402,8 +1403,8 @@ function CounselSheet(props: { ctx: IMyClassCtx; s: IClassStudent; renamedFrom?:
     // 붙여 넣은 제어 문자는 저장 전에 뺀다(파일에는 남지 않아 다음 저장이 멈추던 것, 11회차 R11F-10)
     const c: ICounsel = { date, id: s.id, name: s.name, kind, text: cleanCellText(text.trim()), by: ctx.myName };
     await write((l) => [c].concat(l), '상담 기록 쓰기')
-      // 저장하는 동안 이어 적은 글은 지우지 않는다(R4B-3)
-      .then(() => setText((t) => (t === text ? '' : t)))
+      // 저장하는 동안 이어 적은 글만 남긴다(R4B-3)
+      .then(() => setText((t) => restText(t, text)))
       .catch(() => undefined);
   };
   const remove = async (c: ICounsel): Promise<void> => {

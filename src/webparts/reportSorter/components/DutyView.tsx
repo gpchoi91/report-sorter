@@ -25,7 +25,7 @@ import styles from './ReportSorter.module.scss';
 import { useStay } from './useStay';
 import { reorder, useDragSort } from './DragSort';
 import { AppComboBox } from './Combo';
-import { CountPanel, Draft, KindTeachersButton, OffDayCell, PlanExcelTools, useNeisEvents, useNeisOff } from './DutyPlanTools';
+import { CountPanel, Draft, KindTeachersButton, OffDayCell, PlanExcelTools, mergeNames, useNeisEvents, useNeisOff } from './DutyPlanTools';
 import { offDayOf, WORK_DAY } from '../services/holidays';
 import { DEFAULT_CONFIG, IAppConfig, IAppData, IAppSettings, IPerson, firstDenial, isAdmin, managerWho, peekSettings, saveSettingsAs } from '../services/config';
 import { Graph } from '../services/graph';
@@ -118,6 +118,8 @@ import { Segment } from './LookupView';
 import { FeatureIntro, FeaturePivot, Guide, useFirstTab, useFirstTabAfterCheck, FeatureTitle } from './Guide';
 import { useConfirm } from './Confirm';
 import { stayWhy, useCloseGuard, useLeaveGuard } from './useLeaveGuard';
+import { useFollow } from './follow';
+import { mergeRows, mergeSlots } from '../services/settingsLists';
 
 interface IProps {
   data: IAppData;
@@ -1033,7 +1035,7 @@ function RequestDialog(p: { ctx: ICtx; duty: IMyDuty; onDismiss: () => void; onD
           <p className={styles.muted}>바꿀 선생님과 먼저 이야기해 두시면 담당자가 빨리 처리할 수 있습니다.</p>
         </>
       )}
-      <TextField label="사유(선택)" multiline rows={2} value={reason} onChange={(_, v) => setReason(v || '')} />
+      <TextField label="사유(선택)" multiline rows={2} value={reason} disabled={busy} onChange={(_, v) => setReason(v || '')} />
       {auto && (
         <MessageBar messageBarType={MessageBarType.info} isMultiline>
           {autoWhyNot ? (
@@ -1731,7 +1733,7 @@ function DecideDialog(p: { ctx: ICtx; r: IDutyRequest; accept: boolean; onDismis
         </MessageBar>
       )}
       {!accept && !changed && <p style={{ fontSize: 13 }}>당번표는 그대로 두고, 요청한 선생님께 거절했다고 알립니다.</p>}
-      <TextField label="답변(선택)" multiline rows={2} value={answer} onChange={(_, v) => setAnswer(v || '')} />
+      <TextField label="답변(선택)" multiline rows={2} value={answer} disabled={busy} onChange={(_, v) => setAnswer(v || '')} />
       <Checkbox label="요청한 선생님(과 바뀌는 선생님)께 채팅으로 알리기" checked={notify} onChange={(_, c) => setNotify(!!c)} styles={{ root: { marginTop: 8 } }} />
       {err && <MessageBar messageBarType={MessageBarType.error}>{err}</MessageBar>}
       <DialogFooter>
@@ -1752,18 +1754,36 @@ const TEACHER_ERR_HINT = "선생님 명단을 다시 읽은 뒤 누를 수 있�
 // ---------------------------------------------------------------- 당번 정하기
 
 
+interface ISlotRow {
+  name: string;
+  desc: string;
+  /** 저장된 자리 이름(새로 더한 자리는 없음) */
+  orig?: string;
+}
+const slotRows = (slots: IDutySlot[]): ISlotRow[] => slots.map((s) => ({ name: s.name, desc: s.desc || '', orig: s.name }));
+/** 적던 자리 표를 바뀐 자리 설정에 맞춘다: 내가 손댄 줄은 그대로, 나머지는 새 설정대로 */
+function followSlotRows(rows: ISlotRow[], was: IDutySlot[], now: IDutySlot[]): ISlotRow[] {
+  return mergeRows(
+    rows,
+    slotRows(was),
+    slotRows(now),
+    (r) => r.orig || r.name.trim(),
+    (m, b, l) => ({ name: b && m.name === b.name ? l.name : m.name, desc: b && m.desc === b.desc ? l.desc : m.desc, orig: l.orig })
+  );
+}
+
 /** 위쪽 자리 설정 표: 인원(자리 수)과 자리 이름·위치를 담당자가 정한다 */
 function SlotEditor(p: { ctx: ICtx; kind: IDutyKind; onSaved: (renamed: ISlotRename[], slots: IDutySlot[]) => void }): React.ReactElement {
   const { ctx, kind } = p;
   const [ask, askEl] = useConfirm();
   const saved = ctx.slots(kind);
-  const init = (): { name: string; desc: string; orig?: string }[] => saved.map((s) => ({ name: s.name, desc: s.desc || '', orig: s.name }));
+  const init = (): ISlotRow[] => slotRows(saved);
   const [rows, setRows] = React.useState(init);
   const [busy, setBusy] = React.useState(false);
   useLeaveGuard(busy, 'dutyPlan');
   const [msg, setMsg] = React.useState<{ level: 'ok' | 'warn' | 'err'; text: string } | undefined>();
-  // 이 지도 자리 설정이 바뀐 때만 새로 채운다(당번 없는 날 등 다른 당번 설정을 저장해도 적던 자리가 사라지지 않게)
-  React.useEffect(() => setRows(init()), [kind.key, JSON.stringify(saved)]);
+  // 지도를 바꾸면 새로 채우고, 이 지도 자리 설정이 바뀌면(다른 분이 저장한 것이 함께 옴) 적던 자리만 남기고 따라간다
+  useFollow({ key: kind.key, slots: saved }, (was, now) => setRows((x) => (was.key !== now.key ? init() : followSlotRows(x, was.slots, now.slots))));
   const dirty = JSON.stringify(rows.map((r) => [r.name.trim(), r.desc.trim()])) !== JSON.stringify(saved.map((s) => [s.name, s.desc || '']));
   const set = (i: number, patch: Partial<{ name: string; desc: string }>): void => setRows((x) => x.map((r, j) => (j === i ? { ...r, ...patch } : r)));
   const ds = useDragSort();
@@ -1772,7 +1792,7 @@ function SlotEditor(p: { ctx: ICtx; kind: IDutyKind; onSaved: (renamed: ISlotRen
 
   /** 이름 바꾸기가 중간에 멈춘 것(이어서 하기) 또는 엑셀은 바꿨는데 자리 설정 저장이 남은 것.
    *  지도마다 따로 둔다: 다른 지도로 옮겨 누르면 그 지도 자리가 바뀌고, 버리면 돌아와서 마저 끝낼 수 없다(R4D-2) */
-  const [lefts, setLefts] = React.useState<{ [kind: string]: { steps: ISlotRename[]; slots: IDutySlot[]; n: number; pairs: ISlotRename[] } | undefined }>({});
+  const [lefts, setLefts] = React.useState<{ [kind: string]: { steps: ISlotRename[]; slots: IDutySlot[]; n: number; pairs: ISlotRename[]; base: IDutySlot[] } | undefined }>({});
   const left = lefts[kind.key];
   useLeaveGuard((dirty || !!left) && 'dirty', 'dutyPlan');
   const setLeft = (x: typeof left): void => setLefts((l) => ({ ...l, [kind.key]: x }));
@@ -1780,13 +1800,15 @@ function SlotEditor(p: { ctx: ICtx; kind: IDutyKind; onSaved: (renamed: ISlotRen
   React.useEffect(() => setMsg(undefined), [kind.key]);
 
   /** 엑셀 자리 이름을 바꾼 뒤(steps) 자리 설정을 저장한다. 엑셀을 먼저 바꾸고 설정을 나중에 저장해, 엑셀이 멈추면 설정은 예전 그대로다(D-16) */
-  const apply = async (steps: ISlotRename[], next: IDutySlot[], before: number, pairs: ISlotRename[]): Promise<void> => {
+  const apply = async (steps: ISlotRename[], want: IDutySlot[], before: number, pairs: ISlotRename[], base: IDutySlot[]): Promise<void> => {
     let renamed = before;
+    // 멈춘 사이 다른 분의 자리 설정이 들어왔으면 그 위에 내가 바꾼 자리만 얹는다(R5D-2)
+    const next = mergeSlots(want, base, saved);
     try {
       renamed += await ctx.store.renameSlots(kind, steps);
     } catch (e) {
       if (e instanceof SlotRenameError) {
-        setLeft({ steps: e.left, slots: next, n: renamed + e.done, pairs });
+        setLeft({ steps: e.left, slots: next, n: renamed + e.done, pairs, base: saved });
         setMsg({
           level: 'warn',
           text: `${e.message} 자리 설정은 아직 바꾸지 않았습니다. 아래 '이름 바꾸기 이어서 하기'를 누르면 남은 칸을 마저 바꾸고 자리 설정도 저장합니다.`
@@ -1797,7 +1819,7 @@ function SlotEditor(p: { ctx: ICtx; kind: IDutyKind; onSaved: (renamed: ISlotRen
       throw e;
     }
     // 엑셀은 다 바꿨다. 이제 자리 설정 저장(실패하면 '자리 설정 다시 저장'으로 이것만 다시)
-    setLeft({ steps: [], slots: next, n: renamed, pairs });
+    setLeft({ steps: [], slots: next, n: renamed, pairs, base: saved });
     const s = ctx.data.settings;
     const duty = {
       ...(s.duty || {}),
@@ -1810,13 +1832,16 @@ function SlotEditor(p: { ctx: ICtx; kind: IDutyKind; onSaved: (renamed: ISlotRen
       setMsg({ level: 'err', text: `엑셀 자리 이름은 바꿨지만 자리 설정을 저장하지 못했습니다(${friendlyError(e)}). 아래 '자리 설정 다시 저장'을 눌러 주세요.` });
       return;
     }
+    // 저장한 자리를 '원래 자리'로: 다른 분 것과 합친 설정이 오면 화면이 그대로 따라간다
+    setRows(slotRows(next));
     ctx.onSettings(saved2);
     setLeft(undefined);
-    audit('duty', '자리 설정', next.length);
-    setMsg({ level: 'ok', text: `${kind.name} 자리를 ${next.length}개로 저장했습니다.${renamed ? ` 엑셀의 자리 이름 ${renamed}칸도 바꿨습니다.` : ''}` });
+    const now = slotsOf(saved2, kind);
+    audit('duty', '자리 설정', now.length);
+    setMsg({ level: 'ok', text: `${kind.name} 자리를 ${now.length}개로 저장했습니다.${renamed ? ` 엑셀의 자리 이름 ${renamed}칸도 바꿨습니다.` : ''}` });
     // 바뀐 자리 이름으로 당번표를 다시 그리고, 저장 안 한 칸은 새 이름으로 옮긴다
     if (pairs.length) ctx.refresh();
-    p.onSaved(pairs, next);
+    p.onSaved(pairs, now);
   };
 
   const run = async (fn: () => Promise<void>): Promise<void> => {
@@ -1858,10 +1883,10 @@ function SlotEditor(p: { ctx: ICtx; kind: IDutyKind; onSaved: (renamed: ISlotRen
     )
       return;
     const next = list.map((r) => (r.desc ? { name: r.name, desc: r.desc } : { name: r.name }));
-    await run(() => apply(pairs, next, 0, pairs));
+    await run(() => apply(pairs, next, 0, pairs, saved));
   };
   /** 멈춘 이름 바꾸기를 이어서(임시 이름 → 새 이름) 끝내고 자리 설정도 저장 */
-  const resume = (): Promise<void> => (left ? run(() => apply(left.steps, left.slots, left.n, left.pairs)) : Promise.resolve());
+  const resume = (): Promise<void> => (left ? run(() => apply(left.steps, left.slots, left.n, left.pairs, left.base)) : Promise.resolve());
   /**
    * 이번 고치기 그만두기(R2U-10): 이어서 하기가 계속 실패해도 화면에 갇히지 않게. 엑셀은 지금 상태로 두고
    * 자리 설정은 예전 그대로, 표는 저장된 자리로 되돌린다. 임시 이름 칸이 남았으면 엑셀에서 직접 고치도록 알린다
@@ -2336,10 +2361,21 @@ function PlanTab(ctx: ICtx): React.ReactElement {
           pool={poolList || dutyPool(ctx.teachers || []).map((t) => ({ name: t.name, email: t.email }))}
           poolOnly={!!poolList}
           current={book.kindTeachers[kind.key]}
-          onSave={async (list) => {
-            await ctx.store.writeKindTeachers(kind, list);
-            audit('duty', `${kind.short} 선생님 명단`, list.length);
+          onSave={async (list, before) => {
+            // 창을 열어 둔 사이 다른 분이 고친 시트를 되돌리지 않게, 다시 읽어 내가 더하고 뺀 분만 얹는다(R5D-2)
+            const fresh = await ctx.store.load();
+            const cur = (fresh && fresh.kindTeachers[kind.key]) || [];
+            const next = cur.length
+              ? mergeNames(
+                  list.map((t) => t.name),
+                  before,
+                  cur.map((t) => t.name)
+                ).map((n) => list.concat(cur).filter((t) => t.name === n)[0])
+              : list;
+            await ctx.store.writeKindTeachers(kind, next);
+            audit('duty', `${kind.short} 선생님 명단`, next.length);
             ctx.refresh();
+            return next;
           }}
         />
       </div>

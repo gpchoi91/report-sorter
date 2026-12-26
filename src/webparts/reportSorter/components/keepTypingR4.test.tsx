@@ -23,7 +23,8 @@ jest.mock('../services/config', () => ({
   },
   configuredFileUrl: async () => mockUrl()
 }));
-jest.mock('../services/teachers', () => ({ ...jest.requireActual('../services/teachers'), loadTeacherList: async () => [] }));
+let mockTeachers: (src: any) => any[] = () => [];
+jest.mock('../services/teachers', () => ({ ...jest.requireActual('../services/teachers'), loadTeacherList: async (_g: unknown, src: unknown) => mockTeachers(src) }));
 jest.mock('../services/myClassStore', () => ({
   ...jest.requireActual('../services/myClassStore'),
   readDetailForSave: async () => ({ state: 'ok', students: [], counsels: [] })
@@ -41,11 +42,16 @@ import { AdminFilesHelp } from './AdminGuide';
 import { SubjectsTab } from './AdminSubjects';
 import { AdminViewParts } from './AdminView';
 import { DeptSpaceParts } from './DeptSpaceView';
+import { DutyPoolPanel } from './DutyPool';
+import { KindTeachersButton, mergeNames } from './DutyPlanTools';
+import { DutyViewParts } from './DutyView';
 import { MyClassViewParts } from './MyClassView';
-import { follow } from './follow';
+import { RoomsView } from './RoomsView';
+import { follow, restText } from './follow';
 import { stayWhy } from './useLeaveGuard';
 import { DEFAULT_CONFIG } from '../services/config';
 import { cleanTaskConfig } from '../services/graphRunner';
+import { DUTY_KINDS, DutyStore, slotsOf } from '../services/duty';
 
 Object.assign(global, { TextEncoder: (global as any).TextEncoder || TE, TextDecoder: (global as any).TextDecoder || TD });
 const act: typeof legacyAct = (React as unknown as { act?: typeof legacyAct }).act || legacyAct;
@@ -62,6 +68,7 @@ beforeEach(() => {
   mockBase = {};
   mockHold = undefined;
   mockUrl = async () => undefined;
+  mockTeachers = () => [];
   const host = document.createElement('div');
   document.body.appendChild(host);
   root = createRoot(host);
@@ -330,6 +337,150 @@ describe('R4B-3 우리 반', () => {
     expect(saved).toEqual(['첫 기록', '둘째 기록']);
     expect(ta().value).toBe('');
     await show(<i />);
+  });
+});
+
+describe('5회차: 저장하는 동안 이어 적은 글', () => {
+  it('상담 기록: 저장된 앞부분은 칸에서 빼고 이어 적은 것만 남긴다(두 번 적히지 않게)', async () => {
+    expect([restText('가나', '가나'), restText('가나\n다라', '가나'), restText('나다', '가나')]).toEqual(['', '다라', '나다']);
+    let go: () => void = () => undefined;
+    const saved: string[] = [];
+    const ctx: any = {
+      detail: { state: 'ok', students: [], counsels: [], item: {} },
+      graph: {},
+      data: { settingsLoc: LOC },
+      year: 2026,
+      hr: { grade: 1, cls: 1 },
+      myName: '다선생',
+      saveStudents: async (_s: unknown, c: any[]) => {
+        await new Promise<void>((resolve) => (go = resolve));
+        c.forEach((x) => saved.push(x.text));
+      }
+    };
+    const C = MyClassViewParts.CounselSheet as any;
+    await show(<C ctx={ctx} s={{ id: '10101', num: 1, name: '강가온' }} onClose={() => undefined} />);
+    const ta = (): HTMLTextAreaElement => document.querySelector('textarea') as HTMLTextAreaElement;
+    await type(ta(), '진로를 이야기함.');
+    await click(/^기록 더하기/);
+    await type(ta(), '진로를 이야기함.\n다음 주에 다시 만나기로 함.');
+    await act(async () => go());
+    await pause();
+    expect(ta().value).toBe('다음 주에 다시 만나기로 함.');
+    await click(/^기록 더하기/);
+    await act(async () => go());
+    await pause();
+    expect(saved).toEqual(['진로를 이야기함.', '다음 주에 다시 만나기로 함.']);
+    await show(<i />);
+  });
+  it('특별실 설정: 저장하는 동안 적은 설명과 더한 특별실이 남고, 다음 저장에 들어간다(R5E-1)', async () => {
+    const admins = [{ name: '다선생', email: 'me@s.kr' }];
+    await show(<Host C={RoomsView} start={start({ admins, rooms: { list: [], periods: 7 } })} />);
+    if (!buttons().some((b) => /특별실 더하기/.test(b.textContent || ''))) await click(/특별실 설정/);
+    await click(/＋ 특별실 더하기/);
+    const names = (): HTMLTextAreaElement[] => Array.prototype.slice.call(document.querySelectorAll('tbody textarea'));
+    await type(names()[0], '과학실');
+    const go = hold();
+    await click(/^저장$/);
+    await type(boxes('설명(위치·안내)')[0], '본관 3층');
+    await click(/＋ 특별실 더하기/);
+    await type(names()[1], '음악실');
+    await go();
+    expect(mockFile.rooms.list.map((r: any) => r.name)).toEqual(['과학실']);
+    expect(names().map((x) => x.value)).toEqual(['과학실', '음악실']);
+    expect(boxes('설명(위치·안내)')[0].value).toBe('본관 3층');
+    expect(stayWhy()).toBe('dirty');
+    await click(/^저장$/);
+    expect(mockFile.rooms.list.map((r: any) => [r.name, r.desc])).toEqual([['과학실', '본관 3층'], ['음악실', undefined]]);
+    expect(stayWhy()).toBeUndefined();
+  });
+});
+
+describe('R5D-2 지도 당번: 오래 열어 둔 화면에서 저장해도 다른 담당자가 저장한 것이 남는다', () => {
+  const LUNCH = DUTY_KINDS.filter((k) => k.key === 'lunch')[0];
+  const Slots = (p: any): React.ReactElement => {
+    const S = DutyViewParts.SlotEditor as any;
+    const ctx = {
+      data: p.data,
+      graph: {},
+      store: { renameSlots: async () => 0 },
+      book: { days: [] },
+      today: '2026-12-14',
+      myName: '다선생',
+      slots: (k: any) => slotsOf(p.data.settings, k),
+      onSettings: p.onSettings,
+      refresh: () => undefined
+    };
+    return <S ctx={ctx} kind={LUNCH} onSaved={p.onSlots || (() => undefined)} />;
+  };
+  it('자리 설정: 다른 담당자가 더한 자리·바꾼 이름이 남고 화면도 따라간다', async () => {
+    const got: string[][] = [];
+    const more = { onSlots: (_r: unknown, l: { name: string }[]) => got.push(l.map((x) => x.name)) };
+    await show(<Host C={Slots} start={start({ duty: { slots: { lunch: [{ name: '지도 1' }, { name: '지도 2' }] } } })} more={more} />);
+    mockFile = { duty: { slots: { lunch: [{ name: '급식실 앞' }, { name: '지도 2' }, { name: '지도 3' }] } } };
+    const desc = (): HTMLInputElement[] => Array.prototype.slice.call(document.querySelectorAll('input[placeholder^="예: 본관"]'));
+    await type(desc()[1], '2층 복도');
+    await click(/^자리 저장$/);
+    const want = [{ name: '급식실 앞' }, { name: '지도 2', desc: '2층 복도' }, { name: '지도 3' }];
+    expect(mockFile.duty.slots.lunch).toEqual(want);
+    expect(desc().map((x) => x.value)).toEqual(['', '2층 복도', '']);
+    expect(got).toEqual([['급식실 앞', '지도 2', '지도 3']]);
+    expect(text()).toContain('자리를 3개로 저장했습니다');
+    expect(stayWhy()).toBeUndefined();
+  });
+  it('자리 설정: 적는 중에 다른 담당자의 자리가 들어와도 적던 글이 남는다', async () => {
+    let put: (s: any) => void = () => undefined;
+    const Outer = (p: any): React.ReactElement => {
+      put = p.onSettings;
+      return <Slots {...p} />;
+    };
+    await show(<Host C={Outer} start={start({ duty: { slots: { lunch: [{ name: '지도 1' }, { name: '지도 2' }] } } })} />);
+    await type(boxOf('지도 2'), '2층');
+    await act(async () => put({ duty: { slots: { lunch: [{ name: '지도 1', desc: '문 앞' }, { name: '지도 2' }, { name: '지도 3' }] } } }));
+    await pause();
+    expect(['2층', '문 앞', '지도 3'].map((v) => boxOf(v).value)).toEqual(['2층', '문 앞', '지도 3']);
+    expect(text()).toContain('원래 ‘지도 2’');
+    await show(<i />);
+  });
+  it('지도별 선생님: 다른 담당자가 뺀 분이 설정과 엑셀에 다시 들어오지 않는다', async () => {
+    const ALL = ['가람', '나래', '다온', '라온'].map((name, i) => ({ id: name, name, displayName: name, email: `t00${i + 1}@s.kr` }));
+    mockTeachers = (src) => ALL.filter((t) => src.exclude.indexOf(t.email) < 0);
+    const wrote: string[][] = [];
+    jest.spyOn(DutyStore.prototype, 'load').mockImplementation(async function (this: any) {
+      this.parts.lunch.book = { teachers: [] };
+      return undefined;
+    });
+    jest.spyOn(DutyStore.prototype, 'writeKindTeachers').mockImplementation(async (_k, l) => {
+      wrote.push(l.map((x) => x.name));
+    });
+    const pool = (exclude: string[]): any => ({ duty: { pool: { lunch: { groups: [{ mail: 'g@s.kr' }], include: [], exclude } } } });
+    await show(<Host C={DutyPoolPanel} start={start(pool(['t001@s.kr']))} more={{ kinds: [LUNCH], hideOpen: true, graph: { listGroupUsers: async () => [], findUser: async () => undefined } }} />);
+    // 그사이 다른 담당자가 나래 선생님을 뺐다
+    mockFile = pool(['t001@s.kr', 't002@s.kr']);
+    await act(async () => (document.querySelectorAll('button[title="명단에서 빼기"]')[1] as HTMLButtonElement).click());
+    await pause();
+    await click(/저장하고 .* 엑셀에 반영/);
+    await pause(50);
+    expect(mockFile.duty.pool.lunch.exclude).toEqual(['t001@s.kr', 't002@s.kr', 't003@s.kr']);
+    expect(wrote).toEqual([['라온']]);
+    expect(stayWhy()).toBeUndefined();
+    jest.restoreAllMocks();
+  });
+  it('이 지도 선생님: 저장할 때 내가 더하고 뺀 분만 지금 시트에 얹는다', async () => {
+    expect(mergeNames(['가', '다'], ['가', '나'], ['가', '나', '라'])).toEqual(['가', '라', '다']);
+    const t = (n: string): any => ({ name: n, email: `${n}@s.kr` });
+    const calls: any[] = [];
+    const onSave = async (l: any[], before: string[]): Promise<any[]> => {
+      calls.push([l.map((x) => x.name), before]);
+      return ['가', '라'].map(t);
+    };
+    await show(<KindTeachersButton kind={LUNCH} pool={['가', '나', '다'].map(t)} current={['가', '나'].map(t)} onSave={onSave} />);
+    await click(/선생님 2명/);
+    const box = (Array.prototype.slice.call(document.querySelectorAll('label')) as HTMLElement[]).filter((l) => (l.textContent || '').trim() === '나')[0].querySelector('input') as HTMLInputElement;
+    await act(async () => box.click());
+    await click(/^저장$/);
+    expect(calls).toEqual([[['가'], ['가', '나']]]);
+    expect(text()).toContain('선생님 2명을 저장했습니다');
+    expect(stayWhy()).toBeUndefined();
   });
 });
 
