@@ -977,7 +977,7 @@ export class DutyFile {
     }
     await this.writeColumn(L.slot, items);
     // 진행 중인 변경 요청도 같은 자리를 가리키게 '변경 요청' 시트의 자리 이름도 바꾼다(D-16)
-    const q = await this.used(REQUEST_SHEET).catch(() => undefined);
+    const q = await this.used(REQUEST_SHEET).catch(ifNoSheet); // 읽기 실패를 없음으로 보면 요청만 옛 이름으로 남는다(R11B-3)
     if (q) {
       const rq = parseRequests(q.values, q.address);
       const col = rq.layout.cols['자리'];
@@ -1117,7 +1117,13 @@ export class DutyFile {
         return out;
       }
       // 두 창이 거의 같이 보내 둘 다 들어갔으면 먼저 적힌 줄만 남기고 내 줄은 취소로
-      const after = await this.nextRequestRow();
+      const after = await this.nextRequestRow().catch(() => undefined);
+      if (!after) {
+        // 내 줄은 위에서 확인했다. 전체 읽기만 실패한 것이니 겹침 정리만 건너뛴다(R11A-3)
+        const sent = { ...r, row };
+        this.book!.requests = this.book!.requests.filter((x) => x.id !== r.id).concat([sent]);
+        return sent;
+      }
       const mine = after.requests.find((x) => x.id === r.id);
       const at = mine ? mine.row : row;
       if (after.requests.some((x) => sameDuty(x) && x.row < at)) {
@@ -1182,12 +1188,23 @@ export class DutyFile {
     const done = (x: IDutyRequest | undefined): boolean => !!x && x.id === r.id && x.status === next.status && x.by === next.by;
     // 옛 내용(쓰기 전 그대로)이나 빈 줄로 보이면 반영이 늦은 것: 기다렸다 다시 본다(1.90.2)
     const stale = (x: IDutyRequest | undefined): boolean => !x || (x.id === r.id && x.status === cur.status && x.by === cur.by);
-    let back = await this.readRequest(r.row);
+    let seen = false;
+    const look = (): Promise<IDutyRequest | undefined> =>
+      this.readRequest(r.row).then(
+        (x) => {
+          seen = true;
+          return x;
+        },
+        () => undefined
+      );
+    let back = await look();
     for (let i = 0; !done(back) && stale(back) && i < 3; i++) {
       await readbackSleep(i);
-      back = await this.readRequest(r.row);
+      back = await look();
     }
-    if (!done(back)) {
+    // 확인 읽기만 내내 실패했으면 쓰기는 끝난 것: 실패로 알리면 요청한 분께 결과 채팅이 끝내 안 간다(R11B-2).
+    // '처리 중'으로 잡기는 두 분이 함께 처리하지 않게 하는 것이라 확인되지 않으면 멈춘다
+    if (!done(back) && (seen || next.status === '처리 중')) {
       if (stale(back)) throw new Error("처리 결과가 엑셀에 저장됐는지 확인하지 못했습니다. '🔄 새로 고침'을 눌러 이 요청의 상태를 본 뒤, 그대로라면 다시 눌러 주세요.");
       throw new Error("그사이 다른 분이 이 요청을 처리했습니다. '🔄 새로 고침'을 눌러 확인해 주세요.");
     }

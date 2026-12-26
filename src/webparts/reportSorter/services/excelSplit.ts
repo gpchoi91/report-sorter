@@ -482,7 +482,8 @@ function rowStudent(
   // 2) 학년·반(·번호) 열
   const gCol = col(/^학년$/);
   const cCol = col(/^반$/);
-  if (gCol && cCol) {
+  // 학년 칸과 반 칸이 가로로 합쳐진 줄('1학기 소계', '3월')은 구분 줄이지 1학년 1반이 아니다(R11A-2)
+  if (gCol && cCol && row.getCell(gCol).master !== row.getCell(cCol).master) {
     const g = parseInt(get(gCol), 10);
     const c = parseInt(get(cCol), 10);
     const nCol = col(/^번호$|^번$/);
@@ -562,8 +563,12 @@ function analyzeRows(ws: Worksheet, roster: IStudent[], chosenCol: number, heade
   const odd = { ...(clash.length ? { clashRows: clash } : {}), ...(unknown.length ? { unknownRows: unknown } : {}) };
   const distinct = new Set(hits.map((h) => (h.student ? `${h.grade}-${h.cls}-${(h.student as IStudentRef).num}` : `${h.row}`)));
 
-  // 학년·반 칸이 따로 있는 표는 한 학생의 기록만 여러 줄이어도 줄마다 나눈다(내용에 적힌 다른 반으로 가지 않게, R10A-1)
+  // 학년·반 칸이 따로 있는 표는 한 학생의 기록만 여러 줄이어도 그 칸이 말하는 학생의 것이다(내용에 적힌 다른 반으로 가지 않게, R10A-1).
+  // 한 학생뿐이면 시트를 통째로 보낸다: 줄로 나누면 합계·느낀 점·사진이 빠진다(R11A-1)
   const perRow = [/^학년$/, /^반$/].every((re) => cols.some((c) => re.test(tight(c.title))));
+  const only = hits[0];
+  if (perRow && !chosenCol && hits.length >= 2 && distinct.size === 1 && only.student && !clash.length)
+    return { name: ws.name, mode: 'sheet', headerRow, columns: cols, chosenCol, hits: [], unassignedRows: [], ...odd, sheetClass: { grade: only.grade, cls: only.cls, student: only.student } };
   if (hits.length >= 2 && (distinct.size >= 2 || perRow)) {
     const rows: ISheetAnalysis = { name: ws.name, mode: 'rows', headerRow, columns: cols, chosenCol, hits, unassignedRows: [], ...odd };
     const settled = settleTwins(ws, rows, twins, hint);
