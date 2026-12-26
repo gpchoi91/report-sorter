@@ -307,7 +307,7 @@ const firstCol = (rows: ITtRow[]): number => Math.min(...rows.filter((r) => r.ce
 /** 머리글에서 이름이 적힌 열과 그 줄 번호(차례). 못 찾으면 맨 왼쪽 열 */
 export function nameCol(rows: ITtRow[]): { c: number; at: number } {
   for (let i = 0; i < Math.min(rows.length, 60); i++) {
-    const x = rows[i].cells.find((q) => rows[i].cells.length > 1 && /^(성명|이름|교사|교사명|교사성명|담당|담당교사|담당자|선생님)$/.test(q.text.replace(/\s/g, '')));
+    const x = rows[i].cells.find((q) => rows[i].cells.length > 1 && /^(성명|이름|교사|교사명|교사성명|담당|담당교사|담당자|선생님)(\(.*\))?$/.test(q.text.replace(/\s/g, '')));
     if (x) return { c: x.c, at: i };
   }
   return { c: firstCol(rows), at: -1 };
@@ -328,22 +328,30 @@ function headFor(all: ITtRow[], from: ITtRow, head: ITtRow[]): ITtRow[] {
 const isHead = (r: ITtRow): boolean => {
   const w = r.cells.map((q) => q.text.replace(/\s/g, ''));
   if (w.length < 2) return false;
-  if (w.some((x) => /^(성명|이름|교사명|교사성명|담당교사)$/.test(x))) return true;
-  return w.some((x) => /^(교사|선생님|담당|담당자)$/.test(x)) && (w.some((x) => /^(교과|과목|과목명|담당과목|학년|반|담당반|시수|계|합계)$/.test(x)) || w.filter((x) => /^[1-3]학년/.test(x)).length > 1);
+  if (w.some((x) => /^(성명|이름|교사명|교사성명|담당교사)(\(.*\))?$/.test(x))) return true;
+  // 반이 가로로 늘어선 표(칸마다 선생님 이름)
+  if (w.filter((x) => /^(\d{1,2}반|[1-3]-\d{1,2}반?)$/.test(x)).length > 2 && w.some((x) => /^(교과|과목|과목명|구분|시수|단위|학점|반|학급)$/.test(x))) return true;
+  return w.some((x) => /^(교사|선생님|담당|담당자)$/.test(x)) && (w.some((x) => /^(교과|과목|과목명|담당과목|학년|반|담당반|시수|계|합계)$/.test(x)) || (w.filter((x) => /^[1-3]학년/.test(x)).length > 1 && !w.some((x) => /^\d+([,~-]\d+)*$/.test(x))));
 };
-/** 머리글 줄과 그 위의 제목·학년 줄(두 줄까지), 아래 두 줄. 성명 칸을 두 줄로 합치면 머리글도 두 줄이다 */
+/** 제목이나 학년 줄: 한 칸짜리, 옆으로 합친 것, 1학년·고1이 든 것 */
+const isTitle = (r: ITtRow): boolean => r.cells.every((q) => q.text === r.cells[0].text) || r.cells.some((q) => /^고?\s*[1-3]\s*학년|^고\s*[1-3]$/.test(q.text));
+/** 머리글 줄과 그 위의 제목·학년 줄(두 줄까지), 아래 세 줄. 성명 칸을 두 줄로 합치면 머리글도 두 줄이다 */
 const headAt = (rows: ITtRow[], at: number): ITtRow[] => {
   let a = at;
   while (a > 0 && isHead(rows[a - 1])) a--;
-  for (let k = 0; a > 0 && k < 2 && (rows[a - 1].cells.length === 1 || rows[a - 1].cells.some((q) => /^[1-3]\s*학년/.test(q.text))); k++) a--;
-  return rows.slice(a, at + 3);
+  for (let k = 0; a > 0 && k < 2 && isTitle(rows[a - 1]); k++) a--;
+  return rows.slice(a, at + 4);
 };
 const headOf = (rows: ITtRow[]): ITtRow[] => {
   const { at } = nameCol(rows);
-  return at < 5 ? rows.slice(0, Math.max(4, at + 3)) : headAt(rows, at);
+  return at < 5 ? rows.slice(0, Math.max(4, at + 4)) : headAt(rows, at);
 };
 /** 그 줄이 든 표의 머리글: 표가 여럿이면(학년마다 표 하나) 바로 위의 것 */
 const headBy = (rows: ITtRow[], n: number): ITtRow[] => {
+  // 새 표의 머리글 줄에서 끊겼으면 그 위의 제목만
+  const i0 = rows.findIndex((r) => r.n === n);
+  const up = i0 > 0 && isHead(rows[i0]) ? headAt(rows, i0).filter((r) => r.n < n) : [];
+  if (up.length) return up;
   const at = rows.reduce((x, r, i) => (r.n < n && isHead(r) ? i : x), -1);
   return (at <= nameCol(rows).at ? headOf(rows) : headAt(rows, at)).filter((r) => r.n < n);
 };
@@ -809,7 +817,11 @@ export function buildAi(d: ITtDraft, raw: IAiRaw, sheets: ITtSheet[], answers: A
   if (names.length && miss.length) notes.push(`자료에 없는 선생님 ${miss.length}명은 지금 시수 그대로 둡니다: ${miss.slice(0, 6).join(', ')}${miss.length > 6 ? ` 외 ${miss.length - 6}명` : ''}`);
   // 숫자가 있는데 쓰지 않은 줄(코파일럿이 빠뜨린 선생님이 있는지)
   sheets.forEach((s, i) => {
-    if (!hours.some((x) => x.sheet === i)) return;
+    if (!hours.some((x) => x.sheet === i)) {
+      // 다른 자료에서는 시수를 찾았는데 이름과 숫자가 있는 이 자료에서는 하나도 못 찾음
+      if (hours.length && nameCol(s.rows).at >= 0 && s.rows.filter((r) => isHead(r)).length && unused(s.rows, () => false).filter((r) => r.cells.some((c) => /^\d{1,2}(시간)?$/.test(c.text))).length > 2 && !raw.got.some((x) => x.sheet === i && x.lines.length)) notes.push(`${sheetName(s)}에서는 시수를 찾지 못했습니다. 시수표이면 그 파일만 다시 올려 주세요.`);
+      return;
+    }
     const lost = unused(s.rows, (n) => !!cited[`${i}|${n}`]);
     if (lost.length) notes.push(`${sheetName(s)}에서 쓰지 않은 줄이 있습니다. 빠진 선생님이 없는지 봐 주세요: ${lost.slice(0, 8).map((r) => r.n).join(', ')}${lost.length > 8 ? ` 외 ${lost.length - 8}줄` : '번째 줄'}`);
   });

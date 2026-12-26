@@ -216,6 +216,20 @@ describe('적은 말 → 조건', () => {
     const last = heads(sheet(c)).pop()!;
     expect(last).toContain('3학년/과목 담당');
     expect(last).not.toContain('1학년');
+    // 반별 표(칸마다 선생님 이름), 옆으로 합친 [1학년] 제목
+    const top = Array.from({ length: 10 }, (_, i) => `${i + 1}반`);
+    ['1학년', '[1학년]'].forEach((t) => {
+      const e = [1, 2, 3].reduce((l: string[][], g) => l.concat([Array.from({ length: 12 }, () => t.replace('1', `${g}`)), ['과목', '시수', ...top]], Array.from({ length: 16 }, (_, i) => [`과목${i}`, '3', ...top.map((x, k) => nm(i * 10 + k))])), []);
+      const one = sheet(e);
+      partsOf([one]).slice(1).forEach((x) => {
+        const g = one.rows.filter((r) => r.n < x.rows[0].n && /학년/.test(r.cells[0].text)).pop()!.cells[0].text;
+        expect(x.head.map((r) => r.cells[0].text).filter((y) => /학년/.test(y))).toEqual(/학년/.test(x.rows[0].cells[0].text) ? [] : [g]);
+      });
+    });
+    // 학년 칸과 비고에 N학년이 둘 있어도 보통 줄은 머리글이 아니다
+    const r = heads(make([['번호', '직위', '성명', '학년', '과목', '반', '시수', '비고']], (i) => [`${i + 1}`, '교사', nm(i), '3학년', '과목이름이긴것', '1,2,3,4,5,6', '3', '1학년 3반 담임'], 160));
+    expect(r.length).toBeGreaterThan(0);
+    r.forEach((x) => expect(x).toContain('번호 직위 성명'));
   });
   it('순서가 달라도, 시각이나 모르는 줄이 섞여도 말없이 틀리지 않는다', () => {
     const a = put(d, '못함|구단비|수 1|x', '나옴|구단비|월·수 종일|x').no['구단비'];
