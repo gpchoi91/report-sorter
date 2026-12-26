@@ -634,7 +634,9 @@ function Students({ p, only }: { p: IPart; only?: VolState }): React.ReactElemen
     const put = !!(cv.put[c.vol.id] || {})[id] && !c.changed.some((x) => x.s.id === id);
     return { h: hoursOf(c.vol, s), put, todo: !!c.vol.fixedAt && !put };
   };
-  if (!views.length) return <p className={styles.muted}>아직 기록된 봉사활동이 없습니다.</p>;
+  /** 확정된 시간 합계: 위에서 고른 활동과 상관없이 모두 더한다 */
+  const sumOf = (id: string): number => p.views.reduce((a, c) => a + ((c.vol.fixedAt && (cellOf(c, id) || {}).h) || 0), 0);
+  if (!views.length) return <p className={styles.muted}>{only ? '여기에 해당하는 활동이 없습니다.' : '아직 기록된 봉사활동이 없습니다.'}</p>;
   return (
     <>
       {/* 우리 반 보고서 표와 같은 방식: 칸을 좁히지 않고 옆으로 밀어 본다. 번호·이름은 왼쪽에 붙어 있음 */}
@@ -654,10 +656,8 @@ function Students({ p, only }: { p: IPart; only?: VolState }): React.ReactElemen
           </thead>
           <tbody>
             {roster.map((r) => {
-              let sum = 0;
               const td = (c: IClassVolView): React.ReactElement => {
                 const x = cellOf(c, r.id);
-                if (x && c.vol.fixedAt) sum += x.h || 0;
                 return (
                   <td key={c.vol.id} className={x && x.todo ? styles.volTodoCell : undefined}>
                     {!x ? <span className={styles.muted}>–</span> : !c.vol.fixedAt ? <span className={styles.muted}>{okHours(x.h) ? `${x.h} 예정` : '미정'}</span> : `${x.put ? '✅ ' : ''}${x.h}`}
@@ -666,7 +666,6 @@ function Students({ p, only }: { p: IPart; only?: VolState }): React.ReactElemen
               };
               const cells = acts.map(td);
               const mine = singles.map((c) => ({ c, x: cellOf(c, r.id) })).filter((y) => y.x);
-              mine.forEach((y) => y.c.vol.fixedAt && (sum += y.x!.h || 0));
               return (
                 <tr key={r.id}>
                   <td className={styles.sticky}>
@@ -679,7 +678,7 @@ function Students({ p, only }: { p: IPart; only?: VolState }): React.ReactElemen
                     </td>
                   )}
                   <td>
-                    <b>{sum}시간</b>
+                    <b>{sumOf(r.id)}시간</b>
                   </td>
                 </tr>
               );
@@ -688,7 +687,7 @@ function Students({ p, only }: { p: IPart; only?: VolState }): React.ReactElemen
         </table>
       </div>
       <p className={styles.muted}>
-        <span className={styles.volTodoCell}>&nbsp;노랑&nbsp;</span> 나이스에 넣을 차례 · ✅ 나이스에 넣음 · ‘예정’과 ‘미정’은 합계에 넣지 않습니다. 고치거나 지우는 것은 ‘활동별’에서 합니다.
+        <span className={styles.volTodoCell}>&nbsp;노랑&nbsp;</span> 나이스에 넣을 차례 · ✅ 나이스에 넣음 · ‘예정’과 ‘미정’은 합계에 넣지 않습니다. {only && '‘확정된 시간’은 여기에 보이지 않는 활동까지 모두 더한 것입니다. '}고치거나 지우는 것은 ‘활동별’에서 합니다.
       </p>
     </>
   );
@@ -934,6 +933,15 @@ function RegisterSheet({ p, ctx, teacher, onClose, onSingle }: { p: IPart; ctx: 
           <b>아직 확정되지 않은 활동 {r.left.length}개는 빠집니다</b>
           <br />
           {r.left.map((x) => `${x.vol.name}(${x.count}명)`).join(', ')}
+        </div>
+      )}
+      {r.gone.length > 0 && (
+        <div className={styles.volNote}>
+          <b>지금 명단과 번호나 이름이 맞지 않는 학생 {r.gone.length}명은 빠집니다</b>
+          <br />
+          {r.gone.map((g) => `${g.num}번 ${g.name}(${g.acts.map((a) => `${a.name} ${a.h || '?'}시간`).join(', ')})`).join(', ')}
+          <br />
+          전출한 학생이면 그대로 두세요. 이름이나 번호만 바뀐 학생이면 ‘활동별’에서 그 활동을 열어 ‘고치기’에서 다시 고르거나, ‘내용이 달라요’로 담당 선생님께 알려 주세요.
         </div>
       )}
       <div className={styles.volNote}>

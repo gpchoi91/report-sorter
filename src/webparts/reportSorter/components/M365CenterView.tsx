@@ -624,16 +624,21 @@ export function ChangeTab(p: ITabProps & { preset?: IChangePreset; embedded?: bo
       // 한 명 먼저 한 사람은 다시 미리 보기를 만들면 '그대로'가 된다
       await p.onDone();
       const fresh3 = await loadCenterUsers(data.call).catch(() => undefined);
-      if (fresh3) {
+      // 한 명 먼저 지운 계정은 목록에 잠깐 남아 있어도 뺀다
+      const cut = mode === 'one' && first && plan.tasks.del && res.failed === 0 && !res.simulated ? first.user.id : undefined;
+      if (fresh3 || cut) {
         const by3: { [id: string]: ICUser } = {};
-        fresh3.forEach((u) => (by3[u.id] = u));
-        setTargets((cur) => cur.map((u) => by3[u.id]).filter((u) => !!u));
+        (fresh3 || fresh).forEach((u) => u.id !== cut && (by3[u.id] = u));
+        const live = targets.map((u) => by3[u.id]).filter((u) => !!u);
+        // 지운 계정이 빠져도 미리 보기와 '한 명 먼저' 결과가 지워지지 않게 비교 값을 맞춰 둔다
+        lastSig.current = JSON.stringify(tasks) + live.map((u) => u.id).join();
+        setTargets(live);
       }
       if (mode === 'all') setPlan(undefined);
       else {
         const ctx2 = await makeContext(list, plan.tasks, r).catch(() => ctx);
         const by2: { [id: string]: ICUser } = {};
-        (fresh3 || fresh).forEach((u) => (by2[u.id] = u));
+        (fresh3 || fresh).forEach((u) => u.id !== cut && (by2[u.id] = u));
         const keep = list.map((u) => by2[u.id]).filter((u) => !!u);
         setPlan({ plan: buildCenterPlan(keep, plan.tasks, ctx2), tasks: plan.tasks, ctx: ctx2 });
         // 먼저 해 본 사람이 잘 됐으면 '모두 바꾸기'에서 빼 둔다(비밀번호를 두 번 바꾸지 않게). 실패했으면 다시 할 수 있게 둔다

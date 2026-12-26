@@ -45,6 +45,18 @@ export interface ICertFile {
   pages: ICertPage[];
   /** 글자를 그림에서 읽었는가(틀릴 수 있으니 꼭 견줘 보라고 안내) */
   ocr: boolean;
+  /** 표를 찾지 못한 쪽(1부터) */
+  noTable?: number[];
+  /** 앞의 몇 쪽만 읽었을 때 그 파일의 모든 쪽 수 */
+  total?: number;
+}
+
+/** 읽지 못한 쪽 안내(선생님께 보일 글). name: 여러 파일을 함께 올렸을 때 파일 이름 */
+export function certSkips(f: ICertFile, name?: string): string[] {
+  const out: string[] = [];
+  if (f.noTable && f.noTable.length) out.push(`${f.noTable.join(', ')}쪽에서는 표를 찾지 못했습니다.`);
+  if (f.total && f.total > f.pages.length) out.push(`${f.pages.length}쪽까지만 읽었습니다(모두 ${f.total}쪽).`);
+  return name ? out.map((t) => `${name}: ${t}`) : out;
 }
 
 /** 웹 버전에만 넣는 무거운 읽기 도구 */

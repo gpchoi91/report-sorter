@@ -250,7 +250,8 @@ const lastBorder = (c: number): string => (c === 0 ? '10' : c === 10 ? '11' : '1
 
 /** 두 번째 양식 본문(section0.xml)에 채운다: 위 여섯 줄 그대로, 견본 줄을 학생·활동 수만큼, 맨 아래 확인란 */
 export function fillClassXml(form: string, o: IRegInput): string {
-  const src = form.replace(/<hp:linesegarray>[\s\S]*?<\/hp:linesegarray>/g, '');
+  // 학년도는 채우기 전 양식 글에서만 바꾼다(활동 이름에 적힌 'NNNN학년도'는 그대로)
+  const src = form.replace(/<hp:linesegarray>[\s\S]*?<\/hp:linesegarray>/g, '').replace(/\d{4}학년도/g, `${o.year}학년도`);
   const trs = src.match(/<hp:tr>[\s\S]*?<\/hp:tr>/g) || [];
   if (trs.length !== 8) throw new Error('관리대장 양식의 모양이 달라 채우지 못했습니다. 관리자에게 알려 주세요.');
   const all = o.students.reduce((l: IRegAct[], s) => l.concat(s.acts), []).sort((a, b) => (a.from < b.from ? -1 : a.from > b.from ? 1 : 0));
@@ -330,8 +331,7 @@ export function fillClassXml(form: string, o: IRegInput): string {
   const b = src.lastIndexOf('</hp:tr>') + 8;
   return (src.slice(0, a) + head.join('') + out.join('') + foot + src.slice(b))
     .replace(/rowCnt="\d+"/, `rowCnt="${count}"`)
-    .replace(/(<hp:sz width="\d+" widthRelTo="ABSOLUTE" height=")\d+/, (_, x: string) => x + sum)
-    .replace(/\d{4}학년도/g, `${o.year}학년도`);
+    .replace(/(<hp:sz width="\d+" widthRelTo="ABSOLUTE" height=")\d+/, (_, x: string) => x + sum);
 }
 
 /** 양식 파일에 채워 hwpx로. pages는 쪽 수를 미리 아는 첫 번째 양식만 */
@@ -364,8 +364,27 @@ export async function fillRegister(o: IRegInput, kind: RegForm = 'page'): Promis
   return { data: await out.generateAsync({ type: 'arraybuffer', mimeType: HWPX_TYPE }), pages: r.pages };
 }
 
-/** 활동 목록 → 반 학생별 관리대장 줄(확정된 활동만). left = 확정되지 않아 빠진 활동 */
-export function registerStudents(vols: IVol[], cls: string, roster: IRosterName[]): { students: IRegStudent[]; left: { vol: IVol; count: number }[] } {
+/**
+ * 활동 목록 → 반 학생별 관리대장 줄(확정된 활동만). left = 확정되지 않아 빠진 활동,
+ * gone = 확정된 활동에 있지만 지금 명단과 번호·이름이 맞지 않아 빠지는 학생(개명·번호 바뀜·전출)
+ */
+export function registerStudents(
+  vols: IVol[],
+  cls: string,
+  roster: IRosterName[]
+): { students: IRegStudent[]; left: { vol: IVol; count: number }[]; gone: { num: number; name: string; acts: { name: string; h?: number }[] }[] } {
+  const gone: { num: number; name: string; acts: { name: string; h?: number }[] }[] = [];
+  vols.forEach((v) => {
+    if (!v.fixedAt) return;
+    v.students.forEach((s) => {
+      if (clsOf(s.id) !== cls || roster.some((r) => sameVolStudent(s, r))) return;
+      const num = numOf(s.id);
+      let g = gone.filter((x) => x.num === num && x.name === s.name)[0];
+      if (!g) gone.push((g = { num, name: s.name, acts: [] }));
+      g.acts.push({ name: v.name, h: hoursOf(v, s) });
+    });
+  });
+  gone.sort((a, b) => a.num - b.num);
   const left: { vol: IVol; count: number }[] = [];
   vols.forEach((v) => {
     const n = v.students.filter((s) => clsOf(s.id) === cls).length;
@@ -380,5 +399,5 @@ export function registerStudents(vols: IVol[], cls: string, roster: IRosterName[
     });
     return { num: numOf(r.id), name: r.name, acts };
   });
-  return { students, left };
+  return { students, left, gone };
 }

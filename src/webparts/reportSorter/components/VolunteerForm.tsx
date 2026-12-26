@@ -28,7 +28,7 @@ import {
   uniq,
   warnsOf
 } from '../services/volunteer';
-import { CertPicks, CertReadError, ICertFile, ICertMatch, ICertRead, certStudents, interpretCert, isCertFile, matchPeople, mergeCert, readCertFile, undecided } from '../services/volunteerCert';
+import { CertPicks, CertReadError, ICertFile, ICertMatch, ICertRead, certSkips, certStudents, interpretCert, isCertFile, matchPeople, mergeCert, readCertFile, undecided } from '../services/volunteerCert';
 import { ITellResult } from '../services/volunteerStore';
 import { VolunteerStudents } from './VolunteerStudents';
 import { CertDrop, CertMatches } from './VolunteerCertPanel';
@@ -72,6 +72,8 @@ interface ICertState {
   beforeH: string;
   /** 우리 반 활동: 확인서에 있던 다른 반 학생 수 */
   other: number;
+  /** 읽지 못한 쪽(그 쪽 학생은 명단에 없음) */
+  skips?: string[];
   /** 읽지 못한 까닭(파일은 보관함) */
   err?: string;
 }
@@ -154,11 +156,13 @@ export function VolunteerForm(p: IProps): React.ReactElement {
     try {
       const doc: ICertFile = { pages: [] } as unknown as ICertFile;
       // 사진 여러 장은 이름 순서대로 이어 읽는다
+      const skips: string[] = [];
       const order = files.slice().sort((a, b) => a.name.localeCompare(b.name, 'ko', { numeric: true }));
       for (let i = 0; i < order.length; i++) {
         const one = await readCertFile(order[i], (s) => alive.current && setReading(order.length > 1 ? `${i + 1}/${order.length}장 · ${s}` : s));
         doc.pages = doc.pages.concat(one.pages);
         doc.ocr = doc.ocr || one.ocr;
+        certSkips(one, order.length > 1 ? order[i].name : undefined).forEach((t) => skips.push(t));
       }
       if (!alive.current) return;
       const read = interpretCert(doc.pages);
@@ -179,7 +183,7 @@ export function VolunteerForm(p: IProps): React.ReactElement {
       const vol = m.vol.place ? m.vol : { ...m.vol, place: draft.place };
       setDraft({ ...vol, name: vol.name || read.title || '' });
       setHText(vol.hours !== undefined ? String(vol.hours) : '');
-      setCert({ files, read, doc, matches, picks: {}, filled: m.filled, differ: m.differ, note: m.note, before, beforeH: hText, other: found.length - matches.length });
+      setCert({ files, read, doc, matches, picks: {}, filled: m.filled, differ: m.differ, note: m.note, before, beforeH: hText, other: found.length - matches.length, skips });
     } catch (e) {
       if (!alive.current) return;
       setCert({ ...none, err: e instanceof CertReadError ? e.message : `확인서를 읽지 못했습니다. ${friendlyError(e)}` });
@@ -403,6 +407,11 @@ export function VolunteerForm(p: IProps): React.ReactElement {
               </div>
             )}
             <div>
+              {(cert.skips || []).length > 0 && (
+                <MessageBar messageBarType={MessageBarType.severeWarning} isMultiline styles={{ root: { marginBottom: 8 } }}>
+                  <b>읽지 못한 쪽이 있습니다.</b> {cert.skips!.join(' ')} 그 쪽에 학생이 있으면 아래 명단에 직접 넣어 주세요.
+                </MessageBar>
+              )}
               <CertMatches list={cert.matches} picks={cert.picks} roster={pickRoster} onPick={pick} disabled={off} />
               {cert.note && <p className={styles.volNote}>{cert.note}</p>}
               {cert.other > 0 && <p className={styles.muted}>다른 반 학생 {cert.other}명은 넣지 않았습니다(우리 반 활동).</p>}

@@ -417,6 +417,14 @@ export function rosterSheetYearOf(r: { year: number; stale?: number }): number {
   return r.stale !== undefined ? r.stale : r.year;
 }
 
+/**
+ * 반 기록(봉사활동·자리표·학생 정보·출결)을 읽고 쌓을 학년도: 3월이 됐어도 아직 지난 학년도 명단이면 그 학년도
+ * (지금 명단의 학생·학번과 맞게). 지난 학년도 명단이라는 것이 짐작뿐이면(guess) 지금 학년도로 본다
+ */
+export function rosterRecordYearOf(r: { year: number; stale?: number; guess?: boolean }): number {
+  return r.guess ? r.year : rosterSheetYearOf(r);
+}
+
 /** 반 학생으로 세는가(빠짐·들어올 예정·이름 다른 상세 줄 제외) */
 export function isActive(s: IClassStudent): boolean {
   return !s.left && !s.coming && !s.staleOf;

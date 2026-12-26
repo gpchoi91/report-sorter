@@ -14,7 +14,7 @@ import { TextDecoder as TD, TextEncoder as TE } from 'util';
 import { Graph, GraphError } from '../services/graph';
 import { DEFAULT_CONFIG, IAppConfig, IAppData } from '../services/config';
 import { IStudent } from '../services/classify';
-import { IVol } from '../services/volunteer';
+import { IVol, sigOf } from '../services/volunteer';
 import { currentSchoolYear } from '../services/classify';
 import { setCertReaders } from '../services/volunteerCert';
 import { VolunteerView } from './VolunteerView';
@@ -616,5 +616,83 @@ describe('처음 화면 봉사활동 칸', () => {
     expect(staleVols([vol({ what: '' })], ['me@school.kr'], now).length).toBe(1);
     expect(staleVols([vol({ what: '', to: `${Y}-12-20`, at: `${Y}-06-10T00:00:00.000Z` })], ['me@school.kr'], now).length).toBe(0);
     expect(staleVols([vol({ what: '' })], ['x@school.kr'], now).length).toBe(0);
+  });
+});
+
+describe('봉사활동 1회차 점검에서 고친 것', () => {
+  const F = { fixedAt: `${Y}-05-04T00:00:00.000Z` };
+
+  it('VOL-2 명단이 아직 지난 학년도 것이면 지난 학년도 활동이 그대로 보이고, 새 활동도 그 학년도에 저장한다', async () => {
+    const g = new FakeGraph();
+    const past = SCHOOL.replace(String(Y), String(Y - 1));
+    g.seed(past, { vols: [vol(F)] });
+    const data = { ...dataOf('me@school.kr', '김담당'), rosterYear: Y - 1 };
+    const c = ctxOf(g);
+    await show(<MyClassVolunteer ctx={{ ...c, data: { ...c.data, rosterYear: Y - 1 } }} />);
+    await until(() => text().indexOf('환경지킴이') >= 0, '지난 학년도 활동');
+    await show(<VolunteerView key="b" data={data} graph={g.asGraph()} config={config} />);
+    await until(() => text().indexOf('지금 어디까지') >= 0, '새로 기록');
+    await type('활동 이름', '도서관 봉사');
+    await click('학번 붙여넣기');
+    await type('붙여 넣는 칸', '10102');
+    await click('명 넣기');
+    await click('저장하고 담임께 첫 안내 보내기');
+    await confirmBtn('저장하기');
+    await until(() => text().indexOf('저장했습니다') >= 0, '저장');
+    expect(g.json(past).vols.length).toBe(2);
+    expect(g.json(SCHOOL)).toBeUndefined();
+  });
+
+  it('VOL-3 학생별 ‘확정된 시간’은 거르기와 상관없이 모두 더하고, 거르기에 걸리는 활동이 없으면 그렇게 말한다', async () => {
+    const g = new FakeGraph();
+    const done = vol({ ...F, hours: 10 });
+    g.seed(SCHOOL, { vols: [done, vol({ ...F, id: 'v2', name: '급식 도우미', hours: 4 })] });
+    g.seed(CLS('1-1'), { acts: [], put: { v1: { '10101': { at: F.fixedAt, n: '한가온', sig: sigOf(done, done.students[0]) } } }, ok: {} });
+    await show(<MyClassVolunteer ctx={ctxOf(g)} />);
+    await until(() => text().indexOf('급식 도우미') >= 0, '목록');
+    await click('학생별');
+    const sum = (): string => (all('tbody tr')[0].lastElementChild as HTMLElement).textContent || '';
+    expect(sum()).toBe('14시간');
+    await click('넣을 차례');
+    expect(all('thead th').map((x) => x.textContent)).toEqual(['번호 이름', '급식 도우미', '확정된 시간']);
+    expect(sum()).toBe('14시간');
+    await click('활동 중');
+    expect(text()).toContain('여기에 해당하는 활동이 없습니다.');
+    expect(text()).not.toContain('아직 기록된 봉사활동이 없습니다');
+  });
+
+  it('VOL-4 관리대장 받기 창이 이름이 달라 빠지는 학생을 알려 준다', async () => {
+    const g = new FakeGraph();
+    g.seed(SCHOOL, { vols: [vol({ ...F, students: [{ id: '10101', name: '한옛날' }, { id: '10102', name: '한나래' }] })] });
+    await show(<MyClassVolunteer ctx={ctxOf(g)} />);
+    await until(() => text().indexOf('환경지킴이') >= 0, '목록');
+    await click('학생별');
+    await click('봉사활동 관리대장 받기');
+    expect(text()).toContain('지금 명단과 번호나 이름이 맞지 않는 학생 1명은 빠집니다');
+    expect(text()).toContain('1번 한옛날(환경지킴이 4시간)');
+  });
+
+  it('VOL-5 확인서에서 읽지 못한 쪽을 알려 준다', async () => {
+    const g = new FakeGraph();
+    const row = (...t: string[]): { c: number; text: string }[] => t.map((x, c) => ({ c, text: x }));
+    const pages = [{ rows: [row('학번', '성명', '활동시간'), row('10101', '한가온', '3')] }, { rows: [] }];
+    setCertReaders(async () => ({ readPdf: async () => ({ pages, ocr: true, noTable: [2], total: 12 }) }) as never);
+    try {
+      await show(<VolunteerView data={dataOf('me@school.kr', '김담당')} graph={g.asGraph()} config={config} />);
+      await until(() => text().indexOf('지금 어디까지') >= 0, '새로 기록');
+      await click('활동이 끝나 확인서가 있어요');
+      const f = new File([new Uint8Array([1])], '확인서.pdf', { type: 'application/pdf' });
+      (f as unknown as { arrayBuffer: () => Promise<ArrayBuffer> }).arrayBuffer = async () => new Uint8Array([1]).buffer;
+      const input = all('input[type=file]')[0] as HTMLInputElement;
+      Object.defineProperty(input, 'files', { value: [f] });
+      await act(async () => {
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      await until(() => text().indexOf('확인서에서 읽은 내용') >= 0, '읽음');
+      await until(() => text().indexOf('읽지 못한 쪽이') >= 0, '읽지 못한 쪽');
+      expect(text()).toContain('읽지 못한 쪽이 있습니다. 2쪽에서는 표를 찾지 못했습니다. 2쪽까지만 읽었습니다(모두 12쪽).');
+    } finally {
+      setCertReaders(undefined);
+    }
   });
 });

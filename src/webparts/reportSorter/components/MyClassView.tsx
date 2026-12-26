@@ -49,6 +49,7 @@ import {
   withFoundAccounts,
   unmatchedMoves,
   isActive,
+  rosterRecordYearOf,
   IEnrollMove,
   sameStudent,
   cleanCellText,
@@ -208,7 +209,8 @@ export function MyClassView(props: IMyClassProps): React.ReactElement {
   // 명단이 어느 학년도 것인지: 2월에 새 학년도로 미리 바꿨으면 새 학년도, 3월이 됐는데 아직 안 바꿨으면 stale
   // (새 학년도 바꾸기 기록과 학생 통합 자료 수강 시트의 학년도로 정함)
   const ry = rosterYearFor(data);
-  const year = ry.year;
+  // 자리표·학생 정보·출결을 읽고 쌓을 학년도: 명단이 아직 지난 학년도 것이면 그 학년도
+  const year = rosterRecordYearOf(ry);
   const isHr = !!hr;
   const rp: ISubState = props.reports || { state: 'open' };
   const vp: ISubState = props.volunteer || { state: 'hidden' };
