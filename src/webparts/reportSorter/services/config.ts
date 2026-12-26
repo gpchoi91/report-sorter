@@ -37,6 +37,7 @@ import {
 } from './adminRecord';
 import { secureAdminRecord } from './centerFolder';
 import { setNoStudentReader, withNoStudentMerge } from './noStudentGroups';
+import { withListMerge } from './settingsLists';
 import type { IRoleRequest } from './roleGuard';
 import { REQUESTS_MANY, adoptableGuard, applyGuard, cleanRequests, guardLinksMissing, guardPendingText, guardSnapshot, mergeGuard, mergePeople, recheckRequest, requestPathAllowed } from './roleGuard';
 import { ITexts } from './guides';
@@ -1135,6 +1136,8 @@ async function writeSettingsFile(graph: Graph, loc: IStoreLocation, settings: IA
     }
     // 인수인계 요청 칸은 화면 값으로 덮지 않는다. 학생을 넣을 수 없는 팀은 내가 더하거나 뺀 팀만 최신 목록에 얹는다(R12C-12)
     let next = withNoStudentMerge(mergeChanged({ ...settings, roleRequests: settingsBase.roleRequests }, settingsBase, latest), settings, settingsBase, latest);
+    // 부서 묶음·교과 묶음·특별실·선생님 명단은 내가 고치고 더하고 뺀 줄만 최신 목록에 얹는다(R4H-1)
+    next = withListMerge(next, settings, settingsBase, latest);
     const read = roleState.read;
     if (read.kind === 'record') {
       // 설정 파일의 명단 칸은 권한 명단의 사본(옛 버전 화면·사람이 읽기 쉽게). 누가 직접 고쳐 둔 값도 지운다

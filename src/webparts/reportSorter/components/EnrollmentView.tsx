@@ -1057,6 +1057,8 @@ function InputTab(
           <div className={styles.panelTitle}>
             <span className={styles.badge}>1</span> {editing ? `${editing.row}행 고치기` : '학생 입력'}
           </div>
+          {/* 저장이 끝나면 칸을 비우므로, 저장하는 동안 다음 학생을 적다 사라지지 않게 잠근다(R4B-3) */}
+          <fieldset disabled={saving} aria-busy={saving || undefined} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
           <div className={styles.segment} style={{ marginBottom: 10 }}>
             {KINDS.map((k) => (
               <button key={k} type="button" className={e.kind === k ? styles.segOn : ''} onClick={() => setKind(k)}>
@@ -1116,6 +1118,7 @@ function InputTab(
               <input type="checkbox" checked={!!e.neis} onChange={(ev) => set({ neis: ev.target.checked ? '완료' : '' })} /> 나이스 처리 완료
             </label>
           </div>
+          </fieldset>
           {(miss.length > 0 || dup.length > 0) && (e.id || e.name) && (
             <p className={styles.muted} style={{ margin: '8px 0 0' }}>
               {miss.length > 0 && <>⚠️ 엑셀 기준 빠진 항목: {miss.map((f) => FIELD_LABEL[f]).join(', ')}. </>}

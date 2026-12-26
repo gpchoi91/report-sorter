@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { mergeKeyedRows } from '../services/settingsLists';
 
 /**
  * 관리 설정 화면의 적던 칸 맞추기. 저장하면 다른 관리자가 그사이 바꾼 것까지 합친 설정이 오는데,
@@ -7,8 +8,11 @@ import * as React from 'react';
  */
 export const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
 
-/** 칸 하나: 손대지 않았으면(mine = was) 새 값 */
-export const follow = <T>(mine: T, was: T, now: T): T => (same(mine, was) ? now : mine);
+/**
+ * 칸 하나: 손대지 않았으면(mine = was) 새 값.
+ * 번호·주소가 있는 줄 목록(특별실·선생님 명단·탭)은 줄마다: 적던 줄만 남기고 다른 분이 고치거나 더한 줄은 따라간다(R4H-1)
+ */
+export const follow = <T>(mine: T, was: T, now: T): T => (same(mine, was) ? now : (mergeKeyedRows(mine, was, now) as T | undefined) || mine);
 
 /** 이름마다 칸이 있는 묶음: 칸마다 따로 */
 export function followKeys<T>(mine: { [k: string]: T }, was: { [k: string]: T }, now: { [k: string]: T }): { [k: string]: T } {

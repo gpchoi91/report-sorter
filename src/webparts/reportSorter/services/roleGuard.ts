@@ -273,7 +273,11 @@ export function mergeGuard(cur: IRoleGuard, base: IRoleGuard, mine: IRoleGuard):
     .concat(Object.keys(md))
     .forEach((k) => {
       if (JSON.stringify(bd[k]) === JSON.stringify(md[k])) return;
-      if (md[k]) out.depts![k] = md[k];
+      const was = bd[k];
+      const now = out.depts![k];
+      // 다른 관리자가 그사이 같은 부서에 넣은 분을 지우지 않게 내가 넣고 뺀 분만 얹는다(설정 파일의 부서 묶음과 같은 규칙, R4H-1)
+      if (md[k] && was && now) out.depts![k] = now.filter((x) => was.indexOf(x) < 0 || md[k].indexOf(x) >= 0).concat(md[k].filter((x) => was.indexOf(x) < 0 && now.indexOf(x) < 0)).sort();
+      else if (md[k]) out.depts![k] = md[k];
       else delete out.depts![k];
     });
   const bh = base.homonyms || [];
