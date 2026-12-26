@@ -414,6 +414,13 @@ describe('낸 학생과 반을 정하는 모양 모음(R7B-1~5)', () => {
     expect(ids(p).sort()).toEqual(ALL);
   });
 
+  it('번호 없는 학년 | 반 | 이름 표에 한 학생만 여러 줄이어도 그 반으로 가고, 내용에 적힌 다른 반으로 가지 않는다(R10A-1)', async () => {
+    for (const memo of ['책을 읽음', '2학년 3반과 함께 캠페인을 함', '20201 학생을 도움']) {
+      const p = await plan((wb) => add(wb, [['학년', '반', '이름', '내용'], ...N3.map((): Row => [2, 1, '강이루', memo])]));
+      expect([memo, ids(p)]).toEqual([memo, ['2-1 1 1 1']]);
+    }
+  });
+
   it("파일 이름의 '(예시)' 뒤 학번·이름·반은 읽고, '예) 10101'은 읽지 않는다(R8A-2)", () => {
     const id = (f: string): string => { const c = classifyPath(f, ROSTER); return `${c.grade}-${c.cls} ${(c.students || []).map((s) => s.num).join()}`; };
     ['(예시) 탐구보고서_20101 강이루.hwp', '[예시]탐구_20101 강이루.hwp', '탐구보고서(작성 예시) 20101.pdf', '탐구보고서(예시)_강이루.hwp', '(보고서 예시) 20101 강이루.hwp'].forEach((f) => expect([f, id(f)]).toEqual([f, '2-1 1']));

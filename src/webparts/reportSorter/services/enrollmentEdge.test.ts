@@ -1047,6 +1047,20 @@ describe('3회차 E-34 다시 확인에서 기록되지 않았으면 적었던 �
     expect(refillAfterRecheck({ ...blank, id: '20101', name: '다른학생' }, wrote, blank)).toBeUndefined();
     expect(refillAfterRecheck(blank, undefined, blank)).toBeUndefined();
   });
+  it('쓴 뒤 확인 읽기가 실패해도 쓰지 못했다고 하지 않고, 같은 학생을 두 줄로 쓰지 않는다(R10B-1)', async () => {
+    const b = new FakeBook();
+    const s = mk(b);
+    s.readbackWait = 1;
+    await s.load();
+    const x = s as unknown as { readRow: (row: number) => Promise<unknown> };
+    const real = x.readRow.bind(s);
+    let n = 0;
+    x.readRow = (row) => (n++ ? real(row) : Promise.reject(Object.assign(new Error('서버 오류'), { status: 500 })));
+    const row = await s.add(ent({ id: '10431', name: '테스트4' }));
+    expect(n).toBeGreaterThan(1);
+    expect(s.isUnverified(row)).toBe(false);
+    expect(s.book!.rows.filter((r) => r.id === '10431')).toHaveLength(1);
+  });
   it('확인 못 한 줄의 내용을 꺼낼 수 있고, 다시 확인에서 빈 줄이면 그 줄을 다시 쓸 수 있다', async () => {
     const b = new FakeBook();
     b.staleWithoutSession = true;

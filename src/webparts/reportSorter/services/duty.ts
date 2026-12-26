@@ -1,4 +1,4 @@
-import { Graph, friendlyError, inWorkbookSession, readbackSleep } from './graph';
+import { Graph, friendlyError, inWorkbookSession, isStatus, readbackSleep } from './graph';
 import { IStoreLocation } from './store';
 import { colName, isoToSerial, rangeStart, toIso } from './enrollment';
 import { HomonymLookup, IHomonymLink, IMyName, ambiguousName, isMeStrict, homonymBases, homonymEmail, nameBase, nameKey, nameParen, sameName } from './names';
@@ -688,6 +688,12 @@ export function runs(items: { row: number; value: string }[]): { row: number; va
   return out;
 }
 
+/** 시트가 없을 때만 '없음'으로 본다. 읽기 실패까지 없음으로 보면 명단을 줄여도 남고, 변경 요청이 0건으로 보인다(R10B-2) */
+const ifNoSheet = (e: unknown): undefined => {
+  if (isStatus(e, 404) || /ItemNotFound/.test(String((e as Error).message))) return undefined;
+  throw e;
+};
+
 /** 당번표 엑셀 한 개 */
 export class DutyFile {
   public book: IDutyBook | undefined;
@@ -748,10 +754,10 @@ export class DutyFile {
     // 한 엑셀 세션 안에서는 차례로 보내야 해서(동시에 보내면 서로 막힘, 1.90.2) 차례로 읽는다
     const jobs: (() => Promise<IUsed | undefined>)[] = [
       () => this.used(ROSTER_SHEET),
-      () => this.used(TEACHER_SHEET).catch(() => undefined),
-      () => this.used(REQUEST_SHEET).catch(() => undefined),
+      () => this.used(TEACHER_SHEET).catch(ifNoSheet),
+      () => this.used(REQUEST_SHEET).catch(ifNoSheet),
       // 지도별 선생님 시트는 1.40의 합친 파일에만 있다
-      ...(this.file === DUTY_FILE ? DUTY_KINDS.map((k) => () => this.used(kindSheet(k)).catch(() => undefined)) : [])
+      ...(this.file === DUTY_FILE ? DUTY_KINDS.map((k) => () => this.used(kindSheet(k)).catch(ifNoSheet)) : [])
     ];
     const got: (IUsed | undefined)[] = [];
     for (const j of jobs) got.push(await j());
@@ -1084,11 +1090,12 @@ export class DutyFile {
       if (requests.some(sameDuty)) throw dupError();
       await this.writeRequest(row, r);
       await this.settle();
-      let back = await this.readRequest(row);
+      // 확인 읽기가 실패해도 요청은 써졌다: 아래 '끝내 확인하지 못함'으로 가서 담당자께 채팅까지 간다(R10B-3)
+      let back = await this.readRequest(row).catch(() => undefined);
       // 쓴 줄이 아직 빈 줄로 보이면 엑셀 반영이 늦은 것: 기다렸다 다시 본다(1.90.2)
       for (let i = 0; (!back || !back.id) && i < 3; i++) {
         await readbackSleep(i);
-        back = await this.readRequest(row);
+        back = await this.readRequest(row).catch(() => undefined);
       }
       if (back && back.id && back.id !== r.id) continue; // 다른 분이 같은 줄에 썼다 → 다음 빈 줄에 다시
       if (!back || back.id !== r.id) {

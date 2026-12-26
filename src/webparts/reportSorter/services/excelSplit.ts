@@ -337,6 +337,8 @@ function headerCols(ws: Worksheet, headerRow: number): { index: number; title: s
   return out;
 }
 
+const tight = (t: string): string => t.replace(/\s/g, '');
+
 /** 학생 본인의 이름 칸 머리글만('짝 이름'·'책 이름' 같은 칸은 아님) */
 const OWN_NAME_HEAD = /^(학생|본인|내)?(이름|성명|성함)(\d*|[(（].*|[을를]?(적|쓰|입력).*)$/;
 
@@ -560,7 +562,9 @@ function analyzeRows(ws: Worksheet, roster: IStudent[], chosenCol: number, heade
   const odd = { ...(clash.length ? { clashRows: clash } : {}), ...(unknown.length ? { unknownRows: unknown } : {}) };
   const distinct = new Set(hits.map((h) => (h.student ? `${h.grade}-${h.cls}-${(h.student as IStudentRef).num}` : `${h.row}`)));
 
-  if (hits.length >= 2 && distinct.size >= 2) {
+  // 학년·반 칸이 따로 있는 표는 한 학생의 기록만 여러 줄이어도 줄마다 나눈다(내용에 적힌 다른 반으로 가지 않게, R10A-1)
+  const perRow = [/^학년$/, /^반$/].every((re) => cols.some((c) => re.test(tight(c.title))));
+  if (hits.length >= 2 && (distinct.size >= 2 || perRow)) {
     const rows: ISheetAnalysis = { name: ws.name, mode: 'rows', headerRow, columns: cols, chosenCol, hits, unassignedRows: [], ...odd };
     const settled = settleTwins(ws, rows, twins, hint);
     rows.unassignedRows = unassigned.filter((r) => settled.indexOf(r) < 0).concat(samples).sort((a, b) => a - b);
@@ -620,7 +624,6 @@ const NUM_HEAD = /^(학번|번호|번|연번|순번|순|no\.?)$/i;
 const CLASS_HEAD = /^(학급|반|학년반|학년[·ㆍ/-]반|소속|소속학급)$/;
 /** 반 표기만 적힌 칸 */
 const CLASS_LABEL = /^(?:[1-3]학년\d{1,2}반|[1-3]-\d{1,2}반|[1-3]\d{2}반)$/;
-const tight = (t: string): string => t.replace(/\s/g, '');
 const keyOf = (c: IClass): string => classKey(c.grade, c.cls);
 function sameClass(a: IClass, b: IClass): boolean {
   return a.grade === b.grade && a.cls === b.cls;
