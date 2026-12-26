@@ -167,6 +167,30 @@ describe('44회차 1차 검토 반영', () => {
     expect(chatMatch({ ...c, topic: '다른 방' }, [mail(1), mail(2)], { mail: ME }, TOPIC)).toBeUndefined();
     expect(chatMatch(c, [mail(1), mail(2), mail(3)], { mail: ME }, TOPIC)).toBe('short');
   });
+  it('CHT-4 이름만 같은 지난 학년도 방(계정이 빈 구성원)은 열지 않는다: 확인된 학생이 절반보다 적거나 지난 학년도에 만든 방', () => {
+    const now = new Date();
+    const y = now.getMonth() < 2 ? now.getFullYear() - 1 : now.getFullYear();
+    const old = new Date(y, 1, 20).toISOString();
+    const recent = new Date(y, 2, 2).toISOString();
+    const me = { mail: ME };
+    const users = [mail(1), mail(2), mail(3), mail(4)];
+    const room = (known: number[], blank: number, createdDateTime?: string): Parameters<typeof chatMatch>[0] => ({
+      id: 'r',
+      chatType: 'group',
+      topic: TOPIC,
+      createdDateTime,
+      members: [{ email: ME }, ...known.map((n) => ({ email: mail(n) })), ...Array.from({ length: blank }, (_, i) => ({ userId: `u${i}` }))]
+    });
+    // 작년 방: 올해 학생이 한 명도 확인되지 않음
+    expect(chatMatch(room([], 5), users, me, TOPIC)).toBeUndefined();
+    expect(chatMatch(room([91, 92], 4), users, me, TOPIC)).toBeUndefined();
+    expect(chatMatch(room([1], 3), users, me, TOPIC)).toBeUndefined();
+    // 절반 이상 확인되면 이번 학년도에 만든 방만
+    expect(chatMatch(room([1, 2], 2, old), users, me, TOPIC)).toBeUndefined();
+    expect(chatMatch(room([1, 2], 2, recent), users, me, TOPIC)).toBe('topic');
+    // 학생이 모두 확인된 방은 언제 만들었든 연다
+    expect(chatMatch(room([1, 2, 3, 4], 1, old), users, me, TOPIC)).toBe('topic');
+  });
   it('최근 채팅 정렬에는 lastMessagePreview도 펼친다', async () => {
     const { g, calls } = fakeGraph({});
     await findGroupChat(g as never, [mail(1), mail(2)], { me: ME });

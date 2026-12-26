@@ -50,10 +50,11 @@ import { useSubjects } from './useSubjects';
 import { FeatureIntro, FeaturePivot, Guide, useFirstTab, FeatureTitle } from './Guide';
 import { useConfirm } from './Confirm';
 import { useLeaveWarning } from './useLeaveWarning';
+import { useStayGate } from './useLeaveGuard';
 import { BlockedLink } from './BlockedLink';
 import { IBarMsg, barType } from './barMsg';
 import { BUSY_STOP_MSG, sendInTurn } from '../services/sendLoop';
-import { MAX_ATTACH } from '../services/limits';
+import { MAX_ATTACH, mayHaveArrived } from '../services/limits';
 import { ExternalLink } from './ExternalLink';
 
 interface IProps {
@@ -134,6 +135,9 @@ export function CircularView(props: IProps): React.ReactElement {
   const [teachers, setTeachers] = React.useState<ITeacher[] | undefined>();
   const [teachersErr, setTeachersErr] = React.useState<string | undefined>();
   const linked = React.useRef(false);
+  /** 새 회람을 한 번 열었으면 다른 탭을 봐도 지우지 않고 숨겨 둔다(쓰던 글·보낸 결과가 사라지지 않게) */
+  const composing = React.useRef(false);
+  if (tab === 'new') composing.current = true;
 
   const load = React.useCallback(() => {
     setErr(undefined);
@@ -171,12 +175,13 @@ export function CircularView(props: IProps): React.ReactElement {
     if (s && !isRecipient(s.c, myEmail) && (s.c.byEmail === myEmail || admin)) setTab('sent');
   }, [list]);
 
-  if (err)
-    return (
-      <MessageBar messageBarType={MessageBarType.error} isMultiline styles={props.embedded ? { root: { marginTop: 12 } } : undefined}>
-        회람을 읽지 못했습니다: {err} <Link onClick={load}>다시 시도</Link>
-      </MessageBar>
-    );
+  const errBar = err && (
+    <MessageBar messageBarType={MessageBarType.error} isMultiline styles={props.embedded ? { root: { marginTop: 12 } } : undefined}>
+      회람을 읽지 못했습니다: {err} <Link onClick={load}>다시 시도</Link>
+    </MessageBar>
+  );
+  // 새로 고침만 실패했으면 아래 화면(쓰던 새 회람)은 그대로 두고 위에 알린다
+  if (errBar && !list) return errBar;
   if (!list) return <Spinner size={SpinnerSize.large} label="회람을 불러오는 중..." style={props.embedded ? { marginTop: 16 } : undefined} />;
 
   const ctx: ICtx = {
@@ -228,6 +233,7 @@ export function CircularView(props: IProps): React.ReactElement {
         />
         {props.embedded && refreshBtn}
       </div>
+      {errBar}
       {failed > 0 && tab !== 'new' && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginTop: 10 } }}>
           회람 {failed}개를 읽지 못했습니다. <Link onClick={load}>다시 시도</Link>
@@ -236,14 +242,17 @@ export function CircularView(props: IProps): React.ReactElement {
       <div style={{ marginTop: 12 }}>
         {tab === 'inbox' && <InboxTab ctx={ctx} />}
         {tab === 'sent' && <SentTab ctx={ctx} />}
-        {tab === 'new' && (
-          <ComposeTab
-            ctx={ctx}
-            onShow={(id) => {
-              setOpenId(id);
-              setTab('sent');
-            }}
-          />
+        {composing.current && (
+          <div style={tab === 'new' ? undefined : { display: 'none' }}>
+            <ComposeTab
+              ctx={ctx}
+              shown={tab === 'new'}
+              onShow={(id) => {
+                setOpenId(id);
+                setTab('sent');
+              }}
+            />
+          </div>
         )}
       </div>
       {more && tab !== 'new' && (
@@ -482,7 +491,9 @@ function SentTab({ ctx }: { ctx: ICtx }): React.ReactElement {
       setStep(`다시 알리는 중 (${i + 1}/${targets.length}) ${p.name} 선생님`);
       await ctx.graph.sendOneOnOne(ctx.data.me.id, p.id, circularHtml({ c, name: p.name, appName: ctx.appName, link: ctx.link(c.id), remind: true }));
     });
-    const failed = r.failed.map((f) => f.item.name);
+    const failed = r.failed.filter((f) => !mayHaveArrived(f.error)).map((f) => f.item.name);
+    const unsure = r.failed.filter((f) => mayHaveArrived(f.error)).map((f) => f.item.name);
+    if (unsure.length) note += ` 응답이 끊겨 이미 받았을 수 있는 분: ${unsure.join(', ')}`;
     if (r.skipped.length) note += ` ${BUSY_STOP_MSG} (보내지 않은 분 ${r.skipped.length}명)`;
     // 알리는 동안(수 분) 다른 화면이 마감했을 수 있으니 최신 회람에 '다시 알린 때'만 더한다
     const at = new Date().toISOString();
@@ -797,7 +808,7 @@ function SentTab({ ctx }: { ctx: ICtx }): React.ReactElement {
 
 // ---------------------------------------------------------------- 새 회람
 
-function ComposeTab({ ctx, onShow }: { ctx: ICtx; onShow: (id: string) => void }): React.ReactElement {
+function ComposeTab({ ctx, shown, onShow }: { ctx: ICtx; /** 지금 이 탭을 보고 있는지(다른 탭을 보는 동안은 숨겨 둠) */ shown: boolean; onShow: (id: string) => void }): React.ReactElement {
   const { data } = ctx;
   const myId = data.me.id;
   const [selected, setSelected] = React.useState<string[]>([]);
@@ -811,7 +822,8 @@ function ComposeTab({ ctx, onShow }: { ctx: ICtx; onShow: (id: string) => void }
   const [phase, setPhase] = React.useState<'edit' | 'sending' | 'done'>('edit');
   const [step, setStep] = React.useState('');
   const [pct, setPct] = React.useState<number | undefined>();
-  const [sent, setSent] = React.useState<{ c: ICircular; ok: number; failed: ICircularPerson[] } | undefined>();
+  /** maybe = failed 가운데 응답이 끊겨 이미 받았을 수 있는 분의 번호(id) */
+  const [sent, setSent] = React.useState<{ c: ICircular; ok: number; failed: ICircularPerson[]; maybe: string[] } | undefined>();
   const [err, setErr] = React.useState<string | undefined>();
   const [ask, askEl] = useConfirm();
   const groups = useSavedGroups(myId);
@@ -819,6 +831,23 @@ function ComposeTab({ ctx, onShow }: { ctx: ICtx; onShow: (id: string) => void }
   // 40명 넘으면 '외 N명'으로 줄이되 누르면 모두 펼친다(훅은 아래 return보다 먼저 불러야 한다)
   const [showAll, setShowAll] = React.useState(false);
   useLeaveWarning(phase === 'sending');
+  useStayGate('circular', phase === 'sending' ? 'busy' : phase === 'edit' && (title.trim() || body.trim() || files.length || selected.length) ? 'dirty' : undefined);
+
+  const reset = (): void => {
+    setPhase('edit');
+    setSent(undefined);
+    setErr(undefined);
+    setTitle('');
+    setBody('');
+    setFiles([]);
+    setSelected([]);
+    setDue(defaultDue());
+    setNoDue(false);
+  };
+  // 모두 잘 보낸 뒤 다른 탭으로 옮기면 다음에 새 회람을 빈 칸으로 연다(못 보낸 분이 있으면 다시 보내기를 남겨 둔다)
+  React.useEffect(() => {
+    if (!shown && phase === 'done' && sent && !sent.failed.length) reset();
+  }, [shown]);
 
   if (!ctx.teachers) return <Spinner size={SpinnerSize.large} label="선생님 목록을 불러오는 중..." />;
   if (ctx.teachersErr)
@@ -857,15 +886,15 @@ function ComposeTab({ ctx, onShow }: { ctx: ICtx; onShow: (id: string) => void }
     files: files.map((f) => ({ name: f.name, url: '#', size: f.size }))
   };
 
-  /** 보내지 못한 분(실패 + 요청이 많아 멈춰 보내지 않은 분). 멈췄으면 stopped */
-  const chatTo = async (c: ICircular, people: ICircularPerson[]): Promise<ICircularPerson[]> => {
+  /** 보내지 못한 분(실패 + 요청이 많아 멈춰 보내지 않은 분). maybe = 그 가운데 응답이 끊겨 이미 받았을 수 있는 분 */
+  const chatTo = async (c: ICircular, people: ICircularPerson[]): Promise<{ failed: ICircularPerson[]; maybe: string[] }> => {
     const r = await sendInTurn(people, async (p, i) => {
       setStep(`채팅 보내는 중 (${i + 1}/${people.length}) ${p.name} 선생님`);
       setPct((i + 1) / people.length);
       await ctx.graph.sendOneOnOne(myId, p.id, circularHtml({ c, name: p.name, appName: ctx.appName, link: ctx.link(c.id) }));
     });
     if (r.stopped) setErr(`${BUSY_STOP_MSG} 아래 '다시 보내기'로 남은 분께 보낼 수 있습니다.`);
-    return r.failed.map((f) => f.item).concat(r.skipped);
+    return { failed: r.failed.map((f) => f.item).concat(r.skipped), maybe: r.failed.filter((f) => mayHaveArrived(f.error)).map((f) => f.item.id) };
   };
 
   const send = async (): Promise<void> => {
@@ -915,31 +944,38 @@ function ComposeTab({ ctx, onShow }: { ctx: ICtx; onShow: (id: string) => void }
       return;
     }
     ctx.update({ c, receipts: [] });
-    const failed = await chatTo(c, c.to);
+    const { failed, maybe } = await chatTo(c, c.to);
     audit('circular', '회람 보냄', c.to.length - failed.length, c.title.slice(0, 40));
-    setSent({ c, ok: c.to.length - failed.length, failed });
+    setSent({ c, ok: c.to.length - failed.length, failed, maybe });
     setStep('');
     setPhase('done');
   };
 
-  const retry = async (): Promise<void> => {
+  const isMaybe = (p: ICircularPerson): boolean => !!sent && sent.maybe.indexOf(p.id) >= 0;
+  /** 확실히 못 받은 분 / 이미 받았을 수 있어 확인이 필요한 분 */
+  const sureFailed = sent ? sent.failed.filter((p) => !isMaybe(p)) : [];
+  const maybeFailed = sent ? sent.failed.filter(isMaybe) : [];
+  const retry = async (people: ICircularPerson[]): Promise<void> => {
     if (!sent) return;
+    const unsure = people.filter(isMaybe);
+    if (
+      unsure.length &&
+      !(await ask(
+        `${unsure.map((p) => p.name).join(', ')} 선생님은 응답이 끊겨 이미 받았을 수 있습니다. Teams 채팅에서 확인한 뒤, 받지 못한 것이 맞으면 보내 주세요(두 번 갈 수 있음).`,
+        '그래도 보내기'
+      ))
+    )
+      return;
     setPhase('sending');
-    const failed = await chatTo(sent.c, sent.failed);
-    setSent({ ...sent, ok: sent.ok + sent.failed.length - failed.length, failed });
+    setErr(undefined);
+    setPct(undefined);
+    const r = await chatTo(sent.c, people);
+    const failed = sent.failed.filter((p) => people.indexOf(p) < 0).concat(r.failed);
+    // 다시 보내기도 실패했으면 '이미 받았을 수 있음' 표시는 남긴다
+    const maybe = failed.map((p) => p.id).filter((id) => sent.maybe.indexOf(id) >= 0 || r.maybe.indexOf(id) >= 0);
+    setSent({ ...sent, ok: sent.ok + people.length - r.failed.length, failed, maybe });
     setStep('');
     setPhase('done');
-  };
-
-  const reset = (): void => {
-    setPhase('edit');
-    setSent(undefined);
-    setTitle('');
-    setBody('');
-    setFiles([]);
-    setSelected([]);
-    setDue(defaultDue());
-    setNoDue(false);
   };
 
   const preview = sel.length ? byId[sel[0]] : undefined;
@@ -1102,7 +1138,12 @@ function ComposeTab({ ctx, onShow }: { ctx: ICtx; onShow: (id: string) => void }
         {phase === 'done' && sent && (
           <MessageBar messageBarType={sent.failed.length ? MessageBarType.warning : MessageBarType.success} isMultiline styles={{ root: { marginTop: 12 } }}>
             회람을 보냈습니다. 채팅 알림 {sent.ok}명.
-            {sent.failed.length > 0 && ` 채팅을 못 보낸 분: ${sent.failed.map((p) => p.name).join(', ')} (회람에는 들어 있어 앱에서는 보입니다)`}
+            {sureFailed.length > 0 && ` 채팅을 못 보낸 분: ${sureFailed.map((p) => p.name).join(', ')} (회람에는 들어 있어 앱에서는 보입니다)`}
+            {maybeFailed.length > 0 && (
+              <>
+                <br />⚠ {maybeFailed.map((p) => p.name).join(', ')} 선생님은 응답이 끊겨 이미 받았을 수 있습니다. Teams 채팅에서 확인한 뒤 보내 주세요.
+              </>
+            )}
           </MessageBar>
         )}
 
@@ -1115,7 +1156,8 @@ function ComposeTab({ ctx, onShow }: { ctx: ICtx; onShow: (id: string) => void }
               onClick={send}
             />
           )}
-          {phase === 'done' && sent && sent.failed.length > 0 && <PrimaryButton text={`채팅 못 보낸 ${sent.failed.length}명께 다시 보내기`} onClick={retry} />}
+          {phase === 'done' && sureFailed.length > 0 && <PrimaryButton text={`채팅 못 보낸 ${sureFailed.length}명께 다시 보내기`} onClick={() => retry(sureFailed)} />}
+          {phase === 'done' && maybeFailed.length > 0 && <DefaultButton text={`확인이 필요한 ${maybeFailed.length}명께 보내기`} onClick={() => retry(maybeFailed)} />}
           {phase === 'done' && sent && <DefaultButton text="확인 현황 보기" onClick={() => onShow(sent.c.id)} />}
           {phase === 'done' && <DefaultButton text="새 회람 쓰기" onClick={reset} />}
         </div>

@@ -75,6 +75,11 @@ export function matchHomeroom(h: IHomeroom, teachers: ITeacher[]): ITeacher | un
   return same.length === 1 ? same[0] : undefined;
 }
 
+/** 이름으로만 찾은 분: 같은 이름 계정이 둘 이상이면 누구인지 모르므로 고르지 않는다(M-23과 같은 규칙) */
+export function onlyNamed(teachers: ITeacher[], t: ITeacher | undefined): ITeacher | undefined {
+  return t && teachers.filter((x) => x.name === t.name).length === 1 ? t : undefined;
+}
+
 /** 빠른 묶음: 1·2·3학년 담임, 부장(직함에 '부장') */
 export function quickGroups(teachers: ITeacher[], homerooms: IHomeroom[]): IGroup[] {
   const out: IGroup[] = [];
@@ -226,7 +231,7 @@ export function deptTree(teachers: ITeacher[], setting?: { name: string; people:
     .map((d) => {
       const list: ITeacher[] = [];
       (d.people || []).forEach((p) => {
-        const t = (p.email && byMail[lower(p.email)]) || teachers.find((x) => x.name === p.name);
+        const t = (p.email && byMail[lower(p.email)]) || onlyNamed(teachers, teachers.find((x) => x.name === p.name));
         if (t && list.indexOf(t) < 0) {
           list.push(t);
           used[t.id] = true;
