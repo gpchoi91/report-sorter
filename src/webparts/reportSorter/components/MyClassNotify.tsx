@@ -10,6 +10,7 @@ import { useConfirm } from './Confirm';
 import { Segment } from './LookupView';
 import { ATTEND_KINDS, AttendKind, IAttendItem, IAttendRecipient, MAX_ATTEND_DAYS, attendHtml, attendRecipients, dayLabel, idLabel, isMoveKind, weekdaysBetween } from '../services/myClass';
 import { addDays } from '../services/duty';
+import { KR_HOLIDAYS } from '../services/holidays';
 import { RESOLVE_NOTE, resolveTeacher } from '../services/myClassSend';
 import { ITeacher, searchTeachers } from '../services/teachers';
 import type { IMyClassCtx } from './MyClassView';
@@ -49,6 +50,10 @@ function mergeItems(a: IAttendItem[], b: IAttendItem[]): IAttendItem[] {
   return out;
 }
 
+/** b의 교시가 모두 a에 들어 있는지(이미 보낸 내용인지) */
+const covers = (a: IAttendItem[], b: IAttendItem[]): boolean =>
+  b.every((it) => a.some((x) => x.id === it.id && x.date === it.date && x.kind === it.kind && it.periods.every((p) => x.periods.some((q) => q.period === p.period && q.subject === p.subject))));
+
 /** 출결 서류 화면에서 이어서 알릴 때 정해 온 것(사유는 넘기지 않는다: 선생님들께 가지 않게) */
 export interface IAttendPart {
   kind: AttendKind;
@@ -63,8 +68,8 @@ export interface IAttendPreset {
   student: { id: string; name: string };
   /** 한 번에 넣은 건들(지각과 조퇴 등) */
   parts: IAttendPart[];
-  /** 받은 분마다 채팅에 든 출결 */
-  onSent: (items: IAttendItem[][]) => void;
+  /** 받은 분(계정)마다 채팅에 든 출결 */
+  onSent: (got: { id: string; items: IAttendItem[] }[]) => void;
   onDone: () => void;
 }
 /** 보강·교체로 바뀐 선생님을 손으로 더한 것 */
@@ -94,8 +99,8 @@ export function MyClassNotify({ ctx, preset }: { ctx: IMyClassCtx; preset?: IAtt
   const [off, setOff] = React.useState<{ [k: string]: boolean }>({});
   const [busy, setBusy] = React.useState<string | undefined>();
   const [result, setResult] = React.useState<{ type: MessageBarType; text: string } | undefined>();
-  /** 보내기에 성공한 '알림 내용|계정 id'(내용이 바뀌면 자연히 새 알림) */
-  const [sentKeys, setSentKeys] = React.useState<{ [k: string]: boolean }>({});
+  /** 보내기에 성공한 '알림 내용#계정 id'와 그분께 간 교시(내용이 바뀌거나 교시를 더하면 자연히 새 알림) */
+  const [sentKeys, setSentKeys] = React.useState<{ [k: string]: IAttendItem[] }>({});
   const [ask, askEl] = useConfirm();
   React.useEffect(() => {
     ctx.needTeachers();
@@ -117,20 +122,21 @@ export function MyClassNotify({ ctx, preset }: { ctx: IMyClassCtx; preset?: IAtt
     setPicked((cur) => (cur.every((k) => ok.indexOf(k) >= 0) ? cur : cur.filter((k) => ok.indexOf(k) >= 0)));
   }, [move]);
   const sig = [preset ? JSON.stringify(preset.parts) : '', hr.grade, hr.cls, kind, picked.slice().sort().join(','), from, kind === '결석' ? fitEnd(from, to) : '', kind === '조퇴' ? startP : '', kind === '지각' || kind === '결과' ? periods.join(',') : '', withSetuk ? setukDue : ''].join('|');
-  const sent: { [id: string]: boolean } = {};
-  Object.keys(sentKeys).forEach((x) => x.indexOf(`${sig}#`) === 0 && (sent[x.slice(sig.length + 1)] = true));
+  const sent: { [id: string]: IAttendItem[] } = {};
+  Object.keys(sentKeys).forEach((x) => x.indexOf(`${sig}#`) === 0 && (sent[x.slice(sig.length + 1)] = sentKeys[x]));
 
   const needSched = !move;
   const maxP = sched && sched.cls ? sched.cls.periods : 7;
   // 끝나는 날이 시작일보다 앞이면 끝나는 날 = 시작일(10회차: 조용히 뒤바꾸지 않음)
   const toEff = fitEnd(from, to);
+  const weekdays = weekdaysBetween(from, toEff);
   const parts: IAttendPart[] = preset
     ? preset.parts.map((x) => ({ ...x, dates: x.dates.slice(0, MAX_ATTEND_DAYS) }))
-    : [{ kind, dates: kind === '결석' ? weekdaysBetween(from, toEff) : [from], start: startP, periods }];
+    : [{ kind, dates: kind === '결석' ? weekdays.filter((d) => !KR_HOLIDAYS[d]) : [from], start: startP, periods }];
   const dates = ([] as string[]).concat(...parts.map((x) => x.dates)).filter((d, i, all) => all.indexOf(d) === i).sort();
   /** 알리는 것의 이름: '조퇴', 여러 가지면 '지각·조퇴' */
   const kindName = parts.map((x) => x.kind).filter((x, i, all) => all.indexOf(x) === i).join('·');
-  const tooLong = preset ? preset.parts.some((x) => x.dates.length > MAX_ATTEND_DAYS) : kind === '결석' && dates.length >= MAX_ATTEND_DAYS && toEff > dates[dates.length - 1];
+  const tooLong = preset ? preset.parts.some((x) => x.dates.length > MAX_ATTEND_DAYS) : kind === '결석' && weekdays.length >= MAX_ATTEND_DAYS && toEff > weekdays[weekdays.length - 1];
   const pk = (s: { id: string; name: string }): string => `${s.id}|${s.name}`;
   const chosenFull = students.filter((s) => picked.indexOf(pk(s)) >= 0);
   const chosen = chosenFull.map((s) => ({ id: s.id, name: s.name }));
@@ -197,9 +203,10 @@ export function MyClassNotify({ ctx, preset }: { ctx: IMyClassCtx; preset?: IAtt
         });
     }
   }
-  const todo = targets.filter((t) => !sent[t.id]);
+  const todo = targets.filter((t) => !sent[t.id] || !covers(sent[t.id], t.r.items));
   const isMe = (t: { id: string; email: string }): boolean => t.id === data.me.id || t.email.toLowerCase() === myMail;
-  const rowSent = (res?: { list: { id: string; email: string }[] }): boolean => !!res && res.list.some((t) => !isMe(t)) && res.list.every((t) => sent[t.id] || isMe(t));
+  const rowSent = (r: IAttendRecipient, res?: { list: { id: string; email: string }[] }): boolean =>
+    !!res && res.list.some((t) => !isMe(t)) && res.list.every((t) => isMe(t) || (!!sent[t.id] && covers(sent[t.id], r.items)));
   const rowMe = (res?: { list: { id: string; email: string }[] }): boolean => !!res && res.list.length > 0 && res.list.every(isMe);
   const weekend = needSched && dates.length === 0;
 
@@ -293,14 +300,14 @@ export function MyClassNotify({ ctx, preset }: { ctx: IMyClassCtx; preset?: IAtt
     let ok = 0;
     const failed: string[] = [];
     const left: IFailedGroup['list'] = [];
-    const nowSent: { [k: string]: boolean } = {};
+    const nowSent: { [k: string]: IAttendItem[] } = {};
     const sentNow: ITarget[] = [];
     let i = 0;
     for (const f of g.list) {
       setBusy(`보내는 중... (${++i}/${g.list.length})`);
       try {
         await graph.sendOneOnOne(data.me.id, f.t.id, f.html);
-        nowSent[`${g.sig}#${f.t.id}`] = true;
+        nowSent[`${g.sig}#${f.t.id}`] = f.t.r.items;
         sentNow.push(f.t);
         ok++;
       } catch (e) {
@@ -308,8 +315,12 @@ export function MyClassNotify({ ctx, preset }: { ctx: IMyClassCtx; preset?: IAtt
         left.push(f);
       }
     }
-    setSentKeys((cur) => ({ ...cur, ...nowSent }));
-    if (preset && ok) preset.onSent(sentNow.map((t) => t.r.items));
+    setSentKeys((cur) => {
+      const next = { ...cur };
+      Object.keys(nowSent).forEach((x) => (next[x] = mergeItems(cur[x] || [], nowSent[x])));
+      return next;
+    });
+    if (preset && ok) preset.onSent(sentNow.map((t) => ({ id: t.id, items: t.r.items })));
     // 같은 내용 묶음은 이번 결과로 바꾸고, 다른 내용 묶음은 그대로 둔다
     setFailedSends((cur) => cur.filter((x) => x.sig !== g.sig).concat(left.length ? [{ ...g, list: left }] : []));
     let askWarn: string | undefined;
@@ -456,7 +467,7 @@ export function MyClassNotify({ ctx, preset }: { ctx: IMyClassCtx; preset?: IAtt
         {noPeriod && <p className={styles.badText}>교시를 하나 이상 골라 주세요.</p>}
         {needSched && dates.length > 0 && <p className={styles.muted}>알릴 날: {dates.map(dayLabel).join(', ')}</p>}
         {tooLong && <p className={styles.badText}>한 번에 평일 {MAX_ATTEND_DAYS}일까지만 알립니다. 그 뒤 날짜는 나눠서 보내 주세요.</p>}
-        {weekend && <p className={styles.muted}>고른 날이 주말이라 수업이 없습니다.</p>}
+        {weekend && <p className={styles.muted}>고른 날이 주말이나 공휴일이라 수업이 없습니다.</p>}
         {needSched && sched && !row && (
           <MessageBar messageBarType={MessageBarType.warning} isMultiline>
             시간표에서 {hr.grade}학년 {hr.cls}반을 찾지 못해 교시별 선생님을 알 수 없습니다.
@@ -540,7 +551,7 @@ export function MyClassNotify({ ctx, preset }: { ctx: IMyClassCtx; preset?: IAtt
               <tbody>
                 {rows.map(({ r, res, key }) => {
                   const can = !!res && res.list.length > 0;
-                  const done = rowSent(res);
+                  const done = rowSent(r, res);
                   const me = rowMe(res);
                   return (
                     <tr key={key}>

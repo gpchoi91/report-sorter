@@ -434,7 +434,9 @@ describe('1회차 검토 반영(B팀)', () => {
     expect(offDayOf('2027-02-10')).toBeUndefined();
     ['2028-01-26', '2028-01-27', '2028-01-28', '2028-05-02', '2028-10-05', '2028-04-12'].forEach((d) => expect(offDayOf(d)).toBeDefined());
     expect(offDayOf('2028-01-25')).toBeUndefined();
-    expect(offDayOf('2027-05-01')).toBeUndefined(); // 근로자의 날은 수업일
+    // 노동절: 2026년부터 공휴일(대통령령 제36290호), 2027년은 토요일이라 5/3이 대체공휴일
+    ['2026-05-01', '2027-05-01', '2027-05-03', '2028-05-01'].forEach((d) => expect(offDayOf(d)).toMatchObject({ kind: 'holiday', note: expect.stringContaining('노동절') }));
+    expect(offDayOf('2027-05-04')).toBeUndefined();
   });
 });
 

@@ -3,7 +3,7 @@ import * as util from 'util';
 import JSZip from 'jszip';
 import { ATTEND_LIVE, ATTEND_SHEET, IAttend, attendExport, attendOpen, attendProblem, attendProblems, attendRows, doctorNote, doctorNoteOf, groupOf, missedPeriods, proofState, putAttend, putAttendAll, readAttendRows, schoolDays, spanText } from './attend';
 import { attendFileName, attendPages, blankForm, fillAttendDoc, periodTexts, schoolYearOf } from './attendDocs';
-import { attendLogOf, saveAttendLog } from './attendStore';
+import { ATTEND_NOT_READ, attendLogOf, saveAttendLog } from './attendStore';
 import { SEAL_FILE } from './hwpxSeal';
 import { DetailOk, detailBook, readDetailBook } from './myClassStore';
 import { setAppEnv } from './env';
@@ -192,6 +192,7 @@ describe("기록: 반 파일의 '출결' 시트", () => {
     expect((saves[0].others || []).map((x) => x.name)).toEqual(['담임 메모', ATTEND_SHEET]);
     expect(saves[0].counsels).toEqual(d.counsels);
     await expect(saveAttendLog({ ...c, detail: { state: 'none' } }, (l) => l)).rejects.toThrow('기록은 남기지 못했습니다');
+    await expect(saveAttendLog({ ...c, detail: undefined }, (l) => l)).rejects.toThrow(ATTEND_NOT_READ);
     const bad = await book([{ name: ATTEND_SHEET, rows: [['아무', '표'], ['1', '2']] }]);
     const bbuf = await detailBook(bad.students, bad.counsels, { others: bad.others, raw: bad.raw });
     await expect(saveAttendLog({ ...c, graph: { ...graph, getItemByPath: async () => ({ id: 'i', name: 'a.xlsx', eTag: 'e1' }), downloadItem: async () => bbuf } as unknown as Graph }, (l) => l)).rejects.toThrow('덮어쓰지 않았습니다');
@@ -422,5 +423,22 @@ describe('한 번에 여러 건(사용자 요청 2026-12-25)', () => {
     expect(groupOf(log, log.filter((a) => a.key === 'k1')[0]).map((a) => a.key)).toEqual(['l', 'k1']);
     expect(groupOf(log, log.filter((a) => a.key === 'z')[0])).toHaveLength(1);
     expect(putAttendAll(log, [set[1]]).map((a) => a.key).sort()).toEqual(['k1', 'z']);
+  });
+});
+
+describe('출결 1회차 점검(2026-12-26)', () => {
+  it('ATT-2 노동절과 대체공휴일은 날수에서 뺀다', () => {
+    expect(schoolDays('2027-04-30', '2027-05-04')).toEqual(['2027-04-30', '2027-05-04']);
+    expect(schoolDays('2028-05-01', '2028-05-03')).toEqual(['2028-05-03']);
+    expect(schoolDays('2026-05-01', '2026-05-01')).toEqual([]);
+  });
+  it('ATT-3·5 고쳐 저장: 받음·적은 날은 파일 값, 안내 수는 날짜·종류·교시가 그대로일 때만', () => {
+    const file = [{ ...base, got: true, told: 2, at: '2026-12-20' }];
+    expect(putAttendAll(file, [{ ...base, reason: '고침' }])[0]).toMatchObject({ reason: '고침', got: true, told: 2, at: '2026-12-20' });
+    expect(putAttendAll(file, [{ ...base, p: 4 }])[0]).toMatchObject({ got: true, told: 0 });
+    expect(putAttendAll(file, [{ ...base, from: '2026-12-29', to: '2026-12-29' }])[0].told).toBe(0);
+    // 결석 날수만 고친 것은 알린 내용이 그대로
+    const off = { ...base, what: '결석' as const, days: 1 };
+    expect(putAttendAll([{ ...off, told: 4 }], [{ ...off, days: 2 }])[0].told).toBe(4);
   });
 });

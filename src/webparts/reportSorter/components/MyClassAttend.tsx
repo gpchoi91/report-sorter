@@ -47,6 +47,8 @@ import type { IMyClassCtx } from './MyClassView';
 type View = 'form' | 'log' | 'notify';
 /** 건마다 다른 값(나머지는 한 서류에 함께 쓰는 값) */
 const SPAN: (keyof IAttend)[] = ['what', 'from', 'to', 'days', 'p', 'periods'];
+/** 손으로 고친 날짜. 'old'는 전에 적은 기록에 있던 신고서 날짜(마지막 날이 그 뒤로 늘면 다시 맞춘다) */
+type Own = { wrote?: boolean | 'old'; seen?: boolean };
 type Msg = { type: MessageBarType; text: string };
 
 const VIEWS: { key: View; text: string }[] = [
@@ -82,6 +84,9 @@ const blank = (today: string): IAttend => ({
 const nextDay = (d: string): string => schoolDays(addDays(d, 1), addDays(d, 14))[0] || addDays(d, 1);
 const oneLine = (a: IAttend): string => `${whenText(a)} ${a.what === '결과' && !a.periods.length ? '교시를 골라 주세요' : spanText(a)} ${a.what}`;
 
+/** 넣은 건들의 마지막 날 */
+const lastDay = (l: IAttend[]): string => l.reduce((d, x) => (fitEnd(x.from, x.to) > d ? fitEnd(x.from, x.to) : d), l[0].from);
+
 /** 신고서 날짜 기본값: 돌아온 뒤 쓰면 오늘, 미리 쓰면 마지막 날 */
 const wroteOf = (to: string, today: string): string => (today > to ? today : to);
 
@@ -110,12 +115,22 @@ export function MyClassAttend({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
   const [at, setAt] = React.useState(0);
   const a = l[at] || l[0];
   /** 신고서 날짜·확인한 날을 손으로 고쳤으면 날짜를 바꿔도 덮지 않는다 */
-  const [own, setOwn] = React.useState<{ wrote?: boolean; seen?: boolean }>({});
+  const [own, setOwn] = React.useState<Own>({});
   const [dirty, setDirty] = React.useState(false);
+  /** 마지막으로 받은 것(또는 기록에서 '고치기'로 연 것). 이어 고치면 그 기록을 고치지만, 학생을 바꾸면 새 기록으로 넣는다 */
+  const [base, setBase] = React.useState<{ list: IAttend[]; saved: boolean; edit?: boolean } | undefined>();
+  const other = !!base && (a.id !== base.list[0].id || a.name !== base.list[0].name);
+  const [ask, askEl] = useConfirm();
   const [busy, setBusy] = React.useState<string | undefined>();
   const [msg, setMsg] = React.useState<Msg | undefined>();
   /** 알리는 중인 기록들(있으면 '이 선생님들께 알릴까요?' 화면) */
   const [tell, setTell] = React.useState<IAttend[] | undefined>();
+  /** 이번 알리기 화면에서 보낸 분(기록번호 → 계정). 다시 보내거나 더 보내도 한 분은 한 번만 센다 */
+  const toldNow = React.useRef<{ [key: string]: string[] }>({});
+  const openTell = (x: IAttend[]): void => {
+    toldNow.current = {};
+    setTell(x);
+  };
   const seal = useSeal(graph);
   const teacher = shortName(hr.teacherName || ctx.myName);
   const stamp = mySealFor(seal.seal, ctx.myName, teacher);
@@ -124,18 +139,18 @@ export function MyClassAttend({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
   const doc = docOf(a.code);
   const st = ctx.students.filter((s) => s.id === a.id && s.name === a.name)[0];
   const numOf = (x: IAttend): number => Number(x.id.slice(-2)) || 0;
-  useStayGate('attend', busy ? 'busy' : view === 'form' && !tell && dirty ? 'dirty' : undefined);
+  useStayGate('attend', busy ? 'busy' : dirty ? 'dirty' : undefined);
   useLeaveGuard(!!busy || dirty);
   React.useEffect(() => {
     ctx.needTeachers();
   }, []);
 
   /** 모든 건의 날짜로 신고서 날짜와 확인한 날을 정해 넣는다 */
-  const fill = (list: IAttend[], o: { wrote?: boolean; seen?: boolean }): void => {
+  const fill = (list: IAttend[], o: Own): void => {
     const from = list.reduce((d, x) => (x.from < d ? x.from : d), list[0].from);
-    const to = list.reduce((d, x) => (x.to > d ? x.to : d), list[0].to);
+    const to = lastDay(list);
     const v: Partial<IAttend> = {};
-    if (!o.wrote) v.wrote = wroteOf(to, today);
+    if (!o.wrote || (o.wrote === 'old' && list[0].wrote < to)) v.wrote = wroteOf(to, today);
     if (!o.seen) v.seen = list[0].hows.length ? (today < from ? today : today > to ? from : today) : '';
     setOwn(o);
     setL(list.map((x) => ({ ...x, ...v })));
@@ -143,7 +158,7 @@ export function MyClassAttend({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
     setMsg(undefined);
   };
   /** 고친 값 넣기: 종류와 날짜는 보고 있는 건에만, 나머지는 모든 건에. 날짜가 바뀌면 딸린 값(끝 날·날수·신고서 날짜)도 맞춘다 */
-  const set = (v: Partial<IAttend>, mine: { wrote?: boolean; seen?: boolean } = {}): void => {
+  const set = (v: Partial<IAttend>, mine: Own = {}): void => {
     const both: Partial<IAttend> = {};
     (Object.keys(v) as (keyof IAttend)[]).filter((k) => SPAN.indexOf(k) < 0).forEach((k) => ((both as { [k: string]: unknown })[k] = v[k]));
     if (v.code !== undefined && v.code !== a.code) {
@@ -151,7 +166,8 @@ export function MyClassAttend({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
       both.proofs = [];
     }
     const n = { ...a, ...v };
-    n.to = n.what === '결석' ? fitEnd(n.from, n.to) : n.from;
+    // 마지막 날을 키보드로 치는 중에는 그대로 두고, 칸을 떠날 때 첫날보다 앞이면 맞춘다(계산은 늘 fit)
+    n.to = n.what !== '결석' ? n.from : v.to !== undefined ? v.to : fitEnd(n.from, n.to);
     if (v.from !== undefined || v.to !== undefined || v.what !== undefined) n.days = n.what === '결석' ? schoolDays(n.from, n.to).length : 1;
     if (v.what === '조퇴' && a.what !== '조퇴') n.p = Math.min(5, maxP);
     if (v.what === '지각' && a.what !== '지각') n.p = 1;
@@ -173,9 +189,23 @@ export function MyClassAttend({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
     setL([blank(today)]);
     setAt(0);
     setOwn({});
+    setBase(undefined);
     setDirty(false);
   };
-  const problem = attendProblems(l);
+  /** 적던 내용을 지워도 되는지(계속 적겠다고 하면 입력 화면으로) */
+  const canDrop = async (): Promise<boolean> => {
+    if (!dirty || (await ask('출결 입력에 적던 내용이 있습니다. 지우고 계속할까요?', '지우고 계속', { cancelText: '계속 적기', safe: true }))) return true;
+    setView('form');
+    return false;
+  };
+  const startNew = async (): Promise<void> => {
+    if (!(await canDrop())) return;
+    reset();
+    setMsg(undefined);
+    setView('form');
+  };
+  const fit = l.map((x) => ({ ...x, to: fitEnd(x.from, x.to) }));
+  const problem = attendProblems(fit);
   const note = doctorNoteOf(l);
 
   const saveLog = (fn: (l: IAttend[]) => IAttend[]): Promise<void> =>
@@ -207,9 +237,17 @@ export function MyClassAttend({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
       setMsg({ type: MessageBarType.warning, text: problem.text });
       return;
     }
-    const x: IAttend[] = l.map((q) => ({ ...q, key: q.key || newAttendKey(), at: q.at || today, reason: q.reason.trim(), proofText: q.proofText.trim(), howText: q.howText.trim() }));
+    // 학생을 바꿨으면 앞 학생 기록은 두고 새 기록으로. 같은 학생이라도 받은 뒤 날짜가 아예 달라졌으면 고치는 것인지 묻는다
+    let fresh = other;
+    if (base && base.saved && !base.edit && !other && !fit.some((q) => base.list.some((b) => q.from <= b.to && b.from <= q.to)))
+      fresh = !(await ask(
+        `${a.name} 학생은 앞에서 ${base.list.map(oneLine).join(', ')} 기록을 남겼습니다. 지금 날짜는 그 기록과 다릅니다.\n• 다른 날 출결이면 '새 기록으로 남기기'를 눌러 주세요.\n• 앞에서 날짜를 잘못 넣은 것이면 '앞 기록 고치기'를 눌러 주세요.`,
+        '앞 기록 고치기',
+        { cancelText: '새 기록으로 남기기', safe: true }
+      ));
+    const x: IAttend[] = fit.map((q) => ({ ...q, ...(fresh ? { key: '', at: '', got: false, told: 0, group: undefined } : {}) })).map((q) => ({ ...q, key: q.key || newAttendKey(), at: q.at || today, reason: q.reason.trim(), proofText: q.proofText.trim(), howText: q.howText.trim() }));
     // 여러 건이면 한 서류로 묶는다. 고치다 한 건만 남아도 묶음을 이어 써야 뺀 건이 기록에서 빠진다
-    const group = l.reduce((g, q) => g || q.group || '', '') || (x.length > 1 ? x[0].key : '');
+    const group = x.reduce((g, q) => g || q.group || '', '') || (x.length > 1 ? x[0].key : '');
     if (group) x.forEach((q) => (q.group = group));
     setBusy(doc ? '서류를 만드는 중...' : '기록하는 중...');
     setMsg(undefined);
@@ -233,10 +271,11 @@ export function MyClassAttend({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
     }
     // 같은 내용을 다시 받아도 기록이 두 줄이 되지 않게 기록번호를 이어 쓴다
     setL(x);
+    setBase((cur) => (warn && !fresh && cur ? cur : { list: x, saved: !warn }));
     setDirty(false);
     setBusy(undefined);
     setMsg({ type: warn ? MessageBarType.warning : MessageBarType.success, text: done.join(' ') });
-    if (next) setTell(x);
+    if (next) openTell(x);
   };
   const getBlank = async (k: BlankForm, name: string): Promise<void> => {
     setMsg(undefined);
@@ -271,13 +310,26 @@ export function MyClassAttend({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
             parts: tell.map((x) => ({ kind: x.what, dates: x.what === '결석' ? schoolDays(x.from, x.to) : [x.from], start: x.p, periods: missedPeriods(x) })),
             onSent: (got) => {
               // 건마다 그 건이 채팅에 든 선생님 수
-              const n = (x: IAttend): number => got.filter((items) => items.some((it) => it.kind === x.what && it.date >= x.from && it.date <= x.to)).length;
-              saveLog((old) => old.map((x) => (tell.some((t) => t.key === x.key) ? { ...x, told: x.told + n(x) } : x))).catch(() => undefined);
+              const now = toldNow.current;
+              tell.forEach((x) =>
+                got
+                  .filter((g) => g.items.some((it) => it.kind === x.what && it.date >= x.from && it.date <= x.to))
+                  .forEach((g) => {
+                    const ids = now[x.key] || (now[x.key] = []);
+                    if (ids.indexOf(g.id) < 0) ids.push(g.id);
+                  })
+              );
+              saveLog((old) => old.map((x) => (now[x.key] ? { ...x, told: now[x.key].length } : x))).catch((e) => {
+                const t = friendlyError(e);
+                // 반 파일이 없으면 기록도 없다(서류를 받을 때 이미 알림)
+                if (t !== ATTEND_NO_FILE) setMsg({ type: MessageBarType.warning, text: `채팅은 보냈지만 출결 기록에 '보냄' 표시를 남기지 못했습니다. 기록에 '알리기'가 남아 있어도 다시 보내지 않으셔도 됩니다. ${t}` });
+              });
             },
             onDone: () => {
               setTell(undefined);
               setMsg(undefined);
-              reset();
+              // 기록에서 바로 알렸으면 입력 화면에 적던 것은 그대로 둔다
+              if (!dirty) reset();
               setView('log');
             }
           }}
@@ -287,6 +339,7 @@ export function MyClassAttend({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
 
   return (
     <>
+      {askEl}
       <div className={styles.attTop}>
         <Segment items={VIEWS} value={view} onChange={setView} />
         <div className={styles.attBlank}>
@@ -304,34 +357,46 @@ export function MyClassAttend({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
           ctx={ctx}
           saveLog={saveLog}
           getDoc={getDoc}
-          onNew={() => {
-            reset();
-            setView('form');
-          }}
-          onEdit={(x, i) => {
+          onNew={startNew}
+          onEdit={async (x, i) => {
+            if (!(await canDrop())) return;
             setL(x);
             setAt(i);
-            setOwn({ wrote: true, seen: true });
+            setBase({ list: x, saved: true, edit: true });
+            setOwn({ wrote: x[0].wrote >= lastDay(x) ? 'old' : !!x[0].wrote, seen: !!x[0].seen || x[0].hows.length > 0 });
             setDirty(false);
             setMsg(undefined);
             setView('form');
           }}
           onTell={(x) => {
             setMsg(undefined);
-            setTell(x);
+            openTell(x);
           }}
         />
       )}
       {view === 'form' && (
         <fieldset disabled={!!busy} className={styles.attForm} aria-busy={!!busy || undefined}>
-          <p className={styles.muted} style={{ margin: '0 0 10px' }}>
-            {a.key ? '전에 적은 기록을 고치고 있습니다. ' : '한 번만 넣으면 학교 양식이 채워지고, 그 시간 수업 선생님께 알릴 준비도 됩니다. '}
-            {a.key && (
-              <button type="button" className={styles.linkBtn} onClick={reset}>
+          {base && base.saved && (a.id || !other) ? (
+            <div className={styles.attTip} style={{ margin: '0 0 10px' }}>
+              {other ? (
+                <>
+                  <b>{a.name} 학생의 새 기록</b>으로 넣습니다. {base.list[0].name} 학생 기록은 그대로 있습니다. 남아 있는 날짜와 사유를 확인해 주세요.
+                  {base.edit && ` 앞에서 학생을 잘못 고른 것이면 ${base.list[0].name} 학생 기록은 '출결 기록'에서 지워 주세요.`}{' '}
+                </>
+              ) : (
+                <>
+                  ✏️ <b>{base.list[0].name} 학생의 {base.list.map(oneLine).join(', ')} 기록을 고치고 있습니다.</b> 다른 출결을 넣으려면{' '}
+                </>
+              )}
+              <button type="button" className={styles.linkBtn} onClick={startNew}>
                 새로 입력하기
               </button>
-            )}
-          </p>
+            </div>
+          ) : (
+            <p className={styles.muted} style={{ margin: '0 0 10px' }}>
+              한 번만 넣으면 학교 양식이 채워지고, 그 시간 수업 선생님께 알릴 준비도 됩니다.
+            </p>
+          )}
           <div className={doc ? styles.attCols : undefined}>
             <div>
               <div className={styles.section}>
@@ -374,7 +439,7 @@ export function MyClassAttend({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
                   <Segment items={ATTEND_CODES.map((c) => ({ key: c, text: c }))} value={a.code} onChange={(code: AttendCode) => set({ code })} />
                   {l.length > 1 && (
                     <div className={styles.attItems} role="group" aria-label={`넣은 것 ${l.length}건`}>
-                      {l.map((x, i) => (
+                      {fit.map((x, i) => (
                         <span key={i} className={`${styles.attItem} ${i === at ? styles.attItemOn : ''}`}>
                           <button type="button" aria-pressed={i === at} onClick={() => setAt(i)}>
                             {i + 1}. {oneLine(x)}
@@ -398,7 +463,7 @@ export function MyClassAttend({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
                     <>
                       <label className={styles.volField}>
                         <span>마지막 날</span>
-                        <input type="date" value={a.to} min={a.from} onChange={(e) => e.target.value && set({ to: e.target.value })} />
+                        <input type="date" value={a.to} min={a.from} onChange={(e) => e.target.value && set({ to: e.target.value })} onBlur={() => a.to < a.from && set({ to: a.from })} />
                       </label>
                       <label className={`${styles.volField} ${styles.attDays}`}>
                         <span>날수</span>
@@ -512,7 +577,7 @@ export function MyClassAttend({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
                 <div className={styles.sectionTitle}>
                   채워질 서류 <span className={styles.volTag}>{DOC_NAME[doc]}</span>
                 </div>
-                <AttendPreview list={l.map((x) => ({ ...x, wrote: x.wrote || wroteOf(x.to, today) }))} grade={hr.grade} cls={hr.cls} num={a.id ? numOf(a) : undefined} teacher={teacher} seal={stamp} />
+                <AttendPreview list={fit.map((x) => ({ ...x, wrote: x.wrote || wroteOf(x.to, today) }))} grade={hr.grade} cls={hr.cls} num={a.id ? numOf(a) : undefined} teacher={teacher} seal={stamp} />
                 <p className={styles.attHint}>
                   <b className={styles.docFill}>파란 글자</b>를 앱이 채웁니다. <mark className={styles.docWait}>노란 칸</mark>은 도장이나 서명 자리라 비워 둡니다. 받는 파일은 학교 양식 그대로입니다.
                 </p>
@@ -572,7 +637,7 @@ function AttendLog(p: {
   if (!ctx.detail || ctx.detail.state !== 'ok')
     return (
       <MessageBar messageBarType={MessageBarType.info} isMultiline>
-        {ATTEND_NO_FILE}
+        {ctx.detail ? ATTEND_NO_FILE : '우리 반 학생 정보 파일을 읽지 못해 기록을 보여 드리지 못합니다. 위의 ‘다시 시도’를 눌러 주세요.'}
       </MessageBar>
     );
   const label = m === 'all' ? `${ctx.year}학년도` : `${Number(m.slice(0, 4))}년 ${Number(m.slice(5, 7))}월`;
