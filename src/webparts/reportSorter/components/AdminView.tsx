@@ -235,7 +235,7 @@ export function AdminView(props: IProps): React.ReactElement {
   // 이메일 없이 이름만 적힌 관리자 항목은 동명이인 권한 상승을 막으려고 적용하지 않는다
   const bareAdmins = unresolvedAdmins(props.config, props.data);
   // 실행기 담임 권한 맞추기가 켜져 있으면 명단이 바뀐 것을 목표 파일에 반영
-  useAuWantAutoSync(props.graph, props.data);
+  useAuWantAutoSync(props.graph, props.data, props.config);
   // 새 학년도 바꾸기가 생년월일·전화를 반별 학생 상세 파일로 저장하게 우리 반 쓰기 함수를 등록
   React.useEffect(() => {
     setDetailWriter(makeDetailWriter(props.graph, props.data.settingsLoc));

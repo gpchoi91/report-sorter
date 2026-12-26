@@ -25,9 +25,12 @@ import { setAppEnv } from '../services/env';
 import * as gate from '../services/pwGrant';
 import { initAudit, stopAudit } from '../services/audit';
 import { IPwGrant, IPwNotice, PW_GRANT_FILE, PW_NOTICE_FILE, dayStart, nowSec } from '../services/pwGrant';
+import * as store from '../services/pwGrantStore';
 import { PW_RESULT_FILE } from '../services/pwGrantStore';
 import { AdminPwGrants } from './AdminPwGrants';
 import { LookupPassword, useMyPwGrants } from './LookupPassword';
+import { MyClassPassword } from './MyClassPassword';
+import { IMyClassCtx } from './MyClassView';
 
 const g0 = globalThis as unknown as { TextEncoder?: unknown; TextDecoder?: unknown; IS_REACT_ACT_ENVIRONMENT?: boolean };
 if (!g0.TextEncoder) g0.TextEncoder = TE;
@@ -279,6 +282,26 @@ describe('관리자 화면', () => {
     await act(async () => (document.querySelector('input[type="checkbox"]') as HTMLInputElement).click());
     expect(btn('+ 새로 권한 주기').disabled).toBe(false);
   });
+  it('PWG-1 학생 명단을 못 읽었으면 고치기는 꺼지고 거두기만 됨', async () => {
+    const now = nowSec();
+    fake.put(GRANT, { v: 1, grants: [{ id: 'abcdef1234', teachers: [{ name: '한여름', email: 'tch1@school.kr' }], classes: ['1-1'], from: now - 300, until: now + 90000, by: '관리', byMail: 'adm@school.kr', at: '' }], students: {} });
+    await act(async () => root.render(<AdminPwGrants graph={fake.graph()} data={{ ...dataOf('adm@school.kr', '관리'), students: [], rosterError: '잠겨 있음' }} config={config} appName="앱" />));
+    await wait();
+    expect([btn('기간 바꾸기').disabled, btn('+ 새로 권한 주기').disabled, btn('지금 거두기').disabled]).toEqual([true, true, false]);
+  });
+  it('PWG-6 실행기가 안 끝나 권한이 갔는지 모르면 선생님께 채팅을 보내지 않음', async () => {
+    const spy = jest.spyOn(store, 'giveGrant').mockResolvedValue({ ok: true, saved: true, unsure: true, text: '저장했습니다.' });
+    try {
+      await show();
+      await make();
+      if (/한 시간도/.test(text())) await click('이틀');
+      await click('🔑 권한 주기');
+      await until(() => /직접 알려 주세요/.test(text()), '안내');
+      expect(fake.chats).toEqual([]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
   it('읽지 못하면 빈 목록처럼 보이지 않음', async () => {
     fake.failRead = true;
     await show();
@@ -403,4 +426,24 @@ describe('선생님 화면', () => {
       jest.restoreAllMocks();
     }
   });
+});
+
+it('PWG-7 우리 반: 이름으로 찾은 계정의 학생은 고를 수 없고 까닭이 보임', async () => {
+  const list = [
+    { id: '10101', num: 1, name: '강가온', email: '26_10101@school.kr' },
+    { id: '10102', num: 2, name: '강나래', email: '26_10102@school.kr', acctFound: true },
+    { id: '10103', num: 3, name: '강다솜' }
+  ];
+  const ctx = { graph: fake.graph(), hr: { grade: 1, cls: 1 }, students: list, acctNote: (s: { email?: string }) => (s.email ? '' : 'MS 계정 없음') } as unknown as IMyClassCtx;
+  await act(async () => root.render(<MyClassPassword ctx={ctx} />));
+  await wait();
+  const box = (t: string): [boolean, string] => {
+    const l = all('label').filter((x) => (x.textContent || '').indexOf(t) >= 0)[0];
+    return [(document.getElementById(l.getAttribute('for')!) as HTMLInputElement).disabled, (l.textContent || '').replace(/^[^0-9]*/, '')];
+  };
+  expect([box('강가온'), box('강나래'), box('강다솜')]).toEqual([
+    [false, '1번 강가온'],
+    [true, '2번 강나래 (명단에 계정 없음)'],
+    [true, '3번 강다솜 (MS 계정 없음)']
+  ]);
 });

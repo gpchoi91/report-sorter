@@ -3,6 +3,7 @@ import { IAppData } from './config';
 import { IStoreLocation, readJson, updateJson } from './store';
 import { CENTER_FOLDER } from './centerFolder';
 import { AU_WANT_FILE } from './graphRunbook';
+import { fileTamper } from './exoRunnerStore';
 import { studentUpnRe } from './noStudentGroups';
 import { AU_SCOPES, IClassWant, IGraphLike, ROLES } from './classPassword';
 
@@ -41,25 +42,32 @@ export async function readAuWant(graph: Graph, loc: IStoreLocation): Promise<IAu
 /**
  * 명단이 바뀌었으면 목표 파일을 쓴다. roleId를 주지 않으면 파일에 있던 역할(없으면 '비밀번호 관리자').
  * 명단을 못 읽었거나 비어 있으면 쓰지 않는다(빈 목표로 모두 빼지 않게).
+ * who를 주면 마지막으로 쓴 분이 더는 관리자·담당자가 아닐 때 명단이 같아도 다시 쓴다(실행기가 그 파일을 믿지 않아 밤 작업이 계속 멈추므로).
+ * 그때 파일에 적힌 역할은 믿지 않는다: 화면에서 보고 누른 역할(shown)이나 가장 좁은 역할일 때만 쓰고, 아니면 쓰지 않는다(held)
  */
 export async function syncAuWant(
   graph: Graph,
   loc: IStoreLocation,
   data: Pick<IAppData, 'students' | 'rosterError' | 'me'>,
   classes: IClassWant[],
-  roleId?: string
-): Promise<'written' | 'same' | 'skipped'> {
+  roleId?: string,
+  who?: { allowed: string[]; shown?: string }
+): Promise<'written' | 'same' | 'skipped' | 'held'> {
   if (data.rosterError || !data.students.length || !classes.length) return 'skipped';
   // 판(ETag)을 보고 쓴다: 두 관리자가 거의 같이 열어도 서로 덮지 않고, 그사이 바뀌었으면 다시 읽어 다시 비교한다
   let wrote = false;
+  let held = false;
+  const mine = [data.me.mail, data.me.userPrincipalName].map((m) => String(m || '').trim().toLowerCase());
+  const again = !!who && who.allowed.some((m) => mine.indexOf(m) >= 0) && !!(await fileTamper(graph, loc, AU_WANT_PATH, who.allowed, '담임 비밀번호 권한 목표'));
   await updateJson<IAuWantFile>(graph, loc, AU_WANT_PATH, (cur) => {
     wrote = false;
     const role = roleId || (cur && ROLES.some((r) => r.id === cur.roleId) ? cur.roleId : defaultAuRole());
-    if (!auWantChanged(cur, classes, role)) return undefined;
+    held = again && !roleId && role !== defaultAuRole() && role !== who!.shown;
+    if (held || (!again && !auWantChanged(cur, classes, role))) return undefined;
     wrote = true;
     return { v: 1, roleId: role, classes, at: new Date().toISOString(), by: data.me.displayName };
   });
-  return wrote ? 'written' : 'same';
+  return wrote ? 'written' : held ? 'held' : 'same';
 }
 
 // ---------------------------------------------------------------- 넣어도 되는 학생 거르기(수동 맞추기 = 실행기 Plan-Au와 같은 규칙)
