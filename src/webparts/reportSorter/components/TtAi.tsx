@@ -447,9 +447,29 @@ export function TtAiReview(p: { ai: ITtAi; apply: () => void; done: () => void }
   );
 }
 
+interface INote {
+  text: string;
+  warn?: boolean;
+  more?: string[];
+}
+function Note({ note }: { note?: INote }): React.ReactElement | null {
+  if (!note) return null;
+  return (
+    <div role="status" className={note.warn ? css.noteWarn : css.noteOk}>
+      {note.text}
+      {note.more && note.more.length > 0 && (
+        <ul className={css.list}>
+          {note.more.map((x) => (
+            <li key={x}>{x}</li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
 /** 말로 고치기: 적은 말 → 바꿀 조건 → 지금 시간표에서 조금만 옮겨 다시 짜기 */
 export function TtAiFix(
-  p: IWho & { ai: ITtAi; apply: () => void; running?: { ratio: number }; stop: () => void; back?: () => void; note?: { text: string; warn?: boolean; more?: string[] }; clearNote: () => void }
+  p: IWho & { ai: ITtAi; apply: () => void; running?: { ratio: number }; stop: () => void; back?: () => void; note?: INote; clearNote: () => void }
 ): React.ReactElement {
   const { ai } = p;
   const r = ai.result;
@@ -496,13 +516,15 @@ export function TtAiFix(
               <b style={{ display: 'block', marginBottom: 8 }}>이렇게 바꿔 다시 짭니다</b>
               {r.conds.map((x) => (
                 <label key={x.id} className={css.row} style={{ flexWrap: 'nowrap' }}>
-                  <Check bare on={!!ai.on[x.id]} label={x.text} set={(v) => ai.setOn(x.id, v)} />
+                  <Check bare on={!!ai.on[x.id]} label={x.text} set={(v) => (ai.setOn(x.id, v), p.clearNote())} />
                   <span>
                     {x.label === '못 하는 시간' && !/만 나옴$/.test(x.text) ? `${x.text} 못 함` : x.label === '과목이 피할 시간' ? `${x.text}에는 안 넣기` : x.text}
                     {x.doubt && <span className={css.warnText}> 확인 필요: {x.doubt}</span>}
                   </span>
                 </label>
               ))}
+              {/* 짤 수 없는 까닭은 누른 단추 바로 위에 */}
+              <Note note={p.note} />
               <button type="button" className={`${css.btn} ${css.go} ${css.wide}`} disabled={!n || !!ai.busy} onClick={p.apply}>
                 다시 짜기 (15초쯤)
               </button>
@@ -513,23 +535,12 @@ export function TtAiFix(
           )}
           {nothing(ai) && !r.cant.length && <p style={{ margin: 0 }}>바꿀 것을 찾지 못했습니다. 선생님, 과목, 요일을 조금 더 자세히 적어 주세요.</p>}
           <Rest ai={ai} />
-          <button type="button" className={css.btn} onClick={() => ai.close()}>
+          <button type="button" className={css.btn} onClick={() => (ai.close(), p.clearNote())}>
             취소
           </button>
         </div>
       )}
-      {p.note && !p.running && (!r || p.note.warn) && (
-        <div role="status" className={p.note.warn ? css.noteWarn : css.noteOk}>
-          {p.note.text}
-          {p.note.more && p.note.more.length > 0 && (
-            <ul className={css.list}>
-              {p.note.more.map((x) => (
-                <li key={x}>{x}</li>
-              ))}
-            </ul>
-          )}
-        </div>
-      )}
+      {!r && !p.running && <Note note={p.note} />}
       {p.back && !p.running && (
         <button type="button" className={`${css.btn} ${css.wide}`} onClick={p.back}>
           ↩ 방금 말로 고친 것 되돌리기

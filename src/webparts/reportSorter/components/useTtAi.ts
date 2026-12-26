@@ -40,8 +40,8 @@ export interface ITtAi {
   answer: (a: IAiAsk, i: number) => void;
   /** 읽은 것을 지우고 처음 모습으로(올린 자료와 적은 말은 clear일 때만 지움) */
   close: (clear?: boolean) => void;
-  /** 올린 자료와 적은 말을 그때 것으로 되살린다(채운 것을 되돌릴 때) */
-  restore: (old: { files: IAiFile[]; wish: string }) => void;
+  /** 올린 자료와 적은 말을 그때 것으로 되살린다(채운 것을 되돌릴 때). 그 뒤에 새로 적은 것이 있으면 건드리지 않고 false */
+  restore: (old: { files: IAiFile[]; wish: string }) => boolean;
   /** 떠나면 잃는 것이 있음 */
   dirty: boolean;
   admin: boolean;
@@ -204,8 +204,10 @@ export function useTtAi(o: { draft: ITtDraft | undefined; graph: Graph; config: 
       }
     },
     restore: (old) => {
+      if (busy || got || files.length || wish.trim()) return false;
       setFiles(old.files);
       setWish(old.wish);
+      return true;
     },
     dirty: !!busy || !!got || files.length > 0 || !!wish.trim(),
     admin: isAdmin(config, data)

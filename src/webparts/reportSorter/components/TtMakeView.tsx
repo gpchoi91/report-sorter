@@ -43,6 +43,8 @@ interface IBack {
   typed: { files: IAiFile[]; wish: string };
   /** 그때까지 손으로 고친 것(되돌리기) */
   undo: ITtPlan[];
+  /** 채운 뒤 보여 준 글(다시 맨 위로 오면 또 보여 준다) */
+  text?: string;
 }
 const same = (a: ITtDraft, b: ITtDraft): boolean => a === b || JSON.stringify(a) === JSON.stringify(b);
 
@@ -149,7 +151,7 @@ export default function TtMakeView(props: { data: IAppData; graph: Graph; config
   }, [load]);
   const typed = fill.dirty || fix.dirty;
   useLeaveGuard(saving !== 'saved' || !!running || typed);
-  useStayGate('ttMake', saving === 'conflict' || saving === 'bad' || typed || running ? 'dirty' : undefined);
+  useStayGate('ttMake', running ? 'run' : saving === 'conflict' || saving === 'bad' || typed ? 'dirty' : undefined);
 
   const tell = (text: string, type: MessageBarType = MessageBarType.info, more?: string[]): void => setMsg({ text, type, more });
   // 아래쪽에서 눌러도 알림 글과 새 화면의 처음부터 보이게(다 그려진 뒤에)
@@ -211,24 +213,23 @@ export default function TtMakeView(props: { data: IAppData; graph: Graph; config
     setUndo(back.undo);
     setBacks((l) => l.slice(1));
     setNote(undefined);
-    (back.fix ? fix : fill).restore(back.typed);
-    if (back.fix) setMsg(undefined);
-    else tell('채우기 바로 앞으로 되돌렸습니다. 올린 자료와 적은 내용은 그대로 있습니다.');
+    const kept = (back.fix ? fix : fill).restore(back.typed);
+    const before = backs[1];
+    if (!back.fix) tell(`채우기 바로 앞으로 되돌렸습니다.${kept ? ' 올린 자료와 적은 내용은 그대로 있습니다.' : ''}`);
+    else if (before && !before.fix && before.text) setMsg({ type: MessageBarType.success, text: before.text, back: true });
+    else setMsg(undefined);
   };
   const applyFill = (): void => {
     if (!draft || !fill.result) return;
     const next = applyAi(draft, fill.result, fill.on);
-    setBacks((l) => [{ was: draft, after: next, fix: false, typed: { files: fill.files, wish: fill.wish }, undo }].concat(l).slice(0, UNDO_MAX));
     setUndo([]);
     change(() => next);
     const n = fill.result.teachers.filter((x) => fill.on[x.id] && x.state !== 'same').length;
     const c = fill.result.conds.filter((x) => fill.on[x.id]).length;
+    const text = `${[n ? `선생님 ${n}명의 시수` : '', c ? `조건 ${c}개` : ''].filter((x) => !!x).join('와 ')}를 채웠습니다. 아래에서 확인하고, 조건은 '2. 조건'에서 볼 수 있습니다.`;
+    setBacks((l) => [{ was: draft, after: next, fix: false, typed: { files: fill.files, wish: fill.wish }, undo, text } as IBack].concat(l).slice(0, UNDO_MAX));
     fill.close(true);
-    setMsg({
-      type: MessageBarType.success,
-      text: `${[n ? `선생님 ${n}명의 시수` : '', c ? `조건 ${c}개` : ''].filter((x) => !!x).join('와 ')}를 채웠습니다. 아래에서 확인하고, 조건은 '2. 조건'에서 볼 수 있습니다.`,
-      back: true
-    });
+    setMsg({ type: MessageBarType.success, text, back: true });
     toTop();
   };
   const applyFix = (): void => {
@@ -240,7 +241,7 @@ export default function TtMakeView(props: { data: IAppData; graph: Graph; config
       return;
     }
     setNote(undefined);
-    setBacks((l) => [{ was: draft, after: next, fix: true, typed: { files: fix.files, wish: fix.wish }, undo }].concat(l).slice(0, UNDO_MAX));
+    setBacks((l) => [{ was: draft, after: next, fix: true, typed: { files: fix.files, wish: fix.wish }, undo } as IBack].concat(l).slice(0, UNDO_MAX));
     fix.close(true);
     change(() => next);
     void solve(next, draft.plan, draft);

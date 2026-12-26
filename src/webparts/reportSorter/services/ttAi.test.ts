@@ -145,6 +145,23 @@ describe('적은 말 → 조건', () => {
     const w7 = { ...d, periods: [7, 7, 7, 7, 7] };
     expect(wish(w7, '정해진|비움|매일 7|1|x').conds.length).toBe(1);
   });
+  it('두 분이 되거나 교시 수에 매인 것은 확인을 받는다', () => {
+    // 빼기가 다른 수업이거나 못 찾은 것이면 그 반에는 두 분이 남는다
+    ['빼기|황슬기|2|미비|9|x', '빼기|황슬기|1|음악실기|5|x'].forEach((x) => expect(wish(d, x, '시수|구단비|1|음악|5|2|-|-|x').conds.find((c) => c.label === '시수')!.doubt).toContain('황슬기 선생님도'));
+    // 이름이 같은 두 분 가운데 누구인지 답하기 전에는 빼기만 들어가지 않는다
+    const two = { ...d, jobs: d.jobs.map((j) => (j.t === '구단비' ? { ...j, t: '이바다(국)' } : j.t === '나노을' ? { ...j, t: '이바다(수)' } : j)) };
+    expect(wish(two, '빼기|황슬기|1|음악|5|x', '시수|이바다|1|영어|5|2|-|-|x', '시수|이바다|1|음악실|5|2|-|-|x').asks.length).toBe(1);
+    const grow = wish(d, '교시|수·금|6|x', '정해진|동아리|금 6|-|x');
+    expect(grow.conds.map((c) => !!c.doubt)).toEqual([false, false]);
+    const cutDay = wish(d, '교시|매일|6|x', '정해진|동아리|금 6|-|x');
+    expect(cutDay.conds.map((c) => !!c.doubt)).toEqual([true, true]);
+    // 하루를 통째로 비우던 분은 교시가 늘어도 통째로
+    const off = put(put(d, '못함|황슬기|금 종일|x'), '교시|금|6|x');
+    expect(off.no['황슬기'].indexOf('4-6') >= 0).toBe(true);
+    expect(wish(d, '합반|1|진로|도도담|1-3, 1-4|x').conds.map((c) => c.text)).toEqual(['1학년 진로 3~4반을 한꺼번에(도도담)']);
+    expect(wish(d, '규칙|하루최대|' + d.rules.maxDay + '|x').conds[0].doubt).toBe('지금도 그렇게 되어 있습니다');
+    expect(readWhen(d, '오전 화, 오후 목')).toBeUndefined();
+  });
   it('순서가 달라도, 시각이나 모르는 줄이 섞여도 말없이 틀리지 않는다', () => {
     const a = put(d, '못함|구단비|수 1|x', '나옴|구단비|월·수 종일|x').no['구단비'];
     expect(a.indexOf('2-1') >= 0).toBe(true);
@@ -159,7 +176,8 @@ describe('적은 말 → 조건', () => {
     expect([r.asks.length, r.conds[0].text.indexOf('이바다(음악)')]).toEqual([0, 0]);
   });
   it('반이나 학년을 못 읽으면 모두로 넓히지 않는다', () => {
-    expect(put(d, '빼기|황슬기|1|음악|1–2|x').jobs.find((j) => j.t === '황슬기' && j.sub === '음악')!.cls).toEqual([3, 4, 5]);
+    expect(wish(d, '빼기|황슬기|1|음악|1–2|x').conds[0].doubt).toContain('1~2반이 맞는지');
+    expect(put(d, '빼기|황슬기|1|음악|1∼2|x').jobs.find((j) => j.t === '황슬기' && j.sub === '음악')!.cls).toEqual([3, 4, 5]);
     expect(put(d, '빼기|황슬기|1|음악|1반과 2반|x').jobs.find((j) => j.t === '황슬기' && j.sub === '음악')!.cls).toEqual([3, 4, 5]);
     expect(wish(d, '빼기|황슬기|1|음악|앞 반들|x', '합반|1|진로|도도담|앞쪽|x', '시수|황슬기|1|음악|몇 반|3|-|-|x').conds).toEqual([]);
     expect(wish(d, '합반|1|진로|도도담|1·2, 3·4|x').conds.map((c) => c.text)).toEqual(['1학년 진로 1~2반을 한꺼번에(도도담)', '1학년 진로 3~4반을 한꺼번에(도도담)']);
@@ -416,7 +434,7 @@ describe('보내는 글', () => {
     const names = studentNamesIn(t, st, ['가온누리(국어)']);
     expect(names).toEqual(['나래솔']);
     expect(maskText(t, names)).toBe('가온누리 선생님, ○○○은 #####, (가림), 솔비치 1학년 2반 3시간, ○○○');
-    ['나 래 솔', '나 래솔', '나래솔에게', '나래솔도', '나래솔이랑', '나래솔이는', '학생나래솔', '3반나래솔', '1학년나래솔'].forEach((x) => {
+    ['나 래 솔', '나 래솔', '나래솔에게', '나래솔도', '나래솔이랑', '나래솔이는', '나래솔이한테', '나래솔입니다', '나래솔부', '학생나래솔', '3반나래솔', '1학년나래솔'].forEach((x) => {
       expect([x, studentNamesIn(x, st, [])]).toEqual([x, ['나래솔']]);
       expect(maskText(x, ['나래솔'])).toContain('○○○');
     });
@@ -426,6 +444,9 @@ describe('보내는 글', () => {
     const few = [{ name: '이상' }, { name: '기하' }, { name: '김지' }];
     expect(studentNamesIn('3시간 이상, 기하 4시간, 김지은 선생님', few, ['김지은'])).toEqual([]);
     expect(studentNamesIn('기하 학생\n10203 | 이상 | 3', few, [])).toEqual(['이상', '기하']);
+    const near = [{ name: '이솔비' }];
+    expect(studentNamesIn('이솔 3시간, 이솔비 학생은', near, ['이솔'])).toEqual(['이솔비']);
+    expect(maskText('이솔 3시간, 이솔비 학생은', ['이솔비'], ['이솔'])).toBe('이솔 3시간, ○○○ 학생은');
     expect(maskText('3시간 이상, 김지은 4시간, 김지는', ['이상', '김지'], ['김지은'])).toBe('3시간 이상, 김지은 4시간, ○○○는');
     // 파일 이름과 시트 이름에 든 이름도
     const s1: ITtSheet = { file: '나래솔 시간표.xlsx', part: '나래솔', rows: [] };

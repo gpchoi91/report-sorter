@@ -77,6 +77,12 @@ export function TtFix(props: {
   };
   /** 말로 고친 뒤 그 반의 그 칸이 달라졌는가 */
   const green = React.useMemo(() => (props.was ? movedCells(props.was, { ...draft, plan }) : {}), [props.was, draft, plan]);
+  /** 선생님마다 바뀐 칸 수 */
+  const greenOf = React.useMemo(() => {
+    const out: { [t: string]: number } = {};
+    Object.keys(seats).forEach((t) => (out[t] = Object.keys(seats[t]).filter((s) => seats[t][s].some((x) => green[`${clsKey(x.job.g, x.c || 1)}|${s}`])).length));
+    return out;
+  }, [seats, green]);
   const greenIn = (k: string): number => Object.keys(green).filter((x) => x.indexOf(`${k}|`) === 0).length;
   const isNew = (g: number, c: number, s: string): boolean => !!green[`${clsKey(g, c)}|${s}`];
   const tone = (s: string): string => {
@@ -181,11 +187,12 @@ export function TtFix(props: {
               {teachers.map((x) => (
                 <option key={x} value={x}>
                   {x} 선생님
+                  {greenOf[x] ? ` · ${greenOf[x]}칸 바뀜` : ''}
                 </option>
               ))}
             </select>
           )}
-          <span className={css.muted}>{Object.keys(green).length > 0 && !pick ? (by === 'c' && !greenIn(cls) ? '이 반은 바뀌지 않았습니다. 바뀐 반은 목록에 칸 수가 적혀 있습니다.' : '초록 칸이 이번에 바뀐 수업입니다.') : '옮길 수업을 누르면 바꿀 수 있는 칸이 초록으로 나옵니다.'}</span>
+          <span className={css.muted}>{Object.keys(green).length > 0 && !pick ? (by === 'c' && !greenIn(cls) ? '이 반은 바뀌지 않았습니다. 바뀐 반은 목록에 칸 수가 적혀 있습니다.' : by === 't' && !greenOf[who] ? '이 선생님은 바뀌지 않았습니다. 바뀐 분은 목록에 칸 수가 적혀 있습니다.' : '초록 칸이 이번에 바뀐 수업입니다.') : '옮길 수업을 누르면 바꿀 수 있는 칸이 초록으로 나옵니다.'}</span>
           <span className={css.push}>
             <Seg
               items={[

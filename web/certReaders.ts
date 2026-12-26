@@ -479,10 +479,8 @@ function withoutTable(c: HTMLCanvasElement, table: ICellBox[][]): HTMLCanvasElem
  */
 function tableRows(found: ICellBox[][], width: number): ICellBox[][] {
   const all = found.reduce((a: ICellBox[], r) => a.concat(r), []);
-  const hs = all.map((b) => b.h).sort((a, b) => a - b);
-  const mid = hs[Math.floor(hs.length / 2)] || 0;
-  // 칸마다 그 세로줄 폭 안에 가운데가 둘 이상 들어가면 합친 칸
-  const tall = all.filter((b) => b.h > mid * 1.6 && all.filter((x) => x !== b && x.h < b.h * 0.7 && x.y >= b.y - 6 && x.y + x.h <= b.y + b.h + 6).length > 1);
+  // 훨씬 낮은 칸이 그 높이 안에 둘 이상 들어가면 합친 칸
+  const tall = all.filter((b) => all.filter((x) => x !== b && x.h < b.h * 0.7 && x.y >= b.y - 6 && x.y + x.h <= b.y + b.h + 6).length > 1);
   const rows = cellRows(all.filter((b) => tall.indexOf(b) < 0), width);
   tall.forEach((b) =>
     rows.forEach((r) => {

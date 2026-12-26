@@ -983,9 +983,13 @@ export function readDraft(x: unknown): ITtDraft | undefined {
 /** 교시 수를 줄이면 없어진 칸의 못 하는 시간·정해진 수업도 뺀다 */
 export function withPeriods(d: ITtDraft, q: number, n: number): ITtDraft {
   const ok = (s: string): boolean => slotOf(s).d !== q || slotOf(s).p <= n;
+  // 그날을 통째로 비우던 분은 교시가 늘어도 통째로 비운다
+  const was = Array.from({ length: d.periods[q] }, (_, i) => slotKey(q, i + 1));
+  const more = Array.from({ length: Math.max(0, n - d.periods[q]) }, (_, i) => slotKey(q, d.periods[q] + i + 1));
+  const fit = (l: string[]): string[] => l.filter(ok).concat(more.length && was.length && was.every((s) => l.indexOf(s) >= 0) ? more.filter((s) => l.indexOf(s) < 0) : []);
   const no: ITtDraft['no'] = {};
-  Object.keys(d.no).forEach((t) => (no[t] = d.no[t].filter(ok)));
-  const avoid = (d.avoid || []).map((x) => ({ ...x, slots: x.slots.filter(ok) })).filter((x) => x.slots.length);
+  Object.keys(d.no).forEach((t) => (no[t] = fit(d.no[t])));
+  const avoid = (d.avoid || []).map((x) => ({ ...x, slots: fit(x.slots) })).filter((x) => x.slots.length);
   return { ...d, avoid, periods: d.periods.map((x, i) => (i === q ? n : x)), no, fixed: d.fixed.filter((f) => ok(slotKey(f.day, f.period))) };
 }
 

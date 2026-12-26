@@ -133,6 +133,8 @@ export function whenOf(d: ITtDraft, text: string | undefined): { at: string[]; l
   const list: { days: number[]; time: string; free: boolean }[] = [];
   let left = t;
   let last = 0;
+  /** 시간을 요일보다 먼저 적음 */
+  let flipped = false;
   for (let m = re.exec(t); m && re.lastIndex <= t.length; m = re.exec(t)) {
     if (!m[0]) {
       if (re.lastIndex >= t.length) break;
@@ -149,8 +151,11 @@ export function whenOf(d: ITtDraft, text: string | undefined): { at: string[]; l
     if (m[1] && !m[2] && before && before.free) {
       before.days = daysIn(m[1]);
       before.free = false;
+      flipped = true;
       continue;
     }
+    // '오전 화, 오후 목'은 어느 시간이 어느 요일의 것인지 알 수 없다
+    if (m[1] && !m[2] && (flipped || (list.length > 1 && list[0].free))) return undefined;
     if (m[1] || !before) {
       list.push({ days: daysIn(m[1]), time, free: !m[1] });
       continue;
@@ -484,6 +489,8 @@ export interface IAiCond {
   /** 근거(적은 말이나 줄) */
   src: string;
   doubt?: string;
+  /** 쓰는 칸들(교시 수를 늘려야 있는 칸인지 보려고) */
+  at?: string[];
   apply: (d: ITtDraft) => ITtDraft;
 }
 export interface IAiAsk {
@@ -663,7 +670,8 @@ export function buildAi(d: ITtDraft, raw: IAiRaw, sheets: ITtSheet[], answers: A
     // '1-5'가 1학년 5반인지 1~5반인지: 자료에 그렇게 적혀 있고 학년 칸이 따로 없을 때만 묻는다
     mine.filter((x) => {
       const cells = x.ns.reduce((a: string[], n) => a.concat((lineAt(x.sheet, n) || { cells: [] }).cells.map((c) => squash(c.text))), []);
-      return x.dash && !cells.some((c) => new RegExp(`^${x.g}(학년)?$`).test(c)) && cells.concat(squash(headText[x.sheet])).some((c) => c.indexOf(x.dash!) >= 0);
+      const byGrade = headOf(sheets[x.sheet].rows).some((r) => r.cells.length > 1 && r.cells.some((c) => squash(c.text) === '학년'));
+      return x.dash && !byGrade && cells.concat(squash(headText[x.sheet])).some((c) => c.indexOf(x.dash!) >= 0);
     }).forEach((x) => doubt(`‘${x.dash}’${josa(x.dash!, '이', '가')} ${rangeText(x.cls)}반이 맞는지`));
     mine.forEach((x) => {
       const at = x.n ? nameAt(x.sheet, x.n) : '';
@@ -706,6 +714,7 @@ export function buildAi(d: ITtDraft, raw: IAiRaw, sheets: ITtSheet[], answers: A
       const at = x.ns.map((n) => lineAt(x.sheet, n)).filter((r): r is ITtRow => !!r);
       const units = x.cls.length + x.blk.length;
       const seenIn = (h: number): number => at.reduce((a, r) => a + r.cells.filter((q) => new RegExp(`(?<!\\d)${h}(?!\\d)`).test(q.text)).length, 0);
+      if (x.h > 8) doubt(`한 반에 한 주 ${x.h}시간이 맞는지`);
       if (at.length && !seenIn(x.h) && !(units > 1 && seenIn(x.h * units)) && !inHead(x.sheet, x.h)) doubt(`${x.n}번째 줄에 ${x.h}시간이 안 보임`);
       // 모든 반을 더한 시간을 한 반의 시간으로 적은 것
       const exact = (h: number): number => at.reduce((a, r) => a + r.cells.filter((q) => new RegExp(`^${h}(시간)?$`).test(q.text.trim())).length - (h === x.g && r.cells.some((q) => q.text.trim() === String(h)) ? 1 : 0), 0);
@@ -738,12 +747,14 @@ export function buildAi(d: ITtDraft, raw: IAiRaw, sheets: ITtSheet[], answers: A
     const total = sums[t] || [];
     const max = Math.max(...total, 0);
     // 합계에 창체·자율·동아리처럼 반 수업이 아닌 시간이 든 표
-    const club = uniq(mine.map((x) => x.sheet)).reduce((sum, q) => {
+    const club = uniq(mine.map((x) => x.sheet)).reduce((sum: number[], q) => {
       const cs = headOf(sheets[q].rows).reduce((a: number[], r) => a.concat(r.cells.filter((c) => /^(창체|창의적|자율|동아리|학급활동|담임)/.test(squash(c.text)) && squash(c.text).length < 10).map((c) => c.c)), []);
       const ns = uniq(mine.filter((x) => x.sheet === q).reduce((a: number[], x) => a.concat(x.ns), []));
-      return sum + ns.reduce((a, n) => a + (lineAt(q, n) || { cells: [] }).cells.filter((c) => cs.indexOf(c.c) >= 0).reduce((b, c) => b + (Number(c.text) || 0), 0), 0);
-    }, 0);
-    const fits = max === read || (club > 0 && max === read + club) || total.reduce((a, x) => a + x, 0) === read;
+      const each = ns.map((n) => (lineAt(q, n) || { cells: [] }).cells.filter((c) => cs.indexOf(c.c) >= 0).reduce((b, c) => b + (Number(c.text) || 0), 0));
+      // 합친 칸은 줄마다 같은 값이 되풀이되므로, 줄마다 더한 것과 한 번만 센 것을 모두 본다
+      return [sum[0] + each.reduce((a, b) => a + b, 0), sum[1] + Math.max(0, ...each)];
+    }, [0, 0]);
+    const fits = max === read || club.some((c) => c > 0 && max === read + c) || total.reduce((a, x) => a + x, 0) === read;
     if (max && !fits) doubt(`자료의 합계는 ${max}시간인데 읽은 것은 ${read}시간`);
     if (max && fits) for (let i = doubts.length - 1; i >= 0; i--) if (/안 보임$|반이 맞는지$/.test(doubts[i])) doubts.splice(i, 1);
     // 자료가 다루지 않은 학년의 수업과, 못 읽은 줄의 수업은 그대로 둔다(1학년 시수표만 올렸을 때 2학년 수업이 사라지지 않게)
@@ -813,12 +824,18 @@ export function buildAi(d: ITtDraft, raw: IAiRaw, sheets: ITtSheet[], answers: A
     /\d\s*:\s*\d|\d\s*시(?!간)/.test(tidy(t)) ? '몇 시가 아니라 몇 교시인지 적어 주세요.' : whenOf({ ...full, periods: [9, 9, 9, 9, 9] }, t) ? `‘${t}’에는 없는 교시입니다(${DAYS.map((x, q) => `${x} ${full.periods[q]}`).join(', ')}교시까지).` : `‘${t || ''}’${josa(t || '', '이', '가')} 언제인지 알아보지 못했습니다.`;
   /** 그 시간에 지금 있는 다른 정해진 수업(같은 답에서 새로 정하는 것은 빼고) */
   const fixedNames = linesOf('정해진').map((x) => String(x.f[0]).replace(/\s/g, '').slice(0, 10));
-  const overlap = (at: string[], gs: number[], name: string): string[] => uniq(d.fixed.filter((q) => q.name !== name && fixedNames.indexOf(q.name) < 0 && at.indexOf(slotKey(q.day, q.period)) >= 0 && q.grades.some((x) => gs.indexOf(x) >= 0)).map((q) => `${DAYS[q.day]} ${q.period}교시 ${q.name}`));
+  /** 그 이름을 그 학년에서 새로 정하는 줄이 있는가 */
+  const resets = (name: string, grade: number): boolean => linesOf('정해진').some((x, i) => fixedNames[i] === name && ((l) => !!l && (!l.length || l.indexOf(grade) >= 0))(gradesIn(x.f[2])));
+  const overlap = (at: string[], gs: number[], name: string): string[] => uniq(d.fixed.filter((q) => q.name !== name && at.indexOf(slotKey(q.day, q.period)) >= 0 && q.grades.some((x) => gs.indexOf(x) >= 0 && !resets(q.name, x))).map((q) => `${DAYS[q.day]} ${q.period}교시 ${q.name}`));
   /** 그 학년의 그 시간에 있던 정해진 수업을 비운다 */
   const clearAt = (x: ITtDraft, at: string[], gs: number[]): ITtDraft['fixed'] => x.fixed.map((q) => (at.indexOf(slotKey(q.day, q.period)) >= 0 ? { ...q, grades: q.grades.filter((y) => gs.indexOf(y) < 0) } : q)).filter((q) => q.grades.length > 0);
   /** 옮기기(빼기 + 시수)에서 한쪽만 들어가지 않게 */
   const weak: { g: number; sub: string; t: string }[] = [];
   const drops: { id: string; g: number; sub: string }[] = [];
+  const takes: { id: string; job: ITtJob }[] = [];
+  const also = (c: IAiCond | undefined, s: string): void => {
+    if (c) c.doubt = c.doubt ? `${c.doubt}, ${s}` : s;
+  };
   const newbie = (t: string): { doubt?: string } => (fresh.indexOf(t) >= 0 ? { doubt: '시수에 없던 선생님' } : {});
   const setNo = (t: string, slots: string[]) => (x: ITtDraft): ITtDraft => ({ ...x, no: { ...x.no, [t]: union(x.no[t] || [], slots) } });
   // 시수를 고치는 말을 먼저 넣은 모습에서 나머지(이어서, 합반, 조건)를 본다
@@ -860,7 +877,7 @@ export function buildAi(d: ITtDraft, raw: IAiRaw, sheets: ITtSheet[], answers: A
             const gs = gradesOf(full);
             const over = overlap(w.at, gs, '비움');
             const doubt = [w.lost ? lostText(w).doubt! : '', over.length ? `지금 있는 ${over.join(', ')}${josa(over[over.length - 1], '이', '가')} 빠집니다` : ''].filter((x) => !!x).join(', ');
-            cond({ label: '정해진 수업', text: `비움, ${slotsText(full, w.at)}(모든 반)`, src, ...(doubt ? { doubt } : {}), apply: (x) => ({ ...x, fixed: clearAt(x, w.at, gs).concat(w.at.map((s) => ({ name: '비움', day: slotOf(s).d, period: slotOf(s).p, grades: gs }))) }) });
+            cond({ label: '정해진 수업', text: `비움, ${slotsText(full, w.at)}(모든 반)`, src, at: w.at, ...(doubt ? { doubt } : {}), apply: (x) => ({ ...x, fixed: clearAt(x, w.at, gs).concat(w.at.map((s) => ({ name: '비움', day: slotOf(s).d, period: slotOf(s).p, grades: gs }))) }) });
             return;
           }
           // 이름이 여럿이면 하나씩
@@ -877,7 +894,7 @@ export function buildAi(d: ITtDraft, raw: IAiRaw, sheets: ITtSheet[], answers: A
             }
             if (kind === '못함') {
               if (!w.at.some((s) => old.indexOf(s) < 0)) notes.push(`${t} 선생님 ${slotsText(full, w.at)}는 이미 못 하는 시간입니다.`);
-              else cond({ label: '못 하는 시간', text: `${t} 선생님, ${slotsText(full, w.at)}`, src, ...newbie(t), ...lostText(w), apply: setNo(t, w.at) });
+              else cond({ label: '못 하는 시간', text: `${t} 선생님, ${slotsText(full, w.at)}`, src, at: w.at, ...newbie(t), ...lostText(w), apply: setNo(t, w.at) });
               return;
             }
             // 나오는 시간은 그 선생님의 줄을 모두 모은 뒤 나머지를 막는다. 나오는 시간이 하나도 안 남으면 예전에 막은 것은 푼다
@@ -909,6 +926,7 @@ export function buildAi(d: ITtDraft, raw: IAiRaw, sheets: ITtSheet[], answers: A
               label: '과목이 피할 시간',
               text: `${gg}학년 ${sub}, ${slotsText(full, at)}`,
               src,
+              at,
               apply: (y) => {
                 const same = (a: { g: number; sub: string }): boolean => a.g === gg && a.sub === sub;
                 const was = (y.avoid || []).find(same);
@@ -949,7 +967,7 @@ export function buildAi(d: ITtDraft, raw: IAiRaw, sheets: ITtSheet[], answers: A
         case '합반': {
           // '1·2, 3·4'처럼 묶음이 여럿이면 하나씩
           const packs = String(f[3] || '').split(/[,;/]/).map((x) => x.trim()).filter((x) => !!x);
-          if (packs.length > 1 && packs.every((x) => /[·+&~]|[^-]-[^-]/.test(x))) {
+          if (packs.length > 1 && packs.every((x) => /[·+&~]|[^-]-[^-]/.test(x)) && !packs.every((x) => new RegExp(`^${gradeOf(f[0])}-\\d{1,2}(반)?$`).test(tidy(x)))) {
             packs.forEach((x) => take({ kind, f: [f[0], f[1], f[2], x].concat(f.slice(4)) }));
             return;
           }
@@ -1036,6 +1054,7 @@ export function buildAi(d: ITtDraft, raw: IAiRaw, sheets: ITtSheet[], answers: A
             label: '정해진 수업',
             text: `${name}, ${slotsText(full, at)}(${gs.length === gradesOf(full).length ? '모든 반' : `${rangeText(gs)}학년`})${was.length ? `. 지금 있는 ${slotsText(full, was)}는 빠짐` : ''}`,
             src,
+            at,
             ...(doubt ? { doubt } : {}),
             // 다른 학년의 것은 그대로 두고 이 학년만 바꾼다
             apply: (x) => ({
@@ -1067,7 +1086,7 @@ export function buildAi(d: ITtDraft, raw: IAiRaw, sheets: ITtSheet[], answers: A
           // 줄이려는 말에 늘어나는 요일이 섞이거나, 있던 정해진 수업이 빠지면 확인을 받는다
           const up = qs.filter((q) => n > d.periods[q]);
           const off = uniq(d.fixed.filter((q) => qs.indexOf(q.day) >= 0 && q.period > n && fixedNames.indexOf(q.name) < 0).map((q) => `${DAYS[q.day]} ${q.period}교시 ${q.name}`));
-          const warn = [up.length && up.length < qs.length ? `${up.map((q) => `${DAYS[q]}요일은 ${d.periods[q]}교시에서`).join(', ')} 늘어납니다` : '', off.length ? `지금 있는 ${off.join(', ')}${josa(off[off.length - 1], '이', '가')} 빠집니다` : ''].filter((x) => !!x);
+          const warn = [up.length && qs.some((q) => n < d.periods[q]) ? `${up.map((q) => `${DAYS[q]}요일은 ${d.periods[q]}교시에서`).join(', ')} 늘어납니다` : '', off.length ? `지금 있는 ${off.join(', ')}${josa(off[off.length - 1], '이', '가')} 빠집니다` : ''].filter((x) => !!x);
           cond({ label: '교시 수', ...(warn.length ? { doubt: warn.join(', ') } : {}), text: `${qs.length === 5 ? '매일' : `${qs.map((q) => DAYS[q]).join('·')}요일`} ${n}교시까지`, src, apply: (x) => qs.reduce((y, q) => withPeriods(y, q, n), x) });
           return;
         }
@@ -1075,7 +1094,10 @@ export function buildAi(d: ITtDraft, raw: IAiRaw, sheets: ITtSheet[], answers: A
           const gg = gradeOf(f[1]);
           const sub = subOf(f[2]);
           const w = known(all, f[0], sub, gg);
-          if (w.wait) return;
+          if (w.wait) {
+            weak.push({ g: gg, sub, t: nameOf(f[0]) });
+            return;
+          }
           const t = w.t || nameOf(f[0]);
           const bad = (why: string): void => {
             weak.push({ g: gg, sub, t });
@@ -1087,8 +1109,9 @@ export function buildAi(d: ITtDraft, raw: IAiRaw, sheets: ITtSheet[], answers: A
           const real = u.cls.length || u.blk.length ? u : undefined;
           // 옮기는 수업이면 시간을 적지 않아도 빼는 선생님의 시간을 잇는다
           const from = linesOf('빼기').map((x) => known(all, x.f[0], sub, gg).t);
-          const given = d.jobs.concat(full.jobs).find((j) => from.indexOf(j.t) >= 0 && j.g === gg && j.sub === sub);
-          const h = numOf(f[4]) || (!mine.length && given ? given.h : undefined);
+          const share = (j: ITtJob): boolean => !!real && (j.cls.some((c) => real.cls.indexOf(c) >= 0) || j.blk.some((b) => real.blk.indexOf(b) >= 0));
+          const given = d.jobs.concat(full.jobs).find((j) => from.indexOf(j.t) >= 0 && j.t !== t && j.g === gg && j.sub === sub && share(j));
+          const h = numOf(f[4]) || (!mine.some(share) && given ? given.h : undefined);
           if (none(f[0]) || (!mine.length && (!gg || !sub || !h || !real))) return bad('어느 선생님의 어느 수업인지 알아보지 못했습니다. 선생님, 학년, 과목, 반, 시간을 함께 적어 주세요.');
           const j0 = mine[0];
           if (!real && !h) return bad('몇 시간인지 알아보지 못했습니다.');
@@ -1107,12 +1130,10 @@ export function buildAi(d: ITtDraft, raw: IAiRaw, sheets: ITtSheet[], answers: A
           if (f.length >= 8 && isO(f[6]) && job.cls.length > 1) job.join = true;
           if (job.h > 15) return bad('한 주 시간은 15시간까지 넣을 수 있습니다.');
           const same = (j: ITtJob): boolean => j.t === t && j.g === job.g && j.sub === job.sub;
-          // 그 반의 그 과목을 맡은 다른 분이 있는데 빼라는 줄이 없으면 두 분이 된다
-          const drop = from;
-          const other = real ? uniq(full.jobs.filter((j) => j.t !== t && j.g === job.g && j.sub === job.sub && drop.indexOf(j.t) < 0 && (j.cls.some((c) => job.cls.indexOf(c) >= 0) || j.blk.some((b) => job.blk.indexOf(b) >= 0))).map((j) => j.t)) : [];
-          const doubts = [all.indexOf(t) < 0 || fresh.indexOf(t) >= 0 ? '시수에 없던 선생님' : '', other.length && !isBlk(job) ? `그 반은 지금 ${other.join(', ')} 선생님도 맡고 있어 두 분이 됩니다` : '', u.dash ? `‘${u.dash}’${josa(u.dash, '이', '가')} ${rangeText(u.cls)}반이 맞는지` : ''].filter((x) => !!x);
+          const doubts = [all.indexOf(t) < 0 || fresh.indexOf(t) >= 0 ? '시수에 없던 선생님' : '', u.dash ? `‘${u.dash}’${josa(u.dash, '이', '가')} ${rangeText(u.cls)}반이 맞는지` : ''].filter((x) => !!x);
           if (doubts.length) weak.push({ g: job.g, sub: job.sub, t });
           const text = real ? jobName(job) : `${job.g}학년 ${job.sub} ${j0.h}시간 → ${job.h}시간`;
+          if (job.cls.length) takes.push({ id: `c|시수|${t} 선생님, ${text}`, job });
           cond({
             label: '시수',
             text: `${t} 선생님, ${text}`,
@@ -1145,7 +1166,7 @@ export function buildAi(d: ITtDraft, raw: IAiRaw, sheets: ITtSheet[], answers: A
           const part = (j: ITtJob): string => (units ? who({ ...j, cls: j.cls.filter((c) => u.cls.indexOf(c) >= 0), blk: j.blk.filter((c) => u.blk.indexOf(c) >= 0) }) : who(j));
           const text = `${t} 선생님, ${uniq(js.map((j) => `${j.g}학년 ${j.sub} ${part(j)}`)).join(', ')} 빼기`;
           drops.push({ id: `c|빼기|${text}`, g: gg, sub });
-          cond({ label: '빼기', text, src, apply: (x) => ({ ...x, jobs: cut(x.jobs, hit, units ? u : undefined) }) });
+          cond({ label: '빼기', text, src, ...(u.dash ? { doubt: `‘${u.dash}’${josa(u.dash, '이', '가')} ${rangeText(u.cls)}반이 맞는지` } : {}), apply: (x) => ({ ...x, jobs: cut(x.jobs, hit, units ? u : undefined) }) });
           return;
         }
         case '질문': {
@@ -1166,23 +1187,36 @@ export function buildAi(d: ITtDraft, raw: IAiRaw, sheets: ITtSheet[], answers: A
       }
     })
   );
+  // 그 반의 그 과목을 맡은 다른 분이 남아 있으면 두 분이 된다(빼라는 말이 없었거나, 빼기가 들어가지 못함)
+  takes.forEach(({ id, job }) => {
+    const other = uniq(full.jobs.filter((j) => j.t !== job.t && j.g === job.g && j.sub === job.sub && j.cls.some((c) => job.cls.indexOf(c) >= 0)).map((j) => j.t));
+    if (!other.length) return;
+    weak.push({ g: job.g, sub: job.sub, t: job.t });
+    also(conds.find((x) => x.id === id), `그 반은 지금 ${other.join(', ')} 선생님도 맡고 있어 두 분이 됩니다`);
+  });
+  // 늘린 교시에 넣는 것은 교시 수를 함께 넣어야 한다
+  if (conds.some((x) => x.label === '교시 수' && x.doubt))
+    conds.filter((x) => (x.at || []).some((s) => slotOf(s).p > d.periods[slotOf(s).d])).forEach((x) => also(x, '바뀐 교시 수와 함께 체크해야 들어갑니다'));
   // 넘겨받는 쪽이 들어가지 못하면 빼기만 남아 수업이 사라진다
   drops.forEach((x) => {
     const l = uniq(weak.filter((y) => (!x.g || !y.g || x.g === y.g) && (!x.sub || !y.sub || x.sub === y.sub)).map((y) => y.t));
     const c = conds.find((y) => y.id === x.id);
-    if (c && l.length) c.doubt = `${l.join(', ')} 선생님의 시수와 함께 넣어야 수업이 사라지지 않습니다`;
+    if (l.length) also(c, `${l.join(', ')} 선생님의 시수와 함께 넣어야 수업이 사라지지 않습니다`);
   });
-  // 체크가 꺼진 선생님의 수업에만 걸리는 조건은 그대로는 아무 일도 하지 않는다
-  if (teachers.some((x) => x.doubts.length && x.state !== 'same')) {
-    let now = putTeachers(d, teachers.filter((x) => x.state !== 'same' && !x.doubts.length));
+  // 그대로 체크해도 아무 일도 하지 않는 조건: 체크가 꺼진 선생님의 수업에만 걸리거나, 이미 그렇게 되어 있음
+  let now = putTeachers(d, teachers.filter((x) => x.state !== 'same' && !x.doubts.length));
+  let every = putTeachers(d, teachers);
+  conds.forEach((x) => {
+    const [next, wide] = [x.apply(now), x.apply(every)];
     const there = teachersOf(now);
-    conds.forEach((x) => {
-      const next = x.apply(now);
-      const idle = JSON.stringify(next) === JSON.stringify(now) || Object.keys(next.no).some((t) => next.no[t] !== now.no[t] && there.indexOf(t) < 0);
-      if (idle && !x.doubt) x.doubt = '위에서 체크하지 않은 선생님의 수업이라, 그 선생님도 함께 체크해야 들어갑니다';
-      now = next;
-    });
-  }
+    const lone = Object.keys(next.no).some((t) => next.no[t] !== now.no[t] && there.indexOf(t) < 0);
+    if (!x.doubt) {
+      if (JSON.stringify(wide) === JSON.stringify(every)) x.doubt = '지금도 그렇게 되어 있습니다';
+      else if (lone || JSON.stringify(next) === JSON.stringify(now)) x.doubt = '위에서 체크하지 않은 선생님의 수업이라, 그 선생님도 함께 체크해야 들어갑니다';
+      else now = next;
+    }
+    every = wide;
+  });
   (raw.cut || []).forEach((x) => notes.push(`${x}은 답이 끝까지 오지 않았을 수 있습니다. 빠진 것이 없는지 봐 주세요.`));
   raw.failed.forEach((x) => notes.push(`${x}은 읽지 못했습니다. 그 부분만 다시 올리거나 직접 넣어 주세요.`));
   return { teachers, conds, asks, cant, notes };

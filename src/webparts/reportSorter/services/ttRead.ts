@@ -107,7 +107,7 @@ export async function readTtFile(file: File, onStatus: (s: string) => void = () 
 const ID = /(?<!\d|\d[.,])[1-3](?:0[1-9]|1\d|20)(?:0[1-9]|[1-4]\d)(?!\d|[.,]\d)/g;
 const PARTICLE = '(?:이?(?:는|가|를|도|의|랑)|은|이|을|와|과|만|에|에게|에게서|한테|께|께서|으로|로|하고|부터|까지|처럼|보다|아|야|네|때문에|빼고)';
 /** 이름 바로 뒤에 와도 이름인 말(학생, 군, 님, 토씨). 다른 글자가 이어지면 다른 말로 본다 */
-const after = `(?=$|[^가-힣]|\\s*학생|(?:군|양|님|네)?${PARTICLE}?(?![가-힣]))`;
+const after = `(?=$|[^가-힣]|\\s*학생|(?:군|양|님|네|씨|부|모)?(?:이?${PARTICLE})?(?:는|도|만|은)?(?![가-힣]))`;
 /** 이름 앞에 붙어도 되는 말: 3반홍길동, 1학년홍길동, 학생홍길동, 반장홍길동 */
 const before = '(?:(?<![가-힣])|(?<=학생|학년|\\d\\s*반|\\d\\s*번|반장|회장))';
 const esc = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -117,7 +117,8 @@ const COMMON = '이상 이하 이내 이수 이동 이번 이론 이후 이전 �
 const nameRe = (n: string, flag: string = ''): RegExp => {
   const l = Array.from(n.replace(/\s/g, '')).map(esc);
   if (COMMON.indexOf(n) >= 0) return new RegExp(`(?<=학생\\s*)${l.join('')}|(?<![가-힣])${l.join('')}(?=\\s*학생)`, flag);
-  return new RegExp(l.length > 2 ? `${before}${l.join('\\s*')}${after}` : `${before}${l.join('')}${after}|(?<![가-힣]|[가-힣] )${l.join('\\s+')}${after}`, flag);
+  // 세 글자부터는 뒤에 무엇이 붙어도 가린다(잘못 가린 것은 화면에서 풀 수 있다)
+  return new RegExp(l.length > 2 ? `${before}${l.join('\\s*')}` : `${before}${l.join('')}${after}|(?<![가-힣]|[가-힣] )${l.join('\\s+')}${after}`, flag);
 };
 /** 학번이 있는 줄에 홀로 적힌 이름(흔한 말과 같아도 이름이 맞다) */
 const withId = (line: string): boolean => new RegExp(ID.source).test(line) || /[1-3]-\d{1,2}-\d{1,2}/.test(line);
@@ -139,11 +140,14 @@ export function studentNamesIn(text: string, students: Pick<IStudent, 'name'>[],
   const safe = guard(text, teachers).text;
   const squashed = safe.replace(/\s/g, '');
   const listed = safe.split('\n').filter(withId);
+  const inner = teachers.map((t) => t.replace(/\(.*\)$/, '').trim()).filter((t) => t.length > 1);
   students.forEach((s) => {
     const n = String(s.name || '').replace(/\s/g, '');
-    if (seen[n] || n.length < 2 || keep[n] || squashed.indexOf(n) < 0) return;
+    // 선생님 이름이 들어 있는 더 긴 이름(이솔 선생님, 이솔비 학생)은 바꿔 두지 않은 글에서 찾는다
+    const long = inner.some((t) => n.length > t.length && n.indexOf(t) >= 0);
+    if (seen[n] || n.length < 2 || keep[n] || (!long && squashed.indexOf(n) < 0)) return;
     seen[n] = true;
-    if ((nameRe(n).test(safe) || listed.some((l) => lone(n).test(l))) && !new RegExp(`(?<![가-힣])${esc(n)}\\s*(선생님|교사|쌤)`).test(safe)) out.push(n);
+    if ((nameRe(n).test(long ? text : safe) || listed.some((l) => lone(n).test(l))) && !new RegExp(`(?<![가-힣])${esc(n)}\\s*(선생님|교사|쌤)`).test(safe)) out.push(n);
   });
   return out;
 }
@@ -151,7 +155,9 @@ export function studentNamesIn(text: string, students: Pick<IStudent, 'name'>[],
 const PRIVATE = /\d{6}\s*-\s*[1-8]\d{6}|(?<!\d)01[016-9][-. ]?\d{3,4}[-. ]?\d{4}(?!\d)|(?<!\d)0\d{1,2}[-. ]\d{3,4}[-. ]\d{4}(?!\d)|[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g;
 /** 학생 이름과 학번, 그 밖의 개인정보를 가린다. teachers = 가리면 안 되는 선생님 이름 */
 export function maskText(text: string, names: string[], teachers: string[] = []): string {
-  const g = guard(text, teachers);
+  const inner = teachers.map((t) => t.replace(/\(.*\)$/, '').trim()).filter((t) => t.length > 1);
+  const first = names.filter((n) => inner.some((t) => n.length > t.length && n.indexOf(t) >= 0) && teachers.indexOf(n) < 0);
+  const g = guard(first.reduce((t, n) => t.replace(nameRe(n, 'g'), '○○○'), text), teachers);
   let t = g.text
     .replace(PRIVATE, '(가림)')
     .replace(ID, '#####')

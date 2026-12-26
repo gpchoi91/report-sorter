@@ -94,7 +94,7 @@ export function ttNow(d: ITtDraft, full: boolean): string {
   if (full) {
     const no = Object.keys(d.no).filter((t) => d.no[t].length && ts.indexOf(t) >= 0);
     if (no.length) out.push(`못 하는 시간: ${no.map((t) => `${t} ${slotsText(d, d.no[t])}`).join(' / ')}`);
-    if (d.fixed.length) out.push(`정해진 수업: ${d.fixed.map((f) => `${f.name} ${DAYS[f.day]} ${f.period}교시`).join(', ')}`);
+    if (d.fixed.length) out.push(`정해진 수업: ${d.fixed.map((f) => `${f.name} ${DAYS[f.day]} ${f.period}교시(${f.grades.length >= gradesOf(d).length ? '모든 학년' : `${f.grades.join(',')}학년`})`).join(', ')}`);
     if (d.rooms.length) out.push(`함께 쓰는 곳: ${d.rooms.map((r) => `${r.name}(${r.subs.join(',')}) ${r.max}개 반까지`).join(', ')}`);
     out.push(`규칙: 하루 최대 ${d.rules.maxDay}시간, 쉬지 않고 최대 ${d.rules.maxRun}시간, 한 반에 같은 과목 하루 한 번 ${d.rules.once ? '켬' : '끔'}`);
   }
