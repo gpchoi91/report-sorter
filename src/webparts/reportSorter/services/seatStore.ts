@@ -53,6 +53,11 @@ const keyIs = (x: unknown, key: string): boolean => !!x && typeof x === 'object'
 /** 이 자리표를 연 뒤 다른 기기(또는 다른 창)에서 고쳐 저장함 */
 export class SeatChangedError extends Error {
   public seatChanged = true;
+  constructor(message: string) {
+    super(message);
+    Object.setPrototypeOf(this, SeatChangedError.prototype);
+    this.name = 'SeatChangedError';
+  }
 }
 export const isSeatChanged = (e: unknown): boolean => !!e && (e as { seatChanged?: boolean }).seatChanged === true;
 

@@ -177,8 +177,8 @@ export function UploadView(props: IProps): React.ReactElement {
         feature="upload"
         selected={tab}
         onSelect={async (k) => {
-          // 저장하거나 담임께 보내는 중이면 끝날 때까지(결과 표가 사라지지 않게)
-          if (await askStay(confirm)) setTab(k as UpTab);
+          // 올리기는 탭을 오가도 결과가 남는다. 설문 결과·올린 기록에서 저장하거나 보내는 중이면 끝날 때까지
+          if (tab === 'upload' || (await askStay(confirm, 'sending'))) setTab(k as UpTab);
         }}
         show={show}
         icons={{ upload: 'CloudUpload', history: 'History', survey: 'BarChartVertical' }}

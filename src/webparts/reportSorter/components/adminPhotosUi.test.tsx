@@ -50,6 +50,7 @@ class Drive {
       getItemByPath: async (_d: string, p: string) => {
         if (this.files[p]) return { id: this.files[p].id, name: '' };
         if (this.noRoot && p.indexOf(ROOT) === 0) return undefined;
+        if (/\.json$/.test(p)) return undefined;
         const y = Number(p.split('/').slice(-1)[0]);
         return { id: `F:${y || 0}`, name: String(y), folder: { childCount: this.names(y).length } };
       },

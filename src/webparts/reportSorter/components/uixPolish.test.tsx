@@ -243,8 +243,11 @@ describe('UIX-4·6 적던 내용·보내는 중에 화면을 옮길 때', () => 
     expect(ask).toHaveBeenCalledTimes(1);
   });
   it('보내기·비밀번호 바꾸기 화면이 모두 문을 걸고, 결과가 사라지는 탭 바꾸기도 묻는다', () => {
-    for (const f of ['SendChatView', 'UploadView', 'MyClassView', 'MyClassPassword', 'LookupPassword', 'ClassChangeView']) expect(read(`components/${f}.tsx`)).toMatch(/\buseStayGate\('[A-Za-z]+', .*\? 'busy' : undefined\);/);
-    for (const f of ['SendChatView', 'UploadView', 'LookupView']) expect(read(`components/${f}.tsx`)).toMatch(/if \(await askStay\([^\n]*\)\) set(Mode|Tab)\(k as /);
+    for (const f of ['SendChatView', 'UploadView', 'MyClassView', 'MyClassPassword', 'LookupPassword', 'ClassChangeView']) expect(read(`components/${f}.tsx`)).toMatch(/\buseStayGate\('[A-Za-z]+', .*\? 'busy' : .*undefined\);/);
+    // 보고서 올리기 탭은 오가도 결과가 남아(teamsWorkUi 시험) 다른 탭에서만 묻는다. 채팅은 보내는 중인 탭만 본다
+    expect(read('components/UploadView.tsx')).toContain("if (tab === 'upload' || (await askStay(confirm, 'sending'))) setTab(k as UpTab);");
+    expect(read('components/SendChatView.tsx')).toMatch(/stayWhy\('sending'\) \|\| stayWhy\(mode\)/);
+    for (const f of ['LookupView']) expect(read(`components/${f}.tsx`)).toMatch(/if \(await askStay\([^\n]*\)\) set(Mode|Tab)\(k as /);
   });
   it("'← 부서 이름'도 '처음 화면'과 같은 물음을 거친다", () => {
     const s = read('components/ReportSorter.tsx');
