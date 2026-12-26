@@ -289,8 +289,8 @@ export function NewYearTab(props: IProps): React.ReactElement {
   }, [graph, halfId, target, !!busy]);
   const studentUp = Object.keys(picks).some((k) => picks[k] === 'student');
   const halfNow = studentUp && half && half.id === halfId ? half : undefined;
-  /** 앞 바꾸기의 보관본을 아직 읽는 중(다 읽기 전에는 바꾸기를 막는다) */
-  const halfLoading = studentUp && !!halfRef && !halfNow;
+  /** 앞 바꾸기의 보관본을 아직 읽는 중(다 읽기 전에는 바꾸기를 막는다). 바꾸는 동안의 기록은 이번 것이라 읽지 않으므로 보이지 않는다(R7D-1) */
+  const halfLoading = !busy && studentUp && !!halfRef && !halfNow;
   /** 올린 명단과 견줄 지금 명단: 학생 통합 자료 파일에서 읽은 것(이 창을 연 뒤 바꾸거나 되돌렸어도 맞게). 읽기 전에는 앱을 열 때 읽은 것 */
   const base = React.useMemo(() => {
     const from = halfNow && halfNow.sheets ? { sheets: halfNow.sheets, names: halfNow.names } : target;

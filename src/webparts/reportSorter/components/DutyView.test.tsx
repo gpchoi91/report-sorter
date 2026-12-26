@@ -17,6 +17,7 @@ import { DUTY_KINDS, IDutyDay, IDutyRequest, CLAIM_MARK, SlotRenameError, draftA
 import { IRemindFields, IRemindItem, IReplaceResult, remindTitle } from '../services/dutyRemind';
 import * as dutyBook from '../services/dutyBook';
 import * as config from '../services/config';
+import * as todayDigest from '../services/todayDigest';
 
 // React 18.3은 React.act를 쓴다(타입에는 아직 없어 test-utils 것으로 대신)
 const act: typeof legacyAct = (React as unknown as { act?: typeof legacyAct }).act || legacyAct;
@@ -272,6 +273,67 @@ describe('지도 당번 화면(동작)', () => {
     await click(ok[ok.length - 1]);
     expect(store.accept).not.toHaveBeenCalled();
     expect(bodyText()).toContain('설정을 읽지 못해 마무리하지 않았습니다');
+  });
+
+  describe('당번이 바뀌면 오늘 한눈에 아침 채팅도 바뀐 날로 다시 맞춘다(R7C-1)', () => {
+    const req = (o: Partial<IDutyRequest> = {}): IDutyRequest =>
+      ({
+        row: 2, id: 'A', at: '', kind: LUNCH.name, date: '2026-12-21', slot: '지도 1', from: '담당', fromEmail: 'mgr@x', to: '가나', toEmail: 'a@x', swapDate: '2026-12-23', swapSlot: '지도 2',
+        reason: '', byAt: '', status: '대기', by: '', answer: '', ...o
+      }) as IDutyRequest;
+    const days = [day('2026-12-21', { '지도 1': '담당' }), day('2026-12-23', { '지도 2': '가나' })];
+    const stuck = (o: Partial<IDutyRequest> = {}): IDutyRequest => req({ status: '처리 중', by: '라마', answer: `${CLAIM_MARK}${Date.now() - 60 * 60 * 1000}-c`, ...o });
+    let spy: jest.SpyInstance;
+    const datesOf = (): (string[] | undefined)[] => spy.mock.calls.map((c) => c[1].dates);
+    const open = async (tab: 'RequestsTab' | 'MineTab', r: IDutyRequest, done: Partial<IDutyRequest>, settings?: unknown): Promise<void> => {
+      spy = jest.spyOn(todayDigest, 'refreshDigests').mockResolvedValue({ added: 0, updated: 0, removed: 0 });
+      const finish = jest.fn(async () => ({ ...r, ...done }));
+      const load = jest.fn(async () => undefined);
+      const store = { load, loadFor: load, accept: finish, reject: finish, cancel: finish };
+      const { ctx } = makeCtx({ days, requests: [r], store, settings });
+      ctx.reschedule = jest.fn(async () => ({ n: 0, level: 'ok', text: '', missing: [] }));
+      const Tab = DutyViewParts[tab] as unknown as React.FC<Record<string, unknown>>;
+      await render(<Tab {...ctx} />);
+    };
+    /** 목록의 단추 → 창의 단추 */
+    const twice = async (a: string, b: string): Promise<void> => {
+      await click(button(a));
+      await click(button(b));
+    };
+    afterEach(() => jest.restoreAllMocks());
+
+    it('담당자가 맞바꾸기를 수락: 두 날 모두', async () => {
+      await open('RequestsTab', req(), { status: '수락' });
+      await twice('✅', '수락');
+      expect(bodyText()).toContain('수락했습니다');
+      expect(datesOf()).toEqual([['2026-12-21', '2026-12-23']]);
+    });
+    it('멈춘 자동 허락을 마무리', async () => {
+      const auto = { duty: { autoAccept: { lunch: true } } };
+      jest.spyOn(config, 'peekSettings').mockResolvedValue(auto as never);
+      await open('MineTab', stuck({ by: '자동 허락', swapDate: '', swapSlot: '' } as Partial<IDutyRequest>), { status: '수락' }, auto);
+      await twice('수락 마무리', '수락 마무리');
+      expect(bodyText()).toContain('자동 허락으로 당번표에 반영했습니다');
+      expect(datesOf()).toEqual([['2026-12-21']]);
+    });
+    it('멈춘 처리를 되돌리고 거절하거나 취소하면 맞추고, 칸이 그대로인 거절은 건드리지 않는다', async () => {
+      await open('RequestsTab', stuck(), { status: '거절', reverted: 2 } as Partial<IDutyRequest>);
+      await twice('↩️ 거절', '거절');
+      expect(bodyText()).toContain('되돌린 뒤 거절했습니다');
+      expect(datesOf()).toEqual([['2026-12-21', '2026-12-23']]);
+      act(() => root!.unmount());
+      jest.restoreAllMocks();
+      await open('MineTab', stuck(), { status: '취소', reverted: 1 } as Partial<IDutyRequest>);
+      await twice('요청 취소', '요청 취소하기');
+      expect(bodyText()).toContain('원래대로 되돌리고 요청을 취소했습니다');
+      expect(datesOf()).toEqual([['2026-12-21', '2026-12-23']]);
+      act(() => root!.unmount());
+      jest.restoreAllMocks();
+      await open('RequestsTab', req(), { status: '거절' });
+      await twice('↩️ 거절', '거절');
+      expect(bodyText()).toContain('거절했습니다. 당번은 그대로입니다');
+      expect(datesOf()).toEqual([]);
+    });
   });
 
   it('useMinuteTick은 1분(60초)마다 다시 그린다(30초에는 그대로)', async () => {

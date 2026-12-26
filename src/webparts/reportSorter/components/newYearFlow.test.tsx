@@ -519,6 +519,26 @@ describe('바꾸는 중 연결이 끊김 → 같은 파일 다시(R3B-2)', () =>
   });
 });
 
+it("바꾸는 동안 '끝나지 않은 앞 바꾸기'를 읽는다는 글이 나오지 않음(R7D-1)", async () => {
+  at('2027-02-25');
+  await open();
+  await upload(S27, S26);
+  const seen: string[] = [];
+  // '학생' 시트를 쓰는 동안 화면이 다시 그려지도록 잠깐 기다리게 한다
+  const real = drive.fetch;
+  (global as any).fetch = async (u: string, i: any) => {
+    if (i && i.method === 'PATCH' && /worksheets\/학생\/range/.test(decodeURIComponent(u))) await new Promise((resolve) => setTimeout(resolve, 60));
+    return real(u, i);
+  };
+  const watch = new MutationObserver(() => seen.push(shown()));
+  watch.observe(document.body, { childList: true, subtree: true, characterData: true });
+  expect(await apply()).toContain('학년도로 바꿨습니다');
+  watch.disconnect();
+  // 바꾸는 중의 화면을 실제로 보았다
+  expect(seen.some((t) => /'학생' 시트 바꾸는 중/.test(t))).toBe(true);
+  expect(seen.some((t) => /끝나지 않은 앞 바꾸기의 보관본을 읽는 중/.test(t))).toBe(false);
+});
+
 describe('번호가 바뀐 확정 명단(R3B-1·5)', () => {
   it.each([
     ['같은 창', '지난해 학번', S26],
