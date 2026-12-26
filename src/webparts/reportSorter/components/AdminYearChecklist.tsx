@@ -2,6 +2,7 @@ import * as React from 'react';
 import { Checkbox, DefaultButton, Link, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { useLeaveGuard } from './useLeaveGuard';
+import { useStay } from './useStay';
 import { APP_ROOT_FOLDER, DATA_FOLDER, IAppConfig, IAppData } from '../services/config';
 import { Graph, friendlyError } from '../services/graph';
 import { readText, writeJson, IStoreLocation } from '../services/store';
@@ -125,6 +126,8 @@ export function AdminYearChecklist(props: IProps): React.ReactElement {
   const recs = file ? yearRecords(file, year) : {};
   // 적던 메모가 있으면 다른 탭·처음 화면으로 갈 때 묻는다
   useLeaveGuard(!!noteEdit && noteEdit.text.trim() !== (((recs[noteEdit.id] || {}).note || '') as string).trim() && 'dirty');
+  // 적는 칸이 하나뿐이라 다른 항목의 메모나 다른 학년도를 열 때도 묻는다(R4B-6)
+  const [stay, stayEl] = useStay();
   const pg = progress(recs, steps);
   const finished = pg.done + pg.skip;
   const left = pg.total - finished;
@@ -212,7 +215,8 @@ export function AdminYearChecklist(props: IProps): React.ReactElement {
       const rec: IStepRecord = { ...cur };
       if (note) rec.note = note;
       else delete rec.note;
-      if (await save(s.id, cur, rec, '메모')) setNoteEdit(undefined);
+      // 저장하는 사이 이어 적은 것은 남긴다
+      if (await save(s.id, cur, rec, '메모')) setNoteEdit((e) => (e && e.text !== text ? e : undefined));
     });
 
   const download = async (): Promise<void> => {
@@ -327,6 +331,7 @@ export function AdminYearChecklist(props: IProps): React.ReactElement {
   return (
     <div className={styles.yl}>
       {confirmEl}
+      {stayEl}
       <p className={styles.muted} style={{ marginTop: 0 }}>
         항목마다 할 일 한 줄과 꼭 알 점만 보입니다. 자세한 방법·권한·주의와 참고 항목은 <b>인수인계 문서(Word)</b>에 있으니, 하기 전에 같은 번호를 문서에서 보세요. 끝낸 항목에 표시하면 누가·언제 했는지 학년도별로 남습니다.
       </p>
@@ -341,11 +346,13 @@ export function AdminYearChecklist(props: IProps): React.ReactElement {
           items={[base - 1, base, base + 1].map((y) => ({ key: y, text: `${y}학년도${y === base ? '(이번 준비)' : ''}` }))}
           value={year}
           onChange={(y) => {
-            if (busy) return;
-            setYear(y);
-            setNoteEdit(undefined);
-            setMsg(undefined);
-            setOpen({});
+            if (busy || y === year) return;
+            stay(() => {
+              setYear(y);
+              setNoteEdit(undefined);
+              setMsg(undefined);
+              setOpen({});
+            });
           }}
         />
       </div>
@@ -509,7 +516,7 @@ export function AdminYearChecklist(props: IProps): React.ReactElement {
                     {!r && s.optional && <DefaultButton text="해당 없음" disabled={off} onClick={() => setState(s.id, s.title, 'skip').catch(() => undefined)} />}
                     {r && r.state === 'skip' && <DefaultButton text="해당 없음 지우기" disabled={off} onClick={() => setState(s.id, s.title, undefined).catch(() => undefined)} />}
                     {r && !editing && (
-                      <Link disabled={off} onClick={() => setNoteEdit({ id: s.id, text: r.note || '' })}>
+                      <Link disabled={off} onClick={() => stay(() => setNoteEdit({ id: s.id, text: r.note || '' }))}>
                         {r.note ? '메모 고치기' : '메모 남기기'}
                       </Link>
                     )}
