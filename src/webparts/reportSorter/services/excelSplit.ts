@@ -567,9 +567,12 @@ function analyzeRows(ws: Worksheet, roster: IStudent[], chosenCol: number, heade
   // 한 학생뿐이면 시트를 통째로 보낸다: 줄로 나누면 합계·느낀 점·사진이 빠진다(R11A-1)
   const perRow = [/^학년$/, /^반$/].every((re) => cols.some((c) => re.test(tight(c.title))));
   const only = hits[0];
-  if (perRow && !chosenCol && hits.length >= 2 && distinct.size === 1 && only.student && !clash.length)
+  // 못 읽은 줄이 없으면 한 줄뿐이거나 이름 칸만 있어도 그 학생의 시트(R12A-1)
+  const named = !!findStudentRefs(ws.name).length || !!findStudentByName(ws.name, roster);
+  const lone = headerRow > 0 && !unassigned.length && !named && (perRow || !hint || !hint.sure || (!!only && sameClass(hint, only)));
+  if (!chosenCol && distinct.size === 1 && only.student && !clash.length && ((perRow && hits.length >= 2) || lone))
     return { name: ws.name, mode: 'sheet', headerRow, columns: cols, chosenCol, hits: [], unassignedRows: [], ...odd, sheetClass: { grade: only.grade, cls: only.cls, student: only.student } };
-  if (hits.length >= 2 && (distinct.size >= 2 || perRow)) {
+  if ((chosenCol && hits.length > 0) || (hits.length >= 2 && (distinct.size >= 2 || perRow))) {
     const rows: ISheetAnalysis = { name: ws.name, mode: 'rows', headerRow, columns: cols, chosenCol, hits, unassignedRows: [], ...odd };
     const settled = settleTwins(ws, rows, twins, hint);
     rows.unassignedRows = unassigned.filter((r) => settled.indexOf(r) < 0).concat(samples).sort((a, b) => a - b);

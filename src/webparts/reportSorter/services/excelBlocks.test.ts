@@ -427,6 +427,17 @@ describe('낸 학생과 반을 정하는 모양 모음(R7B-1~5)', () => {
     expect((await parts(p))[0]).toMatch(/합계,,,,3회 \/ ,,,,느낀 점$/);
   });
 
+  it('한 학생만 적힌 시트도 그 학생 반으로 가고, 내용에 적힌 다른 반으로 가지 않는다(R12A-1)', async () => {
+    const H: Row = ['학년', '반', '번호', '이름', '내용'];
+    for (const [name, memo] of [['2-2', '글'], ['환경 캠페인', '글'], ['5월', '글'], ['2-2', '2학년 3반과 함께 캠페인을 함']]) {
+      const p = await plan((wb) => {
+        add(wb, [H, ...N3.map((n): Row => [2, 1, n, nm(1, n), '글'])], '가');
+        return add(wb, [H, [2, 2, 3, nm(2, 3), memo]], name);
+      });
+      expect([name, memo, ids(p).sort()]).toEqual([name, memo, ['2-1 1 2 3', '2-2 3']]);
+    }
+  });
+
   it("가로로 합친 '1학기 소계' 줄을 1학년 1반 학생으로 읽지 않는다(R11A-2)", async () => {
     const p = await plan((wb) => {
       const ws = add(wb, [['학년', '반', '번호', '이름', '내용'], ...N3.map((n): Row => [2, 1, n, nm(1, n), '글']), ['1학기 소계', '', '', '', ''], ['3월', '', '', '', '']]);
