@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { DefaultButton, MessageBar, MessageBarType, PrimaryButton } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
+import { useLeaveGuard } from './useLeaveGuard';
 import { DUTY_FILE, DutyStore, IDutyBook, IDutyKind, IDutyTeacher, dutyFileOf, dutyPool, legacyPart } from '../services/duty';
 import { buildDutyTemplate } from '../services/dutyBook';
 import { ITeacher } from '../services/teachers';
@@ -34,6 +35,7 @@ export function DutyFilesMaker(props: {
   const { store, missing } = props;
   const [legacy, setLegacy] = React.useState<IDutyBook | null | undefined>();
   const [busy, setBusy] = React.useState(false);
+  useLeaveGuard(busy);
   const [err, setErr] = React.useState<string | undefined>();
   /** 선생님 명단이 비었으면 만들기 전에 확인 창으로 묻는다(D-12, R2U-12) */
   const [ask, askEl] = useConfirm();

@@ -19,6 +19,7 @@ import {
   entryTooBig,
   isFileLocked,
   isWeekReadError,
+  listWeeks,
   loadWeek,
   readWeek,
   rebuildWord,
@@ -41,6 +42,18 @@ const entry = (deptId: string, text: string, at: string = '2026-12-14T00:00:00Z'
 });
 const status = (s: number, m: string = 'x'): Error => Object.assign(new Error(m), { status: s });
 const item = (n: number): IDriveItem => ({ id: `W${n}`, name: 'w.docx', webUrl: `https://x/w${n}` }) as IDriveItem;
+
+describe('보관함 목록(R6A-3)', () => {
+  const graph = (o: Partial<Graph>): Graph => o as Graph;
+  const loc = { driveId: 'd', path: 'p' } as Parameters<typeof listWeeks>[1];
+  it('폴더가 아직 없으면 빈 목록, 읽지 못하면 빈 목록이 아니라 오류', async () => {
+    expect(await listWeeks(graph({ getItemByPath: async () => undefined }), loc)).toEqual([]);
+    await expect(listWeeks(graph({ getItemByPath: () => Promise.reject(status(503)) }), loc)).rejects.toMatchObject({ status: 503 });
+    const folder = { getItemByPath: async () => item(1), listChildren: async () => [{ ...item(2), name: MON }, { ...item(3), name: '메모' }] };
+    expect(await listWeeks(graph(folder), loc)).toEqual([MON]);
+    await expect(listWeeks(graph({ ...folder, listChildren: () => Promise.reject(status(403)) }), loc)).rejects.toMatchObject({ status: 403 });
+  });
+});
 
 describe('W-3·W-4 Word 다시 만들기', () => {
   it('W3-01 처음 읽기가 실패하면 Word를 만들지 않고 오류를 그대로 던진다', async () => {

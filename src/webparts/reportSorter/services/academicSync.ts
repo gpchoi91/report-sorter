@@ -346,6 +346,37 @@ export function excelToItems(rows: string[][], schoolYear: number): IExcelParse 
   return { items: sortItems(items), errors, dupes, headerRow: h.row + 1 };
 }
 
+/**
+ * 엑셀의 모든 시트 → 넣을 일정. 학기·달마다 시트를 나눈 파일이면 일정이 나온 시트를 모두 합친다(names = 합친 시트가 둘 이상이면 그 이름).
+ * 머리글(날짜·일정 이름)이 없는 시트('작성 방법' 등)는 일정 시트가 아니라 넘어간다
+ */
+export function workbookToItems(sheets: { name: string; rows: string[][] }[], schoolYear: number): IExcelParse & { names?: string[] } {
+  const all = sheets.map((s) => ({ name: s.name, r: excelToItems(s.rows, schoolYear) }));
+  const used = all.filter((x) => x.r.headerRow !== undefined);
+  const got = used.filter((x) => x.r.items.length);
+  if (!used.length) return all.length ? all[0].r : { items: [], errors: [], dupes: 0 };
+  if (used.length === 1) return used[0].r;
+  const items: ISyncItem[] = [];
+  const keys: { [k: string]: boolean } = {};
+  let dupes = 0;
+  used.forEach((x) => {
+    dupes += x.r.dupes;
+    x.r.items.forEach((it) => {
+      const k = `${it.start}|${it.end}|${normName(it.name)}`;
+      if (keys[k]) dupes++;
+      else items.push(it);
+      keys[k] = true;
+    });
+  });
+  return {
+    items: sortItems(items),
+    errors: ([] as IExcelParse['errors']).concat(...used.map((x) => x.r.errors.map((e) => ({ row: e.row, msg: `[${x.name} 시트] ${e.msg}` })))),
+    dupes,
+    headerRow: used[0].r.headerRow,
+    ...(got.length > 1 ? { names: got.map((x) => x.name) } : {})
+  };
+}
+
 /** 빈 양식(작성 예시 몇 줄) */
 export function excelTemplateRows(schoolYear: number): string[][] {
   const y = schoolYear;

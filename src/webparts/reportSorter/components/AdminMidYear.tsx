@@ -1,6 +1,8 @@
 import * as React from 'react';
 import { Checkbox, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
+import { useLeaveGuard } from './useLeaveGuard';
+import { PagedRows, pageFirst } from './Pager';
 import { FILE_LABEL, IAppConfig, IAppData, IAppSettings, configSheet, enrollSheetOf, missingSheetText, peekSettings, saveSettingsAs, settingsUnavailable, sheetOf } from '../services/config';
 import { Graph, friendlyError } from '../services/graph';
 import { shortName } from '../services/classify';
@@ -13,7 +15,7 @@ import { clearScheduleCache } from '../services/scheduleSource';
 import { enrollSheetYear } from '../services/timetable';
 import { buildMidYearTemplate, midYearTemplateFileName } from '../services/newYearTemplate';
 import { targetHeader } from '../services/newYear';
-import { INyFileRef, INyHistory, INyPlan, applyPlan, applySenColumn, downloadRef, fileRef, historyOf, testBlocked, unfinished, withHistory } from '../services/newYearApply';
+import { INyFileRef, INyHistory, INyPlan, applyPlan, applySenColumn, downloadRef, fileRef, historyOf, rollbackTarget, testBlocked, unfinished, withHistory } from '../services/newYearApply';
 import { IClubData, IMergeDetailResult, clubSaveCountText, clubSaveCounts, clubSaveText, importClubFile, mergeClubs, mergeDetails, readClubs } from '../services/myClassStore';
 import { idList } from '../services/clubRoster';
 import { studentClubRoster } from '../services/clubRoster';
@@ -28,6 +30,7 @@ import {
   clubReplacedText,
   enrollKeepsOthers,
   enrollLabel,
+  enrollUndoText,
   mergeEnrollSheet,
   midEnrollBlock,
   midSenCheck,
@@ -107,6 +110,7 @@ export function AdminMidYear(props: {
   const lock = React.useRef(false);
   // 저장 중(확인창 포함)이면 아래 동아리 칸으로 가져오기를, 가져오는 중이면 저장을 막는다(같은 동아리 칸을 함께 쓰지 않게)
   const [saving, setSaving] = React.useState(false);
+  useLeaveGuard(saving);
   const [importing, setImporting] = React.useState(false);
   const setLock = (v: boolean): void => {
     lock.current = v;
@@ -308,6 +312,8 @@ export function AdminMidYear(props: {
 
   // ---- 미리 보기 요약
   const dChanges = (details || []).reduce<IMergeDetailResult['changes']>((a, r) => a.concat(r.changes), []);
+  /** 학생 정보 표의 줄: 반 파일을 읽지 못한 반은 그 까닭 한 줄, 나머지는 학생마다 한 줄 */
+  const dRows = (details || []).reduce<{ r: IMergeDetailResult; c?: IMergeDetailResult['changes'][0] }[]>((a, r) => a.concat(r.ok ? r.changes.map((c) => ({ r, c })) : [{ r }]), []);
   const cChanges = clubs && typeof clubs !== 'string' ? clubs.changes : [];
   const dirChanges = clubs && typeof clubs !== 'string' ? clubs.dirChanges.filter((c) => c.kind !== 'same') : [];
   const eChanges = enroll && typeof enroll !== 'string' ? enroll.m.changes : [];
@@ -378,7 +384,7 @@ export function AdminMidYear(props: {
     return { me, saveH, saveFinal };
   };
 
-  const runEnroll = async (lines: string[]): Promise<{ ok: boolean; stop: boolean }> => {
+  const runEnroll = async (lines: string[]): Promise<{ ok: boolean; stop: boolean; backup?: string }> => {
     const gate = await historyGate('수강', lines);
     if (!gate) return { ok: false, stop: false };
     const { me, saveH } = gate;
@@ -412,20 +418,21 @@ export function AdminMidYear(props: {
     const r = await applyPlan(graph, config, data, plan, me, (t) => setBusy(`수강: ${t}`), saveH);
     if (r.history) await gate.saveFinal(r.history, r.warnings);
     audit('admin', r.ok ? '학기 중 다시 올리기: 수강' : '학기 중 다시 올리기: 수강 실패', m.changes.filter((c) => work(c.kind)).length);
+    const backup = r.history && r.history.backups.length ? r.history.backups[0].name : undefined;
     if (r.ok) {
       clearScheduleCache();
       lines.push(
         `수강: ${m.changes
           .filter((c) => work(c.kind))
           .map((c) => enrollLabel(c))
-          .join(', ')} 학생의 수강을 바꿨습니다(다른 학생 줄 그대로, 학생 통합 자료 보관본 있음). 되돌리려면 '🗓️ 새 학년도 한 번에 바꾸기' 화면 맨 위의 '바꾸기 전으로 되돌리기'를 누릅니다(학생 정보·동아리는 되돌리기 대상이 아니며 SharePoint 버전 기록에 남습니다).`
+          .join(', ')} 학생의 수강을 바꿨습니다(다른 학생 줄 그대로, 학생 통합 자료 보관본 있음). ${enrollUndoText(backup, false)}`
       );
     } else lines.push(`수강: ${r.error || '바꾸지 못했습니다.'}${r.restored ? ' 학생 통합 자료는 바꾸기 전으로 되돌렸습니다.' : ''}`);
     r.warnings.forEach((w) => lines.push(`수강: ${w}`));
     // 쓰다가 실패했는데 자동으로 되돌리지 못함: 학생 통합 자료가 반쯤 바뀌었을 수 있다
     const half = !r.ok && !!r.history && r.history.restored === false;
     if (half) lines.push("수강: 학생 통합 자료가 일부만 바뀌었을 수 있습니다. '🗓️ 새 학년도 한 번에 바꾸기' 화면 맨 위의 '바꾸기 전으로 되돌리기'를 눌러 주세요.");
-    return { ok: r.ok, stop: half };
+    return { ok: r.ok, stop: half, backup };
   };
 
   const save = async (): Promise<void> => {
@@ -484,9 +491,11 @@ export function AdminMidYear(props: {
         ok = false;
         lines.push(`건너뛴 ${skipped}건(미리 보기 표의 '건너뜀')은 저장하지 않았습니다. 고쳐서 그 학생만 다시 올려 주세요.`);
       }
+      let enrollBackup: string | undefined;
       if (eWork && up.enroll) {
         try {
           const r = await runEnroll(lines);
+          enrollBackup = r.backup;
           ok = r.ok && ok;
           stop = r.stop;
         } catch (e) {
@@ -506,6 +515,8 @@ export function AdminMidYear(props: {
             saveRunning: gate.saveH
           });
           if (r.history) await gate.saveFinal(r.history, r.warnings);
+          // 센스쿨 계정 기록이 가장 최근이 되면 되돌리기 단추는 센스쿨 계정만 되돌리므로 앞의 수강 안내를 고친다
+          if (r.history && rollbackTarget([r.history])) lines.forEach((l, i) => (lines[i] = l.replace(enrollUndoText(enrollBackup, false), enrollUndoText(enrollBackup, true))));
           if (r.ok) {
             const n = r.plan ? senCountText(r.plan) : '';
             lines.push(
@@ -651,59 +662,61 @@ export function AdminMidYear(props: {
               {!details ? (
                 <span className={styles.muted}>지금 반 파일과 맞춰 보는 중…</span>
               ) : (
-                <div className={styles.tableWrap}>
-                  <table className={styles.table}>
-                    <thead>
-                      <tr>
-                        <th>학생</th>
-                        <th>결과</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {details.map((r) =>
-                        !r.ok ? (
-                          <tr key={`${r.grade}-${r.cls}`}>
-                            <td>
-                              {r.grade}-{r.cls}반
-                            </td>
-                            <td className={styles.badText}>{r.error}</td>
+                <PagedRows rows={pageFirst(dRows, (x) => !x.c || x.c.kind === 'conflict' || (x.c.kind === 'add' && !rosterName[x.c.s.id]))} label="학생 정보 쪽 번호">
+                  {(rows) => (
+                    <div className={styles.tableWrap}>
+                      <table className={styles.table}>
+                        <thead>
+                          <tr>
+                            <th>학생</th>
+                            <th>결과</th>
                           </tr>
-                        ) : (
-                          r.changes.map((c) => (
-                            <tr key={`${c.s.id}-${c.s.name}`}>
-                              <td>{enrollLabel(c.s)}</td>
-                              <td>
-                                {kindCell(
-                                  c.kind,
-                                  c.kind === 'conflict'
-                                    ? `: 이 학번에 다른 학생(${c.other})이 있어 저장하지 않습니다. 학번을 고쳐 다시 올려 주세요.`
-                                    : c.kind === 'add' && !rosterName[c.s.id]
-                                      ? '(확인 필요)'
-                                      : c.fields.length
-                                        ? `(${c.fields.join('·')})`
-                                        : ''
-                                )}
-                                {c.kind === 'add' && !rosterName[c.s.id] && (
-                                  <div className={styles.badText}>
-                                    학교 명단(MS 계정)에 없는 학생입니다. 저장은 되지만, 학적변동 엑셀에 전입을 적거나 학생 명단에 MS 계정을 넣어야 채팅·보고서 분류·수업 선생님 화면에 나옵니다.
-                                  </div>
-                                )}
-                                {c.kind === 'add' && sameNameElsewhere(c.s.id, c.s.name).length > 0 && (
-                                  <div className={styles.muted}>
-                                    같은 이름 학생이 {sameNameElsewhere(c.s.id, c.s.name).join(', ')}에도 있습니다. 반을 옮긴 학생이면 옛 반 줄이 남으니 옛 반 담임이 우리 반 › 학생 정보에서 &apos;빠짐&apos;으로 적어 주세요.
-                                  </div>
-                                )}
-                                {c.kind !== 'add' && c.kind !== 'conflict' && c.s.mark === '빠짐' && (
-                                  <div className={styles.muted}>이 학생은 담임이 명단에서 &apos;빠짐&apos;으로 뺀 상태입니다. 다시 보이게 하려면 담임이 우리 반 › 학생 정보에서 바꿔 주세요.</div>
-                                )}
-                              </td>
-                            </tr>
-                          ))
-                        )
-                      )}
-                    </tbody>
-                  </table>
-                </div>
+                        </thead>
+                        <tbody>
+                          {rows.map(({ r, c }) =>
+                            !c ? (
+                              <tr key={`${r.grade}-${r.cls}`}>
+                                <td>
+                                  {r.grade}-{r.cls}반
+                                </td>
+                                <td className={styles.badText}>{r.error}</td>
+                              </tr>
+                            ) : (
+                              <tr key={`${c.s.id}-${c.s.name}`}>
+                                <td>{enrollLabel(c.s)}</td>
+                                <td>
+                                  {kindCell(
+                                    c.kind,
+                                    c.kind === 'conflict'
+                                      ? `: 이 학번에 다른 학생(${c.other})이 있어 저장하지 않습니다. 학번을 고쳐 다시 올려 주세요.`
+                                      : c.kind === 'add' && !rosterName[c.s.id]
+                                        ? '(확인 필요)'
+                                        : c.fields.length
+                                          ? `(${c.fields.join('·')})`
+                                          : ''
+                                  )}
+                                  {c.kind === 'add' && !rosterName[c.s.id] && (
+                                    <div className={styles.badText}>
+                                      학교 명단(MS 계정)에 없는 학생입니다. 저장은 되지만, 학적변동 엑셀에 전입을 적거나 학생 명단에 MS 계정을 넣어야 채팅·보고서 분류·수업 선생님 화면에 나옵니다.
+                                    </div>
+                                  )}
+                                  {c.kind === 'add' && sameNameElsewhere(c.s.id, c.s.name).length > 0 && (
+                                    <div className={styles.muted}>
+                                      같은 이름 학생이 {sameNameElsewhere(c.s.id, c.s.name).join(', ')}에도 있습니다. 반을 옮긴 학생이면 옛 반 줄이 남으니 옛 반 담임이 우리 반 › 학생 정보에서 &apos;빠짐&apos;으로 적어 주세요.
+                                    </div>
+                                  )}
+                                  {c.kind !== 'add' && c.kind !== 'conflict' && c.s.mark === '빠짐' && (
+                                    <div className={styles.muted}>이 학생은 담임이 명단에서 &apos;빠짐&apos;으로 뺀 상태입니다. 다시 보이게 하려면 담임이 우리 반 › 학생 정보에서 바꿔 주세요.</div>
+                                  )}
+                                </td>
+                              </tr>
+                            )
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </PagedRows>
               )}
             </>
           )}
@@ -724,34 +737,38 @@ export function AdminMidYear(props: {
                       {enroll.m.warnings.join(' ')}
                     </MessageBar>
                   )}
-                  <div className={styles.tableWrap}>
-                    <table className={styles.table}>
-                      <thead>
-                        <tr>
-                          <th>학생</th>
-                          <th>지금</th>
-                          <th>바뀐 뒤</th>
-                          <th>결과</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {enroll.m.changes.map((c) => (
-                          <tr key={`${c.grade}-${c.cls}-${c.num}-${c.name}`}>
-                            <td>{enrollLabel(c)}</td>
-                            <td>{c.before.length ? c.before.join(', ') : <span className={styles.muted}>없음</span>}</td>
-                            <td>{c.after.join(', ')}</td>
-                            <td>
-                              {kindCell(c.kind, c.kind === 'conflict' ? `: ${c.other}. 고쳐서 다시 올려 주세요.` : c.unknownRooms && work(c.kind) ? '(확인 필요)' : '')}
-                              {c.unknownRooms && (
-                                <div className={styles.badText}>{c.unknownRooms.join(', ')} 강의실은 지금 수업 목록에 없어 담당 선생님이 연결되지 않습니다. 저장은 되지만 강의실 이름을 확인해 주세요.</div>
-                              )}
-                              {c.elsewhere && <div className={styles.muted}>같은 이름 학생 줄이 {c.elsewhere.join(', ')}에도 있습니다. 반을 옮긴 학생이면 옛 줄이 남습니다.</div>}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
+                  <PagedRows rows={pageFirst(enroll.m.changes, (c) => c.kind === 'conflict' || !!c.unknownRooms)} label="수강 쪽 번호">
+                    {(rows) => (
+                      <div className={styles.tableWrap}>
+                        <table className={styles.table}>
+                          <thead>
+                            <tr>
+                              <th>학생</th>
+                              <th>지금</th>
+                              <th>바뀐 뒤</th>
+                              <th>결과</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {rows.map((c) => (
+                              <tr key={`${c.grade}-${c.cls}-${c.num}-${c.name}`}>
+                                <td>{enrollLabel(c)}</td>
+                                <td>{c.before.length ? c.before.join(', ') : <span className={styles.muted}>없음</span>}</td>
+                                <td>{c.after.join(', ')}</td>
+                                <td>
+                                  {kindCell(c.kind, c.kind === 'conflict' ? `: ${c.other}. 고쳐서 다시 올려 주세요.` : c.unknownRooms && work(c.kind) ? '(확인 필요)' : '')}
+                                  {c.unknownRooms && (
+                                    <div className={styles.badText}>{c.unknownRooms.join(', ')} 강의실은 지금 수업 목록에 없어 담당 선생님이 연결되지 않습니다. 저장은 되지만 강의실 이름을 확인해 주세요.</div>
+                                  )}
+                                  {c.elsewhere && <div className={styles.muted}>같은 이름 학생 줄이 {c.elsewhere.join(', ')}에도 있습니다. 반을 옮긴 학생이면 옛 줄이 남습니다.</div>}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </PagedRows>
                   <p className={styles.muted}>학생 통합 자료 &apos;{enroll.roster.sheet}&apos; 시트 {enroll.m.before}줄 중 위 학생 줄만 바뀌고 나머지는 그대로입니다.</p>
                 </>
               )}
@@ -796,35 +813,39 @@ export function AdminMidYear(props: {
                   {clubs}
                 </MessageBar>
               ) : (
-                <div className={styles.tableWrap}>
-                  <table className={styles.table}>
-                    <thead>
-                      <tr>
-                        <th>학생</th>
-                        <th>지금</th>
-                        <th>바뀐 뒤</th>
-                        <th>결과</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {clubs.changes.map((c) => (
-                        <tr key={`${c.id}-${c.name}`}>
-                          <td>
-                            {c.id} {c.name}
-                          </td>
-                          <td>{c.before || <span className={styles.muted}>없음</span>}</td>
-                          <td>{c.after}</td>
-                          <td>{kindCell(c.kind, c.kind === 'conflict' ? `: ${c.other}. 학번을 고쳐 다시 올려 주세요.` : '')}</td>
-                        </tr>
+                <PagedRows rows={pageFirst(clubs.changes, (c) => c.kind === 'conflict')} label="학생 동아리 쪽 번호">
+                  {(rows) => (
+                    <div className={styles.tableWrap}>
+                      <table className={styles.table}>
+                        <thead>
+                          <tr>
+                            <th>학생</th>
+                            <th>지금</th>
+                            <th>바뀐 뒤</th>
+                            <th>결과</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {rows.map((c) => (
+                            <tr key={`${c.id}-${c.name}`}>
+                              <td>
+                                {c.id} {c.name}
+                              </td>
+                              <td>{c.before || <span className={styles.muted}>없음</span>}</td>
+                              <td>{c.after}</td>
+                              <td>{kindCell(c.kind, c.kind === 'conflict' ? `: ${c.other}. 학번을 고쳐 다시 올려 주세요.` : '')}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                      {clubs.notes.map((t, i) => (
+                        <div key={i} className={styles.mcWarn} style={{ fontSize: 12 }}>
+                          {t}
+                        </div>
                       ))}
-                    </tbody>
-                  </table>
-                  {clubs.notes.map((t, i) => (
-                    <div key={i} className={styles.mcWarn} style={{ fontSize: 12 }}>
-                      {t}
                     </div>
-                  ))}
-                </div>
+                  )}
+                </PagedRows>
               )}
             </>
           )}
@@ -853,32 +874,36 @@ export function AdminMidYear(props: {
                     </MessageBar>
                   )}
                   {sen.plan.changes.length > 0 && (
-                    <div className={styles.tableWrap}>
-                      <table className={styles.table}>
-                        <thead>
-                          <tr>
-                            <th>학생</th>
-                            <th>지금</th>
-                            <th>바뀐 뒤</th>
-                            <th>결과</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {sen.plan.changes.map((c) => (
-                            <tr key={c.id}>
-                              <td>
-                                {c.id} {c.name}
-                              </td>
-                              <td>{c.before || <span className={styles.muted}>없음</span>}</td>
-                              <td>{c.after || <span className={styles.muted}>지움</span>}</td>
-                              <td>
-                                <span className={c.kind === 'clear' ? styles.badText : styles.okText}>{SEN_KIND_TEXT[c.kind]}</span>
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
+                    <PagedRows rows={pageFirst(sen.plan.changes, (c) => c.kind === 'clear')} label="센스쿨 계정 쪽 번호">
+                      {(rows) => (
+                        <div className={styles.tableWrap}>
+                          <table className={styles.table}>
+                            <thead>
+                              <tr>
+                                <th>학생</th>
+                                <th>지금</th>
+                                <th>바뀐 뒤</th>
+                                <th>결과</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {rows.map((c) => (
+                                <tr key={c.id}>
+                                  <td>
+                                    {c.id} {c.name}
+                                  </td>
+                                  <td>{c.before || <span className={styles.muted}>없음</span>}</td>
+                                  <td>{c.after || <span className={styles.muted}>지움</span>}</td>
+                                  <td>
+                                    <span className={c.kind === 'clear' ? styles.badText : styles.okText}>{SEN_KIND_TEXT[c.kind]}</span>
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </PagedRows>
                   )}
                   {sen.plan.skipped.length > 0 && (
                     <div className={styles.mcWarn} style={{ fontSize: 12 }}>
@@ -933,6 +958,7 @@ function ClubFileImport(p: {
 }): React.ReactElement | null {
   const [info, setInfo] = React.useState<IClubData | undefined>();
   const [busy, setBusyState] = React.useState(false);
+  useLeaveGuard(busy);
   const [msg, setMsg] = React.useState<{ ok: boolean; muted?: boolean; text: string } | undefined>();
   const [n, setN] = React.useState(0);
   const [takeDiff, setTakeDiff] = React.useState(false);

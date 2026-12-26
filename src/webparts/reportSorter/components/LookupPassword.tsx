@@ -77,7 +77,7 @@ export function LookupPassword(props: { graph: Graph; data: IAppData; grants: IM
   const [err, setErr] = React.useState<string | undefined>();
   const [results, setResults] = React.useState<IResetResult[] | undefined>();
   const [ask, askEl] = useConfirm();
-  useLeaveGuard(!!busy);
+  useLeaveGuard(!!busy, 'lookupPassword');
   const lock = React.useRef(false);
 
   const q = query.replace(/\s/g, '');

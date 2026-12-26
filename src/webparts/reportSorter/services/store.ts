@@ -1,4 +1,4 @@
-import { Graph, IDriveItem, friendlyError, getAllPages, isStatus, outcomeUnknown } from './graph';
+import { Graph, IDriveItem, friendlyError, getAllPages, isStatus, outcomeUnknown, readbackSleep } from './graph';
 import type { ISavedMsg } from './directChat';
 import { pool } from './pool';
 
@@ -111,22 +111,35 @@ async function itemOf(graph: Graph, loc: IStoreLocation, rel: string): Promise<I
 const tagOf = (it: IDriveItem | undefined): IJsonTag | undefined =>
   it && it.id && it.eTag ? { itemId: it.id, eTag: it.eTag, ...(it.lastModifiedDateTime ? { at: it.lastModifiedDateTime } : {}) } : undefined;
 
+/** 받은 내용이 파일 바이트인가(시험 환경처럼 ArrayBuffer가 다른 창의 것이어도 맞게) */
+const isBuf = (b: unknown): b is ArrayBuffer => b instanceof ArrayBuffer || Object.prototype.toString.call(b) === '[object ArrayBuffer]';
+
 /**
  * 판(eTag)과 함께 읽는다. 판을 먼저 읽고 내용을 읽으므로, 그 사이에 바뀌면 판이 옛것이 되어 다음 쓰기가 충돌로 멈춘다(덮어쓰지 않음).
+ * 올린 직후에는 서버가 새 판에 옛 내용을 줄 때가 있어(graph.ownWrite), 방금 내가 올린 판이면 올린 내용을 쓰고,
+ * 받은 크기가 판의 크기와 다르면 잠깐 뒤 한 번 더 받는다(앞에 저장한 것이 사라지지 않게)
  */
 export async function readJsonTagged<T>(graph: Graph, loc: IStoreLocation, rel: string): Promise<ITaggedJson<T>> {
   const it = await itemOf(graph, loc, rel);
   if (!it) return { value: undefined, tag: undefined };
-  let buf: unknown;
+  const get = (): Promise<unknown> => graph.call<unknown>('GET', `/drives/${loc.driveId}/items/${it.id}/content`, undefined, undefined, undefined, true);
+  // 시험용 가짜 graph에는 ownWrite가 없을 수 있다
+  let buf: unknown = typeof graph.ownWrite === 'function' ? graph.ownWrite(it) : undefined;
   try {
-    buf = await graph.call<unknown>('GET', `/drives/${loc.driveId}/items/${it.id}/content`, undefined, undefined, undefined, true);
+    if (!buf) {
+      buf = await get();
+      if (isBuf(buf) && typeof it.size === 'number' && buf.byteLength !== it.size) {
+        await readbackSleep(0);
+        buf = await get();
+      }
+    }
   } catch (e) {
     // 판을 읽은 뒤 지워졌다: 없는 파일
     if (isStatus(e, 404)) return { value: undefined, tag: undefined };
     throw e;
   }
   let value: T | undefined;
-  if (buf instanceof ArrayBuffer) {
+  if (isBuf(buf)) {
     const text = new TextDecoder('utf-8').decode(buf).trim();
     value = (text ? JSON.parse(text) : undefined) as T | undefined;
   } else value = buf as T;

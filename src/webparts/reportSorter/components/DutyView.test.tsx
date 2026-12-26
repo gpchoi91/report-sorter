@@ -9,11 +9,15 @@ import * as React from 'react';
 import { createRoot, Root } from 'react-dom/client';
 import { act as legacyAct } from 'react-dom/test-utils';
 import { DutyViewParts } from './DutyView';
+import { TodayCard } from './TodayCard';
+import { targetDay } from '../services/today';
 import { DutyFilesMaker, EMPTY_POOL_ASK } from './DutyFiles';
-import { PlanExcelTools } from './DutyPlanTools';
-import { DUTY_KINDS, IDutyDay, IDutyRequest, CLAIM_MARK, SlotRenameError, planDraftKey, keepPlanDraft } from '../services/duty';
+import { PlanExcelTools, useNeisOff } from './DutyPlanTools';
+import { DUTY_KINDS, IDutyDay, IDutyRequest, CLAIM_MARK, SlotRenameError, draftAfterSave, draftAfterSlots, planDraftKey, keepPlanDraft } from '../services/duty';
 import { IRemindFields, IRemindItem, IReplaceResult, remindTitle } from '../services/dutyRemind';
 import * as dutyBook from '../services/dutyBook';
+import * as config from '../services/config';
+import * as todayDigest from '../services/todayDigest';
 
 // React 18.3은 React.act를 쓴다(타입에는 아직 없어 test-utils 것으로 대신)
 const act: typeof legacyAct = (React as unknown as { act?: typeof legacyAct }).act || legacyAct;
@@ -271,6 +275,67 @@ describe('지도 당번 화면(동작)', () => {
     expect(bodyText()).toContain('설정을 읽지 못해 마무리하지 않았습니다');
   });
 
+  describe('당번이 바뀌면 오늘 한눈에 아침 채팅도 바뀐 날로 다시 맞춘다(R7C-1)', () => {
+    const req = (o: Partial<IDutyRequest> = {}): IDutyRequest =>
+      ({
+        row: 2, id: 'A', at: '', kind: LUNCH.name, date: '2026-12-21', slot: '지도 1', from: '담당', fromEmail: 'mgr@x', to: '가나', toEmail: 'a@x', swapDate: '2026-12-23', swapSlot: '지도 2',
+        reason: '', byAt: '', status: '대기', by: '', answer: '', ...o
+      }) as IDutyRequest;
+    const days = [day('2026-12-21', { '지도 1': '담당' }), day('2026-12-23', { '지도 2': '가나' })];
+    const stuck = (o: Partial<IDutyRequest> = {}): IDutyRequest => req({ status: '처리 중', by: '라마', answer: `${CLAIM_MARK}${Date.now() - 60 * 60 * 1000}-c`, ...o });
+    let spy: jest.SpyInstance;
+    const datesOf = (): (string[] | undefined)[] => spy.mock.calls.map((c) => c[1].dates);
+    const open = async (tab: 'RequestsTab' | 'MineTab', r: IDutyRequest, done: Partial<IDutyRequest>, settings?: unknown): Promise<void> => {
+      spy = jest.spyOn(todayDigest, 'refreshDigests').mockResolvedValue({ added: 0, updated: 0, removed: 0 });
+      const finish = jest.fn(async () => ({ ...r, ...done }));
+      const load = jest.fn(async () => undefined);
+      const store = { load, loadFor: load, accept: finish, reject: finish, cancel: finish };
+      const { ctx } = makeCtx({ days, requests: [r], store, settings });
+      ctx.reschedule = jest.fn(async () => ({ n: 0, level: 'ok', text: '', missing: [] }));
+      const Tab = DutyViewParts[tab] as unknown as React.FC<Record<string, unknown>>;
+      await render(<Tab {...ctx} />);
+    };
+    /** 목록의 단추 → 창의 단추 */
+    const twice = async (a: string, b: string): Promise<void> => {
+      await click(button(a));
+      await click(button(b));
+    };
+    afterEach(() => jest.restoreAllMocks());
+
+    it('담당자가 맞바꾸기를 수락: 두 날 모두', async () => {
+      await open('RequestsTab', req(), { status: '수락' });
+      await twice('✅', '수락');
+      expect(bodyText()).toContain('수락했습니다');
+      expect(datesOf()).toEqual([['2026-12-21', '2026-12-23']]);
+    });
+    it('멈춘 자동 허락을 마무리', async () => {
+      const auto = { duty: { autoAccept: { lunch: true } } };
+      jest.spyOn(config, 'peekSettings').mockResolvedValue(auto as never);
+      await open('MineTab', stuck({ by: '자동 허락', swapDate: '', swapSlot: '' } as Partial<IDutyRequest>), { status: '수락' }, auto);
+      await twice('수락 마무리', '수락 마무리');
+      expect(bodyText()).toContain('자동 허락으로 당번표에 반영했습니다');
+      expect(datesOf()).toEqual([['2026-12-21']]);
+    });
+    it('멈춘 처리를 되돌리고 거절하거나 취소하면 맞추고, 칸이 그대로인 거절은 건드리지 않는다', async () => {
+      await open('RequestsTab', stuck(), { status: '거절', reverted: 2 } as Partial<IDutyRequest>);
+      await twice('↩️ 거절', '거절');
+      expect(bodyText()).toContain('되돌린 뒤 거절했습니다');
+      expect(datesOf()).toEqual([['2026-12-21', '2026-12-23']]);
+      act(() => root!.unmount());
+      jest.restoreAllMocks();
+      await open('MineTab', stuck(), { status: '취소', reverted: 1 } as Partial<IDutyRequest>);
+      await twice('요청 취소', '요청 취소하기');
+      expect(bodyText()).toContain('원래대로 되돌리고 요청을 취소했습니다');
+      expect(datesOf()).toEqual([['2026-12-21', '2026-12-23']]);
+      act(() => root!.unmount());
+      jest.restoreAllMocks();
+      await open('RequestsTab', req(), { status: '거절' });
+      await twice('↩️ 거절', '거절');
+      expect(bodyText()).toContain('거절했습니다. 당번은 그대로입니다');
+      expect(datesOf()).toEqual([]);
+    });
+  });
+
   it('useMinuteTick은 1분(60초)마다 다시 그린다(30초에는 그대로)', async () => {
     jest.useFakeTimers();
     try {
@@ -498,4 +563,313 @@ describe('지도 당번 화면(동작)', () => {
     release();
     await flush();
   }, 30000);
+
+  const typeIn = async (label: string, v: string): Promise<void> => {
+    const input = host.querySelector(`input[aria-label="${label}"]`) as HTMLInputElement;
+    expect(input).toBeTruthy();
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, v);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  };
+  const cell = (label: string): string => (host.querySelector(`input[aria-label="${label}"]`) as HTMLInputElement).value;
+
+  it('DUT-7 당번 정하기: 저장하는 동안 이어서 적은 칸은 저장이 끝나도 남는다', async () => {
+    keepPlanDraft(window.sessionStorage, planDraftKey('mgr@x'), LUNCH.key, '2026-12', { '2026-12-21': { [`${LUNCH.key}/지도 1`]: '다라' } }, () => '가나');
+    const days = [day('2026-12-21', { '지도 1': '가나' })];
+    let finish: () => void = () => undefined;
+    const store = {
+      load: jest.fn(async () => undefined),
+      setCells: jest.fn(
+        () =>
+          new Promise((resolve) => {
+            finish = () => {
+              days[0].cells[`${LUNCH.key}/지도 1`] = '다라';
+              resolve({ n: 1, warnings: [] });
+            };
+          })
+      )
+    };
+    const { ctx } = makeCtx({ days, store });
+    ctx.reschedule = jest.fn(async () => ({ n: 0, missing: [], level: 'ok', text: '' }));
+    const Plan = DutyViewParts.PlanTab as unknown as React.FC<Record<string, unknown>>;
+    await render(<Plan {...ctx} />);
+    await click(button('저장 (1칸)'));
+    // 시험 명단에 없는 이름이라 한 번 묻는다
+    await click(button('그래도 저장'));
+    await typeIn('12월 22일(화) 지도 1', '가나');
+    finish();
+    await flush();
+    expect(store.setCells).toHaveBeenCalledTimes(1);
+    expect(bodyText()).toContain('1칸을 당번표 엑셀에 저장했습니다');
+    expect(cell('12월 22일(화) 지도 1')).toBe('가나');
+    expect(cell('12월 21일(월) 지도 1')).toBe('다라');
+    expect(button('저장 (1칸)').disabled).toBe(false);
+  }, 30000);
+
+  it('R2C-3 당번 정하기: 표와 같은 칸은 적어 둔 칸으로 남지 않아, 그사이 다른 분이 바꾼 당번을 옛 이름으로 되돌리지 않는다', async () => {
+    // 저장을 시작할 때 적혀 있던 칸은 바뀌지 않았어도 뺀다
+    expect(draftAfterSave({ d1: { a: '가나', b: '다라', c: '바사' } }, { d1: { a: '가나', b: '다라 ', c: '마바' } })).toEqual({ d1: { c: '바사' } });
+    const days = [day('2026-12-21', { '지도 1': '가나', '지도 2': '다라' })];
+    const { ctx } = makeCtx({ days });
+    const Plan = DutyViewParts.PlanTab as unknown as React.FC<Record<string, unknown>>;
+    await render(<Plan {...ctx} />);
+    // 고쳤다가 원래 이름으로 되돌려 적음
+    await typeIn('12월 21일(월) 지도 1', '다라');
+    expect(button('저장 (1칸)').disabled).toBe(false);
+    await typeIn('12월 21일(월) 지도 1', '가나');
+    // 그사이 다른 분이 그 칸을 바꾼 표가 들어옴
+    days[0].cells[`${LUNCH.key}/지도 1`] = '마바';
+    await typeIn('12월 21일(월) 지도 2', '가나');
+    expect(cell('12월 21일(월) 지도 1')).toBe('마바');
+    expect(button('저장 (1칸)').disabled).toBe(false);
+  }, 30000);
+
+  it('DUT-6 저장 안 한 칸: 자리 이름을 바꾸면 새 이름으로 옮기고 뺀 자리만 버린다, 저장한 칸만 뺀다', () => {
+    const k = (s: string): string => `${LUNCH.key}/${s}`;
+    const draft = { '2026-12-21': { [k('가')]: '김', [k('나')]: '이', [k('다')]: '박' } };
+    // 설명만 고침
+    expect(draftAfterSlots(draft, LUNCH.key, [], [{ name: '가' }, { name: '나' }, { name: '다' }])).toEqual(draft);
+    // 두 자리 이름을 서로 바꾸고 하나는 뺌
+    expect(draftAfterSlots(draft, LUNCH.key, [{ from: '가', to: '나' }, { from: '나', to: '가' }], [{ name: '나' }, { name: '가' }])).toEqual({ '2026-12-21': { [k('나')]: '김', [k('가')]: '이' } });
+    expect(draftAfterSave({ d1: { a: '김 ', b: '이' }, d2: { a: '박' } }, { d1: { a: '김', b: '최' } })).toEqual({ d1: { b: '이' }, d2: { a: '박' } });
+  });
+
+  it("DUT-6 당번 정하기: 위치 설명만 고쳐 '자리 저장'을 눌러도 아래 표에 적어 둔 칸은 남는다", async () => {
+    const save = jest.spyOn(config, 'saveSettingsAs').mockImplementation(async (_g, _d, s) => s);
+    keepPlanDraft(window.sessionStorage, planDraftKey('mgr@x'), LUNCH.key, '2026-12', { '2026-12-21': { [`${LUNCH.key}/지도 1`]: '다라' } }, () => '가나');
+    const { ctx } = makeCtx({ days: [day('2026-12-21', { '지도 1': '가나' })], store: { load: jest.fn(async () => undefined), renameSlots: jest.fn(async () => 0) } });
+    const Plan = DutyViewParts.PlanTab as unknown as React.FC<Record<string, unknown>>;
+    await render(<Plan {...ctx} />);
+    const desc = host.querySelector('input[placeholder^="예: 본관"]') as HTMLInputElement;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(desc, '1층 복도');
+      desc.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await click(button('자리 저장'));
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(bodyText()).toContain('자리를 2개로 저장했습니다');
+    expect(cell('12월 21일(월) 지도 1')).toBe('다라');
+    save.mockRestore();
+  }, 30000);
+
+  const GATE = DUTY_KINDS.find((k) => k.key === 'gate')!;
+  const trimmed = (t: string): HTMLButtonElement[] => buttons().filter((b) => (b.textContent || '').trim() === t);
+  const fill = async (el: Element, v: string): Promise<void> => {
+    const P = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement : HTMLInputElement;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(P.prototype, 'value')!.set!.call(el, v);
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await flush();
+  };
+
+  it("R4D-1 당번 정하기: '이 지도 선생님' 창을 연 채 지도를 바꾸면 닫히고, 다시 열면 바꾼 지도 명단이 나온다", async () => {
+    const wrote: string[] = [];
+    const { ctx } = makeCtx({
+      days: [],
+      store: { loadFor: jest.fn(async () => undefined), writeKindTeachers: async (k: { key: string }, l: { name: string }[]) => wrote.push(`${k.key}:${l.map((x) => x.name).join()}`) }
+    });
+    ctx.myKinds = [LUNCH, GATE];
+    ctx.book = { days: [], requests: [], teachers: [], kindTeachers: { lunch: [{ name: '가나', email: 'a@x' }], gate: [{ name: '다라', email: 'b@x' }] }, files: {} };
+    const Plan = DutyViewParts.PlanTab as unknown as React.FC<Record<string, unknown>>;
+    await render(<Plan {...ctx} />);
+    await click(button(`👥 ${LUNCH.short} 선생님`));
+    expect(bodyText()).toContain(`${LUNCH.name}에 들어가는 선생님`);
+    await click(button(GATE.name));
+    expect(bodyText()).not.toContain('에 들어가는 선생님 (');
+    await click(button(`👥 ${GATE.short} 선생님`));
+    await click(trimmed('저장').pop()!);
+    expect(wrote).toEqual(['gate:다라']);
+    // 고르던 것이 있으면 지도를 바꾸기 전에 묻는다
+    await click(button('모두 빼기'));
+    await click(button(LUNCH.name));
+    expect(bodyText()).toContain('적던 내용이 있습니다');
+    await click(button('계속 적기'));
+    await settle();
+    expect(bodyText()).toContain(`${GATE.name}에 들어가는 선생님 (0명)`);
+  }, 30000);
+
+  it('R4D-2 당번 정하기: 자리 설정 저장이 실패한 뒤 다른 지도로 옮기면 다시 저장 단추가 없고, 돌아오면 그 지도 자리로 저장한다', async () => {
+    const saves: unknown[] = [];
+    let down = true;
+    const locked: boolean[] = [];
+    const renameSlots = async (): Promise<number> => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      // 저장하는 동안 적으면 끝날 때 지워지므로 그동안은 칸을 막는다(R4B-3과 같은 꼴)
+      locked.push((host.querySelector('input[placeholder^="예: 본관"]') as HTMLInputElement).disabled);
+      return 1;
+    };
+    const save = jest.spyOn(config, 'saveSettingsAs').mockImplementation(async (_g, _d, s) => {
+      if (down) throw new Error('연결 끊김');
+      saves.push((s as { duty: { slots: unknown } }).duty.slots);
+      return s;
+    });
+    const { ctx } = makeCtx({ days: [], store: { load: jest.fn(async () => undefined), renameSlots } });
+    ctx.myKinds = [LUNCH, GATE];
+    const Plan = DutyViewParts.PlanTab as unknown as React.FC<Record<string, unknown>>;
+    await render(<Plan {...ctx} />);
+    await fill(host.querySelector('input[value="지도 1"]')!, '급식실 앞');
+    await click(button('자리 저장'));
+    expect(button('자리 설정 다시 저장')).toBeTruthy();
+    await click(button(GATE.name));
+    await click(button('저장하지 않고 닫기'));
+    await settle();
+    expect(trimmed('자리 설정 다시 저장').length).toBe(0);
+    await click(button(LUNCH.name));
+    down = false;
+    await click(button('자리 설정 다시 저장'));
+    expect(locked).toEqual([true, true]);
+    expect(saves).toEqual([{ lunch: [{ name: '급식실 앞' }, { name: '지도 2' }] }]);
+    expect(bodyText()).toContain(`${LUNCH.name} 자리를 2개로 저장했습니다`);
+    expect(trimmed('자리 설정 다시 저장').length).toBe(0);
+    save.mockRestore();
+  }, 30000);
+
+  it('R4B-3 안내 문구·예약 알림 문구: 저장하는 동안 이어서 적은 글은 저장이 끝나도 남는다', async () => {
+    let finish: () => void = () => undefined;
+    const save = jest.spyOn(config, 'saveSettingsAs').mockImplementation((_g, _d, s) => new Promise((resolve) => (finish = () => resolve(s))));
+    const { ctx } = makeCtx({ days: [day('2026-12-21', { '지도 1': '가나' })] });
+    await render(<Notice {...ctx} />);
+    const boxes = (): HTMLTextAreaElement[] => (Array.prototype.slice.call(host.querySelectorAll('textarea')) as HTMLTextAreaElement[]).filter((x) => /안내/.test(x.placeholder));
+    for (const [i, name] of [[0, '안내 문구 저장'], [1, '예약 알림 문구 저장']] as [number, string][]) {
+      await fill(boxes()[i], '첫 글');
+      await click(button(name));
+      await fill(boxes()[i], '첫 글과 이어 적은 글');
+      finish();
+      await flush();
+      expect(boxes()[i].value).toBe('첫 글과 이어 적은 글');
+    }
+    expect(save).toHaveBeenCalledTimes(2);
+    save.mockRestore();
+  }, 30000);
+
+  it('DUT-14 지금 보내기: 계정을 못 찾은 분과 연결 문제로 못 보낸 분을 나눠 알린다', async () => {
+    const { ctx } = makeCtx({ days: [day('2026-12-21', { '지도 1': '가나', '지도 2': '바사' })] });
+    ctx.chat = jest.fn(async () => Promise.reject(new Error('잠깐 연결이 끊겼습니다')));
+    await render(<Notice {...ctx} />);
+    await click(button('명께 보내기'));
+    const ok = buttons().filter((b) => (b.textContent || '').trim() === '보내기');
+    await click(ok[ok.length - 1]);
+    await settle();
+    expect(bodyText()).toContain('계정을 찾지 못한 분: 바사.');
+    expect(bodyText()).toMatch(/보내지 못한 분: 가나\. .*잠깐 연결이 끊겼습니다.*다시 보내 주세요/);
+  }, 30000);
+
+  it('R3G-1 지금 보내기: 응답이 끊긴 분은 다시 누를 때 묻고, 같은 이름 선생님 가운데 받은 분께는 또 가지 않는다', async () => {
+    const { ctx } = makeCtx({ days: [day('2026-12-21', { '지도 1': '가나', '지도 2': '바사' })] });
+    ctx.sharedMails = (n: string) => (n === '바사' ? { emails: ['p@x', 'q@x'], names: ['바사(국어)', '바사(수학)'], missing: [] } : { emails: [], names: [], missing: [] });
+    const got: string[] = [];
+    const fail: { [k: string]: number } = { 가나: 504, 'q@x': 403 };
+    ctx.chat = jest.fn(async (name: string, mail?: string) => {
+      const k = mail || name;
+      const st = fail[k];
+      delete fail[k];
+      if (!st || st === 504) got.push(k);
+      if (st) throw Object.assign(new Error('x'), { status: st });
+      return true;
+    });
+    const press = async (): Promise<void> => {
+      await click(button('명께 보내기'));
+    };
+    const yes = async (t: string): Promise<void> => {
+      const b = buttons().filter((x) => (x.textContent || '').trim() === t);
+      await click(b[b.length - 1]);
+      await settle();
+    };
+    await render(<Notice {...ctx} />);
+    await press();
+    await yes('보내기');
+    expect(got).toEqual(['가나', 'p@x']);
+    expect(bodyText()).toContain('가나(응답이 끊겼습니다. 이미 갔을 수 있습니다)');
+    expect(bodyText()).toContain('보낼 권한이 없습니다');
+    await press();
+    expect(bodyText()).toContain('가나 선생님은 지난번에 응답이 끊겨 이미 받았을 수 있습니다');
+    await yes('그래도 보내기');
+    expect(got).toEqual(['가나', 'p@x', '가나', 'q@x']);
+    expect(bodyText()).toContain('채팅 2명 보냄.');
+  }, 30000);
+
+  it('DUT-13 예약하기: NEIS 휴업일을 다 읽은 뒤에 계획을 세워 그날 당번 알림은 걸지 않는다', async () => {
+    let ready = false;
+    const { ctx, calls } = makeCtx({ days: [day('2026-12-21', { '지도 1': '가나' }), day('2026-12-22', { '지도 1': '다라' })], off: (d) => ready && d === '2026-12-21' });
+    ctx.offReady = jest.fn(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      ready = true;
+    });
+    ctx.offMsg = 'NEIS 휴업일을 읽지 못해';
+    await render(<Notice {...ctx} />);
+    ready = false;
+    await click(button('예약하기'));
+    const ok = buttons().filter((b) => (b.textContent || '').trim() === '예약하기');
+    await click(ok[ok.length - 1]);
+    await settle();
+    expect(calls.length).toBe(1);
+    // 12-22 당번의 1일 전은 휴업일(12-21)을 건너뛴 금요일
+    expect(calls[0].adds.map((x) => [x.ToEmail, x.NotifyDate])).toEqual([['b@x', '2026-12-18']]);
+    expect(bodyText()).toContain('NEIS 휴업일을 읽지 못해');
+  }, 30000);
+
+  it('DUT-13 NEIS 휴업일 읽기: 부를 때 한 번만 읽고, 실패하면 알리고 다음에 다시 읽는다', async () => {
+    const g2 = globalThis as unknown as { fetch: unknown };
+    const real = g2.fetch;
+    const row = { AA_YMD: '20261221', EVENT_NM: '재량휴업일', SBTR_DD_SC_NM: '휴업일' };
+    let down = true;
+    const f = jest.fn(async () => {
+      if (down) throw new Error('x');
+      return { ok: true, json: async () => ({ SchoolSchedule: [{ head: [{ list_total_count: 1 }, { RESULT: { CODE: 'INFO-000' } }] }, { row: [row] }] }) };
+    });
+    g2.fetch = f;
+    window.localStorage.clear();
+    try {
+      let hook: ReturnType<typeof useNeisOff> | undefined;
+      const H = (): React.ReactElement => {
+        hook = useNeisOff({ key: 'k' } as never, '2026-12-14');
+        return <i>{hook.msg}</i>;
+      };
+      await render(<H />);
+      expect(f).not.toHaveBeenCalled();
+      await act(async () => hook!.ready());
+      expect(bodyText()).toContain('NEIS 휴업일을 읽지 못해');
+      expect(hook!.events()).toEqual({});
+      down = false;
+      await act(async () => hook!.ready());
+      await act(async () => hook!.ready());
+      expect(f).toHaveBeenCalledTimes(2);
+      expect(hook!.events()['2026-12-21']).toMatchObject({ off: true, name: '재량휴업일' });
+      expect(bodyText()).toBe('');
+    } finally {
+      g2.fetch = real;
+      window.localStorage.clear();
+    }
+  });
+
+  it('DUT-12 오늘 한눈에: 학사일정에 휴업일로 든 날은 학기 시간표를 보이지 않고 까닭을 알린다(학사일정 칸을 닫아 두어도)', async () => {
+    const g2 = globalThis as unknown as { fetch: unknown };
+    const real = g2.fetch;
+    const row = { AA_YMD: targetDay().date.replace(/-/g, ''), EVENT_NM: '재량휴업일', SBTR_DD_SC_NM: '휴업일' };
+    g2.fetch = jest.fn(async () => ({ ok: true, json: async () => ({ SchoolSchedule: [{ head: [{ list_total_count: 1 }, { RESULT: { CODE: 'INFO-000' } }] }, { row: [row] }] }) }));
+    window.localStorage.clear();
+    try {
+      const props = {
+        graph: {},
+        config: { rosterFilePath: 'x.xlsx' },
+        data: { me: { id: 'me', mail: 'a@x', userPrincipalName: 'a@x', displayName: '가나' }, settings: { neis: { key: 'k' } }, settingsLoc: {}, homerooms: [] },
+        myName: '가나',
+        showDuty: false,
+        canOpen: () => false,
+        onOpen: () => undefined,
+        forceOpen: true,
+        hidden: ['week', 'meal', 'changes']
+      };
+      const Card = TodayCard as unknown as React.FC<Record<string, unknown>>;
+      await render(<Card {...props} />);
+      await flush();
+      expect(bodyText()).toContain('학사일정에 쉬는 날(재량휴업일)이라 수업을 보이지 않습니다.');
+      expect(bodyText()).not.toContain('불러오지 못했습니다');
+    } finally {
+      g2.fetch = real;
+      window.localStorage.clear();
+    }
+  });
 });

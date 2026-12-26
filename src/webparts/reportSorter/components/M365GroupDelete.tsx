@@ -1,6 +1,8 @@
 import * as React from 'react';
 import { Checkbox, ChoiceGroup, DefaultButton, IComboBoxOption, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
+import { useLeaveGuard } from './useLeaveGuard';
+import { useStay } from './useStay';
 import { AppComboBox } from './Combo';
 import { DetailText } from './ViewBoundary';
 import { ConfirmRun, when } from './M365Parts';
@@ -47,6 +49,7 @@ function appUseOf(app: IAppData | undefined): (g: ICGroup) => string | undefined
 /** 그룹 만들기/삭제 탭(1.97.3): 위에서 할 일을 고른다 */
 export function GroupMakeDeleteTab(p: ITabProps): React.ReactElement {
   const [mode, setMode] = React.useState<'create' | 'delete'>('create');
+  const [stay, stayEl] = useStay();
   const [busy, setBusy] = React.useState(false);
   return (
     <div>
@@ -58,9 +61,10 @@ export function GroupMakeDeleteTab(p: ITabProps): React.ReactElement {
           { key: 'create', text: '그룹 만들기' },
           { key: 'delete', text: '그룹 지우기' }
         ]}
-        onChange={(_, o) => o && setMode(o.key as 'create' | 'delete')}
+        onChange={(_, o) => o && o.key !== mode && stay(() => setMode(o.key as 'create' | 'delete'))}
         styles={{ flexContainer: { display: 'flex', gap: 16, flexWrap: 'wrap' } }}
       />
+      {stayEl}
       <div style={{ marginTop: 8 }}>
         {mode === 'create' ? (
           <NewGroupTab
@@ -97,6 +101,7 @@ export function DeleteGroupTab(p: ITabProps): React.ReactElement {
   const [typed, setTyped] = React.useState('');
   const [ack, setAck] = React.useState(false);
   const [busy, setBusy] = React.useState<string | undefined>();
+  useLeaveGuard(!!busy);
   const [note, setNote] = React.useState<string | undefined>();
   const [result, setResult] = React.useState<ICApplyResult | undefined>();
   /** 메일 그룹 지우기: 확인한 뒤 실행기 상자(고정) */
@@ -326,7 +331,7 @@ export function DeleteGroupTab(p: ITabProps): React.ReactElement {
               setInfo(undefined);
             }}
           />
-          <span style={{ fontSize: 12, color: '#605e5c' }}>결과는 관리 › 실행기 자동 작업의 실행 기록에도 남습니다.</span>
+          <span style={{ fontSize: 12, color: 'var(--rs-muted)' }}>결과는 관리 › 실행기 자동 작업의 실행 기록에도 남습니다.</span>
         </div>
       )}
       {busy && <Spinner size={SpinnerSize.small} label={busy} labelPosition="right" style={{ justifyContent: 'flex-start', marginTop: 8 }} />}

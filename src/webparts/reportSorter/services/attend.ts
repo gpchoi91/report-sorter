@@ -287,11 +287,19 @@ export function attendRows(log: IAttendLog): string[][] {
 export const putAttend = (l: IAttend[], a: IAttend): IAttend[] => (l.some((x) => x.key === a.key) ? l.map((x) => (x.key === a.key ? a : x)) : l.concat(a));
 /** 같은 서류에 든 건들(날짜 순서). 한 건이면 그것만 */
 export const groupOf = (l: IAttend[], a: IAttend): IAttend[] => (a.group ? byDate(l.filter((x) => x.group === a.group)) : [a]);
+/** 선생님께 알린 내용(날짜·종류·교시)이 같은지 */
+const sameSpan = (a: IAttend, b: IAttend): boolean =>
+  a.what === b.what && a.from === b.from && a.to === b.to && (a.what === '결석' || spanText(a) === spanText(b));
+/** 고쳐 저장할 때 화면보다 파일이 최신인 표시(서류 받음·안내 보냄·적은 날)는 파일 값을 이어 쓴다. 알린 내용이 바뀌었으면 안내는 다시 안 보낸 것으로 */
+const keepMarks = (old: IAttend[], a: IAttend): IAttend => {
+  const o = old.filter((x) => x.key === a.key)[0];
+  return o ? { ...a, got: o.got, told: sameSpan(o, a) ? o.told : 0, at: o.at } : a;
+};
 /** 한 서류에 든 건들을 함께 넣는다. 고치면서 뺀 건은 기록에서도 뺀다 */
 export function putAttendAll(l: IAttend[], set: IAttend[]): IAttend[] {
   const g = set[0].group;
   const keep = g ? l.filter((x) => x.group !== g || set.some((s) => s.key === x.key)) : l;
-  return set.reduce(putAttend, keep);
+  return set.map((s) => keepMarks(l, s)).reduce(putAttend, keep);
 }
 export const newAttendKey = (now: Date = new Date()): string => `${now.getTime().toString(36)}${Math.floor(Math.random() * 46656).toString(36).padStart(3, '0')}`;
 

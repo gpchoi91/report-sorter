@@ -1515,9 +1515,9 @@ export class TrainingStore {
   /**
    * 제목이 바뀌면 연수증 폴더 이름과 이미 낸 파일 이름도 바꾼다('_옛 제목' → '_새 제목').
    * folder = 바뀐 폴더 주소(연수에 다시 적을 것), folderFailed = 폴더 이름을 못 바꿈, failed = 못 바꾼 파일 수.
-   * 제출 기록의 파일 이름도 새 이름으로 고친다.
+   * 제출 기록의 파일 이름도 새 이름으로 고친다. me = 지금 고치는 분 메일.
    */
-  public async renameCerts(t: ITraining, oldTitle: string): Promise<{ failed: number; folderFailed: boolean; listFailed?: boolean; folder?: { folderUrl: string; folderPath: string } }> {
+  public async renameCerts(t: ITraining, oldTitle: string, me?: string): Promise<{ failed: number; folderFailed: boolean; listFailed?: boolean; folder?: { folderUrl: string; folderPath: string } }> {
     if (!t.folderId) return { failed: 0, folderFailed: false };
     let failed = 0;
     let folderFailed = false;
@@ -1558,6 +1558,8 @@ export class TrainingStore {
         if (!it || !sub || !sub.files.some((f) => renamed[f.id])) return;
         // 기록을 고치면 제출 시각이 바뀌어 '확인 완료'가 '제출'로 떨어진다 → 그 판정 파일을 뒤에 다시 써서 그대로 둔다
         const before = st ? statusOf(st, m.email) : 'submitted';
+        // 판정을 받은 내 제출은 기록을 고치지 않는다: 판정 파일을 내가 다시 쓰면 본인 확인이 되어 인정되지 않는다(R4D-3). 파일은 번호로 열리므로 옛 이름이 보일 뿐이다
+        if (me && lower(m.email) === lower(me) && (before === 'ok' || before === 'redo')) return;
         const wrote = await this.putJsonIfSame(it, rel, { ...sub, files: sub.files.map((f) => (renamed[f.id] ? { ...f, name: renamed[f.id] } : f)) }).catch(() => false);
         if (!wrote || (before !== 'ok' && before !== 'redo')) return;
         const markRel = `${dir}/${before === 'ok' ? OK_PREFIX : REDO_PREFIX}${m.email}.json`;

@@ -371,15 +371,18 @@ export function rosterSwitchedTo(history: RosterHistory, year: number): boolean 
 
 /**
  * 명단 학년도를 알려 주는 표시(사진 2회차 Q4): 앱에서 '학생 명단'을 바꾼 마지막 학년도(histLast)와
- * 수강 시트 학년도 칸(fileYear, 수강만 바꾼 기록과 같은 학년도면 빼고). 둘 다 없으면 rosterYearOf의 학년도는 달로 짐작한 것이다
+ * 수강 시트 학년도 칸(fileYear, 수강만 바꾼 기록과 같은 학년도면 빼고). 둘 다 없으면 rosterYearOf의 학년도는 달로 짐작한 것이다.
+ * now(지금 학년도): 수강만 바꾼 기록이 있어도 그 학년도가 이미 지난 학년도면 빼지 않는다. '학생' 시트는 그보다 새것일 수 없다
+ * (새것이면 '학생 명단'을 바꾼 기록이 있음). 전입생 수강만 앱에서 올린 학교도 3월에 지난 학년도 명단으로 알게(R2F-1)
  */
-export function rosterYearMarks(history: RosterHistory, fileYear?: number): { histLast?: number; fileYear?: number } {
+export function rosterYearMarks(history: RosterHistory, fileYear?: number, now?: number): { histLast?: number; fileYear?: number } {
   const live = liveHistory(history);
   const done = live.filter((h) => (h.parts || []).indexOf('학생 명단') >= 0);
   const histLast = done.length ? Math.max(...done.map((h) => h.year)) : undefined;
   let fy = typeof fileYear === 'number' && isFinite(fileYear) ? fileYear : undefined;
   // 수강 시트만 새 학년도로 바꾼 기록이 있으면 그 학년도는 '학생' 시트 학년도가 아니다
-  if (fy !== undefined && (histLast === undefined || histLast < fy) && live.some((h) => h.year === fy && (h.parts || []).indexOf('수업(수강)') >= 0)) fy = undefined;
+  const past = fy !== undefined && now !== undefined && fy < now;
+  if (fy !== undefined && !past && (histLast === undefined || histLast < fy) && live.some((h) => h.year === fy && (h.parts || []).indexOf('수업(수강)') >= 0)) fy = undefined;
   return { ...(histLast !== undefined ? { histLast } : {}), ...(fy !== undefined ? { fileYear: fy } : {}) };
 }
 
@@ -393,15 +396,19 @@ export function rosterYearMarks(history: RosterHistory, fileYear?: number): { hi
  * fileYear: 학생 통합 자료 '수강' 시트의 학년도(파일 자체가 말하는 학년도). 기록이 없을 때(앱 밖에서 처음 만든 파일 등)에도
  * 명단 학년도를 알 수 있게 기록과 함께 본다. 둘 중 늦은 학년도를 쓴다(명단은 앞으로만 바뀜).
  * 파일 학년도로 지난 학년도임을 알면 5월 뒤에도 stale로 둔다(파일이 직접 말하므로).
- * 수강만 바꾼 기록(학생 명단은 안 바꿈)과 같은 학년도면 '학생' 시트 학년도가 아니므로 파일 학년도를 쓰지 않는다
+ * 수강만 바꾼 기록(학생 명단은 안 바꿈)과 같은 학년도면 '학생' 시트 학년도가 아니므로 파일 학년도를 쓰지 않는다(이미 지난 학년도면 씀)
+ * account: '학생' 시트 MS 계정으로 확실히 아는 학년도(accountRosterYear). 있으면 기록·달보다 먼저 따른다: 계정 속 학번이 줄 학번과
+ * 맞으니 시트 학번이 그 학년도의 학번이다(R2F-1: 사진만 이것을 봐서 봉사활동·우리 반·과제와 학년도가 갈렸다)
  */
 export function rosterYearOf(
   history: RosterHistory,
   now: number,
   today: Date = new Date(),
-  fileYear?: number
+  fileYear?: number,
+  account?: number
 ): { year: number; stale?: number; guess?: boolean } {
-  const { histLast, fileYear: fy } = rosterYearMarks(history, fileYear);
+  if (account !== undefined) return account < now ? { year: now, stale: account } : { year: account };
+  const { histLast, fileYear: fy } = rosterYearMarks(history, fileYear, now);
   const m = today.getMonth();
   // 기록도 파일 학년도(수강 시트 학년도 칸)도 없으면 3·4월에는 아직 지난 학년도 명단일 수 있다고 본다(알고 있는 stale과 같게)
   // 이때 stale은 짐작뿐이라 guess를 붙인다(학기 중 센스쿨 계정은 막지 않고 확인만 받음, 검토 8회차 I1)
@@ -415,6 +422,14 @@ export function rosterYearOf(
 /** 지금 '학생' 시트가 담은 학년도(stale이면 지난 학년도) */
 export function rosterSheetYearOf(r: { year: number; stale?: number }): number {
   return r.stale !== undefined ? r.stale : r.year;
+}
+
+/**
+ * 반 기록(봉사활동·자리표·학생 정보·출결)을 읽고 쌓을 학년도: 3월이 됐어도 아직 지난 학년도 명단이면 그 학년도
+ * (지금 명단의 학생·학번과 맞게). 지난 학년도 명단이라는 것이 짐작뿐이면(guess) 지금 학년도로 본다
+ */
+export function rosterRecordYearOf(r: { year: number; stale?: number; guess?: boolean }): number {
+  return r.guess ? r.year : rosterSheetYearOf(r);
 }
 
 /** 반 학생으로 세는가(빠짐·들어올 예정·이름 다른 상세 줄 제외) */
@@ -924,6 +939,8 @@ export interface IClassDuty {
   label: string;
   /** 우리 반 학생 학번 */
   students: string[];
+  /** 그 학생들의 '학번|이름'(이름을 아는 학생만: 전출생의 번호를 새 학생이 이어 써도 가린다) */
+  who?: string[];
 }
 
 export interface IClassTeacher {
@@ -932,11 +949,37 @@ export interface IClassTeacher {
   duties: IClassDuty[];
 }
 
+/** 학생 한 명(학번·이름, 비고의 정식 이름) */
+export interface IWho {
+  id: string;
+  name: string;
+  formalName?: string;
+}
+const whoKey = (s: IWho): string => `${s.id}|${s.name}`;
+
+/**
+ * 수강 명단에서 이 학생의 줄. 학번이 같아도 이름이 다르면(번호가 바뀐 명단을 올리고 수강은 아직 옛 번호, 전출생의 번호를 새 학생이 이어 씀)
+ * 다른 학생의 수업이라 없는 것으로 본다(엉뚱한 선생님께 알림이 가지 않게, R5B-2). 이름이 빈 줄은 학번만으로
+ */
+export function enrolledAs(tt: ITimetable | undefined, s: IWho): ITTStudent | undefined {
+  const st = tt && tt.byId ? tt.byId[s.id] : undefined;
+  return st && (!st.name || sameStudentNames(st, s)) ? st : undefined;
+}
+
+/** 수강 명단에서 찾지 못한 학생인가(그 학년에 수강 자료가 있을 때만. 1학년처럼 수강 자료가 없는 학년은 아님) */
+export function notEnrolled(tt: ITimetable | undefined, s: IWho): boolean {
+  const st = enrolledAs(tt, s);
+  return !!tt && !(st && st.courses.length) && (tt.courses || []).some((c) => c.grade === Number(s.id.charAt(0)) && (c.students || []).length > 0);
+}
+
+/** 동아리 편성 줄이 이 학생 것인가(이름이 빈 줄은 학번만으로) */
+const clubOf = (c: IClubRow, s: IWho): boolean => c.id === s.id && (!c.name || sameStudentName(s, c.name));
+
 /**
  * 우리 반 학생이 듣는 수업의 선생님 + 동아리 지도 선생님(같은 선생님은 한 줄로, 같은 이름 선생님은 괄호까지 같아야 한 분).
- * students = 우리 반 학번(전출 학생도 남기려면 넣는다)
+ * students = 우리 반 학생(전출 학생도 남기려면 넣는다). 학번만 주면 이름은 견주지 않는다(편의 기능 API)
  */
-export function classTeachers(tt: ITimetable | undefined, ids: string[], clubs: IClubRow[] = [], row?: IScheduleRow, teacherNames?: string[]): IClassTeacher[] {
+export function classTeachers(tt: ITimetable | undefined, students: (string | IWho)[], clubs: IClubRow[] = [], row?: IScheduleRow, teacherNames?: string[]): IClassTeacher[] {
   const names: string[] = (teacherNames || []).slice();
   if (tt) tt.courses.forEach((c) => names.push(...splitNameCell(c.teacher || '')));
   clubs.forEach((c) => c.teachers.forEach((t) => names.push(t.name)));
@@ -949,19 +992,22 @@ export function classTeachers(tt: ITimetable | undefined, ids: string[], clubs: 
     if (em && !t.email) t.email = em;
     return t;
   };
-  const addDuty = (t: IClassTeacher, d: Omit<IClassDuty, 'students'>, id: string): void => {
+  const addDuty = (t: IClassTeacher, d: Omit<IClassDuty, 'students'>, w: string | IWho): void => {
     let x = t.duties.find((y) => y.kind === d.kind && y.subject === d.subject && y.label === d.label);
     if (!x) t.duties.push((x = { ...d, students: [] }));
+    const id = typeof w === 'string' ? w : w.id;
     if (x.students.indexOf(id) < 0) x.students.push(id);
+    if (typeof w === 'string') return;
+    x.who = x.who || [];
+    if (x.who.indexOf(whoKey(w)) < 0) x.who.push(whoKey(w));
   };
-  const set: { [id: string]: boolean } = {};
-  ids.forEach((i) => (set[i] = true));
+  const enrolled = (w: string | IWho): ITTStudent | undefined => (typeof w === 'string' ? tt && tt.byId[w] : enrolledAs(tt, w));
   if (tt) {
-    for (const id of ids) {
-      const s = tt.byId[id];
+    for (const w of students) {
+      const s = enrolled(w);
       if (!s) continue;
       for (const c of s.courses) {
-        for (const n of splitNameCell(c.teacher || '')) addDuty(find(n), { kind: 'subject', subject: c.subject, label: c.block === COMMON_BLOCK ? '공통' : courseLabel(c) }, id);
+        for (const n of splitNameCell(c.teacher || '')) addDuty(find(n), { kind: 'subject', subject: c.subject, label: c.block === COMMON_BLOCK ? '공통' : courseLabel(c) }, w);
       }
     }
   }
@@ -979,21 +1025,22 @@ export function classTeachers(tt: ITimetable | undefined, ids: string[], clubs: 
           seen[key] = true;
           const tch = find(n);
           const before = tch.duties.length;
-          for (const id of ids) {
-            const st = tt && tt.byId[id];
+          for (const w of students) {
+            const st = enrolled(w);
             // 수강 명단에 있는 학생은 그 과목을 들을 때만(같은 과목 다른 선생님 수업이면 넣지 않음)
             if (st && st.courses.some((c) => c.subject === p.subject || splitNameCell(c.teacher || '').some((x) => sameName(x, n, hom)))) continue;
-            addDuty(tch, { kind: 'subject', subject: p.subject, label: '반 시간표' }, id);
+            addDuty(tch, { kind: 'subject', subject: p.subject, label: '반 시간표' }, w);
           }
           if (!tch.duties.length && !before) out.splice(out.indexOf(tch), 1);
         }
       }
     }
   }
-  for (const c of clubs) {
-    if (!set[c.id]) continue;
-    for (const t of c.teachers) addDuty(find(t.name, t.email), { kind: 'club', subject: c.club, label: '동아리' }, c.id);
-  }
+  for (const c of clubs)
+    for (const w of students) {
+      if (typeof w === 'string' ? w !== c.id : !clubOf(c, w)) continue;
+      for (const t of c.teachers) addDuty(find(t.name, t.email), { kind: 'club', subject: c.club, label: '동아리' }, w);
+    }
   out.forEach((t) => {
     t.duties.sort((a, b) => (a.kind === b.kind ? a.subject.localeCompare(b.subject, 'ko') : a.kind === 'subject' ? -1 : 1));
     t.duties.forEach((d) => d.students.sort());
@@ -1001,12 +1048,12 @@ export function classTeachers(tt: ITimetable | undefined, ids: string[], clubs: 
   return out.sort((a, b) => a.name.localeCompare(b.name, 'ko'));
 }
 
-/** 학생 한 명의 수업·선생님 + 동아리 */
-export function studentLines(tt: ITimetable | undefined, id: string, clubs: IClubRow[] = []): { kind: 'subject' | 'club'; subject: string; label: string; teacher: string; room?: string; course?: ICourse }[] {
+/** 학생 한 명의 수업·선생님 + 동아리(학번만 주면 이름은 견주지 않는다) */
+export function studentLines(tt: ITimetable | undefined, who: string | IWho, clubs: IClubRow[] = []): { kind: 'subject' | 'club'; subject: string; label: string; teacher: string; room?: string; course?: ICourse }[] {
   const out: { kind: 'subject' | 'club'; subject: string; label: string; teacher: string; room?: string; course?: ICourse }[] = [];
-  const s = tt && tt.byId[id];
+  const s = typeof who === 'string' ? tt && tt.byId[who] : enrolledAs(tt, who);
   if (s) s.courses.forEach((c) => out.push({ kind: 'subject', subject: c.subject, label: c.block === COMMON_BLOCK ? '공통' : courseLabel(c), teacher: c.teacher, room: c.room, course: c }));
-  clubs.filter((c) => c.id === id).forEach((c) => out.push({ kind: 'club', subject: c.club, label: '동아리', teacher: c.teachers.map((t) => t.name).join(', '), ...(c.place ? { room: c.place } : {}) }));
+  clubs.filter((c) => (typeof who === 'string' ? c.id === who : clubOf(c, who))).forEach((c) => out.push({ kind: 'club', subject: c.club, label: '동아리', teacher: c.teachers.map((t) => t.name).join(', '), ...(c.place ? { room: c.place } : {}) }));
   return out;
 }
 
@@ -1153,7 +1200,7 @@ export function weekdaysBetween(from: string, to: string): string[] {
  */
 export function attendRecipients(o: {
   kind: AttendKind;
-  students: { id: string; name: string }[];
+  students: IWho[];
   dates: string[];
   /** 조퇴: 몇 교시부터 */
   from?: number;
@@ -1187,19 +1234,19 @@ export function attendRecipients(o: {
     if (!it.periods.some((x) => x.period === p.period && x.subject === p.subject)) it.periods.push(p);
   };
   for (const s of o.students) {
-    const st = o.tt && o.tt.byId[s.id];
+    const st = enrolledAs(o.tt, s);
     if (isMoveKind(o.kind) && o.classList) {
       const date = o.dates[0] || '';
       const base = { id: s.id, name: s.name, date, kind: o.kind };
       for (const t of o.classList)
-        for (const d of t.duties) if (d.students.indexOf(s.id) >= 0) push(get(t.name, t.email), base, { subject: d.kind === 'club' ? `${d.subject}(동아리)` : d.subject });
+        for (const d of t.duties) if (d.who ? d.who.indexOf(whoKey(s)) >= 0 : d.students.indexOf(s.id) >= 0) push(get(t.name, t.email), base, { subject: d.kind === 'club' ? `${d.subject}(동아리)` : d.subject });
       continue;
     }
     if (isMoveKind(o.kind)) {
       const date = o.dates[0] || '';
       const base = { id: s.id, name: s.name, date, kind: o.kind };
       if (st) st.courses.forEach((c) => splitNameCell(c.teacher || '').forEach((n) => push(get(n), base, { subject: c.subject })));
-      (o.clubs || []).filter((c) => c.id === s.id).forEach((c) => c.teachers.forEach((t) => push(get(t.name, t.email), base, { subject: `${c.club}(동아리)` })));
+      (o.clubs || []).filter((c) => clubOf(c, s)).forEach((c) => c.teachers.forEach((t) => push(get(t.name, t.email), base, { subject: `${c.club}(동아리)` })));
       continue;
     }
     for (const date of o.dates) {

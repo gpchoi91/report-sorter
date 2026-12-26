@@ -31,7 +31,7 @@ import {
   createEvents,
   defaultSchoolYear,
   excelTemplateRows,
-  excelToItems,
+  workbookToItems,
   hasTarget,
   listCalendars,
   loadExisting,
@@ -283,18 +283,17 @@ export function AdminAcademic(props: IProps): React.ReactElement {
       } catch {
         throw new Error('엑셀 파일을 열지 못했습니다. 암호가 걸렸거나 손상된 파일인지 확인해 주세요.');
       }
-      let best: ReturnType<typeof excelToItems> | undefined;
-      wb.eachSheet((ws) => {
-        if (best && best.items.length) return;
-        const r = excelToItems(sheetToRows(ws), year);
-        if (!best || r.items.length > best.items.length || (best.headerRow === undefined && r.headerRow !== undefined)) best = r;
-      });
-      if (!best) throw new Error('엑셀에 시트가 없습니다.');
-      const res = best as ReturnType<typeof excelToItems>;
+      if (!wb.worksheets.length) throw new Error('엑셀에 시트가 없습니다.');
+      const shown = wb.worksheets.filter((ws) => ws.state !== 'hidden' && ws.state !== 'veryHidden');
+      const res = workbookToItems((shown.length ? shown : wb.worksheets).map((ws) => ({ name: ws.name, rows: sheetToRows(ws) })), year);
       setExcelErrors(res.errors);
       if (!res.items.length) throw new Error(res.errors.length && res.headerRow === undefined ? res.errors[0].msg : '엑셀에서 넣을 일정을 찾지 못했습니다. 아래 읽지 못한 줄을 확인해 주세요.');
       await makePlan(res.items, 'excel');
-      if (res.dupes) setLoadMsg({ ok: true, text: `엑셀에 똑같은 줄 ${res.dupes}개가 있어 하나로 쳤습니다.` });
+      const notes = [
+        res.names ? `시트 ${res.names.length}장('${res.names.join("', '")}')의 일정을 함께 읽었습니다.` : '',
+        res.dupes ? `엑셀에 똑같은 줄 ${res.dupes}개가 있어 하나로 쳤습니다.` : ''
+      ].filter((t) => !!t);
+      if (notes.length) setLoadMsg({ ok: true, text: notes.join(' ') });
     } catch (e) {
       setLoadMsg({ ok: false, text: /[가-힣]/.test((e as Error).message || '') && !(e as { status?: number }).status ? (e as Error).message : syncError(e) });
     } finally {
@@ -330,7 +329,7 @@ export function AdminAcademic(props: IProps): React.ReactElement {
   // ---- 넣기
   const [run, setRun] = React.useState<{ done: number; total: number; label: string } | undefined>();
   const stopRef = React.useRef(false);
-  useLeaveGuard(!!run);
+  useLeaveGuard(!!run || logFixBusy || findBusy);
 
   const pickedRows = plan ? plan.rows.filter((r) => picked[r.key]) : [];
 
@@ -574,6 +573,7 @@ export function AdminAcademic(props: IProps): React.ReactElement {
                 placeholder="학사력 계정 메일 주소"
                 ariaLabel="학사력 계정 메일 주소"
                 value={mail}
+                disabled={findBusy}
                 onChange={(_, v) => {
                   setMail(v || '');
                   setCals(undefined);

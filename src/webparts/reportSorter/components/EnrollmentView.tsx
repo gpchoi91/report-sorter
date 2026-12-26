@@ -15,6 +15,8 @@ import {
   TextField
 } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
+import { useStay } from './useStay';
+import { PagedRows } from './Pager';
 import {
   DEFAULT_CONFIG,
   EnrollShow,
@@ -30,6 +32,7 @@ import {
 import { audit } from '../services/audit';
 import { ManagerPicker } from './ManagerPicker';
 import { Graph, friendlyError, isStatus, silentScopes } from '../services/graph';
+import { CHANNEL_CUT_MSG, chatFailText, mayHaveArrived, maybeAskText } from '../services/limits';
 import { shortName } from '../services/classify';
 import { sameStudentName } from '../services/studentName';
 import { enrollNotifyHtml, notifyTargets } from '../services/enrollAccounts';
@@ -77,7 +80,8 @@ import { FeatureIntro, FeaturePivot, Guide, useFirstTab, FeatureTitle } from './
 import { useConfirm } from './Confirm';
 import { isoDate } from '../services/dates';
 import { ITeacher, loadTeacherList, teacherSource } from '../services/teachers';
-import { IEnrollRecipient, enrollChatHtml, enrollRecipients, enrollSendConfirm, enrollSharedShown } from '../services/enrollNotify';
+import { notEnrolled } from '../services/myClass';
+import { IEnrollDone, IEnrollRecipient, enrollChatHtml, enrollRecipients, enrollSendConfirm, enrollSharedShown, patchDone, sentKeyOf, unsentOf } from '../services/enrollNotify';
 import { HOMONYM_GUIDE, HOMONYM_SHARED_MSG, HOMONYM_TAG, appHomonyms, homonymLinks, sameName } from '../services/names';
 import { ExternalLink } from './ExternalLink';
 
@@ -134,7 +138,9 @@ export function EnrollmentView(props: IProps): React.ReactElement {
   const firstTab = useFirstTab('enrollment', { input: manager }) as Tab;
   const [tab, setTab] = React.useState<Tab>(firstTab);
   const [editing, setEditing] = React.useState<IEnrollRow | undefined>();
-  const [pending, setPending] = React.useState<IEnrollEntry[]>([]);
+  const [pending, setPending] = React.useState<IEnrollDone[]>([]);
+  /** 이미 1:1로 보낸 학생 줄과 받는 분(학생을 더 기록하거나 탭을 옮겨도 같은 안내가 두 번 가지 않게, R2H-5) */
+  const [chatSent, setChatSent] = React.useState<{ [k: string]: boolean }>({});
   const [mgrEdit, setMgrEdit] = React.useState(false);
   const [handover, setHandover] = React.useState<string | undefined>();
   const [chEdit, setChEdit] = React.useState(false);
@@ -176,6 +182,7 @@ export function EnrollmentView(props: IProps): React.ReactElement {
     setRows(b.rows.slice());
     setEditing(undefined);
     setPending([]);
+    setChatSent({});
   };
 
   const refreshRows = (): void => setRows(store.book ? store.book.rows.slice() : []);
@@ -193,7 +200,9 @@ export function EnrollmentView(props: IProps): React.ReactElement {
     }
   };
   // 기록했지만 아직 채널에 알리지 않은 학생이 있으면 창을 닫거나 새로 고칠 때 한 번 묻는다(목록은 이 창에만 있다)
-  useLeaveGuard(pending.length > 0);
+  useLeaveGuard(pending.length > 0 && 'dirty', 'enrollTop', '기록했지만 아직 채널에 알리지 않은 학생이 있습니다. 나가면 이 목록이 사라집니다(엑셀 기록은 그대로). 그래도 나갈까요?');
+  // 새로 읽어도 알릴 학생 목록은 남는다
+  const [stay, stayEl] = useStay(['enrollTop']);
 
   return (
     <div>
@@ -274,7 +283,7 @@ export function EnrollmentView(props: IProps): React.ReactElement {
       )}
       {book && (
         <>
-          <FeaturePivot feature="enrollment" selected={tab} onSelect={(k) => setTab(k as Tab)} show={{ input: manager }} icons={{ view: 'BulletedList', input: 'EditNote' }} />
+          <FeaturePivot feature="enrollment" selected={tab} onSelect={(k) => setTab(k as Tab)} keeps={['enrollTop']} show={{ input: manager }} icons={{ view: 'BulletedList', input: 'EditNote' }} />
           <div className={styles.lookupBody}>
             {tab === 'view' && (
               <StatusTab
@@ -282,7 +291,7 @@ export function EnrollmentView(props: IProps): React.ReactElement {
                 rows={hidden.length ? rows.map((r) => maskEnrollRow(r, hidden)) : rows}
                 hidden={hidden}
                 manager={manager}
-                onReload={load}
+                onReload={() => stay(load)}
                 onEdit={(r) => {
                   setEditing(r);
                   setTab('input');
@@ -300,6 +309,8 @@ export function EnrollmentView(props: IProps): React.ReactElement {
                 setEditing={setEditing}
                 pending={pending}
                 setPending={setPending}
+                chatSent={chatSent}
+                setChatSent={setChatSent}
                 channel={channel}
                 admin={admin}
                 onChanged={refreshRows}
@@ -340,6 +351,7 @@ export function EnrollmentView(props: IProps): React.ReactElement {
         />
       )}
       {confirmEl}
+      {stayEl}
     </div>
   );
 }
@@ -357,6 +369,7 @@ function PrivacyBox(props: { settings: IAppSettings; onSave: (p: IEnrollPrivacy)
   const [birth, setBirth] = React.useState<EnrollShow>(cur.birth);
   const [reason, setReason] = React.useState<EnrollShow>(cur.reason);
   const [busy, setBusy] = React.useState(false);
+  useLeaveGuard(busy, 'enrollTop');
   const [err, setErr] = React.useState<string | undefined>();
   const changed = birth !== cur.birth || reason !== cur.reason;
   const save = async (): Promise<void> => {
@@ -421,6 +434,7 @@ function StatusTab(props: {
   const [q, setQ] = React.useState('');
   const [neis, setNeis] = React.useState('전체');
   const [busy, setBusy] = React.useState<number | undefined>();
+  useLeaveGuard(busy !== undefined, 'enrollTop');
 
   const count = (ks: string[]): number => rows.filter((r) => ks.indexOf(r.kind) >= 0).length;
   const classes = Array.from(new Set(rows.map((r) => (parseId(r.id) ? parseId(r.id)!.cls : 0)).filter((c) => c > 0))).sort((a, b) => a - b);
@@ -482,83 +496,87 @@ function StatusTab(props: {
         <DefaultButton text="🔄 새로 읽기" onClick={props.onReload} styles={{ root: { alignSelf: 'flex-end' } }} />
       </div>
       {props.hidden.length > 0 && <p className={styles.muted}>🔒 {hiddenFieldsNote(props.hidden)}</p>}
-      <div className={styles.tableWrap}>
-        <table className={styles.table}>
-          <thead>
-            <tr>
-              <th>구분</th>
-              <th>학번</th>
-              <th>성명</th>
-              {showBirth && <th>생년월일</th>}
-              <th className={styles.enrSchool}>전</th>
-              <th className={styles.enrSchool}>현</th>
-              <th>{FIELD_LABEL.outDate}</th>
-              <th>{FIELD_LABEL.inDate}</th>
-              {showReason && <th>세부사유</th>}
-              <th>나이스</th>
-              <th>담임교사</th>
-              {props.manager && <th />}
-            </tr>
-          </thead>
-          <tbody>
-            {shown.map((r) => (
-              <tr key={r.row} className={missingFields(r).length ? styles.bad : ''}>
-                <td>
-                  <span className={`${styles.roleTag} ${IN_KINDS.indexOf(r.kind) >= 0 ? styles.roleChanged : OUT_KINDS.indexOf(r.kind) >= 0 ? styles.roleOriginal : ''}`}>
-                    {r.kind || '구분 없음'}
-                  </span>
-                </td>
-                <td title={classLabel(r.id)}>{r.id}</td>
-                <td>
-                  <b>{r.name}</b>
-                </td>
-                {showBirth && <td className={styles.enrDate}>{dotDate(r.birth)}</td>}
-                <td className={styles.enrSchool}>{r.from}</td>
-                <td className={styles.enrSchool}>{r.to}</td>
-                <td className={styles.enrDate}>{dotDate(r.outDate)}</td>
-                <td className={styles.enrDate}>{dotDate(r.inDate)}</td>
-                {showReason && <td>{r.reason}</td>}
-                <td>
-                  {props.manager ? (
-                    <button
-                      type="button"
-                      className={styles.enBtn}
-                      disabled={busy === r.row}
-                      title="눌러서 완료 표시 바꾸기"
-                      onClick={async () => {
-                        setBusy(r.row);
-                        await props.onNeis(r);
-                        setBusy(undefined);
-                      }}
-                    >
-                      {busy === r.row ? '…' : r.neis ? '✅ 완료' : '□ 미처리'}
-                    </button>
-                  ) : r.neis ? (
-                    '✅ ' + r.neis
-                  ) : (
-                    ''
-                  )}
-                </td>
-                <td>{r.teacher}</td>
-                {props.manager && (
-                  <td>
-                    <button type="button" className={styles.enBtn} title="이 줄 고치기" onClick={() => props.onEdit(r)}>
-                      ✏️
-                    </button>
-                  </td>
+      <PagedRows rows={shown} label="학적변동 쪽 번호" reset={[kind, grade, cls, q, neis].join('|')}>
+        {(rows) => (
+          <div className={styles.tableWrap}>
+            <table className={styles.table}>
+              <thead>
+                <tr>
+                  <th>구분</th>
+                  <th>학번</th>
+                  <th>성명</th>
+                  {showBirth && <th>생년월일</th>}
+                  <th className={styles.enrSchool}>전</th>
+                  <th className={styles.enrSchool}>현</th>
+                  <th>{FIELD_LABEL.outDate}</th>
+                  <th>{FIELD_LABEL.inDate}</th>
+                  {showReason && <th>세부사유</th>}
+                  <th>나이스</th>
+                  <th>담임교사</th>
+                  {props.manager && <th />}
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((r) => (
+                  <tr key={r.row} className={missingFields(r).length ? styles.bad : ''}>
+                    <td>
+                      <span className={`${styles.roleTag} ${IN_KINDS.indexOf(r.kind) >= 0 ? styles.roleChanged : OUT_KINDS.indexOf(r.kind) >= 0 ? styles.roleOriginal : ''}`}>
+                        {r.kind || '구분 없음'}
+                      </span>
+                    </td>
+                    <td title={classLabel(r.id)}>{r.id}</td>
+                    <td>
+                      <b>{r.name}</b>
+                    </td>
+                    {showBirth && <td className={styles.enrDate}>{dotDate(r.birth)}</td>}
+                    <td className={styles.enrSchool}>{r.from}</td>
+                    <td className={styles.enrSchool}>{r.to}</td>
+                    <td className={styles.enrDate}>{dotDate(r.outDate)}</td>
+                    <td className={styles.enrDate}>{dotDate(r.inDate)}</td>
+                    {showReason && <td>{r.reason}</td>}
+                    <td>
+                      {props.manager ? (
+                        <button
+                          type="button"
+                          className={styles.enBtn}
+                          disabled={busy === r.row}
+                          title="눌러서 완료 표시 바꾸기"
+                          onClick={async () => {
+                            setBusy(r.row);
+                            await props.onNeis(r);
+                            setBusy(undefined);
+                          }}
+                        >
+                          {busy === r.row ? '…' : r.neis ? '✅ 완료' : '□ 미처리'}
+                        </button>
+                      ) : r.neis ? (
+                        '✅ ' + r.neis
+                      ) : (
+                        ''
+                      )}
+                    </td>
+                    <td>{r.teacher}</td>
+                    {props.manager && (
+                      <td>
+                        <button type="button" className={styles.enBtn} title="이 줄 고치기" onClick={() => props.onEdit(r)}>
+                          ✏️
+                        </button>
+                      </td>
+                    )}
+                  </tr>
+                ))}
+                {!shown.length && (
+                  <tr>
+                    <td colSpan={colCount} className={styles.muted}>
+                      조건에 맞는 학생이 없습니다.
+                    </td>
+                  </tr>
                 )}
-              </tr>
-            ))}
-            {!shown.length && (
-              <tr>
-                <td colSpan={colCount} className={styles.muted}>
-                  조건에 맞는 학생이 없습니다.
-                </td>
-              </tr>
-            )}
-          </tbody>
-        </table>
-      </div>
+              </tbody>
+            </table>
+          </div>
+        )}
+      </PagedRows>
       {props.manager && <p className={styles.muted}>분홍 줄은 엑셀 기준 필수 항목이 빠진 줄입니다.</p>}
 
       {book.tables.map((t) => (
@@ -612,8 +630,10 @@ function InputTab(
     store: EnrollmentStore;
     editing?: IEnrollRow;
     setEditing: (r: IEnrollRow | undefined) => void;
-    pending: IEnrollEntry[];
-    setPending: (p: IEnrollEntry[]) => void;
+    pending: IEnrollDone[];
+    setPending: (p: IEnrollDone[]) => void;
+    chatSent: { [k: string]: boolean };
+    setChatSent: (m: { [k: string]: boolean }) => void;
     channel?: IChannelRef;
     admin: boolean;
     onChanged: () => void;
@@ -634,6 +654,8 @@ function InputTab(
   const headDate = React.useRef(koDate(new Date()));
   const [head, setHead] = React.useState(() => (savedHead ? savedHead.replace(/\{날짜\}/g, headDate.current) : defaultHead()));
   const [extra, setExtra] = React.useState('');
+  /** 1:1 알림의 덧붙일 말. 고른 학생이 바뀌면 아래 칸을 새로 만들므로 여기서 들고 있다 */
+  const [chatExtra, setChatExtra] = React.useState('');
   const [image, setImage] = React.useState<(IBannerImage & { dataUrl: string; name: string }) | undefined>();
   const [postMsg, setPostMsg] = React.useState<{ type: MessageBarType; text: string } | undefined>();
   const [imgOver, setImgOver] = React.useState(false);
@@ -665,12 +687,18 @@ function InputTab(
   const [subject, setSubject] = React.useState(`학적변동 안내 (${koDate(new Date())})`);
   const [posting, setPosting] = React.useState(false);
   /** 방금 채널에 알린 학생(채널 알림 뒤에도 1:1 알림을 보낼 수 있게) */
-  const [posted, setPosted] = React.useState<IEnrollEntry[]>([]);
+  const [posted, setPosted] = React.useState<IEnrollDone[]>([]);
+  // 적던 학생(고치는 중이면 고친 것이 있을 때만)이나 덧붙일 말이 있으면 떠나기 전에 묻는다
+  const typed = editing ? !sameEntry(editing, e) : [e.id, e.name, e.birth, e.reason].some((v) => !!v.trim());
+  useLeaveGuard(saving || checking || posting ? 'busy' : (typed || !!extra.trim() || !!chatExtra.trim()) && 'dirty');
   const [picked, setPicked] = React.useState<boolean[]>([]);
   const [sheetPick, setSheetPick] = React.useState(book.sheet);
   const [switching, setSwitching] = React.useState(false);
   const [sheetMsg, setSheetMsg] = React.useState<{ type: MessageBarType; text: string } | undefined>();
-  React.useEffect(() => setSheetPick(book.sheet), [book.sheet]);
+  React.useEffect(() => {
+    setSheetPick(book.sheet);
+    setPosted([]);
+  }, [book.sheet]);
 
   const doSwitch = async (): Promise<void> => {
     if (sheetPick === book.sheet) return;
@@ -810,16 +838,25 @@ function InputTab(
     if (!to.length) return undefined;
     const html = enrollNotifyHtml(x, featureLink(props.appLink, 'm365:enroll'));
     let ok = 0;
+    let cut = false;
     for (const mail of to) {
       try {
         const u = await graph.call<{ id: string }>('GET', `/users/${encodeURIComponent(mail)}?$select=id`);
         await graph.sendOneOnOne(data.me.id, u.id, html);
         ok++;
-      } catch {
+      } catch (e) {
         /* 다음 분께 */
+        cut = cut || mayHaveArrived(e);
       }
     }
-    return ok ? `📨 계정 담당자 ${ok}분께 학생 계정 할 일을 알렸습니다.` : '⚠️ 계정 담당자에게 알림을 보내지 못했습니다(관리센터 처음 화면에는 그대로 뜹니다).';
+    return ok ? `📨 계정 담당자 ${ok}분께 학생 계정 할 일을 알렸습니다.` : cut ? '⚠️ 계정 담당자에게 알림이 갔는지 알 수 없습니다(관리센터 처음 화면에는 그대로 뜹니다).' : '⚠️ 계정 담당자에게 알림을 보내지 못했습니다(관리센터 처음 화면에는 그대로 뜹니다).';
+  };
+
+  /** 엑셀의 줄을 고치거나(x) 지웠으면(없음) '이번에 기록한 학생'과 처음 화면 할 일도 맞춘다(R2H-1) */
+  const rowChanged = (row: number, x?: IEnrollEntry): void => {
+    props.setPending(patchDone(pending, row, x));
+    setPosted((l) => patchDone(l, row, x));
+    clearEnrollTodoCache();
   };
 
   const doSave = async (): Promise<void> => {
@@ -834,13 +871,14 @@ function InputTab(
         await store.update(editing, e);
         // 감사 기록에는 학번·이름을 남기지 않는다(감사 파일을 보는 사람이 넓을 수 있음, E-32): 엑셀 행 번호만
         audit('enrollment', '학적변동 고침', 1, `${editing.row}행`);
+        rowChanged(editing.row, { ...e });
         done(`${editing.row}행을 고쳤습니다.`);
       } else {
         const row = await store.add(e);
         setCheckRow(store.isUnverified(row) ? row : undefined);
         audit('enrollment', `학적변동 입력(${e.kind})`, 1, `${row}행`);
         clearEnrollTodoCache();
-        props.setPending([...pending, { ...e }]);
+        props.setPending([...pending, { ...e, row }]);
         done(`${e.name} 학생(${e.kind})을 엑셀 ${row}행에 기록했습니다.`);
         // M365 간편 관리센터 담당자(없으면 관리자)에게 계정 할 일을 1:1 채팅으로 알린다(1.89.0). 실패해도 기록은 그대로
         notifyAccountTodo({ ...e })
@@ -924,6 +962,7 @@ function InputTab(
     try {
       await store.update(editing, undefined);
       audit('enrollment', '학적변동 지움', 1, `${editing.row}행`);
+      rowChanged(editing.row);
       done(`${editing.row}행을 지웠습니다.`);
       props.onChanged();
       reset();
@@ -965,6 +1004,8 @@ function InputTab(
       if (r === 'plain' && !subject.trim()) text.plain = `${where} 채널에 올렸습니다.`;
       setPostMsg({ type: MessageBarType.success, text: text[r] });
       setPosted(chosen);
+      // 다음 학생 알림에 따라가지 않게 비운다(올리는 사이 고친 말은 남긴다)
+      setExtra((x) => (x === extra ? '' : x));
       props.setPending(pending.filter((_, i) => picked[i] === false));
       // 머리말을 바꿨으면 날짜 부분을 {날짜}로 바꿔 저장해 다음에도 쓴다
       const tmpl = head.split(headDate.current).join('{날짜}');
@@ -981,7 +1022,8 @@ function InputTab(
           ? ' 앱 권한(ChannelMessage.Send)은 있습니다. 이 팀의 구성원인지, 채널이 관리(모더레이션) 중이거나 소유자만 글을 쓸 수 있게 되어 있지 않은지 확인해 주세요.'
           : ` 로그인 토큰에 채널 글쓰기 권한(ChannelMessage.Send)이 없습니다. Entra 앱에 이 위임 권한을 추가하고 관리자 동의를 누른 뒤, 앱을 완전히 닫았다 다시 열어 주세요.${scp.length ? ` (지금 권한: ${scp.join(', ')})` : ''}`;
       }
-      setPostMsg({ type: MessageBarType.error, text: `채널에 올리지 못했습니다.${isStatus(err, 404) ? '' : ` ${friendlyError(err)}`}${hint}` });
+      // 응답만 끊겼으면 이미 올라갔을 수 있다: 채널을 보고 없을 때만 다시(R3G-1)
+      setPostMsg(mayHaveArrived(err) ? { type: MessageBarType.warning, text: CHANNEL_CUT_MSG } : { type: MessageBarType.error, text: `채널에 올리지 못했습니다.${isStatus(err, 404) ? '' : ` ${friendlyError(err)}`}${hint}` });
     }
     setPosting(false);
   };
@@ -1020,6 +1062,8 @@ function InputTab(
           <div className={styles.panelTitle}>
             <span className={styles.badge}>1</span> {editing ? `${editing.row}행 고치기` : '학생 입력'}
           </div>
+          {/* 저장이 끝나면 칸을 비우므로, 저장하는 동안 다음 학생을 적다 사라지지 않게 잠근다(R4B-3) */}
+          <fieldset disabled={saving} aria-busy={saving || undefined} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
           <div className={styles.segment} style={{ marginBottom: 10 }}>
             {KINDS.map((k) => (
               <button key={k} type="button" className={e.kind === k ? styles.segOn : ''} onClick={() => setKind(k)}>
@@ -1079,6 +1123,7 @@ function InputTab(
               <input type="checkbox" checked={!!e.neis} onChange={(ev) => set({ neis: ev.target.checked ? '완료' : '' })} /> 나이스 처리 완료
             </label>
           </div>
+          </fieldset>
           {(miss.length > 0 || dup.length > 0) && (e.id || e.name) && (
             <p className={styles.muted} style={{ margin: '8px 0 0' }}>
               {miss.length > 0 && <>⚠️ 엑셀 기준 빠진 항목: {miss.map((f) => FIELD_LABEL[f]).join(', ')}. </>}
@@ -1214,7 +1259,7 @@ function InputTab(
             />
           </div>
           {(chosen.length > 0 || posted.length > 0) && (
-            <EnrollChatNotify key={(chosen.length ? chosen : posted).map((x) => x.id).join(',')} {...props} entries={chosen.length ? chosen : posted} />
+            <EnrollChatNotify key={(chosen.length ? chosen : posted).map((x) => x.id).join(',')} {...props} entries={chosen.length ? chosen : posted} extra={chatExtra} setExtra={setChatExtra} />
           )}
         </div>
       </div>
@@ -1224,16 +1269,14 @@ function InputTab(
 
 // ---------------------------------------------------------------- 담임·교과 선생님께 1:1 알림
 
-function EnrollChatNotify(props: IProps & { entries: IEnrollEntry[] }): React.ReactElement {
-  const { data, graph, config, entries } = props;
+function EnrollChatNotify(props: IProps & { entries: IEnrollDone[]; chatSent: { [k: string]: boolean }; setChatSent: (m: { [k: string]: boolean }) => void; extra: string; setExtra: React.Dispatch<React.SetStateAction<string>> }): React.ReactElement {
+  const { data, graph, config, entries, extra, setExtra } = props;
   const [open, setOpen] = React.useState(false);
   const [teachers, setTeachers] = React.useState<ITeacher[] | undefined>();
   const [off, setOff] = React.useState<{ [k: string]: boolean }>({});
-  const [extra, setExtra] = React.useState('');
   const [sending, setSending] = React.useState(false);
+  useLeaveGuard(sending);
   const [result, setResult] = React.useState<{ type: MessageBarType; text: string } | undefined>();
-  /** 이미 보낸 분(다시 눌러도 같은 분께 두 번 가지 않게) */
-  const [sent, setSent] = React.useState<{ [k: string]: boolean }>({});
   const myName = shortName(data.me.displayName);
   const myMail = (data.me.mail || data.me.userPrincipalName || '').toLowerCase();
   React.useEffect(() => {
@@ -1243,6 +1286,8 @@ function EnrollChatNotify(props: IProps & { entries: IEnrollEntry[] }): React.Re
       .catch(() => setTeachers([]));
   }, [open]);
   const list = enrollRecipients(entries, data.homerooms, data.timetable, homonymLinks(data.settings), teachers && teachers.length ? teachers : undefined);
+  /** 수강 명단에서 (학번·이름으로) 찾지 못해 교과 선생님을 모르는 학생(새로 들어온 학생은 담임만 받는 것이 보통이라 뺀다) */
+  const noCourse = entries.filter((e) => IN_KINDS.indexOf(e.kind) < 0 && notEnrolled(data.timetable, e)).map((e) => e.name);
   const hom = appHomonyms(data);
   /** 이름(·이메일)으로 학교 계정 찾기: 이메일이 있으면 그것, 없으면 이름이 한 분만 맞을 때(같은 이름 선생님인데 누구인지 모르면 찾지 않음) */
   const resolve = (r: IEnrollRecipient): ITeacher | undefined => {
@@ -1255,19 +1300,36 @@ function EnrollChatNotify(props: IProps & { entries: IEnrollEntry[] }): React.Re
     return same.length === 1 ? same[0] : undefined;
   };
   const k = (r: IEnrollRecipient): string => (r.email || r.name).toLowerCase();
+  /** 이미 보낸 학생 줄(다시 눌러도, 학생을 더 기록해도 같은 안내가 두 번 가지 않게) */
+  const whoOf = (r: IEnrollRecipient): string => {
+    const t = resolve(r);
+    return t ? t.email : r.email || r.name;
+  };
+  const left = (r: IEnrollRecipient): IEnrollRecipient | undefined => unsentOf(r, props.chatSent, whoOf(r));
   const [ask, askEl] = useConfirm();
+  /** 응답이 끊겨 이미 받았을 수 있는 학생 줄(다시 보내기 전에 묻는다, R3G-1). '보냄'과 같은 목록에 '?'를 앞에 붙여 적어, 화면을 옮겼다 와도 남는다 */
+  const maybeKey = (e: IEnrollEntry, mail: string): string => `?${sentKeyOf(e, mail)}`;
+  const isMaybe = (r: IEnrollRecipient): boolean => {
+    const l = left(r);
+    return !!l && l.items.some((x) => props.chatSent[maybeKey(x.entry, whoOf(r))]);
+  };
   const send = async (): Promise<void> => {
     // 같은 이름 선생님께 함께 가는 줄이 있으면 보내기 전에 알린다(C3)
-    const q = enrollSendConfirm(list.filter((r) => !off[k(r)] && !sent[k(r)] && !!resolve(r)));
+    const going = list.filter((r) => !off[k(r)] && !!left(r) && !!resolve(r));
+    const q = enrollSendConfirm(going);
     if (q && !(await ask(q, '보내기'))) return;
+    const unsure = going.filter(isMaybe).map((r) => r.name);
+    if (unsure.length && !(await ask(maybeAskText(unsure), '그래도 보내기'))) return;
     setSending(true);
     setResult(undefined);
     let ok = 0;
     let self = false;
+    let cut = false;
     const failed: string[] = [];
-    const nowSent = { ...sent };
-    for (const r of list) {
-      if (off[k(r)] || nowSent[k(r)]) continue;
+    const nowSent = { ...props.chatSent };
+    for (const all of list) {
+      const r = left(all);
+      if (off[k(all)] || !r) continue;
       const t = resolve(r);
       if (!t) {
         failed.push(`${r.name}(${r.unknown ? '같은 이름 선생님, 누구인지 모름' : '계정 못 찾음'})`);
@@ -1280,16 +1342,22 @@ function EnrollChatNotify(props: IProps & { entries: IEnrollEntry[] }): React.Re
       try {
         await graph.sendOneOnOne(data.me.id, t.id, enrollChatHtml(r, { appName: props.appName, appLink: featureLink(props.appLink, 'enrollment'), byName: myName, extra }));
         ok++;
-        nowSent[k(r)] = true;
+        r.items.forEach((x) => (nowSent[sentKeyOf(x.entry, t.email)] = true));
       } catch (e) {
-        failed.push(`${r.name}(${friendlyError(e)})`);
+        failed.push(`${r.name}(${chatFailText(e)})`);
+        if (mayHaveArrived(e)) {
+          cut = true;
+          r.items.forEach((x) => (nowSent[maybeKey(x.entry, t.email)] = true));
+        }
       }
     }
-    setSent(nowSent);
+    props.setChatSent(nowSent);
+    // 모두 갔으면 비운다(다음 학생 알림에 따라가지 않게)
+    if (ok && !failed.length) setExtra((x) => (x === extra ? '' : x));
     audit('enrollment', '담임·교과 선생님께 알림', ok, `학적변동 ${entries.length}건(${Array.from(new Set(entries.map((e) => e.kind))).join(', ')})`);
     setResult(
       failed.length
-        ? { type: MessageBarType.warning, text: `${ok}분께 보냈습니다. 보내지 못한 분: ${failed.join(', ')}` }
+        ? { type: MessageBarType.warning, text: `${ok}분께 보냈습니다. 보내지 못한 분: ${failed.join(', ')}${cut ? '. 이미 갔을 수 있는 분은 Teams 채팅에서 확인해, 받았으면 체크를 빼고 다시 보내 주세요.' : ''}` }
         : ok
           ? { type: MessageBarType.success, text: `${ok}분께 1:1 채팅으로 보냈습니다.` }
           : { type: MessageBarType.info, text: self ? '보낼 분이 없습니다(받는 분이 본인뿐입니다).' : '보낼 분이 없습니다.' }
@@ -1317,11 +1385,11 @@ function EnrollChatNotify(props: IProps & { entries: IEnrollEntry[] }): React.Re
               {list.map((r) => {
                 const t = resolve(r);
                 return (
-                  <label key={k(r)} className={styles.enCheck} style={{ flexWrap: 'wrap' }} title={r.items.map((x) => `${x.entry.name}: ${x.why}`).join('\n')}>
+                  <label key={k(r)} className={styles.enCheck} style={{ flexWrap: 'wrap' }} title={(left(r) || r).items.map((x) => `${x.entry.name}: ${x.why}`).join('\n')}>
                     <input
                       type="checkbox"
-                      checked={!off[k(r)] && !!t && !sent[k(r)]}
-                      disabled={!t || !!sent[k(r)]}
+                      checked={!off[k(r)] && !!t && !!left(r)}
+                      disabled={!t || !left(r)}
                       onChange={(ev) => setOff({ ...off, [k(r)]: !ev.target.checked })}
                     />
                     {r.name} <span className={styles.muted}>· {Array.from(new Set(r.items.map((x) => (x.why === '담임' ? '담임' : '교과')))).join('·')}</span>
@@ -1338,11 +1406,16 @@ function EnrollChatNotify(props: IProps & { entries: IEnrollEntry[] }): React.Re
                       </>
                     )}
                     {!t && <span className={styles.muted}> ({r.unknown ? '같은 이름 선생님, 누구인지 모름' : '계정 못 찾음'})</span>}
-                    {sent[k(r)] && <span className={styles.muted}> ✓ 보냄</span>}
+                    {!left(r) && <span className={styles.muted}> ✓ 보냄</span>}
                   </label>
                 );
               })}
             </div>
+          )}
+          {teachers && noCourse.length > 0 && (
+            <p className={styles.muted} style={{ margin: '6px 0 0' }}>
+              수강 명단에서 {noCourse.join(', ')} 학생을 찾지 못해(번호나 이름이 다름) 교과 선생님은 넣지 않았습니다. 필요하면 따로 알려 주세요.
+            </p>
           )}
           {teachers && list.some(enrollSharedShown) && (
             <p className={styles.muted} style={{ margin: '6px 0 0' }}>
@@ -1362,7 +1435,7 @@ function EnrollChatNotify(props: IProps & { entries: IEnrollEntry[] }): React.Re
           )}
           <div className={styles.composeSend} style={{ marginTop: 8 }}>
             {askEl}
-            <PrimaryButton text={sending ? '보내는 중...' : '👥 1:1 채팅 보내기'} disabled={sending || !teachers || !list.some((r) => !off[k(r)] && !sent[k(r)] && !!resolve(r))} onClick={send} />
+            <PrimaryButton text={sending ? '보내는 중...' : '👥 1:1 채팅 보내기'} disabled={sending || !teachers || !list.some((r) => !off[k(r)] && !!left(r) && !!resolve(r))} onClick={send} />
           </div>
         </>
       )}
@@ -1386,6 +1459,7 @@ export function ChannelPicker(props: {
   const [channelId, setChannelId] = React.useState(props.initial ? props.initial.channelId : '');
   const [err, setErr] = React.useState<string | undefined>();
   const [saving, setSaving] = React.useState(false);
+  useLeaveGuard(saving);
 
   React.useEffect(() => {
     listMyTeams(props.graph)
@@ -1393,11 +1467,16 @@ export function ChannelPicker(props: {
       .catch((e) => setErr(`팀 목록을 읽지 못했습니다: ${friendlyError(e)}`));
   }, [props.graph]);
   React.useEffect(() => {
+    // 팀을 바로 다시 고르면 늦게 온 앞 팀의 채널은 버린다(앞 팀 채널이 새 팀 채널로 저장되지 않게)
+    let live = true;
     setChannels(undefined);
-    if (!teamId) return;
+    if (!teamId) return undefined;
     listChannels(props.graph, teamId)
-      .then(setChannels)
-      .catch((e) => setErr(`채널 목록을 읽지 못했습니다: ${friendlyError(e)}`));
+      .then((l) => live && setChannels(l))
+      .catch((e) => live && setErr(`채널 목록을 읽지 못했습니다: ${friendlyError(e)}`));
+    return () => {
+      live = false;
+    };
   }, [props.graph, teamId]);
 
   const team = teams && teams.find((t) => t.id === teamId);
@@ -1406,7 +1485,7 @@ export function ChannelPicker(props: {
   return (
     <Dialog
       hidden={false}
-      onDismiss={props.onDismiss}
+      onDismiss={() => !saving && props.onDismiss()}
       dialogContentProps={{ type: DialogType.normal, title: '알림 채널 정하기', subText: props.subText || '학적변동 알림을 올릴 Teams 팀과 채널을 고릅니다. 입력 담당 선생님이 그 팀의 구성원이어야 글을 올릴 수 있습니다.' }}
       modalProps={{ isBlocking: true, className: styles.reqDialog }}
       minWidth={360}
@@ -1447,11 +1526,12 @@ export function ChannelPicker(props: {
               await props.onSave({ teamId: team.id, teamName: team.displayName, channelId: ch.id, channelName: ch.displayName });
             } catch (e) {
               setErr(`저장하지 못했습니다: ${friendlyError(e)}`);
+            } finally {
               setSaving(false);
             }
           }}
         />
-        <DefaultButton text="취소" onClick={props.onDismiss} />
+        <DefaultButton text="취소" disabled={saving} onClick={props.onDismiss} />
       </DialogFooter>
     </Dialog>
   );

@@ -153,6 +153,24 @@ export function pushRun(h: ISaHistory | undefined, run: ISaRun): ISaHistory {
   return { runs: all.filter((r) => real.indexOf(r) >= 0 || test.indexOf(r) >= 0) };
 }
 
+/**
+ * 새 계정을 만들며 넣기로 한 라이선스를 넣지 못했을 수 있는 계정 주소(소문자): 라이선스만 실패했거나, 만들다가 창이 닫힌 실행의 계정.
+ * 실제로 라이선스가 없는지는 미리 보기(buildPlan)가 지금 계정을 보고 정한다
+ */
+export function unlicensedUpns(h: ISaHistory | undefined): string[] {
+  const out: string[] = [];
+  (h ? h.runs : [])
+    .filter((r) => !r.test && !r.rolledBackAt)
+    .forEach((r) =>
+      r.items.forEach((x) => {
+        if (x.kind !== 'create' || x.status === 'rolledBack' || !(x.licAdd ? x.licAdd.length : r.skuId)) return;
+        const upn = lower(x.after && x.after.upn);
+        if ((r.status === 'running' || x.status !== 'done' || x.warn) && upn && out.indexOf(upn) < 0) out.push(upn);
+      })
+    );
+  return out;
+}
+
 /** 실행 전에 만들 항목 목록(바꾸기 전 값 포함) */
 export function itemsOf(plan: ISaPlan): ISaItem[] {
   const items: ISaItem[] = [];

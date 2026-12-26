@@ -91,9 +91,9 @@ describe('J2 실행기: 새 학년도 명단으로 바꾸기 전에는 학생 �
     expect(ps.indexOf('$sheet = Enroll-Sheet $ef $year')).toBeGreaterThan(ps.indexOf('waitOldRoster = $true'));
   });
   it('버전 24(10회차 K1 뒤 9회차 정식 이름), 실행 프로그램은 24(권한 명단 판 사슬, 대체 경로 좁히기, 5회차 파일 없음·당번 보호값, 6회차 확인 전 폴더 권한은 더하기만, 7회차 상속 중 폴더 기다림)', () => {
-    expect(GRAPH_RUNBOOK_VERSION).toBe(27);
+    expect(GRAPH_RUNBOOK_VERSION).toBe(28);
     expect(ROSTER_RUNBOOK_VERSION).toBe(24);
-    expect(ps).toContain('RS_RUNBOOK_VERSION=27');
+    expect(ps).toContain('RS_RUNBOOK_VERSION=28');
   });
   it('결과·예전 기록을 한국어로 보인다', () => {
     expect(ROSTER_OLD_TEXT).toBe("새 학년도 명단으로 바꾸기 전이라 학생 명단을 맞추지 않았습니다. ⚙️ 관리 › 새 학년도·학생 자료 › '🗓️ 새 학년도 한 번에 바꾸기'에서 명단을 바꾸면 다음 실행부터 맞춥니다.");

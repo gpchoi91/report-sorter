@@ -1,6 +1,7 @@
 import { IHomeroom } from './classify';
 import { IEnrollEntry, classLabel, dotDate, parseId, rowDate } from './enrollment';
 import { ITimetable, courseLabel } from './timetable';
+import { enrolledAs } from './myClass';
 import { IAccount, IHomonymLink, homonymBases, homonymEmail, homonymSentNote, nameBase, nameKey, sameName, sharedEmails, splitNameCell } from './names';
 
 /** 학적변동을 1:1 채팅으로 알릴 선생님 한 분 */
@@ -13,6 +14,24 @@ export interface IEnrollRecipient {
   unknown?: boolean;
   /** 기본 이름만 적힌 교과 칸이라 같은 이름 선생님께 함께 보냄(받는 분 수·계정을 못 찾은 분 수): 메시지 끝에 한 줄 */
   shared?: { sent: number; missing: number };
+}
+
+/** 이번에 기록한 학생 한 줄(row = 엑셀 행 번호: 그 줄을 고치거나 지우면 같이 바꾼다) */
+export type IEnrollDone = IEnrollEntry & { row?: number };
+
+/** 엑셀의 그 줄을 고쳤으면(e) 이번에 기록한 학생도 새 내용으로, 지웠으면(e 없음) 뺀다(고치기 전 내용으로 알림이 가지 않게, R2H-1) */
+export function patchDone(list: IEnrollDone[], row: number, e?: IEnrollEntry): IEnrollDone[] {
+  if (!list.some((x) => x.row === row)) return list;
+  return e ? list.map((x) => (x.row === row ? { ...e, row } : x)) : list.filter((x) => x.row !== row);
+}
+
+/** 1:1로 보낸 기록의 열쇠: 학생 줄(알림에 적힌 내용까지, 고친 줄은 새 줄로 봄) + 받는 분(찾은 학교 계정 메일, 모르면 이름) */
+export const sentKeyOf = (e: IEnrollDone, who: string): string => [e.row || '', e.kind, e.id, e.name, rowDate(e), who.trim().toLowerCase()].join('|');
+
+/** 받는 분에게서 이미 보낸 학생 줄을 뺀 것(R2H-5: 학생을 더 기록해도 앞에 알린 학생 안내가 다시 가지 않게). 모두 보냈으면 undefined */
+export function unsentOf(r: IEnrollRecipient, sent: { [k: string]: boolean }, who: string): IEnrollRecipient | undefined {
+  const items = r.items.filter((x) => !sent[sentKeyOf(x.entry, who)]);
+  return items.length ? { ...r, items } : undefined;
 }
 
 const keyOf = (name: string, email?: string): string => (email || name).trim().toLowerCase();
@@ -31,7 +50,7 @@ export function enrollRecipients(entries: IEnrollEntry[], homerooms: IHomeroom[]
   const names = homerooms.map((h) => h.teacherName);
   if (tt && tt.courses) tt.courses.forEach((c) => names.push(...splitNameCell(c.teacher || '')));
   for (const e of entries) {
-    const st = tt && tt.byId && tt.byId[e.id];
+    const st = enrolledAs(tt, e);
     if (st) st.courses.forEach((c) => names.push(...splitNameCell(c.teacher || '')));
   }
   const hom = homonymBases(names);
@@ -78,7 +97,8 @@ export function enrollRecipients(entries: IEnrollEntry[], homerooms: IHomeroom[]
       const h = homerooms.find((x) => x.grade === p.grade && x.cls === p.cls);
       if (h && h.teacherName) add(h.teacherName, h.teacherEmail, e, '담임');
     }
-    const s = tt && tt.byId[e.id];
+    // 학번이 같아도 이름이 다르면 다른 학생의 수업이라 쓰지 않는다(R5B-2)
+    const s = enrolledAs(tt, e);
     if (s) {
       for (const c of s.courses) {
         if (!c.teacher) continue;

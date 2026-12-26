@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { Checkbox, DefaultButton, MessageBar, MessageBarType, Spinner, SpinnerSize } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
+import { useLeaveGuard } from './useLeaveGuard';
 import { IAppConfig, IAppData } from '../services/config';
 import { Graph, friendlyError } from '../services/graph';
 import { refreshDigests } from '../services/todayDigest';
@@ -35,6 +36,10 @@ export function RemindQueueView(props: {
   const [readAll, setReadAll] = React.useState(false);
   const [ask, confirmEl] = useConfirm();
 
+  /** 고른 알림을 지우는 중(목록 읽기는 막지 않음) */
+  const [removing, setRemoving] = React.useState(false);
+  useLeaveGuard(removing);
+
   const load = React.useCallback(() => {
     setErr(undefined);
     setBusy('예약된 알림을 읽는 중...');
@@ -61,6 +66,7 @@ export function RemindQueueView(props: {
     );
     if (!ok) return;
     setDone(undefined);
+    setRemoving(true);
     let n = 0;
     /** 그사이 자동 보내기가 보내 지우지 않은 알림(보낸 기록으로 남김, R13C-1) */
     let sentBefore = 0;
@@ -80,6 +86,7 @@ export function RemindQueueView(props: {
         failed.push({ who: t.name, why: 'unread', err: shortCause(e) });
       }
     }
+    setRemoving(false);
     // 오늘 한눈에 아침 채팅을 신청한 분은 지운 알림이 빠지도록 다시 맞춘다
     if (props.data && n) {
       const emails = targets.map((x) => x.email).filter((v, i, a) => v && a.indexOf(v) === i);

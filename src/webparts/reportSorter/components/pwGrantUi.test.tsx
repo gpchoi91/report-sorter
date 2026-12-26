@@ -25,9 +25,12 @@ import { setAppEnv } from '../services/env';
 import * as gate from '../services/pwGrant';
 import { initAudit, stopAudit } from '../services/audit';
 import { IPwGrant, IPwNotice, PW_GRANT_FILE, PW_NOTICE_FILE, dayStart, nowSec } from '../services/pwGrant';
+import * as store from '../services/pwGrantStore';
 import { PW_RESULT_FILE } from '../services/pwGrantStore';
 import { AdminPwGrants } from './AdminPwGrants';
 import { LookupPassword, useMyPwGrants } from './LookupPassword';
+import { MyClassPassword } from './MyClassPassword';
+import { IMyClassCtx } from './MyClassView';
 
 const g0 = globalThis as unknown as { TextEncoder?: unknown; TextDecoder?: unknown; IS_REACT_ACT_ENVIRONMENT?: boolean };
 if (!g0.TextEncoder) g0.TextEncoder = TE;
@@ -221,6 +224,8 @@ describe('관리자 화면', () => {
     await until(() => /윤겨울 선생님1학년/.test(text()), '바뀜');
     expect(grants(fake).map((g) => [g.id, g.teachers[0].name])).toEqual([[id, '윤겨울']]);
     await click('예약 취소');
+    // 물음 창의 닫는 단추는 '취소'가 아니라 '닫기'(R3I-7)
+    expect(all('.ms-Dialog-main button').map((b) => b.textContent).filter((t) => !!t)).toEqual(['예약 취소', '닫기']);
     await act(async () => (all('.ms-Dialog-main button, [role="dialog"] button, [role="alertdialog"] button').filter((b) => b.textContent === '예약 취소')[0] as HTMLButtonElement).click());
     await until(() => /예약 취소함/.test(text()), '취소');
     expect(grants(fake)[0].ended).toBeGreaterThan(0);
@@ -278,6 +283,65 @@ describe('관리자 화면', () => {
     expect(btn('+ 새로 권한 주기').disabled).toBe(true);
     await act(async () => (document.querySelector('input[type="checkbox"]') as HTMLInputElement).click());
     expect(btn('+ 새로 권한 주기').disabled).toBe(false);
+  });
+  it('R3F-1 적는 사이 목록이 바뀌어 저장이 막혀도 취소로 목록에 돌아가 살펴볼 수 있음', async () => {
+    await show();
+    await make();
+    if (/한 시간도/.test(text())) await click('이틀');
+    fake.put(GRANT, { schemaVersion: 1, grants: [] }, 'other@school.kr');
+    await click('🔑 권한 주기');
+    await until(() => /권한 목록을 먼저 살펴봐야/.test(text()), '막힘');
+    expect(btn('🔑 권한 주기').disabled).toBe(true);
+    await click('취소');
+    expect(text()).toContain('목록을 살펴봤습니다');
+  });
+  it('PWG-1 학생 명단을 못 읽었으면 고치기는 꺼지고 거두기만 됨', async () => {
+    const now = nowSec();
+    fake.put(GRANT, { v: 1, grants: [{ id: 'abcdef1234', teachers: [{ name: '한여름', email: 'tch1@school.kr' }], classes: ['1-1'], from: now - 300, until: now + 90000, by: '관리', byMail: 'adm@school.kr', at: '' }], students: {} });
+    await act(async () => root.render(<AdminPwGrants graph={fake.graph()} data={{ ...dataOf('adm@school.kr', '관리'), students: [], rosterError: '잠겨 있음' }} config={config} appName="앱" />));
+    await wait();
+    expect([btn('기간 바꾸기').disabled, btn('+ 새로 권한 주기').disabled, btn('지금 거두기').disabled]).toEqual([true, true, false]);
+  });
+  it('PWG-6 실행기가 안 끝나 권한이 갔는지 모르면 선생님께 채팅을 보내지 않음', async () => {
+    const spy = jest.spyOn(store, 'giveGrant').mockResolvedValue({ ok: true, saved: true, unsure: true, text: '저장했습니다.' });
+    try {
+      await show();
+      await make();
+      if (/한 시간도/.test(text())) await click('이틀');
+      await click('🔑 권한 주기');
+      await until(() => /직접 알려 주세요/.test(text()), '안내');
+      expect(fake.chats).toEqual([]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+  it("R2F-5 '수업·분반 조회'가 닫혀 있으면 알리고, 권한은 주되 채팅은 보내지 않음", async () => {
+    setAppEnv('production');
+    const spy = jest.spyOn(store, 'giveGrant').mockResolvedValue({ ok: true, saved: true, text: '1분께 권한을 줬습니다.' });
+    const showWith = async (mode: string): Promise<void> => {
+      const d = dataOf('adm@school.kr', '관리');
+      const settings = { ...d.settings, features: { lookup: { mode } } } as unknown as IAppData['settings'];
+      await act(async () => root.render(<AdminPwGrants key={mode} graph={fake.graph()} data={{ ...d, settings }} config={config} appName="앱" />));
+      await wait();
+    };
+    const give = async (): Promise<void> => {
+      await make();
+      if (/한 시간도/.test(text())) await click('이틀');
+      await click('🔑 권한 주기');
+      await until(() => /권한을 줬습니다/.test(text()), '줌');
+    };
+    try {
+      await showWith('admin');
+      expect(text()).toContain("'수업·분반 조회'가 닫혀 있어 권한을 받은 선생님이 비밀번호를 바꿀 수 없습니다");
+      await give();
+      expect(fake.chats).toEqual([]);
+      await showWith('all');
+      expect(text()).not.toContain('닫혀 있어');
+      await give();
+      expect(fake.chats.length).toBe(1);
+    } finally {
+      spy.mockRestore();
+    }
   });
   it('읽지 못하면 빈 목록처럼 보이지 않음', async () => {
     fake.failRead = true;
@@ -403,4 +467,24 @@ describe('선생님 화면', () => {
       jest.restoreAllMocks();
     }
   });
+});
+
+it('PWG-7 우리 반: 이름으로 찾은 계정의 학생은 고를 수 없고 까닭이 보임', async () => {
+  const list = [
+    { id: '10101', num: 1, name: '강가온', email: '26_10101@school.kr' },
+    { id: '10102', num: 2, name: '강나래', email: '26_10102@school.kr', acctFound: true },
+    { id: '10103', num: 3, name: '강다솜' }
+  ];
+  const ctx = { graph: fake.graph(), hr: { grade: 1, cls: 1 }, students: list, acctNote: (s: { email?: string }) => (s.email ? '' : 'MS 계정 없음') } as unknown as IMyClassCtx;
+  await act(async () => root.render(<MyClassPassword ctx={ctx} />));
+  await wait();
+  const box = (t: string): [boolean, string] => {
+    const l = all('label').filter((x) => (x.textContent || '').indexOf(t) >= 0)[0];
+    return [(document.getElementById(l.getAttribute('for')!) as HTMLInputElement).disabled, (l.textContent || '').replace(/^[^0-9]*/, '')];
+  };
+  expect([box('강가온'), box('강나래'), box('강다솜')]).toEqual([
+    [false, '1번 강가온'],
+    [true, '2번 강나래 (명단에 계정 없음)'],
+    [true, '3번 강다솜 (MS 계정 없음)']
+  ]);
 });

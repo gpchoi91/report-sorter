@@ -1,5 +1,5 @@
 import { AttendDoc, DOC_NAME, FORM_WHATS, IAttend, SICK_HOWS, SICK_PROOFS, byDate, docOf, missedPeriods, whatObj, whatsOf } from './attend';
-import { ISealImage, SEAL_FILE, SEAL_IN_CELL, base64Bytes, putPic, sealManifest, sealPic } from './hwpxSeal';
+import { ISealImage, SEAL_FILE, base64Bytes, putPic, sealAnchors, sealCell, sealManifest, sealPic } from './hwpxSeal';
 import { HWPX_TYPE } from './volunteerRegister';
 import { loadJSZip } from './zip';
 
@@ -131,11 +131,6 @@ function fillPage(form: string, l: IAttend[], o: IDocInfo, n: number): string {
   });
   const rowsHeight = (from: number, to: number): number => sum(Array.from({ length: to - from + 1 }, (_, i) => more[from + i] || 0));
   const teacher = SIGN[doc](o.teacher);
-  const sign = (p: string, size: number): string => {
-    hit++;
-    const q = setPara(p, teacher);
-    return o.seal ? putPic(q, sealPic(o.seal, { text: teacher, size, n, align: 'CENTER', max: doc === 'sick' ? SEAL_IN_CELL : undefined })) : q;
-  };
   let xml = formYear(form.replace(/<hp:linesegarray>[\s\S]*?<\/hp:linesegarray>/g, ''), a.from);
   // 제목의 □
   kinds.forEach((w) => {
@@ -180,14 +175,21 @@ function fillPage(form: string, l: IAttend[], o: IDocInfo, n: number): string {
         hit++;
         return check(tc, SICK_HOWS, a.hows, a.howText);
       }
-      return r === 8 && c === 1 ? tc.replace(/<hp:p [\s\S]*?<\/hp:p>/, (p) => sign(p, 1100)) : tc;
+      if (r !== 8 || c !== 1) return tc;
+      hit++;
+      const signed = setCell(tc, teacher);
+      return o.seal ? sealCell(signed, o.seal, { text: teacher, size: 1100, gap: 1.6, n, align: 'CENTER' }) : signed;
     });
   });
   // 표 아래 줄들
   const end = xml.lastIndexOf('</hp:tbl>');
   let tail = xml.slice(end).replace(/\d{4}년\s+월\s+일\s*(?=<\/hp:t>)/, () => (hit++, long(a.wrote || last)));
   if (doc === 'sick') tail = tail.replace(/학 {2}생 :\s*\(인\)/, () => (hit++, `학  생 :    ${esc(a.name)}     (인)`));
-  else tail = tail.replace(/<hp:p (?:(?!<hp:p )[\s\S])*?담임 :(?:(?!<hp:p )[\s\S])*?<\/hp:p>/, (p) => sign(p, 1200));
+  else tail = tail.replace(/<hp:p (?:(?!<hp:p )[\s\S])*?담임 :(?:(?!<hp:p )[\s\S])*?<\/hp:p>/, (p) => {
+      hit++;
+      const q = setPara(p, teacher);
+      return o.seal ? putPic(q, sealPic(o.seal, { text: teacher, size: 1200, n, align: 'CENTER' })) : q;
+    });
   let head = xml.slice(0, end);
   if (doc === 'sick') head = head.replace('(결석 · 지각 · 조퇴 · 결과)을(를)', () => (hit++, whatObj(l)));
   // 종류마다 제목·종류 칸 1씩, 인적사항 4, 기간 4, 사유·서류 2, 날짜 1, 담임 1 (질병은 확인 일시·방법, 학생 이름, 본문 글이 더 있음)
@@ -228,9 +230,13 @@ async function repack(base64: string, name: string, body: (xml: string) => strin
   const names = Object.keys(form.files).filter((f) => !form.files[f].dir);
   // mimetype은 압축하지 않은 첫 항목이어야 한글이 연다
   names.sort((p, q) => (p === 'mimetype' ? -1 : q === 'mimetype' ? 1 : 0));
+  const HEAD = 'Contents/header.xml';
+  const BODY = 'Contents/section0.xml';
+  const filled = sealAnchors(await form.files[HEAD].async('string'), body(await form.files[BODY].async('string')));
   for (const f of names) {
     let data: string | Uint8Array = await form.files[f].async('uint8array');
-    if (f === 'Contents/section0.xml') data = body(await form.files[f].async('string'));
+    if (f === BODY) data = filled.xml;
+    else if (f === HEAD) data = filled.header;
     else if (f === 'Preview/PrvText.txt') data = name;
     else if (f === 'Contents/content.hpf' && seal) data = sealManifest(await form.files[f].async('string'));
     out.file(f, data, { compression: f === 'mimetype' ? 'STORE' : 'DEFLATE', createFolders: false });

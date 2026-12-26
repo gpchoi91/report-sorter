@@ -1,11 +1,11 @@
 import * as React from 'react';
 import css from './TtMake.module.scss';
 import { DAYS } from '../services/schedule';
-import { ITtDraft, ITtFixed, blocksOf, fixedAt, gradesOf, rangeText, slotKey, slotName, slotOf, slotsText, teachersOf } from '../services/ttMake';
+import { ITtDraft, ITtFixed, blocksOf, fixedAt, gradesOf, rangeText, shrinkLoss, slotKey, slotName, slotOf, slotsText, teachersOf, withClasses, withPeriods } from '../services/ttMake';
 import { BlockBadge } from './LookupView';
 import { Num, Pick, Switch, TtChange, Week } from './TtParts';
 
-export function TtRules(props: { draft: ITtDraft; change: TtChange }): React.ReactElement {
+export function TtRules(props: { draft: ITtDraft; change: TtChange; ask: (message: string, okText?: string) => Promise<boolean> }): React.ReactElement {
   const { draft, change } = props;
   const teachers = React.useMemo(() => teachersOf(draft), [draft]);
   const [t, setT] = React.useState(Object.keys(draft.no).filter((x) => draft.no[x].length && teachers.indexOf(x) >= 0)[0] || teachers[0] || '');
@@ -20,6 +20,12 @@ export function TtRules(props: { draft: ITtDraft; change: TtChange }): React.Rea
   const subs = React.useMemo(() => draft.jobs.map((j) => j.sub).filter((x, i, l) => !!x && l.indexOf(x) === i).sort((a, b) => a.localeCompare(b, 'ko')), [draft.jobs]);
   const putFix = (i: number, f: ITtFixed | undefined): void => change((d) => ({ ...d, fixed: f ? d.fixed.map((x, k) => (k === i ? f : x)) : d.fixed.filter((_, k) => k !== i) }));
   const putRoom = (i: number, r: ITtDraft['rooms'][number] | undefined): void => change((d) => ({ ...d, rooms: r ? d.rooms.map((x, k) => (k === i ? r : x)) : d.rooms.filter((_, k) => k !== i) }));
+  /** 교시 수·반 수 바꾸기: 줄여서 함께 지워지는 것이 있으면 먼저 묻는다 */
+  const resize = async (what: string, fn: (d: ITtDraft) => ITtDraft): Promise<void> => {
+    const loss = shrinkLoss(draft, fn(draft));
+    if (loss && !(await props.ask(`${what} 줄이면 ${loss}도 함께 지워집니다. 다시 늘려도 돌아오지 않습니다. 줄일까요?`, '줄이기'))) return;
+    change(fn);
+  };
   const off = Object.keys(draft.no).filter((x) => draft.no[x].length && teachers.indexOf(x) >= 0).sort((a, b) => a.localeCompare(b, 'ko'));
 
   return (
@@ -237,7 +243,7 @@ export function TtRules(props: { draft: ITtDraft; change: TtChange }): React.Rea
           <div className={css.row}>
             {DAYS.map((x, q) => (
               <span key={x} className={css.line} style={{ gap: 5 }}>
-                {x} <Num label={`${x}요일 교시 수`} value={draft.periods[q]} min={0} max={8} onChange={(n) => change((d) => withPeriods(d, q, n))} />
+                {x} <Num label={`${x}요일 교시 수`} value={draft.periods[q]} min={0} max={8} onChange={(n) => void resize(`${x}요일을 ${n}교시로`, (d) => withPeriods(d, q, n))} />
               </span>
             ))}
           </div>
@@ -248,7 +254,7 @@ export function TtRules(props: { draft: ITtDraft; change: TtChange }): React.Rea
           <div className={css.row}>
             {[1, 2, 3].map((g) => (
               <span key={g} className={css.line} style={{ gap: 5 }}>
-                {g}학년 <Num label={`${g}학년 반 수`} value={draft.classes[g] || 0} min={0} max={20} onChange={(n) => change((d) => ({ ...d, classes: { ...d.classes, [g]: n }, jobs: d.jobs.map((j) => (j.g === g ? { ...j, cls: j.cls.filter((c) => c <= n) } : j)) }))} /> 반
+                {g}학년 <Num label={`${g}학년 반 수`} value={draft.classes[g] || 0} min={0} max={20} onChange={(n) => void resize(`${g}학년을 ${n}개 반으로`, (d) => withClasses(d, g, n))} /> 반
               </span>
             ))}
           </div>
@@ -256,12 +262,4 @@ export function TtRules(props: { draft: ITtDraft; change: TtChange }): React.Rea
       </div>
     </div>
   );
-}
-
-/** 교시 수를 줄이면 없어진 칸의 못 하는 시간·정해진 수업도 뺀다 */
-export function withPeriods(d: ITtDraft, q: number, n: number): ITtDraft {
-  const ok = (s: string): boolean => slotOf(s).d !== q || slotOf(s).p <= n;
-  const no: ITtDraft['no'] = {};
-  Object.keys(d.no).forEach((t) => (no[t] = d.no[t].filter(ok)));
-  return { ...d, periods: d.periods.map((x, i) => (i === q ? n : x)), no, fixed: d.fixed.filter((f) => ok(slotKey(f.day, f.period))) };
 }

@@ -1,5 +1,19 @@
 import * as React from 'react';
 import styles from './ReportSorter.module.scss';
+import { useConfirm } from './Confirm';
+import { askDirty } from './useLeaveGuard';
+
+/** 글을 적는 창의 닫기: 적던 글이 있으면(dirty) 버릴지 먼저 묻는다. [닫기 함수(Sheet의 onClose와 '닫기' 단추에), 확인창] */
+export function useSheetClose(dirty: boolean, onClose: () => void): [() => void, React.ReactElement] {
+  const [ask, el] = useConfirm();
+  const close = (): void => {
+    if (!dirty) return onClose();
+    askDirty(ask)
+      .then((ok) => ok && onClose())
+      .catch(() => undefined);
+  };
+  return [close, el];
+}
 
 /**
  * 앱 안에 그리는 대화 창(모임 예약·투표 만들기).

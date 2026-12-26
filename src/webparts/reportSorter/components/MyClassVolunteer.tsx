@@ -2,6 +2,7 @@ import * as React from 'react';
 import { Link, MessageBar, MessageBarType, Spinner, SpinnerSize } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { friendlyError } from '../services/graph';
+import { CHAT_CUT_MSG, chatFailText, mayHaveArrived } from '../services/limits';
 import { audit } from '../services/audit';
 import { saveBlob, safeFileName } from '../services/download';
 import { IStudent, classKey, shortName } from '../services/classify';
@@ -42,11 +43,11 @@ import { useVolunteer, IVolCtx } from './useVolunteer';
 import { IVolDone, VolDoneBar, VolunteerForm } from './VolunteerForm';
 import { ExternalLink } from './ExternalLink';
 import { copyText, useConfirm } from './Confirm';
-import { askStay } from './useLeaveGuard';
+import { askStay, useLeaveGuard } from './useLeaveGuard';
 import { SealBox, useSeal } from './Seal';
 import { mySealFor } from '../services/sealStore';
 import { attendOpen } from '../services/attend';
-import { Sheet } from './Sheet';
+import { Sheet, useSheetClose } from './Sheet';
 import type { IMyClassCtx } from './MyClassView';
 
 const ORDER: VolState[] = ['todo', 'doing', 'done'];
@@ -219,11 +220,13 @@ interface IPart {
 function Acts({ p, only, orphans, onDone }: { p: IPart; only?: VolState; orphans: ReturnType<typeof orphanPuts>; onDone: (r: IVolDone | undefined) => void }): React.ReactElement {
   const [open, setOpen] = React.useState<string | undefined>();
   const [busy, setBusy] = React.useState(false);
+  useLeaveGuard(busy, 'volActs');
   const [err, setErr] = React.useState<string | undefined>();
   const { v, cls, roster } = p;
   const [ask, askEl] = useConfirm();
   const pickOpen = async (id: string): Promise<void> => {
-    if (await askStay(ask)) setOpen(open === id ? undefined : id);
+    // 넣음 표시를 적는 중이어도 이 화면의 결과는 남는다
+    if (await askStay(ask, undefined, ['volActs'])) setOpen(open === id ? undefined : id);
   };
   /** 넣음 표시를 바꾸고, 반 폴더 엑셀의 '넣은 날'도 뒤이어 고친다 */
   const change = async (fn: (put: IClassVol['put']) => IClassVol['put'], what: string, count: number, name: string): Promise<boolean> => {
@@ -360,6 +363,7 @@ function ActCard({ c, p, open, busy, onOpen, change, onDone, size }: { c: IClass
             own={p.cls}
             people={p.people}
             base={vol}
+            cert
             vols={p.vols}
             onCancel={() => setEdit(false)}
             onDone={(r) => {
@@ -375,7 +379,7 @@ function ActCard({ c, p, open, busy, onOpen, change, onDone, size }: { c: IClass
           <Neis c={c} p={p} busy={busy} change={change} />
           <div className={styles.volFoot}>
             {(vol.certs || []).map((x) => (
-              <ExternalLink key={x.url} href={x.url} className={styles.pillBtn}>
+              <ExternalLink key={x.url} href={x.url} className={styles.pillBtn} style={{ whiteSpace: 'normal', flex: '0 1 auto', minWidth: 0, overflowWrap: 'anywhere' }}>
                 📎 확인서 · {x.name}
               </ExternalLink>
             ))}
@@ -583,6 +587,7 @@ function Differ({ vol, v, cls }: { vol: IVol; v: IVolCtx; cls: string }): React.
   const [open, setOpen] = React.useState(false);
   const [text, setText] = React.useState('');
   const [busy, setBusy] = React.useState(false);
+  useLeaveGuard(busy);
   const [msg, setMsg] = React.useState<{ ok: boolean; t: string } | undefined>();
   const send = async (): Promise<void> => {
     setBusy(true);
@@ -594,7 +599,7 @@ function Differ({ vol, v, cls }: { vol: IVol; v: IVolCtx; cls: string }): React.
       setOpen(false);
       setText('');
     } catch (e) {
-      setMsg({ ok: false, t: `보내지 못했습니다. ${friendlyError(e)}` });
+      setMsg({ ok: false, t: mayHaveArrived(e) ? CHAT_CUT_MSG : `보내지 못했습니다. ${chatFailText(e)}` });
     } finally {
       setBusy(false);
     }
@@ -634,7 +639,9 @@ function Students({ p, only }: { p: IPart; only?: VolState }): React.ReactElemen
     const put = !!(cv.put[c.vol.id] || {})[id] && !c.changed.some((x) => x.s.id === id);
     return { h: hoursOf(c.vol, s), put, todo: !!c.vol.fixedAt && !put };
   };
-  if (!views.length) return <p className={styles.muted}>아직 기록된 봉사활동이 없습니다.</p>;
+  /** 확정된 시간 합계: 위에서 고른 활동과 상관없이 모두 더한다 */
+  const sumOf = (id: string): number => p.views.reduce((a, c) => a + ((c.vol.fixedAt && (cellOf(c, id) || {}).h) || 0), 0);
+  if (!views.length) return <p className={styles.muted}>{only ? '여기에 해당하는 활동이 없습니다.' : '아직 기록된 봉사활동이 없습니다.'}</p>;
   return (
     <>
       {/* 우리 반 보고서 표와 같은 방식: 칸을 좁히지 않고 옆으로 밀어 본다. 번호·이름은 왼쪽에 붙어 있음 */}
@@ -654,10 +661,8 @@ function Students({ p, only }: { p: IPart; only?: VolState }): React.ReactElemen
           </thead>
           <tbody>
             {roster.map((r) => {
-              let sum = 0;
               const td = (c: IClassVolView): React.ReactElement => {
                 const x = cellOf(c, r.id);
-                if (x && c.vol.fixedAt) sum += x.h || 0;
                 return (
                   <td key={c.vol.id} className={x && x.todo ? styles.volTodoCell : undefined}>
                     {!x ? <span className={styles.muted}>–</span> : !c.vol.fixedAt ? <span className={styles.muted}>{okHours(x.h) ? `${x.h} 예정` : '미정'}</span> : `${x.put ? '✅ ' : ''}${x.h}`}
@@ -666,7 +671,6 @@ function Students({ p, only }: { p: IPart; only?: VolState }): React.ReactElemen
               };
               const cells = acts.map(td);
               const mine = singles.map((c) => ({ c, x: cellOf(c, r.id) })).filter((y) => y.x);
-              mine.forEach((y) => y.c.vol.fixedAt && (sum += y.x!.h || 0));
               return (
                 <tr key={r.id}>
                   <td className={styles.sticky}>
@@ -679,7 +683,7 @@ function Students({ p, only }: { p: IPart; only?: VolState }): React.ReactElemen
                     </td>
                   )}
                   <td>
-                    <b>{sum}시간</b>
+                    <b>{sumOf(r.id)}시간</b>
                   </td>
                 </tr>
               );
@@ -688,7 +692,7 @@ function Students({ p, only }: { p: IPart; only?: VolState }): React.ReactElemen
         </table>
       </div>
       <p className={styles.muted}>
-        <span className={styles.volTodoCell}>&nbsp;노랑&nbsp;</span> 나이스에 넣을 차례 · ✅ 나이스에 넣음 · ‘예정’과 ‘미정’은 합계에 넣지 않습니다. 고치거나 지우는 것은 ‘활동별’에서 합니다.
+        <span className={styles.volTodoCell}>&nbsp;노랑&nbsp;</span> 나이스에 넣을 차례 · ✅ 나이스에 넣음 · ‘예정’과 ‘미정’은 합계에 넣지 않습니다. {only && '‘확정된 시간’은 여기에 보이지 않는 활동까지 모두 더한 것입니다. '}고치거나 지우는 것은 ‘활동별’에서 합니다.
       </p>
     </>
   );
@@ -701,6 +705,7 @@ function SingleSheet({ p, onClose, onDone }: { p: IPart; onClose: () => void; on
   const [h, setH] = React.useState('');
   const [already, setAlready] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
+  useLeaveGuard(busy);
   const [err, setErr] = React.useState<string | undefined>();
   const set = (o: Partial<IVol>): void => setD((x) => ({ ...x, ...o }));
   const miss = missingOf({ ...d, name: d.name || d.what });
@@ -723,14 +728,15 @@ function SingleSheet({ p, onClose, onDone }: { p: IPart; onClose: () => void; on
       setBusy(false);
     }
   };
+  const [close, closeEl] = useSheetClose(!!(d.name.trim() || d.what.trim() || d.place.trim()), onClose);
   return (
     <Sheet
       title="학생 한 명 봉사 적기"
-      onClose={onClose}
+      onClose={close}
       busy={busy}
       footer={
         <>
-          <button type="button" className={styles.folderBtn} disabled={busy} onClick={onClose}>
+          <button type="button" className={styles.folderBtn} disabled={busy} onClick={close}>
             닫기
           </button>
           <button type="button" className={`${styles.volMain} ${styles.sheetMain}`} disabled={busy || miss.length > 0} onClick={save}>
@@ -812,6 +818,7 @@ function SingleSheet({ p, onClose, onDone }: { p: IPart; onClose: () => void; on
       {h.trim() && !okHours(d.hours) && <p className={styles.badText}>시간은 정수로 적어 주세요(예: 3).</p>}
       {miss.length > 0 && <p className={styles.muted}>저장하려면 채울 칸: {miss.filter((m) => m !== '활동 이름').join(', ')}</p>}
       {err && <p className={styles.badText}>{err}</p>}
+      {closeEl}
     </Sheet>
   );
 }
@@ -934,6 +941,15 @@ function RegisterSheet({ p, ctx, teacher, onClose, onSingle }: { p: IPart; ctx: 
           <b>아직 확정되지 않은 활동 {r.left.length}개는 빠집니다</b>
           <br />
           {r.left.map((x) => `${x.vol.name}(${x.count}명)`).join(', ')}
+        </div>
+      )}
+      {r.gone.length > 0 && (
+        <div className={styles.volNote}>
+          <b>지금 명단과 번호나 이름이 맞지 않는 학생 {r.gone.length}명은 빠집니다</b>
+          <br />
+          {r.gone.map((g) => `${g.num}번 ${g.name}(${g.acts.map((a) => `${a.name} ${a.h || '?'}시간`).join(', ')})`).join(', ')}
+          <br />
+          전출한 학생이면 그대로 두세요. 이름이나 번호만 바뀐 학생이면 ‘활동별’에서 그 활동을 열어 ‘고치기’에서 다시 고르거나, ‘내용이 달라요’로 담당 선생님께 알려 주세요.
         </div>
       )}
       <div className={styles.volNote}>

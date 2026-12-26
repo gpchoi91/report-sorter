@@ -11,6 +11,9 @@ import { featureLink } from '../services/enrollment';
 import { PersonPicker } from './PersonPicker';
 import { useConfirm } from './Confirm';
 import { useLeaveGuard } from './useLeaveGuard';
+import { same } from './follow';
+import { mergeDepts } from '../services/settingsLists';
+import { mergeChanged } from '../services/store';
 import { audit } from '../services/audit';
 import { AppComboBox } from './Combo';
 
@@ -51,7 +54,7 @@ export function DeptSpacesTab(props: IProps): React.ReactElement {
   const [msg, setMsg] = React.useState<{ ok: boolean; text: string }>();
   const [newName, setNewName] = React.useState('');
   const [ask, confirmEl] = useConfirm();
-  useLeaveGuard(dirty);
+  useLeaveGuard(busy ? 'busy' : dirty && 'dirty');
 
   React.useEffect(() => {
     const upn = data.me.userPrincipalName || data.me.mail || '';
@@ -82,6 +85,8 @@ export function DeptSpacesTab(props: IProps): React.ReactElement {
   const accountPeople = (name: string): IPerson[] =>
     (teachers || []).filter((t) => t.dept.trim() === name.trim()).map((t) => ({ name: t.name, email: t.email }));
 
+  const latest = React.useRef({ groups, spaces });
+  latest.current = { groups, spaces };
   const save = async (): Promise<void> => {
     if (!groups) return;
     if (
@@ -120,10 +125,13 @@ export function DeptSpacesTab(props: IProps): React.ReactElement {
     try {
       const r = await saveSettingsAs(graph, data, { ...data.settings, changes, deptGroups: clean, deptSpaces: nextSpaces }, 'deptSpaces', by);
       props.onSettings(r);
-      // 다른 관리자가 그사이 바꾼 것까지 합친 결과로 화면을 맞춘다(다음 저장에서 그 변경을 지우지 않게)
-      setGroups(withDeptIds((r.deptGroups || clean).map((d) => ({ ...d, people: d.people.slice() })), idsByName(r)));
-      setSpaces({ ...(r.deptSpaces || {}) });
-      setDirty(false);
+      // 다른 관리자가 그사이 바꾼 것까지 합친 결과로 화면을 맞춘다(다음 저장에서 그 변경을 지우지 않게).
+      // 저장하는 동안 이어 고친 것은 '저장 전'으로 남긴다(R4B-3)
+      const saved2 = withDeptIds((r.deptGroups || clean).map((d) => ({ ...d, people: d.people.slice() })), idsByName(r));
+      const cur2 = latest.current;
+      setGroups(mergeDepts(cur2.groups || [], groups, saved2));
+      setSpaces(mergeChanged(cur2.spaces, spaces, r.deptSpaces || {}));
+      setDirty(!same(cur2.groups, groups) || !same(cur2.spaces, spaces));
       const on = clean.filter((g) => nextSpaces[g.id as string] && nextSpaces[g.id as string].on).map((g) => g.name);
       audit('admin', '부서 공간 바꿈', on.length, on.join(', '));
       let told = '';

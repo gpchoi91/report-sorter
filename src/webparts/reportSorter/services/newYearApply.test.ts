@@ -764,6 +764,15 @@ describe('새 학년도 바꾸기: 동아리·학생 상세·이어받기', () =
     expect(r.done.join(' ')).toContain('2개 반');
   });
 
+  it('담임이 적은 비고를 이어받지 못한 학생이 있으면 수를 알린다(R2G-3)', async () => {
+    setDetailWriter(async (_y, _g, c) => (c === 3 ? undefined : { lost: c }));
+    const details = [1, 2, 3].map((cls) => ({ grade: 1, cls, rows: [] }));
+    const r = await run(fake({}), { year: 2027, details });
+    expect(r.warnings.join(' ')).toContain('학생 3명은 반이나 이름이 바뀌었거나');
+    setDetailWriter(async () => ({ lost: undefined }));
+    expect((await run(fake({}), { year: 2027, details })).warnings.join(' ')).not.toContain('비고를 이어받지');
+  });
+
   it('끝나지 않은 앞 바꾸기가 있으면 그때 보관본을 되돌리기 기준으로 이어받는다', async () => {
     const carry: INyHistory = {
       at: 'x',
@@ -1158,6 +1167,30 @@ describe('새 학년도 4회차: 끝나지 않은 기록', () => {
   const rec = (x: Partial<INyHistory>): INyHistory => ({ at: '2027-03-01T09:00:00Z', by: '나', year: 2027, parts: [], status: 'running', backups: [{ ...B }], ...x });
   const now = Date.parse('2027-03-01T12:00:00Z');
 
+  it('이어받은 실행이 쓰기 전에 멈추면 앞 보관본으로 되돌리기·다시 하기가 그대로 남는다(R4A-1)', async () => {
+    const f = fake(sheetHr2(), { files: { old: new ArrayBuffer(3) } });
+    const save = async (): Promise<void> => {
+      throw new Error('설정 저장 실패');
+    };
+    const r = await run(f, planHr(ROWS2, 2), { carry: rec({ backups: [{ ...B }, { ...SB }] }), save });
+    expect(r.ok).toBe(false);
+    expect(f.calls.some((c) => /^(PATCH|REPLACE)/.test(c))).toBe(false);
+    expect(rollbackTarget([r.history!])).toBe(r.history);
+    expect(carryFrom([r.history!])).toBe(r.history);
+    expect(r.history!.backups.map((b) => b.id)).toEqual(['old', 'olds']);
+  });
+
+  it('이어받은 파일 가운데 이번에 되돌리지 않은 것이 있으면 끝나지 않은 기록으로 남고, 모두 되돌렸으면 바뀐 것 없음이다(R4A-1)', async () => {
+    const files = (): { [id: string]: ArrayBuffer } => ({ old: new ArrayBuffer(3) });
+    // 학생 통합 자료만 다시 올려 쓰다 실패·복구: 선생님 통합 자료는 앞 바꾸기에서 반쯤 바뀐 채
+    const half = await run(fake(sheetHr2(), { files: files() }), planHr(ROWS2, 9), { carry: rec({ backups: [{ ...B }, { ...SB }] }) });
+    expect([half.ok, half.restored]).toEqual([false, true]);
+    expect(rollbackTarget([half.history!])!.backups.map((b) => b.id)).toEqual(['old', 'olds']);
+    const all = await run(fake(sheetHr2(), { files: files() }), planHr(ROWS2, 9), { carry: rec({}) });
+    expect([all.ok, all.restored]).toEqual([false, true]);
+    expect(rollbackTarget([all.history!])).toBeUndefined();
+  });
+
   it('실패했는데 자동 복구를 못 한 기록도 이어받는다', () => {
     const h = rec({ status: 'failed', restored: false });
     expect(carryFrom([h], now)).toBe(h);
@@ -1495,6 +1528,14 @@ describe('새 학년도 바꾸기: 검토 2회차(Y1·Y2·Y15)', () => {
     expect(r.error).toBeUndefined();
     expect(f.calls.some((c) => c === `UPLOAD 설정/${memberPath(now - 1)}`)).toBe(true);
     expect(r.done.join(' ')).toContain('거의 겹치지 않아');
+  });
+
+  it('번호만 거의 다 바뀐 확정 명단은 같은 학년도로 본다(지난 학년도로 보고 동아리를 옮기지 않음)', async () => {
+    const f = fake(oldSheet());
+    const r = await run(f, plan(now, [['10105', '1', '1', '5', '가상학생01', '', '미술부'], ['10106', '1', '1', '6', '가상학생02', '', '']]));
+    expect(r.error).toBeUndefined();
+    expect(r.done.join(' ')).not.toContain('거의 겹치지 않아');
+    expect(f.calls.some((c) => c === `UPLOAD 설정/${memberPath(now - 1)}`)).toBe(false);
   });
 
   it('Y1: 바꾸기 직전에 새로 읽은 설정의 기록으로 시트 학년도를 정한다', async () => {

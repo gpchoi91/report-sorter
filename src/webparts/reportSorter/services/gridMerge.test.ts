@@ -95,3 +95,22 @@ describe('시간표 격자 넣기(선생님 통합 자료)', () => {
     await expect(mergeGridSheets(await current(), up)).rejects.toThrow('격자를 찾지 못했습니다');
   });
 });
+
+describe('숨긴 지난 학기 시간표(R5F-3)', () => {
+  const hide = async (buf: ArrayBuffer, name: string): Promise<ArrayBuffer> => {
+    const wb = await open(buf);
+    wb.getWorksheet(name)!.state = 'hidden';
+    return (await wb.xlsx.writeBuffer()) as ArrayBuffer;
+  };
+  it('보이는 격자를 보이는 시트에 넣고, 숨긴 시트는 그대로 두되 새 시간표보다 뒤에 둔다', async () => {
+    const cur = await hide(await book([{ name: '1학기', rows: grid('교사', ['김옛']) }, { name: '안내', rows: [['안내']] }, { name: '2학기', rows: grid('교사', ['이옛']) }]), '1학기');
+    const up = await hide(await book([{ name: '지난', rows: grid('교사', ['가', '나']) }, { name: '새것', rows: grid('교사', ['다', '라', '마']) }]), '지난');
+    const r = await mergeGridSheets(cur, up);
+    expect(r).toMatchObject({ replaced: ['2학기'], kept: ['안내', '1학기'], teachers: 3 });
+    const wb = await open(r.buf);
+    // 앞 시트부터 읽는 예전 버전·API도 새 시간표를 읽는다
+    expect(wb.worksheets.map((w) => [w.name, w.state])).toEqual([['2학기', 'visible'], ['안내', 'visible'], ['1학기', 'hidden']]);
+    expect(wb.getWorksheet('2학기')!.getCell('A3').value).toBe('다');
+    expect(wb.getWorksheet('1학기')!.getCell('A3').value).toBe('김옛');
+  });
+});

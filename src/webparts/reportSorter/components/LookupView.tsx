@@ -32,7 +32,10 @@ import { LookupPassword, useMyPwGrants } from './LookupPassword';
 import { readClubs } from '../services/myClassStore';
 import { rosterYearFor, studentClubRoster } from '../services/clubRoster';
 import { IClubGroup, clubGroups, clubText, clubsOfStudent } from '../services/clubView';
-import { IClubRow, clubKey } from '../services/myClass';
+import { IClubRow, clubKey, rosterRecordYearOf } from '../services/myClass';
+
+/** 계정 칸: 긴 주소는 칸 안에서 줄을 바꾸되 이만큼은 넓게(좁은 화면은 표를 옆으로 민다) */
+const MAIL_CELL: React.CSSProperties = { minWidth: 150, overflowWrap: 'anywhere' };
 
 /** 명렬표 엑셀 내려받기 단추 */
 export function RollbookButton(props: { title: string; rows: IRollRow[] }): React.ReactElement {
@@ -131,7 +134,8 @@ export interface IClubState {
 function useClubs(graph: Graph | undefined, config: IAppConfig | undefined, data: IAppData, on: boolean): IClubState {
   const [st, setSt] = React.useState<{ list?: IClubRow[]; groups?: IClubGroup[]; err?: string }>({});
   const [n, setN] = React.useState(0);
-  const year = rosterYearFor(data).year;
+  // 우리 반과 같은 학년도: 3월에 명단을 바꾸기 전이면 지난 학년도 편성(R2H-4)
+  const year = rosterRecordYearOf(rosterYearFor(data));
   const [want, setWant] = React.useState(false);
   React.useEffect(() => {
     if (on) setWant(true);
@@ -1031,8 +1035,8 @@ export function CourseDetail(props: {
                     {s.name}
                   </button>
                 </td>
-                <td className={styles.muted}>{accountCell(s.email)}</td>
-                {anySen && <td className={styles.muted}>{accountCell(s.senAccount)}</td>}
+                <td className={styles.muted} style={MAIL_CELL}>{accountCell(s.email)}</td>
+                {anySen && <td className={styles.muted} style={MAIL_CELL}>{accountCell(s.senAccount)}</td>}
               </tr>
             ))}
           </tbody>

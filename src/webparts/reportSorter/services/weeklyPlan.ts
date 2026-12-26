@@ -12,6 +12,7 @@
  * SharePoint·Graph로 다른 부서 JSON이나 설정을 직접 바꿀 수 있다. 꼭 막아야 하면 폴더 권한을 나누거나 서버(API)를 거쳐 쓰게 해야 한다.
  */
 import { Graph, IDriveItem, friendlyError, isStatus } from './graph';
+import { CHANNEL_CUT_MSG, mayHaveArrived } from './limits';
 import { IAppData, IAppSettings, IPerson } from './config';
 import { IJsonTag, IStoreLocation, readJson, readJsonTagged, writeJson, writeJsonIf } from './store';
 import { deptSpaces, lower } from './deptSpace';
@@ -415,9 +416,9 @@ export async function loadWeek(graph: Graph, data: Pick<IAppData, 'settingsLoc' 
   return r.entries;
 }
 
-/** 내용이 있는 주(월요일) 목록, 최근 주 먼저 */
+/** 내용이 있는 주(월요일) 목록, 최근 주 먼저. 폴더가 아직 없으면 빈 목록, 읽지 못하면 던진다(R6A-3) */
 export async function listWeeks(graph: Graph, loc: IStoreLocation): Promise<string[]> {
-  const items = await listRel(graph, loc, WP_FOLDER).catch(() => [] as IDriveItem[]);
+  const items = await listRel(graph, loc, WP_FOLDER);
   return items
     .map((i) => i.name)
     .filter((n) => /^\d{4}-\d{2}-\d{2}$/.test(n) && validIso(n))
@@ -516,6 +517,7 @@ export function wpPostFail(step: 'pdf' | 'attach' | 'post', e: unknown, scopes?:
   if (step === 'pdf') return { text: `PDF 파일을 만들지 못해 올리지 않았습니다. ‘PDF 파일 링크’를 끄고 올리거나, 잠시 뒤 다시 해 보세요. (${why})` };
   if (step === 'attach')
     return { text: `첨부파일${fileName ? ` ‘${fileName}’` : ''}을 올리지 못해 글을 올리지 않았습니다. 그 주 폴더에 쓸 권한이 있는지 확인하거나, 그 첨부를 빼고 다시 해 보세요. (${why})` };
+  if (mayHaveArrived(e)) return { text: CHANNEL_CUT_MSG };
   if (err.status === 404) return { text: '채널을 찾지 못했습니다. 채널이 지워졌거나 이름이 바뀌었을 수 있습니다. 관리자에게 채널을 다시 정해 달라고 해 주세요.' };
   if (err.status === 403 || /403|Forbidden|denied|consent|Privilege/i.test(m)) {
     if (!scopes) return { text: `채널에 올릴 권한이 없습니다. 그 팀의 구성원인지 확인해 주세요. (${why})` };
@@ -772,6 +774,16 @@ export async function uploadWord(graph: Graph, f: IWpFolder, rel: string, data: 
 /** 같은 폴더의 PDF(채널에는 고칠 수 없는 PDF 링크를 준다) */
 export function weekPdfRelPath(monday: string): string {
   return weekRelPath(monday).replace(/\.docx$/i, '.pdf');
+}
+
+/** Word는 바꿨지만 알려야 할 것(PDF를 못 만들면 '이 주 PDF'가 고치기 전 내용을 엶, R8C-1) */
+export function weekWordNotes(o: { stale: boolean; pdf: boolean; events: boolean }): string[] {
+  const again = '잠시 뒤 ‘Word만 다시 만들기’를 눌러 주세요.';
+  const notes: string[] = [];
+  if (o.stale) notes.push(`만드는 동안 다른 부서가 계속 저장해서 Word가 가장 최신이 아닐 수 있습니다. ${again}`);
+  if (!o.pdf) notes.push(`PDF는 만들지 못해, 전에 만든 PDF가 있으면 고치기 전 내용입니다. ${again}`);
+  if (!o.events) notes.push(`학사일정을 읽지 못해 Word에 학사일정 줄이 빠졌을 수 있습니다. ${again}`);
+  return notes;
 }
 
 /** 그 주 Word를 PDF로 바꿔 같은 폴더에 저장(Word가 없으면 undefined) */

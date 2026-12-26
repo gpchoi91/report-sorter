@@ -214,7 +214,7 @@ export function MailRunBox(p: IBoxProps): React.ReactElement | null {
   const outside = all.length - ops.length;
   const needUpgrade = !!cfg && ((Object.keys(creating).length > 0 && !canCreate(cfg)) || (all.some((o) => o.op === 'drop') && !canDrop(cfg)));
   // 실행 중 창을 닫으면 결과를 못 받고(묶음이 여럿이면 남은 묶음이 시작되지 않음)
-  useLeaveGuard(!!busy || !!pendingRec);
+  useLeaveGuard(busy ? 'busy' : !!pendingRec && 'dirty', 'mailRun', '메일 그룹을 바꾼 결과를 아직 다 받지 못했습니다. 나가면 이 화면에서 되돌리거나 이어서 할 수 없습니다(실행 기록에는 남음). 그래도 나갈까요?');
   const onBusy = p.onBusy;
   // 결과를 아직 다 받지 못한 기록이 있을 때도 '바쁨'(그동안 상자를 새로 만들면 되돌리기 정보가 사라짐)
   React.useEffect(() => {

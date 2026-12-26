@@ -1,6 +1,8 @@
 import * as React from 'react';
 import { ITextFieldStyleProps, ITextFieldStyles, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField, Link } from '@fluentui/react';
 import { AppComboBox } from './Combo';
+import { useStay } from './useStay';
+import { restText } from './follow';
 import { ACCOUNT_SEP, BLANK_CELL, PHOTO_HEAD, msCopyDone, senCopy } from '../services/accountCells';
 import { GroupChatButtons, GroupChatNote, TeamAddButton } from './CourseTeamTools';
 import { noStudentTeamIds } from '../services/teamMembers';
@@ -15,15 +17,15 @@ import { homeroomNotes } from '../services/access';
 import { useSchoolAccounts } from './useSchoolAccounts';
 import { BlockBadge, Segment } from './LookupView';
 import { Graph, friendlyError } from '../services/graph';
+import { chatFailText, mayHaveArrived, maybeAskText } from '../services/limits';
 import { josa } from '../services/roleGuard';
 import { pool } from '../services/circular';
-import { useLeaveGuard } from './useLeaveGuard';
 import { IHomeroom, classKey, shortName, toStudentId } from '../services/classify';
 import { HomeroomView } from './HomeroomView';
 import { ChatPreview } from './MyClassPreview';
 import { FeatureIntro, FeaturePivot, FeatureTitle, Guide, useFirstTab, useFirstTabAfterCheck, useTabName } from './Guide';
 import { copyText, useConfirm, useCopyFallback } from './Confirm';
-import { Sheet } from './Sheet';
+import { Sheet, useSheetClose } from './Sheet';
 import { WeekTable } from './ScheduleView';
 import { ISchedule, IScheduleRow, blockList, parseClassSlot } from '../services/schedule';
 import { loadSchedule } from '../services/scheduleSource';
@@ -49,6 +51,7 @@ import {
   withFoundAccounts,
   unmatchedMoves,
   isActive,
+  rosterRecordYearOf,
   IEnrollMove,
   sameStudent,
   cleanCellText,
@@ -79,7 +82,7 @@ import { MyClassVolunteer } from './MyClassVolunteer';
 import { MyClassPassword } from './MyClassPassword';
 import { MyClassSeating } from './MyClassSeating';
 import { MyClassDirect } from './MyClassDirect';
-import { askStay } from './useLeaveGuard';
+import { useLeaveGuard } from './useLeaveGuard';
 import { ISubOpen, ISubState, SubAdminNote, SubPaused } from './SubFeature';
 import { saveBlob } from '../services/download';
 import { sameStudentName } from '../services/studentName';
@@ -197,6 +200,9 @@ function escHtml(s: string): string {
   return (s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
+/** 채팅 보내기에 적던 글의 문 이름 */
+const CHAT_TEXT = 'classChatText';
+
 export function MyClassView(props: IMyClassProps): React.ReactElement {
   const { data, graph } = props;
   const school = useSchoolAccounts();
@@ -208,7 +214,8 @@ export function MyClassView(props: IMyClassProps): React.ReactElement {
   // 명단이 어느 학년도 것인지: 2월에 새 학년도로 미리 바꿨으면 새 학년도, 3월이 됐는데 아직 안 바꿨으면 stale
   // (새 학년도 바꾸기 기록과 학생 통합 자료 수강 시트의 학년도로 정함)
   const ry = rosterYearFor(data);
-  const year = ry.year;
+  // 자리표·학생 정보·출결을 읽고 쌓을 학년도: 명단이 아직 지난 학년도 것이면 그 학년도
+  const year = rosterRecordYearOf(ry);
   const isHr = !!hr;
   const rp: ISubState = props.reports || { state: 'open' };
   const vp: ISubState = props.volunteer || { state: 'hidden' };
@@ -234,10 +241,7 @@ export function MyClassView(props: IMyClassProps): React.ReactElement {
     volMoved.current = volN;
     setTab('volunteer');
   }, [toVol, show.volunteer, volN]);
-  const [askTab, askTabEl] = useConfirm();
-  const leaveTab = async (f: () => void): Promise<void> => {
-    if (await askStay(askTab)) f();
-  };
+  const [stay, stayEl] = useStay([CHAT_TEXT]);
   const myName = shortName(data.me.displayName);
 
   // 동아리 편성(모든 선생님 읽기)
@@ -411,10 +415,9 @@ export function MyClassView(props: IMyClassProps): React.ReactElement {
   };
   const row = React.useMemo(() => (hr && sched ? classRow(sched.cls, hr.grade, hr.cls) : undefined), [sched, hr && hr.grade, hr && hr.cls]);
   const teacherNames = React.useMemo(() => (sched && sched.teacher ? sched.teacher.rows.map((r) => r.name) : []), [sched]);
-  const ids = students.map((s) => s.id);
-  const classList = React.useMemo(() => classTeachers(data.timetable, ids, clubs, row, teacherNames), [data.timetable, ids.join(), clubs, row, teacherNames]);
-  const idsAll = notifyStudents.map((s) => s.id);
-  const classListAll = React.useMemo(() => classTeachers(data.timetable, idsAll, clubs, row, teacherNames), [data.timetable, idsAll.join(), clubs, row, teacherNames]);
+  // 학번과 이름을 함께 넘긴다(수강·동아리의 같은 번호가 다른 학생이면 그 선생님을 넣지 않게, R5B-2)
+  const classList = React.useMemo(() => classTeachers(data.timetable, students, clubs, row, teacherNames), [data.timetable, students, clubs, row, teacherNames]);
+  const classListAll = React.useMemo(() => classTeachers(data.timetable, notifyStudents, clubs, row, teacherNames), [data.timetable, notifyStudents, clubs, row, teacherNames]);
 
   const denyNotes = hrNotes.notes.filter((t) => t !== ACCOUNTS_LOADING_MSG);
 
@@ -444,15 +447,15 @@ export function MyClassView(props: IMyClassProps): React.ReactElement {
       {classes.length > 1 && hr && (
         <div className={styles.row} style={{ alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 8 }}>
           <span className={styles.muted}>담임인 반이 {classes.length}개입니다. 볼 반:</span>
-          <Segment items={classes.map((h) => ({ key: classKey(h.grade, h.cls), text: `${h.grade}학년 ${h.cls}반` }))} value={classKey(hr.grade, hr.cls)} onChange={(k) => leaveTab(() => setPicked(k))} />
+          <Segment items={classes.map((h) => ({ key: classKey(h.grade, h.cls), text: `${h.grade}학년 ${h.cls}반` }))} value={classKey(hr.grade, hr.cls)} onChange={(k) => stay(() => setPicked(k))} />
         </div>
       )}
-      {askTabEl}
+      {stayEl}
       {hr && (
       <FeaturePivot
         feature="myclass"
         selected={tab}
-        onSelect={(k) => leaveTab(() => pickTab(k))}
+        onSelect={pickTab}
         show={show}
         icons={{ timetable: 'Calendar', students: 'People', seats: 'GridViewMedium', reports: 'FolderList', volunteer: 'Heart', teachers: 'Education', notify: 'Ringer', asks: 'CheckList', password: 'Permissions', chat: 'Chat' }}
       />
@@ -1049,6 +1052,7 @@ function AddStudent(props: { ctx: IMyClassCtx; onClose: () => void; onSaved: (ms
   const [name, setName] = React.useState('');
   const [email, setEmail] = React.useState('');
   const [busy, setBusy] = React.useState(false);
+  useLeaveGuard(busy);
   const [err, setErr] = React.useState<string | undefined>();
   /** '파일 다시 읽기' 뒤 안내(R10X-5) */
   const [okNote, setOkNote] = React.useState<string | undefined>();
@@ -1080,15 +1084,16 @@ function AddStudent(props: { ctx: IMyClassCtx; onClose: () => void; onSaved: (ms
       setBusy(false);
     }
   };
+  const [close, closeEl] = useSheetClose(!!(name.trim() || email.trim()), props.onClose);
   return (
     <Sheet
       title="➕ 우리 반에 학생 넣기"
-      onClose={props.onClose}
+      onClose={close}
       busy={busy}
       width={420}
       footer={
         <>
-          <button type="button" className={styles.folderBtn} onClick={props.onClose} disabled={busy}>
+          <button type="button" className={styles.folderBtn} onClick={close} disabled={busy}>
             닫기
           </button>
           <PrimaryButton text={busy ? '저장하는 중...' : '넣기'} onClick={() => save()} disabled={busy || !okNum || !name.trim() || !!taken || badMail} />
@@ -1112,7 +1117,7 @@ function AddStudent(props: { ctx: IMyClassCtx; onClose: () => void; onSaved: (ms
       <p className={styles.muted} style={{ marginTop: 0 }}>
         학적변동 엑셀에 아직 적히지 않은 전입생을 먼저 넣을 때 씁니다. 학적변동에 적히면 그 기록을 따릅니다.
       </p>
-      <TextField label="번호" inputMode="numeric" value={num} onChange={(_, v) => setNum((v || '').replace(/\D/g, '').slice(0, 2))} styles={{ root: { width: 120 } }} />
+      <TextField label="번호" disabled={busy} inputMode="numeric" value={num} onChange={(_, v) => setNum((v || '').replace(/\D/g, '').slice(0, 2))} styles={{ root: { width: 120 } }} />
       {taken && <p className={styles.badText}>{n}번은 이미 {taken.name} 학생의 번호입니다. 다른 번호를 적어 주세요.</p>}
       {okNum && !taken && (
         <p className={styles.muted}>
@@ -1120,10 +1125,11 @@ function AddStudent(props: { ctx: IMyClassCtx; onClose: () => void; onSaved: (ms
           {wasLeft ? ` (빠진 ${wasLeft.name} 학생의 번호를 이어 씁니다)` : ''}
         </p>
       )}
-      <TextField label="이름" value={name} onChange={(_, v) => setName((v || '').slice(0, 20))} />
-      <TextField label="MS 계정(선택)" value={email} onChange={(_, v) => setEmail((v || '').trim())} placeholder="학교 Microsoft 365 메일 주소" />
+      <TextField label="이름" disabled={busy} value={name} onChange={(_, v) => setName((v || '').slice(0, 20))} />
+      <TextField label="MS 계정(선택)" disabled={busy} value={email} onChange={(_, v) => setEmail((v || '').trim())} placeholder="학교 Microsoft 365 메일 주소" />
       {badMail && <p className={styles.badText}>MS 계정 주소 모양이 아닙니다.</p>}
       <p className={styles.muted}>센스쿨 계정은 관리자가 학기 중 다시 올리기로 넣습니다.</p>
+      {closeEl}
     </Sheet>
   );
 }
@@ -1163,6 +1169,7 @@ export function EditStudent(props: {
   const [note, setNote] = React.useState(s.note || '');
   const [mark, setMark] = React.useState<string>(s.mark || '');
   const [busy, setBusy] = React.useState(false);
+  useLeaveGuard(busy);
   const [err, setErr] = React.useState<string | undefined>();
   /** '파일 다시 읽기' 뒤 안내(R10X-5) */
   const [okNote, setOkNote] = React.useState<string | undefined>();
@@ -1260,15 +1267,19 @@ export function EditStudent(props: {
   const clashLabels = editLabels(clash.map((c) => c.key));
   // 학생을 찾지 못했으면 칸을 고칠 수 없게 하고, '다시 해 주세요' 안내는 감춘다(빨간 안내 하나만, R12U-5)
   const locked = !!props.gone;
+  // 저장이 끝나면 닫히는 창이라, 저장하는 동안 적은 글이 사라지지 않게 칸을 잠근다(R4B-3)
+  const fixed = locked || busy;
+  const typed = mineNow();
+  const [close, closeEl] = useSheetClose(!locked && STUDENT_EDIT_KEYS.some((k) => typed[k] !== openRef.current[k]), props.onClose);
   return (
     <Sheet
       title={`✏️ ${s.num}번 ${s.name}`}
-      onClose={props.onClose}
+      onClose={close}
       busy={busy}
       width={460}
       footer={
         <>
-          <button type="button" className={styles.folderBtn} onClick={props.onClose} disabled={busy}>
+          <button type="button" className={styles.folderBtn} onClick={close} disabled={busy}>
             닫기
           </button>
           <PrimaryButton text={busy ? '저장하는 중...' : clash.length && !locked ? '내 값으로 저장' : '저장'} onClick={() => save()} disabled={busy || locked} />
@@ -1315,10 +1326,10 @@ export function EditStudent(props: {
       <TextField label="MS 계정" value={s.email || BLANK_CELL} readOnly borderless />
       {!!s.senAccount && <TextField label="센스쿨 계정" value={s.senAccount} readOnly borderless />}
       {/* 잠긴 글 칸은 disabled가 아니라 readOnly(쓰던 글을 골라 복사할 수 있게, R14C-4). 화면 읽기에는 aria-disabled로 잠김을 알리고 저장 단추만 막는다 */}
-      <TextField label="학생 전화" value={phone} readOnly={locked} aria-disabled={locked || undefined} onChange={(_, v) => setPhone(v || '')} placeholder={locked ? undefined : '010-0000-0000'} styles={locked ? lockedFieldStyles : undefined} />
-      <TextField label="보호자 전화" value={parent} readOnly={locked} aria-disabled={locked || undefined} onChange={(_, v) => setParent(v || '')} placeholder={locked ? undefined : '010-0000-0000'} styles={locked ? lockedFieldStyles : undefined} />
-      <TextField label="비고" value={note} readOnly={locked} aria-disabled={locked || undefined} onChange={(_, v) => setNote((v || '').slice(0, 200))} multiline autoAdjustHeight styles={locked ? lockedFieldStyles : undefined} />
-      <fieldset disabled={locked} style={{ marginTop: 10, border: 0, padding: 0, minWidth: 0 }}>
+      <TextField label="학생 전화" value={phone} readOnly={fixed} aria-disabled={fixed || undefined} onChange={(_, v) => setPhone(v || '')} placeholder={locked ? undefined : '010-0000-0000'} styles={locked ? lockedFieldStyles : undefined} />
+      <TextField label="보호자 전화" value={parent} readOnly={fixed} aria-disabled={fixed || undefined} onChange={(_, v) => setParent(v || '')} placeholder={locked ? undefined : '010-0000-0000'} styles={locked ? lockedFieldStyles : undefined} />
+      <TextField label="비고" value={note} readOnly={fixed} aria-disabled={fixed || undefined} onChange={(_, v) => setNote((v || '').slice(0, 200))} multiline autoAdjustHeight styles={locked ? lockedFieldStyles : undefined} />
+      <fieldset disabled={fixed} style={{ marginTop: 10, border: 0, padding: 0, minWidth: 0 }}>
         {/* 묶음 이름을 legend로(화면 읽기에서 이름 없는 묶음이 되지 않게, R13U-6) */}
         <legend className={styles.sectionTitle} style={{ padding: 0 }}>
           우리 반 명단
@@ -1333,6 +1344,7 @@ export function EditStudent(props: {
         </p>
       </fieldset>
       <p className={styles.muted}>MS 계정·센스쿨 계정·생년월일은 관리자가 올린 명단을 따릅니다.</p>
+      {closeEl}
     </Sheet>
   );
 }
@@ -1348,12 +1360,14 @@ function CounselSheet(props: { ctx: IMyClassCtx; s: IClassStudent; renamedFrom?:
   const [kind, setKind] = React.useState(COUNSEL_KINDS[0]);
   const [text, setText] = React.useState('');
   const [busy, setBusy] = React.useState(false);
+  useLeaveGuard(busy);
   // 단추를 빨리 두 번 눌러도(화면이 busy로 다시 그려지기 전) 저장이 겹치지 않게
   const busyRef = React.useRef(false);
   const [err, setErr] = React.useState<string | undefined>();
   /** '파일 다시 읽기' 뒤 안내(R10X-5) */
   const [okNote, setOkNote] = React.useState<string | undefined>();
   const [ask, askEl] = useConfirm();
+  const [close, closeEl] = useSheetClose(!!text.trim(), props.onClose);
   const write = async (fn: (latest: ICounsel[]) => ICounsel[], what: string, removing?: ICounsel): Promise<void> => {
     if (busyRef.current) {
       // 확인 창 뒤에 앞 저장이 아직 끝나지 않은 드문 경우도 화면에 알린다(R10X-13)
@@ -1387,7 +1401,10 @@ function CounselSheet(props: { ctx: IMyClassCtx; s: IClassStudent; renamedFrom?:
     if (!text.trim()) return;
     // 붙여 넣은 제어 문자는 저장 전에 뺀다(파일에는 남지 않아 다음 저장이 멈추던 것, 11회차 R11F-10)
     const c: ICounsel = { date, id: s.id, name: s.name, kind, text: cleanCellText(text.trim()), by: ctx.myName };
-    await write((l) => [c].concat(l), '상담 기록 쓰기').then(() => setText('')).catch(() => undefined);
+    await write((l) => [c].concat(l), '상담 기록 쓰기')
+      // 저장하는 동안 이어 적은 글만 남긴다(R4B-3)
+      .then(() => setText((t) => restText(t, text)))
+      .catch(() => undefined);
   };
   const remove = async (c: ICounsel): Promise<void> => {
     if (busyRef.current) return;
@@ -1400,8 +1417,9 @@ function CounselSheet(props: { ctx: IMyClassCtx; s: IClassStudent; renamedFrom?:
     }, '상담 기록 지우기', c).catch(() => undefined);
   };
   return (
-    <Sheet title={`📝 ${s.num}번 ${s.name} 상담 기록`} onClose={props.onClose} busy={busy} width={620}>
+    <Sheet title={`📝 ${s.num}번 ${s.name} 상담 기록`} onClose={close} busy={busy} width={620}>
       {askEl}
+      {closeEl}
       <p className={styles.muted} style={{ marginTop: 0 }}>
         상담 기록은 우리 반 학생 정보 파일(앱 설정 폴더)에 저장됩니다.
       </p>
@@ -1575,14 +1593,14 @@ function TeachersTab({ ctx, onChat }: { ctx: IMyClassCtx; onChat: () => void }):
                     </tr>
                   </thead>
                   <tbody>
-                    {studentLines(tt, sel.id, clubs).length === 0 && (
+                    {studentLines(tt, sel, clubs).length === 0 && (
                       <tr>
                         <td colSpan={4} className={styles.muted}>
-                          수강 명단에 이 학생 수업이 없습니다(1학년·전입생은 반 시간표를 보세요).
+                          수강 명단에 이 학생 수업이 없거나 번호나 이름이 다릅니다(1학년·전입생은 반 시간표를 보세요).
                         </td>
                       </tr>
                     )}
-                    {studentLines(tt, sel.id, clubs).map((l, i) => (
+                    {studentLines(tt, sel, clubs).map((l, i) => (
                       <tr key={i}>
                         <td>{l.kind === 'club' ? '🎨 동아리' : l.course ? <BlockBadge block={l.course.block} /> : ''}</td>
                         <td>
@@ -1608,7 +1626,8 @@ function TeachersTab({ ctx, onChat }: { ctx: IMyClassCtx; onChat: () => void }):
 
 // ---------------------------------------------------------------- 채팅 보내기(선생님·학생)
 
-function ChatTab({ ctx }: { ctx: IMyClassCtx }): React.ReactElement {
+/** 밖으로 내는 것은 동작 시험용(maybeResend 시험) */
+export function ChatTab({ ctx }: { ctx: IMyClassCtx }): React.ReactElement {
   const { data, graph, students, hr } = ctx;
   const [target, setTarget] = React.useState<'teacher' | 'student' | 'direct'>('teacher');
   const [off, setOff] = React.useState<{ [k: string]: boolean }>({});
@@ -1616,8 +1635,12 @@ function ChatTab({ ctx }: { ctx: IMyClassCtx }): React.ReactElement {
   const [busy, setBusy] = React.useState<string | undefined>();
   const [result, setResult] = React.useState<{ type: MessageBarType; text: string } | undefined>();
   // 보내는 동안 창을 닫으려 하면 한 번 묻는다(C-8)
-  useLeaveGuard(!!busy);
+  useLeaveGuard(!!busy, 'classChat');
+  // 적던 글은 다른 탭·처음 화면으로 가면 사라진다(R3I-2). 받는 분 종류나 반을 바꾸는 것으로는 남아 묻지 않는다
+  useLeaveGuard(!!text.trim() && 'dirty', CHAT_TEXT);
   const [ask, askEl] = useConfirm();
+  // 보내는 중에 받는 분 종류를 바꾸면 못 보낸 분 안내가, 1:1 대화를 떠나면 쓰던 글이 사라진다
+  const [stay, stayEl] = useStay([CHAT_TEXT]);
   React.useEffect(() => {
     ctx.needTeachers();
   }, []);
@@ -1628,7 +1651,12 @@ function ChatTab({ ctx }: { ctx: IMyClassCtx }): React.ReactElement {
   const myMail = (data.me.mail || data.me.userPrincipalName || '').toLowerCase();
   // 이 글로 이미 받은 계정(일부 실패 뒤 다시 누르면 못 받은 분께만)
   const [sentTo, setSentTo] = React.useState<{ [k: string]: boolean }>({});
-  React.useEffect(() => setSentTo({}), [text, hr.grade, hr.cls]);
+  /** 응답이 끊겨 이미 받았을 수 있는 계정(다시 보내기 전에 묻는다, R3G-1) */
+  const [maybeTo, setMaybeTo] = React.useState<{ [k: string]: boolean }>({});
+  React.useEffect(() => {
+    setSentTo({});
+    setMaybeTo({});
+  }, [text, hr.grade, hr.cls]);
   const resolved = tlist.map((t) => ({
     t,
     r: ctx.teachers ? resolveTeacher(t.name, t.email, { teachers: ctx.teachers, hom, names, homerooms: data.homerooms, links, allowShared: true }) : undefined
@@ -1654,13 +1682,23 @@ function ChatTab({ ctx }: { ctx: IMyClassCtx }): React.ReactElement {
   const send = async (): Promise<void> => {
     if (!text.trim() || !count) return;
     const who = target === 'teacher' ? tAccounts.map((t) => t.name) : sList.map((s) => `${s.num} ${s.name}`);
+    const unsure = target === 'teacher' ? tAccounts.filter((t) => maybeTo[`t|${t.id}`]).map((t) => t.name) : sList.filter((s) => maybeTo[`s|${s.id}`]).map((s) => s.name);
     const whoText = `${who.slice(0, 50).join(', ')}${who.length > 50 ? ` 외 ${who.length - 50}명` : ''}`;
-    if (!(await ask(`${target === 'teacher' ? '선생님' : '학생'} ${count}명에게 1:1 채팅을 보냅니다.\n• 받는 분: ${whoText}\n• 한 명씩 따로 보내며, 보낸 뒤에는 되돌릴 수 없습니다.`, '채팅 보내기'))) return;
+    if (!(await ask(`${target === 'teacher' ? '선생님' : '학생'} ${count}명에게 1:1 채팅을 보냅니다.\n• 받는 분: ${whoText}\n• 한 명씩 따로 보내며, 보낸 뒤에는 되돌릴 수 없습니다.${unsure.length ? `\n• ⚠ ${maybeAskText(unsure, target === 'teacher' ? undefined : ' 학생')}` : ''}`, unsure.length ? '그래도 보내기' : '채팅 보내기'))) return;
     setBusy('보내는 중...');
     setResult(undefined);
     const html = chatHtml;
     let ok = 0;
     const failed: string[] = [];
+    let cut = unsure.length > 0;
+    /** 못 보낸 까닭. 메시지를 보내다 끊겼으면 '이미 받았을 수 있음'으로 적어 둔다 */
+    const failText = (k: string, e: unknown, posting: boolean): string => {
+      if (posting && mayHaveArrived(e)) {
+        cut = true;
+        setMaybeTo((cur) => ({ ...cur, [k]: true }));
+      }
+      return posting ? chatFailText(e) : friendlyError(e);
+    };
     if (target === 'teacher') {
       for (const t of tAccounts) {
         setBusy(`보내는 중... (${ok + failed.length + 1}/${count})`);
@@ -1669,20 +1707,22 @@ function ChatTab({ ctx }: { ctx: IMyClassCtx }): React.ReactElement {
           setSentTo((cur) => ({ ...cur, [`t|${t.id}`]: true }));
           ok++;
         } catch (e) {
-          failed.push(`${t.name}(${friendlyError(e)})`);
+          failed.push(`${t.name}(${failText(`t|${t.id}`, e, true)})`);
         }
       }
     } else {
       for (const s of sList) {
         setBusy(`보내는 중... (${ok + failed.length + 1}/${count})`);
+        let posting = false;
         try {
           const u = await graph.findUser(s.email);
           if (!u) throw new Error('계정을 찾지 못함');
+          posting = true;
           await graph.sendOneOnOne(data.me.id, u.id, html);
           setSentTo((cur) => ({ ...cur, [`s|${s.id}`]: true }));
           ok++;
         } catch (e) {
-          failed.push(`${s.name}(${friendlyError(e)})`);
+          failed.push(`${s.name}(${failText(`s|${s.id}`, e, posting)})`);
         }
       }
     }
@@ -1690,7 +1730,7 @@ function ChatTab({ ctx }: { ctx: IMyClassCtx }): React.ReactElement {
     setBusy(undefined);
     setResult(
       failed.length
-        ? { type: MessageBarType.warning, text: `${ok}명께 보냈습니다. 보내지 못한 분: ${failed.join(', ')}. 그대로 다시 누르면 못 받은 분께만 갑니다.` }
+        ? { type: MessageBarType.warning, text: `${ok}명께 보냈습니다. 보내지 못한 분: ${failed.join(', ')}. 그대로 다시 누르면 못 받은 분께만 갑니다.${cut ? ' 이미 갔을 수 있는 분은 Teams 채팅에서 확인해, 받았으면 체크를 빼고 눌러 주세요.' : ''}` }
         : { type: MessageBarType.success, text: `${ok}명께 1:1 채팅으로 보냈습니다.` }
     );
     if (!failed.length) setText('');
@@ -1698,6 +1738,7 @@ function ChatTab({ ctx }: { ctx: IMyClassCtx }): React.ReactElement {
   return (
     <>
       {askEl}
+      {stayEl}
       <div className={styles.filterRow}>
         <Segment<'teacher' | 'student' | 'direct'>
           items={[
@@ -1706,10 +1747,12 @@ function ChatTab({ ctx }: { ctx: IMyClassCtx }): React.ReactElement {
             { key: 'direct', text: '💬 학생과 1:1 대화' }
           ]}
           value={target}
-          onChange={(v) => {
-            setTarget(v);
-            setResult(undefined);
-          }}
+          onChange={(v) =>
+            stay(() => {
+              setTarget(v);
+              setResult(undefined);
+            })
+          }
         />
       </div>
       {target === 'direct' ? (
@@ -1786,3 +1829,6 @@ function ChatTab({ ctx }: { ctx: IMyClassCtx }): React.ReactElement {
     </>
   );
 }
+
+/** 시험용 */
+export const MyClassViewParts = { ChatTab, CounselSheet };

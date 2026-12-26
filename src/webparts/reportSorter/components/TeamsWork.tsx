@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { Checkbox, DefaultButton, Dropdown, IDropdownStyles, MessageBar, MessageBarButton, MessageBarType, PrimaryButton, Spinner, SpinnerSize } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
+import { useLeaveGuard } from './useLeaveGuard';
 import { copyText } from './Confirm';
 import { CLASS_TEAM_NOTE, IOwnedTeam } from '../services/teamMembers';
 import { WORK_NAME, WORK_SCOPES, workAdminRequest } from '../services/teamsWorkPerm';
@@ -15,11 +16,12 @@ import {
   listAssignments,
   listWorkTeams,
   workChanges,
-  workErrorText
+  workErrorText,
+  workSchoolYear
 } from '../services/teamsWork';
 import { IAppData } from '../services/config';
 import { Graph } from '../services/graph';
-import { IHomeroom, IStudent, classKey, currentSchoolYear, toStudentId } from '../services/classify';
+import { IHomeroom, IStudent, classKey, toStudentId } from '../services/classify';
 import { IPlanItem } from '../services/processor';
 import { pool } from '../services/pool';
 import { quizAnswersUrl } from '../services/teamsQuiz';
@@ -223,7 +225,7 @@ export function WorkPick(p: {
     const my = ++req.current;
     setErr(undefined);
     setBusy('낸 학생을 확인하는 중...');
-    fetchWork(graph, team.id, work, data.students, currentSchoolYear())
+    fetchWork(graph, team.id, work, data.students, workSchoolYear(data))
       .then((result) => {
         if (my !== req.current) return;
         setBusy(undefined);
@@ -487,17 +489,9 @@ export function WorkMore(p: {
     },
     []
   );
-  // 보내는 동안 창을 닫으려 하면 한 번 묻는다
-  React.useEffect(() => {
-    if (!busy) return undefined;
-    const warn = (e: BeforeUnloadEvent): string => {
-      e.preventDefault();
-      e.returnValue = '';
-      return '';
-    };
-    window.addEventListener('beforeunload', warn);
-    return () => window.removeEventListener('beforeunload', warn);
-  }, [busy]);
+  // 보내는 동안 창을 닫거나 다른 탭·처음 화면으로 가려 하면 묻는다(담임께 알림이 안 간 반을 볼 수 있게). 확인만 하는 중에는 막지 않는다
+  const [sending, setSending] = React.useState(false);
+  useLeaveGuard(sending, 'workMore');
 
   const check = (): void => {
     // 누른 때 바로 권한부터(동의 창이 팝업 차단에 걸리지 않게)
@@ -508,7 +502,7 @@ export function WorkMore(p: {
     setOff(new Set());
     setBusy('새로 낸 것을 확인하는 중...');
     asked
-      .then(() => fetchWork(p.graph, p.rec.classId, { id: p.rec.assignmentId, title: p.rec.title, due: p.rec.due }, p.data.students, currentSchoolYear()))
+      .then(() => fetchWork(p.graph, p.rec.classId, { id: p.rec.assignmentId, title: p.rec.title, due: p.rec.due }, p.data.students, workSchoolYear(p.data)))
       .then((now) => {
         if (!alive.current) return;
         setList(workChanges(p.rec, now));
@@ -526,6 +520,7 @@ export function WorkMore(p: {
   const send = async (): Promise<void> => {
     setErr(undefined);
     setBusy('보내는 중...');
+    setSending(true);
     try {
       const r = await p.onSend(chosen, (s) => alive.current && setBusy(s));
       if (!alive.current) return;
@@ -535,7 +530,10 @@ export function WorkMore(p: {
     } catch (e) {
       if (alive.current) setErr(e);
     } finally {
-      if (alive.current) setBusy(undefined);
+      if (alive.current) {
+        setBusy(undefined);
+        setSending(false);
+      }
     }
   };
   const news = (list || []).filter((c) => c.kind === 'new').length;

@@ -1,5 +1,6 @@
 import { IHomonymLink, homonymEmail, knownMailOf } from './names';
 import { Graph, IDriveItem, friendlyError, getAllPages, inWorkbookSession, isStatus } from './graph';
+import { chatFailText, mayHaveArrived } from './limits';
 import { classFolderPath } from './classFolder';
 import {
   IHomeroom,
@@ -9,7 +10,7 @@ import {
   classKey,
   classifyPath,
   cutText,
-  findClassOnly,
+  findClasses,
   findStudentByName,
   isUsableName,
   sanitizeName,
@@ -18,8 +19,9 @@ import {
   toStudentId,
   yearFolderName
 } from './classify';
-import { IInputFile, expandZip, isJunk, isZipLimit } from './zip';
+import { IInputFile, expandZip, isJunk, isZipLimit, loadJSZip } from './zip';
 import {
+  AND_MORE,
   IWorkbookAnalysis,
   LOG_COLUMNS,
   LOG_TABLE,
@@ -33,6 +35,7 @@ import {
   excelTextValue,
   hyperlinkFormula,
   loadWorkbook,
+  rowNotes,
   splitWorkbook
 } from './excelSplit';
 import { STATUS_LATE, STATUS_NOT_SUBMITTED, STATUS_SUBMITTED, logKind } from './participants';
@@ -51,7 +54,7 @@ export interface IPlanItem {
   students: (IStudent | IStudentRef)[];
   /** excel = 엑셀에서 나눔, account = 팀즈 과제를 낸 계정으로 찾음 */
   reason: IClassifyResult['reason'] | 'excel' | 'account';
-  /** 엑셀 분리로 생긴 항목이면 원본 엑셀 키 */
+  /** 엑셀 분리로 생긴 항목(또는 나누지 못해 통째로 넣은 원본)이면 원본 엑셀 키 */
   excelKey?: string;
   /** 참고 안내(반은 정했지만 한 번 보면 좋은 것) */
   note?: string;
@@ -147,8 +150,8 @@ function fromClassify(f: IInputFile, roster: IStudent[]): IPlanItem {
   let c = classifyPath(f.path, roster);
   // zip 안 경로로 반을 못 찾으면 zip 파일 이름의 반 표기("1학년 1반.zip")를 쓴다(학생 학번은 보지 않음)
   if (c.reason === 'none' && f.fromZip) {
-    const z = findClassOnly(f.fromZip.replace(/\.zip$/i, ''));
-    if (z) c = { grade: z.grade, cls: z.cls, reason: 'class' };
+    const z = findClasses(f.fromZip.replace(/\.zip$/i, ''));
+    if (z.length) c = z.length > 1 ? { reason: 'ambiguous' } : { ...z[0], reason: 'class' };
   }
   const item: IPlanItem = {
     id: newId(),
@@ -184,6 +187,9 @@ export const NOT_SPLIT_HINT = '한 반 파일이면 아래에서 반을 확인�
 
 const missingResultsWarning = (name: string, n: number): string =>
   `${name}: 계산된 값이 없는 수식 칸 ${n}개는 빈 칸으로 나눴습니다. 값이 필요하면 엑셀에서 열어 저장(Ctrl+S)한 뒤 다시 올려 주세요.`;
+
+const lostWarning = (name: string, n: number): string =>
+  `${name}: 그림·차트 ${n}개는 반별 파일에 들어가지 않습니다. 원본은 백업 폴더에 그대로 보관됩니다.`;
 
 /** 선택한 파일들로 분류 계획을 만든다 */
 export async function buildPlan(files: File[], roster: IStudent[], onStatus?: (s: string) => void): Promise<IPlan> {
@@ -238,13 +244,16 @@ export async function buildPlan(files: File[], roster: IStudent[], onStatus?: (s
       warnings.push(`${f.fromZip ? `${f.fromZip} › ` : ''}${f.path}: 빈 파일(0바이트)이라 뺐습니다.`);
       continue;
     }
-    const byName = classifyPath(f.path, roster);
+    const item = fromClassify(f, roster);
+    let whole: string | undefined;
     // 파일 이름에 학생이 드러난 엑셀은 그 학생 한 명의 보고서로 본다
-    if (EXCEL_RE.test(f.name) && byName.reason !== 'id' && byName.reason !== 'name') {
+    if (EXCEL_RE.test(f.name) && item.reason !== 'id' && item.reason !== 'name') {
       onStatus?.(`엑셀 분석 중: ${f.name}`);
       let src: IExcelSource | undefined;
       try {
-        const analysis = await analyzeWorkbook(f.name, f.data, roster);
+        // 파일·폴더 이름에 적힌 한 반(없으면 undefined)
+        const named = item.reason === 'class' && item.grade && item.cls && !AND_MORE.test(f.name) ? { grade: item.grade, cls: item.cls } : undefined;
+        const analysis = await analyzeWorkbook(f.name, f.data, roster, named);
         src = { key: newId(), fileName: f.name, data: f.data, analysis };
       } catch (e) {
         console.warn('엑셀 열기 실패', f.name, e);
@@ -256,7 +265,10 @@ export async function buildPlan(files: File[], roster: IStudent[], onStatus?: (s
           const parts = await excelItems(src, stats);
           plan.excels.push(src);
           const missing = missingResults(stats);
+          warnings.push(...rowNotes(src.analysis));
           if (parts.length > 0 && missing > 0) warnings.push(missingResultsWarning(f.name, missing));
+          if (parts.length > 0 && stats.lost) warnings.push(lostWarning(f.name, stats.lost));
+          whole = src.key;
           if (parts.length > 0) {
             plan.items.push(...parts);
             continue;
@@ -270,7 +282,18 @@ export async function buildPlan(files: File[], roster: IStudent[], onStatus?: (s
         }
       }
     }
-    plan.items.push(fromClassify(f, roster));
+    // 학번 열을 고르면 이 원본을 반별 파일로 바꿀 수 있게
+    if (whole) {
+      item.excelKey = whole;
+      // 안에 여러 반이 섞인 것이 보이면 파일·폴더 이름의 반으로 통째로 보내지 않는다(R5F-1)
+      const src = plan.excels.filter((e) => e.key === whole)[0];
+      if (item.reason === 'class' && src && src.analysis.sheets.some((s) => s.mixed)) {
+        item.grade = undefined;
+        item.cls = undefined;
+        item.reason = 'ambiguous';
+      }
+    }
+    plan.items.push(item);
   }
   return plan;
 }
@@ -288,16 +311,22 @@ export async function resplitExcel(
   const wb = await loadWorkbook(src.fileName, src.data);
   const ws = wb.getWorksheet(sheetName);
   if (!ws) return plan;
-  const sheets = src.analysis.sheets.map((s) => (s.name === sheetName ? analyzeSheet(ws, roster, col) : s));
+  const named = src.analysis.named;
+  const sheets = src.analysis.sheets.map((s) => (s.name === sheetName ? analyzeSheet(ws, roster, col, named && { ...named, sure: true }) : s));
   const newSrc: IExcelSource = { ...src, analysis: { ...src.analysis, sheets } };
   const stats: ISplitStats = { missing: new Set(), withResult: 0 };
   const parts = await excelItems(newSrc, stats);
   // 학번 열을 다시 골라도 처음에 낸 안내는 남기고, 계산값 없는 수식 안내는 이 파일 것만 새로
   const missing = missingResults(stats);
-  const warnings = (plan.warnings || []).filter((w) => w.indexOf(`${src.fileName}: 계산된 값이 없는 수식 칸`) !== 0);
+  const old = rowNotes(src.analysis);
+  const warnings = (plan.warnings || []).filter(
+    (w) => old.indexOf(w) < 0 && w.indexOf(`${src.fileName}: 계산된 값이 없는 수식 칸`) !== 0 && w.indexOf(`${src.fileName}: 그림·차트`) !== 0
+  );
+  warnings.push(...rowNotes(newSrc.analysis));
   if (parts.length && missing > 0) warnings.push(missingResultsWarning(src.fileName, missing));
-  // 이 엑셀에서 나온 기존 항목과, 분리 실패로 통째로 들어간 원본 항목을 교체
-  const rest = plan.items.filter((i) => i.excelKey !== excelKey && !(i.source === src.fileName && i.reason !== 'excel'));
+  if (parts.length && stats.lost) warnings.push(lostWarning(src.fileName, stats.lost));
+  // 이 엑셀에서 나온 기존 항목과, 분리 실패로 통째로 들어간 원본 항목을 교체(이름이 같은 다른 엑셀은 그대로)
+  const rest = plan.items.filter((i) => i.excelKey !== excelKey);
   return {
     excels: plan.excels.map((e) => (e.key === excelKey ? newSrc : e)),
     items: parts.length ? [...rest, ...parts] : plan.items,
@@ -340,7 +369,11 @@ export interface IClassResult {
   uploaded: number;
   students: string[];
   notified: boolean | 'self';
+  /** 담임 알림의 응답이 끊겨 이미 갔을 수 있음(다시 보내기 전에 묻는다, R3G-1) */
+  notifyMaybe?: boolean;
   errors: string[];
+  /** 학번 → 저장된 파일 이름('새로 낸 것 확인'에서 고쳐 내기 전 파일을 찾을 때) */
+  files?: { [id: string]: string[] };
   /** 이미 같은 파일이 있어 건너뛴 수(다시 시도) */
   already?: number;
   /** 참여기록에 이번에 새로 들어간 줄 수 */
@@ -524,6 +557,7 @@ export async function notifyTeachers(
         continue;
       }
     }
+    let posting = false;
     try {
       const user = await o.graph.findUser(mail, hr.teacherEmail || !mail ? hr.teacherName : undefined);
       if (!user) throw new Error('담임 계정을 찾지 못함');
@@ -543,12 +577,20 @@ export async function notifyTeachers(
         note: o.note,
         appLink: o.appLink
       });
+      posting = true;
       await o.graph.sendOneOnOne(o.me.id, user.id, html);
-      list.forEach((x) => (x.r.notified = true));
+      list.forEach((x) => {
+        x.r.notified = true;
+        x.r.notifyMaybe = undefined;
+      });
       o.onLog(`${label}: ${hr.teacherName} 선생님께 채팅 알림 보냄`, 'ok');
     } catch (e) {
-      list.forEach((x) => x.r.errors.push(`알림 실패: ${friendlyError(e)}`));
-      o.onLog(`${label}: 채팅 알림 실패 (${friendlyError(e)})`, 'warn');
+      const why = posting ? chatFailText(e) : friendlyError(e);
+      list.forEach((x) => {
+        x.r.errors.push(`알림 실패: ${why}`);
+        if (posting && mayHaveArrived(e)) x.r.notifyMaybe = true;
+      });
+      o.onLog(`${label}: 채팅 알림 실패 (${why})`, 'warn');
     }
   }
 }
@@ -769,6 +811,33 @@ function sameBytes(a: ArrayBuffer, b: ArrayBuffer): boolean {
   return true;
 }
 
+/** 만든 시각·문서 속성 때문에 내용이 같아도 바이트가 달라지는 형식(엑셀은 나눌 때마다 시각이 새로 들어가고, SharePoint는 올린 문서에 속성을 넣을 수 있음) */
+const OFFICE_RE = /\.(xlsx|xlsm|docx|pptx)$/i;
+
+/** 문서 속성만 빼고 안에 든 것(글·칸·서식·그림·링크)이 하나하나 모두 같은가. 조금이라도 다르거나 읽지 못하면 false */
+async function sameOffice(a: ArrayBuffer, b: ArrayBuffer): Promise<boolean> {
+  const JSZip = await loadJSZip();
+  const [za, zb] = await Promise.all([JSZip.loadAsync(a), JSZip.loadAsync(b)]);
+  const names = (z: typeof za): string[] =>
+    Object.keys(z.files)
+      .filter((n) => !z.files[n].dir && !/^(docProps|customXml)\//.test(n) && n !== '[Content_Types].xml')
+      .sort();
+  // 문서 속성을 가리키는 줄은 빼고 견준다
+  const rels = (xml: string): string =>
+    (xml.match(/<Relationship\b[^>]*>/g) || [])
+      .filter((t) => !/Target="[^"]*(docProps|customXml)\//.test(t))
+      .sort()
+      .join('\n');
+  const list = names(za);
+  if (!list.length || list.join('\n') !== names(zb).join('\n')) return false;
+  for (const n of list) {
+    if (/\.rels$/.test(n)) {
+      if (rels(await za.files[n].async('string')) !== rels(await zb.files[n].async('string'))) return false;
+    } else if (!sameBytes(await za.files[n].async('arraybuffer'), await zb.files[n].async('arraybuffer'))) return false;
+  }
+  return true;
+}
+
 /**
  * 같은 이름에 내용까지 같은 파일이 이미 있으면(다시 시도) 새로 만들지 않고 그 파일을 쓴다.
  * 크기만 같고 내용이 다르거나(같은 양식의 다른 학생) 비교를 못 하면 '이름 1.hwp'처럼 따로 보관
@@ -786,9 +855,11 @@ export async function uploadOnce(
     const same = async (p: string): Promise<IDriveItem | undefined | false> => {
       const cur = await graph.getItemByPath(driveId, p);
       if (!cur) return false; // 그 이름의 파일이 없음
-      if (cur.size !== data.byteLength || data.byteLength > SAME_CHECK_MAX) return undefined;
+      const office = OFFICE_RE.test(p);
+      if ((cur.size !== data.byteLength && !office) || Math.max(cur.size || 0, data.byteLength) > SAME_CHECK_MAX) return undefined;
       try {
-        return sameBytes(await graph.downloadItem(cur, driveId), data) ? cur : undefined;
+        const now = await graph.downloadItem(cur, driveId);
+        return sameBytes(now, data) || (office && (await sameOffice(now, data))) ? cur : undefined;
       } catch {
         return undefined;
       }
@@ -930,7 +1001,8 @@ export async function runPlan(items: IPlanItem[], o: IRunOptions): Promise<IClas
         const dupName = (nameCount.get(item.fileName.toLowerCase()) || 0) > 1;
         // 파일 이름에 학번·이름이 없으면 늘 학번을 붙인다(U-11: 함께 올린 파일에 따라 이름이 달라져 다시 올릴 때 같은 파일이 두 번 생기지 않게)
         const sname = item.students[0] ? String((item.students[0] as IStudent).name || '').trim() : '';
-        const named = !!sid && (item.fileName.indexOf(sid) >= 0 || (!!sname && item.fileName.normalize('NFC').indexOf(sname.normalize('NFC')) >= 0));
+        // 엑셀에서 나눈 반 파일은 이름에 반이 들어 있고 학생 한 명의 것이 아니므로 붙이지 않는다
+        const named = item.reason === 'excel' || (!!sid && (item.fileName.indexOf(sid) >= 0 || (!!sname && item.fileName.normalize('NFC').indexOf(sname.normalize('NFC')) >= 0)));
         let path = fitPath(actPath, item.fileName, MAX_PATH, sid && (dupName || !named) ? `_${sid}` : '');
         for (let k = 2; usedPaths.has(path.toLowerCase()); k++) {
           if (k > 200) throw new Error('같은 이름의 파일이 너무 많습니다. 파일 이름을 바꿔 다시 올려 주세요.');
@@ -955,7 +1027,11 @@ export async function runPlan(items: IPlanItem[], o: IRunOptions): Promise<IClas
           const id = s ? toStudentId(s) : '';
           if (s && seen.has(id)) return;
           seen.add(id);
-          if (s) res.students.push(studentLabel(s));
+          if (s) {
+            res.students.push(studentLabel(s));
+            res.files = res.files || {};
+            res.files[id] = [...(res.files[id] || []), up.name];
+          }
           logRows.push([
             id,
             s ? (s as IStudent).name || '' : '(학생 미확인)',

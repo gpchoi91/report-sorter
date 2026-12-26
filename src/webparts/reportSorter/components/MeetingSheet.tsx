@@ -2,7 +2,7 @@ import * as React from 'react';
 import { Checkbox, DefaultButton, Dropdown, Link, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { safeChatHtml } from './safeHtml';
-import { Sheet } from './Sheet';
+import { Sheet, useSheetClose } from './Sheet';
 import { IAppConfig, IAppData } from '../services/config';
 import { Graph, friendlyError } from '../services/graph';
 import { ITeacher } from '../services/teachers';
@@ -13,6 +13,7 @@ import { DAYS, IScheduleGrid } from '../services/schedule';
 import { myRow, slotsOn } from '../services/today';
 import { appTeacherNames, homonymLinks, resolveMyName } from '../services/names';
 import { audit } from '../services/audit';
+import { mayHaveArrived } from '../services/limits';
 import { useLeaveWarning } from './useLeaveWarning';
 import {
   Avail,
@@ -49,7 +50,7 @@ export interface INotifyResult {
 }
 
 /** 보내지 못한 분께만 다시 보내기 단추. 이미 받았을 수 있는 분이 있으면 한 번 더 묻는다 */
-export function RetryFailed(props: { sent: INotifyResult; onDone: (r: INotifyResult) => void }): React.ReactElement {
+export function RetryFailed(props: { sent: INotifyResult; onDone: (r: INotifyResult) => void; /** 보내는 중(창을 닫지 못하게) */ onBusy: (b: boolean) => void }): React.ReactElement {
   const { sent } = props;
   const [busy, setBusy] = React.useState(false);
   const [armed, setArmed] = React.useState(false);
@@ -62,11 +63,13 @@ export function RetryFailed(props: { sent: INotifyResult; onDone: (r: INotifyRes
       return;
     }
     setBusy(true);
+    props.onBusy(true);
     try {
       const r = await sent.retry!();
       props.onDone({ ...r, ok: sent.ok + r.ok });
     } finally {
       setBusy(false);
+      props.onBusy(false);
       setArmed(false);
     }
   };
@@ -126,8 +129,9 @@ export function MeetingSheet(props: IProps): React.ReactElement {
   const myEmail = (me.mail || me.userPrincipalName || '').toLowerCase();
   const myName = shortName(me.displayName);
   const first = React.useMemo(() => firstSlot(), []);
+  const [autoTitle] = React.useState(attendees.length === 1 ? `${attendees[0].name} 선생님과 협의` : '협의회');
   const [d, setD] = React.useState<IMeetingDraft>(() => ({
-    title: attendees.length === 1 ? `${attendees[0].name} 선생님과 협의` : '협의회',
+    title: autoTitle,
     date: first.date,
     start: first.start,
     minutes: 30,
@@ -150,6 +154,7 @@ export function MeetingSheet(props: IProps): React.ReactElement {
   const [result, setResult] = React.useState<{ joinUrl?: string; webLink?: string; sent?: INotifyResult; notifyErr?: string }>();
   // 모임을 만들고 알리는 동안 창을 닫으면 일부만 알림이 가니 한 번 묻는다(M-29)
   useLeaveWarning(phase === 'saving');
+  const [retrying, setRetrying] = React.useState(false);
 
   // 부모가 다시 그려질 때마다 새 배열이 와도 같은 사람이면 다시 읽지 않는다
   const who = attendees.map((t) => `${t.name}|${t.email.toLowerCase()}|${(t.upn || '').toLowerCase()}`).join(',');
@@ -239,7 +244,12 @@ export function MeetingSheet(props: IProps): React.ReactElement {
         attendees.map((t) => ({ name: t.displayName || t.name, email: t.email }))
       );
     } catch (e) {
-      setErr(calendarErr(e));
+      // 응답만 끊겼으면 일정·초대는 이미 갔을 수 있다: 그대로 다시 누르면 두 번 생긴다
+      setErr(
+        mayHaveArrived(e)
+          ? '응답이 끊겨 모임이 이미 만들어졌을 수 있습니다(초대도 갔을 수 있음). Outlook 일정에서 확인한 뒤, 없을 때만 다시 눌러 주세요.'
+          : calendarErr(e)
+      );
       setPhase('edit');
       setStep('');
       return;
@@ -315,18 +325,20 @@ export function MeetingSheet(props: IProps): React.ReactElement {
     />
   );
 
+  const typed = phase === 'edit' && !!((d.note || '').trim() || (d.location || '').trim() || d.title !== autoTitle);
+  const [close, closeEl] = useSheetClose(typed, props.onClose);
   const footer =
     phase === 'done' ? (
-      <PrimaryButton text="닫기" onClick={props.onClose} />
+      <PrimaryButton text="닫기" disabled={retrying} onClick={props.onClose} />
     ) : (
       <>
         <PrimaryButton text={phase === 'saving' ? '만드는 중...' : '📅 모임 만들기'} disabled={!!problem || phase !== 'edit'} onClick={() => create()} />
-        <DefaultButton text="취소" disabled={phase === 'saving'} onClick={props.onClose} />
+        <DefaultButton text="취소" disabled={phase === 'saving'} onClick={close} />
       </>
     );
 
   return (
-    <Sheet title="📅 모임 예약" onClose={props.onClose} busy={phase === 'saving'} width={760} footer={footer}>
+    <Sheet title="📅 모임 예약" onClose={close} busy={phase === 'saving' || retrying} width={760} footer={footer}>
       {phase === 'done' && result ? (
         <div>
           <MessageBar messageBarType={(result.sent && result.sent.fail.length) || result.notifyErr ? MessageBarType.warning : MessageBarType.success} isMultiline>
@@ -336,7 +348,7 @@ export function MeetingSheet(props: IProps): React.ReactElement {
             {result.sent && result.sent.fail.length > 0 && ` 채팅을 못 보낸 분: ${result.sent.fail.join(', ')}`}
             {result.notifyErr && ` 다만 채팅 알림은 보내지 못했습니다: ${result.notifyErr} 모임을 다시 만들지 말고, 필요하면 채팅으로 따로 알려 주세요.`}
           </MessageBar>
-          {result.sent && <RetryFailed sent={result.sent} onDone={(sent) => setResult((x) => (x ? { ...x, sent } : x))} />}
+          {result.sent && <RetryFailed sent={result.sent} onDone={(sent) => setResult((x) => (x ? { ...x, sent } : x))} onBusy={setRetrying} />}
           <p>
             {result.joinUrl && (
               <ExternalFluentLink href={result.joinUrl}>
@@ -569,6 +581,7 @@ export function MeetingSheet(props: IProps): React.ReactElement {
           <p className={styles.muted}>처음 쓸 때 일정 권한(Calendars.ReadWrite)을 묻는 창이 뜰 수 있습니다. &lsquo;관리자 승인 필요&rsquo;가 보이면 관리자에게 알려 주세요.</p>
         </div>
       )}
+      {closeEl}
     </Sheet>
   );
 }

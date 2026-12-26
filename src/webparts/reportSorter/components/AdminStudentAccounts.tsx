@@ -1,12 +1,13 @@
 import * as React from 'react';
 import { loadPrimaryPassword, savePrimaryPassword } from '../services/primaryPassword';
 import { IPwSavedBar, pwSavedBar } from './M365Parts';
+import { useLeaveGuard } from './useLeaveGuard';
 import type * as ExcelJSType from 'exceljs';
 import { Checkbox, DefaultButton, Dropdown, MessageBar, MessageBarType, PrimaryButton, ProgressIndicator, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { IAppData } from '../services/config';
 import { Graph, friendlyError } from '../services/graph';
-import { loadExcelJS, loadWorkbook, sheetToRows } from '../services/excelSplit';
+import { loadExcelJS, loadWorkbook, sheetToRows, visibleFirst } from '../services/excelSplit';
 import { INyIssue, INyStudent, detectKind, nextSchoolYear, readStudents, checkStudents, hasErrors } from '../services/newYear';
 import { saveBlob, XLSX_TYPE } from '../services/download';
 import { readJson, writeJson } from '../services/store';
@@ -42,6 +43,7 @@ import {
   groupLicensedSchool,
   hasPrevColumns,
   isTeamGroup,
+  licLateText,
   licenseShort,
   matchGroups,
   passwordProblem,
@@ -84,7 +86,8 @@ import {
   recheckRun,
   resultRows,
   rollbackSaRun,
-  rollbackTargetRun
+  rollbackTargetRun,
+  unlicensedUpns
 } from '../services/studentAccountsApply';
 
 /**
@@ -240,6 +243,8 @@ async function resultBook(plan: ISaPlan, run?: ISaRun): Promise<ArrayBuffer> {
   return (await wb.xlsx.writeBuffer()) as ArrayBuffer;
 }
 
+const RECHECKING = '주소·메일 별칭을 다시 확인하는 중…';
+
 export function AdminStudentAccounts(props: IProps): React.ReactElement {
   const { data, graph } = props;
   const test = isTestEnv();
@@ -260,6 +265,8 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
   const [nameFormat, setNameFormat] = React.useState<NameFormat>('name');
   const [groupPick, setGroupPick] = React.useState<{ [k: string]: string }>({});
   const [manual, setManual] = React.useState<{ [id: string]: string }>({});
+  /** 직접 고른 것 가운데 그대로 바꾸기를 끝낸 것(떠날 때 다시 묻지 않게) */
+  const [manualDone, setManualDone] = React.useState<{ [id: string]: string }>({});
   const [createUnmatched, setCreateUnmatched] = React.useState(false);
   /** 지금 학생 계정 명단 받기 상태 */
   const [list, setList] = React.useState<{ busy?: string; err?: string; msg?: string }>({});
@@ -290,6 +297,8 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
   const [trialDone, setTrialDone] = React.useState(false);
   const [skipTrial, setSkipTrial] = React.useState(false);
   const [progress, setProgress] = React.useState<{ done: number; total: number; text: string } | undefined>();
+  // 못 찾은 학생마다 직접 고른 계정이 있으면(아직 바꾸지 않음) 떠나기 전에 묻는다
+  useLeaveGuard(!!progress || busy === RECHECKING ? 'busy' : Object.keys(manual).some((id) => !!manual[id] && manual[id] !== manualDone[id]) && 'dirty');
   const [run, setRun] = React.useState<ISaRun | undefined>();
   const [runPlan, setRunPlan] = React.useState<ISaPlan | undefined>();
   const [history, setHistory] = React.useState<ISaHistory | undefined>();
@@ -336,7 +345,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
       const wb = await loadWorkbook(f.name, await f.arrayBuffer());
       // 올리기 양식 시트가 있으면 그 시트만 읽는다(받은 명단의 '계정 자세히'·반별 시트는 지금 학년·반이라 잘못 바뀔 수 있음)
       // 엑셀이 '(2)'를 붙이는 등 이름이 조금 바뀌어도 앞부분으로 찾는다
-      const named = wb.worksheets.find((w) => w.name.replace(/\s/g, '').indexOf('학생명단(올리기') === 0);
+      const named = visibleFirst(wb.worksheets).find((w) => w.name.replace(/\s/g, '').indexOf('학생명단(올리기') === 0);
       let rows: string[][] | undefined;
       // 1.94 양식은 '이름' 칸 없이 성·이름(성 빼고)·표시 이름으로 학생 이름을 만든다(예전 양식은 그대로)
       if (named) {
@@ -346,7 +355,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
           return;
         }
       } else {
-        for (const w of wb.worksheets) {
+        for (const w of visibleFirst(wb.worksheets)) {
           const r = withRosterName(sheetToRows(w));
           if (detectKind(r) === 'student') {
             rows = r;
@@ -393,6 +402,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
       const movedIssue = issues.find((i) => i.level === 'warn' && /전출·자퇴·휴학/.test(i.text));
       setFile({ name: f.name, part: !!named && /일부/.test(named.name), list: r.list, moved: (movedIssue && movedIssue.rows) || [], warns: issues.filter((i) => i.level === 'warn').map(rowText) });
       setManual({});
+      setManualDone({});
     } catch (e) {
       setReadErr([`${f.name}: 읽지 못했습니다(${friendlyError(e)}). 암호가 걸린 파일이면 암호를 풀고 올려 주세요.`]);
     } finally {
@@ -466,9 +476,11 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
       extraGroups: src.allGroups,
       skus: src.skus,
       people: src.people,
+      newSku: skuId || undefined,
+      unlicensed: unlicensedUpns(history),
       noStudentTeams: noStudentTeamIds(data.settings)
     });
-  }, [file, src, domain, groupPick, year, nameFormat, manual, createUnmatched, acceptByName, rosterIsNew, data.students, data.settings]);
+  }, [file, src, domain, groupPick, year, nameFormat, manual, createUnmatched, acceptByName, rosterIsNew, data.students, data.settings, skuId, history]);
   /** 바뀌는 학생(주소·새 계정, 또는 주소 그대로라도 계정 정보·반 그룹·라이선스가 바뀌는 학생) */
   const touched: { [id: string]: string } = {};
   if (plan) {
@@ -597,6 +609,10 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
       setRun(r);
       setRunPlan(p);
       if (trial) setTrialDone(r.status === 'done' || !!r.test);
+      const bad = r.items.filter((x) => x.status === 'failed').map((x) => x.label.split(' ')[0]);
+      const used: { [id: string]: string } = { ...manualDone };
+      p.students.forEach((x) => manual[x.id] && bad.indexOf(x.id) < 0 && (used[x.id] = manual[x.id]));
+      setManualDone(used);
       audit('admin', `학생 계정 바꾸기${trial ? '(한 명 먼저)' : ''}${test ? '(시험)' : ''}`, r.items.filter((x) => x.status === 'done').length, r.status);
       setHistory(await loadHistory());
       // 끝난 뒤 다시 읽어 미리 보기를 새로(남은 것만 보이게)
@@ -652,7 +668,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
   };
 
   const doRecheck = async (r: ISaRun): Promise<void> => {
-    setBusy('주소·메일 별칭을 다시 확인하는 중…');
+    setBusy(RECHECKING);
     try {
       const out = await recheckRun(deps(), r.at);
       setHistory(await loadHistory());
@@ -1128,6 +1144,11 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
             </>
           )}
 
+          {(plan.licLate || []).length > 0 && (
+            <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginTop: 4 }, text: { wordBreak: 'keep-all' } }}>
+              {licLateText(plan.licLate || [], !!skuId)}
+            </MessageBar>
+          )}
           {(plan.licenses.length > 0 || plan.columnIssues.length > 0 || short.length > 0 || licGroupNotes.length > 0) && (
             <>
               <SubTitle>라이선스·&apos;반 그룹&apos; 칸</SubTitle>
@@ -1441,7 +1462,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
                           iconProps={{ iconName: 'Undo' }}
                           disabled={!!progress || !!busy}
                           onClick={() => doRollback(r).catch(() => undefined)}
-                          styles={{ root: { marginLeft: 12, borderColor: '#a4262c', color: '#a4262c' }, rootHovered: { color: '#a4262c' } }}
+                          styles={{ root: { marginLeft: 12, borderColor: 'var(--rs-bad)', color: 'var(--rs-bad)' }, rootHovered: { color: 'var(--rs-bad)' } }}
                         />
                       )}
                     </td>

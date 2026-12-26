@@ -1,6 +1,8 @@
 import * as React from 'react';
 import { Checkbox, ChoiceGroup, DefaultButton, Dropdown, MessageBar, MessageBarType, PrimaryButton, ProgressIndicator, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
+import { useLeaveGuard } from './useLeaveGuard';
+import { useStay } from './useStay';
 import { friendlyError, silentScopes } from '../services/graph';
 import { CENTER_READ_SCOPES } from '../services/graphRunner';
 import { audit } from '../services/audit';
@@ -163,6 +165,7 @@ function NewStaffBox(p: ITabProps): React.ReactElement {
   const [force, setForce] = React.useState(true);
   const [ask, setAsk] = React.useState(false);
   const [busy, setBusy] = React.useState<string | undefined>();
+  useLeaveGuard(!!busy);
   const [progress, setProgress] = React.useState<{ done: number; total: number } | undefined>();
   const [note, setNote] = React.useState<string | undefined>();
   const [result, setResult] = React.useState<ICApplyResult | undefined>();
@@ -171,6 +174,8 @@ function NewStaffBox(p: ITabProps): React.ReactElement {
   React.useEffect(() => p.onBusy(!!busy), [busy]);
 
   const list = rows.filter(filled);
+  // 적던 선생님이 있으면 떠나기 전에 묻는다(만든 줄은 저절로 비워지므로 남은 줄은 아직 안 만든 것)
+  useLeaveGuard((list.length > 0 || !!paste.trim()) && 'dirty');
   /** 부서·직함·사무실·사무실 전화 칸(좁은 화면에서 표가 너무 넓어지지 않게 기본은 접음, 값이 있으면 펼침) */
   const moreFilled = rows.some((r) => [r.department, r.jobTitle, r.officeLocation, r.businessPhones].some((x) => !!String(x || '').trim()));
   const more = moreOpen || moreFilled;
@@ -440,6 +445,7 @@ function NewStaffBox(p: ITabProps): React.ReactElement {
 /** 계정 만들기: 교사(교직원) / 학생 고르기. 학생은 학번·이름·동아리만 적으면 학생 계정 규칙대로 만든다 */
 export function NewUserTab(p: ITabProps): React.ReactElement {
   const [kind, setKind] = React.useState<'staff' | 'student'>('staff');
+  const [stay, stayEl] = useStay();
   const [busy, setBusy] = React.useState(false);
   const onBusy = (b: boolean): void => {
     setBusy(b);
@@ -455,9 +461,10 @@ export function NewUserTab(p: ITabProps): React.ReactElement {
           { key: 'staff', text: '교사·직원' },
           { key: 'student', text: '학생' }
         ]}
-        onChange={(_, o) => o && setKind(o.key as 'staff' | 'student')}
+        onChange={(_, o) => o && o.key !== kind && stay(() => setKind(o.key as 'staff' | 'student'))}
         styles={{ flexContainer: { display: 'flex', gap: 16 } }}
       />
+      {stayEl}
       {kind === 'student' ? <NewStudentBox {...p} onBusy={onBusy} /> : <NewStaffBox {...p} onBusy={onBusy} />}
     </div>
   );
@@ -469,6 +476,7 @@ export function NewGroupTab(p: ITabProps): React.ReactElement {
   const [members, setMembers] = React.useState<ICUser[]>([]);
   const [ask, setAsk] = React.useState(false);
   const [busy, setBusy] = React.useState<string | undefined>();
+  useLeaveGuard(!!busy);
   const [note, setNote] = React.useState<string | undefined>();
   const [result, setResult] = React.useState<ICApplyResult | undefined>();
   const lock = React.useRef(false);
@@ -484,6 +492,8 @@ export function NewGroupTab(p: ITabProps): React.ReactElement {
   /** 만들기 결과: true = 만들어짐(같은 주소로 다시 만들면 안 됨), false = 못 만듦·되돌려 지움 */
   const [made, setMade] = React.useState<boolean | undefined>();
   const locked = !!busy || !!mailRun;
+  // 적던 그룹이 있으면 떠나기 전에 묻는다(만들면 칸이 저절로 비워지므로 남은 글은 아직 안 만든 것)
+  useLeaveGuard(!mailRun && (!!g.name.trim() || !!(g.description || '').trim() || members.length > 0) && 'dirty');
   const mailOps = React.useMemo((): IMailOp[] => {
     if (!mailOnly || !domain) return [];
     const addr = `${g.alias.trim().toLowerCase()}@${domain}`;
@@ -644,7 +654,7 @@ export function NewGroupTab(p: ITabProps): React.ReactElement {
               setMembers([]);
             }}
           />
-          <span style={{ fontSize: 12, color: '#605e5c' }}>다른 탭에 다녀오면 이 결과 상자는 사라집니다. 그 뒤 되돌리기는 관리 › 실행기 자동 작업의 실행 기록에서 할 수 있습니다.</span>
+          <span style={{ fontSize: 12, color: 'var(--rs-muted)' }}>다른 탭에 다녀오면 이 결과 상자는 사라집니다. 그 뒤 되돌리기는 관리 › 실행기 자동 작업의 실행 기록에서 할 수 있습니다.</span>
         </div>
       )}
       {ask && (
@@ -670,6 +680,7 @@ export function CenterLog(p: ITabProps & { runs?: ICRun[]; runsErr?: string; tam
   const [ask, setAsk] = React.useState<ICRun | undefined>();
   const [delCreated, setDelCreated] = React.useState(false);
   const [busy, setBusy] = React.useState<string | undefined>();
+  useLeaveGuard(!!busy);
   const [msg, setMsg] = React.useState<{ ok: boolean; text: string } | undefined>();
   const lock = React.useRef(false);
   React.useEffect(() => p.onBusy(!!busy), [busy]);

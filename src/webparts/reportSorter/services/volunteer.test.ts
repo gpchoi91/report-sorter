@@ -232,6 +232,79 @@ describe('봉사활동: 학번 붙여넣기', () => {
     expect(pasteStudents(rows, { 2: '11017', 5: '20408' }).map((s) => s.id)).toEqual(['10105', '10407', '11017', '20408', '20722']);
     expect(pasteStudents(rows, {})[2].h).toBe(3);
   });
+  it("맨 앞 '연번' 칸은 빼고 읽는다(R5F-2)", () => {
+    const rows = readPaste('연번\t학년\t반\t번호\r\n1\t1\t4\t2\r\n2\t1\t4\t3\r\n', roster);
+    expect(rows.map((r) => [r.kind, r.student && r.student.name, r.h])).toEqual([['ok', '고아람', undefined], ['ok', '남다솜', undefined]]);
+  });
+  it('이름이 앞에 있는 표의 번호를 봉사 시간으로 읽지 않는다(R6E-1)', () => {
+    const read = (t: string): unknown[] => readPaste(t, roster).map((r) => [r.kind, r.student && r.student.name, r.h]);
+    expect(read('성명\t학년\t반\t번호\n강이루\t1\t4\t1\n고아람\t1\t4\t2')).toEqual([['ok', '강이루', undefined], ['ok', '고아람', undefined]]);
+    expect(readIdLine('강이루 1 4 1')).toEqual({ id: '10401', name: '강이루' });
+    expect(read('이름\t번호\n강이루\t1\n고아람\t2')).toEqual([['ok', '강이루', undefined], ['ok', '고아람', undefined]]);
+    expect(read('연번 이름 번호\n1 강이루 1\n2 고아람 2')).toEqual([['ok', '강이루', undefined], ['ok', '고아람', undefined]]);
+    // 시간 칸이 따로 있으면 그 칸을 읽고, 비었으면 번호를 시간으로 읽지 않는다
+    expect(read('이름\t학년\t반\t번호\t시간\n강이루\t1\t4\t1\t3\n고아람\t1\t4\t2\t')).toEqual([['ok', '강이루', 3], ['ok', '고아람', undefined]]);
+    expect(read('이름\t번호\t봉사 시간\n강이루\t1\t3\n고아람\t2\t')).toEqual([['ok', '강이루', 3], ['ok', '고아람', undefined]]);
+    // 제목이 없으면 예전처럼 끝 숫자는 시간
+    expect(read('강이루 3')).toEqual([['ok', '강이루', 3]]);
+  });
+  describe('붙여 넣은 표의 열 순서를 모두 본다(R7B-6)', () => {
+    const cells: { [k: string]: (i: number) => string[] } = {
+      이름: (i) => [cls14[i].name],
+      학번: (i) => [cls14[i].id],
+      학년반번호: (i) => ['1', '4', String(+cls14[i].id.slice(3))],
+      번호: (i) => [String(+cls14[i].id.slice(3))],
+      시간: (i) => [i ? '' : '4'],
+      비고: () => ['안내함'],
+      연번: (i) => [String(i + 1)]
+    };
+    let hourTitle = '시간';
+    const head = (k: string): string[] => (k === '학년반번호' ? ['학년', '반', '번호'] : k === '시간' ? [hourTitle] : [k]);
+    const orders = (l: string[]): string[][] => (l.length < 2 ? [l] : l.reduce((a: string[][], x) => a.concat(orders(l.filter((y) => y !== x)).map((r) => [x, ...r])), []));
+    const paste = (order: string[], title: boolean): unknown[] =>
+      readPaste(
+        [...(title ? [order.map(head)] : []), ...[0, 1].map((i) => order.map((k) => cells[k](i)))].map((l) => l.map((c) => c.join('\t')).join('\t')).join('\n'),
+        roster
+      ).map((r) => [r.kind, r.student && r.student.name, r.h]);
+    const who = (h?: number): unknown[] => [['ok', '강이루', h], ['ok', '고아람', undefined]];
+    const IDS = ['학번', '학년반번호', '번호'];
+
+    it.each(['시간', '봉사시수', '인정 시간', 'H', '(h)', '봉사 시간(시간)'])("제목 줄이 있으면 '%s' 칸만 시간이다(첫 학생 4시간, 둘째 학생은 빈칸)", (h) => {
+      hourTitle = h;
+      IDS.forEach((id) => [[id, '이름', '시간'], [id, '이름', '시간', '비고']].forEach((set) =>
+        orders(set).forEach((o) => {
+          expect([o.join(' '), paste(o, true)]).toEqual([o.join(' '), who(4)]);
+          expect([`연번 ${o.join(' ')}`, paste(['연번', ...o], true)]).toEqual([`연번 ${o.join(' ')}`, who(4)]);
+        })
+      ));
+    });
+    it('제목 줄은 있는데 시간 칸이 없으면 번호를 시간으로 넣지 않는다', () => {
+      IDS.forEach((id) => [[id, '이름'], [id, '이름', '비고']].forEach((set) =>
+        orders(set).forEach((o) => {
+          // 번호가 이름 앞이면 줄 끝에 숫자가 없으니 시간도 없다
+          expect([o.join(' '), paste(o, true)]).toEqual([o.join(' '), who()]);
+          expect([`연번 ${o.join(' ')}`, paste(['연번', ...o], true)]).toEqual([`연번 ${o.join(' ')}`, who()]);
+        })
+      ));
+    });
+    it.each<[string, number | undefined]>([
+      ['학번 이름', undefined], ['이름 학번', undefined], ['학년반번호 이름', undefined], ['이름 학년반번호', undefined], ['번호 이름', undefined],
+      ['학번 이름 시간', 4], ['이름 학번 시간', 4], ['이름 시간 학번', 4], ['학년반번호 이름 시간', 4], ['이름 학년반번호 시간', 4], ['이름 시간 학년반번호', 4], ['번호 이름 시간', 4], ['이름 번호 시간', 4],
+      // 시간이 맨 앞이면 연번과 구별할 수 없어 읽지 않는다(번호를 시간으로 읽지도 않음)
+      ['시간 이름 학번', undefined], ['시간 학번 이름', undefined], ['시간 이름 학년반번호', undefined], ['시간 학년반번호 이름', undefined], ['시간 번호 이름', undefined], ['시간 이름', undefined],
+      ['연번 학년반번호 이름 시간', 4], ['연번 학년반번호 이름', undefined], ['연번 학번 이름', undefined], ['연번 학번 이름 시간', 4], ['연번 이름 학번', undefined]
+    ])('제목 줄이 없을 때: %s', (o, h) => {
+      expect(paste(o.split(' '), false)[0]).toEqual(['ok', '강이루', h]);
+      if (!/시간/.test(o)) expect(paste(o.split(' '), false)[1]).toEqual(['ok', '고아람', undefined]);
+    });
+    it('시간 칸이 아닌 숫자·읽지 못한 시간은 넣지 않았다고 알린다', () => {
+      const odd = (x: string): unknown => { const r = readPaste(x, roster)[0]; return [r.student && r.student.name, r.h, r.odd]; };
+      expect(odd('성명\t학번\t횟수\n강이루\t10401\t4')).toEqual(['강이루', undefined, '4']);
+      expect(odd('성명\t학번\t봉사시수\n강이루\t10401\t4.5')).toEqual(['강이루', undefined, '4.5']);
+      expect(odd('성명\t시작 시간\t종료 시간\t인정시간\n강이루\t13:00\t16:00\t3')).toEqual(['강이루', 3, undefined]);
+      expect(odd('1학년 4반 12월 봉사 명단\n10401 강이루 3')).not.toContain('차은호');
+    });
+  });
   it('한 줄에 학번이 여럿이어도 읽는다', () => {
     expect(readPaste('10401, 10402, 10403', roster).map((r) => r.student && r.student.name)).toEqual(['강이루', '고아람', '남다솜']);
   });
@@ -489,6 +562,31 @@ describe('봉사활동: 확인서 읽기', () => {
     expect(readWhen('2026년 13월 40일')).toEqual({ from: '', to: '' });
     expect(readWhen('10 또는 5 시간').hours).toBeUndefined();
     expect(readCat('기타 (  ) 캠페인 활동 ( ○ )')).toBe('캠페인활동');
+  });
+  it('끝나는 날의 달을 뺀 모양도 읽고, 뒤에 날이 더 있는데 못 읽으면 하루짜리로 보지 않는다(R4E-2)', () => {
+    const fill = (t: string): string => {
+      const r = interpretCert([{ rows: [[{ c: 0, text: '활동 일시' }, { c: 1, text: t }]] }]);
+      const m = mergeCert(vol({ from: '', to: '' }), r, [], false).vol;
+      return `${m.from}~${m.to}`;
+    };
+    ['2026. 3. 9.(월) ~ 13.(금) 총 10시간', '2026.3.9.~13. (10시간)', '2026-03-09 ~ 03-13', '2026. 3. 9. ~ 13. 10시간'].forEach((t) => expect([t, fill(t)]).toEqual([t, '2026-03-09~2026-03-13']));
+    [
+      '2026. 3. 9., 3. 14., 3. 21. 총 6시간', '2026년 3월 9일, 14일, 21일', '2026년 3월 9일(월), 3월 14일(토)', '2026. 3. 9.(월)\n3. 14.(토)', '2026.3.9, 14, 21', '2026. 3. 9.(월) 08:00~08:30, 3. 10.(화) 08:00~08:30',
+      '2026.3.9~13', "2026. 3. 9. ~ '26. 3. 13.", '2026. 3. 9. ~ 2026. 2. 30.', '2026년 3월 9일 ~ 3일', '2026년 3월 9일부터 13일까지'
+    ].forEach((t) => expect([t, fill(t)]).toEqual([t, '2026-03-09~']));
+    // 하루짜리는 그대로 같은 날
+    [
+      '', ' 09:00~13:00 (4시간)', ' 13시~15시', ' 9시 30분 ~ 11시', ' 9~13시', ' 09.00~13.00', ' 5~7교시', ' (5, 6, 7교시)', ' (1일)', ', 1일 4시간', ', 30명', ' / 4시간', ' 1.5시간', ' (월), 2026학년도 봉사', ' 08:00-09:00', ' 1. 활동'
+    ].forEach((x) => ['2026. 3. 9.', '2026년 3월 9일', '2026-03-09'].forEach((d) => expect([d + x, fill(d + x)]).toEqual([d + x, '2026-03-09~2026-03-09'])));
+  });
+  it('이미 읽히던 날짜 모양은 그대로 읽힌다', () => {
+    const firsts = ['2026. 3. 9.', '2026.3.9.', '2026-03-09', '2026/3/9', '2026년 3월 9일', '2026. 3. 9.(월)', '2026년 . 3월 . 9밀'];
+    const tails: [string, string][] = [
+      [' ~ 2026. 3. 13.', '2026-03-13'], ['~2026-12-18', '2026-12-18'], [' ~ 3. 13.', '2026-03-13'], ['~3.13', '2026-03-13'], [' ~ 3월 13일(금)', '2026-03-13'], [' ~ 13일', '2026-03-13'],
+      [' ~ 13일(금)', '2026-03-13'], [' - 3. 13.', '2026-03-13'], [' ~ 3/13', '2026-03-13'], [' ~ 1. 8.', '2027-01-08'], [' 13:00 ~ 3. 13. 15:00', '2026-03-13'], [' ~ 9일', '2026-03-09'], ['', ''], [' 09:00~13:00', '']
+    ];
+    const ends: [string, number | undefined][] = [['', undefined], [' 총 10시간', 10], [' (4시간)', 4], [' 총 ( 10 또는 5 )시간', undefined]];
+    firsts.forEach((f) => tails.forEach((t) => ends.forEach((e) => expect([f + t[0] + e[0], readWhen(f + t[0] + e[0])]).toEqual([f + t[0] + e[0], { from: '2026-03-09', to: t[1], hours: e[1] }]))));
   });
   it('명단과 맞추기: 모두 같으면 자동, 한 칸만 다르면 이름으로, 이름이 다르면 물어본다', () => {
     const m = matchPeople(interpretCert([page]).people, roster);

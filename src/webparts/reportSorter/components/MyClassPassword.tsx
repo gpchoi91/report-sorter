@@ -28,7 +28,7 @@ export function MyClassPassword({ ctx }: { ctx: IMyClassCtx }): React.ReactEleme
   const [results, setResults] = React.useState<IResetResult[] | undefined>();
   const [ask, askEl] = useConfirm();
   // 바꾸는 동안 창을 닫으려 하면 한 번 묻는다(C-8)
-  useLeaveGuard(!!busy);
+  useLeaveGuard(!!busy, 'classPassword');
   /** 확인창이 떠 있는 동안 두 번 누르기 막기 */
   const inFlight = React.useRef(false);
   const [asking, setAsking] = React.useState(false);
@@ -144,11 +144,12 @@ export function MyClassPassword({ ctx }: { ctx: IMyClassCtx }): React.ReactEleme
       </div>
       <div className={styles.pwGrid}>
         {list.map((s) => {
-          const mail = !!s.email && s.email.indexOf('@') > 0;
+          const mail = withMail.indexOf(s) >= 0;
+          const why = guessed.indexOf(s) >= 0 ? '명단에 계정 없음' : ctx.acctNote(s);
           return (
             <Checkbox
               key={key(s)}
-              label={`${s.num}번 ${s.name}${mail ? '' : ` (${ctx.acctNote(s)})`}`}
+              label={`${s.num}번 ${s.name}${mail ? '' : ` (${why})`}`}
               checked={!!pick[key(s)]}
               disabled={!mail || !!busy}
               onChange={(_, c) => setPick((p) => ({ ...p, [key(s)]: !!c }))}

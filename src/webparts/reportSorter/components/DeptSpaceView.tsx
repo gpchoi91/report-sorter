@@ -37,7 +37,8 @@ import {
 import { tileVars } from './tint';
 import { Sheet } from './Sheet';
 import { useConfirm } from './Confirm';
-import { useLeaveGuard } from './useLeaveGuard';
+import { follow, followKeys, same, useFollow } from './follow';
+import { askStay, useCloseGuard, useLeaveGuard } from './useLeaveGuard';
 
 export interface IDeptLinkable {
   key: string;
@@ -107,6 +108,7 @@ export function DeptSpaceView(props: IProps): React.ReactElement {
   const [err, setErr] = React.useState<string | undefined>();
   const [broken, setBroken] = React.useState<string | undefined>();
   const [busy, setBusy] = React.useState(false);
+  useLeaveGuard(busy, 'dept');
   const [msg, setMsg] = React.useState<{ ok: boolean; text: string }>();
   const [ask, confirmEl] = useConfirm();
   const alive = React.useRef(true);
@@ -142,6 +144,7 @@ export function DeptSpaceView(props: IProps): React.ReactElement {
   React.useEffect(load, [load]);
 
   const go = async (p: Page): Promise<void> => {
+    if (!(await askStay(ask, 'dept'))) return;
     if (dirtyRef.current && !(await ask('저장하지 않은 변경이 있습니다. 저장하지 않고 나갈까요?', '나가기'))) return;
     clearDirty();
     setMsg(undefined);
@@ -449,7 +452,7 @@ function NoticeEditor(p: { init: IDeptNotice; busy: boolean; myName: string; myM
   const [body, setBody] = React.useState(p.init.body);
   const [pin, setPin] = React.useState(!!p.init.pin);
   const dirty = title !== p.init.title || body !== p.init.body || pin !== !!p.init.pin;
-  useLeaveGuard(dirty);
+  useCloseGuard(dirty);
   const [ask, confirmEl] = useConfirm();
   const close = async (): Promise<void> => {
     if (dirty && !(await ask('쓰던 공지를 버리고 닫을까요?', '버리기'))) return;
@@ -489,9 +492,10 @@ function NoticeEditor(p: { init: IDeptNotice; busy: boolean; myName: string; myM
         </>
       }
     >
-      <TextField label="제목" value={title} maxLength={MAX_TITLE} onChange={(_, v) => setTitle(v || '')} />
-      <TextField label="내용" value={body} multiline autoAdjustHeight rows={6} maxLength={MAX_BODY} onChange={(_, v) => setBody(v || '')} />
-      <Checkbox label="📌 부서 처음 화면 맨 위에 고정" checked={pin} onChange={(_, v) => setPin(!!v)} styles={{ root: { marginTop: 10 } }} />
+      {/* 저장이 끝나면 닫히는 창이라, 저장하는 동안 적은 글이 사라지지 않게 칸을 잠근다(R4B-3) */}
+      <TextField label="제목" value={title} disabled={p.busy} maxLength={MAX_TITLE} onChange={(_, v) => setTitle(v || '')} />
+      <TextField label="내용" value={body} disabled={p.busy} multiline autoAdjustHeight rows={6} maxLength={MAX_BODY} onChange={(_, v) => setBody(v || '')} />
+      <Checkbox label="📌 부서 처음 화면 맨 위에 고정" checked={pin} disabled={p.busy} onChange={(_, v) => setPin(!!v)} styles={{ root: { marginTop: 10 } }} />
       {confirmEl}
     </Sheet>
   );
@@ -570,13 +574,29 @@ const shownKeys = (h: { [k: string]: boolean } | undefined): string[] =>
   Object.keys(h || {})
     .filter((k) => !!(h as { [k: string]: boolean })[k])
     .sort();
+/** 기능 타일마다 숨겼는지(적히지 않은 칸은 보임) */
+const hiddenAll = (h: { [k: string]: boolean } | undefined): { [k: string]: boolean } => {
+  const out: { [k: string]: boolean } = {};
+  DEPT_TILES.forEach((t) => (out[t.key] = !!(h && h[t.key])));
+  return out;
+};
+/** 고른 기능: 내가 고르고 뺀 것만 지금 목록에 얹는다(다른 분이 바꾸지 않았으면 내 목록 그대로) */
+const followLinks = (mine: string[], was: string[], now: string[]): string[] =>
+  same(was, now) ? mine : now.filter((k) => was.indexOf(k) < 0 || mine.indexOf(k) >= 0).concat(mine.filter((k) => was.indexOf(k) < 0 && now.indexOf(k) < 0));
 const rowSig = (rows: IDutyRow[]): string => JSON.stringify(rows.map((r) => [r.id, r.name, r.email, r.work]));
 
 function ManagePage(p: { doc: IDeptData; dept: IDeptSpace; features: IDeptLinkable[]; busy: boolean; save: Saver; onDirty: (d: boolean) => void }): React.ReactElement {
   const { doc, dept } = p;
   const [intro, setIntro] = React.useState(doc.intro || '');
-  const [hidden, setHidden] = React.useState<{ [k: string]: boolean }>(doc.hidden || {});
+  const [hidden, setHidden] = React.useState<{ [k: string]: boolean }>(hiddenAll(doc.hidden));
   const [links, setLinks] = React.useState<string[]>(doc.links || []);
+  // 저장하면 다른 부서 관리자가 그사이 바꾼 처음 화면 설정도 함께 온다: 내가 손대지 않은 칸은 그 값으로(R4F-1)
+  const screen = { intro: doc.intro || '', hidden: hiddenAll(doc.hidden), links: doc.links || [] };
+  useFollow(screen, (was, now) => {
+    setIntro((x) => follow(x, was.intro, now.intro));
+    setHidden((x) => followKeys(x, was.hidden, now.hidden));
+    setLinks((x) => followLinks(x, was.links, now.links));
+  });
   const [rows, setRows] = React.useState<IDutyRow[]>(doc.duties);
   // 화면을 연 때의 표(저장 때 내가 바꾼 줄만 골라 얹으려고)
   const startRows = React.useRef<IDutyRow[]>(doc.duties);
@@ -589,7 +609,7 @@ function ManagePage(p: { doc: IDeptData; dept: IDeptSpace; features: IDeptLinkab
   const rowsDirty = rowSig(rows) !== rowSig(startRows.current);
   const setDirty =
     intro.trim() !== (doc.intro || '') || JSON.stringify(shownKeys(hidden)) !== JSON.stringify(shownKeys(doc.hidden)) || JSON.stringify(links) !== JSON.stringify(doc.links || []);
-  useLeaveGuard(rowsDirty || setDirty);
+  useCloseGuard(rowsDirty || setDirty);
   React.useEffect(() => {
     p.onDirty(rowsDirty || setDirty);
   }, [rowsDirty, setDirty]);
@@ -608,13 +628,16 @@ function ManagePage(p: { doc: IDeptData; dept: IDeptSpace; features: IDeptLinkab
   }, [doc.duties, rows]);
 
   const saveScreen = (): void => {
-    const h: { [k: string]: boolean } = {};
-    shownKeys(hidden).forEach((k) => (h[k] = true));
+    const text = intro.trim().slice(0, 1000);
     p.save(
       (d) => {
-        const n: IDeptData = { ...d, links: links.slice() };
-        if (intro.trim()) n.intro = intro.trim().slice(0, 1000);
+        // 내가 바꾼 칸만 최신 파일에 얹는다(다른 부서 관리자가 그사이 바꾼 칸을 되돌리지 않게, R4F-1)
+        const n: IDeptData = { ...d, links: followLinks(links, screen.links, d.links || []) };
+        const nextIntro = text !== screen.intro ? text : d.intro;
+        if (nextIntro) n.intro = nextIntro;
         else delete n.intro;
+        const h: { [k: string]: boolean } = {};
+        shownKeys(followKeys(hidden, screen.hidden, hiddenAll(d.hidden))).forEach((k) => (h[k] = true));
         if (Object.keys(h).length) n.hidden = h;
         else delete n.hidden;
         return n;
@@ -685,7 +708,7 @@ function ManagePage(p: { doc: IDeptData; dept: IDeptSpace; features: IDeptLinkab
       {missing.length > 0 && (
         <MessageBar messageBarType={MessageBarType.info} isMultiline styles={{ root: { marginBottom: 6 } }}>
           <span style={KW}>부서 인원 중 표에 없는 분: {missing.map((x) => x.name).join(', ')}</span>{' '}
-          <button type="button" className={styles.linkBtn} onClick={() => setRows(syncDutyRows(rows, dept.people))}>
+          <button type="button" className={styles.linkBtn} disabled={p.busy} onClick={() => setRows(syncDutyRows(rows, dept.people))}>
             표에 더하기
           </button>
         </MessageBar>
@@ -786,3 +809,6 @@ function ManagePage(p: { doc: IDeptData; dept: IDeptSpace; features: IDeptLinkab
     </div>
   );
 }
+
+/** 시험에서 따로 그려 보는 부분 */
+export const DeptSpaceParts = { ManagePage };

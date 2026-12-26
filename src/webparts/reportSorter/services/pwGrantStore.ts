@@ -18,13 +18,14 @@ import {
   isLive,
   isoDay,
   isoTime,
+  keepStudents,
   monthsOf,
   myGrants,
   noticeOf,
   nowSec,
   putGrant,
   pwGrantOpen,
-  studentsFor
+  rosterMoved
 } from './pwGrant';
 import { PW_RUNBOOK_NAME, PW_RUNBOOK_VERSION, PW_RUN_TASK, pwGrantRunbookScript } from './pwGrantRunbook';
 import { isStudentUpn } from './noStudentGroups';
@@ -52,12 +53,18 @@ export interface IPwCtx {
   onStep?: (text: string) => void;
   /** 관리자가 아닌 분이 고친 목록을 관리자가 살펴보고 이어서 쓰기로 함 */
   checked?: boolean;
+  /** 살펴본 목록(JSON.stringify(grants)). 저장할 때 목록이 이것과 다르면 다시 살펴보게 한다 */
+  seen?: string;
+  /** 지금 학생 명단의 학년도(모르면 undefined) */
+  rosterYear?: number;
 }
 export interface IPwResult {
   ok: boolean;
   text: string;
   /** 목록 파일에 저장됨(다시 누르면 같은 권한이 하나 더 생기지 않게 화면이 창을 닫음) */
   saved?: boolean;
+  /** 바로 주는 권한인데 실행기가 아직 끝나지 않아 권한이 갔는지 모름(선생님께 알리지 않게) */
+  unsure?: boolean;
   /** 권한을 받은 선생님 메일(실행기가 확인한 것) */
   given?: string[];
 }
@@ -83,6 +90,11 @@ export const TAMPERED = '권한 목록 파일을 관리자가 아닌 분이 마�
 async function guard(x: IPwCtx): Promise<void> {
   if (!x.checked && (await grantTamper(x))) throw new Error(TAMPERED);
 }
+export const SEEN_CHANGED = '살펴보시는 동안 권한 목록이 또 바뀌어 저장하지 않았습니다. 목록으로 돌아가 다시 살펴본 뒤 이어서 해 주세요.';
+/** 살펴본 그 목록일 때만 관리자 이름으로 저장한다(그사이 끼워 넣은 권한이 묻어 살아나지 않게) */
+const sameSeen = (x: IPwCtx, f: IPwGrantFile): void => {
+  if (x.checked && x.seen !== undefined && JSON.stringify(f.grants) !== x.seen) throw new Error(SEEN_CHANGED);
+};
 
 /** 지금 내가 쓸 수 있는 권한. 학생 계정이면 늘 없음. 읽지 못하면 던진다(탭을 정할 때는 없음으로 봄) */
 export async function loadMyGrants(graph: Graph, loc: IStoreLocation, me: { mail?: string; userPrincipalName?: string }, now: number = nowSec()): Promise<IMyGrant[]> {
@@ -153,11 +165,16 @@ export async function addSchedules(d: IRunnerDeps, c: IRunnerConfig, want: { [na
   }
 }
 
-/** 이제 쓰지 않는 예약 지우기(실패해도 괜찮음: 돌아도 파일대로만 맞춘다) */
-export async function dropSchedules(d: IRunnerDeps, c: IRunnerConfig, want: { [name: string]: number }): Promise<void> {
+/**
+ * 이제 쓰지 않는 예약 지우기(실패해도 괜찮음: 돌아도 파일대로만 맞춘다). grants는 지금 파일의 목록.
+ * 목록에 없는 권한의 예약은 다른 관리자가 지금 막 주는 중일 수 있어 두고(시각이 지나면 저절로 끝남), 저장하지 못한 내 것(own)만 지운다
+ */
+export async function dropSchedules(d: IRunnerDeps, c: IRunnerConfig, grants: IPwGrant[], now: number, own?: string): Promise<void> {
+  const want = wantedSchedules(grants, now);
+  const ids = grants.map((g) => g.id).concat(own ? [own] : []);
   const have = await listSchedules(d, c);
   for (const name of have) {
-    if (name === PW_DAILY || want[name] !== undefined) continue;
+    if (name === PW_DAILY || want[name] !== undefined || !ids.some((id) => name.indexOf(`${PW_SCHED}${id}-`) === 0)) continue;
     await arm(d, 'DELETE', url(c, `schedules/${name}`)).catch(() => undefined);
   }
 }
@@ -170,9 +187,23 @@ async function runbookVersion(d: IRunnerDeps, c: IRunnerConfig): Promise<number>
     return m ? Number(m[1]) : 0;
   } catch (e) {
     if (st(e) === 404) return 0;
-    throw e;
+    if (st(e) !== 403) throw e;
+    // 실행 권한만 있는 관리자(구독 소유자 아님)는 내용을 읽을 수 없다: 게시된 실행 프로그램의 설명에 적힌 버전을 본다
+    let r: { properties?: { description?: string; state?: string } };
+    try {
+      r = await arm(d, 'GET', url(c, `runbooks/${PW_RUNBOOK_NAME}`));
+    } catch (e2) {
+      if (st(e2) === 404) return 0;
+      throw e;
+    }
+    const p = r.properties || {};
+    const m = p.state === 'Published' ? / v(\d+)$/.exec(p.description || '') : null;
+    return m ? Number(m[1]) : 0;
   }
 }
+
+/** 실행 프로그램을 올리는 일은 Azure 구독 소유자만 할 수 있다 */
+export const OWNER_FIRST = "권한을 주고 거두는 실행 프로그램을 먼저 올려야 합니다. Azure 구독 소유자 계정으로 이 화면에서 권한을 주거나 '지금 다시 맞추기'를 한 번 눌러 주세요.";
 
 const sleepOf = (d: IRunnerDeps): ((ms: number) => Promise<void>) => d.sleep || ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
 
@@ -183,6 +214,8 @@ export async function ensurePwRunbook(d: IRunnerDeps, c: IRunnerConfig, now: num
     await arm(d, 'PUT', url(c, rb), {
       location: c.location,
       properties: { runbookType: 'PowerShell', logVerbose: false, logProgress: false, draft: {}, description: `report-sorter student password rights v${PW_RUNBOOK_VERSION}` }
+    }).catch((e) => {
+      throw st(e) === 403 ? new Error(OWNER_FIRST) : e;
     });
     const script = pwGrantRunbookScript();
     await arm(d, 'PUT', url(c, `${rb}/draft/content`), typeof Blob !== 'undefined' ? new Blob([script], { type: 'text/powershell' }) : script, { 'Content-Type': 'text/powershell' });
@@ -226,7 +259,7 @@ const AGAIN = "목록 아래 '지금 다시 맞추기'를 눌러 주세요. 계�
 /** 실행기가 남긴 영어 까닭 → 한국어(할 일까지) */
 export function pwFailText(e?: string): string {
   const m = String(e || '');
-  if (/not an admin/.test(m)) return '권한 파일을 관리자가 아닌 분이 마지막으로 고쳐 권한을 주지 않았습니다. 목록을 확인하고 다시 저장해 주세요.';
+  if (/not an admin/.test(m)) return "권한 파일을 관리자가 아닌 분이 마지막으로 고쳐 권한을 주지 않았습니다. 목록을 살펴본 뒤 목록 아래 '지금 다시 맞추기'를 눌러 주세요.";
   if (/grant file unreadable/.test(m)) return '권한 파일을 읽지 못했습니다. 잠시 뒤 다시 해 주세요.';
   if (/student account refused/.test(m)) return '학생 계정에는 권한을 줄 수 없습니다.';
   if (/teacher account not found/.test(m)) return `선생님 계정을 찾지 못했습니다(${m.split(': ').pop()}).`;
@@ -263,6 +296,9 @@ async function runner(x: IPwCtx): Promise<{ d: IRunnerDeps; c: IRunnerConfig }> 
 
 // ---------------------------------------------------------------- 권한 주기·바꾸기·거두기
 
+/** 명단이 새 학년도로 바뀌면 같은 '1-3'이 다른 학생들이라, 남은 권한과 새 권한의 학생을 함께 적을 수 없다 */
+export const MOVED =
+  "학생 명단이 다른 학년도 것으로 바뀌어 아무것도 바꾸지 않았습니다. 바뀌기 전에 준 권한을 목록에서 '지금 거두기'(예약은 '예약 취소')로 모두 거둔 뒤 새로 주세요.";
 /** 그사이 다른 관리자가 거둔 권한을 되살리지 않게 */
 export const GONE = '그사이 다른 관리자가 이 권한을 거뒀거나 기간이 끝났습니다. 목록을 새로 고친 뒤 다시 해 주세요.';
 
@@ -273,9 +309,11 @@ async function saveFile(x: IPwCtx, by: string, roster: Student[], g: IPwGrant, m
     const old = f.grants.filter((y) => y.id === g.id)[0];
     gone = mode !== 'new' && (!old || !isLive(old, now));
     if (gone) return undefined;
+    sameSeen(x, f);
+    if (mode !== 'end' && rosterMoved(f, x.rosterYear, now)) throw new Error(MOVED);
     // 거둘 때는 파일에 있는 권한에 끝 표시만 얹는다(그사이 바뀐 기간·선생님을 옛 값으로 되돌리지 않게)
     const next = putGrant(f, mode === 'end' ? { ...old, ended: g.ended, endedBy: g.endedBy } : g, now);
-    return { ...next, students: studentsFor(next.grants, roster, now), at: new Date().toISOString(), by };
+    return { ...next, ...keepStudents(f, next.grants, roster, now, x.rosterYear, x.checked), at: new Date().toISOString(), by };
   });
   if (gone) throw new Error(GONE);
   return cleanGrantFile(r);
@@ -293,6 +331,7 @@ async function testNotice(x: IPwCtx, f: IPwGrantFile, now: number): Promise<void
  */
 export async function giveGrant(x: IPwCtx, g: IPwGrant, by: string, roster: Student[], change?: boolean, now: number = nowSec()): Promise<IPwResult> {
   closed();
+  if (!roster.length) return { ok: false, text: '아무것도 바꾸지 않았습니다. 학생 명단을 읽지 못했습니다. 앱을 새로 고친 뒤 다시 해 주세요.' };
   await guard(x);
   const step = x.onStep || (() => undefined);
   const mode = change ? 'change' : 'new';
@@ -312,19 +351,18 @@ export async function giveGrant(x: IPwCtx, g: IPwGrant, by: string, roster: Stud
     return { ok: false, text: `아무것도 바꾸지 않았습니다. ${armErrorText(e)}` };
   }
   step('저장하는 중…');
-  let f: IPwGrantFile;
   try {
-    f = await saveFile(x, by, roster, g, mode, now);
+    await saveFile(x, by, roster, g, mode, now);
   } catch (e) {
     // 만들어 둔 예약은 지운다(남아도 파일대로만 맞추므로 권한이 생기지는 않음)
     const cur = await loadGrantFile(x.graph, x.loc).catch(() => undefined);
-    if (cur) await dropSchedules(r.d, r.c, wantedSchedules(cur.grants, now)).catch(() => undefined);
+    if (cur) await dropSchedules(r.d, r.c, cur.grants, now, g.id).catch(() => undefined);
     throw e;
   }
   step(g.from > now ? '반별 권한을 준비하는 중… (1~3분)' : 'M365 권한을 주는 중… (1~3분)');
-  const out = await finish(r, f, now);
+  const out = await finish(x, r, now);
   if (typeof out === 'string') return { saved: true, ok: false, text: `저장은 했지만 실행기를 돌리지 못했습니다. ${out} 목록의 '지금 다시 맞추기'를 눌러 주세요.` };
-  if (!out) return { saved: true, ok: true, text: '저장했습니다. 실행기가 아직 도는 중입니다. 몇 분 뒤 목록을 새로 고쳐 주세요.' };
+  if (!out) return { saved: true, ok: true, unsure: g.from <= now, text: '저장했습니다. 실행기가 아직 도는 중입니다. 몇 분 뒤 목록을 새로 고쳐 주세요.' };
   const one = (out.grants || []).filter((y) => y.id === g.id)[0];
   const bad = (one ? one.failed || [] : out.failed || []).concat(out.error ? [out.error] : []);
   const why = Array.from(new Set(bad.map(pwFailText))).slice(0, 3).join(' ');
@@ -338,10 +376,12 @@ export async function giveGrant(x: IPwCtx, g: IPwGrant, by: string, roster: Stud
 }
 
 /** 예약 정리 + 지금 한 번 실행. 글이면 실행하지 못한 까닭 */
-async function finish(r: { d: IRunnerDeps; c: IRunnerConfig }, f: IPwGrantFile, now: number): Promise<IPwOut | undefined | string> {
+async function finish(x: IPwCtx, r: { d: IRunnerDeps; c: IRunnerConfig }, now: number): Promise<IPwOut | undefined | string> {
   try {
     const out = await runNow(r.d, r.c);
-    await dropSchedules(r.d, r.c, wantedSchedules(f.grants, now)).catch(() => undefined);
+    // 기다리는 몇 분 사이 다른 관리자가 준 권한의 예약을 지우지 않게 지금 목록을 다시 읽는다(못 읽으면 지우지 않음)
+    const cur = await loadGrantFile(x.graph, x.loc).catch(() => undefined);
+    if (cur) await dropSchedules(r.d, r.c, cur.grants, now).catch(() => undefined);
     return out;
   } catch (e) {
     return armErrorText(e);
@@ -364,7 +404,7 @@ export async function endGrant(x: IPwCtx, g: IPwGrant, by: string, roster: Stude
   step('M365 권한을 거두는 중… (1~3분)');
   let out: IPwOut | undefined | string;
   try {
-    out = await finish(await runner(x), f, now);
+    out = await finish(x, await runner(x), now);
   } catch (e) {
     out = armErrorText(e);
   }
@@ -376,17 +416,24 @@ export async function endGrant(x: IPwCtx, g: IPwGrant, by: string, roster: Stude
   return { ok: true, text: wait ? '예약을 취소했습니다.' : '권한을 거뒀습니다. 열어 둔 화면에서는 길면 한 시간 반까지 더 될 수 있습니다.' };
 }
 
+const MOVED_KEPT = ' 다만 학생 명단이 다른 학년도 것으로 바뀌어, 바뀌기 전에 준 권한에는 새 명단의 학생을 넣지 않았습니다. 더 쓰려면 거둔 뒤 새로 주세요.';
+
 /** 지금 다시 맞추기: 실행 프로그램·예약을 확인하고 한 번 돌린다(명단이 바뀌었으면 학생도 새로 적음) */
 export async function resync(x: IPwCtx, by: string, roster: Student[], now: number = nowSec()): Promise<IPwResult> {
   closed();
   await guard(x);
   const step = x.onStep || (() => undefined);
   step('학생 명단을 맞추는 중…');
+  let moved = false;
   const f = cleanGrantFile(
     await updateJson<IPwGrantFile>(x.graph, x.loc, PW_GRANT_FILE, (cur) => {
       const c = cleanGrantFile(cur);
-      const students = studentsFor(c.grants, roster, now);
-      return JSON.stringify(students) === JSON.stringify(c.students) ? undefined : { ...c, students, at: new Date().toISOString(), by };
+      sameSeen(x, c);
+      moved = rosterMoved(c, x.rosterYear, now);
+      const next = keepStudents(c, c.grants, roster, now, x.rosterYear, x.checked);
+      // 관리자가 살펴본 목록은 학생이 같아도 새로 저장한다(실행기는 마지막으로 고친 분이 관리자일 때만 믿음)
+      const same = !x.checked && next.rosterYear === c.rosterYear && JSON.stringify(next.students) === JSON.stringify(c.students);
+      return same ? undefined : { ...c, ...next, at: new Date().toISOString(), by };
     })
   );
   if (isTestEnv()) {
@@ -398,12 +445,12 @@ export async function resync(x: IPwCtx, by: string, roster: Student[], now: numb
     await ensurePwRunbook(r.d, r.c, now);
     await addSchedules(r.d, r.c, wantedSchedules(f.grants, now), now);
     step('실행기를 돌리는 중… (1~3분)');
-    const out = await finish(r, f, now);
+    const out = await finish(x, r, now);
     if (typeof out === 'string') return { ok: false, text: out };
     if (!out) return { ok: true, text: '실행기가 아직 도는 중입니다. 몇 분 뒤 다시 확인해 주세요.' };
     const bad = (out.failed || []).concat(out.error ? [out.error] : []);
     if (bad.length) return { ok: false, text: Array.from(new Set(bad.map(pwFailText))).slice(0, 3).join(' ') };
-    return { ok: true, text: '목록과 M365 권한을 맞췄습니다. 선생님께 알리는 채팅은 보내지 않았습니다.' };
+    return { ok: true, text: '목록과 M365 권한을 맞췄습니다. 선생님께 알리는 채팅은 보내지 않았습니다.' + (moved ? MOVED_KEPT : '') };
   } catch (e) {
     return { ok: false, text: armErrorText(e) };
   }

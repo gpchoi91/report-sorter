@@ -28,6 +28,16 @@ describe('teachers', () => {
     expect(g[1].ids).toEqual([]);
     expect(g[3].ids).toEqual(['1']);
   });
+  it('CHT-5 부서별: 이메일이 명단에 없고 같은 이름 계정이 둘이면 고르지 않고 그 밖의 선생님에 둔다', () => {
+    const p = (id: string, name: string): ITeacher => ({ id, name, displayName: name, email: `${id}@x`, dept: '', title: '' });
+    const list = [p('a', '홍가온'), p('b', '홍가온'), p('c', '이나온')];
+    const r = deptTree(list, [{ name: '과학부', people: [{ name: '홍가온', email: 'gone@x' }, { name: '이나온' }] }]);
+    expect(r.map((d) => [d.dept, d.teachers.map((x) => x.id)])).toEqual([
+      ['과학부', ['c']],
+      ['그 밖의 선생님', ['a', 'b']]
+    ]);
+    expect(deptTree(list, [{ name: '과학부', people: [{ name: '홍가온', email: 'B@x' }] }])[0].teachers.map((x) => x.id)).toEqual(['b']);
+  });
   it('이름 넣기·HTML', () => {
     expect(personalize('{이름} 선생님, 안녕하세요', t[0])).toBe(`${t[0].name} 선생님, 안녕하세요`);
     expect(messageHtml('a<b\n둘째')).toBe('a&lt;b<br>둘째');

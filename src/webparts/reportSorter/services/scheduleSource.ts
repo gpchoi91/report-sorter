@@ -1,5 +1,5 @@
 import { IAppConfig, IAppData, configuredFilePlace, openConfiguredFile } from './config';
-import { loadWorkbook, sheetToRows } from './excelSplit';
+import { isHiddenSheet, loadWorkbook, sheetToRows } from './excelSplit';
 import { Graph } from './graph';
 import { ISchedule, parseSchedule } from './schedule';
 
@@ -18,7 +18,7 @@ export function loadSchedule(graph: Graph, config: IAppConfig, data: Pick<IAppDa
   const p = (async () => {
     const f = await openConfiguredFile(graph, config, data, 'schedule');
     const wb = await loadWorkbook('schedule.xlsx', f.buf);
-    return parseSchedule(wb.worksheets.map((w) => ({ name: w.name, rows: sheetToRows(w) })));
+    return parseSchedule(wb.worksheets.map((w) => ({ name: w.name, rows: sheetToRows(w), hidden: isHiddenSheet(w) })));
   })();
   cache = { key, at: now, p };
   // 실패하면 다음에 다시 읽는다

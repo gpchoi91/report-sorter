@@ -1,6 +1,8 @@
 import * as React from 'react';
 import { Checkbox, DefaultButton, MessageBar, MessageBarType, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
+import { useLeaveGuard } from './useLeaveGuard';
+import { PagedRows } from './Pager';
 import { IAppConfig } from '../services/config';
 import { Graph, clockSkewOf, friendlyError, serverNowOf } from '../services/graph';
 import { isoDate } from '../services/dates';
@@ -147,6 +149,7 @@ export function RemindLog(p: IRemindLogProps): React.ReactElement {
   const [picked, setPicked] = React.useState<string[]>([]);
   const [open, setOpen] = React.useState<string | undefined>();
   const [busy, setBusy] = React.useState(false);
+  useLeaveGuard(busy, 'remindLog');
   const [msg, setMsg] = React.useState<{ ok: boolean; text: string } | undefined>();
   /** 목록에 보낸 시각(SentAt) 열이 아직 없어 빼고 읽었는지(R10X-13) */
   const [noSentAt, setNoSentAt] = React.useState(false);
@@ -172,6 +175,9 @@ export function RemindLog(p: IRemindLogProps): React.ReactElement {
     };
   }, [own, date, p.refreshKey, p.matchKey]);
   React.useEffect(load, [load]);
+  /** 취소·다시 보내기가 끝난 뒤에는 지금 고른 날짜로 읽는다(누른 때의 날짜가 아니라, R3G-3) */
+  const loadRef = React.useRef(load);
+  loadRef.current = load;
 
   /** 이 화면이 남긴 잡힌 줄은 mine 표시(R17C-2: '다른 화면이 바꾸는 중'이 아닌 '확인 필요') */
   const ownIds = p.ownClaims || [];
@@ -269,7 +275,7 @@ export function RemindLog(p: IRemindLogProps): React.ReactElement {
       });
     } finally {
       setBusy(false);
-      load();
+      loadRef.current();
     }
   };
 
@@ -334,7 +340,7 @@ export function RemindLog(p: IRemindLogProps): React.ReactElement {
       setMsg({ ok: false, text: `${total}건 중 ${done}건만 다시 예약하고 멈췄습니다(${friendlyError(e)}). 목록을 다시 읽었으니 남은 것을 확인해 주세요.` });
     } finally {
       setBusy(false);
-      load();
+      loadRef.current();
     }
   };
 
@@ -382,8 +388,8 @@ export function RemindLog(p: IRemindLogProps): React.ReactElement {
         </MessageBar>
       )}
       <div className={styles.ccSummary} style={{ alignItems: 'flex-end' }}>
-        <TextField label={p.dateLabel || '알림 날'} type="date" value={date} onChange={(_, v) => setDate(v || '')} styles={{ root: { width: 170 } }} />
-        <DefaultButton text="🔄 새로 고침" onClick={load} />
+        <TextField label={p.dateLabel || '알림 날'} type="date" value={date} disabled={busy} onChange={(_, v) => setDate(v || '')} styles={{ root: { width: 170 } }} />
+        <DefaultButton text="🔄 새로 고침" disabled={busy} onClick={load} />
         {p.canEdit && (
           <>
             <DefaultButton
@@ -444,72 +450,76 @@ export function RemindLog(p: IRemindLogProps): React.ReactElement {
         <p className={styles.muted}>{!date ? '날짜를 골라 주세요.' : all.length ? '이 분류에 해당하는 줄이 없습니다.' : `이 날 걸어 둔 ${p.what}이(가) 없습니다.`}</p>
       )}
       {shown.length > 0 && (
-        <div className={styles.tableWrap}>
-          <table className={`${styles.table} ${styles.logTable}${p.canEdit ? ` ${styles.logEdit}` : ''}`}>
-            <thead>
-              <tr>
-                {p.canEdit && (
-                  <th style={{ width: 32 }}>
-                    <Checkbox
-                      ariaLabel="보이는 줄 모두 고르기"
-                      checked={shownIds.length > 0 && shownIds.every((id) => pickedNow.indexOf(id) >= 0)}
-                      onChange={(_, c) => setPicked((v) => (c ? v.filter((id) => shownIds.indexOf(id) < 0).concat(shownIds) : v.filter((id) => shownIds.indexOf(id) < 0)))}
-                    />
-                  </th>
-                )}
-                <th>받는 분</th>
-                {p.showKind && <th>종류</th>}
-                <th>예약 시각</th>
-                <th>실제 보낸 시각</th>
-                <th>상태</th>
-                <th>내용</th>
-              </tr>
-            </thead>
-            <tbody>
-              {shown.map((r) => (
-                <React.Fragment key={r.id}>
+        <PagedRows rows={shown} label="예약 알림 쪽 번호" reset={`${date}|${tab}`} picked={p.canEdit ? (r) => pickedNow.indexOf(r.id) >= 0 : undefined}>
+          {(rows) => (
+            <div className={styles.tableWrap}>
+              <table className={`${styles.table} ${styles.logTable}${p.canEdit ? ` ${styles.logEdit}` : ''}`}>
+                <thead>
                   <tr>
                     {p.canEdit && (
-                      <td className={styles.logPick}>
+                      <th style={{ width: 32 }}>
                         <Checkbox
-                          ariaLabel={`${name(r)} 고르기`}
-                          title={pickable(r) ? undefined : lockedTitle(r, at0, skew)}
-                          disabled={!pickable(r)}
-                          checked={pickedNow.indexOf(r.id) >= 0}
-                          onChange={(_, c) => setPicked((v) => (c ? v.filter((y) => y !== r.id).concat(r.id) : v.filter((y) => y !== r.id)))}
+                          ariaLabel="이 분류의 줄 모두 고르기(모든 쪽)"
+                          checked={shownIds.length > 0 && shownIds.every((id) => pickedNow.indexOf(id) >= 0)}
+                          onChange={(_, c) => setPicked((v) => (c ? v.filter((id) => shownIds.indexOf(id) < 0).concat(shownIds) : v.filter((id) => shownIds.indexOf(id) < 0)))}
                         />
-                      </td>
+                      </th>
                     )}
-                    <td data-label="받는 분" className={styles.logWho}>
-                      {name(r)}
-                    </td>
-                    {p.showKind && <td data-label="종류">{REMIND_KIND_LABEL[r.kind]}</td>}
-                    <td data-label="예약 시각">{r.time}</td>
-                    <td data-label="실제 보낸 시각">{sentAtLabel(r)}</td>
-                    <td data-label="상태">
-                      {tag(r)}
-                      {why(r) && <div className={styles.muted} style={{ fontSize: 12 }}>{why(r)}</div>}
-                    </td>
-                    <td data-label="내용">
-                      <button type="button" className={styles.dutyBtn} onClick={() => setOpen(open === r.id ? undefined : r.id)}>
-                        {open === r.id ? '접기' : '메시지 보기'}
-                      </button>
-                    </td>
+                    <th>받는 분</th>
+                    {p.showKind && <th>종류</th>}
+                    <th>예약 시각</th>
+                    <th>실제 보낸 시각</th>
+                    <th>상태</th>
+                    <th>내용</th>
                   </tr>
-                  {open === r.id && (
-                    <tr className={styles.logMsgRow}>
-                      <td colSpan={(p.canEdit ? 1 : 0) + (p.showKind ? 6 : 5)}>
-                        <div className={styles.chatBubble}>
-                          <div dangerouslySetInnerHTML={{ __html: safeChatHtml(r.message) }} />
-                        </div>
-                      </td>
-                    </tr>
-                  )}
-                </React.Fragment>
-              ))}
-            </tbody>
-          </table>
-        </div>
+                </thead>
+                <tbody>
+                  {rows.map((r) => (
+                    <React.Fragment key={r.id}>
+                      <tr>
+                        {p.canEdit && (
+                          <td className={styles.logPick}>
+                            <Checkbox
+                              ariaLabel={`${name(r)} 고르기`}
+                              title={pickable(r) ? undefined : lockedTitle(r, at0, skew)}
+                              disabled={!pickable(r)}
+                              checked={pickedNow.indexOf(r.id) >= 0}
+                              onChange={(_, c) => setPicked((v) => (c ? v.filter((y) => y !== r.id).concat(r.id) : v.filter((y) => y !== r.id)))}
+                            />
+                          </td>
+                        )}
+                        <td data-label="받는 분" className={styles.logWho}>
+                          {name(r)}
+                        </td>
+                        {p.showKind && <td data-label="종류">{REMIND_KIND_LABEL[r.kind]}</td>}
+                        <td data-label="예약 시각">{r.time}</td>
+                        <td data-label="실제 보낸 시각">{sentAtLabel(r)}</td>
+                        <td data-label="상태">
+                          {tag(r)}
+                          {why(r) && <div className={styles.muted} style={{ fontSize: 12 }}>{why(r)}</div>}
+                        </td>
+                        <td data-label="내용">
+                          <button type="button" className={styles.dutyBtn} onClick={() => setOpen(open === r.id ? undefined : r.id)}>
+                            {open === r.id ? '접기' : '메시지 보기'}
+                          </button>
+                        </td>
+                      </tr>
+                      {open === r.id && (
+                        <tr className={styles.logMsgRow}>
+                          <td colSpan={(p.canEdit ? 1 : 0) + (p.showKind ? 6 : 5)}>
+                            <div className={styles.chatBubble}>
+                              <div dangerouslySetInnerHTML={{ __html: safeChatHtml(r.message) }} />
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                    </React.Fragment>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </PagedRows>
       )}
       {p.canEdit && skippedN > 0 && <p className={styles.muted}>{`못 보냄·안 감 가운데 ${skippedN}건은 다시 보내지 않습니다:${resendSkipText(rp.skipped).replace(/\n• /g, ' ')}`}</p>}
       <p className={styles.muted} style={{ marginTop: 6 }}>

@@ -1080,6 +1080,9 @@ describe('1.96.0 관리자(매니저) 칸', () => {
     expect(w).toContain("'홍길동'은(는) 메일 주소 모양이 아니라");
     expect(w).toContain('학생 계정입니다');
     expect(w).toContain('1명의 관리자 칸은 바꾸지 않습니다');
+    // 이 화면에 없는 단추를 누르라고 하지 않는다(M3T-4)
+    expect(w).toContain('이 화면을 나갔다 다시 들어와');
+    expect(w).not.toContain('다시 읽기');
     expect(p.changes.map((c) => [c.mail, c.after])).toEqual([['a@school.kr', { department: '부서a' }], ['c@school.kr', { department: '교무부2' }]]);
   });
   test('로그인 주소로 적어도 같은 사람이면 바꾸지 않고, 다르면 메일 모양으로 기록해 확인·되돌리기가 맞음', async () => {

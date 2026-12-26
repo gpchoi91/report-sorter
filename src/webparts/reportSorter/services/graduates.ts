@@ -99,6 +99,18 @@ export function activeGradIds(f: IGradFile, states: { [id: string]: IGradState }
   return out;
 }
 
+/**
+ * 졸업생을 가를 지금 앞자리. studentPrefix와 같지만, 다음 학년도 앞자리 계정이 올해 것보다 많으면(2월에 학생 계정 학년 전환을 마침)
+ * 달력이 아직 올해여도 그 앞자리로 본다(R2H-3: 3월 1일 전에는 졸업생이 한 명도 안 찾아졌음).
+ * 3월 전 전입생 계정은 올해 앞자리로 만들어야 하므로 studentPrefix는 그대로 둔다
+ */
+function gradPrefix(users: ICUser[], year: number): string {
+  const two = (y: number): string => String(y % 100).padStart(2, '0');
+  const count = (p: string): number =>
+    users.filter((u) => u.accountEnabled !== false && isStudentUpn(u.userPrincipalName) && lower(u.userPrincipalName).indexOf(`${p}_`) === 0).length;
+  return count(two(year + 1)) > count(two(year)) ? two(year + 1) : studentPrefix(users, year);
+}
+
 /** 졸업생 후보(앞자리가 지금보다 오래된 학생 계정) */
 export function gradCandidates(
   users: ICUser[],
@@ -108,7 +120,7 @@ export function gradCandidates(
   rosterMails: string[] = [],
   states: { [id: string]: IGradState } = {}
 ): { prefix: string; list: IGradCandidate[] } {
-  const cur = studentPrefix(users, year);
+  const cur = gradPrefix(users, year);
   const mails: { [m: string]: boolean } = {};
   rosterMails.forEach((m) => m && (mails[lower(m)] = true));
   const names: { [n: string]: boolean } = {};

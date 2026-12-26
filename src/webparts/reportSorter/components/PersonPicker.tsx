@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { DefaultButton, Dialog, DialogFooter, DialogType, Link, MessageBar, MessageBarType, PrimaryButton, SearchBox, Spinner } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
+import { useLeaveGuard } from './useLeaveGuard';
 import { DEFAULT_CONFIG, IAppConfig, IAppData, IPerson } from '../services/config';
 import { Graph, friendlyError } from '../services/graph';
 import { ITeacher, loadTeacherList, teacherSource, searchTeachers } from '../services/teachers';
@@ -46,6 +47,7 @@ export function PersonPicker(props: IProps): React.ReactElement {
   const [teachers, setTeachers] = React.useState<ITeacher[] | undefined>();
   const [query, setQuery] = React.useState('');
   const [saving, setSaving] = React.useState(false);
+  useLeaveGuard(saving);
   const [err, setErr] = React.useState<string | undefined>();
   const [warning, setWarning] = React.useState<string | undefined>();
   const [notify, setNotify] = React.useState(true);
@@ -79,6 +81,8 @@ export function PersonPicker(props: IProps): React.ReactElement {
       await props.onSave(list, !!props.notifyLabel && notify);
     } catch (e) {
       setErr(`저장하지 못했습니다. ${friendlyError(e)}`);
+    } finally {
+      // 창을 닫지 않고 끝난 때(부르는 쪽 확인창에서 '취소')에도 다시 고르거나 닫을 수 있게(R3A-4)
       setSaving(false);
     }
   };

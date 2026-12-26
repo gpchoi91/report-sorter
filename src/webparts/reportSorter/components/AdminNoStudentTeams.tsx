@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { DefaultButton, MessageBar, MessageBarType, PrimaryButton, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
+import { useLeaveGuard } from './useLeaveGuard';
 import { IAppData, IAppSettings, saveSettingsAs } from '../services/config';
 import { Graph, friendlyError, isStatus } from '../services/graph';
 import { ALWAYS_BLOCKED_TEAMS, INoStudentTeam, cleanNoStudentTeams, isTeamId } from '../services/teamMembers';
@@ -132,7 +133,10 @@ export function AdminNoStudentTeams(props: { graph: Graph; data: IAppData; onSet
   const [pasted, setPasted] = React.useState('');
   const [touched, setTouched] = React.useState(false);
   const [name, setName] = React.useState('');
+  const latestId = React.useRef(id);
+  latestId.current = id;
   const [busy, setBusy] = React.useState(false);
+  useLeaveGuard(busy);
   const [msg, setMsg] = React.useState<{ ok: boolean; text: string } | undefined>();
   const [confirm, confirmEl] = useConfirm();
   const bad = teamIdError(id, touched);
@@ -143,7 +147,7 @@ export function AdminNoStudentTeams(props: { graph: Graph; data: IAppData; onSet
   }).concat(saved.filter((x) => !isDefault(x.id)).map((x): Row => ({ id: x.id, name: x.name, fixed: false })));
   const change = data.settings.changes && data.settings.changes[NO_STUDENT_TEAMS_KEY];
 
-  const save = async (next: INoStudentTeam[], done: string): Promise<void> => {
+  const save = async (next: INoStudentTeam[], done: string, added?: { id: string; name: string }): Promise<void> => {
     setBusy(true);
     setMsg(undefined);
     try {
@@ -151,10 +155,13 @@ export function AdminNoStudentTeams(props: { graph: Graph; data: IAppData; onSet
       props.onSettings(s);
       audit('admin', '학생을 넣을 수 없는 팀 바꿈');
       setMsg({ ok: true, text: done });
-      setId('');
-      setPasted('');
-      setTouched(false);
-      setName('');
+      // 더한 팀의 칸만 비운다(다른 팀을 빼거나 저장하는 동안 적은 것은 그대로, R4B-3)
+      if (added && latestId.current === added.id) {
+        setId('');
+        setPasted('');
+        setTouched(false);
+        setName((x) => (x === added.name ? '' : x));
+      }
     } catch (e) {
       setMsg({ ok: false, text: `저장하지 못했습니다. ${friendlyError(e)}` });
     } finally {
@@ -179,7 +186,8 @@ export function AdminNoStudentTeams(props: { graph: Graph; data: IAppData; onSet
     if (!next) return;
     await save(
       next,
-      `팀을 더했습니다.${chk.note ? ` ${chk.note}` : ''} 학생을 넣는 화면들은 넣기 직전에 이 목록을 다시 읽어 바로 막고, '팀에 구성원 넣기' 창을 새로 열 때 고르기 목록에서도 뺍니다.`
+      `팀을 더했습니다.${chk.note ? ` ${chk.note}` : ''} 학생을 넣는 화면들은 넣기 직전에 이 목록을 다시 읽어 바로 막고, '팀에 구성원 넣기' 창을 새로 열 때 고르기 목록에서도 뺍니다.`,
+      { id, name }
     );
   };
 
@@ -227,7 +235,7 @@ export function AdminNoStudentTeams(props: { graph: Graph; data: IAppData; onSet
             {rows.map((r) => (
               <tr key={r.id}>
                 <td>{r.name || <span className={styles.muted}>(이름 메모 없음)</span>}</td>
-                <td style={{ overflowWrap: 'anywhere' }}>{r.id}</td>
+                <td style={{ overflowWrap: 'anywhere', minWidth: 150 }}>{r.id}</td>
                 <td>
                   {r.fixed ? (
                     <span className={styles.muted}>기본 · 늘 막음</span>

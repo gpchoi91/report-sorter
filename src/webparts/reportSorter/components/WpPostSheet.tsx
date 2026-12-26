@@ -1,12 +1,13 @@
 import * as React from 'react';
 import { MessageBar, MessageBarType, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
+import { useLeaveGuard } from './useLeaveGuard';
 import { Graph, friendlyError, isStatus, silentScopes } from '../services/graph';
 import { IAppData, IAppSettings, saveSettingsAs } from '../services/config';
 import { safeUrl } from '../services/safeUrl';
 import { makeWeekPdf, uploadWeekAttachment, weekRangeText, withWp, wordFolder, wpPostFail, wpPostHtml, wpPostTitle, wpSettings } from '../services/weeklyPlan';
 import { sanitizeWp } from './wpHtml';
-import { Sheet } from './Sheet';
+import { Sheet, useSheetClose } from './Sheet';
 import { useConfirm } from './Confirm';
 import { ChannelPicker } from './EnrollmentView';
 import { CHANNEL_SCOPES, IBannerImage, IChannelRef, askChannelConsent, featureLink, postToChannel, prepareBannerImage } from '../services/enrollment';
@@ -43,8 +44,9 @@ export function PostSheet(
   const wp = wpSettings(data.settings);
   const channel = wp.channel as IChannelRef | undefined;
   const viewUrl = featureLink(p.appLink, `weekly:${p.monday}`);
-  const [title, setTitle] = React.useState(wpPostTitle(p.monday));
-  const [text, setText] = React.useState(`${weekRangeText(p.monday)} 주간 업무 계획입니다.\n아래 링크에서 부서별 계획을 확인해 주세요.`);
+  const [first] = React.useState({ title: wpPostTitle(p.monday), text: `${weekRangeText(p.monday)} 주간 업무 계획입니다.\n아래 링크에서 부서별 계획을 확인해 주세요.` });
+  const [title, setTitle] = React.useState(first.title);
+  const [text, setText] = React.useState(first.text);
   const [withView, setWithView] = React.useState(!!viewUrl);
   const [withPdf, setWithPdf] = React.useState(!!p.wordUrl);
   const [files, setFiles] = React.useState<File[]>([]);
@@ -52,11 +54,13 @@ export function PostSheet(
   const [image, setImage] = React.useState<(IBannerImage & { dataUrl: string; name: string }) | undefined>();
   const [over, setOver] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
+  useLeaveGuard(busy);
   /** 결과 막대: ok = 올렸음(초록), warn = 고칠 것 안내(노랑), err = 못 올림(빨강, admin = 관리자용 자세히). 진행 중은 progress(돌림표, R2U-16) */
   const [msg, setMsg] = React.useState<{ level: 'ok' | 'warn' | 'err'; text: string; admin?: string } | undefined>();
   const [progress, setProgress] = React.useState<string | undefined>();
   const [done, setDone] = React.useState(false);
   const [chEdit, setChEdit] = React.useState(false);
+  const [close, closeEl] = useSheetClose(!done && (title !== first.title || text !== first.text || files.length > 0 || !!image), p.onClose);
   /** 이미 올린 첨부(다시 누를 때 같은 파일을 또 올려 '이름 1'로 쌓이지 않게, W-16) */
   const sent = React.useRef<{ [key: string]: { id: string; url: string; name: string } }>({});
   const fileKey = (x: File): string => `${x.name}|${x.size}|${x.lastModified}`;
@@ -187,12 +191,12 @@ export function PostSheet(
   return (
     <Sheet
       title="📢 채널에 올리기"
-      onClose={p.onClose}
+      onClose={close}
       busy={busy}
       width={680}
       footer={
         <>
-          <button type="button" className={styles.folderBtn} onClick={p.onClose} disabled={busy}>
+          <button type="button" className={styles.folderBtn} onClick={close} disabled={busy}>
             {done ? '닫기' : '취소'}
           </button>
           {!done && (
@@ -203,6 +207,7 @@ export function PostSheet(
         </>
       }
     >
+      {closeEl}
       <div onPaste={onPaste}>
         <p>
           채널:{' '}

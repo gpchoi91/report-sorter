@@ -12,6 +12,8 @@ export const attendLogOf = (d: DetailRead | undefined): IAttendLog =>
   readAttendRows(d && d.state === 'ok' ? ((d.others || []).filter((x) => x.name === ATTEND_SHEET)[0] || { rows: undefined }).rows : undefined);
 
 export const ATTEND_NO_FILE = '우리 반 학생 정보 파일이 아직 없거나 열 권한이 없어 기록은 남기지 못했습니다. 관리자가 우리 반 학생 정보를 올리면 기록도 남습니다. 서류 받기와 선생님께 알리기는 지금도 쓸 수 있습니다.';
+/** 아직 읽는 중이거나 읽다가 실패했을 때(파일이 없는 것과 다름) */
+export const ATTEND_NOT_READ = '우리 반 학생 정보 파일을 아직 읽지 못했습니다. 잠시 뒤 다시 눌러 주세요.';
 
 export interface IAttendSaveCtx {
   graph: Graph;
@@ -27,7 +29,8 @@ export interface IAttendSaveCtx {
 
 /** 최신 파일을 다시 읽어 fn을 적용해 저장. 방금 저장한 줄이 아직 안 읽히거나 그사이 고쳐졌으면 잠시 뒤 다시 해 본다 */
 export async function saveAttendLog(c: IAttendSaveCtx, fn: (list: IAttend[]) => IAttend[]): Promise<void> {
-  if (!c.detail || c.detail.state !== 'ok') throw new Error(ATTEND_NO_FILE);
+  if (!c.detail) throw new Error(ATTEND_NOT_READ);
+  if (c.detail.state !== 'ok') throw new Error(ATTEND_NO_FILE);
   const seen = attendLogOf(c.detail).list.map((a) => a.key);
   const waits = c.waits || SAVE_READ_WAITS;
   for (let i = 0; ; i++) {

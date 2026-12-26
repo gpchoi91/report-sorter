@@ -546,18 +546,22 @@ export function checkHomerooms(list: INyHomeroom[], students?: INyStudent[]): IN
   return out;
 }
 
-/** clubList: 함께 올린 동아리 목록. keepList: 지금 동아리 목록이 있어 그대로 씀(알림 안 함) */
-export function checkClubs(list: INyClub[], students?: INyStudent[], clubList?: INyClubInfo[], keepList?: boolean): INyIssue[] {
+/** clubList: 함께 올린 동아리 목록. keepList: 지금 동아리 목록이 있어 그대로 씀(알림 안 함). formalOf: 올린 비고에 없을 때 지금 '학생' 시트에서 이어받는 정식 이름(planSenCarry) */
+export function checkClubs(list: INyClub[], students?: INyStudent[], clubList?: INyClubInfo[], keepList?: boolean, formalOf?: (s: INyStudent) => string): INyIssue[] {
   const out: INyIssue[] = [];
   // 학생 줄의 쉼표는 읽을 때 여러 동아리로 나눴다(readClubs). 쉼표는 동아리 목록 이름에서만 막는다(checkClubList)
   const two = dupGroups(list, (c) => c.id);
   if (two.length) out.push({ level: 'warn', kind: 'club', text: `두 동아리 이상에 들어간 학생이 ${two.length}명 있습니다(맞으면 그대로 두세요).`, rows: ([] as number[]).concat(...two.map((g) => g.map((c) => c.row))) });
   if (students && students.length) {
-    const ids: { [k: string]: string } = {};
-    students.forEach((s) => (ids[s.id] = s.name.replace(/\s/g, '')));
+    const ids: { [k: string]: INyStudent } = {};
+    students.forEach((s) => (ids[s.id] = s));
     const unknown = list.filter((c) => ids[c.id] === undefined);
     if (unknown.length) out.push({ level: 'warn', kind: 'club', text: `학생 명단에 없는 학번이 ${unknown.length}줄 있습니다.`, rows: unknown.map((c) => c.row) });
-    const other = list.filter((c) => ids[c.id] !== undefined && ids[c.id] !== c.name.replace(/\s/g, ''));
+    // 실제로 넣을 때(putClubsInRecords)와 같은 규칙: 띄어쓰기·영문 대소문자 무시, 비고의 정식 이름도 같은 학생 이름
+    const other = list.filter((c) => {
+      const s = ids[c.id];
+      return !!s && !sameStudentName({ name: s.name, formalName: formalNameFromNote(str((s.raw || {})[NOTE_KEY])) || (formalOf && formalOf(s)) || undefined }, c.name);
+    });
     if (other.length) out.push({ level: 'error', kind: 'club', text: `학번은 있는데 이름이 학생 명단과 다른 줄이 ${other.length}개 있습니다(학번을 확인해 주세요).`, rows: other.map((c) => c.row) });
   }
   if (clubList && clubList.length) {
@@ -964,8 +968,25 @@ export interface ISamePairs {
   viaName: { [k: number]: true };
 }
 
-/** 같은 학생 찾기(규칙은 planSenCarry 설명의 1)~4)). 센스쿨 계정·정식 이름과 그 밖의 옮기기가 같은 짝을 쓴다 */
-export function pairStudents(curRows: string[][] | undefined, list: INyStudent[], sameYear: boolean): ISamePairs {
+/** 올해 처음 바꿀 때 남긴 짝(사진 옮기기 짝 목록): 지난해 학번 a → 그때 새 학번 b */
+export interface ILastPair {
+  a: string;
+  af?: string;
+  b: string;
+  bn: string;
+  ask?: boolean;
+  no?: boolean;
+}
+
+/** 올린 줄의 '지난 학번'(없으면 '지난 계정' 26_10103@… 속 학번) */
+const lastIdOf = (s: INyStudent): string => prevIdOf(s) || (/^\d{2}_(\d{5})@/.exec(prevMailOf(s)) || ['', ''])[1];
+
+/**
+ * 같은 학생 찾기(규칙은 planSenCarry 설명의 1)~4)). 센스쿨 계정·정식 이름과 동아리·사진 옮기기가 같은 짝을 쓴다.
+ * last: 같은 학년도 명단을 다시 올릴 때(임시 → 확정) 올해 처음 바꾸며 남긴 짝 목록. 확정 명단의 '지난 학번'에는 보통 지난해 학번이
+ * 적혀 있어, 지금 시트에서 못 찾으면 이것으로 잇는다
+ */
+export function pairStudents(curRows: string[][] | undefined, list: INyStudent[], sameYear: boolean, last?: ILastPair[]): ISamePairs {
   const cur = curRows ? readStudents(curRows).list : [];
   // 이름 비교는 앱 공통 규칙(띄어쓰기·영문 대소문자 무시, 지금 시트 비고의 정식 이름도 같은 학생 이름, 8회차 A·9회차 R9F-3)
   const sq = (v: string | undefined): string => studentNameKey(v);
@@ -1023,6 +1044,12 @@ export function pairStudents(curRows: string[][] | undefined, list: INyStudent[]
     return -1;
   };
   const picks = list.map(pick);
+  if (sameYear && last)
+    list.forEach((s, k) => {
+      const id = picks[k] < 0 && lastIdOf(s);
+      const p = id ? last.filter((x) => x.a === id && !x.ask && !x.no && sameStudentName({ name: x.bn, formalName: x.af }, s.name))[0] : undefined;
+      if (p) cur.forEach((c, i) => c.id === p.b && sameName(i, s) && (picks[k] = i));
+    });
   const claims: { [i: number]: number } = {};
   picks.forEach((i) => {
     if (i >= 0) claims[i] = (claims[i] || 0) + 1;
@@ -1042,8 +1069,8 @@ export function pairStudents(curRows: string[][] | undefined, list: INyStudent[]
  *     (검토 7회차 H1, 8회차 I2: 머리글만 있고 모두 비었으면 이 규칙을 쓰지 않음)
  *  4) 그래도 없으면 비운다. 지금 시트의 한 학생을 둘 이상이 가리키면 모두 비운다(엉뚱한 학생에게 넘어가지 않게).
  */
-export function planSenCarry(curRows: string[][] | undefined, list: INyStudent[], sameYear: boolean): ISenCarry {
-  const { cur, curFormal, picks, claims, viaName } = pairStudents(curRows, list, sameYear);
+export function planSenCarry(curRows: string[][] | undefined, list: INyStudent[], sameYear: boolean, last?: ILastPair[]): ISenCarry {
+  const { cur, curFormal, picks, claims, viaName } = pairStudents(curRows, list, sameYear, last);
   const used: { [i: number]: true } = {};
   const got: { [row: number]: string } = {};
   const gotFormal: { [row: number]: string } = {};
@@ -1113,8 +1140,9 @@ export function planSenCarry(curRows: string[][] | undefined, list: INyStudent[]
 /** 미리 보기 줄(지금 시트에 센스쿨 계정이 하나도 없으면 undefined) */
 export function senCarryText(c: ISenCarry): string | undefined {
   if (!c.any) return undefined;
-  const how =
-    "같은 학생은 올린 명단의 '지난 학번'·'지난 계정' 열, 똑같은 MS 계정, 이름과 지난 학년(한 명뿐일 때) 순서로 찾습니다. '지난 학번'·'지난 계정' 열(학생 명단 빈 양식에 있음)에 지난해 학번이나 MS 계정을 적으면 정확히 이어받습니다. 모두 비워 두면 이름과 지난 학년으로 찾고, 한 명이라도 적으면 빈 학생은 새로 온 학생으로 봅니다.";
+  const how = c.sameYear
+    ? "번호가 바뀐 학생은 올린 명단의 '지난 학번'에 지금 '학생' 시트의 학번을 적으면 이어받습니다."
+    : "같은 학생은 올린 명단의 '지난 학번'·'지난 계정' 열, 똑같은 MS 계정, 이름과 지난 학년(한 명뿐일 때) 순서로 찾습니다. '지난 학번'·'지난 계정' 열(학생 명단 빈 양식에 있음)에 지난해 학번이나 MS 계정을 적으면 정확히 이어받습니다. 모두 비워 두면 이름과 지난 학년으로 찾고, 한 명이라도 적으면 빈 학생은 새로 온 학생으로 봅니다.";
   const top = c.droppedTop ? ` 비워지는 학생 가운데 ${c.droppedTop}명은 지금 3학년(졸업생)입니다.` : '';
   const tail = c.dropped ? ` ${how}${top} 비워진 학생은 3월에 학번·센스쿨 계정 파일을 '학기 중 다시 올리기'로 올려 채웁니다.` : '';
   // 이름과 지난 학년으로만 찾은 학생은 따로 알린다(동명이인·전입생이 섞일 수 있음, 검토 7회차 H1, 8회차 I3)
@@ -1335,6 +1363,34 @@ export function putClubsInRecords(records: INyRecord[], members: string[][]): { 
   return { put, missing };
 }
 
+/**
+ * 같은 학년도 명단을 다시 올릴 때 이어받을 동아리: 지금 '학생' 시트 동아리 칸에, 반·번호가 바뀐 학생(센스쿨 계정과 같은 짝, pairStudents)은 새 학번으로도 넣는다.
+ * lost: 동아리가 있는데 새 명단에서 같은 학생인지 알 수 없어 비워지는 학생의 지금 학번(새 명단에 이름도 학번도 없는 전출생은 세지 않음)
+ */
+export function clubsForSameYear(curRows: string[][], list: INyStudent[], last?: ILastPair[]): { keep: IClubKeep; lost: string[] } {
+  const keep = clubsInStudentSheet(curRows);
+  const { cur, curFormal, picks, claims } = pairStudents(curRows, list, true, last);
+  list.forEach((s, k) => {
+    const c = cur[picks[k]];
+    if (!c || claims[picks[k]] !== 1 || c.id === s.id || !c.club) return;
+    (keep[s.id] = keep[s.id] || []).push({ name: c.name, club: c.club, ...(curFormal[picks[k]] ? { formalName: curFormal[picks[k]] } : {}) });
+  });
+  const lost: string[] = [];
+  cur.forEach((c, i) => {
+    if (!c.club || claims[i] === 1 || lost.indexOf(c.id) >= 0) return;
+    const same = (s: INyStudent): boolean => sameStudentName({ name: c.name, formalName: curFormal[i] }, s.name);
+    if (list.some((s) => s.id === c.id && same(s))) return;
+    if (list.some((s) => !s.club && (s.id === c.id || same(s)) && !keptClub(keep, s.id, s.name))) lost.push(c.id);
+  });
+  return { keep, lost };
+}
+
+/** clubsForSameYear의 lost를 미리 보기에 알릴 글(없으면 undefined) */
+export function lostClubsText(ids: string[]): string | undefined {
+  if (!ids.length) return undefined;
+  return `지금 동아리가 있는 학생 ${ids.length}명(지금 학번 ${allNames(ids, '명', 10)})은 새 명단에서 같은 학생인지 알 수 없어 동아리 칸이 비워집니다. 올린 명단의 '지난 학번'에 지금 학번을 적으면 이어받고, 그대로 바꾸면 앱에서 동아리를 다시 넣어 주세요.`;
+}
+
 /** 지금 '학생' 시트 줄에서 학번 → 이름·동아리(동아리 칸이 찬 학생만, 같은 학번 여러 줄도 모두) */
 export function clubsInStudentSheet(rows: string[][]): IClubKeep {
   const out: IClubKeep = {};
@@ -1478,9 +1534,10 @@ export function clubPlanRows(
 
 /**
  * 반별 '학생 상세' 파일을 안전하게(그 반 담임·관리자 권한으로) 쓰는 함수. 우리 반 기능이 등록한다.
+ * lost: 담임이 적은 비고를 이어받지 못한 학생 수(mergePrevious).
  * 등록되지 않았으면 새 학년도 바꾸기는 생년월일·전화번호를 어디에도 저장하지 않는다.
  */
-export type DetailWriter = (year: number, grade: number, cls: number, headers: string[], rows: string[][]) => Promise<void>;
+export type DetailWriter = (year: number, grade: number, cls: number, headers: string[], rows: string[][]) => Promise<void | { lost?: number }>;
 let detailWriter: DetailWriter | undefined;
 export function setDetailWriter(fn: DetailWriter | undefined): void {
   detailWriter = fn;

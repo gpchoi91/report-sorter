@@ -27,6 +27,8 @@ interface ISavedFile {
 export class NoOneDriveError extends Error {
   public readonly code: string = 'noOneDrive';
   public readonly status: number = 404;
+  /** 할 일이 적힌 글이라 friendlyError가 그대로 보인다('파일을 찾지 못했습니다'로 바꾸지 않게) */
+  public readonly plain: boolean = true;
   constructor() {
     super('내 OneDrive가 아직 없습니다. office.com에서 OneDrive를 한 번 열어 만든 뒤 다시 해 주세요.');
     Object.setPrototypeOf(this, NoOneDriveError.prototype);

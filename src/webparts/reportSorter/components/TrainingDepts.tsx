@@ -2,6 +2,7 @@ import * as React from 'react';
 import { DefaultButton, MessageBar, MessageBarType, PrimaryButton, TextField } from '@fluentui/react';
 import { safeUrl } from '../services/safeUrl';
 import styles from './ReportSorter.module.scss';
+import { useLeaveGuard } from './useLeaveGuard';
 import { IAppSettings, saveSettingsAs } from '../services/config';
 import { friendlyError } from '../services/graph';
 import { audit } from '../services/audit';
@@ -18,6 +19,7 @@ export function DeptTab({ ctx }: { ctx: ICtx }): React.ReactElement {
   const depts = deptList(ctx.settings, true);
   const [name, setName] = React.useState('');
   const [busy, setBusy] = React.useState(false);
+  useLeaveGuard(busy);
   const [msg, setMsg] = React.useState<{ ok: boolean; text: string } | undefined>();
   const [pick, setPick] = React.useState<ITrainDept | undefined>();
   const [rename, setRename] = React.useState<{ id: string; name: string } | undefined>();
@@ -185,7 +187,7 @@ export function DeptTab({ ctx }: { ctx: ICtx }): React.ReactElement {
       )}
       {rename && (
         <Sheet title="부서 이름 바꾸기" onClose={() => setRename(undefined)} width={420} busy={busy}>
-          <TextField label="부서 이름" value={rename.name} maxLength={DEPT_MAX} onChange={(_, v) => setRename({ ...rename, name: v || '' })} autoFocus />
+          <TextField label="부서 이름" value={rename.name} maxLength={DEPT_MAX} disabled={busy} onChange={(_, v) => setRename({ ...rename, name: v || '' })} autoFocus />
           <p className={styles.muted}>이미 만든 SharePoint 폴더 이름은 그대로 둡니다.</p>
           <div className={styles.composeSend}>
             <PrimaryButton

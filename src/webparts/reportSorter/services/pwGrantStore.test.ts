@@ -8,7 +8,10 @@ import { IRunnerConfig, IRunnerDeps } from './exoRunner';
 import { TASK_FILE } from './graphRunner';
 import * as gate from './pwGrant';
 import { IPwGrant, PW_GRANT_FILE, PW_NOTICE_FILE, secOf } from './pwGrant';
-import { GONE, ILastRun, IPwCtx, PW_DAILY, PW_RESULT_FILE, TAMPERED, endGrant, endSched, giveGrant, givenState, lastRun, loadGrantFile, loadMyGrants, pwFailText, resync, startSched } from './pwGrantStore';
+import { GONE, ILastRun, IPwCtx, MOVED, OWNER_FIRST, PW_DAILY, PW_RESULT_FILE, SEEN_CHANGED, TAMPERED, endGrant, endSched, giveGrant, givenState, lastRun, loadGrantFile, loadMyGrants, pwFailText, resync, startSched } from './pwGrantStore';
+import { IAppData } from './config';
+import { AU_WANT_PATH, syncAuWant } from './auWant';
+import { IClassWant, ROLES } from './classPassword';
 import { PW_RUNBOOK_NAME, PW_RUNBOOK_VERSION } from './pwGrantRunbook';
 
 const g0 = globalThis as unknown as { TextEncoder?: unknown; TextDecoder?: unknown };
@@ -86,6 +89,11 @@ class Azure {
   public failOn: { [k: string]: number } = {};
   public seoulOk = true;
   public out: unknown = undefined;
+  /** 구독 소유자가 올린 실행 프로그램의 설명·상태(실행 권한만 있는 분도 읽음) */
+  public meta: { description: string; state: string } | undefined;
+  /** 실행기를 기다리는 동안 다른 관리자가 하는 일 */
+  public during: (() => Promise<void>) | undefined;
+  public status = 'Completed';
   private uploaded = 0;
   public deps(): IRunnerDeps {
     return {
@@ -103,6 +111,9 @@ class Azure {
         else if (m === 'GET' && /content$/.test(p)) {
           if (!this.version) throw new GraphError(404, 'x', '없음');
           r = `RS_RUNBOOK_VERSION=${this.version}`;
+        } else if (m === 'GET' && p === `runbooks/${PW_RUNBOOK_NAME}`) {
+          if (!this.meta) throw new GraphError(404, 'x', '없음');
+          r = { properties: this.meta };
         } else if (m === 'PUT' && /draft\/content$/.test(p)) this.uploaded = PW_RUNBOOK_VERSION;
         else if (m === 'POST' && /publish$/.test(p)) {
           this.version = this.uploaded;
@@ -116,7 +127,12 @@ class Azure {
           this.links.push({ name: (props.schedule as { name: string }).name, id: seg[1] });
         } else if (m === 'PUT' && seg[0] === 'jobs') expect(props).toMatchObject({ runbook: { name: PW_RUNBOOK_NAME }, parameters: { Task: 'pwgrant' } });
         else if (m === 'GET' && /output$/.test(p)) r = `RS_GRAPH:${JSON.stringify(this.out)}`;
-        else if (m === 'GET' && seg[0] === 'jobs') r = { properties: { status: 'Completed' } };
+        else if (m === 'GET' && seg[0] === 'jobs') {
+          const f = this.during;
+          this.during = undefined;
+          if (f) await f();
+          r = { properties: { status: this.status } };
+        }
         else if (!(m === 'PUT' && seg[0] === 'runbooks')) throw new Error(`모르는 Azure 호출 ${m} ${p}`);
         return r as T;
       }
@@ -232,6 +248,15 @@ describe('운영(가짜 Azure)', () => {
     await expect(giveGrant(ctx(), G(), '관리', ROSTER, false, NOW)).rejects.toMatchObject({ status: 503 });
     expect(Object.keys(az.schedules)).toEqual([PW_DAILY]);
   });
+  it('예전 실행 프로그램(2)이 올라가 있으면 새것으로 바꿔 올린 뒤 실행(6회차 R6D-2)', async () => {
+    az.version = PW_RUNBOOK_VERSION - 1;
+    az.out = given();
+    await giveGrant(ctx(), G(), '관리', ROSTER, false, NOW);
+    expect(az.version).toBe(PW_RUNBOOK_VERSION);
+    const at = (x: string): number => az.log.findIndex((l) => l.indexOf(x) === 0);
+    expect(at(`PUT runbooks/${PW_RUNBOOK_NAME}/draft/content`)).toBeGreaterThanOrEqual(0);
+    expect(at(`PUT runbooks/${PW_RUNBOOK_NAME}/draft/content`)).toBeLessThan(at('PUT jobs/'));
+  });
   it('시간대 이름을 받지 않으면 다른 이름으로', async () => {
     az.seoulOk = false;
     az.out = given();
@@ -281,6 +306,159 @@ describe('운영(가짜 Azure)', () => {
     await giveGrant(ctx(), G(), '관리', ROSTER, false, NOW);
     await resync(ctx(), '관리', ROSTER.concat([{ grade: 1, cls: 1, email: '26_10130@school.kr' }]), NOW);
     expect(file(drive).students).toEqual({ '1-1': ['26_10101@school.kr', '26_10130@school.kr'] });
+  });
+});
+
+describe('PWG 1회차', () => {
+  const PATH = `설정/${PW_GRANT_FILE}`;
+  const A = G({ id: 'aaaaaa1111', classes: ['1-1'], from: NOW - 300, until: secOf('2026-12-26')! });
+  const B = G({ id: 'bbbbbb2222', classes: ['1-1', '1-2'], teachers: [{ name: '윤겨울', email: 'tch2@school.kr' }], from: NOW - 300, until: secOf('2026-12-29')! });
+  const S = { '1-1': ['26_10101@school.kr'], '1-2': ['26_10201@school.kr'] };
+  beforeEach(() => {
+    az.version = PW_RUNBOOK_VERSION;
+    az.out = given();
+  });
+  it('PWG-1 명단을 못 읽은 날 한 권한을 거둬도 다른 선생님 권한의 학생은 그대로. 새로 주기는 막힘', async () => {
+    drive.put(PATH, { v: 1, grants: [A, B], students: S });
+    az.out = { ok: true, trusted: true, dropped: ['aaaaaa1111'], failed: [], grants: [] };
+    expect((await endGrant(ctx(), A, '관리', [], NOW)).ok).toBe(true);
+    expect(file(drive).students).toEqual(S);
+    expect(file(drive).grants.filter((g) => g.id === A.id)[0].ended).toBe(NOW);
+    // 거둔 권한의 반은 남기지 않음
+    await endGrant(ctx(), B, '관리', [], NOW);
+    expect(file(drive).students).toEqual({});
+    const r = await giveGrant(ctx(), G(), '관리', [], false, NOW);
+    expect([r.ok, r.saved, r.text]).toEqual([false, undefined, expect.stringContaining('학생 명단을 읽지 못')]);
+  });
+  it('PWG-1 관리자가 아닌 분이 고친 파일이면 적힌 학생을 그대로 옮기지 않음(덜 주는 쪽)', async () => {
+    drive.put(PATH, { v: 1, grants: [A, B], students: { '1-1': ['26_30101@school.kr'] } }, 'tch2@school.kr');
+    await endGrant(ctx({ checked: true }), A, '관리', [], NOW);
+    expect(file(drive).students).toEqual({ '1-1': [], '1-2': [] });
+  });
+  it('PWG-2 옛 관리자가 쓴 목록: 살펴보고 다시 맞추면 지금 관리자 이름으로 새로 저장', async () => {
+    drive.put(PATH, { v: 1, grants: [B], students: S }, 'old@school.kr');
+    await expect(resync(ctx(), '관리', ROSTER, NOW)).rejects.toThrow(TAMPERED);
+    expect(drive.files[PATH].by).toBe('old@school.kr');
+    const r = await resync(ctx({ checked: true, seen: JSON.stringify([B]) }), '관리', ROSTER, NOW);
+    expect([r.ok, drive.files[PATH].by, file(drive).grants, file(drive).students]).toEqual([true, 'adm@school.kr', [B], S]);
+    // 이미 관리자가 쓴 목록이고 달라진 것이 없으면 다시 쓰지 않음
+    const tag = drive.files[PATH].eTag;
+    await resync(ctx(), '관리', ROSTER, NOW);
+    expect(drive.files[PATH].eTag).toBe(tag);
+  });
+  it('PWG-2 살펴본 뒤 끼워 넣은 권한은 저장하지 않음', async () => {
+    drive.put(PATH, { v: 1, grants: [B, G({ id: 'sneaky1' })], students: S }, 'tch2@school.kr');
+    const x = ctx({ checked: true, seen: JSON.stringify([B]) });
+    await expect(resync(x, '관리', ROSTER, NOW)).rejects.toThrow(SEEN_CHANGED);
+    await expect(endGrant(x, B, '관리', ROSTER, NOW)).rejects.toThrow(SEEN_CHANGED);
+    await expect(giveGrant(x, A, '관리', ROSTER, false, NOW)).rejects.toThrow(SEEN_CHANGED);
+    expect(drive.files[PATH].by).toBe('tch2@school.kr');
+  });
+  it('PWG-3 실행 권한만 있는 관리자: 소유자가 올려 둔 버전이 맞으면 그대로 줌', async () => {
+    az.failOn = { [`GET runbooks/${PW_RUNBOOK_NAME}/content`]: 403, [`PUT runbooks/`]: 403 };
+    az.meta = { description: `report-sorter student password rights v${PW_RUNBOOK_VERSION}`, state: 'Published' };
+    expect((await giveGrant(ctx(), { ...A, id: 'abcdef1234' }, '관리', ROSTER, false, NOW)).ok).toBe(true);
+    expect((await resync(ctx(), '관리', ROSTER, NOW)).ok).toBe(true);
+    expect(az.log.some((l) => l.indexOf('PUT runbooks/') === 0)).toBe(false);
+  });
+  it.each([
+    ['옛 버전', { description: 'report-sorter student password rights v1', state: 'Published' }],
+    ['올리다 만 것', { description: `report-sorter student password rights v${PW_RUNBOOK_VERSION}`, state: 'Edit' }],
+    ['없음', undefined]
+  ])('PWG-3 실행 프로그램이 %s이면 구독 소유자가 할 일을 알림', async (_n, meta) => {
+    az.failOn = { [`GET runbooks/${PW_RUNBOOK_NAME}/content`]: 403, [`PUT runbooks/`]: 403 };
+    az.meta = meta;
+    const r = await giveGrant(ctx(), A, '관리', ROSTER, false, NOW);
+    expect([r.ok, r.saved, r.text]).toEqual([false, undefined, `아무것도 바꾸지 않았습니다. ${OWNER_FIRST}`]);
+  });
+  it('PWG-3 실행 권한도 없으면 권한 맞추기를 부탁하라는 안내 그대로', async () => {
+    az.failOn = { [`GET runbooks/`]: 403 };
+    expect((await giveGrant(ctx(), A, '관리', ROSTER, false, NOW)).text).toContain('실행 권한 맞추기');
+  });
+  it('PWG-4 기다리는 사이 다른 관리자가 만든 예약은 지우지 않음(저장 전이든 뒤든)', async () => {
+    const C = G({ id: 'cccccc3333' });
+    const D = G({ id: 'dddddd4444' });
+    const sched = (n: string): void => {
+      az.schedules[n] = { startTime: '', frequency: 'OneTime', timeZone: '' };
+    };
+    az.during = async () => {
+      drive.put(PATH, { ...(drive.files[PATH].value as object), grants: [C].concat(file(drive).grants) });
+      // D는 예약만 만들고 아직 목록에 저장하기 전
+      [startSched(C), endSched(C), startSched(D), endSched(D)].forEach(sched);
+    };
+    await giveGrant(ctx(), A, '관리', ROSTER, false, NOW);
+    expect(Object.keys(az.schedules).sort()).toEqual([PW_DAILY, endSched(A), startSched(C), endSched(C), startSched(D), endSched(D)].sort());
+  });
+  it('PWG-6 실행기가 안 끝나면 바로 주는 권한은 갔는지 모른다고 알림(예약은 그대로)', async () => {
+    az.status = 'Running';
+    let t = 0;
+    const slow = (): IPwCtx => ctx({ deps: { ...az.deps(), now: () => new Date((t += 60000)) } });
+    const now = await giveGrant(slow(), A, '관리', ROSTER, false, NOW);
+    expect([now.ok, now.saved, now.unsure]).toEqual([true, true, true]);
+    const later = await giveGrant(slow(), G(), '관리', ROSTER, false, NOW);
+    expect([later.ok, later.saved, later.unsure]).toEqual([true, true, false]);
+  });
+  describe('NYR-5 새 학년도 명단으로 바꾼 뒤', () => {
+    const NEXT = [
+      { grade: 1, cls: 1, email: '27_10101@school.kr' },
+      { grade: 1, cls: 2, email: '27_10201@school.kr' }
+    ];
+    const old = ctx.bind(undefined, { rosterYear: 2026 });
+    const next = ctx.bind(undefined, { rosterYear: 2027 });
+    beforeEach(async () => {
+      await giveGrant(old(), A, '관리', ROSTER, false, NOW);
+      await giveGrant(old(), B, '관리', ROSTER, false, NOW);
+      expect(file(drive).students).toEqual(S);
+    });
+    it('다른 권한을 거두거나 다시 맞춰도 남은 권한에 새 학년도 학생이 들어가지 않음', async () => {
+      await endGrant(next(), A, '관리', NEXT, NOW);
+      expect(file(drive).students).toEqual(S);
+      const r = await resync(next(), '관리', NEXT, NOW);
+      expect(file(drive).students).toEqual(S);
+      expect(r.text).toContain('새 명단의 학생을 넣지 않았습니다');
+    });
+    it('남은 권한이 있으면 새로 주기·기간 바꾸기를 막고, 모두 거두면 새 명단으로 줌', async () => {
+      const N = G({ id: 'nnnnnn5555' });
+      await expect(giveGrant(next(), N, '관리', NEXT, false, NOW)).rejects.toThrow(MOVED);
+      await expect(giveGrant(next(), { ...B, until: B.until + 86400 }, '관리', NEXT, true, NOW)).rejects.toThrow(MOVED);
+      expect(Object.keys(az.schedules).some((k) => k.indexOf(N.id) >= 0)).toBe(false);
+      await endGrant(next(), A, '관리', NEXT, NOW);
+      await endGrant(next(), B, '관리', NEXT, NOW);
+      await giveGrant(next(), N, '관리', NEXT, false, NOW);
+      expect(file(drive).students).toEqual({ '1-1': ['27_10101@school.kr'] });
+    });
+    it('같은 학년도 안에서 명단을 고친 것은 지금처럼 다시 맞춤', async () => {
+      await resync(old(), '관리', ROSTER.concat([{ grade: 1, cls: 1, email: '26_10130@school.kr' }]), NOW);
+      expect((file(drive).students as { [k: string]: string[] })['1-1']).toEqual(['26_10101@school.kr', '26_10130@school.kr']);
+    });
+  });
+});
+
+describe('PWG-5 담임 비밀번호 권한 목표', () => {
+  const P = `설정/${AU_WANT_PATH}`;
+  const want = [{ grade: 1, cls: 1, students: ['26_10101@school.kr'], teachers: ['tch1@school.kr'] }] as IClassWant[];
+  const data = { students: [{}], me: { displayName: '관리', mail: 'adm@school.kr' } } as unknown as IAppData;
+  const loc = { driveId: 'd', path: '설정' };
+  const [pw, , user] = ROLES;
+  const put = (roleId: string, by: string): unknown => drive.put(P, { v: 1, roleId, classes: want }, by);
+  const sync = (roleId?: string, shown?: string, allowed: string[] = ['adm@school.kr']): Promise<string> => syncAuWant(drive.graph(), loc, data, want, roleId, { allowed, ...(shown ? { shown } : {}) });
+  it('쓴 분이 관리자에서 빠졌으면 명단이 같아도 다시 쓰고, 그다음부터는 쓰지 않음', async () => {
+    put(pw.id, 'old@school.kr');
+    expect(await sync()).toBe('written');
+    expect(drive.files[P].by).toBe('adm@school.kr');
+    expect(await sync()).toBe('same');
+  });
+  it('넓은 역할은 화면에서 보고 눌렀을 때만 이어 씀', async () => {
+    put(user.id, 'old@school.kr');
+    expect(await sync()).toBe('held');
+    expect(await sync(undefined, pw.id)).toBe('held');
+    expect(drive.files[P].by).toBe('old@school.kr');
+    expect(await sync(undefined, user.id)).toBe('written');
+    expect((drive.files[P].value as { roleId: string }).roleId).toBe(user.id);
+  });
+  it('내가 명단에 없으면(다시 써도 소용없음) 그대로 둠', async () => {
+    put(pw.id, 'old@school.kr');
+    expect(await sync(undefined, undefined, ['other@school.kr'])).toBe('same');
   });
 });
 

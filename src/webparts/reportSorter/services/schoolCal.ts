@@ -294,6 +294,19 @@ export function splitEventNames(joined: string): string[] {
   return out.map((x) => x.trim()).filter(Boolean);
 }
 
+/**
+ * 주간 계획에 넣을 날짜별 일정 이름과 다 읽었는지(ok). 학사력이나 NEIS를 읽지 못하면 던지지 않고 warn·calUnread로 오므로 여기서 가린다
+ * (예비 자료로 대신한 것은 읽은 것으로 본다)
+ */
+export function weekEventsOf(r: { ev: { [date: string]: INeisEvent }; warn: string[]; calUnread?: boolean }): { events: { [date: string]: string[] }; ok: boolean } {
+  const events: { [date: string]: string[] } = {};
+  Object.keys(r.ev).forEach((d) => {
+    const names = splitEventNames(String(r.ev[d].name || ''));
+    if (names.length) events[d] = names;
+  });
+  return { events, ok: !r.calUnread && !r.warn.some((w) => w !== FALLBACK_NOTE) };
+}
+
 const GRADE_TAIL = /\s*\(\s*\d(\s*[·,]\s*\d)*\s*학년\s*\)\s*$/;
 const squash = (s: string): string => s.toLowerCase().replace(/[\s()[\]{}<>·.,:;'"‘’“”!?~\-_/\\|*#]/g, '');
 

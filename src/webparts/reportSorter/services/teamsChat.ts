@@ -143,6 +143,8 @@ interface IRawGroupChat {
   chatType?: string;
   topic?: string;
   webUrl?: string;
+  /** 방을 만든 때(지난 학년도 방 가리기) */
+  createdDateTime?: string;
   lastUpdatedDateTime?: string;
   lastMessagePreview?: { createdDateTime?: string };
   members?: IRawMember[];
@@ -213,11 +215,20 @@ function othersOf(members: IRawMember[], me: IChatMe): { emails: string[]; unkno
   return { emails, unknown };
 }
 
+/** 이번 학년도(3월 1일부터)에 만든 방인지. 만든 때를 모르면 그렇다고 본다 */
+function madeThisYear(at: string | undefined): boolean {
+  const t = Date.parse(at || '');
+  if (isNaN(t)) return true;
+  const now = new Date();
+  return t >= new Date(now.getMonth() < 2 ? now.getFullYear() - 1 : now.getFullYear(), 2, 1).getTime();
+}
+
 /**
  * 이 채팅을 열어도 되는지.
  *  - 'same': 나와 users(나 빼고)만 든 단체 채팅
  *  - 'topic': 방 이름이 topic과 같고 users가 모두 들어 있음(다른 선생님을 더 넣었거나 전출 학생이 남은 방).
- *    계정이 비어 보이는 구성원(메일함 없는 학생 등)이 있으면, 못 찾은 학생 수가 그 수 이하일 때 들어 있다고 본다
+ *    계정이 비어 보이는 구성원(메일함 없는 학생 등)이 있으면, 못 찾은 학생 수가 그 수 이하일 때 들어 있다고 본다.
+ *    다만 방 이름에는 학년도가 없어 작년 방(지운 계정은 비어 보임)도 이름이 같으므로, 학생 절반 이상이 실제로 확인되고 이번 학년도에 만든 방일 때만
  *  - 'short': 구성원이 덜 와서(목록이 잘렸을 수 있음) 다시 확인할 방. 들어 있는 사람이 모두 users 안이거나, 방 이름이 같을 때
  *  - undefined: 다른 방
  * 방 이름이 다른 방은 계정이 빈 구성원이 있으면 누군지 몰라 열지 않는다
@@ -231,7 +242,7 @@ export function chatMatch(c: IRawGroupChat, users: string[], me: IChatMe, topic?
   if (!unknown && memberKey(emails) === want.join(',')) return 'same';
   const missing = want.filter((u) => !has[u]).length;
   const sameTopic = !!topic && (c.topic || '').trim() === topic.trim();
-  if (sameTopic && missing <= unknown) return 'topic';
+  if (sameTopic && (!missing || (missing <= unknown && missing * 2 <= want.length && madeThisYear(c.createdDateTime)))) return 'topic';
   const total = emails.length + unknown;
   if (total < want.length) {
     const wantSet: { [k: string]: boolean } = {};

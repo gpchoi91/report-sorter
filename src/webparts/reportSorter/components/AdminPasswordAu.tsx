@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
+import { useLeaveGuard } from './useLeaveGuard';
 import { IAppData } from '../services/config';
 import { Graph, friendlyError } from '../services/graph';
 import { audit } from '../services/audit';
@@ -65,7 +66,11 @@ export function AdminPasswordAu(props: { data: IAppData; graph: Graph }): React.
   const [refusedAll, setRefusedAll] = React.useState(false);
   const [ask, askEl] = useConfirm();
   const inFlight = React.useRef(false);
+  /** 권한을 맞추는 동안(끝난 뒤 다시 확인하기까지) */
+  const [applying, setApplying] = React.useState(false);
+  useLeaveGuard(applying);
   const lock = (v: boolean): void => {
+    setApplying(v);
     inFlight.current = v;
   };
   const { want, noTeacherMail } = React.useMemo(() => wantFromData({ students: data.students, homerooms: data.homerooms }), [data.students, data.homerooms]);

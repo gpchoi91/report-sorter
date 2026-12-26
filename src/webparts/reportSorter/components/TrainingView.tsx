@@ -2,6 +2,8 @@ import * as React from 'react';
 import { DefaultButton, Link, MessageBar, MessageBarType, PrimaryButton, ProgressIndicator, Spinner, SpinnerSize } from '@fluentui/react';
 import { safeUrl } from '../services/safeUrl';
 import styles from './ReportSorter.module.scss';
+import { useStay } from './useStay';
+import { useLeaveGuard } from './useLeaveGuard';
 import { DEFAULT_CONFIG, isAdmin } from '../services/config';
 import { friendlyError } from '../services/graph';
 import { currentSchoolYear, shortName } from '../services/classify';
@@ -17,7 +19,7 @@ import { Sheet } from './Sheet';
 import { BlockedLink } from './BlockedLink';
 import { FeatureIntro, FeaturePivot, FeatureTitle, Guide, useFirstTab } from './Guide';
 import { useConfirm } from './Confirm';
-import { IProps, ICtx, Tab, lower, when, fmtSize, period, StatusChip, Tag, deptNameOf, writable, manageable, armReminders, heldForMe, HELD_MINE_NOTE, HOLD_ICON } from './TrainingParts';
+import { IProps, ICtx, Tab, lower, when, fmtSize, period, StatusChip, Tag, deptNameOf, writable, manageable, rearmNote, heldForMe, HELD_MINE_NOTE, HOLD_ICON } from './TrainingParts';
 import { DeptTab } from './TrainingDepts';
 import { ManageTab } from './TrainingManage';
 import { ExternalLink, useExternalOpener } from './ExternalLink';
@@ -45,6 +47,8 @@ export function TrainingView(props: IProps): React.ReactElement {
   const [linkTraining, setLinkTraining] = React.useState(props.openId && props.openId.indexOf('req:') !== 0 ? props.openId : undefined);
   const firstTab = useFirstTab('training', { manage: manager, depts: admin }) as Tab;
   const [tab, setTab] = React.useState<Tab>(firstTab);
+  // 학년도를 바꾸거나 새로 고치면 화면을 모두 새로 그린다: 보내거나 저장하는 중이면 끝날 때까지
+  const [stay, stayEl] = useStay();
   const seq = React.useRef(0);
   const linkRef = React.useRef<string | undefined>(props.openId && props.openId.indexOf('req:') !== 0 ? props.openId : undefined);
 
@@ -130,20 +134,24 @@ export function TrainingView(props: IProps): React.ReactElement {
 
   return (
     <div>
+      {stayEl}
       <div className={styles.lookupHead}>
         <div>
           <FeatureTitle feature="training" icon="📜" name="연수증 제출" />
           <FeatureIntro feature="training" />
         </div>
         <div className={styles.detailBtns}>
-          <select className={styles.trSelect} value={year} onChange={(e) => setYear(Number(e.target.value))} aria-label="학년도" title="학년도를 고르면 그 학년도 연수와 연수증 폴더를 봅니다">
+          <select className={styles.trSelect} value={year} onChange={(e) => {
+              const y = Number(e.target.value);
+              stay(() => setYear(y));
+            }} aria-label="학년도" title="학년도를 고르면 그 학년도 연수와 연수증 폴더를 봅니다">
             {shownYears.map((y) => (
               <option key={y} value={y}>
                 {y}학년도{y === thisYear ? '(올해)' : y > thisYear ? '(다음)' : ''}
               </option>
             ))}
           </select>
-          <button type="button" className={styles.pillBtn} onClick={load} aria-label="새로 고침" title="새로 고침">
+          <button type="button" className={styles.pillBtn} onClick={() => stay(load)} aria-label="새로 고침" title="새로 고침">
             🔄<span className={styles.trHidePhone}> 새로 고침</span>
           </button>
         </div>
@@ -162,7 +170,7 @@ export function TrainingView(props: IProps): React.ReactElement {
           {kind === 'next'
             ? `다음 학년도(${year}학년도) 연수를 보고 있습니다. ${manager ? `여기서 등록한 연수는 연수증 폴더 '${year}학년도' 아래에 따로 만들어집니다.` : '시작일이 되면 연수증을 낼 수 있습니다.'}`
             : `${year}학년도 연수를 보고 있습니다. ${manageable(ctx) ? (manager ? '마감하지 않은 연수는 계속 내고 확인할 수 있습니다.' : '마감하지 않은 연수는 계속 낼 수 있습니다.') : '지난 학년도라 보기만 할 수 있습니다.'}`}{' '}
-          <Link onClick={() => setYear(thisYear)}>올해({thisYear}학년도)로 돌아가기</Link>
+          <Link onClick={() => stay(() => setYear(thisYear))}>올해({thisYear}학년도)로 돌아가기</Link>
         </MessageBar>
       )}
       {teachersErr && (
@@ -172,7 +180,7 @@ export function TrainingView(props: IProps): React.ReactElement {
       )}
       {failed > 0 && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginTop: 10 } }}>
-          연수 {failed}개를 읽지 못했습니다. <Link onClick={load}>다시 시도</Link>
+          연수 {failed}개를 읽지 못했습니다. <Link onClick={() => stay(load)}>다시 시도</Link>
         </MessageBar>
       )}
       <div style={{ marginTop: 12 }}>
@@ -336,6 +344,7 @@ function SubmitSheet({ ctx, s, onClose }: { ctx: ICtx; s: ITrainState; onClose: 
   const [files, setFiles] = React.useState<File[]>([]);
   const [mode, setMode] = React.useState<'replace' | 'add'>('replace');
   const [busy, setBusy] = React.useState(false);
+  useLeaveGuard(busy);
   const [step, setStep] = React.useState<{ text: string; pct?: number } | undefined>();
   const [msg, setMsg] = React.useState<{ ok: boolean; text: string } | undefined>();
   const [drag, setDrag] = React.useState(false);
@@ -454,10 +463,10 @@ function SubmitSheet({ ctx, s, onClose }: { ctx: ICtx; s: ITrainState; onClose: 
       setSub(undefined);
       // 대상이면 예약 독촉을 다시 건다(취소한 뒤에도 마감 전 알림을 받게)
       const latest = r ? r.t : t;
-      if (isTarget(latest, ctx.myEmail, ctx.teachers && ctx.teachers.length ? ctx.teachers.map((x) => x.email) : undefined) && !isExempt(latest, ctx.myEmail))
-        armReminders(ctx, latest, [{ name: ctx.myName, email: ctx.myEmail, id: ctx.data.me.id }]).catch(() => undefined);
+      const due = isTarget(latest, ctx.myEmail, ctx.teachers && ctx.teachers.length ? ctx.teachers.map((x) => x.email) : undefined) && !isExempt(latest, ctx.myEmail);
+      const note = due ? await rearmNote(ctx, latest, { name: ctx.myName, email: ctx.myEmail, id: ctx.data.me.id }) : '';
       audit('training', '연수증 제출 취소', 1, t.title.slice(0, 40));
-      setMsg({ ok: true, text: '제출을 취소했습니다.' });
+      setMsg({ ok: true, text: `제출을 취소했습니다.${note}` });
     } catch (e) {
       setMsg({ ok: false, text: isGone(e) ? '담당자가 그사이 이 연수를 지웠습니다.' : friendlyError(e) });
     } finally {
@@ -465,10 +474,17 @@ function SubmitSheet({ ctx, s, onClose }: { ctx: ICtx; s: ITrainState; onClose: 
     }
   };
 
+  // 파일을 골라 놓고 내지 않은 채 닫으면 낸 줄 알기 쉽다
+  const close = (): void => {
+    if (!files.length) return onClose();
+    ask('고른 연수증을 아직 내지 않았습니다. 그래도 닫을까요?', '그래도 닫기', { cancelText: '머무르기', safe: true })
+      .then((ok) => ok && onClose())
+      .catch(() => undefined);
+  };
   const samples = files.map((f, i) => certFileName(label, t.title, extOf(f.name), (mode === 'add' && sub ? sub.files.length : 0) + i));
 
   return (
-    <Sheet title={`📜 ${t.no}. ${t.title}`} onClose={onClose} busy={busy} width={640}>
+    <Sheet title={`📜 ${t.no}. ${t.title}`} onClose={close} busy={busy} width={640}>
       {askEl}
       {opener.dialog}
       <div className={styles.trMeta}>
@@ -598,7 +614,7 @@ function SubmitSheet({ ctx, s, onClose }: { ctx: ICtx; s: ITrainState; onClose: 
         {canSend && <PrimaryButton text={sub ? (mode === 'add' ? '더 내기' : '새로 내기') : '연수증 내기'} disabled={busy || listWait || !files.length || problems.length > 0} onClick={send} />}
         {canSend && !files.length && !busy && <span className={styles.muted}>파일을 고르면 누를 수 있습니다.</span>}
         {canSend && sub && st !== 'ok' && <DefaultButton text="제출 취소" disabled={busy} onClick={withdraw} />}
-        <DefaultButton text="닫기" disabled={busy} onClick={onClose} />
+        <DefaultButton text="닫기" disabled={busy} onClick={close} />
       </div>
     </Sheet>
   );

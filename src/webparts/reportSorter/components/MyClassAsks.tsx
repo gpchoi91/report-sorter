@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { MessageBar, MessageBarType, Spinner, SpinnerSize, Link } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
+import { useLeaveGuard } from './useLeaveGuard';
 import { attendOpen } from '../services/attend';
 import { friendlyError } from '../services/graph';
 import { IAskState, SetukAskStore, askProgress } from '../services/setukAsk';
@@ -19,6 +20,7 @@ export function MyClassAsks({ ctx }: { ctx: IMyClassCtx }): React.ReactElement {
   const [err, setErr] = React.useState<string | undefined>();
   const [msg, setMsg] = React.useState<{ type: MessageBarType; text: string } | undefined>();
   const [busy, setBusy] = React.useState<string | undefined>();
+  useLeaveGuard(!!busy);
   const [n, setN] = React.useState(0);
   const [ask, askEl] = useConfirm();
   React.useEffect(() => {

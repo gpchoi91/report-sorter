@@ -1,4 +1,4 @@
-import { IStudent, classKey, pad2, sanitizeName, toStudentId } from './classify';
+import { IStudent, NOT_NUMBER, classKey, dropSerial, pad2, sanitizeName, toStudentId } from './classify';
 import { isoDate } from './dates';
 import { sameStudentName } from './studentName';
 
@@ -526,8 +526,8 @@ export const PASTE_SAMPLE = '예) 10105 홍길동\n1-4-7\n1학년 4반 20번\n10
 
 const sameName = (s: IStudent, t: string): boolean => cleanName(s.name) === cleanName(t) || (!!s.formalName && cleanName(s.formalName).toLowerCase() === cleanName(t).toLowerCase());
 
-/** 한 줄에서 학번(학년·반·번호)과 이름·시간을 찾는다 */
-export function readIdLine(raw: string): { id?: string; name?: string; h?: number; odd?: string } {
+/** 한 줄에서 학번(학년·반·번호)과 이름·시간을 찾는다. noHour: 줄 끝 숫자가 시간이 아님(제목 줄로 앎) */
+export function readIdLine(raw: string, noHour: boolean = false): { id?: string; name?: string; h?: number; odd?: string } {
   let t = String(raw || '')
     .normalize('NFKC')
     .replace(/←.*$/, '')
@@ -545,7 +545,8 @@ export function readIdLine(raw: string): { id?: string; name?: string; h?: numbe
     return true;
   };
   const tries: RegExp[] = [
-    /([1-3])\s*학년\s*(\d{1,2})\s*반\s*(\d{1,2})(?:\s*번)?/,
+    // eslint-disable-next-line @rushstack/security/no-unsafe-regexp -- 코드에 박은 상수
+    new RegExp(`([1-3])\\s*학년\\s*(\\d{1,2})\\s*반\\s*(\\d{1,2})(?!\\d)(?!${NOT_NUMBER})(?:\\s*번)?`),
     /(?:^|[^\d])([1-3])(\d{2})(\d{2})(?!\d)/,
     /(?:^|[^\d-])([1-3])\s*-\s*(\d{1,2})\s*-\s*(\d{1,2})(?!\d)/
   ];
@@ -564,14 +565,18 @@ export function readIdLine(raw: string): { id?: string; name?: string; h?: numbe
       take(k[at], k[at + 1], k[at + 2], whole);
     } else {
       const four = /(?:^|\s)([1-3])(\d)(\d{2})(?=\s|$)/.exec(t);
+      // '이름 학년 반 번호' 차례의 칸(끝의 번호를 시간으로 읽지 않게, R6E-1)
+      const tail = /[가-힣A-Za-z]\s([1-3]) (\d{1,2}) (\d{1,2})$/.exec(t);
       if (four) take(four[1], four[2], four[3], four[0].trim());
+      else if (tail) take(tail[1], tail[2], tail[3], tail[0].slice(2));
     }
   }
   const words = t.split(/[ ,/()]+/).filter((x) => x);
   // 앞이 빈칸·괄호일 때만 시간으로 본다('4.5', '3/9', 전화번호의 끝 숫자는 시간이 아님)
   const hm = /(?:^|[\s(,])\(?(\d{1,3})\s*(?:시간|h|H)?\s*\)?$/.exec(t);
   let odd: string | undefined;
-  if (hm && Number(hm[1]) > 0 && (id || /[가-힣]/.test(t))) h = Number(hm[1]);
+  if (noHour) h = undefined;
+  else if (hm && Number(hm[1]) > 0 && (id || /[가-힣]/.test(t))) h = Number(hm[1]);
   else {
     const om = /(?:^|\s)(\S*\d\S*(?:\s*(?:시간|분))?(?:\s*\d+\s*분)?)$/.exec(t);
     if (om && (id || /[가-힣]{2}/.test(t))) odd = om[1].trim();
@@ -587,13 +592,46 @@ export function readIdLine(raw: string): { id?: string; name?: string; h?: numbe
   return { ...(id ? { id } : {}), ...(name ? { name } : {}), ...(h !== undefined ? { h } : {}), ...(odd ? { odd } : {}) };
 }
 
+/** 시간을 적는 칸의 제목('시작 시간'·'종료 시간'은 아님) */
+const HOUR_HEAD = /^(?!.*(시작|종료|시간대)).*(시간|시수|인정)|^\(?h(ours?)?\)?$/i;
+
+/**
+ * 제목 줄('성명 | 학번 | 봉사시수')이 있으면 줄마다 학번·이름·시간을 그 칸에서만 읽는다(R6E-1, R7B-6). 제목 줄이 없거나 칸 수가 다르면 예전처럼 본다.
+ * 시간 칸이 없으면: 번호 칸이 이름 뒤일 때는 끝 숫자를 시간으로 넣지 않고(번호 뒤에 다른 숫자 칸이 있으면 넣지 않았다고 알림), 앞일 때는 예전처럼 끝 숫자가 시간
+ */
+function pasteReader(lines: string[]): (line: string) => ReturnType<typeof readIdLine> {
+  const plain = (line: string): ReturnType<typeof readIdLine> => readIdLine(line);
+  const title = lines.filter((l) => !/\d/.test(l) && /이름|성명/.test(l) && /번호|학번|시간|시수/.test(l))[0];
+  if (!title) return plain;
+  const tab = (l: string): boolean => l.indexOf('\t') >= 0;
+  const cells = (l: string): string[] => l.split(tab(l) ? '\t' : /\s+/).map((x) => x.trim());
+  const heads = cells(title.replace(/^\s*(연번|순번|순|no\.?)[\t ]+/i, '')).map((x) => x.replace(/\s/g, ''));
+  const at = (re: RegExp): number => heads.map((x) => re.test(x)).lastIndexOf(true);
+  const [name, num, hour] = [at(/^(학생|봉사자|참가자|신청자)?(이름|성명)([(（].*)?$/), at(/^(번호|번|학번|출석번호)$/), at(HOUR_HEAD)];
+  if (name < 0) return plain;
+  const id = at(/^학번$/) >= 0 ? [at(/^학번$/)] : [at(/^학년$/), at(/^(반|학급|학반|학년반)$/), num].filter((i) => i >= 0);
+  return (line) => {
+    let c = cells(line);
+    if (c.length > heads.length && !c[0]) c = c.slice(1); // 연번이 빈 줄
+    // 엑셀에서 붙인 줄(탭)은 뒤쪽 빈칸이 없어도 칸 자리가 맞다
+    if (c.length !== heads.length && !(tab(title) && tab(line) && c.length < heads.length)) return readIdLine(line, hour < 0 && num > name);
+    const r = readIdLine(id.concat(name).map((i) => c[i] || '').join('\t'), true);
+    if (hour < 0 && num < name) {
+      const { h, odd } = plain(line);
+      return { ...r, ...(h !== undefined ? { h } : {}), ...(odd ? { odd } : {}) };
+    }
+    const v = ((hour >= 0 ? c[hour] : c.slice(num + 1).filter((x) => /^\(?\d/.test(x)).pop()) || '').replace(/\s/g, '');
+    const m = hour >= 0 ? /^\(?(\d{1,3})(?:시간|h)?\)?$/i.exec(v) : null;
+    return { ...r, ...(m && Number(m[1]) > 0 ? { h: Number(m[1]) } : /\d/.test(v) ? { odd: v } : {}) };
+  };
+}
+
 /** 붙여 넣은 글을 학생 명단과 맞춘다. 빈 줄과 제목 줄(글자만)은 뺀다 */
 export function readPaste(text: string, roster: IStudent[]): IPasteRow[] {
   const map: { [id: string]: IStudent } = {};
   roster.forEach((s) => (map[toStudentId(s)] = s));
   const lines: string[] = [];
-  String(text || '')
-    .replace(/\r/g, '')
+  dropSerial(text)
     .split('\n')
     .forEach((l) => {
       // '10105, 10106, 10107'처럼 한 줄에 학번만 여럿
@@ -603,14 +641,19 @@ export function readPaste(text: string, roster: IStudent[]): IPasteRow[] {
     });
   const seen: { [id: string]: boolean } = {};
   const rows: IPasteRow[] = [];
+  const read = pasteReader(lines);
   lines.forEach((line, i) => {
     const raw = line.replace(/\s+/g, ' ').trim();
-    const r = readIdLine(line);
+    const r = read(line);
     if (!r.id && !r.name) {
       // 학번도 이름도 없는 줄: 첫 줄의 제목(학년 반 번호 이름)은 말없이 넘긴다
       if (i > 0 || !/학년|학번|번호|이름|성명/.test(raw)) rows.push({ raw, kind: 'none' });
       return;
     }
+    // 제목 없이 '이름 [시간] 학년 반 번호'로 적은 줄: 이름으로 찾은 학생의 번호를 시간으로 읽지 않는다
+    const same = !r.id && r.h !== undefined ? roster.filter((x) => sameName(x, r.name!)) : [];
+    const w = raw.split(' ');
+    if (same.length === 1 && w.slice(-3).join(' ') === `${same[0].grade} ${same[0].cls} ${same[0].num}`) r.h = /^\d{1,3}$/.test(w[w.length - 4]) ? Number(w[w.length - 4]) : undefined;
     const h = { ...(r.h !== undefined ? { h: r.h } : {}), ...(r.odd ? { odd: r.odd } : {}) };
     let s: IStudent | undefined;
     let kind: PasteKind = 'ok';

@@ -735,7 +735,9 @@ function RunnerStatus(p: { d: ReturnType<typeof runnerDeps>; cfg: IRunnerConfig;
       if (!o) setTest({ ok: false, text: '10분 안에 끝나지 않았습니다. Azure Portal › Automation 계정 › 작업에서 확인하거나 잠시 뒤 다시 해 주세요.' });
       else if (o.ok) {
         setTest({ ok: true, text: 'Exchange에 연결했습니다. 이제 학생 계정·간편 관리센터·학적변동 계정 화면에서 \'앱에서 바로 바꾸기\'를 쓸 수 있습니다.' });
-        const next = { ...cfg, checkedAt: new Date().toISOString() };
+        // 시험하는 몇 분 사이 다른 분이 바꾼 설정(허용 그룹 등)을 옛 값으로 덮지 않게 최신 설정에 얹는다
+        const fresh = await loadRunnerConfig(p.graph, p.data.settingsLoc, true).catch(() => undefined);
+        const next = { ...(fresh || cfg), checkedAt: new Date().toISOString() };
         await saveRunnerConfig(p.graph, p.data.settingsLoc, next).catch(() => undefined);
         p.onSaved(next);
       } else
@@ -811,6 +813,8 @@ function RunnerStatus(p: { d: ReturnType<typeof runnerDeps>; cfg: IRunnerConfig;
 
 // ---------------------------------------------------------------- 실행 권한
 
+const LOOKING = '실행 권한을 읽는 중…';
+
 function Operators(p: { d: ReturnType<typeof runnerDeps>; cfg: IRunnerConfig; graph: Graph; data: IAppData; config: IAppConfig }): React.ReactElement {
   const { d, cfg, graph, data, config } = p;
   const people = React.useMemo(() => {
@@ -828,6 +832,8 @@ function Operators(p: { d: ReturnType<typeof runnerDeps>; cfg: IRunnerConfig; gr
   const [ids, setIds] = React.useState<{ [mail: string]: string }>({});
   const [ops, setOps] = React.useState<IOperator[] | undefined>();
   const [busy, setBusy] = React.useState<string | undefined>();
+  // 열 때 저절로 읽는 동안은 막지 않는다
+  useLeaveGuard(!!busy && busy !== LOOKING);
   const [msg, setMsg] = React.useState<{ ok: boolean; text: string } | undefined>();
   const [ask, setAsk] = React.useState(false);
 
@@ -848,7 +854,7 @@ function Operators(p: { d: ReturnType<typeof runnerDeps>; cfg: IRunnerConfig; gr
   };
 
   const look = async (): Promise<void> => {
-    setBusy('실행 권한을 읽는 중…');
+    setBusy(LOOKING);
     setMsg(undefined);
     try {
       const [list] = await Promise.all([listOperators(d, cfg), resolveIds()]);

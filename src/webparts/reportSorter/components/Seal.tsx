@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { Spinner, SpinnerSize } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
+import { useLeaveGuard } from './useLeaveGuard';
 import { Graph, friendlyError } from '../services/graph';
 import { audit } from '../services/audit';
 import { ISavedSeal, loadSeal, mySealFor, removeSeal, saveSeal, sealFromFile, sealWhere } from '../services/sealStore';
@@ -24,6 +25,7 @@ export function useSeal(graph: Graph, on: boolean = true): ISealState {
   const [ready, setReady] = React.useState(false);
   const [err, setErr] = React.useState<string | undefined>();
   const [busy, setBusy] = React.useState<string | undefined>();
+  useLeaveGuard(!!busy, 'seal');
   const [n, setN] = React.useState(0);
   const live = React.useRef(true);
   React.useEffect(() => {
