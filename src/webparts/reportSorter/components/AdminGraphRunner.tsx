@@ -97,8 +97,11 @@ interface IResult extends ITaskOut {
   scheduled?: boolean;
 }
 
+/** 담임 권한 목표 파일을 쓸 수 있는 분(관리자·담당자, 실행기가 믿는 분과 같음) */
+const auEditors = (config: IAppConfig, data: IAppData): string[] => mails(effectiveAdmins(config, data.settings).concat(m365Managers(data.settings)));
+
 /** 관리자가 관리 화면을 열 때: 담임 권한 맞추기가 켜져 있으면 명단으로 목표 파일을 맞춰 둔다 */
-export function useAuWantAutoSync(graph: Graph, data: IAppData): void {
+export function useAuWantAutoSync(graph: Graph, data: IAppData, config: IAppConfig): void {
   const key = `${data.students.length}|${data.homerooms.length}|${data.rosterError || ''}`;
   React.useEffect(() => {
     if (isTestEnv() || data.rosterError || !data.students.length) return;
@@ -106,7 +109,7 @@ export function useAuWantAutoSync(graph: Graph, data: IAppData): void {
     readJson<ITaskConfig>(graph, data.settingsLoc, TASK_FILE)
       .then((t) => {
         if (!live || !t || !cleanTaskConfig(t).features.au.on) return undefined;
-        return syncAuWant(graph, data.settingsLoc, data, wantFromData(data).want);
+        return syncAuWant(graph, data.settingsLoc, data, wantFromData(data).want, undefined, { allowed: auEditors(config, data) });
       })
       .catch(() => undefined);
     return () => {
@@ -477,7 +480,7 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
       await writeJson(graph, data.settingsLoc, TASK_FILE, tc);
       const markFail = await saveMark(tc);
       await markCalendarFile(tc).catch(() => undefined);
-      if (tc.features.au.on) await syncAuWant(graph, data.settingsLoc, data, wantFromData(data).want).catch(() => undefined);
+      if (tc.features.au.on) await syncAuWant(graph, data.settingsLoc, data, wantFromData(data).want, undefined, { allowed: admins.concat(managers) }).catch(() => undefined);
       setSaved(tc);
       setDraft(tc);
       readSchedules(d, rc).then(setScheds).catch(() => undefined);
@@ -503,7 +506,7 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
     lock.current = true;
     setRuns((r) => ({ ...r, [k]: '작업을 보내는 중…' }));
     try {
-      if (k === 'au') await syncAuWant(graph, data.settingsLoc, data, wantFromData(data).want).catch(() => undefined);
+      if (k === 'au') await syncAuWant(graph, data.settingsLoc, data, wantFromData(data).want, undefined, { allowed: admins.concat(managers) }).catch(() => undefined);
       const job = await startTaskJob(d, rc, k, input);
       const out = await waitTaskJob(d, rc, job, {
         waitMs: JOB_WAIT_MS,
@@ -807,7 +810,7 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
                     {m.key === 'au' && res && res.wantAt ? <div>{`맞춘 기준: ${stamp(String(res.wantAt))}에 저장한 학생·담임 명단`}</div> : null}
                   </div>
                 )}
-                {m.key === 'au' && <AuExtra graph={graph} data={data} busy={!!busy} canForce={!!on && !!res && num(res.bigMoveHeld) > 0} onForce={() => runNow('au', { force: true })} />}
+                {m.key === 'au' && <AuExtra graph={graph} data={data} allowed={admins.concat(managers)} busy={!!busy} canForce={!!on && !!res && num(res.bigMoveHeld) > 0} onForce={() => runNow('au', { force: true })} />}
                 {m.key === 'calendar' && !calNow && !icsNow && (
                   <div className={styles.badText} style={{ marginTop: 6 }}>
                     학사력 계정이 정해지지 않았습니다. 관리 › 학사력 일정 넣기에서 학사력 계정을 정하거나, 관리 › 파일·연결의 &apos;학교 학사력&apos;에 Outlook 게시 주소를 넣어 주세요.
@@ -1241,7 +1244,7 @@ function ResultDetail(p: { k: TaskKey; r: IResult }): React.ReactElement | null 
 }
 
 /** ① 담임 권한: 역할 고르기·목표 파일 상태·많이 빠져도 맞추기 */
-function AuExtra(p: { graph: Graph; data: IAppData; busy: boolean; canForce: boolean; onForce: () => void }): React.ReactElement {
+function AuExtra(p: { graph: Graph; data: IAppData; allowed: string[]; busy: boolean; canForce: boolean; onForce: () => void }): React.ReactElement {
   const [ask, askEl] = useConfirm();
   const { graph, data } = p;
   const [cur, setCur] = React.useState<{ roleId: string; at?: string; by?: string; n: number } | undefined>();
@@ -1253,12 +1256,13 @@ function AuExtra(p: { graph: Graph; data: IAppData; busy: boolean; canForce: boo
       .catch(() => undefined);
   }, [graph, data.settingsLoc]);
   React.useEffect(load, [load]);
+  const shown = (cur && cur.roleId) || ROLES[0].id;
   const write = async (roleId?: string): Promise<void> => {
     setWorking(true);
     setNote(undefined);
     try {
-      const r = await syncAuWant(graph, data.settingsLoc, data, wantFromData(data).want, roleId);
-      setNote(r === 'skipped' ? '학생 명단을 읽지 못해 목표를 쓰지 않았습니다.' : r === 'same' ? '이미 지금 명단과 같습니다.' : '지금 명단으로 목표를 저장했습니다. 다음 실행 때 맞춥니다.');
+      const r = await syncAuWant(graph, data.settingsLoc, data, wantFromData(data).want, roleId, { allowed: p.allowed, shown });
+      setNote(r === 'held' ? '목표를 마지막으로 쓴 분이 이제 관리자·담당자가 아닙니다. 위의 역할이 맞는지 확인한 뒤 한 번 더 눌러 주세요.' : r === 'skipped' ? '학생 명단을 읽지 못해 목표를 쓰지 않았습니다.' : r === 'same' ? '이미 지금 명단과 같습니다.' : '지금 명단으로 목표를 저장했습니다. 다음 실행 때 맞춥니다.');
       load();
     } catch (e) {
       setNote(`저장하지 못했습니다. ${friendlyError(e)}`);
@@ -1271,7 +1275,7 @@ function AuExtra(p: { graph: Graph; data: IAppData; busy: boolean; canForce: boo
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'flex-end' }}>
         <Dropdown
           label="담임에게 줄 역할(자기 반 학생에게만)"
-          selectedKey={(cur && cur.roleId) || ROLES[0].id}
+          selectedKey={shown}
           options={ROLES.map((r) => ({ key: r.id, text: `${r.name} — ${r.note}` }))}
           onChange={(_, o) => o && write(String(o.key))}
           disabled={p.busy || working || isTestEnv()}

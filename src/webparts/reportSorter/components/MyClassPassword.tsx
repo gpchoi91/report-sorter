@@ -144,11 +144,12 @@ export function MyClassPassword({ ctx }: { ctx: IMyClassCtx }): React.ReactEleme
       </div>
       <div className={styles.pwGrid}>
         {list.map((s) => {
-          const mail = !!s.email && s.email.indexOf('@') > 0;
+          const mail = withMail.indexOf(s) >= 0;
+          const why = guessed.indexOf(s) >= 0 ? '명단에 계정 없음' : ctx.acctNote(s);
           return (
             <Checkbox
               key={key(s)}
-              label={`${s.num}번 ${s.name}${mail ? '' : ` (${ctx.acctNote(s)})`}`}
+              label={`${s.num}번 ${s.name}${mail ? '' : ` (${why})`}`}
               checked={!!pick[key(s)]}
               disabled={!mail || !!busy}
               onChange={(_, c) => setPick((p) => ({ ...p, [key(s)]: !!c }))}

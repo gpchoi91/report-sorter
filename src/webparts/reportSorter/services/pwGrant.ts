@@ -61,6 +61,8 @@ export interface IPwGrantFile {
   grants: IPwGrant[];
   /** 반 → 학생 계정(MS 계정, 저장할 때 명단에서). 실행기가 관리 단위에 넣을 학생 */
   students: { [cls: string]: string[] };
+  /** 위 학생을 적은 명단의 학년도(모르면 없음) */
+  rosterYear?: number;
   at?: string;
   by?: string;
 }
@@ -228,7 +230,7 @@ export function cleanGrantFile(x: unknown): IPwGrantFile {
       const l = f.students![k];
       if (clsNum(k) && Array.isArray(l)) students[k] = l.map(cleanMail).filter((m) => !!m);
     });
-  return { v: 1, grants, students, ...(f.at ? { at: String(f.at) } : {}), ...(f.by ? { by: String(f.by) } : {}) };
+  return { v: 1, grants, students, ...(isSec(f.rosterYear) ? { rosterYear: f.rosterYear } : {}), ...(f.at ? { at: String(f.at) } : {}), ...(f.by ? { by: String(f.by) } : {}) };
 }
 
 /** 저장 전 확인(고칠 점 하나, 없으면 undefined) */
@@ -272,6 +274,30 @@ export function studentsFor(grants: IPwGrant[], roster: { grade: number; cls: nu
   });
   Object.keys(want).forEach((k) => want[k].sort());
   return want;
+}
+
+/** 남은 권한을 준 뒤에 학생 명단이 다른 학년도 것으로 바뀌었는가('1-3'이 이제 다른 학생들) */
+export const rosterMoved = (f: IPwGrantFile, year: number | undefined, now: number): boolean =>
+  f.rosterYear !== undefined && year !== undefined && f.rosterYear !== year && f.grants.some((g) => isLive(g, now));
+
+/**
+ * 저장할 학생 목록(old = 저장하기 전 파일). 명단을 못 읽었거나 명단 학년도가 바뀌었으면 새로 적지 않고 파일에 있던 학생을 그대로 둔다:
+ * 권한 하나를 거둘 때 다른 선생님의 학생이 비워지거나, 새 학년도 같은 반 학생으로 바뀌지 않게.
+ * untrusted: 관리자가 아닌 분이 고친 파일이라 적힌 학생도 믿지 않음(그때는 비워 둠)
+ */
+export function keepStudents(
+  old: IPwGrantFile,
+  grants: IPwGrant[],
+  roster: { grade: number; cls: number; email?: string }[],
+  now: number,
+  year?: number,
+  untrusted?: boolean
+): Pick<IPwGrantFile, 'students' | 'rosterYear'> {
+  const hold = !roster.length || rosterMoved(old, year, now);
+  const students = studentsFor(grants, hold ? [] : roster, now);
+  if (hold && !untrusted) Object.keys(students).forEach((k) => (students[k] = old.students[k] || []));
+  const y = hold || year === undefined ? old.rosterYear : year;
+  return { students, ...(y !== undefined ? { rosterYear: y } : {}) };
 }
 
 // ---------------------------------------------------------------- 선생님 화면(안내 파일)
