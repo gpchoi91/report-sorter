@@ -185,6 +185,8 @@ describe('NYR-1·VOL-2 반 기록의 학년도', () => {
     const src = (f: string): string => fs.readFileSync(path.join(__dirname, '../../../../src/webparts/reportSorter/components', f), 'utf8');
     expect(src('useVolunteer.ts')).toContain('const year = rosterRecordYearOf(rosterYearFor(data));');
     expect(src('MyClassView.tsx')).toContain('const year = rosterRecordYearOf(ry);');
+    // 그 학년도 반 파일을 지난 학년도로 보고 관리자만 열게 잠그지 않는다
+    expect(src('AdminMyClass.tsx')).toContain('useClassFileLock(props, rosterRecordYearOf(ry), rosterStale !== undefined, uploads)');
   });
 });
 
