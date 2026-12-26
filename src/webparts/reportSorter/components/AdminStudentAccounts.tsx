@@ -42,6 +42,7 @@ import {
   groupLicensedSchool,
   hasPrevColumns,
   isTeamGroup,
+  licLateText,
   licenseShort,
   matchGroups,
   passwordProblem,
@@ -84,7 +85,8 @@ import {
   recheckRun,
   resultRows,
   rollbackSaRun,
-  rollbackTargetRun
+  rollbackTargetRun,
+  unlicensedUpns
 } from '../services/studentAccountsApply';
 
 /**
@@ -466,9 +468,11 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
       extraGroups: src.allGroups,
       skus: src.skus,
       people: src.people,
+      newSku: skuId || undefined,
+      unlicensed: unlicensedUpns(history),
       noStudentTeams: noStudentTeamIds(data.settings)
     });
-  }, [file, src, domain, groupPick, year, nameFormat, manual, createUnmatched, acceptByName, rosterIsNew, data.students, data.settings]);
+  }, [file, src, domain, groupPick, year, nameFormat, manual, createUnmatched, acceptByName, rosterIsNew, data.students, data.settings, skuId, history]);
   /** 바뀌는 학생(주소·새 계정, 또는 주소 그대로라도 계정 정보·반 그룹·라이선스가 바뀌는 학생) */
   const touched: { [id: string]: string } = {};
   if (plan) {
@@ -1128,6 +1132,11 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
             </>
           )}
 
+          {(plan.licLate || []).length > 0 && (
+            <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginTop: 4 }, text: { wordBreak: 'keep-all' } }}>
+              {licLateText(plan.licLate || [], !!skuId)}
+            </MessageBar>
+          )}
           {(plan.licenses.length > 0 || plan.columnIssues.length > 0 || short.length > 0 || licGroupNotes.length > 0) && (
             <>
               <SubTitle>라이선스·&apos;반 그룹&apos; 칸</SubTitle>

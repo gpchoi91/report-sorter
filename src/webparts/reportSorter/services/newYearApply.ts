@@ -1101,10 +1101,12 @@ export async function applyPlan(
     const writer = getDetailWriter();
     if (!writer) warnings.push("생년월일·전화번호는 저장하지 않았습니다. 담임용 '우리 반' 기능이 준비되면(반별 권한을 거는 기능) 그때 함께 저장합니다.");
     else {
+      let lost = 0;
       for (const d of plan.details) {
         try {
           step(`${d.grade}-${d.cls} 학생 상세 저장하는 중…`);
-          await writer(plan.year, d.grade, d.cls, DETAIL_HEADERS, d.rows);
+          const w = await writer(plan.year, d.grade, d.cls, DETAIL_HEADERS, d.rows);
+          if (w && w.lost) lost += w.lost;
           details++;
         } catch (e) {
           warnings.push(`${d.grade}-${d.cls} 학생 상세를 저장하지 못했습니다: ${friendlyError(e)}`);
@@ -1114,6 +1116,10 @@ export async function applyPlan(
         done.push(`반별 학생 상세 ${details}개 반을 저장했습니다(우리 반 화면에서 담임 선생님이 봅니다).`);
         parts.push('학생 상세');
       }
+      if (lost)
+        warnings.push(
+          `학생 ${lost}명은 반이나 이름이 바뀌었거나 새 명단에 없어, 담임 선생님이 적은 비고를 이어받지 못했습니다(예전 내용은 앱 설정 폴더 › 우리 반 › 학생 정보 폴더 반 파일의 SharePoint 버전 기록에 있습니다).`
+        );
     }
   }
 

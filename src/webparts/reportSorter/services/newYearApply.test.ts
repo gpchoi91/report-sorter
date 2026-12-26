@@ -764,6 +764,15 @@ describe('새 학년도 바꾸기: 동아리·학생 상세·이어받기', () =
     expect(r.done.join(' ')).toContain('2개 반');
   });
 
+  it('담임이 적은 비고를 이어받지 못한 학생이 있으면 수를 알린다(R2G-3)', async () => {
+    setDetailWriter(async (_y, _g, c) => (c === 3 ? undefined : { lost: c }));
+    const details = [1, 2, 3].map((cls) => ({ grade: 1, cls, rows: [] }));
+    const r = await run(fake({}), { year: 2027, details });
+    expect(r.warnings.join(' ')).toContain('학생 3명은 반이나 이름이 바뀌었거나');
+    setDetailWriter(async () => ({ lost: undefined }));
+    expect((await run(fake({}), { year: 2027, details })).warnings.join(' ')).not.toContain('비고를 이어받지');
+  });
+
   it('끝나지 않은 앞 바꾸기가 있으면 그때 보관본을 되돌리기 기준으로 이어받는다', async () => {
     const carry: INyHistory = {
       at: 'x',

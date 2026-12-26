@@ -14,7 +14,7 @@ import { clearScheduleCache } from '../services/scheduleSource';
 import { enrollSheetYear } from '../services/timetable';
 import { buildMidYearTemplate, midYearTemplateFileName } from '../services/newYearTemplate';
 import { targetHeader } from '../services/newYear';
-import { INyFileRef, INyHistory, INyPlan, applyPlan, applySenColumn, downloadRef, fileRef, historyOf, testBlocked, unfinished, withHistory } from '../services/newYearApply';
+import { INyFileRef, INyHistory, INyPlan, applyPlan, applySenColumn, downloadRef, fileRef, historyOf, rollbackTarget, testBlocked, unfinished, withHistory } from '../services/newYearApply';
 import { IClubData, IMergeDetailResult, clubSaveCountText, clubSaveCounts, clubSaveText, importClubFile, mergeClubs, mergeDetails, readClubs } from '../services/myClassStore';
 import { idList } from '../services/clubRoster';
 import { studentClubRoster } from '../services/clubRoster';
@@ -29,6 +29,7 @@ import {
   clubReplacedText,
   enrollKeepsOthers,
   enrollLabel,
+  enrollUndoText,
   mergeEnrollSheet,
   midEnrollBlock,
   midSenCheck,
@@ -381,7 +382,7 @@ export function AdminMidYear(props: {
     return { me, saveH, saveFinal };
   };
 
-  const runEnroll = async (lines: string[]): Promise<{ ok: boolean; stop: boolean }> => {
+  const runEnroll = async (lines: string[]): Promise<{ ok: boolean; stop: boolean; backup?: string }> => {
     const gate = await historyGate('수강', lines);
     if (!gate) return { ok: false, stop: false };
     const { me, saveH } = gate;
@@ -415,20 +416,21 @@ export function AdminMidYear(props: {
     const r = await applyPlan(graph, config, data, plan, me, (t) => setBusy(`수강: ${t}`), saveH);
     if (r.history) await gate.saveFinal(r.history, r.warnings);
     audit('admin', r.ok ? '학기 중 다시 올리기: 수강' : '학기 중 다시 올리기: 수강 실패', m.changes.filter((c) => work(c.kind)).length);
+    const backup = r.history && r.history.backups.length ? r.history.backups[0].name : undefined;
     if (r.ok) {
       clearScheduleCache();
       lines.push(
         `수강: ${m.changes
           .filter((c) => work(c.kind))
           .map((c) => enrollLabel(c))
-          .join(', ')} 학생의 수강을 바꿨습니다(다른 학생 줄 그대로, 학생 통합 자료 보관본 있음). 되돌리려면 '🗓️ 새 학년도 한 번에 바꾸기' 화면 맨 위의 '바꾸기 전으로 되돌리기'를 누릅니다(학생 정보·동아리는 되돌리기 대상이 아니며 SharePoint 버전 기록에 남습니다).`
+          .join(', ')} 학생의 수강을 바꿨습니다(다른 학생 줄 그대로, 학생 통합 자료 보관본 있음). ${enrollUndoText(backup, false)}`
       );
     } else lines.push(`수강: ${r.error || '바꾸지 못했습니다.'}${r.restored ? ' 학생 통합 자료는 바꾸기 전으로 되돌렸습니다.' : ''}`);
     r.warnings.forEach((w) => lines.push(`수강: ${w}`));
     // 쓰다가 실패했는데 자동으로 되돌리지 못함: 학생 통합 자료가 반쯤 바뀌었을 수 있다
     const half = !r.ok && !!r.history && r.history.restored === false;
     if (half) lines.push("수강: 학생 통합 자료가 일부만 바뀌었을 수 있습니다. '🗓️ 새 학년도 한 번에 바꾸기' 화면 맨 위의 '바꾸기 전으로 되돌리기'를 눌러 주세요.");
-    return { ok: r.ok, stop: half };
+    return { ok: r.ok, stop: half, backup };
   };
 
   const save = async (): Promise<void> => {
@@ -487,9 +489,11 @@ export function AdminMidYear(props: {
         ok = false;
         lines.push(`건너뛴 ${skipped}건(미리 보기 표의 '건너뜀')은 저장하지 않았습니다. 고쳐서 그 학생만 다시 올려 주세요.`);
       }
+      let enrollBackup: string | undefined;
       if (eWork && up.enroll) {
         try {
           const r = await runEnroll(lines);
+          enrollBackup = r.backup;
           ok = r.ok && ok;
           stop = r.stop;
         } catch (e) {
@@ -509,6 +513,8 @@ export function AdminMidYear(props: {
             saveRunning: gate.saveH
           });
           if (r.history) await gate.saveFinal(r.history, r.warnings);
+          // 센스쿨 계정 기록이 가장 최근이 되면 되돌리기 단추는 센스쿨 계정만 되돌리므로 앞의 수강 안내를 고친다
+          if (r.history && rollbackTarget([r.history])) lines.forEach((l, i) => (lines[i] = l.replace(enrollUndoText(enrollBackup, false), enrollUndoText(enrollBackup, true))));
           if (r.ok) {
             const n = r.plan ? senCountText(r.plan) : '';
             lines.push(

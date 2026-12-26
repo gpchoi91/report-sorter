@@ -828,21 +828,34 @@ export interface IImportResult {
   dropped?: number;
   /** 같은 학번인데 이름이 달라 예전 전화·비고·상담 기록을 이어 보여 주지 않는 학생 수(상담 기록은 파일에 남음) */
   renamed?: number;
+  /** 새 명단에서 같은 학생을 찾지 못해 담임이 적은 비고(덧붙인 열 포함)를 이어받지 못한 학생 수 */
+  lost?: number;
 }
 
 const normName = (s: string): string => (s || '').replace(/\s/g, '');
 
 /**
  * 새 명단 + 예전 파일 → 저장할 학생·상담(학번과 이름이 같을 때만 담임이 적은 값을 이어받음).
+ * 번호만 바뀐 학생(같은 반에 그 이름이 양쪽에 한 명뿐이고 생년월일이 어긋나지 않음)은 같은 학생으로 보고 상담 기록의 학번도 새 번호로 고친다.
  * 상담 기록은 지우지 않고 모두 남긴다(화면은 학번+이름이 맞는 기록만 그 학생에게 보여 줌).
  */
 export function mergePrevious(
   list: IStudentDetail[],
   prev: { students: IStudentDetail[]; counsels: ICounsel[] } | undefined
-): { students: IStudentDetail[]; counsels: ICounsel[]; dropped: number; renamed: number } {
+): { students: IStudentDetail[]; counsels: ICounsel[]; dropped: number; renamed: number; lost?: number } {
   if (!prev) return { students: list, counsels: [], dropped: 0, renamed: 0 };
+  const count = (l: IStudentDetail[], name: string): number => l.filter((x) => normName(x.name) === normName(name)).length;
+  /** 번호가 바뀐 학생: 예전 줄 → 새 줄(담임이 명단 상태를 정한 줄은 그대로 남기므로 뺀다) */
+  const moved: { from: IStudentDetail; to: IStudentDetail }[] = [];
+  list.forEach((s) => {
+    if (!normName(s.name) || count(list, s.name) !== 1 || count(prev.students, s.name) !== 1) return;
+    const p = prev.students.find((x) => normName(x.name) === normName(s.name)) as IStudentDetail;
+    if (p.id !== s.id && !p.mark && (!p.birth || !s.birth || p.birth === s.birth)) moved.push({ from: p, to: s });
+  });
+  const movedFrom = (p: IStudentDetail): boolean => moved.some((m) => m.from === p);
   const students = list.map((s) => {
-    const p = prev.students.find((x) => x.id === s.id && normName(x.name) === normName(s.name));
+    const mv = moved.find((m) => m.to === s);
+    const p = mv ? mv.from : prev.students.find((x) => x.id === s.id && normName(x.name) === normName(s.name));
     if (!p) return s;
     // 담임이 덧붙인 열(extra)도 이어받는다
     return { ...s, phone: s.phone || p.phone, parentPhone: s.parentPhone || p.parentPhone, note: s.note || p.note, mark: s.mark || p.mark, ...(s.extra || p.extra ? { extra: s.extra || p.extra } : {}) };
@@ -851,10 +864,14 @@ export function mergePrevious(
   const inNew = (p: IStudentDetail): boolean => list.some((s) => s.id === p.id && normName(s.name) === normName(p.name));
   prev.students.filter((p) => !!p.mark && !inNew(p)).forEach((p) => students.push(p));
   students.sort((a, b) => a.num - b.num);
-  const counsels = prev.counsels.slice();
-  const dropped = prev.students.filter((p) => !p.mark && !list.some((s) => s.id === p.id)).length;
-  const renamed = prev.students.filter((p) => list.some((s) => s.id === p.id && normName(s.name) !== normName(p.name))).length;
-  return { students, counsels, dropped, renamed };
+  const counsels = prev.counsels.map((c) => {
+    const mv = moved.find((m) => m.from.id === c.id && normName(m.from.name) === normName(c.name));
+    return mv ? { ...c, id: mv.to.id } : c;
+  });
+  const dropped = prev.students.filter((p) => !p.mark && !movedFrom(p) && !list.some((s) => s.id === p.id)).length;
+  const renamed = prev.students.filter((p) => !movedFrom(p) && list.some((s) => s.id === p.id && normName(s.name) !== normName(p.name))).length;
+  const lost = prev.students.filter((p) => !p.mark && !movedFrom(p) && !inNew(p) && !!(p.note || p.extra)).length;
+  return { students, counsels, dropped, renamed, lost };
 }
 
 /**
@@ -900,7 +917,7 @@ export async function importDetails(o: {
       out.push({ grade: c.grade, cls: c.cls, count: c.list.length, ok: false, error: friendlyError(e) });
       continue;
     }
-    out.push({ grade: c.grade, cls: c.cls, count: m.students.length, ok: true, dropped: m.dropped || undefined, renamed: m.renamed || undefined });
+    out.push({ grade: c.grade, cls: c.cls, count: m.students.length, ok: true, dropped: m.dropped || undefined, renamed: m.renamed || undefined, lost: m.lost || undefined });
   }
   if (o.onStep) o.onStep(o.classes.length, o.classes.length);
   return { results: out };
@@ -921,13 +938,14 @@ export async function parseClubUpload(name: string, data: ArrayBuffer): Promise<
 }
 
 /** 새 학년도 바꾸기가 반별 학생 상세를 쓸 때 쓰는 함수(setDetailWriter에 등록) */
-export function makeDetailWriter(graph: Graph, loc: IStoreLocation): (year: number, grade: number, cls: number, headers: string[], rows: string[][]) => Promise<void> {
-  return async (year: number, grade: number, cls: number, headers: string[], rows: string[][]): Promise<void> => {
+export function makeDetailWriter(graph: Graph, loc: IStoreLocation): (year: number, grade: number, cls: number, headers: string[], rows: string[][]) => Promise<{ lost?: number }> {
+  return async (year: number, grade: number, cls: number, headers: string[], rows: string[][]): Promise<{ lost?: number }> => {
     const list = parseStudentDetails([headers, ...rows]).list.filter((s) => s.grade === grade && s.cls === cls);
     if (!list.length) throw new Error('학생 줄을 읽지 못했습니다.');
     const { results } = await importDetails({ graph, loc, year, classes: [{ grade, cls, list }] });
     const r = results[0];
     if (!r || !r.ok) throw new Error((r && r.error) || '저장하지 못했습니다.');
+    return { lost: r.lost };
   };
 }
 

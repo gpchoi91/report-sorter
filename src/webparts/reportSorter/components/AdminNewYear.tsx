@@ -53,7 +53,9 @@ import {
   checkSchedule,
   checkStudents,
   clubPlanRows,
+  clubsForSameYear,
   clubsInStudentSheet,
+  lostClubsText,
   formalCarryText,
   planSenCarry,
   senCarryText,
@@ -395,7 +397,10 @@ export function NewYearTab(props: IProps): React.ReactElement {
     const cd = cd0 && cd0.list.length ? cd0 : undefined;
     if (hr) issues.push(...checkHomerooms(hr.list, st ? st.list : undefined));
     if (st) issues.push(...checkStudents(st.list));
-    if (cl) issues.push(...checkClubs(cl.list, st ? st.list : undefined, cd ? cd.list : undefined));
+    // 편성에 적힌 정식 이름은 지금 '학생' 시트 비고에서 이어받을 정식 이름과도 견준다(실제로 넣을 때와 같게)
+    const curStudent = target ? configSheetOf(config, 'student', target.names) : undefined;
+    const formalOf = cl && st && target && curStudent ? planSenCarry(target.sheets[curStudent], st.list, sheetYear === year).formalOf : undefined;
+    if (cl) issues.push(...checkClubs(cl.list, st ? st.list : undefined, cd ? cd.list : undefined, undefined, formalOf));
     const ttStudents = st ? st.list : data.students;
     // 담당 수업·수강 가운데 하나만 올렸으면 지금 통합 자료의 다른 시트와 함께 읽어 본다(올린 시트만 바꿈)
     const curCourse = target ? configSheetOf(config, 'course', target.scheduleNames) : undefined;
@@ -444,7 +449,7 @@ export function NewYearTab(props: IProps): React.ReactElement {
     if (cd) issues.push(...checkClubList(cd.list, ready ? known : undefined));
     const diff = diffRoster(data.homerooms, data.students, hr && hr.list, st && st.list);
     return { issues, hr, st, stS, cl, cd, co, sc, coS, enS, scheduleFile, gridSheets, dropSheets, diff, ready, known, current };
-  }, [files, picks, data.homerooms, data.students, accounts, year, target, targetErr, config]);
+  }, [files, picks, data.homerooms, data.students, accounts, year, target, targetErr, config, sheetYear]);
 
   // ----- 통합 자료 시트에 쓸 계획(담당 수업은 선생님 통합 자료, 나머지는 학생 통합 자료) -----
   const namesIn = (t: ITarget, k: NySheetKind): string[] => (SHEET_FILE[k] === 'schedule' ? t.scheduleNames : t.names);
@@ -465,7 +470,9 @@ export function NewYearTab(props: IProps): React.ReactElement {
       const cur = at('student');
       // 올린 학생 줄의 동아리 칸이 비었으면(열이 없거나 칸이 빔) 지금 '학생' 시트의 동아리 칸을 같은 학번·이름 학생에게 그대로 남긴다
       // (지금 시트가 같은 학년도 명단일 때만: 지난 학년도 동아리가 새 학년도로 넘어가지 않게)
-      const keep = cur && target.sheets[cur] && sheetYear === year ? clubsInStudentSheet(target.sheets[cur]) : undefined;
+      // 반·번호가 바뀐 학생은 센스쿨 계정·사진과 같은 짝으로 새 학번에 이어받는다
+      const same = cur && target.sheets[cur] && sheetYear === year ? clubsForSameYear(target.sheets[cur], model.st.list) : undefined;
+      const keep = same && same.keep;
       // 센스쿨 계정: 올린 칸이 빈 학생은 지금 값을 이어받는다(3월에 받은 아이디가 지워지지 않게).
       // 같은 학년도면 학번·이름, 그다음 '지난 학번'·'지난 계정' 열, MS 계정, 다른 학년도면 이름과 지난 학년으로 같은 학생을 찾는다(검토 6회차 G1)
       const sen = planSenCarry(cur ? target.sheets[cur] : undefined, model.st.list, sheetYear === year);
@@ -482,6 +489,8 @@ export function NewYearTab(props: IProps): React.ReactElement {
         const kept = model.st.list.filter((x) => !x.club && !!keptClub(keep, x.id, x.name)).length;
         if (kept) issues.push({ level: 'warn', kind: 'club', text: `동아리 칸이 빈 학생 ${kept}명은 지금 동아리를 그대로 둡니다.` });
       }
+      const lostText = same && !(model.cl && model.cl.list.length) ? lostClubsText(same.lost) : undefined;
+      if (lostText) issues.push({ level: 'warn', kind: 'club', text: lostText });
       const app = sheetYear === year ? keep : appClubs && appClubs.all;
       // 학생 동아리 편성을 함께 올렸으면 그 편성을 '학생' 시트 동아리 칸에 넣는다
       const members = model.cl && model.cl.list.length ? clubPlanRows(model.cl.list, undefined).members : undefined;

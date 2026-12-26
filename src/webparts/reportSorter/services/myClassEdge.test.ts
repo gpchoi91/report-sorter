@@ -1146,6 +1146,13 @@ describe('makeDetailWriter(새 학년도 바꾸기 연결)', () => {
     expect(f.invites).toEqual([]);
     expect(f.ev.some((e) => /roleinheritance|roleassignments/.test(e))).toBe(false);
   });
+  it('번호가 바뀐 학생은 담임 비고를 이어받고, 이어받지 못한 학생 수를 돌려줌(R2G-3)', async () => {
+    const f = fakeGraph();
+    await seedDetail(f, 2, 1, [D('20101', '홍길동', { note: '메모' }), D('20102', '김민준', { note: '메모' })]);
+    const r = await makeDetailWriter(f.g, loc)(2026, 2, 1, H, [['2', '1', '3', '홍길동', '20103', '', '', '', '', '']]);
+    expect(r).toEqual({ lost: 1 });
+    expect(f.uploads).toHaveLength(1);
+  });
   it('그 반 학생 줄이 없으면 오류', async () => {
     const f = fakeGraph();
     await expect(makeDetailWriter(f.g, loc)(2026, 2, 1, H, [])).rejects.toThrow('읽지 못했습니다');

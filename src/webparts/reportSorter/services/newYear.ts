@@ -546,18 +546,22 @@ export function checkHomerooms(list: INyHomeroom[], students?: INyStudent[]): IN
   return out;
 }
 
-/** clubList: 함께 올린 동아리 목록. keepList: 지금 동아리 목록이 있어 그대로 씀(알림 안 함) */
-export function checkClubs(list: INyClub[], students?: INyStudent[], clubList?: INyClubInfo[], keepList?: boolean): INyIssue[] {
+/** clubList: 함께 올린 동아리 목록. keepList: 지금 동아리 목록이 있어 그대로 씀(알림 안 함). formalOf: 올린 비고에 없을 때 지금 '학생' 시트에서 이어받는 정식 이름(planSenCarry) */
+export function checkClubs(list: INyClub[], students?: INyStudent[], clubList?: INyClubInfo[], keepList?: boolean, formalOf?: (s: INyStudent) => string): INyIssue[] {
   const out: INyIssue[] = [];
   // 학생 줄의 쉼표는 읽을 때 여러 동아리로 나눴다(readClubs). 쉼표는 동아리 목록 이름에서만 막는다(checkClubList)
   const two = dupGroups(list, (c) => c.id);
   if (two.length) out.push({ level: 'warn', kind: 'club', text: `두 동아리 이상에 들어간 학생이 ${two.length}명 있습니다(맞으면 그대로 두세요).`, rows: ([] as number[]).concat(...two.map((g) => g.map((c) => c.row))) });
   if (students && students.length) {
-    const ids: { [k: string]: string } = {};
-    students.forEach((s) => (ids[s.id] = s.name.replace(/\s/g, '')));
+    const ids: { [k: string]: INyStudent } = {};
+    students.forEach((s) => (ids[s.id] = s));
     const unknown = list.filter((c) => ids[c.id] === undefined);
     if (unknown.length) out.push({ level: 'warn', kind: 'club', text: `학생 명단에 없는 학번이 ${unknown.length}줄 있습니다.`, rows: unknown.map((c) => c.row) });
-    const other = list.filter((c) => ids[c.id] !== undefined && ids[c.id] !== c.name.replace(/\s/g, ''));
+    // 실제로 넣을 때(putClubsInRecords)와 같은 규칙: 띄어쓰기·영문 대소문자 무시, 비고의 정식 이름도 같은 학생 이름
+    const other = list.filter((c) => {
+      const s = ids[c.id];
+      return !!s && !sameStudentName({ name: s.name, formalName: formalNameFromNote(str((s.raw || {})[NOTE_KEY])) || (formalOf && formalOf(s)) || undefined }, c.name);
+    });
     if (other.length) out.push({ level: 'error', kind: 'club', text: `학번은 있는데 이름이 학생 명단과 다른 줄이 ${other.length}개 있습니다(학번을 확인해 주세요).`, rows: other.map((c) => c.row) });
   }
   if (clubList && clubList.length) {
@@ -1335,6 +1339,34 @@ export function putClubsInRecords(records: INyRecord[], members: string[][]): { 
   return { put, missing };
 }
 
+/**
+ * 같은 학년도 명단을 다시 올릴 때 이어받을 동아리: 지금 '학생' 시트 동아리 칸에, 반·번호가 바뀐 학생(센스쿨 계정과 같은 짝, pairStudents)은 새 학번으로도 넣는다.
+ * lost: 동아리가 있는데 새 명단에서 같은 학생인지 알 수 없어 비워지는 학생의 지금 학번(새 명단에 이름도 학번도 없는 전출생은 세지 않음)
+ */
+export function clubsForSameYear(curRows: string[][], list: INyStudent[]): { keep: IClubKeep; lost: string[] } {
+  const keep = clubsInStudentSheet(curRows);
+  const { cur, curFormal, picks, claims } = pairStudents(curRows, list, true);
+  list.forEach((s, k) => {
+    const c = cur[picks[k]];
+    if (!c || claims[picks[k]] !== 1 || c.id === s.id || !c.club) return;
+    (keep[s.id] = keep[s.id] || []).push({ name: c.name, club: c.club, ...(curFormal[picks[k]] ? { formalName: curFormal[picks[k]] } : {}) });
+  });
+  const lost: string[] = [];
+  cur.forEach((c, i) => {
+    if (!c.club || claims[i] === 1 || lost.indexOf(c.id) >= 0) return;
+    const same = (s: INyStudent): boolean => sameStudentName({ name: c.name, formalName: curFormal[i] }, s.name);
+    if (list.some((s) => s.id === c.id && same(s))) return;
+    if (list.some((s) => !s.club && (s.id === c.id || same(s)) && !keptClub(keep, s.id, s.name))) lost.push(c.id);
+  });
+  return { keep, lost };
+}
+
+/** clubsForSameYear의 lost를 미리 보기에 알릴 글(없으면 undefined) */
+export function lostClubsText(ids: string[]): string | undefined {
+  if (!ids.length) return undefined;
+  return `지금 동아리가 있는 학생 ${ids.length}명(지금 학번 ${allNames(ids, '명', 10)})은 새 명단에서 같은 학생인지 알 수 없어 동아리 칸이 비워집니다. 올린 명단에 MS 계정이나 '지난 학번'을 적으면 이어받고, 그대로 바꾸면 앱에서 동아리를 다시 넣어 주세요.`;
+}
+
 /** 지금 '학생' 시트 줄에서 학번 → 이름·동아리(동아리 칸이 찬 학생만, 같은 학번 여러 줄도 모두) */
 export function clubsInStudentSheet(rows: string[][]): IClubKeep {
   const out: IClubKeep = {};
@@ -1478,9 +1510,10 @@ export function clubPlanRows(
 
 /**
  * 반별 '학생 상세' 파일을 안전하게(그 반 담임·관리자 권한으로) 쓰는 함수. 우리 반 기능이 등록한다.
+ * lost: 담임이 적은 비고를 이어받지 못한 학생 수(mergePrevious).
  * 등록되지 않았으면 새 학년도 바꾸기는 생년월일·전화번호를 어디에도 저장하지 않는다.
  */
-export type DetailWriter = (year: number, grade: number, cls: number, headers: string[], rows: string[][]) => Promise<void>;
+export type DetailWriter = (year: number, grade: number, cls: number, headers: string[], rows: string[][]) => Promise<void | { lost?: number }>;
 let detailWriter: DetailWriter | undefined;
 export function setDetailWriter(fn: DetailWriter | undefined): void {
   detailWriter = fn;

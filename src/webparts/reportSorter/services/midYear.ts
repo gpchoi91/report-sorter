@@ -746,6 +746,17 @@ export interface IEnrollChange {
   elsewhere?: string[];
 }
 
+/**
+ * 수강을 저장한 뒤 되돌리는 방법. '바꾸기 전으로 되돌리기' 단추는 가장 최근 바꾸기 하나만 되돌리므로,
+ * 같은 저장에서 센스쿨 계정도 이어서 바꿨으면(senAfter) 수강은 보관본으로 되돌린다고 알린다
+ */
+export function enrollUndoText(backup: string | undefined, senAfter: boolean): string {
+  const files = '학생 정보·동아리는 되돌리기 대상이 아니며 SharePoint 버전 기록에 남습니다';
+  return senAfter
+    ? `수강을 되돌리려면 학생 통합 자료와 같은 폴더의 보관${backup ? ` › ${backup}` : ' 폴더 보관본'}에서 '수강' 시트 내용을 학생 통합 자료로 옮겨 넣습니다('바꾸기 전으로 되돌리기' 단추는 함께 저장한 센스쿨 계정만 되돌립니다. ${files}).`
+    : `되돌리려면 '🗓️ 새 학년도 한 번에 바꾸기' 화면 맨 위의 '바꾸기 전으로 되돌리기'를 누릅니다(${files}).`;
+}
+
 export interface IEnrollMerge {
   /** 통합 자료 시트 머리글(첫 빈 칸 뒤부터, 끝 빈 칸 뺌) — INySheetPlan.header */
   header: string[];
