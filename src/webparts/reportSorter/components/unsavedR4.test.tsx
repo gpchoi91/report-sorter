@@ -40,7 +40,9 @@ import * as classChange from '../services/classChange';
 import * as examProctor from '../services/examProctor';
 import * as excelSplit from '../services/excelSplit';
 import * as scheduleSource from '../services/scheduleSource';
+import * as plainXlsx from '../services/plainXlsx';
 import * as store from '../services/store';
+import { SurveyView } from './SurveyView';
 import * as teachersSvc from '../services/teachers';
 
 const g0 = globalThis as any;
@@ -196,6 +198,29 @@ describe('R4B-4 시험 감독 알림', () => {
     await upload();
     expect(field(EXTRA)!.value).toBe('8시 10분까지 오세요');
     expect(stayWhy()).toBe('dirty');
+  });
+  it('앞 시험에 이미 보낸 덧붙일 말은 다음 파일을 올리면 비운다(5회차)', async () => {
+    await open(['가람']);
+    await typeIn(field(EXTRA)!, '1학년 감독은 7시 50분까지');
+    await onlyChat();
+    await click(/^보내기$/);
+    await click(/^보내기$/);
+    await wait(200);
+    expect(field(EXTRA)!.value).toBe('1학년 감독은 7시 50분까지');
+    await click(/✕ 빼기/);
+    await upload();
+    expect(field(EXTRA)!.value).toBe('');
+    expect(stayWhy()).toBeUndefined();
+  });
+  it('확인 창: 이번에 하는 쪽의 옛 예약만 세고, 하지 않는 쪽은 그대로 둔다고 알린다(R5D-1)', async () => {
+    await open(['가람']);
+    const row = (id: string, to: string, channel: boolean): any => ({ id, title: 't', notifyDate: '2099-12-10', to, channel, sent: false, time: '07:30' });
+    (ExamSender.prototype.itemsOn as jest.Mock).mockResolvedValue([row('1', 'a@s.kr', false), row('2', 'c@s.kr', false), row('3', 'channel|t|c', true)]);
+    await onlyChat();
+    await click(/^보내기$/);
+    expect(text()).toContain("이미 걸어 둔 감독 예약 2건(보내기 전)은 새로 건 뒤에 지웁니다. 그 가운데 지금 보내는 분·채널의 1건은 지우지 않고 '보냄'으로 바꿉니다");
+    expect(text()).toContain('이미 걸어 둔 채널 게시 예약 1건은 이번에 올리지 않으니 그대로 둡니다.');
+    await click(/^취소$/);
   });
   it('계정을 못 찾은 분만 남았으면 묻지 않고, 못 보낸 분이 있으면 묻는다', async () => {
     await open(['가람', '없는이']);
@@ -375,4 +400,43 @@ describe('주간 업무 계획', () => {
     expect(text()).toContain('설정을 저장했습니다.');
     expect([time().value, stayWhy()]).toEqual(['16:00', undefined]);
   });
+});
+
+it('R5E-2 설문: 앞 설문에 보낸 덧붙일 말은 다음 설문에 남지 않고, 다 보냈으면 묻지 않는다', async () => {
+  const got: string[] = [];
+  jest.spyOn(plainXlsx, 'readSheets').mockResolvedValue([{ name: 'Sheet1', rows: [['ID', '시작 시간', '완료 시간', '전자 메일', '이름', '질문'], ['1', '', '', 'a1@s.kr', '가람', '예']] }] as any);
+  const graph: any = {
+    call: async () => ({ value: [] }),
+    ensureFolder: async () => ({ id: 'f', webUrl: 'https://x/f' }),
+    upload: async () => ({ webUrl: 'https://x/u' }),
+    findUser: async () => ({ id: 'T1' }),
+    sendOneOnOne: async (_a: string, _b: string, html: string) => got.push(html),
+    listChildren: async () => [],
+    getItemByPath: async () => undefined
+  };
+  const data: any = {
+    me,
+    driveId: 'd',
+    homerooms: [{ grade: 1, cls: 1, teacherName: '나래', teacherEmail: 't1@s.kr' }],
+    students: [{ id: '10101', grade: 1, cls: 1, num: 1, name: '가람', email: 'a1@s.kr' }],
+    settings: {},
+    settingsLoc: LOC
+  };
+  await show(<SurveyView graph={graph} data={data} config={DEFAULT_CONFIG as any} appName="앱" appLink="" />);
+  const ta = (): HTMLTextAreaElement => document.querySelector('textarea') as HTMLTextAreaElement;
+  await upload();
+  await typeIn(ta(), '금요일까지 급식 설문을 내게 해 주세요.');
+  // 보내기 전에 파일만 다시 고르면 적은 말은 남는다
+  await click(/다른 파일 올리기/);
+  expect(stayWhy()).toBe('dirty');
+  await upload();
+  expect(ta().value).toBe('금요일까지 급식 설문을 내게 해 주세요.');
+  await click(/개 반 저장하고 보내기/);
+  await click(/^저장하고 보내기$/);
+  await wait(300);
+  expect(got.map((h) => /급식 설문을 내게/.test(h))).toEqual([true]);
+  await click(/다른 파일 올리기/);
+  expect(stayWhy()).toBeUndefined();
+  await upload();
+  expect(ta().value).toBe('');
 });

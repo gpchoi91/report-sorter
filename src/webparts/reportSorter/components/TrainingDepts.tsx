@@ -187,7 +187,7 @@ export function DeptTab({ ctx }: { ctx: ICtx }): React.ReactElement {
       )}
       {rename && (
         <Sheet title="부서 이름 바꾸기" onClose={() => setRename(undefined)} width={420} busy={busy}>
-          <TextField label="부서 이름" value={rename.name} maxLength={DEPT_MAX} onChange={(_, v) => setRename({ ...rename, name: v || '' })} autoFocus />
+          <TextField label="부서 이름" value={rename.name} maxLength={DEPT_MAX} disabled={busy} onChange={(_, v) => setRename({ ...rename, name: v || '' })} autoFocus />
           <p className={styles.muted}>이미 만든 SharePoint 폴더 이름은 그대로 둡니다.</p>
           <div className={styles.composeSend}>
             <PrimaryButton

@@ -312,11 +312,14 @@ export function DutyPoolPanel(props: IBase & { config?: IAppConfig; onSettings: 
   const { data, graph } = props;
   const [kind, setKind] = React.useState<IDutyKind>(props.kinds[0] || DUTY_KINDS[0]);
   const [st, setSt] = React.useState<{ busy: boolean; msg?: { ok: boolean; text: string } }>({ busy: false });
-  const save = async (next: IAppSettings, key: string, what: string): Promise<void> => {
+  /** 저장하고, 그사이 다른 분이 저장한 것까지 합친 설정을 돌려준다 */
+  const save = async (next: IAppSettings, key: string, what: string): Promise<IAppSettings> => {
     setSt({ busy: true });
     try {
-      props.onSettings(await saveSettingsAs(graph, data, next, key, shortName(data.me.displayName)));
+      const saved = await saveSettingsAs(graph, data, next, key, shortName(data.me.displayName));
+      props.onSettings(saved);
       setSt({ busy: false });
+      return saved;
     } catch (e) {
       setSt({ busy: false, msg: { ok: false, text: `${what}을(를) 저장하지 못했습니다: ${friendlyError(e)}` } });
       throw e;
@@ -350,14 +353,19 @@ export function DutyPoolPanel(props: IBase & { config?: IAppConfig; onSettings: 
       if (!fb) throw new Error(`${dutyFileOf(from)}이(가) 아직 없습니다.`);
       if (!list.length) throw new Error(`${from.name} 엑셀 '선생님' 시트가 비어 있습니다.`);
       const others = DUTY_KINDS.filter((k) => k !== from);
-      const d = data.settings.duty || {};
-      const pool = { ...(d.pool || {}) };
-      const srcPool = pool[from.key];
-      others.forEach((k) => {
-        if (srcPool) pool[k.key] = { groups: srcPool.groups.slice(), include: (srcPool.include || []).slice(), exclude: (srcPool.exclude || []).slice() };
-        else delete pool[k.key];
-      });
-      await save({ ...data.settings, duty: { ...d, pool } }, 'duty.pool', '지도 당번 선생님 동기화');
+      const copied = (s: IAppSettings): IAppSettings => {
+        const pool = { ...((s.duty && s.duty.pool) || {}) };
+        const srcPool = pool[from.key];
+        others.forEach((k) => {
+          if (srcPool) pool[k.key] = { groups: srcPool.groups.slice(), include: (srcPool.include || []).slice(), exclude: (srcPool.exclude || []).slice() };
+          else delete pool[k.key];
+        });
+        return { ...s, duty: { ...(s.duty || {}), pool } };
+      };
+      const saved = await save(copied(data.settings), 'duty.pool', '지도 당번 선생님 동기화');
+      // 그사이 다른 분이 저장한 것이 섞였으면 세 지도가 달라진다: 합친 설정에서 한 번 더 맞춘다(R5D-2)
+      const again = copied(saved);
+      if (!same(again.duty!.pool, (saved.duty && saved.duty.pool) || {})) await save(again, 'duty.pool', '지도 당번 선생님 동기화');
       const done: string[] = [];
       const missing: string[] = [];
       for (const k of others) {
@@ -393,10 +401,16 @@ export function DutyPoolPanel(props: IBase & { config?: IAppConfig; onSettings: 
       const d = data.settings.duty || {};
       const pool = { ...(d.pool || {}) };
       targets.forEach((k) => (pool[k.key] = { groups: src.groups.slice(), include: (src.include || []).slice(), exclude: (src.exclude || []).slice() }));
-      await save({ ...data.settings, duty: { ...d, pool } }, targets.length > 1 ? 'duty.pool' : `duty.pool.${kind.key}`, targets.length > 1 ? '지도 당번 선생님(세 지도)' : `${kind.short} 선생님`);
+      const saved = await save({ ...data.settings, duty: { ...d, pool } }, targets.length > 1 ? 'duty.pool' : `duty.pool.${kind.key}`, targets.length > 1 ? '지도 당번 선생님(세 지도)' : `${kind.short} 선생님`);
+      // 그사이 다른 분이 더하고 뺀 분까지 합친 설정으로 명단을 다시 만든다(이 화면의 옛 명단을 엑셀에 쓰지 않게, R5D-2)
+      const fin = saved.duty && saved.duty.pool && saved.duty.pool[kind.key];
+      const merged =
+        !fin || same(fin, pool[kind.key])
+          ? list
+          : await loadTeacherList(graph, { groups: fin.groups || [], include: fin.include || [], exclude: fin.exclude || [] }, data.me.userPrincipalName || data.me.mail || '');
       await store.load();
       // 같은 이름 선생님은 계정 이름 대신 괄호 이름으로(담임 명단·지금 시트·연결표의 이메일로 찾기)
-      const named = dutyPoolNames(dutyPool(list), {
+      const named = dutyPoolNames(dutyPool(merged), {
         homerooms: data.homerooms,
         links: homonymLinks(data.settings),
         sheet: store.book ? store.book.teachers.concat(...targets.map((k) => store.book!.kindTeachers[k.key] || [])) : [],

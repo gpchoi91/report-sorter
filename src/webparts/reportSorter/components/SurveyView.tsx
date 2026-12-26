@@ -158,6 +158,8 @@ export function SurveyView(props: IProps): React.ReactElement {
     setFile(undefined);
     setParse(undefined);
     setBook(undefined);
+    // 앞 설문에 이미 보낸 말이 다음 설문을 받는 담임 선생님께 가지 않게(R5E-2)
+    if (Object.keys(sent).length) setNote('');
     setSent({});
     setLog([]);
     setError(undefined);

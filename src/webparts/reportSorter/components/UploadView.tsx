@@ -1015,6 +1015,7 @@ function UploadFlow({
             setNotify={setNotify}
             note={note}
             setNote={setNote}
+            disabled={running}
             appLink={appLink}
           />
 
@@ -1829,6 +1830,7 @@ function ChatPreview({
   setNotify,
   note,
   setNote,
+  disabled,
   appLink
 }: {
   blocks: IActBlock[];
@@ -1843,6 +1845,8 @@ function ChatPreview({
   setNotify: (b: boolean) => void;
   note: string;
   setNote: (s: string) => void;
+  /** 저장하고 알리는 중(누른 뒤 적은 말은 가지 않으니 막는다) */
+  disabled?: boolean;
   appLink?: string;
 }): React.ReactElement {
   const [pick, setPick] = React.useState<string | undefined>();
@@ -1874,6 +1878,7 @@ function ChatPreview({
               multiline
               autoAdjustHeight
               value={note}
+              disabled={disabled}
               onChange={(_, v) => setNote(v || '')}
             />
             <Dropdown

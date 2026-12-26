@@ -542,7 +542,7 @@ function BookDialog(
       }
     >
       {closeEl}
-      <TextField label="쓰는 일" placeholder="예: 2-3 과학 실험, 동아리" value={what} onChange={(_, v) => setWhat(v || '')} autoFocus />
+      <TextField label="쓰는 일" placeholder="예: 2-3 과학 실험, 동아리" value={what} onChange={(_, v) => setWhat(v || '')} disabled={busy} autoFocus />
       <div style={{ marginTop: 10, fontWeight: 600, fontSize: 14 }}>요일·교시 고르기</div>
       <div className={styles.muted} style={{ fontSize: 12 }}>
         예약할 칸을 모두 눌러 주세요(예: 월 7교시, 수 6·7교시). 이름이 적힌 칸은 다른 선생님이 이미 잡은 칸입니다.
@@ -888,8 +888,9 @@ function SetupTab(p: IProps): React.ReactElement {
       );
       p.onSettings(next);
       audit('rooms', '특별실 설정', list.length);
-      setRows(shownList.map((r) => ({ ...r })));
-      setHid(hiddenList.map((r) => ({ ...r })));
+      // 저장하는 사이 이어 적은 것이 있으면 그대로 둔다(R5E-1: 저장된 것은 useFollow가 따라감)
+      setRows((x) => (same(x, rows) ? shownList.map((r) => ({ ...r })) : x));
+      setHid((x) => (same(x, hid) ? hiddenList.map((r) => ({ ...r })) : x));
       setMsg({ ok: true, text: `특별실 ${shownList.length}곳${hiddenList.length ? `(숨긴 특별실 ${hiddenList.length}곳 따로)` : ''}, 하루 ${periods}교시로 저장했습니다.` });
     } catch (e) {
       setMsg({ ok: false, text: friendlyError(e) });

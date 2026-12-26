@@ -24,7 +24,7 @@ import {
   parseExamSheets
 } from '../services/examProctor';
 import { EXAM_CHANNEL_KEY, ExamSender, IExamItem, dueSoon, examBusy, examChannelStopText, examRowWho, examTargets } from '../services/examSend';
-import { IExamChannelRun, IExamSelfSkip, IExamSentSkip, NAME_MAX, runExamSend, selfSkipText, sentSkipText } from '../services/examRun';
+import { IExamChannelRun, IExamSelfSkip, IExamSentSkip, NAME_MAX, examSideOn, runExamSend, selfSkipText, sentSkipText } from '../services/examRun';
 import { dataImageTag, fitDataUrl } from '../services/chatImage';
 import { IBannerImage, announcementBody, askChannelConsent, prepareBannerImage } from '../services/enrollment';
 import { attachmentId } from '../services/teachers';
@@ -167,6 +167,12 @@ export function ExamView(props: IProps): React.ReactElement {
     return sh.emails.filter((m) => (teachers || []).some((x) => x.email.toLowerCase() === m)).length;
   };
 
+  /** 다른 파일로 바꿀 때: 앞 시험에 이미 보낸 덧붙일 말은 비운다(다음 시험 감독 선생님께 따라가지 않게, R5E-2와 같음) */
+  const dropSent = (): void => {
+    setExtra((x) => (x === sent.extra ? '' : x));
+    setChExtra((x) => (x === sent.chExtra ? '' : x));
+  };
+
   const pick = async (f: File): Promise<void> => {
     setParseErr(undefined);
     setPlan(undefined);
@@ -186,6 +192,7 @@ export function ExamView(props: IProps): React.ReactElement {
       });
       if (!p.people.length) throw new Error('감독 배정을 하나도 찾지 못했습니다. 양식이 맞는지 확인해 주세요.');
       setFile({ name: f.name, data: buf });
+      dropSent();
       setPlan(p);
       setDate(p.date);
       setExamName(p.examName);
@@ -197,6 +204,7 @@ export function ExamView(props: IProps): React.ReactElement {
   };
 
   const clearFile = (): void => {
+    dropSent();
     setFile(undefined);
     setPlan(undefined);
     setParseErr(undefined);
@@ -342,19 +350,24 @@ export function ExamView(props: IProps): React.ReactElement {
     const skew = clockSkewOf(graph);
     // 옛 예약 가운데 이번에 잡아 바꿀 줄(R12C-5): 바꿔 걸기면 받는 분·채널의 보내기 전 줄 모두, 아니면 지금 보내기가 대신할 곧 갈 줄만
     const nowMails = targets.filter((x) => !!x.t).map((x) => x.t!.email.toLowerCase());
-    const oldOf = (mail?: string): IExamItem[] => old.filter((x) => (mail ? !x.channel && x.to.toLowerCase() === mail : x.channel));
+    /** 이번에 건너뛰는 분·채널(다른 화면이 바꾸는 중, 결과 모름, 이미 보냄)의 옛 예약: 건드리지 않는다 */
+    const skipOld = (x: IExamItem): boolean =>
+      unsureTo(x) || busyAll.some((y) => y.channel === x.channel && (x.channel || y.to.toLowerCase() === x.to.toLowerCase()));
+    /** 이번에 하는 쪽(개인·채널)의 옛 예약. 하지 않는 쪽은 그대로 둔다(R5D-1: runExamSend와 같은 조건) */
+    const swapOld = old.filter((x) => examSideOn(x, personal, chWhen) && !skipOld(x));
+    const restOld = old.filter((x) => !examSideOn(x, personal, chWhen));
     const dueN = replaceOld
       ? 0
-      : (personal === 'now' ? old.filter((x) => !x.channel && nowMails.indexOf(x.to.toLowerCase()) >= 0 && dueSoon(x, serverNowOf(graph))).length : 0) +
-        (chWhen === 'now' ? oldOf().filter((x) => dueSoon(x, serverNowOf(graph))).length : 0);
+      : (personal === 'now' ? swapOld.filter((x) => !x.channel && nowMails.indexOf(x.to.toLowerCase()) >= 0 && dueSoon(x, serverNowOf(graph))).length : 0) +
+        (chWhen === 'now' ? swapOld.filter((x) => x.channel && dueSoon(x, serverNowOf(graph))).length : 0);
     /** 바꿔 잡을 이전 예약 가운데 예약 시각이 다 된 줄(자동 보내기가 막 보내는 중일 수 있음, R13F-10) */
-    const nearN = replaceOld ? old.filter((x) => dueSoon(x, serverNowOf(graph))).length : dueN;
+    const nearN = replaceOld ? swapOld.filter((x) => dueSoon(x, serverNowOf(graph))).length : dueN;
     const meT = targets.find((x) => !!x.t && x.t.id === data.me.id);
     const myMail = meT && meT.t ? meT.t.email.toLowerCase() : '';
     /** 지금 보내는 분·채널의 바꿔 잡을 옛 예약: 지우지 않고 '보냄'으로 바꾼다(R16F-1: 다른 화면이 같은 옛 예약으로 또 보내지 않게) */
     const nowOldN = replaceOld
-      ? (personal === 'now' ? old.filter((x) => !x.channel && nowMails.indexOf(x.to.toLowerCase()) >= 0 && x.to.toLowerCase() !== myMail).length : 0) +
-        (chWhen === 'now' ? oldOf().length : 0)
+      ? (personal === 'now' ? swapOld.filter((x) => !x.channel && nowMails.indexOf(x.to.toLowerCase()) >= 0 && x.to.toLowerCase() !== myMail).length : 0) +
+        (chWhen === 'now' ? swapOld.filter((x) => x.channel).length : 0)
       : 0;
     const ok = await ask(
       `${examDayLabel(date)} ${examName} 감독 안내를 보냅니다: ${what}.` +
@@ -375,8 +388,13 @@ export function ExamView(props: IProps): React.ReactElement {
           .join('') +
         (old.length
           ? replaceOld
-            ? `\n• 이 날 이미 걸어 둔 감독 예약 ${old.length}건(보내기 전)은 새로 건 뒤에 지웁니다.` +
-              (nowOldN ? ` 그 가운데 지금 보내는 분·채널의 ${nowOldN}건은 지우지 않고 '보냄'으로 바꿉니다(두 번 가지 않게).` : '')
+            ? (swapOld.length
+                ? `\n• 이 날 이미 걸어 둔 감독 예약 ${swapOld.length}건(보내기 전)은 새로 건 뒤에 지웁니다.` +
+                  (nowOldN ? ` 그 가운데 지금 보내는 분·채널의 ${nowOldN}건은 지우지 않고 '보냄'으로 바꿉니다(두 번 가지 않게).` : '')
+                : '') +
+              (restOld.length
+                ? `\n• 이미 걸어 둔 ${restOld[0].channel ? '채널 게시 예약' : '개인 안내 예약'} ${restOld.length}건은 이번에 ${restOld[0].channel ? '올리지' : '보내지'} 않으니 그대로 둡니다.`
+                : '')
             : `\n• 이 날 이미 걸어 둔 감독 예약 ${old.length}건(보내기 전)은 그대로 두고 새로 더 겁니다.`
           : '') +
         (dueN ? `\n• 그 가운데 지금 보내는 분·채널의, 예약 시각이 다 된 ${dueN}건은 두 번 가지 않게 '보냄'으로 바꿉니다.` : '') +

@@ -14,6 +14,12 @@ export const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === J
  */
 export const follow = <T>(mine: T, was: T, now: T): T => (same(mine, was) ? now : (mergeKeyedRows(mine, was, now) as T | undefined) || mine);
 
+/**
+ * 기록을 더하거나 보낸 뒤 글 칸에 남길 글: 그대로면 비우고, 그사이 이어 적었으면 저장된 앞부분은 빼고 이어 적은 것만 남긴다
+ * (다시 누르면 앞부분이 두 번 적히지 않게). 앞부분까지 고쳤으면 가릴 수 없어 그대로 둔다
+ */
+export const restText = (now: string, saved: string): string => (now.indexOf(saved) === 0 ? now.slice(saved.length).replace(/^\s+/, '') : now);
+
 /** 이름마다 칸이 있는 묶음: 칸마다 따로 */
 export function followKeys<T>(mine: { [k: string]: T }, was: { [k: string]: T }, now: { [k: string]: T }): { [k: string]: T } {
   const out = { ...mine };
