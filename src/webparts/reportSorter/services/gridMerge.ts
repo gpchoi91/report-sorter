@@ -1,5 +1,5 @@
 import type * as ExcelJSType from 'exceljs';
-import { copyWholeSheet, loadWorkbook, sheetToRows } from './excelSplit';
+import { copyWholeSheet, isHiddenSheet, loadWorkbook, sheetToRows, visibleFirst } from './excelSplit';
 import { IScheduleGrid, parseGrid, parseSchedule } from './schedule';
 import { friendlyError } from './graph';
 
@@ -30,10 +30,11 @@ export interface IGridMerge {
 
 export type Kind = 'teacher' | 'class';
 
+/** 앱이 읽는 격자(종류마다 하나): 보이는 시트 먼저, 없으면 숨긴 시트(parseSchedule과 같은 규칙, R5F-3) */
 function firstGrids(wb: ExcelJSType.Workbook): { ws: ExcelJSType.Worksheet; grid: IScheduleGrid }[] {
   const out: { ws: ExcelJSType.Worksheet; grid: IScheduleGrid }[] = [];
   const seen: Record<string, boolean> = {};
-  for (const ws of wb.worksheets) {
+  for (const ws of visibleFirst(wb.worksheets)) {
     const g = parseGrid(ws.name, sheetToRows(ws));
     if (!g || seen[g.kind]) continue;
     seen[g.kind] = true;
@@ -76,7 +77,15 @@ export async function mergeGridSheets(current: ArrayBuffer, upload: ArrayBuffer,
     // 조건부 서식(빈 교시 색칠 등)도 올린 시트 그대로 옮긴다
     const cf = (ng.ws as unknown as { conditionalFormattings?: unknown[] }).conditionalFormattings;
     if (cf && cf.length) (dst as unknown as { conditionalFormattings: unknown[] }).conditionalFormattings = JSON.parse(JSON.stringify(cf));
-    if (order !== undefined) (dst as unknown as { orderNo: number }).orderNo = order;
+    if (order !== undefined) {
+      (dst as unknown as { orderNo: number }).orderNo = order;
+      // 숨긴 옛 격자가 더 앞에 있으면 자리를 바꾼다(앞 시트부터 읽는 예전 버전·API도 새 시간표를 읽게)
+      const early = wb.worksheets.filter((w) => isHiddenSheet(w) && orderOf(w) < order && (parseGrid(w.name, sheetToRows(w)) || { kind: '' }).kind === kind)[0];
+      if (early) {
+        (dst as unknown as { orderNo: number }).orderNo = orderOf(early);
+        (early as unknown as { orderNo: number }).orderNo = order;
+      }
+    }
     replaced.push(finalName);
   }
   const kept = wb.worksheets.map((w) => w.name).filter((n) => replaced.indexOf(n) < 0);
@@ -88,7 +97,7 @@ export async function mergeGridSheets(current: ArrayBuffer, upload: ArrayBuffer,
   const names = check.worksheets.map((w) => w.name);
   const lost = kept.filter((n) => names.indexOf(n) < 0);
   if (lost.length) throw new Error(`시간표를 넣은 파일에서 ${lost.map((n) => `'${n}'`).join(', ')} 시트가 빠져 바꾸지 않았습니다.`);
-  const sc = parseSchedule(check.worksheets.map((w) => ({ name: w.name, rows: sheetToRows(w) })));
+  const sc = parseSchedule(check.worksheets.map((w) => ({ name: w.name, rows: sheetToRows(w), hidden: isHiddenSheet(w) })));
   const count = (k: Kind): number => {
     const g = k === 'teacher' ? sc.teacher : sc.cls;
     return g ? g.rows.length : 0;

@@ -87,7 +87,7 @@ const reasonText: Record<IPlanItem['reason'], string> = {
   class: '반 표기로 찾음(학생 모름)',
   excel: '엑셀 줄마다 나눔',
   none: '반을 못 찾음',
-  ambiguous: '여러 반 학번이 적혀 있음',
+  ambiguous: '여러 반이 함께 적혀 있음',
   'name-weak': '짧은 이름으로만 찾음(학번 없음)',
   'id-unknown': '명단에 없는 학번',
   'id-dup': '명단에 같은 학번 학생이 둘',
@@ -960,7 +960,9 @@ function UploadFlow({
                   <MessageBar key={excel.key + sheet.name} messageBarType={MessageBarType.warning} isMultiline>
                     <b>{excel.fileName}</b> › 시트 <b>{sheet.name}</b>:{' '}
                     {sheet.mode === 'unknown'
-                      ? sheet.hits.length === 1
+                      ? sheet.why
+                        ? sheet.why
+                        : sheet.hits.length === 1
                         ? '한 행에서만 학번을 읽어 여러 반이 섞였는지 알 수 없습니다. 학번(또는 이름)이 있는 열을 골라 주세요.'
                         : '학생을 구분할 열을 찾지 못했습니다.'
                       : `${sheet.unassignedRows.length}개 행의 반을 찾지 못해 반별 파일에서 빠졌습니다(행 ${sheet.unassignedRows.slice(0, 8).join(', ')}${sheet.unassignedRows.length > 8 ? ' …' : ''}). 원본은 백업 폴더에 그대로 보관됩니다.`}

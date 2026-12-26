@@ -1,5 +1,5 @@
 import { loadJSZip } from './zip';
-import { dateText, loadWorkbook, sheetToRows } from './excelSplit';
+import { dateText, isHiddenSheet, loadWorkbook, sheetToRows } from './excelSplit';
 
 /**
  * 엑셀(.xlsx)을 값만 읽는 단순한 읽기.
@@ -152,7 +152,7 @@ export async function readPlainXlsx(data: ArrayBuffer): Promise<IPlainSheet[]> {
 export async function readSheets(fileName: string, data: ArrayBuffer): Promise<IPlainSheet[]> {
   try {
     const wb = await loadWorkbook(fileName, data);
-    const list = wb.worksheets.filter((w) => w.state !== 'hidden').map((w) => ({ name: w.name, rows: sheetToRows(w) }));
+    const list = wb.worksheets.filter((w) => !isHiddenSheet(w)).map((w) => ({ name: w.name, rows: sheetToRows(w) }));
     // 오류 없이 빈 문서로 읽히는 파일도 있어 한 번 더 본다
     if (list.some((s) => s.rows.length > 0)) return list;
     return await readPlainXlsx(data).catch(() => list);

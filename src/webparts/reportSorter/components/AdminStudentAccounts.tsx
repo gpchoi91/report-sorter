@@ -7,7 +7,7 @@ import { Checkbox, DefaultButton, Dropdown, MessageBar, MessageBarType, PrimaryB
 import styles from './ReportSorter.module.scss';
 import { IAppData } from '../services/config';
 import { Graph, friendlyError } from '../services/graph';
-import { loadExcelJS, loadWorkbook, sheetToRows } from '../services/excelSplit';
+import { loadExcelJS, loadWorkbook, sheetToRows, visibleFirst } from '../services/excelSplit';
 import { INyIssue, INyStudent, detectKind, nextSchoolYear, readStudents, checkStudents, hasErrors } from '../services/newYear';
 import { saveBlob, XLSX_TYPE } from '../services/download';
 import { readJson, writeJson } from '../services/store';
@@ -345,7 +345,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
       const wb = await loadWorkbook(f.name, await f.arrayBuffer());
       // 올리기 양식 시트가 있으면 그 시트만 읽는다(받은 명단의 '계정 자세히'·반별 시트는 지금 학년·반이라 잘못 바뀔 수 있음)
       // 엑셀이 '(2)'를 붙이는 등 이름이 조금 바뀌어도 앞부분으로 찾는다
-      const named = wb.worksheets.find((w) => w.name.replace(/\s/g, '').indexOf('학생명단(올리기') === 0);
+      const named = visibleFirst(wb.worksheets).find((w) => w.name.replace(/\s/g, '').indexOf('학생명단(올리기') === 0);
       let rows: string[][] | undefined;
       // 1.94 양식은 '이름' 칸 없이 성·이름(성 빼고)·표시 이름으로 학생 이름을 만든다(예전 양식은 그대로)
       if (named) {
@@ -355,7 +355,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
           return;
         }
       } else {
-        for (const w of wb.worksheets) {
+        for (const w of visibleFirst(wb.worksheets)) {
           const r = withRosterName(sheetToRows(w));
           if (detectKind(r) === 'student') {
             rows = r;

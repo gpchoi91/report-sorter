@@ -6,6 +6,7 @@ import {
   classKey,
   classifyPath,
   findClassOnly,
+  findClasses,
   findStudentByName,
   findStudentRefs,
   lookupStudent
@@ -43,6 +44,12 @@ export interface ISheetAnalysis {
   /** 학생 명단에 없는 학번이 적힌 행(반은 학번대로) */
   unknownRows?: number[];
   sheetClass?: { grade: number; cls: number; student?: IStudent | IStudentRef };
+  /** 한 시트에 반별 표가 이어진 모양(rows): 반마다 옮길 행(제목·머리글 포함, 원본 순서). 있으면 headerRow·hits 대신 이 행들로 나눈다 */
+  blocks?: { grade: number; cls: number; rows: number[] }[];
+  /** 반을 정하지 않은 까닭(unknown일 때 화면에 그대로 보임) */
+  why?: string;
+  /** 여러 반 표가 섞인 시트(파일 이름의 반으로도 통째로 보내지 않음) */
+  mixed?: boolean;
 }
 
 export interface IWorkbookAnalysis {
@@ -210,6 +217,12 @@ export async function keepSheets(data: ArrayBuffer, keep: (sheetName: string) =>
   zip.file('[Content_Types].xml', ct);
   return zip.generateAsync({ type: 'arraybuffer', compression: 'STORE' });
 }
+
+/** 숨긴 시트인지('아주 숨김' 포함) */
+export const isHiddenSheet = (ws: { state?: string }): boolean => ws.state === 'hidden' || ws.state === 'veryHidden';
+
+/** 시트를 읽을 차례: 보이는 시트 먼저, 숨긴 시트(지난 학기·지난해 것일 수 있음)는 그다음 */
+export const visibleFirst = <T extends { state?: string }>(list: T[]): T[] => list.filter((w) => !isHiddenSheet(w)).concat(list.filter(isHiddenSheet));
 
 /** 시트를 셀 텍스트 2차원 배열로 (0-based) */
 export function sheetToRows(ws: Worksheet): string[][] {
@@ -401,7 +414,11 @@ function isBlankRow(ws: Worksheet, r: number): boolean {
 }
 
 export function analyzeSheet(ws: Worksheet, roster: IStudent[], chosenCol: number = 0): ISheetAnalysis {
-  const headerRow = findHeader(ws);
+  const base = analyzeRows(ws, roster, chosenCol, findHeader(ws));
+  return classBlocks(ws, roster, base) || base;
+}
+
+function analyzeRows(ws: Worksheet, roster: IStudent[], chosenCol: number, headerRow: number): ISheetAnalysis {
   const cols = headerCols(ws, headerRow);
   const hits: IRowHit[] = [];
   const unassigned: number[] = [];
@@ -435,6 +452,304 @@ export function analyzeSheet(ws: Worksheet, roster: IStudent[], chosenCol: numbe
     return { name: ws.name, mode: 'sheet', headerRow, columns: cols, chosenCol, hits: [], unassignedRows: [], ...odd, sheetClass: sheetCls };
   }
   return { name: ws.name, mode: 'unknown', headerRow, columns: cols, chosenCol, hits, unassignedRows: unassigned };
+}
+
+// ---------------- 한 시트에 반별 표가 이어진 모양(R5F-1) ----------------
+
+interface IClass {
+  grade: number;
+  cls: number;
+}
+/** 빈 칸·병합 뒤 칸을 뺀 한 줄 */
+interface ILine {
+  row: number;
+  cells: { col: number; text: string }[];
+}
+
+const NUM_HEAD = /^(학번|번호|번|연번|순번|순|no\.?)$/i;
+/** 반이 적히는 칸의 머리글 */
+const CLASS_HEAD = /^(학급|반|학년반|학년[·ㆍ/-]반|소속|소속학급)$/;
+/** 반 표기만 적힌 칸 */
+const CLASS_LABEL = /^(?:[1-3]학년\d{1,2}반|[1-3]-\d{1,2}반|[1-3]\d{2}반)$/;
+const tight = (t: string): string => t.replace(/\s/g, '');
+const keyOf = (c: IClass): string => classKey(c.grade, c.cls);
+const uniqueClasses = (l: IClass[]): IClass[] => l.filter((c, i) => l.map(keyOf).indexOf(keyOf(c)) === i);
+const classNames = (l: IClass[]): string => l.map((c) => `${c.grade}학년 ${c.cls}반`).join(', ');
+
+function sheetLines(ws: Worksheet): ILine[] {
+  const out: ILine[] = [];
+  for (let r = 1; r <= ws.rowCount; r++) {
+    const cells: ILine['cells'] = [];
+    ws.getRow(r).eachCell((c, col) => {
+      if (isMergedFollower(c)) return;
+      const text = cellText(c.value).trim();
+      if (text) cells.push({ col, text });
+    });
+    if (cells.length) out.push({ row: r, cells });
+  }
+  return out;
+}
+
+/** 표의 머리글 줄(번호·학번·이름 칸이 있는 줄) */
+const isTableHead = (l: ILine | undefined): boolean =>
+  !!l &&
+  l.cells.length >= 2 &&
+  l.cells.some((c) => NUM_HEAD.test(tight(c.text)) || OWN_NAME_HEAD.test(tight(c.text))) &&
+  !l.cells.some((c) => STUDENT_CELL.test(tight(c.text)));
+
+/** 제목으로 볼 만한 칸의 반. grade: 앞 제목의 학년('2학년 1반' 다음 '2반'처럼 학년을 줄인 제목) */
+function titleClasses(text: string, grade: number): IClass[] {
+  // 문장·안내 글('2학년 3반과 함께 …했다.', '※ …')과 학생을 적은 칸은 제목이 아니다
+  if (text.indexOf('반') < 0 || text.length > 60 || /^[※*]/.test(text) || /(다|세요|시오|없음)[\s.!]*$/.test(text)) return [];
+  if (findStudentRefs(text.replace(/\d+\s*명/g, '')).length) return [];
+  const l = findClasses(text);
+  if (l.length === 1 && /반\s*[과와]\s/.test(text)) return [];
+  const short = !l.length && grade ? /^(\d{1,2})\s*반(?=$|[\s(:,~·-])/.exec(text) : null;
+  return short && +short[1] >= 1 && +short[1] <= MAX_CLASS ? [{ grade, cls: +short[1] }] : l;
+}
+
+/** 나란한 두 표: 같은 머리글(학번·이름)이 되풀이되고 한 줄에 다른 반 학생이 함께 있는지. '멘토 | 멘티'처럼 칸 묶음 이름이 따로 있으면 아님 */
+function sideBySide(ws: Worksheet, lines: ILine[], a: ISheetAnalysis, roster: IStudent[]): boolean {
+  const heads = a.columns.filter((c) => /^학번$/.test(tight(c.title)) || OWN_NAME_HEAD.test(tight(c.title)));
+  const twice = heads.filter((c) => heads.some((x) => x !== c && tight(x.title) === tight(c.title)));
+  if (!twice.length) return false;
+  const above = lines.filter((l) => l.row < a.headerRow).pop();
+  if (above && above.cells.length > 1 && !above.cells.some((c) => titleClasses(c.text, 1).length)) return false;
+  return a.hits.some((h) => {
+    const found = twice.map((c) => {
+      const t = cellText(ws.getRow(h.row).getCell(c.index).value);
+      return findStudentRefs(t)[0] || findStudentByName(t, roster);
+    });
+    return found.some((s) => !!s && keyOf(s) !== keyOf(h));
+  });
+}
+
+/**
+ * 한 시트에 여러 반이 적혀 있는지 보고, 반별 표가 아래로 이어진 모양이면 반마다 나눈다.
+ * 확실히 나누지 못하면 첫 반 담임께 통째로 보내지 않고 까닭을 적어 unknown으로 둔다.
+ * 여러 반이 아니거나, base(줄마다 학생을 찾아 나눈 결과)와 어긋나면 undefined(base를 그대로 씀)
+ */
+function classBlocks(ws: Worksheet, roster: IStudent[], base: ISheetAnalysis): ISheetAnalysis | undefined {
+  // 시트 이름이 학생이면 그 학생의 보고서
+  if (findStudentRefs(ws.name).length === 1 || findStudentByName(ws.name, roster)) return undefined;
+  const lines = sheetLines(ws);
+  const headLine = lines.filter(isTableHead)[0];
+  const byRows = base.mode === 'rows';
+  const stop = (why: string, columns: ISheetAnalysis['columns'], mixed: boolean): ISheetAnalysis => ({
+    name: ws.name,
+    mode: 'unknown',
+    headerRow: headLine ? headLine.row : base.headerRow,
+    columns,
+    chosenCol: base.chosenCol,
+    hits: [],
+    unassignedRows: [],
+    why,
+    ...(mixed ? { mixed } : {})
+  });
+  if (byRows && !base.chosenCol && sideBySide(ws, lines, base, roster))
+    return stop(
+      '표가 옆으로 나란히 있고 한 줄에 다른 반 학생이 함께 있어 나누지 않았습니다. 엑셀에서 표를 아래로 이어 붙여 다시 올려 주세요. 한 줄이 한 학생의 기록이면 그 학생의 열을 골라 주세요.',
+      base.columns,
+      true
+    );
+
+  // 1) 반이 적힌 제목 줄과, 반만 적힌 칸(학급 열)을 모은다
+  const titles: { [line: number]: IClass[] } = {};
+  const labels: { col: number; line: number; c: IClass; own: boolean }[] = [];
+  let grade = 0;
+  let side = false;
+  let head: ILine | undefined;
+  lines.forEach((l, i) => {
+    const alone = l.cells.length === 1;
+    const own = isTableHead(l);
+    const overTable = !own && isTableHead(lines[i + 1]);
+    if (own) head = l;
+    const found = l.cells.map((c) => titleClasses(c.text, alone || overTable ? grade : 0));
+    const all = found.every((x) => x.length > 0);
+    let cells = 0;
+    const here: IClass[] = [];
+    l.cells.forEach((c, k) => {
+      if (!found[k].length) return;
+      const label = CLASS_LABEL.test(tight(c.text));
+      const h = head && !own ? head.cells.filter((x) => x.col === c.col)[0] : undefined;
+      const under = h ? tight(h.text) : '';
+      // 번호·이름 칸에 반이 적힌 줄은 학생 줄이 아니라 다음 반 제목이다
+      const inNum = label && (NUM_HEAD.test(under) || OWN_NAME_HEAD.test(under));
+      if (alone || all || inNum || (overTable && (k === 0 || label)) || (own && k === 0 && label) || (k > 0 && CLASS_HEAD.test(tight(l.cells[k - 1].text)))) {
+        cells++;
+        here.push(...found[k]);
+      } else if (label) {
+        labels.push({ col: c.col, line: i, c: found[k][0], own: CLASS_HEAD.test(under) });
+      }
+    });
+    if (!here.length) return;
+    titles[i] = uniqueClasses(here);
+    grade = here[here.length - 1].grade;
+    if (cells > 1 && titles[i].length > 1) side = true;
+  });
+  const titleAt = Object.keys(titles).map(Number).sort((a, b) => a - b);
+  const inTitles = uniqueClasses(([] as IClass[]).concat(...titleAt.map((i) => titles[i])));
+  const marks = labels.filter((x) => x.own || !inTitles.length);
+  const inLabels = uniqueClasses(marks.map((x) => x.c));
+  const cols = headLine ? headerCols(ws, headLine.row) : [];
+  const pick = cols.length ? ' 학번이나 이름이 적힌 열이 있으면 아래에서 골라 주세요.' : '';
+  if (inTitles.length < 2 && inLabels.length < 2) {
+    // 제목이 아니라 글 속 첫 반으로만 정해졌는데 다른 반도 적혀 있으면 정하지 않는다
+    if (base.mode !== 'sheet' || !base.sheetClass || base.sheetClass.student || inTitles.length || inLabels.length || findClassOnly(ws.name)) return undefined;
+    const said = findClasses(lines.filter((l) => l.row <= 40).map((l) => l.cells.map((c) => c.text).join(' | ')).join(' | '));
+    return said.length > 1 ? stop(`여러 반(${classNames(said)})이 적혀 있어 어느 반 자료인지 정하지 못했습니다.${pick}`, cols, false) : undefined;
+  }
+  if (base.chosenCol) {
+    // 열을 고른 경우: 그 열로 나누되, 제목 줄이 아니라 진짜 머리글까지 반별 파일에 넣는다
+    if (byRows) return headLine && headLine.row !== base.headerRow ? analyzeRows(ws, roster, base.chosenCol, headLine.row) : undefined;
+  } else if (!side) {
+    const done = splitBlocks(ws, roster, base, lines, titles, inTitles.length > 1 ? [] : marks);
+    if (done) return done;
+  }
+  // 줄마다 학생을 찾아 나눈 결과, 시트 이름이나 적힌 학번으로 정한 반은 그대로 둔다
+  if (byRows || (base.mode === 'sheet' && (findClassOnly(ws.name) || (base.sheetClass && base.sheetClass.student)))) return undefined;
+  const names = classNames(inTitles.length > 1 ? inTitles : inLabels);
+  return side
+    ? stop(`여러 반(${names}) 표가 옆으로 나란히 있어 나누지 못했습니다. 엑셀에서 반마다 시트를 따로 나눠 다시 올려 주세요.`, [], true)
+    : stop(`여러 반(${names})이 한 시트에 있어 한 반으로 보내지 않았습니다. 엑셀에서 반마다 시트를 따로 나눠 다시 올려 주세요.${pick}`, cols, true);
+}
+
+/** 제목 줄(titles) 또는 학급 열(marks)대로 반별 행을 모은다. 조금이라도 어긋나면 undefined */
+function splitBlocks(
+  ws: Worksheet,
+  roster: IStudent[],
+  base: ISheetAnalysis,
+  lines: ILine[],
+  titles: { [line: number]: IClass[] },
+  marks: { col: number; line: number; c: IClass }[]
+): ISheetAnalysis | undefined {
+  const byCol = marks.length > 0;
+  // 줄마다 반: 제목 줄부터 다음 제목 줄 앞까지, 학급 열이면 그 칸의 반
+  const parts: { c: IClass; from: number; to: number }[] = [];
+  const loose: number[] = [];
+  if (byCol) {
+    if (marks.some((m) => m.col !== marks[0].col)) return undefined;
+    for (let i = marks[0].line; i < lines.length; i++) {
+      const t = cellText(ws.getRow(lines[i].row).getCell(marks[0].col).value);
+      const c = CLASS_LABEL.test(tight(t)) ? findClasses(t)[0] : undefined;
+      if (c) parts.push({ c, from: i, to: i + 1 });
+      else if (!isTableHead(lines[i])) loose.push(lines[i].row);
+    }
+  } else {
+    for (let i = 0; i < lines.length; i++) {
+      const t = titles[i];
+      if (t && t.length === 1) parts.push({ c: t[0], from: i, to: i + 1 });
+      else if (t && parts.length) return undefined;
+      else if (parts.length) parts[parts.length - 1].to = i + 1;
+    }
+  }
+  if (!parts.length) return undefined;
+
+  // 첫 반 앞부분(모두의 제목·머리글)에는 학생 줄이 없어야 한다
+  const first = parts[0].from;
+  let head = lines.slice(0, first).filter(isTableHead).pop();
+  for (let i = 0; i < first; i++) {
+    if (titles[i] && titles[i].length === 1 && byCol) continue;
+    const l = lines[i];
+    if ((l.cells.length > 1 && /^\d+$/.test(l.cells[0].text)) || rowStudent(ws, l.row, head ? headerCols(ws, head.row) : [], 0, roster)) return undefined;
+    if (l.cells.some((c) => !!findStudentByName(c.text, roster))) return undefined;
+  }
+  // 반 제목이 표 아래에 있는 모양(첫 제목 앞에 줄이 있고 마지막 제목 뒤가 비었음)은 반이 하나씩 밀리므로 나누지 않는다
+  if (!byCol && parts[parts.length - 1].to - parts[parts.length - 1].from === 1 && lines.slice(0, first).some((l) => !isTableHead(l))) return undefined;
+  // 학급 칸이 빈 줄이 더 많으면 줄마다 반을 적은 표가 아니다
+  if (loose.length >= parts.length) return undefined;
+
+  // 반마다 표 모양이 같아야 한다(머리글 줄 수, 한 칸짜리 목록인지)
+  const isData = (p: { from: number }, i: number): boolean => (byCol || i !== p.from) && !isTableHead(lines[i]);
+  const full = parts.filter((p) => {
+    for (let i = p.from; i < p.to; i++) if (isData(p, i)) return true;
+    return false;
+  });
+  if (!full.some((p) => keyOf(p.c) === keyOf(parts[0].c)) || uniqueClasses(full.map((p) => p.c)).length < 2) return undefined;
+  const shape = full.map((p) => {
+    const own = lines.slice(p.from, p.to);
+    return { heads: own.filter(isTableHead).length, wide: own.some((l, k) => isData(p, p.from + k) && l.cells.length > 1) };
+  });
+  const later = shape.slice(1);
+  // 머리글은 반마다 있거나, 첫 반에만 있거나(다른 반 파일에도 넣어 준다)
+  const once = shape[0].heads === 1 && later.every((x) => x.heads === 0);
+  if (later.some((x) => x.wide !== shape[0].wide) || !(once || later.every((x) => x.heads === shape[0].heads))) return undefined;
+
+  const hits: IRowHit[] = [];
+  const clash: number[] = [];
+  const unknown: number[] = [];
+  let other = 0;
+  const groups: { c: IClass; rows: number[] }[] = [];
+  const top: number[] = [];
+  for (let r = 1; r < lines[first].row; r++) top.push(r);
+  const firstHead = head || lines.filter(isTableHead)[0];
+  full.forEach((p) => {
+    let g = groups.filter((x) => keyOf(x.c) === keyOf(p.c))[0];
+    if (!g) groups.push((g = { c: p.c, rows: top.slice() }));
+    const mates = roster.filter((s) => s.grade === p.c.grade && s.cls === p.c.cls);
+    for (let i = p.from; i < p.to; i++) {
+      const l = lines[i];
+      // 표 안의 빈 줄도 옮긴다
+      if (!byCol) for (let r = i > p.from ? lines[i - 1].row + 1 : l.row; r < l.row; r++) g.rows.push(r);
+      if (isTableHead(l)) head = l;
+      if (!isData(p, i)) {
+        g.rows.push(l.row);
+        if (once && p !== full[0] && firstHead) g.rows.push(firstHead.row);
+        continue;
+      }
+      const cols = head ? headerCols(ws, head.row) : [];
+      const h = rowStudent(ws, l.row, cols, 0, roster);
+      const lone = !h && l.cells.length === 1 ? findStudentByName(l.cells[0].text, roster) : undefined;
+      const at = h || lone;
+      if (h && h.clash) {
+        clash.push(l.row);
+        loose.push(l.row);
+        continue;
+      }
+      // 제목의 반과 다른 반 학생이 적힌 줄은 어느 반 것인지 알 수 없어 뺀다
+      if (at && keyOf(at) !== keyOf(p.c)) {
+        other++;
+        loose.push(l.row);
+        continue;
+      }
+      if (h && h.unknown) unknown.push(l.row);
+      g.rows.push(l.row);
+      const name = cols.filter((c) => /이름|성명/.test(tight(c.title)))[0];
+      const num = cols.filter((c) => /^번호?$/.test(tight(c.title)))[0];
+      const text = (c: { index: number }): string => cellText(ws.getRow(l.row).getCell(c.index).value).trim();
+      let student = h ? h.student : lone;
+      if (!student && name) student = findStudentByName(text(name), mates);
+      if (!student && !name && num && /^\d{1,2}$/.test(text(num))) {
+        const s = lookupStudent(mates, { ...p.c, num: Number(text(num)) });
+        if (s.known) student = s.student;
+      }
+      hits.push({ row: l.row, ...p.c, ...(student ? { student } : {}) });
+    }
+    // 같은 반 표가 또 이어지면 사이에 빈 줄 하나
+    if (!byCol && lines[p.to] && lines[p.to].row > lines[p.to - 1].row + 1) g.rows.push(lines[p.to - 1].row + 1);
+  });
+  if (other * 2 > hits.length) return undefined;
+  const last = (g: { rows: number[] }): void => {
+    while (g.rows.length && isBlankRow(ws, g.rows[g.rows.length - 1])) g.rows.pop();
+  };
+  groups.forEach(last);
+  const blocks = groups.filter((g) => hits.some((h) => keyOf(h) === keyOf(g.c))).map((g) => ({ ...g.c, rows: g.rows }));
+  if (blocks.length < 2) return undefined;
+  // 줄마다 학생을 찾아 이미 나뉘는 파일은 반이 하나도 달라지지 않을 때만 바꾼다
+  if (base.mode === 'rows' && (other || base.hits.some((h) => !blocks.some((b) => keyOf(b) === keyOf(h) && b.rows.indexOf(h.row) >= 0)))) return undefined;
+  const headerRow = firstHead ? firstHead.row : 0;
+  return {
+    name: ws.name,
+    mode: 'rows',
+    headerRow,
+    columns: headerCols(ws, headerRow),
+    chosenCol: 0,
+    hits,
+    unassignedRows: loose.sort((a, b) => a - b),
+    ...(clash.length ? { clashRows: clash } : {}),
+    ...(unknown.length ? { unknownRows: unknown } : {}),
+    blocks
+  };
 }
 
 /** 나누기 전에 선생님이 확인할 행 안내(학생 이름 없이 행 번호만) */
@@ -480,7 +795,7 @@ export async function analyzeWorkbook(fileName: string, data: ArrayBuffer, roste
   const wb = await loadWorkbook(fileName, data);
   return {
     fileName,
-    sheets: wb.worksheets.filter((ws) => ws.state !== 'hidden' && ws.state !== 'veryHidden' && ws.rowCount > 0).map((ws) => analyzeSheet(ws, roster))
+    sheets: wb.worksheets.filter((ws) => !isHiddenSheet(ws) && ws.rowCount > 0).map((ws) => analyzeSheet(ws, roster))
   };
 }
 
@@ -552,6 +867,23 @@ function copyMergesWithin(src: Worksheet, dst: Worksheet, maxRow: number): void 
       } catch {
         /* 무시 */
       }
+    }
+  });
+}
+
+/** 골라 옮긴 행(rows: 원본 행 번호, 놓인 순서대로) 안에 통째로 들어 있는 병합만 새 자리에 맞춰 옮긴다 */
+function copyMergesAt(src: Worksheet, dst: Worksheet, rows: number[]): void {
+  const at: { [row: number]: number } = {};
+  rows.forEach((r, i) => (at[r] = at[r] || i + 1));
+  ((src.model as unknown as { merges?: string[] }).merges || []).forEach((rng) => {
+    const m = /^([A-Z]+)(\d+):([A-Z]+)(\d+)$/.exec(rng);
+    if (!m) return;
+    const [top, bottom] = [Number(m[2]), Number(m[4])];
+    for (let r = top; r <= bottom; r++) if (!at[r] || at[r] !== at[top] + r - top) return;
+    try {
+      dst.mergeCells(`${m[1]}${at[top]}:${m[3]}${at[bottom]}`);
+    } catch {
+      /* 무시 */
     }
   });
 }
@@ -638,6 +970,17 @@ export async function splitWorkbook(
     } else if (sa.mode === 'rows') {
       // 줄로 나눌 때는 어느 학생의 그림인지 확실하지 않아 옮기지 않고 알린다(다른 반에 가지 않게)
       lost += ws.getImages().length;
+      if (sa.blocks) {
+        sa.blocks.forEach((bl) => {
+          const b = bucket(bl.grade, bl.cls);
+          const dst = b.wb.addWorksheet(safeSheetName(sa.name, b.used));
+          copySheetFrame(ws, dst);
+          bl.rows.forEach((r, i) => copyRow(ws, dst, r, i + 1, stats));
+          copyMergesAt(ws, dst, bl.rows);
+          sa.hits.forEach((h) => h.grade === bl.grade && h.cls === bl.cls && h.student && b.students.push(h.student));
+        });
+        continue;
+      }
       const groups = new Map<string, IRowHit[]>();
       sa.hits.forEach((h) => {
         const k = classKey(h.grade, h.cls);
