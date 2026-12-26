@@ -15,11 +15,12 @@ import {
   listAssignments,
   listWorkTeams,
   workChanges,
-  workErrorText
+  workErrorText,
+  workSchoolYear
 } from '../services/teamsWork';
 import { IAppData } from '../services/config';
 import { Graph } from '../services/graph';
-import { IHomeroom, IStudent, classKey, currentSchoolYear, toStudentId } from '../services/classify';
+import { IHomeroom, IStudent, classKey, toStudentId } from '../services/classify';
 import { IPlanItem } from '../services/processor';
 import { pool } from '../services/pool';
 import { quizAnswersUrl } from '../services/teamsQuiz';
@@ -223,7 +224,7 @@ export function WorkPick(p: {
     const my = ++req.current;
     setErr(undefined);
     setBusy('낸 학생을 확인하는 중...');
-    fetchWork(graph, team.id, work, data.students, currentSchoolYear())
+    fetchWork(graph, team.id, work, data.students, workSchoolYear(data))
       .then((result) => {
         if (my !== req.current) return;
         setBusy(undefined);
@@ -508,7 +509,7 @@ export function WorkMore(p: {
     setOff(new Set());
     setBusy('새로 낸 것을 확인하는 중...');
     asked
-      .then(() => fetchWork(p.graph, p.rec.classId, { id: p.rec.assignmentId, title: p.rec.title, due: p.rec.due }, p.data.students, currentSchoolYear()))
+      .then(() => fetchWork(p.graph, p.rec.classId, { id: p.rec.assignmentId, title: p.rec.title, due: p.rec.due }, p.data.students, workSchoolYear(p.data)))
       .then((now) => {
         if (!alive.current) return;
         setList(workChanges(p.rec, now));
