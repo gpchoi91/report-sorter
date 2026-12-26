@@ -334,6 +334,8 @@ function createItem(base: Omit<IEaItem, 'action'>, inp: IEaInput, ix: IIndex): I
   const g = classGroup(inp.groups, base.grade, base.cls);
   if (g.group) it.groupId = g.group.id;
   if (g.note) it.groupNote = g.note;
+  // 명단에서 찾은 학생은 학적변동 줄이 없어 '반 그룹 넣기'로 남지 않는다: 만든 뒤 그 자리의 상자로 넣는다(6회차 R6D-1)
+  if (base.source === 'roster' && g.group && isMailOnlyGroup(g.group)) it.groupNote = `'${g.group.displayName}'은 메일 그룹입니다. 계정을 만든 뒤 바로 아래에 뜨는 '메일 그룹 넣기'로 넣습니다.`;
   const twin = inp.users.filter((u) => isStudentUpn(u.userPrincipalName) && sameName(u, base.name));
   if (twin.length) it.note = `같은 이름 학생 계정이 있습니다(${twin.map((u) => u.userPrincipalName).join(', ')}). 재입학한 같은 학생이면 그 계정을 다시 쓰는 편이 나을 수 있습니다.`;
   return it;

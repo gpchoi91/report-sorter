@@ -6,7 +6,7 @@ import { Graph, friendlyError } from '../services/graph';
 import { IAppData } from '../services/config';
 import { audit } from '../services/audit';
 import { currentSchoolYear } from '../services/classify';
-import { IN_KINDS, loadEnrollTodoRows, parseId } from '../services/enrollment';
+import { IN_KINDS, loadEnrollTodoRows, parseId, studentId } from '../services/enrollment';
 import { IPrimaryPassword, convertLegacyPrimaryPassword, legacyPwFailText, loadPrimaryPasswordInfo, savePrimaryPassword } from '../services/primaryPassword';
 import { IEnrollMark, IEnrollMarks, ignoredAliases, loadEnrollMarks, setBlockedManual, setEnrollMark, updateBlockedSeen } from '../services/enrollMarks';
 import { useConfirm } from './Confirm';
@@ -337,6 +337,16 @@ export function EnrollTab(p: IProps): React.ReactElement {
   const all = React.useMemo(() => items.concat(rosterAdd), [items, rosterAdd]);
   const byAction = (a: EaAction): IEaItem[] => all.filter((x) => x.action === a);
 
+  const [sel, setSel] = React.useState<string | undefined>();
+  /**
+   * 고른 '명단' 줄(6회차 R6D-1): 계정을 만들거나 바꾸면 계정 목록을 다시 읽으며 맞춰 본 결과가 지워지는데, 그때 이 줄까지 빠지면
+   * 다른 줄이 골라지며 결과·오류 글이 사라진다. 고른 동안은 목록에 남긴다. upn = 이 화면에서 만든 주소(고쳐 만들어도 찾게)
+   */
+  const keepRow = React.useRef<{ item: IEaItem; upn?: string } | undefined>();
+  React.useEffect(() => {
+    const x = rosterAdd.find((y) => y.key === sel);
+    if (x) keepRow.current = { item: x };
+  }, [rosterAdd, sel]);
   // ① 위 목록: 학적변동 엑셀 순서 그대로(처리된 줄도 남김) + 명단에서 찾은 학생
   const list = React.useMemo((): IListRow[] => {
     const itemBy: { [k: string]: IEaItem } = {};
@@ -382,10 +392,20 @@ export function EnrollTab(p: IProps): React.ReactElement {
         if (x.item) out.push(x);
       });
     rosterAdd.forEach((x) => out.push({ no: out.length + 1, key: x.key, item: x, kind: '명단', id: x.id, name: x.name, date: '', latest: true, user: x.user }));
+    const keep = keepRow.current;
+    if (keep && keep.item.key === sel && !rosterAdd.some((x) => x.key === sel)) {
+      const x = keep.item;
+      const who = app.students.find((s) => studentId(s) === x.id) || x.name;
+      const user = data.users.find((u) =>
+        x.user ? u.id === x.user.id : u.userPrincipalName.toLowerCase() === keep.upn || (isStudentUpn(u.userPrincipalName) && idOfUpn(u.userPrincipalName) === x.id && sameName(u, who))
+      );
+      // 만들지 못했거나 아직 막혀 있으면 할 일 그대로(다시 누를 수 있게), 됐으면 '처리됨'
+      const left = x.action === 'unblock' ? !user || user.accountEnabled === false : !user && !keep.upn;
+      out.push({ no: out.length + 1, key: x.key, item: left ? { ...x, user } : undefined, kind: '명단', id: x.id, name: x.name, date: '', latest: true, user });
+    }
     return out;
-  }, [rows, rawItems, rosterAdd, marks, data.users]);
+  }, [rows, rawItems, rosterAdd, marks, data.users, sel]);
 
-  const [sel, setSel] = React.useState<string | undefined>();
   const anyBusyRef = React.useRef(false);
   const [anyBusyNow, setAnyBusyNow] = React.useState(false);
   // 처음엔 할 일이 있는 첫 줄을 골라 둔다
@@ -552,6 +572,7 @@ export function EnrollTab(p: IProps): React.ReactElement {
       const ok = r.run.rows.some((row) => row.steps.length && (row.steps[0].result === 'ok' || row.steps[0].result === 'simulated'));
       if (shown.length) setPwShow(shown);
       const upn = `${val(x).local.trim().toLowerCase()}@${domain}`;
+      if (ok && keepRow.current && keepRow.current.item.key === x.key) keepRow.current.upn = upn.toLowerCase();
       // 앱이 채운 주소와 다르게 만들었으면 앱이 계정을 못 찾으므로 '이미 처리함'으로 저절로 표시
       if (ok && x.mark && val(x).local.trim().toLowerCase() !== String(x.local || '').toLowerCase()) {
         const part = r.run.rows.some((row) => row.steps.some((st) => st.result === 'fail')) ? ' · 일부 단계(라이선스·그룹) 실패, 계정 바꾸기에서 확인' : '';
@@ -566,12 +587,14 @@ export function EnrollTab(p: IProps): React.ReactElement {
       }
       // 메일 그룹은 Graph로 못 넣는다: 목록이 다시 읽히면 이 학생이 '반 그룹 넣기'로 남고,
       // 자동 실행기가 있으면 그 자리에서 바로 넣기 시작(1.91.0), 없으면 관리 센터 안내가 뜬다
-      if (g && isMailOnlyGroup(g) && ok) {
+      // 명단에서 찾은 학생은 학적변동 줄이 없어 '반 그룹 넣기'로 남지 않으므로 아래 상자로 함께 넣는다(6회차 R6D-1)
+      const byBox = x.source === 'roster' && !!g && isMailOnlyGroup(g) ? [g] : [];
+      if (g && isMailOnlyGroup(g) && ok && !byBox.length) {
         setAutoMail(upn);
         setMemberN((n) => n + 1);
       }
       // 더 넣을 그룹 가운데 메일 그룹은 Graph로 못 넣어 아래 상자(메일 그룹 실행기·명령)로 넣는다
-      const mailExtra = grpNow.filter((id) => id !== gid && (!g || id !== g.id) && isMailId(id)).map((id) => data.groupMap[id]);
+      const mailExtra = byBox.concat(grpNow.filter((id) => id !== gid && (!g || id !== g.id) && isMailId(id)).map((id) => data.groupMap[id]));
       setMailAfter(ok && mailExtra.length ? { upn, name: x.name, groups: mailExtra } : undefined);
       // 감사 기록에는 학번·이름을 남기지 않는다(E-32): 변동 구분과 반만
       audit('m365', `학적변동 계정 만들기${data.test ? '(테스트)' : ''}`, ok ? 1 : 0, `${x.kind} ${x.grade}-${x.cls}`);
@@ -735,6 +758,8 @@ export function EnrollTab(p: IProps): React.ReactElement {
   const [chg, setChg] = React.useState<{ key: string; preset: IChangePreset } | undefined>();
   React.useEffect(() => {
     const x = it ? presetFor(it) : undefined;
+    // 고른 줄 그대로인데 할 일이 끝나 빈 것이면(로그인 풀기 등) 방금 한 결과를 지우지 않는다(6회차 R6D-1)
+    if (!it && chg && chg.key === sel && cur && !cur.mark) return;
     setChg(x && sel ? { key: sel, preset: { ...x, n: Date.now() } } : undefined);
   }, [sel, !!(cur && cur.mark), it && it.action === 'unblock' ? skuNow : '']);
   // 고른 채로 할 일이 새로 생겼을 때(회원 확인이 늦게 끝나 '반 그룹 넣기'가 됨 등)만 채운다. 있는 칸(실행 결과)은 지우지 않는다

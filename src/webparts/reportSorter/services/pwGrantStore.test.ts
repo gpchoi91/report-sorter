@@ -248,6 +248,15 @@ describe('운영(가짜 Azure)', () => {
     await expect(giveGrant(ctx(), G(), '관리', ROSTER, false, NOW)).rejects.toMatchObject({ status: 503 });
     expect(Object.keys(az.schedules)).toEqual([PW_DAILY]);
   });
+  it('예전 실행 프로그램(2)이 올라가 있으면 새것으로 바꿔 올린 뒤 실행(6회차 R6D-2)', async () => {
+    az.version = PW_RUNBOOK_VERSION - 1;
+    az.out = given();
+    await giveGrant(ctx(), G(), '관리', ROSTER, false, NOW);
+    expect(az.version).toBe(PW_RUNBOOK_VERSION);
+    const at = (x: string): number => az.log.findIndex((l) => l.indexOf(x) === 0);
+    expect(at(`PUT runbooks/${PW_RUNBOOK_NAME}/draft/content`)).toBeGreaterThanOrEqual(0);
+    expect(at(`PUT runbooks/${PW_RUNBOOK_NAME}/draft/content`)).toBeLessThan(at('PUT jobs/'));
+  });
   it('시간대 이름을 받지 않으면 다른 이름으로', async () => {
     az.seoulOk = false;
     az.out = given();

@@ -549,7 +549,7 @@ describe('R13C-5 학생 판정 하나 · 동기화 미리 보기도 막음', () 
 
 describe('R13F-6 실행기가 설정 파일의 금지 목록도 읽음', () => {
   it('No-Student-Rule이 설정 파일 noStudentTeams(id 또는 {id})를 읽어 합침(실제 흐름은 r14g3Runner 시험)', () => {
-    expect(GRAPH_RUNBOOK_VERSION).toBe(27);
+    expect(GRAPH_RUNBOOK_VERSION).toBe(28);
     expect(GRAPH_RUNBOOK_SCRIPT).toContain('function Settings-NoStudent()');
     expect(GRAPH_RUNBOOK_SCRIPT).toContain('$st = Read-JsonFile $script:cfg.settingsFolderId $FILE_SETTINGS');
     expect(GRAPH_RUNBOOK_SCRIPT).toContain("Has-Key $st.body 'noStudentTeams'");

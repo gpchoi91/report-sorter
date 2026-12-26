@@ -207,7 +207,7 @@ describe('R15C-9 시험 해석기가 진짜 PowerShell과 다르게 통과하지
     const p = ps(
       [
         "function A() { $u = $false; try { $x = Not-Stubbed 'a' } catch { $u = $true }; return $u }",
-        "function B() { try { $r = ('X'.Substring(1)) } catch { $r = 'caught' }; return $r }",
+        "function B() { try { $r = ('X'.PadLeft(3)) } catch { $r = 'caught' }; return $r }",
         "function C() { try { throw 'boom' } catch { return ('got ' + $_.Exception.Message) } }",
         "function D() { try { $x = ('a' -match '(') } catch { return 'bad pattern' }; return 'no' }"
       ].join('\n')
@@ -270,10 +270,10 @@ describe('R15C-9 시험 해석기가 진짜 PowerShell과 다르게 통과하지
   });
 });
 
-describe('실행 프로그램 v27', () => {
+describe('실행 프로그램 v28', () => {
   it('실행기 글이 바뀌어 버전을 올림(다시 준비하기 안내가 뜨게)', () => {
-    expect(GRAPH_RUNBOOK_VERSION).toBe(27);
-    expect(SCRIPT).toContain('RS_RUNBOOK_VERSION=27');
+    expect(GRAPH_RUNBOOK_VERSION).toBe(28);
+    expect(SCRIPT).toContain('RS_RUNBOOK_VERSION=28');
     expect(SCRIPT.split('').every((c) => c.charCodeAt(0) < 128)).toBe(true);
   });
 });

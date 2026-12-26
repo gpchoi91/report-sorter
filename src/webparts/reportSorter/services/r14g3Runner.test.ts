@@ -83,8 +83,11 @@ describe('psMiniRun 자체(PowerShell처럼 도는지)', () => {
     expect(truthy([''])).toBe(false);
   });
   it('모르는 문법은 오류(잘못 해석한 채 통과하지 않음)', () => {
-    expect(() => new PsMini().load('$a = "x"')).toThrow();
-    expect(() => new PsMini().load('$a | ForEach-Object { $_ }')).toThrow();
+    // 실행기 글 전체를 돌리려고 큰따옴표 글(변수 없는 것)·파이프는 다루게 되어(R6D), 아직 다루지 않는 문법으로 확인
+    expect(() => new PsMini().load('$a = "x $b"')).toThrow();
+    expect(() => new PsMini().load('$a = 1..3')).toThrow();
+    expect(() => new PsMini().load('do { $a } while ($b)')).toThrow();
+    expect(() => new PsMini().load('$a | Group-Object')).toThrow();
   });
 });
 
@@ -174,10 +177,10 @@ describe('R14C-6 앱과 실행기의 학생 판정이 같은 규칙', () => {
   });
 });
 
-describe('R14F-3 실행 프로그램 v26(15회차에 v27)', () => {
+describe('R14F-3 실행 프로그램 v26(15회차에 v27, 6회차 전체 점검에 v28)', () => {
   it('운영에 나간 적 없는 v25 대신 v26, 15회차 R15C-7·R15C-6에서 v27(개발 중 준비한 v25·v26도 앱이 새 버전으로 알아봄)', () => {
-    expect(GRAPH_RUNBOOK_VERSION).toBe(27);
-    expect(SCRIPT).toContain('RS_RUNBOOK_VERSION=27');
+    expect(GRAPH_RUNBOOK_VERSION).toBe(28);
+    expect(SCRIPT).toContain('RS_RUNBOOK_VERSION=28');
     // runbook 글은 ASCII(PowerShell 5.1)
     expect(SCRIPT.split('').every((c) => c.charCodeAt(0) < 128)).toBe(true);
   });
