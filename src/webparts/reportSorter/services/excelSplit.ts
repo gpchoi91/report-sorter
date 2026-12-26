@@ -887,7 +887,7 @@ function classBlocks(ws: Worksheet, roster: IStudent[], base: ISheetAnalysis, hi
     const told = named || inTitles[0];
     if (wide && solo && told && !sameClass(told, solo)) {
       if (shortClass(ws.name, solo) || !!realNumbers(ws, wide) || wide.hits.every((h) => ((c) => !!c && sameClass(c, h))(rowClass(ws, h.row, wide.columns, h.grade)))) return wide;
-      if (wide.hits.length > 2) return clashName(told, wide.hits);
+      return clashName(told, wide.hits);
     }
     // 반이 어디에도 없으면 '이름' 머리글처럼 찾은 학생의 반으로 나눈다
     if (wide && solo && !told && base.mode === 'unknown') return wide;
