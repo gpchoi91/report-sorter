@@ -373,9 +373,16 @@ function byNameCell(cols: ICol[], get: (c: number) => string, list: IStudent[], 
   const heads = cols.filter((c) => isNameHead(c.title));
   const other = ownCols(cols, /이름|성명/).filter((c) => heads.indexOf(c) < 0);
   for (const c of heads.concat(other)) {
-    const student = findStudentByName(get(c.index), list);
-    const twins = student ? [] : twinsOf(get(c.index), list);
-    if (!student && twins.length < 2) continue;
+    const text = get(c.index);
+    const same = twinsOf(text, list);
+    // '김  산'처럼 띄어 쓴 이름도 그 이름이 하나뿐이면 찾는다
+    const student = findStudentByName(text, list) || (same.length === 1 ? same[0] : undefined);
+    const twins = student ? [] : same;
+    if (!student && twins.length < 2) {
+      // 본인 이름 칸에 적힌 이름을 명단에서 못 찾으면 옆의 '팀장 이름'·오른쪽 단 학생으로 대신하지 않는다(R8A-1)
+      if (text && heads.indexOf(c) >= 0) return {};
+      continue;
+    }
     if (!wide && !/이름|성명/.test(c.title.replace(/\s/g, ''))) return {};
     return student ? { student } : { twins };
   }
@@ -393,7 +400,9 @@ function namesOther(name: string, ref: IStudentRef, roster: IStudent[]): boolean
   const key = studentNameKey(name);
   if (!key) return false;
   const own = roster.filter((s) => s.grade === ref.grade && s.cls === ref.cls && s.num === ref.num);
-  if (own.some((s) => studentNameKeys(s).some((k) => key.indexOf(k) >= 0))) return false;
+  // 명단에 '한가람B'·'한가람(B)'로 나눠 적은 같은 이름 학생은 꼬리표 없이 적어도 그 학생(R8A-3)
+  const bare = (k: string): string => k.replace(/^([가-힣]{2,})[(（]?[a-z][)）]?$/, '$1');
+  if (own.some((s) => studentNameKeys(s).some((k) => key.indexOf(bare(k)) >= 0))) return false;
   return roster.some((s) => sameStudentName(s, name)) || !!findStudentByName(name, roster);
 }
 
@@ -565,6 +574,20 @@ function analyzeRows(ws: Worksheet, roster: IStudent[], chosenCol: number, heade
   // 시트 이름에 반·학생이 적혀 있지 않으면 시트 전체를 한 반으로 보내지 않고 학번 열을 고르게 한다
   if (!chosenCol && headerRow > 0 && hits.length === 1 && unassigned.length > 0 && !findStudentRefs(ws.name).length && !findClassOnly(ws.name)) {
     return { name: ws.name, mode: 'unknown', headerRow, columns: cols, chosenCol, hits, unassignedRows: unassigned };
+  }
+
+  // 거의 모든 줄의 학번과 이름이 어긋나면(번호가 하나씩 밀린 명단) 한 학생의 보고서로 보지 않고 열을 고르게 한다(R8A-4)
+  if (!chosenCol && headerRow > 0 && clash.length > 1) {
+    return {
+      name: ws.name,
+      mode: 'unknown',
+      headerRow,
+      columns: cols,
+      chosenCol,
+      hits: [],
+      unassignedRows: unassigned,
+      why: '줄마다 학번과 이름이 서로 다른 학생입니다(학번이 하나씩 밀린 명단일 수 있음). 이름이 맞으면 이름 열을, 학번이 맞으면 학번 열을 골라 주세요.'
+    };
   }
 
   // 시트 전체가 한 학생(또는 한 반)

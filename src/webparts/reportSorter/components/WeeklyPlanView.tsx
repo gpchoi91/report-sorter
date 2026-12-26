@@ -39,6 +39,7 @@ import {
   isWeekReadError,
   wpConflictText,
   makeWeekPdf,
+  weekWordNotes,
   weekPdfRelPath,
   listWeeks,
   loadWeek,
@@ -1208,9 +1209,7 @@ function Write(p: {
       const pdf = await makeWeekPdf(graph, f, monday, r.item).catch(() => undefined);
       if (mine) p.onSaved(mine, r.item.webUrl, pdf && pdf.webUrl);
       else p.onSaved(undefined, r.item.webUrl, pdf && pdf.webUrl, monday);
-      const notes: string[] = [];
-      if (r.stale) notes.push('만드는 동안 다른 부서가 계속 저장해서 Word가 가장 최신이 아닐 수 있습니다. 잠시 뒤 ‘Word만 다시 만들기’를 눌러 주세요.');
-      if (!ev.ok) notes.push('학사일정을 읽지 못해 Word에 학사일정 줄이 빠졌을 수 있습니다. 잠시 뒤 ‘Word만 다시 만들기’를 눌러 주세요.');
+      const notes = weekWordNotes({ stale: r.stale, pdf: !!pdf, events: ev.ok });
       return {
         ok: !notes.length,
         text: `${done}Word 파일도 바꿨습니다: ${wordPathText(f, monday)}${notes.length ? ` ${notes.join(' ')}` : ''}`,

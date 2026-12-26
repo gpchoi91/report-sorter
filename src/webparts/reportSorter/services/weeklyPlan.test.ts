@@ -24,6 +24,7 @@ import {
   wpEventLine,
   wpEventName,
   withWp,
+  weekWordNotes,
   IWpEntry
 } from './weeklyPlan';
 import { htmlToText, htmlEmpty, parseHtml } from './weeklyHtml';
@@ -307,4 +308,10 @@ describe('주간 계획 Word 점검(DUT-5·10)', () => {
     expect(texts('<ol><li><p>하나</p><p>이어서</p></li><li><p>둘</p><ul><li><p>안</p></li></ul></li></ol>')).toEqual(['1. 하나', '이어서', '2. 둘', '• 안']);
     expect(htmlToBlocks('<ul><li><p style="text-align:center">가운데</p></li></ul>', conv).join('')).toContain('<w:jc w:val="center"/>');
   });
+});
+
+it('Word만 바뀌고 PDF를 못 만들면 전에 만든 PDF가 고치기 전 내용이라고 알린다(R8C-1)', () => {
+  expect(weekWordNotes({ stale: false, pdf: true, events: true })).toEqual([]);
+  expect(weekWordNotes({ stale: false, pdf: false, events: true })).toEqual([expect.stringContaining('PDF가 있으면 고치기 전 내용')]);
+  expect(weekWordNotes({ stale: true, pdf: false, events: false })).toHaveLength(3);
 });

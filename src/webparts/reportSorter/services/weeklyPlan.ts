@@ -776,6 +776,16 @@ export function weekPdfRelPath(monday: string): string {
   return weekRelPath(monday).replace(/\.docx$/i, '.pdf');
 }
 
+/** Word는 바꿨지만 알려야 할 것(PDF를 못 만들면 '이 주 PDF'가 고치기 전 내용을 엶, R8C-1) */
+export function weekWordNotes(o: { stale: boolean; pdf: boolean; events: boolean }): string[] {
+  const again = '잠시 뒤 ‘Word만 다시 만들기’를 눌러 주세요.';
+  const notes: string[] = [];
+  if (o.stale) notes.push(`만드는 동안 다른 부서가 계속 저장해서 Word가 가장 최신이 아닐 수 있습니다. ${again}`);
+  if (!o.pdf) notes.push(`PDF는 만들지 못해, 전에 만든 PDF가 있으면 고치기 전 내용입니다. ${again}`);
+  if (!o.events) notes.push(`학사일정을 읽지 못해 Word에 학사일정 줄이 빠졌을 수 있습니다. ${again}`);
+  return notes;
+}
+
 /** 그 주 Word를 PDF로 바꿔 같은 폴더에 저장(Word가 없으면 undefined) */
 export async function makeWeekPdf(graph: Graph, f: IWpFolder, monday: string, word?: IDriveItem): Promise<IDriveItem | undefined> {
   const w = word || (await folderItem(graph, f, weekRelPath(monday)));

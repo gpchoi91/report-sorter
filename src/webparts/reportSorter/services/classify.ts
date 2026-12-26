@@ -345,7 +345,9 @@ export function lookupStudent(roster: IStudent[], r: IStudentRef): { student: IS
  * 파일 경로(zip 내부 폴더 포함)로 반을 판별한다.
  * 여러 학생 참조가 있고 반이 서로 다르거나, 한 이름에 여러 반이 적혀 있으면('2학년 1반~3반') 'ambiguous'.
  */
-export function classifyPath(path: string, roster: IStudent[]): IClassifyResult {
+export function classifyPath(raw: string, roster: IStudent[]): IClassifyResult {
+  // '(예시) 탐구보고서_20101 ○○○.hwp'처럼 나눠 준 양식 이름의 괄호 낱말만 지우고 뒤는 읽는다(R8A-2)
+  const path = raw.replace(/[(（[【]\s*(?:작성|입력|기입)?\s*예시\s*[)）\]】]/g, ' ');
   const weak = new Set<string>();
   // 띄어쓰기 구분·5자리 숫자로만 잡힌 학번은 명단에 있을 때만 학생으로 본다(U-10: '1 2 3', 금액 30520 등). 명단이 비었으면 예전처럼
   const refs = findStudentRefs(path, weak).filter((r) => !roster.length || !weak.has(`${r.grade}-${r.cls}-${r.num}`) || lookupStudent(roster, r).known);

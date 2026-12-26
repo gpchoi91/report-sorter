@@ -24,13 +24,13 @@ const nm = (c: number, n: number): string => NAME[`20${c}0${n}`];
 const N3 = [1, 2, 3];
 type Row = (string | number)[];
 
-async function plan(build: (wb: Workbook) => void, file = '활동 결과.xlsx'): Promise<IPlan> {
+async function plan(build: (wb: Workbook) => void, file = '활동 결과.xlsx', roster = ROSTER): Promise<IPlan> {
   const E = await loadExcelJS();
   const wb = new E.Workbook();
   build(wb);
   const u = new Uint8Array((await wb.xlsx.writeBuffer()) as unknown as ArrayBuffer);
   const data = u.buffer.slice(u.byteOffset, u.byteOffset + u.byteLength) as ArrayBuffer;
-  return buildPlan([{ name: file, size: data.byteLength, arrayBuffer: async () => data } as unknown as File], ROSTER);
+  return buildPlan([{ name: file, size: data.byteLength, arrayBuffer: async () => data } as unknown as File], roster);
 }
 const add = (wb: Workbook, rows: Row[], name = '전체'): Worksheet => {
   const ws = wb.addWorksheet(name);
@@ -394,6 +394,36 @@ describe('낸 학생과 반을 정하는 모양 모음(R7B-1~5)', () => {
     const right = await plan((wb) => add(wb, [['번호', '이름', '번호', '이름'], [1, '강이루', 2, '없는이'], [3, '노을찬', 2, '고아람']]));
     expect(ids(right)).toEqual(['2-1 1 3 2']);
     expect(right.warnings!.join()).toMatch(/2행은 한 줄에 학생이 둘인데, 오른쪽 학생은 확인하지 못해/);
+  });
+
+  it('본인 이름을 못 찾은 줄은 팀장·오른쪽 단 학생으로 대신하지 않고 알린다, 띄어 쓴 이름은 찾는다(R8A-1)', async () => {
+    const lead = await plan((wb) => add(wb, [['연번', '이름', '팀장 이름'], [1, '강 이 루', '바다솔'], [2, '고아람', '바다솔'], [3, '새로온이', '바다솔'], [4, '도담이', '바다솔'], [5, '라온별', '바다솔']]));
+    expect(ids(lead).sort()).toEqual(['2-1 1 2', '2-2 1 2']);
+    expect(lead.excels[0].analysis.sheets[0].unassignedRows).toEqual([4]);
+    const two = await plan((wb) => add(wb, [['번호', '성명', '번호', '성명'], [1, '강이루', 3, '노을찬'], [2, '새로온이', 1, '고아람']]), '2학년 1반 서명부.xlsx');
+    expect(two.excels[0].analysis.sheets[0].hits.map((h) => h.row)).not.toContain(3);
+  });
+
+  it("파일 이름의 '(예시)' 뒤 학번·이름·반은 읽고, '예) 10101'은 읽지 않는다(R8A-2)", () => {
+    const id = (f: string): string => { const c = classifyPath(f, ROSTER); return `${c.grade}-${c.cls} ${(c.students || []).map((s) => s.num).join()}`; };
+    ['(예시) 탐구보고서_20101 강이루.hwp', '[예시]탐구_20101 강이루.hwp', '탐구보고서(작성 예시) 20101.pdf', '탐구보고서(예시)_강이루.hwp'].forEach((f) => expect([f, id(f)]).toEqual([f, '2-1 1']));
+    expect(id('(예시)2학년 1반 자율활동.hwp')).toBe('2-1 ');
+    expect(classifyPath('예) 20101 강이루.hwp', ROSTER).reason).toBe('none');
+  });
+
+  it("명단에 '한가람B'로 적힌 학생이 학번과 '한가람'을 적어도 그 학생이다(R8A-3)", async () => {
+    const list = [stu('20101', '한가람'), stu('20105', '한가람B'), stu('20202', '라온별')];
+    const p = await plan((wb) => add(wb, [['학번', '이름'], [20101, '한가람'], [20105, '한가람'], [20202, '라온별']]), '응답.xlsx', list);
+    expect(ids(p).sort()).toEqual(['2-1 1 5', '2-2 2']);
+  });
+
+  it('학번이 하나씩 밀린 명단은 한 학생 보고서로 보지 않고 열을 고르게 한다(R8A-4)', async () => {
+    const p = await plan((wb) => add(wb, [['학번', '이름'], [20102, '강이루'], [20103, '고아람'], [20104, '노을찬']]), '2학년 1반 명단.xlsx');
+    const s = p.excels[0].analysis.sheets[0];
+    expect(s).toMatchObject({ mode: 'unknown', why: expect.stringContaining('이름 열을') });
+    expect(s.columns.map((c) => c.title)).toEqual(['학번', '이름']);
+    expect(p.items.some((i) => (i.students || []).length > 0)).toBe(false);
+    expect(ids(await resplitExcel(p, p.excels[0].key, '전체', 2, ROSTER))).toEqual(['2-1 1 2 3']);
   });
 
   it('안내 시트의 예시 학번으로 안내 시트가 그 반에 가지 않는다', async () => {
