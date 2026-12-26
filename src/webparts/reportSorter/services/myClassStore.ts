@@ -1,8 +1,8 @@
 import { Graph, IDriveItem, friendlyError, isStatus } from './graph';
 import { IClubChange, IClubDirChange, IDetailChange, mergeClubDir, mergeClubList, mergeDetailList } from './midYear';
 import { IStoreLocation } from './store';
-import { IStudent } from './classify';
-import { sameStudentName } from './studentName';
+import { IStudent, toStudentId } from './classify';
+import { sameStudentName, sameStudentNames } from './studentName';
 import { IClubEdit, IClubEditChange, IClubMember, applyClubEdits, badClubNames, canonicalClub, clubNameError } from './clubEdit';
 import { splitClubCell } from './roster';
 import { loadWorkbook, loadExcelJS, sameBookContent, sheetToRows } from './excelSplit';
@@ -864,7 +864,7 @@ export function mergePrevious(
     const p = mv ? mv.from : prev.students.find((x) => x.id === s.id && normName(x.name) === normName(s.name));
     if (!p) return s;
     // 담임이 덧붙인 열(extra)도 이어받는다
-    return { ...s, phone: s.phone || p.phone, parentPhone: s.parentPhone || p.parentPhone, note: s.note || p.note, mark: s.mark || p.mark, ...(s.extra || p.extra ? { extra: s.extra || p.extra } : {}) };
+    return { ...s, birth: s.birth || p.birth, phone: s.phone || p.phone, parentPhone: s.parentPhone || p.parentPhone, note: s.note || p.note, mark: s.mark || p.mark, ...(s.extra || p.extra ? { extra: s.extra || p.extra } : {}) };
   });
   // 담임이 '반에서 빼기·남기기'를 정한 줄은 새 명단에 없어도 남긴다(다시 올려도 담임 결정이 사라지지 않게)
   const inNew = (p: IStudentDetail): boolean => list.some((s) => s.id === p.id && normName(s.name) === normName(p.name));
@@ -882,8 +882,12 @@ export function mergePrevious(
 
 /** 출결 기록 시트 이름(attend.ts의 ATTEND_SHEET와 같음. 이 파일은 편의 기능 API도 쓰므로 출결 코드를 불러오지 않는다) */
 const ATTEND_SHEET = '출결';
+interface IMovedId {
+  from: { id: string; name: string };
+  to: { id: string };
+}
 /** 번호가 바뀐 학생: '출결' 시트에서 예전 학번·이름이 모두 같은 줄의 학번만 새 번호로 고친다(상담 기록과 같게, R4E-3) */
-function moveAttendRows(sheets: ISheetRows[], moved: IMovedStudent[]): ISheetRows[] {
+function moveAttendRows(sheets: ISheetRows[], moved: IMovedId[]): ISheetRows[] {
   if (!moved.length) return sheets;
   return sheets.map((x) => {
     const head = x.name === ATTEND_SHEET ? x.rows.filter((r) => r.some((v) => String(v || '').trim()))[0] : undefined;
@@ -901,9 +905,11 @@ function moveAttendRows(sheets: ISheetRows[], moved: IMovedStudent[]): ISheetRow
   });
 }
 
+const asMoved = (m: INumberMove): IMovedId[] => m.names.map((name) => ({ from: { id: m.from, name }, to: { id: m.to } }));
+
 /**
  * 관리자: 전체 학생 상세 → 반 파일로 나눠 저장한다(파일 권한은 관리자가 화면을 열 때 classFileLock이 담임·관리자로 맞춤).
- * 반마다 예전 파일의 상담·출결 기록과 담임이 적은 전화·비고·명단 상태를 이어받는다(학번·이름이 같고 새 칸이 비었을 때만).
+ * 반마다 예전 파일의 상담·출결 기록과 생년월일, 담임이 적은 전화·비고·명단 상태를 이어받는다(학번·이름이 같고 새 칸이 비었을 때만).
  * 예전 파일을 읽지 못하면(일시 오류) 상담 기록을 지우지 않게 그 반은 건너뛴다.
  */
 export async function importDetails(o: {
@@ -948,6 +954,94 @@ export async function importDetails(o: {
   }
   if (o.onStep) o.onStep(o.classes.length, o.classes.length);
   return { results: out };
+}
+
+/** 번호만 바뀐 학생(같은 반): 예전 학번 → 새 학번. names = 그 학생을 적은 이름들(학생 시트 이름·정식 이름) */
+export interface INumberMove {
+  grade: number;
+  cls: number;
+  from: string;
+  to: string;
+  names: string[];
+}
+
+/**
+ * 같은 학년도 '학생' 시트 두 벌(바꾸기 전·뒤)에서 번호만 바뀐 학생을 찾는다(R5B-1).
+ * 그 이름이 그 학년에 두 벌 모두 한 명뿐이고 반이 같을 때만(동명이인은 누구인지 알 수 없어 옮기지 않는다).
+ * unsure = 이름은 같은데 동명이인이거나 반이 바뀌어 옮기지 않는 학생(to는 비움)
+ */
+export function numberMoves(old: IStudent[], now: IStudent[]): { moves: INumberMove[]; unsure: INumberMove[] } {
+  const moves: INumberMove[] = [];
+  const unsure: INumberMove[] = [];
+  const like = (list: IStudent[], s: IStudent): IStudent[] => list.filter((x) => x.grade === s.grade && sameStudentNames(x, s));
+  old.forEach((s) => {
+    const from = toStudentId(s);
+    const was = like(old, s);
+    const next = like(now, s);
+    // 그 이름의 번호 가운데 없어진 것과 새로 생긴 것이 모두 있어야 번호가 바뀐 것(전출만·전입만이면 아님)
+    const missing = (a: IStudent[], b: IStudent[]): boolean => a.some((x) => !b.some((y) => toStudentId(y) === toStudentId(x)));
+    if (!missing(was, next) || !missing(next, was)) return;
+    const names = [s.name, s.formalName || ''].filter((n) => !!normName(n));
+    const one = was.length === 1 && next.length === 1 && like(old, next[0]).length === 1;
+    if (one && next[0].cls === s.cls) moves.push({ grade: s.grade, cls: s.cls, from, to: toStudentId(next[0]), names });
+    else unsure.push({ grade: s.grade, cls: s.cls, from, to: '', names });
+  });
+  return { moves, unsure };
+}
+
+/**
+ * 번호만 바뀐 학생의 반 파일(생년월일·전화·비고, 상담, 출결 기록)을 새 번호로 옮긴다. 다른 줄은 손대지 않고, 파일이 없는 반은 만들지 않는다.
+ * 담임이 빼기·남기기를 정한 줄과 그 파일에 같은 이름이 둘 이상인 학생은 옮기지 않는다(mergePrevious와 같은 규칙).
+ * moved: 옮긴 학생 수, left: 자료가 있는데 옮기지 않은 학생의 예전 학번, failed: 반마다 실패한 까닭
+ */
+export async function moveDetailNumbers(o: {
+  graph: Graph;
+  loc: IStoreLocation;
+  year: number;
+  moves: INumberMove[];
+  unsure: INumberMove[];
+  onStep?: (grade: number, cls: number) => void;
+}): Promise<{ moved: number; left: string[]; failed: string[] }> {
+  const { graph, loc, year } = o;
+  const out = { moved: 0, left: [] as string[], failed: [] as string[] };
+  const all = o.moves.concat(o.unsure);
+  const classes = all.map((m) => `${m.grade}-${m.cls}`).filter((k, i, a) => a.indexOf(k) === i);
+  const named = (m: INumberMove, name: string): boolean => m.names.some((n) => normName(n) === normName(name));
+  for (const k of classes) {
+    const mine = (l: INumberMove[]): INumberMove[] => l.filter((m) => `${m.grade}-${m.cls}` === k);
+    const [grade, cls] = k.split('-').map(Number);
+    if (o.onStep) o.onStep(grade, cls);
+    try {
+      const prev = await readDetail(graph, loc, year, grade, cls);
+      if (prev.state === 'none') continue;
+      if (prev.state === 'denied') throw new Error('반 파일을 열 권한이 없습니다.');
+      if (prev.unread) throw new Error(DETAIL_UNREAD_STOP(prev.unread, prev.unreadWhere));
+      const others = prev.others || [];
+      const has = (m: INumberMove): boolean =>
+        prev.students.some((p) => p.id === m.from && named(m, p.name)) ||
+        prev.counsels.some((c) => c.id === m.from && named(m, c.name)) ||
+        moveAttendRows(others, asMoved(m)).some((x, i) => x.rows.some((r, j) => r !== others[i].rows[j]));
+      const go = mine(o.moves).filter((m) => {
+        const rows = prev.students.filter((p) => named(m, p.name));
+        return has(m) && rows.length < 2 && !rows.some((p) => !!p.mark || p.id !== m.from);
+      });
+      mine(all).forEach((m) => go.indexOf(m) < 0 && has(m) && out.left.push(m.from));
+      if (!go.length) continue;
+      const to = (id: string, name: string): string => (go.filter((m) => m.from === id && named(m, name))[0] || { to: id }).to;
+      const students = prev.students
+        .map((p) => {
+          const id = to(p.id, p.name);
+          return id === p.id ? p : { ...p, id, num: Number(id.slice(3)) };
+        })
+        .sort((a, b) => a.num - b.num);
+      const counsels = prev.counsels.map((c) => ({ ...c, id: to(c.id, c.name) }));
+      await saveDetail(graph, loc, year, grade, cls, students, counsels, prev.item, { others: moveAttendRows(others, ([] as IMovedId[]).concat(...go.map(asMoved))) });
+      out.moved += go.length;
+    } catch (e) {
+      out.failed.push(`${k}(${friendlyError(e)})`);
+    }
+  }
+  return out;
 }
 
 export async function parseDetailUpload(name: string, data: ArrayBuffer): Promise<{ list: IStudentDetail[]; warnings: string[] }> {

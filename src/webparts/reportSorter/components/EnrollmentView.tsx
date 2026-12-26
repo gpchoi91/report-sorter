@@ -80,6 +80,7 @@ import { FeatureIntro, FeaturePivot, Guide, useFirstTab, FeatureTitle } from './
 import { useConfirm } from './Confirm';
 import { isoDate } from '../services/dates';
 import { ITeacher, loadTeacherList, teacherSource } from '../services/teachers';
+import { notEnrolled } from '../services/myClass';
 import { IEnrollDone, IEnrollRecipient, enrollChatHtml, enrollRecipients, enrollSendConfirm, enrollSharedShown, patchDone, sentKeyOf, unsentOf } from '../services/enrollNotify';
 import { HOMONYM_GUIDE, HOMONYM_SHARED_MSG, HOMONYM_TAG, appHomonyms, homonymLinks, sameName } from '../services/names';
 import { ExternalLink } from './ExternalLink';
@@ -1282,6 +1283,8 @@ function EnrollChatNotify(props: IProps & { entries: IEnrollDone[]; chatSent: { 
       .catch(() => setTeachers([]));
   }, [open]);
   const list = enrollRecipients(entries, data.homerooms, data.timetable, homonymLinks(data.settings), teachers && teachers.length ? teachers : undefined);
+  /** 수강 명단에서 (학번·이름으로) 찾지 못해 교과 선생님을 모르는 학생(새로 들어온 학생은 담임만 받는 것이 보통이라 뺀다) */
+  const noCourse = entries.filter((e) => IN_KINDS.indexOf(e.kind) < 0 && notEnrolled(data.timetable, e)).map((e) => e.name);
   const hom = appHomonyms(data);
   /** 이름(·이메일)으로 학교 계정 찾기: 이메일이 있으면 그것, 없으면 이름이 한 분만 맞을 때(같은 이름 선생님인데 누구인지 모르면 찾지 않음) */
   const resolve = (r: IEnrollRecipient): ITeacher | undefined => {
@@ -1403,6 +1406,11 @@ function EnrollChatNotify(props: IProps & { entries: IEnrollDone[]; chatSent: { 
                 );
               })}
             </div>
+          )}
+          {teachers && noCourse.length > 0 && (
+            <p className={styles.muted} style={{ margin: '6px 0 0' }}>
+              수강 명단에서 {noCourse.join(', ')} 학생을 찾지 못해(번호나 이름이 다름) 교과 선생님은 넣지 않았습니다. 필요하면 따로 알려 주세요.
+            </p>
           )}
           {teachers && list.some(enrollSharedShown) && (
             <p className={styles.muted} style={{ margin: '6px 0 0' }}>

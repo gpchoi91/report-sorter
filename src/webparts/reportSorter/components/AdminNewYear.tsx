@@ -24,7 +24,8 @@ import {
 import { Graph, friendlyError, isStatus } from '../services/graph';
 import { shortName } from '../services/classify';
 import { IRosterYearData, planClubCells, readClubColumn, rosterFileYearFor } from '../services/clubRoster';
-import { rosterSheetYearOf } from '../services/myClass';
+import { notEnrolled, rosterSheetYearOf } from '../services/myClass';
+import { formalNameFromNote } from '../services/studentName';
 import { loadWorkbook, sheetToRows } from '../services/excelSplit';
 import { parseHomerooms, parseStudents } from '../services/roster';
 import { buildTimetable, enrollSheetYear, findLabelValue } from '../services/timetable';
@@ -189,6 +190,17 @@ async function readRoster(graph: Graph, ref: { driveId: string; id: string }): P
   });
   return { sheets, names: wb.worksheets.map((w) => w.name) };
 }
+
+/** 새 '학생' 줄 가운데 지금 수강 시트에 같은 번호·이름으로 없는 학생 수(수강 자료가 없는 학년은 세지 않음) */
+function notInEnroll(course: string[][], enroll: string[][], records: ReturnType<typeof studentRecords>): number {
+  try {
+    const tt = buildTimetable(course, enroll, []);
+    return records.filter((r) => notEnrolled(tt, { id: String(r.known.id || ''), name: String(r.known.name || ''), formalName: formalNameFromNote(r.raw['비고']) })).length;
+  } catch {
+    return 0; // 수강·담당 수업을 읽지 못하면 다른 검사가 알린다
+  }
+}
+
 const MAX_FILE = 30 * 1024 * 1024;
 
 export function NewYearTab(props: IProps): React.ReactElement {
@@ -619,6 +631,16 @@ export function NewYearTab(props: IProps): React.ReactElement {
           kind: 'student',
           text: `올린 학생 명단의 ${dropped.map((x) => `'${x}'`).join(', ')} 열은 지금 ${FILE_LABEL.roster} '${cur}' 시트에 같은 이름 열이 없어 넣지 않습니다. 남기려면 '${cur}' 시트에 그 열을 먼저 더해 주세요.`
         });
+      // 번호가 바뀐 명단만 올리고 수강은 그대로면 그 학생들의 선택 과목 선생님을 알 수 없다(R5B-2)
+      if (sheetYear === year && !model.enS && model.current.course && model.current.enroll) {
+        const n = notInEnroll(model.current.course, model.current.enroll, records);
+        if (n)
+          issues.push({
+            level: 'warn',
+            kind: 'enroll',
+            text: `지금 '수강' 시트에서 번호와 이름이 맞는 줄을 찾지 못한 학생이 ${n}명 있습니다. 수강(학생편성현황)도 새 번호로 올려 주세요. 그 전에는 출결 알림에서 이 학생들의 선택 과목 선생님이 빠집니다.`
+          });
+      }
       want.push({ kind: 'student', sheet: cur, records });
     } else if (model.cl && model.cl.list.length) {
       // 학생 동아리 편성만 올림: 지금 그 학년도 동아리(학생 시트 동아리 칸이나 앱 설정 폴더 파일)를 올린 편성으로 통째로 바꾼다.
@@ -1030,7 +1052,7 @@ export function NewYearTab(props: IProps): React.ReactElement {
         setRbMsg({ ok: false, lines: ['그사이 다른 바꾸기·되돌리기가 있었습니다. 앱을 닫았다 다시 연 뒤 다시 확인해 주세요.'] });
         return;
       }
-      const r = await rollback(graph, h, (t) => setBusy(t));
+      const r = await rollback(graph, h, (t) => setBusy(t), { cfg: config, loc: data.settingsLoc });
       if (r.done.length) {
         try {
           const nh = { ...r.history, rolledBackBy: r.history.rolledBackAt ? me : undefined };

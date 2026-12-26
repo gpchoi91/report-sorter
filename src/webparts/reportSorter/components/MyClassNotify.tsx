@@ -10,7 +10,7 @@ import { fitEnd, isoDate } from '../services/dates';
 import { audit } from '../services/audit';
 import { useConfirm } from './Confirm';
 import { Segment } from './LookupView';
-import { ATTEND_KINDS, AttendKind, IAttendItem, IAttendRecipient, MAX_ATTEND_DAYS, attendHtml, attendRecipients, dayLabel, idLabel, isMoveKind, weekdaysBetween } from '../services/myClass';
+import { ATTEND_KINDS, AttendKind, IAttendItem, IAttendRecipient, MAX_ATTEND_DAYS, attendHtml, attendRecipients, dayLabel, idLabel, isMoveKind, notEnrolled, weekdaysBetween } from '../services/myClass';
 import { addDays } from '../services/duty';
 import { KR_HOLIDAYS } from '../services/holidays';
 import { RESOLVE_NOTE, resolveTeacher } from '../services/myClassSend';
@@ -143,9 +143,11 @@ export function MyClassNotify({ ctx, preset }: { ctx: IMyClassCtx; preset?: IAtt
   const tooLong = preset ? preset.parts.some((x) => x.dates.length > MAX_ATTEND_DAYS) : kind === '결석' && weekdays.length >= MAX_ATTEND_DAYS && toEff > weekdays[weekdays.length - 1];
   const pk = (s: { id: string; name: string }): string => `${s.id}|${s.name}`;
   const chosenFull = students.filter((s) => picked.indexOf(pk(s)) >= 0);
-  const chosen = chosenFull.map((s) => ({ id: s.id, name: s.name }));
-  // 빠진 학생의 학번을 새 학생이 이어 쓰면 수강 과목이 새 학생 것으로 잡힐 수 있다
-  const reused = chosenFull.filter((s) => !!s.left && ctx.students.some((x) => x.id === s.id && x.name !== s.name));
+  const chosen = chosenFull.map((s) => ({ id: s.id, name: s.name, formalName: s.formalName }));
+  // 빠진 학생의 학번을 새 학생이 이어 쓰면 수강 과목이 새 학생 것과 섞여 잡힐 수 있다(수강 명단에서 못 찾은 학생은 noEnroll로 알린다)
+  const reused = chosenFull.filter((s) => !!s.left && !notEnrolled(tt, s) && ctx.students.some((x) => x.id === s.id && x.name !== s.name));
+  /** 수강 명단에서 (학번·이름으로) 찾지 못한 전출·전학 학생: 선택 과목 선생님이 빠졌다고 알린다 */
+  const noEnroll = move ? chosenFull.filter((s) => notEnrolled(tt, s)).map((s) => s.name) : [];
   const noPeriod = (kind === '지각' || kind === '결과') && periods.length === 0;
   const badDue = withSetuk && (!/^\d{4}-\d{2}-\d{2}$/.test(setukDue) || setukDue < isoDate());
   const calcs = parts.map((x) => attendRecipients({ kind: x.kind, students: chosen, dates: x.dates, from: x.start, periods: x.periods, row: needSched ? row : undefined, tt, clubs, teacherNames, classList: move ? ctx.classListAll : ctx.classList }));
@@ -536,9 +538,14 @@ export function MyClassNotify({ ctx, preset }: { ctx: IMyClassCtx; preset?: IAtt
             빠진 {reused.map((s) => `${s.num}번 ${s.name}`).join(', ')} 학생과 같은 번호를 지금 다른 학생이 씁니다. 수업 선생님이 새 학생 기준으로 잡혔을 수 있으니 받는 분을 확인해 주세요.
           </MessageBar>
         )}
+        {noEnroll.length > 0 && (
+          <MessageBar messageBarType={MessageBarType.warning} isMultiline>
+            수강 명단에서 {noEnroll.join(', ')} 학생을 찾지 못해(번호나 이름이 다름) 선택 과목 선생님이 빠졌을 수 있습니다. 빠진 분께는 따로 알려 주세요.
+          </MessageBar>
+        )}
         {calc.unknownSlots.length > 0 && (
           <MessageBar messageBarType={MessageBarType.warning} isMultiline>
-            선생님을 모르는 교시가 있어 빠집니다(수강 명단에 그 블록 수업이 없음):{' '}
+            선생님을 모르는 교시가 있어 빠집니다(수강 명단에 그 학생의 블록 수업이 없거나 번호가 다름):{' '}
             {calc.unknownSlots.map((u) => `${idLabel(u.id)} ${dayLabel(u.date)} ${u.period}교시 ${u.subject}`).join(', ')}
           </MessageBar>
         )}

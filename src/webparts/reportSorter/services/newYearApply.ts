@@ -18,6 +18,8 @@ import {
   clubSnapshotMembers,
   emptyClubPendingBody,
   markClubFileImported,
+  moveDetailNumbers,
+  numberMoves,
   readClubPendingList,
   readClubPendingState,
   readClubs,
@@ -676,6 +678,43 @@ export function rosterOverlap(oldList: Pick<IClubSheetRow, 'id' | 'name'>[], new
   return same / Math.min(oldList.length, newList.length);
 }
 
+/**
+ * 같은 학년도 '학생' 시트 두 벌인가: 같은 반에 같은 이름이 절반 넘게 있음(번호가 모두 바뀌어도 안다).
+ * 학년이 올라가면 학년·반이 바뀌어 거의 겹치지 않는다
+ */
+function sameClasses(old: ReturnType<typeof parseStudents>, now: ReturnType<typeof parseStudents>): boolean {
+  const at = (l: typeof old): { id: string; name: string }[] => l.map((s) => ({ id: `${s.grade}-${s.cls}`, name: s.name }));
+  return rosterOverlap(at(old), at(now)) >= 0.5;
+}
+
+/**
+ * 같은 학년도 명단인데 번호가 바뀐 학생의 반 파일(전화·상담·출결)을 새 번호로 옮긴다(R5B-1, 되돌릴 때는 거꾸로).
+ * 실패해도 통합 자료 바꾸기·되돌리기는 그대로 두고 알린다
+ */
+async function followNumbers(
+  o: { graph: Graph; loc: IStoreLocation; year: number; old: ReturnType<typeof parseStudents>; now: ReturnType<typeof parseStudents>; step: (t: string) => void },
+  done: string[],
+  warnings: string[]
+): Promise<void> {
+  if (!sameClasses(o.old, o.now)) return;
+  const r = await moveDetailNumbers({
+    graph: o.graph,
+    loc: o.loc,
+    year: o.year,
+    ...numberMoves(o.old, o.now),
+    onStep: (g, c) => o.step(`${g}-${c} 번호가 바뀐 학생의 우리 반 자료 옮기는 중…`)
+  });
+  if (r.moved) done.push(`번호가 바뀐 학생 ${r.moved}명의 우리 반 전화·상담·출결 기록도 바뀐 번호로 옮겼습니다.`);
+  if (r.left.length)
+    warnings.push(
+      `번호나 반이 바뀐 학생 ${r.left.length}명(바뀌기 전 학번 ${r.left.slice(0, 5).join(', ')}${r.left.length > 5 ? ' 외' : ''})은 같은 이름 학생이 있거나 반이 바뀌었거나 담임 선생님이 빼기·남기기를 정해 두어, 우리 반 전화·상담·출결 기록을 옮기지 않았습니다. 담임 선생님께 확인을 부탁해 주세요.`
+    );
+  if (r.failed.length)
+    warnings.push(
+      `번호가 바뀐 학생의 우리 반 전화·상담·출결 기록을 옮기지 못한 반이 있습니다: ${r.failed.join(', ')}. 생년월일이나 전화번호를 함께 넣은 학생 명단을 한 번 더 올리면 새 번호로 옮겨집니다.`
+    );
+}
+
 /** 두 엑셀 내용이 같은가: excelSplit으로 옮김(R16C-3: 우리 반·동아리 저장도 씀). 예전 이름 그대로 내보냄 */
 export { sameBookContent } from './excelSplit';
 
@@ -732,6 +771,8 @@ export async function applyPlan(
   };
   /** 지금 '학생' 시트가 담은 학년도(바꾸기 직전 설정 기록 + 지금 파일 수강 시트의 학년도). 2-1 단계에서 정한다 */
   let sheetYear = rosterSheetYearOf(rosterFileYearFor(data));
+  /** 바꾸기 전 '학생' 시트가 이미 바꿀 학년도 명단이면 그 학생들(번호가 바뀐 학생의 우리 반 자료를 옮길 때) */
+  let sameYearOld: ReturnType<typeof parseStudents> | undefined;
   const hasMembers = !!(plan.clubMembers && plan.clubMembers.length);
   /** 학생 명단 없이 동아리 편성만 지금 '학생' 시트 학년도로 올림(동아리 칸에 씀) */
   const clubColumnOnly = hasMembers && !plan.roster && !plan.clubsInStudent && sheetYear === plan.year;
@@ -828,6 +869,7 @@ export async function applyPlan(
       const fy = await rosterFileYear(cfg, was).catch(() => undefined);
       const students = await rosterFileStudents(cfg, was).catch(() => undefined);
       sheetYear = rosterSheetYearOf(rosterYearFor({ settings: data.settings, rosterYear: fy !== undefined ? fy : data.rosterYear, students }));
+      if (sheetYear === plan.year) sameYearOld = students;
     }
     const stPlan = plan.roster ? plan.roster.sheets.find((x) => x.kind === 'student') : undefined;
     if (stPlan && now.roster) {
@@ -1161,6 +1203,11 @@ export async function applyPlan(
     }
   }
 
+  // 생년월일·전화 없이 번호가 바뀐 명단만 올렸으면 반 파일은 새로 쓰지 않으니, 있는 반 파일의 번호만 옮긴다(R5B-1)
+  const stNew = plan.roster && parts.indexOf('학생 명단') >= 0 ? plan.roster.sheets.find((x) => x.kind === 'student') : undefined;
+  if (stNew && sameYearOld && !(plan.details && plan.details.length && getDetailWriter()))
+    await followNumbers({ graph, loc: data.settingsLoc, year: plan.year, old: sameYearOld, now: parseStudents([stNew.header, ...stNew.rows]), step }, done, warnings);
+
   // 이번에 그 학년도 동아리 칸을 썼으면(새 학년도 '학생' 시트로 바꿈, 동아리를 함께 넣음, 동아리 칸에 씀) 이제 그 칸이 맞다:
   // 앱 설정 폴더 그 학년도 학생 동아리 편성 파일로 '동아리 칸으로 가져오기'를 다시 알리지 않게 표시를 남긴다(파일은 그대로)
   const replacedStudent = parts.indexOf('학생 명단') >= 0;
@@ -1254,8 +1301,8 @@ export async function changedSince(graph: Graph, h: INyHistory): Promise<{ name:
   return out;
 }
 
-/** 되돌리기: 기록의 보관본 내용을 원래 파일에 다시 쓴다(지금 내용도 '되돌리기 전' 보관본으로 남긴다). 되돌린 파일은 rolledBackAt을 찍는다 */
-export async function rollback(graph: Graph, h: INyHistory, onStep?: (t: string) => void): Promise<{ done: string[]; warnings: string[]; history: INyHistory }> {
+/** 되돌리기: 기록의 보관본 내용을 원래 파일에 다시 쓴다(지금 내용도 '되돌리기 전' 보관본으로 남긴다). 되돌린 파일은 rolledBackAt을 찍는다. at을 주면 번호가 바뀌었던 학생의 우리 반 자료도 되돌린 번호로 옮긴다 */
+export async function rollback(graph: Graph, h: INyHistory, onStep?: (t: string) => void, at?: { cfg: IAppConfig; loc: IStoreLocation }): Promise<{ done: string[]; warnings: string[]; history: INyHistory }> {
   const done: string[] = [];
   const warnings: string[] = [];
   const backups = h.backups.map((b) => ({ ...b }));
@@ -1278,6 +1325,11 @@ export async function rollback(graph: Graph, h: INyHistory, onStep?: (t: string)
       );
       b.rolledBackAt = new Date().toISOString();
       done.push(`${what}을(를) 바꾸기 전 내용으로 되돌렸습니다(지금 내용은 '되돌리기 전' 보관본으로 남겼습니다).`);
+      if (b.kind === 'roster' && at) {
+        const was = await rosterFileStudents(at.cfg, now).catch(() => undefined);
+        const back = await rosterFileStudents(at.cfg, old).catch(() => undefined);
+        if (was && back) await followNumbers({ graph, loc: at.loc, year: h.year, old: was, now: back, step: (t) => onStep && onStep(t) }, done, warnings);
+      }
       if (b.queue) {
         // 함께 바꾼 동아리 대기도 바꾸기 전으로(그때 대기 파일이 없었으면 비운다)
         const q = b.queue;

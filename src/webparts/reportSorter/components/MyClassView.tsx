@@ -414,10 +414,9 @@ export function MyClassView(props: IMyClassProps): React.ReactElement {
   };
   const row = React.useMemo(() => (hr && sched ? classRow(sched.cls, hr.grade, hr.cls) : undefined), [sched, hr && hr.grade, hr && hr.cls]);
   const teacherNames = React.useMemo(() => (sched && sched.teacher ? sched.teacher.rows.map((r) => r.name) : []), [sched]);
-  const ids = students.map((s) => s.id);
-  const classList = React.useMemo(() => classTeachers(data.timetable, ids, clubs, row, teacherNames), [data.timetable, ids.join(), clubs, row, teacherNames]);
-  const idsAll = notifyStudents.map((s) => s.id);
-  const classListAll = React.useMemo(() => classTeachers(data.timetable, idsAll, clubs, row, teacherNames), [data.timetable, idsAll.join(), clubs, row, teacherNames]);
+  // 학번과 이름을 함께 넘긴다(수강·동아리의 같은 번호가 다른 학생이면 그 선생님을 넣지 않게, R5B-2)
+  const classList = React.useMemo(() => classTeachers(data.timetable, students, clubs, row, teacherNames), [data.timetable, students, clubs, row, teacherNames]);
+  const classListAll = React.useMemo(() => classTeachers(data.timetable, notifyStudents, clubs, row, teacherNames), [data.timetable, notifyStudents, clubs, row, teacherNames]);
 
   const denyNotes = hrNotes.notes.filter((t) => t !== ACCOUNTS_LOADING_MSG);
 
@@ -1593,14 +1592,14 @@ function TeachersTab({ ctx, onChat }: { ctx: IMyClassCtx; onChat: () => void }):
                     </tr>
                   </thead>
                   <tbody>
-                    {studentLines(tt, sel.id, clubs).length === 0 && (
+                    {studentLines(tt, sel, clubs).length === 0 && (
                       <tr>
                         <td colSpan={4} className={styles.muted}>
-                          수강 명단에 이 학생 수업이 없습니다(1학년·전입생은 반 시간표를 보세요).
+                          수강 명단에 이 학생 수업이 없거나 번호가 다릅니다(1학년·전입생은 반 시간표를 보세요).
                         </td>
                       </tr>
                     )}
-                    {studentLines(tt, sel.id, clubs).map((l, i) => (
+                    {studentLines(tt, sel, clubs).map((l, i) => (
                       <tr key={i}>
                         <td>{l.kind === 'club' ? '🎨 동아리' : l.course ? <BlockBadge block={l.course.block} /> : ''}</td>
                         <td>

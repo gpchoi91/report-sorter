@@ -16,7 +16,7 @@ import { TextDecoder as TD, TextEncoder as TE } from 'util';
 import { DEFAULT_CONFIG, IAppConfig, IAppData, loadAppData } from '../services/config';
 import { Graph } from '../services/graph';
 import { loadExcelJS } from '../services/excelSplit';
-import { clubMemberBook, readClubs, textWorkbook } from '../services/myClassStore';
+import { clubMemberBook, readClubs, readDetail, saveDetail, textWorkbook } from '../services/myClassStore';
 import { studentClubRoster } from '../services/clubRoster';
 import { toStudentId } from '../services/classify';
 import { historyOf, nyTiming } from '../services/newYearApply';
@@ -302,14 +302,14 @@ const confirm = async (button: string, typed: string, ok: string, done: () => bo
 };
 
 /** 새 명단(MS 계정은 비움)과 수강을 올린다. 지난 학번 칸에는 prev의 학번 */
-const upload = async (s: ISchool, prev: ISchool): Promise<void> => {
+const upload = async (s: ISchool, prev: ISchool, enroll: boolean = true): Promise<void> => {
   const head = ['학번', '학년', '반', '번호', '이름', 'MS 계정', '지난 학번'];
   const books = [
     { name: '학생.xlsx', sheets: [{ name: '학생', rows: [head, ...s.rows.map((r) => [...cells(r.id), r.name, '', idIn(prev, r.p)])] }] },
     { name: '수강.xlsx', sheets: [{ name: '수강', rows: enrollRows(s) }] }
   ];
   const files: unknown[] = [];
-  for (const b of books) {
+  for (const b of books.slice(0, enroll ? 2 : 1)) {
     const buf = plain(await textWorkbook(b.sheets));
     files.push({ name: b.name, size: buf.byteLength, arrayBuffer: async () => buf });
   }
@@ -566,5 +566,69 @@ describe('번호가 바뀐 확정 명단(R3B-1·5)', () => {
     // 확정 명단을 되돌리면 임시 명단 번호로 그대로
     await undo();
     expect(await ask()).toEqual(old(S27));
+  });
+});
+
+describe('생년월일·전화 없이 올린 확정 명단(R5B-1)', () => {
+  /** 2-1 반 파일: 학생마다 생년월일·전화·비고·상담·출결에 그 사람(p…) 표시 */
+  const fill = async (s: ISchool): Promise<void> => {
+    const l = s.rows.filter((r) => r.id.slice(0, 3) === '201');
+    const list = l.map((r) => ({ id: r.id, grade: 2, cls: 1, num: Number(r.id.slice(3)), name: r.name, birth: `2010.01.${10 + Number(r.p.slice(1))}.`, phone: r.p, note: `메모 ${r.p}` }));
+    const counsels = l.map((r) => ({ date: '2027-03-03', id: r.id, name: r.name, kind: '진로', text: r.p, by: '담임' }));
+    const others = [{ name: '출결', rows: [['학번', '이름', '내용'], ...l.map((r) => [r.id, r.name, r.p])] }];
+    await saveDetail(graph, data.settingsLoc, 2027, 2, 1, list, counsels, undefined, { others });
+  };
+  /** 반 파일에 적힌 '사람: 학생 줄 학번·상담 학번·출결 학번' */
+  const read = async (): Promise<string[]> => {
+    const d = await readDetail(graph, data.settingsLoc, 2027, 2, 1);
+    if (d.state !== 'ok') throw new Error(d.state);
+    const att = (d.others || []).filter((x) => x.name === '출결')[0].rows.slice(1);
+    return d.students
+      .map((x) => {
+        expect(x.birth).toBe(`2010.01.${10 + Number(x.phone!.slice(1))}.`);
+        expect(x.note).toBe(`메모 ${x.phone}`);
+        expect(x.num).toBe(Number(x.id.slice(3)));
+        return `${x.phone}: ${x.id} ${d.counsels.filter((c) => c.text === x.phone).map((c) => c.id)} ${att.filter((r) => r[2] === x.phone).map((r) => r[0])}`;
+      })
+      .sort();
+  };
+  const want = (s: ISchool): string[] => s.rows.filter((r) => r.id.slice(0, 3) === '201').map((r) => `${r.p}: ${r.id} ${r.id} ${r.id}`).sort();
+
+  it('번호가 서로 바뀐 학생의 전화·상담·출결이 새 번호로 가고, 되돌리면 예전 번호로 돌아온다', async () => {
+    at('2027-02-25');
+    await open();
+    await upload(S27, S26);
+    await apply();
+    await open();
+    await fill(S27);
+    await upload(FINAL, S26, false);
+    expect(shown()).toContain("지금 '수강' 시트에서 번호와 이름이 맞는 줄을 찾지 못한 학생이 4명 있습니다");
+    expect(await apply()).toContain('번호가 바뀐 학생 4명의 우리 반 전화·상담·출결 기록도 바뀐 번호로 옮겼습니다.');
+    expect(await read()).toEqual(want(FINAL));
+    // 파일이 없던 반은 만들지 않는다
+    expect((await readDetail(graph, data.settingsLoc, 2027, 2, 2)).state).toBe('none');
+    await undo();
+    expect(shown()).toContain('번호가 바뀐 학생 4명의 우리 반 전화·상담·출결 기록도 바뀐 번호로 옮겼습니다.');
+    expect(await read()).toEqual(want(S27));
+  });
+
+  it('같은 반에 같은 이름 학생이 둘이면 그 둘은 옮기지 않고 알린다(다른 학생 기록과 섞이지 않게)', async () => {
+    const twin = (s: ISchool): ISchool => {
+      const l = S27.rows.filter((r) => r.id.slice(0, 3) === '201');
+      return { ...s, rows: s.rows.map((r) => (r.p === l[1].p ? { ...r, name: l[0].name } : r)) };
+    };
+    at('2027-02-25');
+    await open();
+    await upload(twin(S27), S26);
+    await apply();
+    await open();
+    await fill(twin(S27));
+    await upload(twin(FINAL), S26, false);
+    const t = await apply();
+    expect(t).toContain('번호가 바뀐 학생 2명의 우리 반 전화·상담·출결 기록도 바뀐 번호로 옮겼습니다.');
+    expect(t).toContain('번호나 반이 바뀐 학생 2명(바뀌기 전 학번 20101, 20102)은 같은 이름 학생이 있거나');
+    const l = S27.rows.filter((r) => r.id.slice(0, 3) === '201').map((r) => r.p);
+    const w = want(FINAL).filter((x) => l.slice(2).some((p) => x.indexOf(`${p}:`) === 0));
+    expect(await read()).toEqual(want(S27).filter((x) => l.slice(0, 2).some((p) => x.indexOf(`${p}:`) === 0)).concat(w).sort());
   });
 });

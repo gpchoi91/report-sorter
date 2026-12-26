@@ -656,13 +656,13 @@ describe('attendRecipients 오류 상황', () => {
     expect(kim[0].items.map((i) => i.id)).toEqual(['20101', '20102']);
   });
   it('전출: 수업 선생님 + 동아리 선생님(과목 뒤에 "(동아리)")', () => {
-    const clubs: IClubRow[] = [{ id: '20101', name: 'a', club: '로봇', teachers: [{ name: '박동아' }] }];
+    const clubs: IClubRow[] = [{ id: '20101', name: '홍길동', club: '로봇', teachers: [{ name: '박동아' }] }];
     const r = attendRecipients({ kind: '전출', students: [S1], dates: [MON], tt: tt(), clubs });
     expect(r.list.map((x) => x.name)).toEqual(['김하늘', '박동아', '이바다']);
     expect(r.list.find((x) => x.name === '박동아')!.items[0].periods[0].subject).toBe('로봇(동아리)');
   });
   it('전출인데 시간표(tt)도 줄(row)도 없고 동아리만 → 동아리 선생님께만 간다', () => {
-    const clubs: IClubRow[] = [{ id: '20101', name: 'a', club: '로봇', teachers: [{ name: '박동아', email: 'P@S.kr' }] }];
+    const clubs: IClubRow[] = [{ id: '20101', name: '홍길동', club: '로봇', teachers: [{ name: '박동아', email: 'P@S.kr' }] }];
     const r = attendRecipients({ kind: '전출', students: [S1], dates: [MON], clubs });
     expect(r.list).toHaveLength(1);
     expect(r.list[0].email).toBe('p@s.kr');
@@ -673,7 +673,7 @@ describe('attendRecipients 오류 상황', () => {
     expect(r.list[0].items[0].date).toBe('');
   });
   it('전출: 수업 선생님(이메일 없음)이 동아리에도(이메일 있음) → 한 줄로 합치고 이메일 채움', () => {
-    const clubs: IClubRow[] = [{ id: '20101', name: 'a', club: '로봇', teachers: [{ name: '이바다', email: 'b@s.kr' }] }];
+    const clubs: IClubRow[] = [{ id: '20101', name: '홍길동', club: '로봇', teachers: [{ name: '이바다', email: 'b@s.kr' }] }];
     const r = attendRecipients({ kind: '전출', students: [S1], dates: [MON], tt: tt(), clubs });
     const lee = r.list.filter((x) => x.name === '이바다');
     expect(lee).toHaveLength(1);
@@ -683,8 +683,8 @@ describe('attendRecipients 오류 상황', () => {
   });
   it('전출: 같은 이름·다른 이메일 동아리 선생님 둘 → 두 줄', () => {
     const clubs: IClubRow[] = [
-      { id: '20101', name: 'a', club: '로봇', teachers: [{ name: '김영수', email: 'a@s.kr' }] },
-      { id: '20101', name: 'a', club: '미술', teachers: [{ name: '김영수', email: 'b@s.kr' }] }
+      { id: '20101', name: '홍길동', club: '로봇', teachers: [{ name: '김영수', email: 'a@s.kr' }] },
+      { id: '20101', name: '홍길동', club: '미술', teachers: [{ name: '김영수', email: 'b@s.kr' }] }
     ];
     const r = attendRecipients({ kind: '전출', students: [S1], dates: [MON], clubs });
     expect(r.list).toHaveLength(2);

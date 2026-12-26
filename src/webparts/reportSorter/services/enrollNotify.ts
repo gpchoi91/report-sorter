@@ -1,6 +1,7 @@
 import { IHomeroom } from './classify';
 import { IEnrollEntry, classLabel, dotDate, parseId, rowDate } from './enrollment';
 import { ITimetable, courseLabel } from './timetable';
+import { enrolledAs } from './myClass';
 import { IAccount, IHomonymLink, homonymBases, homonymEmail, homonymSentNote, nameBase, nameKey, sameName, sharedEmails, splitNameCell } from './names';
 
 /** 학적변동을 1:1 채팅으로 알릴 선생님 한 분 */
@@ -49,7 +50,7 @@ export function enrollRecipients(entries: IEnrollEntry[], homerooms: IHomeroom[]
   const names = homerooms.map((h) => h.teacherName);
   if (tt && tt.courses) tt.courses.forEach((c) => names.push(...splitNameCell(c.teacher || '')));
   for (const e of entries) {
-    const st = tt && tt.byId && tt.byId[e.id];
+    const st = enrolledAs(tt, e);
     if (st) st.courses.forEach((c) => names.push(...splitNameCell(c.teacher || '')));
   }
   const hom = homonymBases(names);
@@ -96,7 +97,8 @@ export function enrollRecipients(entries: IEnrollEntry[], homerooms: IHomeroom[]
       const h = homerooms.find((x) => x.grade === p.grade && x.cls === p.cls);
       if (h && h.teacherName) add(h.teacherName, h.teacherEmail, e, '담임');
     }
-    const s = tt && tt.byId[e.id];
+    // 학번이 같아도 이름이 다르면 다른 학생의 수업이라 쓰지 않는다(R5B-2)
+    const s = enrolledAs(tt, e);
     if (s) {
       for (const c of s.courses) {
         if (!c.teacher) continue;

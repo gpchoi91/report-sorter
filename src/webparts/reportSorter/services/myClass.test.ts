@@ -272,7 +272,9 @@ describe('교시별 선생님·출결 알림', () => {
     expect(attendHtml(ab.list[0], { by: '2학년 1반', appName: '앱', setukDue: '2026-12-18' })).not.toContain('세특');
   });
   it('채팅 문구: 사유는 적었을 때만, 개인정보 없음, 이름은 이스케이프', () => {
-    const r = attendRecipients({ kind: '조퇴', students: [{ id: '20101', name: '<b>홍</b>' }], dates: ['2026-12-15'], from: 2, row, tt: tt() });
+    const t = tt();
+    t.byId['20101'].name = '<b>홍</b>';
+    const r = attendRecipients({ kind: '조퇴', students: [{ id: '20101', name: '<b>홍</b>' }], dates: ['2026-12-15'], from: 2, row, tt: t });
     const h = attendHtml(r.list[0], { by: '2학년 1반', appName: '앱', from: 2 });
     expect(h).toContain('2교시부터 <b>조퇴</b>');
     expect(h).toContain('&lt;b&gt;홍');
