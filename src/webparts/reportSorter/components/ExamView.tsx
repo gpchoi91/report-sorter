@@ -87,6 +87,13 @@ export function ExamView(props: IProps): React.ReactElement {
   const [dragOver, setDragOver] = React.useState(false);
   const inputRef = React.useRef<HTMLInputElement>(null);
   const [subject, setSubject] = React.useState('');
+  const autoSubject = (d: string, name: string): string => `${d ? `${examDayLabel(d)} ` : ''}${name} 감독배정표 (${myName} 선생님)`;
+  /** 시험 날·시험 이름 고치기: 알림 제목을 직접 고친 적이 없으면 제목도 함께 바꾼다(R2I-4) */
+  const changeExam = (d: string, name: string): void => {
+    if (subject === autoSubject(date, examName)) setSubject(autoSubject(d, name));
+    setDate(d);
+    setExamName(name);
+  };
   const [image, setImage] = React.useState<(IBannerImage & { dataUrl: string; name: string }) | undefined>();
   const [imgErr, setImgErr] = React.useState<string | undefined>();
   const [imgOver, setImgOver] = React.useState(false);
@@ -168,7 +175,7 @@ export function ExamView(props: IProps): React.ReactElement {
       setPlan(p);
       setDate(p.date);
       setExamName(p.examName);
-      setSubject(`${p.date ? `${examDayLabel(p.date)} ` : ''}${p.examName} 감독배정표 (${myName} 선생님)`);
+      setSubject(autoSubject(p.date, p.examName));
       setPreview(p.people[0].name);
     } catch (e) {
       setParseErr(friendlyError(e));
@@ -609,8 +616,8 @@ export function ExamView(props: IProps): React.ReactElement {
             2. 확인하기 · {file.name}
           </h3>
           <div className={styles.ccSummary} style={{ alignItems: 'flex-end' }}>
-            <TextField label="시험 날" type="date" value={date} onChange={(_, v) => setDate(v || '')} styles={{ root: { width: 170 } }} />
-            <TextField label="시험 이름" value={examName} onChange={(_, v) => setExamName(v || '')} styles={{ root: { width: 200 } }} />
+            <TextField label="시험 날" type="date" value={date} onChange={(_, v) => changeExam(v || '', examName)} styles={{ root: { width: 170 } }} />
+            <TextField label="시험 이름" value={examName} onChange={(_, v) => changeExam(date, v || '')} styles={{ root: { width: 200 } }} />
             <span className={styles.muted} style={{ paddingBottom: 8 }}>
               {plan.kind === 'mock' ? '모의고사 양식' : '중간·기말고사 양식'}으로 읽음 · 감독 {plan.people.length}명
               {(

@@ -2087,16 +2087,21 @@ function PlanTab(ctx: ICtx): React.ReactElement {
       }
     }
   const nChanged = Object.keys(changes).reduce((n, d) => n + Object.keys(changes[d]).length, 0);
-  const set = (d: string, k: string, v: string): void => setDraft((x) => ({ ...x, [d]: { ...(x[d] || {}), [k]: v } }));
   // 같은 이름 선생님인데 기본 이름만 적은 칸도 누구인지 모르는 칸
   const unknown = (v: string): boolean => !!v.trim() && !isNoDuty(v) && (ambiguousName(v.trim(), ctx.hom) || !known.some((n) => sameName(v.trim(), n, ctx.hom)));
   const [showCounts, setShowCounts] = React.useState(true);
+  /** 지금 표와 같은 칸은 '적어 둔 칸'으로 남기지 않는다: 그사이 다른 분이 바꾸면 옛 이름으로 되돌리는 칸이 된다(R2C-3).
+   *  저장하는 동안은 표가 곧 바뀌므로 적은 대로 남긴다 */
   const fillDraft = (fill: Draft): void =>
     setDraft((x) => {
       const next = { ...x };
-      for (const d of Object.keys(fill)) next[d] = { ...(next[d] || {}), ...fill[d] };
+      for (const d of Object.keys(fill)) {
+        next[d] = { ...(next[d] || {}), ...fill[d] };
+        for (const k of Object.keys(fill[d])) if (!busy && fill[d][k] === cur(d, k)) delete next[d][k];
+      }
       return next;
     });
+  const set = (d: string, k: string, v: string): void => fillDraft({ [d]: { [k]: v } });
 
   const setOff = async (date: string, note: string | undefined): Promise<void> => {
     const s = ctx.data.settings;
@@ -2242,7 +2247,7 @@ function PlanTab(ctx: ICtx): React.ReactElement {
       // 오늘 한눈에 아침 채팅(신청한 분)의 당번 줄도 맞춘다
       refreshDigests({ graph: ctx.graph, config: ctx.config, data: ctx.data, link: featureLink(ctx.appLink, 'today') }, { dates: Object.keys(changes) }).catch(() => undefined);
       // 저장하는 동안 이어서 적은 칸은 남긴다
-      setDraft((x) => draftAfterSave(x, changes));
+      setDraft((x) => draftAfterSave(x, draft));
       // 저장은 됐다: 주의할 것이 있어도 빨간 오류가 아니라 주의로 보인다(R1U-1)
       setMsg({
         ok: !saved.warnings.length && !reNote && !reMissing.length,

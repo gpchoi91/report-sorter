@@ -429,4 +429,63 @@ describe('보강수업 현황 점검(DUT-1·2·3·8·9)', () => {
     const more = one(rows.concat([[], ['12월 29일 보강수업 현황'], head, ['가나다', '1', '101', '보강일']]));
     expect(covers(more)).toEqual(want.concat([['12-29', 1, '가나다', '보강일']]));
   });
+
+  describe('R2C-1 한 해 동안 시트를 쌓아 쓴 보강 엑셀', () => {
+    const s = (name: string, title: string, rows: Rows): { name: string; rows: Rows } => ({ name, rows: [[title], [], head, ...rows] });
+    const at = (d: Date, ...sheets: { name: string; rows: Rows }[]): ReturnType<typeof parseChangeWorkbook> => parseChangeWorkbook(sheets, base, d);
+    const dates = (r: ReturnType<typeof parseChangeWorkbook>): string[] => changeDates(r.changes);
+    const row = (absent: string, sub = '보강일'): Rows => [[absent, '4', '205', sub]];
+    const dec = new Date(2026, 11, 26);
+
+    it('봄 시트를 내년으로 읽지 않고 시트 이름과 날짜를 알린다', () => {
+      const r = at(dec, s('3.5', '3월 5일 보강수업 현황', row('가나다')), s('5.12', '5월 12일 보강수업 현황', row('가나다')), s('10.7', '10월 7일 보강수업 현황', row('가나다')), s('12.28', '12월 28일 보강수업 현황', row('라마바')));
+      expect(dates(r)).toEqual(['2026-12-28']);
+      expect(r.absent).toBe('라마바');
+      const w = r.warnings.join(' ');
+      expect(w).toContain("'3.5' 시트의 3월 5일, '5.12' 시트의 5월 12일은(는) 지난 날짜인지 앞으로 올 날짜인지 알 수 없어 읽지 않았습니다");
+      expect(w).toContain("'10.7' 시트는 지난 날짜라 읽지 않았습니다");
+      expect(w).not.toContain('어린이날');
+      // 9월에는 3월 초부터 내년이 된다
+      expect(dates(at(new Date(2026, 8, 10), s('3.5', '3월 5일 보강수업 현황', row('가나다')), s('9.11', '9월 11일 보강수업 현황', row('라마바'))))).toEqual(['2026-09-11']);
+      // 1월에 3월 시트(60일 안쪽)도, 새 학년도에 지난 가을 시트도
+      expect(dates(at(new Date(2027, 0, 10), s('3.5', '3월 5일 보강수업 현황', row('가나다')), s('1.12', '1월 12일 보강수업 현황', row('라마바'))))).toEqual(['2027-01-12']);
+      expect(dates(at(new Date(2027, 3, 12), s('10.20', '10월 20일 보강수업 현황', row('가나다')), s('4.13', '4월 13일 보강수업 현황', row('라마바'))))).toEqual(['2027-04-13']);
+    });
+
+    it('한 시트에 날짜 칸으로 쌓아 써도 그 날짜만 뺀다', () => {
+      const old = at(dec, { name: '보강', rows: [['가나다T 보강수업 현황'], ['날짜', '교시', '학반', '보강수업선생님'], ['5.5', '1', '205', '보강일'], ['12.28', '1', '101', '보강이'], ['', '2', '101', '보강이']] });
+      expect(covers(old)).toEqual([
+        ['12-28', 1, '가나다', '보강이'],
+        ['12-28', 2, '가나다', '보강이']
+      ]);
+      expect(old.warnings).toEqual([expect.stringContaining("'보강' 시트의 5월 5일은(는) 지난 날짜인지")]);
+    });
+
+    it('봄 시트만 있으면 읽지 않고 연도를 적게 하고, 연도가 있거나 2월에 올린 3월 보강은 읽는다', () => {
+      const only = at(dec, s('3.5', '3월 5일 보강수업 현황', row('가나다')));
+      expect(only.changes).toEqual([]);
+      expect(only.warnings.join(' ')).toContain("'3.5' 시트의 3월 5일은(는)");
+      expect(only.warnings.join(' ')).toContain('연도까지(예: 2026년 12월 24일) 적어');
+      expect(dates(at(dec, s('3.5', '2027년 3월 5일 보강수업 현황', row('가나다')), s('12.28', '12월 28일 보강수업 현황', row('라마바'))))).toEqual(['2026-12-28', '2027-03-05']);
+      expect(dates(at(new Date(2027, 1, 20), s('3.5', '3월 5일 보강수업 현황', row('가나다'))))).toEqual(['2027-03-05']);
+      // 이번 학년도 안의 앞으로 올 날짜(방학 뒤 1월)는 그대로
+      expect(dates(at(dec, s('12.28', '12월 28일 보강수업 현황', row('가나다')), s('1.7', '1월 7일 보강수업 현황', row('라마바'))))).toEqual(['2026-12-28', '2027-01-07']);
+    });
+  });
+
+  it('R2C-4 표 가운데 날짜가 든 메모 줄은 제목이 아니다(앞 날짜·결강 선생님을 이어 쓴다)', () => {
+    const want = [
+      ['12-24', 4, '가나다', '보강일'],
+      ['12-24', 6, '가나다', '보강이']
+    ];
+    ['(12/21 수업과 맞바꿈)', '※ 12/21 보강과 맞바꿈', '12월 21일 수업과 맞바꿈'].forEach((memo) => {
+      expect(covers(one([[T], head, ['가나다', '4', '205', '보강일'], [memo], ['', '6', '206', '보강이']]))).toEqual(want);
+      // 제목과 머리줄 사이에 있어도
+      expect(covers(one([[T], [memo], head, ['가나다', '4', '205', '보강일'], ['', '6', '206', '보강이']]))).toEqual(want);
+    });
+    // 머리줄 없이 다시 적은 제목은 그대로 제목
+    ['12월 28일 보강수업 현황', '(고침) 12월 28일 보강수업 현황', '12월 28일 보강수업', '12월 28일 수업 변경'].forEach((title) =>
+      expect(covers(one([[T], head, ['가나다', '4', '205', '보강일'], [title], ['라마바', '6', '206', '보강이']]))).toEqual([want[0], ['12-28', 6, '라마바', '보강이']])
+    );
+  });
 });
