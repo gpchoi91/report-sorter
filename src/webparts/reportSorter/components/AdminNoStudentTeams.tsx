@@ -227,7 +227,7 @@ export function AdminNoStudentTeams(props: { graph: Graph; data: IAppData; onSet
             {rows.map((r) => (
               <tr key={r.id}>
                 <td>{r.name || <span className={styles.muted}>(이름 메모 없음)</span>}</td>
-                <td style={{ overflowWrap: 'anywhere' }}>{r.id}</td>
+                <td style={{ overflowWrap: 'anywhere', minWidth: 150 }}>{r.id}</td>
                 <td>
                   {r.fixed ? (
                     <span className={styles.muted}>기본 · 늘 막음</span>

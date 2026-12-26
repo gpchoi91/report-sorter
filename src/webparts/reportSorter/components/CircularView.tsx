@@ -12,6 +12,7 @@ import {
   TextField
 } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
+import { PagedRows } from './Pager';
 import { DEFAULT_CONFIG, IAppConfig, IAppData, isAdmin } from '../services/config';
 import { safeUrl } from '../services/safeUrl';
 import { Graph, friendlyError } from '../services/graph';
@@ -724,6 +725,8 @@ function SentTab({ ctx }: { ctx: ICtx }): React.ReactElement {
             {canEdit && <DefaultButton text="회람 지우기" disabled={busy} onClick={del} />}
           </div>
           {canEdit && manage && (
+            <PagedRows rows={[...waiting.map((p) => ({ p, at: '' })), ...done.map((p) => ({ p, at: p.at }))]} label="받는 사람 쪽 번호">
+              {(rows) => (
             <div className={styles.tableWrap} style={{ marginBottom: 12 }}>
               <table className={styles.table}>
                 <thead>
@@ -734,7 +737,7 @@ function SentTab({ ctx }: { ctx: ICtx }): React.ReactElement {
                   </tr>
                 </thead>
                 <tbody>
-                  {[...waiting.map((p) => ({ p, at: '' })), ...done.map((p) => ({ p, at: p.at }))].map(({ p, at }) => (
+                  {rows.map(({ p, at }) => (
                     <tr key={p.email}>
                       <td>{p.name}</td>
                       <td className={styles.muted}>{at ? `확인함 ${when(at)}` : '아직'}</td>
@@ -748,6 +751,8 @@ function SentTab({ ctx }: { ctx: ICtx }): React.ReactElement {
                 </tbody>
               </table>
             </div>
+              )}
+            </PagedRows>
           )}
           <h4 className={styles.h3}>⏳ 아직 확인 안 한 선생님 {waiting.length}명</h4>
           <div className={styles.circPeople}>

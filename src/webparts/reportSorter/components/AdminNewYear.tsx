@@ -1129,7 +1129,7 @@ export function NewYearTab(props: IProps): React.ReactElement {
                 {files.map((f, fi) =>
                   f.sheets.map((s) => (
                     <tr key={sheetKey(fi, s.sheet)}>
-                      <td style={{ wordBreak: 'keep-all', overflowWrap: 'anywhere' }}>
+                      <td style={{ wordBreak: 'keep-all', overflowWrap: 'anywhere', minWidth: 140 }}>
                         <div>{f.name}</div>
                         <div className={styles.muted}>
                           {s.sheet} 시트 · {s.rows.filter((r) => r.some((v) => v)).length}줄

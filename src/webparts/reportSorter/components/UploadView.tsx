@@ -36,6 +36,7 @@ import { FeatureIntro, FeaturePivot, FeatureTitle, Guide, useFirstTab, useTabNam
 import { SurveyView } from './SurveyView';
 import { ISubOpen, ISubState, SubAdminNote, SubPaused } from './SubFeature';
 import { useConfirm } from './Confirm';
+import { askStay, useStayGate } from './useLeaveGuard';
 import { filesFromDrop, filesFromInput, pathOf } from './folderPick';
 import { featureLink } from '../services/enrollment';
 import { effectiveMissing, refFromId } from '../services/participants';
@@ -170,7 +171,10 @@ export function UploadView(props: IProps): React.ReactElement {
       <FeaturePivot
         feature="upload"
         selected={tab}
-        onSelect={(k) => setTab(k as UpTab)}
+        onSelect={async (k) => {
+          // 저장하거나 담임께 보내는 중이면 끝날 때까지(결과 표가 사라지지 않게)
+          if (await askStay(confirm)) setTab(k as UpTab);
+        }}
         show={show}
         icons={{ upload: 'CloudUpload', history: 'History', survey: 'BarChartVertical' }}
         suffix={{ history: ` (${history.length})` }}
@@ -277,6 +281,7 @@ function UploadFlow({
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);
   }, [progress, busy]);
+  useStayGate('upload', progress || busy || quizBusy ? 'busy' : undefined);
 
   // 활동명 자동완성: 그 학년도에 이미 있는 활동 폴더 이름
   React.useEffect(() => {

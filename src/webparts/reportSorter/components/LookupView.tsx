@@ -20,7 +20,8 @@ import {
 import { FeatureIntro, FeaturePivot, Guide, useFirstTab, FeatureTitle } from './Guide';
 import { ACCOUNTS_LOADING_MSG, HOMONYM_ME_MSG, HOMONYM_SHARED_MSG, HOMONYM_TAG, IPermCheck, cellPermission, gwaWa, mineOf, myTeacherName, nameKey, permissionWho } from '../services/names';
 import { useSchoolAccounts } from './useSchoolAccounts';
-import { copyText, useCopyFallback } from './Confirm';
+import { copyText, useConfirm, useCopyFallback } from './Confirm';
+import { askStay } from './useLeaveGuard';
 import { IRollRow, buildRollbook } from '../services/rollbook';
 import { XLSX_TYPE, safeFileName, saveBlob } from '../services/download';
 import { GridTab, OverviewTab, StatusTab } from './LookupOverview';
@@ -33,6 +34,9 @@ import { readClubs } from '../services/myClassStore';
 import { rosterYearFor, studentClubRoster } from '../services/clubRoster';
 import { IClubGroup, clubGroups, clubText, clubsOfStudent } from '../services/clubView';
 import { IClubRow, clubKey } from '../services/myClass';
+
+/** 계정 칸: 긴 주소는 칸 안에서 줄을 바꾸되 이만큼은 넓게(좁은 화면은 표를 옆으로 민다) */
+const MAIL_CELL: React.CSSProperties = { minWidth: 150, overflowWrap: 'anywhere' };
 
 /** 명렬표 엑셀 내려받기 단추 */
 export function RollbookButton(props: { title: string; rows: IRollRow[] }): React.ReactElement {
@@ -229,6 +233,7 @@ export function LookupView(props: IProps): React.ReactElement {
     setClubSel(clubKey(club));
     setTab('club');
   };
+  const [askTab, askTabEl] = useConfirm();
   const openClass = (grade: number, cls: number): void => {
     setCGrade(grade);
     setCCls(cls);
@@ -280,7 +285,10 @@ export function LookupView(props: IProps): React.ReactElement {
       <FeaturePivot
         feature="lookup"
         selected={tab}
-        onSelect={(k) => setTab(k as Tab)}
+        onSelect={async (k) => {
+          // 비밀번호를 바꾸는 중이면 끝날 때까지(누가 실패했는지 볼 수 있게)
+          if (await askStay(askTab)) setTab(k as Tab);
+        }}
         show={showTabs}
         icons={{ student: 'Search', class: 'Group', course: 'BulletedList', club: 'People', grid: 'Table', status: 'BarChartVertical', overview: 'ViewDashboard', password: 'Permissions', homeroom: 'ContactList' }}
       />
@@ -366,6 +374,7 @@ export function LookupView(props: IProps): React.ReactElement {
         {tab === 'homeroom' && <HomeroomTab data={data} tt={tt} openClass={openClass} copy={copy} />}
       </div>
       {copyEl}
+      {askTabEl}
     </div>
     </PhotoContext.Provider>
   );
@@ -1031,8 +1040,8 @@ export function CourseDetail(props: {
                     {s.name}
                   </button>
                 </td>
-                <td className={styles.muted}>{accountCell(s.email)}</td>
-                {anySen && <td className={styles.muted}>{accountCell(s.senAccount)}</td>}
+                <td className={styles.muted} style={MAIL_CELL}>{accountCell(s.email)}</td>
+                {anySen && <td className={styles.muted} style={MAIL_CELL}>{accountCell(s.senAccount)}</td>}
               </tr>
             ))}
           </tbody>

@@ -1,5 +1,6 @@
 import * as React from 'react';
 import styles from './ReportSorter.module.scss';
+import { PagedRows } from './Pager';
 import { COMMON_BLOCK, ICourse, ITimetable, blockOrder, splitTeachers, teacherText } from '../services/timetable';
 import { blockSummary, blocksOf, classBlockMatrix, classSpread, courseGrid, electives, subjectSummary } from '../services/courseStats';
 import { loadExcelJS } from '../services/dutyBook';
@@ -375,44 +376,51 @@ export function StatusTab(p: IProps): React.ReactElement {
           <p className={styles.muted} style={{ marginTop: 0 }}>
             인원이 블록 평균의 절반보다 적으면 <span className={styles.sizeLow}>빨강</span>, 1.5배보다 많으면 <span className={styles.sizeHigh}>노랑</span>으로 표시합니다.
           </p>
-          <div className={styles.tableWrap}>
-            <table className={styles.table}>
-              <thead>
-                <tr>
-                  <th>블록</th>
-                  <th>반</th>
-                  <th>과목</th>
-                  <th>선생님</th>
-                  <th>강의실</th>
-                  <th>인원</th>
-                  <th>반별 학생 수</th>
-                </tr>
-              </thead>
-              <tbody>
-                {list.map((c) => (
-                  <tr key={c.key} className={styles.clickRows} onClick={() => p.openCourse(c)} style={{ cursor: 'pointer' }}>
-                    <td>
-                      <BlockBadge block={c.block} />
-                    </td>
-                    <td>{c.section || '—'}</td>
-                    <td>
-                      <b>{c.subject}</b>
-                    </td>
-                    <td>{c.teacher || <span className={styles.muted}>{teacherText(c)}</span>}</td>
-                    <td className={styles.muted}>{c.room}</td>
-                    <td className={tone(c)}>{c.students.length}명</td>
-                    <td>
-                      {classSpread(c).map((x) => (
-                        <span key={x.cls} className={styles.roleTag} style={{ marginRight: 3 }}>
-                          {x.cls}반 {x.n}
-                        </span>
-                      ))}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <PagedRows rows={list} label="분반 현황 쪽 번호" reset={`${grade}|${block}|${sort}`}>
+            {(rows) => (
+              <div className={styles.tableWrap}>
+                <table className={styles.table}>
+                  <thead>
+                    <tr>
+                      <th>블록</th>
+                      <th>반</th>
+                      <th>과목</th>
+                      <th>선생님</th>
+                      <th>강의실</th>
+                      <th>인원</th>
+                      <th style={{ minWidth: 260 }}>반별 학생 수</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {rows.map((c) => (
+                      <tr key={c.key} className={styles.clickRows} onClick={() => p.openCourse(c)} style={{ cursor: 'pointer' }}>
+                        <td>
+                          <BlockBadge block={c.block} />
+                        </td>
+                        <td>{c.section || '—'}</td>
+                        <td>
+                          <b>{c.subject}</b>
+                        </td>
+                        <td>{c.teacher || <span className={styles.muted}>{teacherText(c)}</span>}</td>
+                        <td className={styles.muted}>{c.room}</td>
+                        <td className={tone(c)}>{c.students.length}명</td>
+                        <td>
+                          {classSpread(c).map((x) => (
+                            // 꼬리표 사이의 빈칸에서 줄이 바뀐다(없으면 모든 꼬리표가 한 줄로 붙음)
+                            <React.Fragment key={x.cls}>
+                              <span className={styles.roleTag}>
+                                {x.cls}반 {x.n}
+                              </span>{' '}
+                            </React.Fragment>
+                          ))}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </PagedRows>
         </>
       )}
     </>

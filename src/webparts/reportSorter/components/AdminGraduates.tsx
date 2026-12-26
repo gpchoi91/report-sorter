@@ -215,7 +215,7 @@ export function AdminGraduates(p: { graph: Graph; data: IAppData; iAmAdmin: bool
                       <Checkbox ariaLabel={x.user.displayName} checked={!!pick[x.user.id] && canPick(x)} disabled={!canPick(x)} onChange={(_, c) => setPick({ ...pick, [x.user.id]: !!c })} />
                     </td>
                     <td style={{ wordBreak: 'keep-all', whiteSpace: 'nowrap' }}>{x.user.displayName}</td>
-                    <td style={{ wordBreak: 'break-all' }}>{x.user.userPrincipalName}</td>
+                    <td style={{ wordBreak: 'break-all', minWidth: 150 }}>{x.user.userPrincipalName}</td>
                     <td>{x.user.accountEnabled === false ? '막힘' : '가능'}</td>
                     <td className={x.inRoster || x.nameInRoster ? styles.badText : styles.muted} style={{ wordBreak: 'keep-all', minWidth: 160 }}>
                       {candNote(x)}
@@ -316,7 +316,7 @@ function Batch(p: {
               return (
                 <tr key={u.id}>
                   <td style={{ wordBreak: 'keep-all', whiteSpace: 'nowrap' }}>{u.name}</td>
-                  <td style={{ wordBreak: 'break-all' }}>{u.upn}</td>
+                  <td style={{ wordBreak: 'break-all', minWidth: 150 }}>{u.upn}</td>
                   <td style={{ wordBreak: 'keep-all' }}>{gradStateText(b, s, p.today)}</td>
                   <td>
                     <DefaultButton

@@ -38,11 +38,15 @@ export function stayWhy(key?: string): StayWhy | undefined {
 }
 
 type Ask = (message: string, okText?: string, opts?: { cancelText?: string; safe?: boolean }) => Promise<boolean>;
+/** 적던 내용을 버리고 닫을지 묻기 */
+export function askDirty(ask: Ask): Promise<boolean> {
+  return ask('적던 내용이 있습니다. 저장하지 않고 닫을까요?', '저장하지 않고 닫기', { cancelText: '계속 적기', safe: true });
+}
 /** 떠나기 전에 묻기. 떠나도 되면 true */
 export async function askStay(ask: Ask, key?: string): Promise<boolean> {
   const why = stayWhy(key);
   if (!why) return true;
-  if (why === 'dirty') return ask('적던 내용이 있습니다. 저장하지 않고 닫을까요?', '저장하지 않고 닫기', { cancelText: '계속 적기', safe: true });
-  await ask('저장하거나 담임 선생님께 알리는 중입니다. 끝날 때까지 잠시 기다려 주세요.', '확인', { cancelText: '닫기' });
+  if (why === 'dirty') return askDirty(ask);
+  await ask('저장하거나 보내는 중입니다. 끝날 때까지 잠시 기다려 주세요.', '확인', { cancelText: '닫기' });
   return false;
 }

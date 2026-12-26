@@ -34,6 +34,7 @@ import { CircularView } from './CircularView';
 import { ISubOpen, ISubState, SubAdminNote, SubPaused } from './SubFeature';
 import { audit } from '../services/audit';
 import { useConfirm } from './Confirm';
+import { askStay, useStayGate } from './useLeaveGuard';
 import { DirectChatView } from './DirectChatView';
 import { ChatEditor, IChatEditorHandle } from './ChatEditor';
 import { personalizeHtml, safeChatHtml } from './safeHtml';
@@ -122,11 +123,14 @@ export function SendChatView(props: IProps): React.ReactElement {
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);
   }, [phase]);
+  // 앱 안에서 처음 화면으로 나가는 것도 끝날 때까지 막는다(탭을 오가는 것은 여기 상태가 남아 괜찮음)
+  useStayGate('chatBulk', phase === 'sending' ? 'busy' : undefined);
   const [stepText, setStepText] = React.useState('');
   const [sendErr, setSendErr] = React.useState<string | undefined>();
   const uploaded = React.useRef<{ key: string; att: IChatAttachment[] } | undefined>();
   const stopRef = React.useRef(false);
   const [ask, confirmEl] = useConfirm();
+  const [askTab, askTabEl] = useConfirm();
   const circ: ISubState = props.circular || { state: 'hidden' };
   const circName = useTabName('chat', 'circular');
   const show = { circular: circ.state !== 'hidden' };
@@ -170,14 +174,20 @@ export function SendChatView(props: IProps): React.ReactElement {
 
   // 회람 확인 탭은 선생님 목록 읽기와 따로(회람 화면이 스스로 읽음)
   const tabs = (
-    <FeaturePivot
-      feature="chat"
-      selected={mode}
-      onSelect={(k) => setMode(k as Mode)}
-      show={show}
-      icons={{ bulk: 'Group', direct: 'Chat', circular: 'Megaphone', poll: 'PollResults' }}
-      headersOnly
-    />
+    <>
+      <FeaturePivot
+        feature="chat"
+        selected={mode}
+        onSelect={async (k) => {
+          // 회람·투표를 보내는 중에는 탭을 바꾸면 결과를 볼 수 없어 기다리게 한다
+          if (await askStay(askTab, 'sending')) setMode(k as Mode);
+        }}
+        show={show}
+        icons={{ bulk: 'Group', direct: 'Chat', circular: 'Megaphone', poll: 'PollResults' }}
+        headersOnly
+      />
+      {askTabEl}
+    </>
   );
 
   if (mode === 'circular' && show.circular)

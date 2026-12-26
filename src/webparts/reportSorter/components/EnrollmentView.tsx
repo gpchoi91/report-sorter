@@ -15,6 +15,7 @@ import {
   TextField
 } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
+import { PagedRows } from './Pager';
 import {
   DEFAULT_CONFIG,
   EnrollShow,
@@ -482,83 +483,87 @@ function StatusTab(props: {
         <DefaultButton text="🔄 새로 읽기" onClick={props.onReload} styles={{ root: { alignSelf: 'flex-end' } }} />
       </div>
       {props.hidden.length > 0 && <p className={styles.muted}>🔒 {hiddenFieldsNote(props.hidden)}</p>}
-      <div className={styles.tableWrap}>
-        <table className={styles.table}>
-          <thead>
-            <tr>
-              <th>구분</th>
-              <th>학번</th>
-              <th>성명</th>
-              {showBirth && <th>생년월일</th>}
-              <th className={styles.enrSchool}>전</th>
-              <th className={styles.enrSchool}>현</th>
-              <th>{FIELD_LABEL.outDate}</th>
-              <th>{FIELD_LABEL.inDate}</th>
-              {showReason && <th>세부사유</th>}
-              <th>나이스</th>
-              <th>담임교사</th>
-              {props.manager && <th />}
-            </tr>
-          </thead>
-          <tbody>
-            {shown.map((r) => (
-              <tr key={r.row} className={missingFields(r).length ? styles.bad : ''}>
-                <td>
-                  <span className={`${styles.roleTag} ${IN_KINDS.indexOf(r.kind) >= 0 ? styles.roleChanged : OUT_KINDS.indexOf(r.kind) >= 0 ? styles.roleOriginal : ''}`}>
-                    {r.kind || '구분 없음'}
-                  </span>
-                </td>
-                <td title={classLabel(r.id)}>{r.id}</td>
-                <td>
-                  <b>{r.name}</b>
-                </td>
-                {showBirth && <td className={styles.enrDate}>{dotDate(r.birth)}</td>}
-                <td className={styles.enrSchool}>{r.from}</td>
-                <td className={styles.enrSchool}>{r.to}</td>
-                <td className={styles.enrDate}>{dotDate(r.outDate)}</td>
-                <td className={styles.enrDate}>{dotDate(r.inDate)}</td>
-                {showReason && <td>{r.reason}</td>}
-                <td>
-                  {props.manager ? (
-                    <button
-                      type="button"
-                      className={styles.enBtn}
-                      disabled={busy === r.row}
-                      title="눌러서 완료 표시 바꾸기"
-                      onClick={async () => {
-                        setBusy(r.row);
-                        await props.onNeis(r);
-                        setBusy(undefined);
-                      }}
-                    >
-                      {busy === r.row ? '…' : r.neis ? '✅ 완료' : '□ 미처리'}
-                    </button>
-                  ) : r.neis ? (
-                    '✅ ' + r.neis
-                  ) : (
-                    ''
-                  )}
-                </td>
-                <td>{r.teacher}</td>
-                {props.manager && (
-                  <td>
-                    <button type="button" className={styles.enBtn} title="이 줄 고치기" onClick={() => props.onEdit(r)}>
-                      ✏️
-                    </button>
-                  </td>
+      <PagedRows rows={shown} label="학적변동 쪽 번호" reset={[kind, grade, cls, q, neis].join('|')}>
+        {(rows) => (
+          <div className={styles.tableWrap}>
+            <table className={styles.table}>
+              <thead>
+                <tr>
+                  <th>구분</th>
+                  <th>학번</th>
+                  <th>성명</th>
+                  {showBirth && <th>생년월일</th>}
+                  <th className={styles.enrSchool}>전</th>
+                  <th className={styles.enrSchool}>현</th>
+                  <th>{FIELD_LABEL.outDate}</th>
+                  <th>{FIELD_LABEL.inDate}</th>
+                  {showReason && <th>세부사유</th>}
+                  <th>나이스</th>
+                  <th>담임교사</th>
+                  {props.manager && <th />}
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((r) => (
+                  <tr key={r.row} className={missingFields(r).length ? styles.bad : ''}>
+                    <td>
+                      <span className={`${styles.roleTag} ${IN_KINDS.indexOf(r.kind) >= 0 ? styles.roleChanged : OUT_KINDS.indexOf(r.kind) >= 0 ? styles.roleOriginal : ''}`}>
+                        {r.kind || '구분 없음'}
+                      </span>
+                    </td>
+                    <td title={classLabel(r.id)}>{r.id}</td>
+                    <td>
+                      <b>{r.name}</b>
+                    </td>
+                    {showBirth && <td className={styles.enrDate}>{dotDate(r.birth)}</td>}
+                    <td className={styles.enrSchool}>{r.from}</td>
+                    <td className={styles.enrSchool}>{r.to}</td>
+                    <td className={styles.enrDate}>{dotDate(r.outDate)}</td>
+                    <td className={styles.enrDate}>{dotDate(r.inDate)}</td>
+                    {showReason && <td>{r.reason}</td>}
+                    <td>
+                      {props.manager ? (
+                        <button
+                          type="button"
+                          className={styles.enBtn}
+                          disabled={busy === r.row}
+                          title="눌러서 완료 표시 바꾸기"
+                          onClick={async () => {
+                            setBusy(r.row);
+                            await props.onNeis(r);
+                            setBusy(undefined);
+                          }}
+                        >
+                          {busy === r.row ? '…' : r.neis ? '✅ 완료' : '□ 미처리'}
+                        </button>
+                      ) : r.neis ? (
+                        '✅ ' + r.neis
+                      ) : (
+                        ''
+                      )}
+                    </td>
+                    <td>{r.teacher}</td>
+                    {props.manager && (
+                      <td>
+                        <button type="button" className={styles.enBtn} title="이 줄 고치기" onClick={() => props.onEdit(r)}>
+                          ✏️
+                        </button>
+                      </td>
+                    )}
+                  </tr>
+                ))}
+                {!shown.length && (
+                  <tr>
+                    <td colSpan={colCount} className={styles.muted}>
+                      조건에 맞는 학생이 없습니다.
+                    </td>
+                  </tr>
                 )}
-              </tr>
-            ))}
-            {!shown.length && (
-              <tr>
-                <td colSpan={colCount} className={styles.muted}>
-                  조건에 맞는 학생이 없습니다.
-                </td>
-              </tr>
-            )}
-          </tbody>
-        </table>
-      </div>
+              </tbody>
+            </table>
+          </div>
+        )}
+      </PagedRows>
       {props.manager && <p className={styles.muted}>분홍 줄은 엑셀 기준 필수 항목이 빠진 줄입니다.</p>}
 
       {book.tables.map((t) => (

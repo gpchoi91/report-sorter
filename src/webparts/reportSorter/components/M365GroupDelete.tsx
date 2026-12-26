@@ -326,7 +326,7 @@ export function DeleteGroupTab(p: ITabProps): React.ReactElement {
               setInfo(undefined);
             }}
           />
-          <span style={{ fontSize: 12, color: '#605e5c' }}>결과는 관리 › 실행기 자동 작업의 실행 기록에도 남습니다.</span>
+          <span style={{ fontSize: 12, color: 'var(--rs-muted)' }}>결과는 관리 › 실행기 자동 작업의 실행 기록에도 남습니다.</span>
         </div>
       )}
       {busy && <Spinner size={SpinnerSize.small} label={busy} labelPosition="right" style={{ justifyContent: 'flex-start', marginTop: 8 }} />}

@@ -560,17 +560,23 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
     }
   };
 
-  const goHome = async (): Promise<void> => {
+  /** 위쪽 단추(처음 화면·부서 공간)로 나가도 되는지: 저장하지 않은 것·보내는 중이면 먼저 묻는다 */
+  const leaveOk = async (): Promise<boolean> => {
     if (weeklyDirty.current) {
       const c = await askSaveLeave('주간 업무 계획에 저장하지 않은 내용이 있습니다. 처음 화면으로 나갈까요?', '나가기');
-      if (c === 'cancel' || (c === 'save' && !(weeklySave.current && (await weeklySave.current())))) return;
+      if (c === 'cancel' || (c === 'save' && !(weeklySave.current && (await weeklySave.current())))) return false;
     }
     clearWeeklyDirty();
-    if (deptDirty.current && !(await askLeave('부서 관리에서 저장하지 않은 변경이 있습니다. 저장하지 않고 나갈까요?', '나가기'))) return;
+    if (deptDirty.current && !(await askLeave('부서 관리에서 저장하지 않은 변경이 있습니다. 저장하지 않고 나갈까요?', '나가기'))) return false;
     clearDeptDirty();
     // 봉사활동에 적던 내용(보내는 중이면 끝날 때까지 기다리게)
-    if (!(await askStay(askLeave))) return;
-    choose(undefined);
+    return askStay(askLeave);
+  };
+  const goHome = async (): Promise<void> => {
+    if (await leaveOk()) choose(undefined);
+  };
+  const goDept = async (id: string): Promise<void> => {
+    if (await leaveOk()) choose(`dept:${id}` as Role);
   };
   const myName = data ? shortName(data.me.displayName) : '';
   // 권한 판정(담당자 타일·내 반·맨 위 안내)은 기능 안과 같은 학교 계정 목록으로 한곳에서(services/access.ts)
@@ -837,7 +843,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
           )}
           <nav className={styles.nav}>
             {feature && !only && backDept && backDeptName && (
-              <button type="button" className={styles.navBtn} onClick={() => choose(`dept:${backDept}` as Role)} title={`${backDeptName} 부서 공간으로`}>
+              <button type="button" className={styles.navBtn} onClick={() => goDept(backDept)} title={`${backDeptName} 부서 공간으로`}>
                 ← {backDeptName}
               </button>
             )}
