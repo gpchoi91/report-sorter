@@ -18,6 +18,7 @@ import { useLeaveGuard } from './useLeaveGuard';
 import { reorder, useDragSort } from './DragSort';
 import { IAppConfig, IAppData, IAppSettings, isAdmin, peekSettings, saveSettingsAs } from '../services/config';
 import { Graph, friendlyError } from '../services/graph';
+import { chatFailText, failName } from '../services/limits';
 import { shortName } from '../services/classify';
 import { isoDate, shortStamp } from '../services/dates';
 import { offDayOf } from '../services/holidays';
@@ -213,7 +214,7 @@ function BookTab(p: ITabProps & { admin: boolean }): React.ReactElement {
           setMsg({ ok: false, warn: true, text: `${dayLabel(date)} ${period}교시 예약은 취소했습니다. ${HOMONYM_NOTICE_MSG}. ${b.by} 선생님께 직접 알려 주세요.` });
           return;
         }
-        setMsg({ ok: false, warn: true, text: `${dayLabel(date)} ${period}교시 예약은 취소했습니다. 다만 ${b.by} 선생님께 채팅을 보내지 못했습니다(${friendlyError(e)}). 직접 알려 주세요.` });
+        setMsg({ ok: false, warn: true, text: `${dayLabel(date)} ${period}교시 예약은 취소했습니다. 다만 ${b.by} 선생님께 채팅을 보내지 못했습니다(${chatFailText(e)}). 직접 알려 주세요.` });
       }
     } catch (e) {
       setMsg({ ok: false, text: friendlyError(e) });
@@ -499,7 +500,7 @@ function BookDialog(
           (id) => p.graph.sendOneOnOne(p.data.me.id, id, html)
         );
         const n = sr.ok.length;
-        const failed = sr.failed.map((f) => nameOf(f.item));
+        const failed = sr.failed.map((f) => failName(nameOf(f.item), f.error));
         audit('rooms', '특별실 예약 안내', n);
         notifyShort = failed.length > 0 || sr.skipped.length > 0;
         sent = ` 안내 채팅을 ${n}분께 보냈습니다.${failed.length ? ` (못 보낸 분: ${failed.join(', ')})` : ''}${

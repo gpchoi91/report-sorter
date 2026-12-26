@@ -404,6 +404,45 @@ describe('출결 1회차 점검(2026-12-26)', () => {
     expect(log().map((a) => a.from).sort()).toEqual(['2026-12-21', '2026-12-29']);
   });
 
+  it("R3E-1 '다 받음'인 기록에 한 건을 더하면 새 날은 '다 받음'이 아니다", async () => {
+    put([rec({ got: true, told: 3 })]);
+    await press('출결 기록');
+    await press('고치기');
+    await press('한 건 더 넣기');
+    await got();
+    const l = log();
+    expect(l).toHaveLength(2);
+    expect(l.filter((a) => a.key === 'k1')[0].got).toBe(true);
+    expect(l.filter((a) => a.key !== 'k1')[0]).toMatchObject({ got: false, told: 0 });
+  });
+
+  it("R3I-6 '앞 기록 고치기' 물음에서 취소를 누르거나 Esc로 닫으면 저장도 내려받기도 하지 않는다", async () => {
+    await press('3 노을찬');
+    await type(field('첫날'), '2026-12-21');
+    await type(field('마지막 날'), '2026-12-21');
+    await got();
+    const n = files.length;
+    await type(field('첫날'), DAY);
+    await press('서류만 받기');
+    await until('지금 날짜는 그 기록과 다릅니다');
+    await yes('취소');
+    await closed();
+    await press('서류만 받기');
+    await until('지금 날짜는 그 기록과 다릅니다');
+    act(() => {
+      const e = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true });
+      Object.defineProperty(e, 'which', { value: 27 });
+      Object.defineProperty(e, 'keyCode', { value: 27 });
+      document.querySelector('.ms-Dialog-main button')!.dispatchEvent(e);
+    });
+    await closed();
+    expect(document.querySelector('.ms-Dialog-main')).toBeNull();
+    expect(files).toHaveLength(n);
+    expect(log().map((a) => a.from)).toEqual(['2026-12-21']);
+    // 적던 내용은 그대로 있다
+    expect(field('첫날').value).toBe(DAY);
+  });
+
   it("ATT-3 '다 받음'으로 바꾼 뒤 남아 있던 칸에서 다시 받아도 받음 표시가 남는다", async () => {
     await press('3 노을찬');
     await type(field('첫날'), DAY);

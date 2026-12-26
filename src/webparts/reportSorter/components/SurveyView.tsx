@@ -5,6 +5,7 @@ import { Checkbox, DefaultButton, MessageBar, MessageBarType, PrimaryButton, Spi
 import styles from './ReportSorter.module.scss';
 import { IAppConfig, IAppData } from '../services/config';
 import { Graph, friendlyError } from '../services/graph';
+import { chatFailText, mayHaveArrived, maybeAskText } from '../services/limits';
 import { classKey, currentSchoolYear, sanitizeName, shortName, toClassCode } from '../services/classify';
 import { excelOpenProblem } from '../services/excelSplit';
 import { IPlainSheet, readSheets } from '../services/plainXlsx';
@@ -169,6 +170,8 @@ export function SurveyView(props: IProps): React.ReactElement {
     saveBlob(new Blob([buf], { type: XLSX_TYPE }), `${safeFileName(title || '설문')}_반별 응답 현황.xlsx`);
   };
 
+  /** 응답이 끊겨 담임 선생님이 이미 받았을 수 있는 반 → 그때 보낸 이름(다시 보내기 전에 묻는다) */
+  const unsure = React.useRef<{ [k: string]: string }>({});
   const send = async (): Promise<void> => {
     if (!parse || !title.trim()) return;
     const name = safeTitle;
@@ -178,13 +181,16 @@ export function SurveyView(props: IProps): React.ReactElement {
     }
     const targets = chosen.filter((s) => s.responses.length || s.missing.length || s.check.length || (s.extra || []).length);
     const again = Object.keys(sent).some((k) => sent[k].chat === 'ok');
+    // 지난번에 응답이 끊겨 이미 받았을 수 있는 반(R3G-1)
+    const cut = targets.filter((s) => unsure.current[classKey(s.grade, s.cls)] === name).map((s) => `${s.grade}-${s.cls}`);
     const ok = await confirm(
       (check ? `엑셀에 모인 답 ${check.rows}건${check.last ? `(마지막 답 ${check.last})` : ''}으로 보냅니다.\n` : '') +
         (check && check.behind.length ? `⚠ 팀즈에 냈는데 엑셀에 답이 없는 학생이 ${check.behind.length}명 있습니다.\n` : '') +
       `${targets.length}개 반에 '${name}' 반별 응답 엑셀을 저장하고 담임 선생님께 1:1 채팅으로 알립니다.\n` +
         `• 같은 ${quiz ? '활동명' : '설문 이름'}이면 반 파일을 새 응답으로 바꾸고, 이미 받은 반에도 채팅이 다시 갑니다.` +
-        (again ? '\n• 실패한 반만 다시 보내려면 표에서 그 반만 골라 주세요.' : ''),
-      '저장하고 보내기'
+        (again ? '\n• 실패한 반만 다시 보내려면 표에서 그 반만 골라 주세요.' : '') +
+        (cut.length ? `\n• ⚠ ${maybeAskText(cut, ' 담임 선생님')}` : ''),
+      cut.length ? '그래도 보내기' : '저장하고 보내기'
     );
     if (!ok) return;
     const year = currentSchoolYear();
@@ -243,23 +249,28 @@ export function SurveyView(props: IProps): React.ReactElement {
         r.chat = 'self';
         add(`${label}: 선생님 반이라 채팅은 보내지 않았습니다.`);
       } else {
+        let posting = false;
         try {
           const user = await graph.findUser(hr.teacherEmail, hr.teacherName);
           if (!user) throw new Error('담임 계정을 찾지 못함');
+          posting = true;
           await graph.sendOneOnOne(
             data.me.id,
             user.id,
             surveyChatHtml({ title: name, s, sender: shortName(data.me.displayName), fileUrl: r.fileUrl, folderUrl: r.folderUrl, withMissing, note, quiz: !!quiz, appName: props.appName, appLink: featureLink(props.appLink, 'homeroom') })
           );
           r.chat = 'ok';
+          delete unsure.current[k];
           chats++;
           seen();
           add(`${label}: ${hr.teacherName} 선생님께 채팅 보냄`, 'ok');
         } catch (e) {
           seen(e);
           r.chat = 'fail';
-          r.error = `알림 실패: ${friendlyError(e)}`;
-          add(`${label}: 채팅을 보내지 못했습니다 (${friendlyError(e)})`, 'warn');
+          if (posting && mayHaveArrived(e)) unsure.current[k] = name;
+          const why = posting ? chatFailText(e) : friendlyError(e);
+          r.error = `알림 실패: ${why}`;
+          add(`${label}: 채팅을 보내지 못했습니다 (${why})`, 'warn');
         }
       }
       setSent({ ...out });

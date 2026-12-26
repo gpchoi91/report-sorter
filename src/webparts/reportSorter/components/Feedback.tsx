@@ -2,6 +2,7 @@ import * as React from 'react';
 import { DefaultButton, Dialog, DialogFooter, DialogType, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { Graph, friendlyError } from '../services/graph';
+import { CHAT_CUT_MSG, chatFailText, mayHaveArrived } from '../services/limits';
 import { IAppConfig, IAppData, effectiveAdmins } from '../services/config';
 import { shortName } from '../services/classify';
 
@@ -34,6 +35,8 @@ export function FeedbackButton(props: { graph: Graph; config: IAppConfig; data: 
   const [text, setText] = React.useState('');
   const [busy, setBusy] = React.useState(false);
   const [result, setResult] = React.useState<{ ok: boolean; text: string } | undefined>();
+  /** 이 글을 이미 받은 관리자(일부만 간 뒤 다시 눌러도 받은 분께 또 가지 않게, R3G-1) */
+  const got = React.useRef<{ key: string; ids: string[] }>({ key: '', ids: [] });
 
   const admins = effectiveAdmins(props.config, props.data.settings);
   const toName = admins.map((p) => p.name).join(', ') || '관리자';
@@ -68,7 +71,23 @@ export function FeedbackButton(props: { graph: Graph; config: IAppConfig; data: 
         text: text.trim(),
         when: `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
       });
-      for (const t of targets) await props.graph.sendOneOnOne(props.data.me.id, t.id, html);
+      const key = `${kind}|${text.trim()}`;
+      if (got.current.key !== key) got.current = { key, ids: [] };
+      let bad: unknown;
+      for (const t of targets) {
+        if (got.current.ids.indexOf(t.id) >= 0) continue;
+        try {
+          await props.graph.sendOneOnOne(props.data.me.id, t.id, html);
+          got.current.ids.push(t.id);
+        } catch (e) {
+          // 이미 갔을 수 있는 실패를 먼저 알린다(확인 없이 다시 누르지 않게)
+          if (bad === undefined || mayHaveArrived(e)) bad = e;
+        }
+      }
+      if (bad !== undefined) {
+        setResult({ ok: false, text: mayHaveArrived(bad) ? CHAT_CUT_MSG : `${got.current.ids.length ? '일부 관리자께는 ' : ''}보내지 못했습니다: ${chatFailText(bad)}` });
+        return;
+      }
       setResult({ ok: true, text: `${toName} 선생님께 Teams 채팅으로 보냈습니다. 고맙습니다!` });
     } catch (e) {
       setResult({ ok: false, text: `보내지 못했습니다: ${friendlyError(e)}` });

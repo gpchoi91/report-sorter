@@ -32,6 +32,7 @@ import {
 import { audit } from '../services/audit';
 import { ManagerPicker } from './ManagerPicker';
 import { Graph, friendlyError, isStatus, silentScopes } from '../services/graph';
+import { CHANNEL_CUT_MSG, chatFailText, mayHaveArrived, maybeAskText } from '../services/limits';
 import { shortName } from '../services/classify';
 import { sameStudentName } from '../services/studentName';
 import { enrollNotifyHtml, notifyTargets } from '../services/enrollAccounts';
@@ -832,16 +833,18 @@ function InputTab(
     if (!to.length) return undefined;
     const html = enrollNotifyHtml(x, featureLink(props.appLink, 'm365:enroll'));
     let ok = 0;
+    let cut = false;
     for (const mail of to) {
       try {
         const u = await graph.call<{ id: string }>('GET', `/users/${encodeURIComponent(mail)}?$select=id`);
         await graph.sendOneOnOne(data.me.id, u.id, html);
         ok++;
-      } catch {
+      } catch (e) {
         /* 다음 분께 */
+        cut = cut || mayHaveArrived(e);
       }
     }
-    return ok ? `📨 계정 담당자 ${ok}분께 학생 계정 할 일을 알렸습니다.` : '⚠️ 계정 담당자에게 알림을 보내지 못했습니다(관리센터 처음 화면에는 그대로 뜹니다).';
+    return ok ? `📨 계정 담당자 ${ok}분께 학생 계정 할 일을 알렸습니다.` : cut ? '⚠️ 계정 담당자에게 알림이 갔는지 알 수 없습니다(관리센터 처음 화면에는 그대로 뜹니다).' : '⚠️ 계정 담당자에게 알림을 보내지 못했습니다(관리센터 처음 화면에는 그대로 뜹니다).';
   };
 
   /** 엑셀의 줄을 고치거나(x) 지웠으면(없음) '이번에 기록한 학생'과 처음 화면 할 일도 맞춘다(R2H-1) */
@@ -1012,7 +1015,8 @@ function InputTab(
           ? ' 앱 권한(ChannelMessage.Send)은 있습니다. 이 팀의 구성원인지, 채널이 관리(모더레이션) 중이거나 소유자만 글을 쓸 수 있게 되어 있지 않은지 확인해 주세요.'
           : ` 로그인 토큰에 채널 글쓰기 권한(ChannelMessage.Send)이 없습니다. Entra 앱에 이 위임 권한을 추가하고 관리자 동의를 누른 뒤, 앱을 완전히 닫았다 다시 열어 주세요.${scp.length ? ` (지금 권한: ${scp.join(', ')})` : ''}`;
       }
-      setPostMsg({ type: MessageBarType.error, text: `채널에 올리지 못했습니다.${isStatus(err, 404) ? '' : ` ${friendlyError(err)}`}${hint}` });
+      // 응답만 끊겼으면 이미 올라갔을 수 있다: 채널을 보고 없을 때만 다시(R3G-1)
+      setPostMsg(mayHaveArrived(err) ? { type: MessageBarType.warning, text: CHANNEL_CUT_MSG } : { type: MessageBarType.error, text: `채널에 올리지 못했습니다.${isStatus(err, 404) ? '' : ` ${friendlyError(err)}`}${hint}` });
     }
     setPosting(false);
   };
@@ -1292,14 +1296,24 @@ function EnrollChatNotify(props: IProps & { entries: IEnrollDone[]; chatSent: { 
   };
   const left = (r: IEnrollRecipient): IEnrollRecipient | undefined => unsentOf(r, props.chatSent, whoOf(r));
   const [ask, askEl] = useConfirm();
+  /** 응답이 끊겨 이미 받았을 수 있는 학생 줄(다시 보내기 전에 묻는다, R3G-1). '보냄'과 같은 목록에 '?'를 앞에 붙여 적어, 화면을 옮겼다 와도 남는다 */
+  const maybeKey = (e: IEnrollEntry, mail: string): string => `?${sentKeyOf(e, mail)}`;
+  const isMaybe = (r: IEnrollRecipient): boolean => {
+    const l = left(r);
+    return !!l && l.items.some((x) => props.chatSent[maybeKey(x.entry, whoOf(r))]);
+  };
   const send = async (): Promise<void> => {
     // 같은 이름 선생님께 함께 가는 줄이 있으면 보내기 전에 알린다(C3)
-    const q = enrollSendConfirm(list.filter((r) => !off[k(r)] && !!left(r) && !!resolve(r)));
+    const going = list.filter((r) => !off[k(r)] && !!left(r) && !!resolve(r));
+    const q = enrollSendConfirm(going);
     if (q && !(await ask(q, '보내기'))) return;
+    const unsure = going.filter(isMaybe).map((r) => r.name);
+    if (unsure.length && !(await ask(maybeAskText(unsure), '그래도 보내기'))) return;
     setSending(true);
     setResult(undefined);
     let ok = 0;
     let self = false;
+    let cut = false;
     const failed: string[] = [];
     const nowSent = { ...props.chatSent };
     for (const all of list) {
@@ -1319,14 +1333,18 @@ function EnrollChatNotify(props: IProps & { entries: IEnrollDone[]; chatSent: { 
         ok++;
         r.items.forEach((x) => (nowSent[sentKeyOf(x.entry, t.email)] = true));
       } catch (e) {
-        failed.push(`${r.name}(${friendlyError(e)})`);
+        failed.push(`${r.name}(${chatFailText(e)})`);
+        if (mayHaveArrived(e)) {
+          cut = true;
+          r.items.forEach((x) => (nowSent[maybeKey(x.entry, t.email)] = true));
+        }
       }
     }
     props.setChatSent(nowSent);
     audit('enrollment', '담임·교과 선생님께 알림', ok, `학적변동 ${entries.length}건(${Array.from(new Set(entries.map((e) => e.kind))).join(', ')})`);
     setResult(
       failed.length
-        ? { type: MessageBarType.warning, text: `${ok}분께 보냈습니다. 보내지 못한 분: ${failed.join(', ')}` }
+        ? { type: MessageBarType.warning, text: `${ok}분께 보냈습니다. 보내지 못한 분: ${failed.join(', ')}${cut ? '. 이미 갔을 수 있는 분은 Teams 채팅에서 확인해, 받았으면 체크를 빼고 다시 보내 주세요.' : ''}` }
         : ok
           ? { type: MessageBarType.success, text: `${ok}분께 1:1 채팅으로 보냈습니다.` }
           : { type: MessageBarType.info, text: self ? '보낼 분이 없습니다(받는 분이 본인뿐입니다).' : '보낼 분이 없습니다.' }

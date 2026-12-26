@@ -16,6 +16,7 @@ import { homeroomNotes } from '../services/access';
 import { useSchoolAccounts } from './useSchoolAccounts';
 import { BlockBadge, Segment } from './LookupView';
 import { Graph, friendlyError } from '../services/graph';
+import { chatFailText, mayHaveArrived, maybeAskText } from '../services/limits';
 import { josa } from '../services/roleGuard';
 import { pool } from '../services/circular';
 import { IHomeroom, classKey, shortName, toStudentId } from '../services/classify';
@@ -1617,7 +1618,8 @@ function TeachersTab({ ctx, onChat }: { ctx: IMyClassCtx; onChat: () => void }):
 
 // ---------------------------------------------------------------- 채팅 보내기(선생님·학생)
 
-function ChatTab({ ctx }: { ctx: IMyClassCtx }): React.ReactElement {
+/** 밖으로 내는 것은 동작 시험용(maybeResend 시험) */
+export function ChatTab({ ctx }: { ctx: IMyClassCtx }): React.ReactElement {
   const { data, graph, students, hr } = ctx;
   const [target, setTarget] = React.useState<'teacher' | 'student' | 'direct'>('teacher');
   const [off, setOff] = React.useState<{ [k: string]: boolean }>({});
@@ -1639,7 +1641,12 @@ function ChatTab({ ctx }: { ctx: IMyClassCtx }): React.ReactElement {
   const myMail = (data.me.mail || data.me.userPrincipalName || '').toLowerCase();
   // 이 글로 이미 받은 계정(일부 실패 뒤 다시 누르면 못 받은 분께만)
   const [sentTo, setSentTo] = React.useState<{ [k: string]: boolean }>({});
-  React.useEffect(() => setSentTo({}), [text, hr.grade, hr.cls]);
+  /** 응답이 끊겨 이미 받았을 수 있는 계정(다시 보내기 전에 묻는다, R3G-1) */
+  const [maybeTo, setMaybeTo] = React.useState<{ [k: string]: boolean }>({});
+  React.useEffect(() => {
+    setSentTo({});
+    setMaybeTo({});
+  }, [text, hr.grade, hr.cls]);
   const resolved = tlist.map((t) => ({
     t,
     r: ctx.teachers ? resolveTeacher(t.name, t.email, { teachers: ctx.teachers, hom, names, homerooms: data.homerooms, links, allowShared: true }) : undefined
@@ -1665,13 +1672,23 @@ function ChatTab({ ctx }: { ctx: IMyClassCtx }): React.ReactElement {
   const send = async (): Promise<void> => {
     if (!text.trim() || !count) return;
     const who = target === 'teacher' ? tAccounts.map((t) => t.name) : sList.map((s) => `${s.num} ${s.name}`);
+    const unsure = target === 'teacher' ? tAccounts.filter((t) => maybeTo[`t|${t.id}`]).map((t) => t.name) : sList.filter((s) => maybeTo[`s|${s.id}`]).map((s) => s.name);
     const whoText = `${who.slice(0, 50).join(', ')}${who.length > 50 ? ` 외 ${who.length - 50}명` : ''}`;
-    if (!(await ask(`${target === 'teacher' ? '선생님' : '학생'} ${count}명에게 1:1 채팅을 보냅니다.\n• 받는 분: ${whoText}\n• 한 명씩 따로 보내며, 보낸 뒤에는 되돌릴 수 없습니다.`, '채팅 보내기'))) return;
+    if (!(await ask(`${target === 'teacher' ? '선생님' : '학생'} ${count}명에게 1:1 채팅을 보냅니다.\n• 받는 분: ${whoText}\n• 한 명씩 따로 보내며, 보낸 뒤에는 되돌릴 수 없습니다.${unsure.length ? `\n• ⚠ ${maybeAskText(unsure, target === 'teacher' ? undefined : ' 학생')}` : ''}`, unsure.length ? '그래도 보내기' : '채팅 보내기'))) return;
     setBusy('보내는 중...');
     setResult(undefined);
     const html = chatHtml;
     let ok = 0;
     const failed: string[] = [];
+    let cut = unsure.length > 0;
+    /** 못 보낸 까닭. 메시지를 보내다 끊겼으면 '이미 받았을 수 있음'으로 적어 둔다 */
+    const failText = (k: string, e: unknown, posting: boolean): string => {
+      if (posting && mayHaveArrived(e)) {
+        cut = true;
+        setMaybeTo((cur) => ({ ...cur, [k]: true }));
+      }
+      return posting ? chatFailText(e) : friendlyError(e);
+    };
     if (target === 'teacher') {
       for (const t of tAccounts) {
         setBusy(`보내는 중... (${ok + failed.length + 1}/${count})`);
@@ -1680,20 +1697,22 @@ function ChatTab({ ctx }: { ctx: IMyClassCtx }): React.ReactElement {
           setSentTo((cur) => ({ ...cur, [`t|${t.id}`]: true }));
           ok++;
         } catch (e) {
-          failed.push(`${t.name}(${friendlyError(e)})`);
+          failed.push(`${t.name}(${failText(`t|${t.id}`, e, true)})`);
         }
       }
     } else {
       for (const s of sList) {
         setBusy(`보내는 중... (${ok + failed.length + 1}/${count})`);
+        let posting = false;
         try {
           const u = await graph.findUser(s.email);
           if (!u) throw new Error('계정을 찾지 못함');
+          posting = true;
           await graph.sendOneOnOne(data.me.id, u.id, html);
           setSentTo((cur) => ({ ...cur, [`s|${s.id}`]: true }));
           ok++;
         } catch (e) {
-          failed.push(`${s.name}(${friendlyError(e)})`);
+          failed.push(`${s.name}(${failText(`s|${s.id}`, e, posting)})`);
         }
       }
     }
@@ -1701,7 +1720,7 @@ function ChatTab({ ctx }: { ctx: IMyClassCtx }): React.ReactElement {
     setBusy(undefined);
     setResult(
       failed.length
-        ? { type: MessageBarType.warning, text: `${ok}명께 보냈습니다. 보내지 못한 분: ${failed.join(', ')}. 그대로 다시 누르면 못 받은 분께만 갑니다.` }
+        ? { type: MessageBarType.warning, text: `${ok}명께 보냈습니다. 보내지 못한 분: ${failed.join(', ')}. 그대로 다시 누르면 못 받은 분께만 갑니다.${cut ? ' 이미 갔을 수 있는 분은 Teams 채팅에서 확인해, 받았으면 체크를 빼고 눌러 주세요.' : ''}` }
         : { type: MessageBarType.success, text: `${ok}명께 1:1 채팅으로 보냈습니다.` }
     );
     if (!failed.length) setText('');

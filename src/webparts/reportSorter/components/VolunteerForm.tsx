@@ -2,6 +2,7 @@ import * as React from 'react';
 import { MessageBar, MessageBarType, Spinner, SpinnerSize } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { friendlyError } from '../services/graph';
+import { maybeAskText } from '../services/limits';
 import { audit } from '../services/audit';
 import { IStudent, toStudentId } from '../services/classify';
 import { isoDate } from '../services/dates';
@@ -48,6 +49,13 @@ export interface IVolDone {
 }
 
 const fileNames = (l: File[]): string => l[0].name + (l.length > 1 ? ` 외 ${l.length - 1}개` : '');
+/** 확인서 파일만 보관하지 못했을 때 다시 올리는 곳(활동 상태마다 단추 이름이 다름, R3I-8) */
+const certAgain = (fixed: boolean, own?: string): string =>
+  own
+    ? "우리 반 › 봉사활동에서 그 활동의 '고치기·확인서 올리기'를 눌러 다시 올려 주세요."
+    : fixed
+      ? "'내가 기록한 활동'에서 그 활동의 '반별로 보기'를 누르면 나오는 '고친 확인서 다시 올리기'로 다시 올려 주세요."
+      : "'내가 기록한 활동'에서 그 활동의 '확인서 올려 채우기'로 다시 올려 주세요.";
 /** 채팅은 갔는데 보낸 기록을 못 적은 반 */
 export const unsavedText = (l: string[]): string => `${l.map(clsLabel).join(', ')} 담임 선생님께는 채팅이 갔지만 보낸 기록을 적지 못했습니다. 나중에 ‘알리지 않은 반’으로 보여도 다시 보내지 않으셔도 됩니다.`;
 
@@ -256,6 +264,8 @@ export function VolunteerForm(p: IProps): React.ReactElement {
     if (o.fix && !vol.to) lines.push(`• 종료일자가 비어 있어 하루 활동(${shortDate(vol.from)})으로 적습니다.`);
     warns.forEach((w) => lines.push(`• ${w}`));
     if (targets.length) lines.push(`• 담임 선생님 ${targets.length}개 반에 Teams 채팅을 한 통씩 보냅니다${v.me.classes.length ? '(내가 담임인 반은 빼고)' : ''}.`);
+    const cut = v.store.maybeTold(next.id, targets);
+    if (cut.length) lines.push(`• ⚠ ${maybeAskText(cut.map(clsLabel), ' 담임 선생님')}`);
     if (firm && !own && !o.tell) lines.push('• 담임 선생님께는 알리지 않습니다.');
     if (lines.length && !(await ask(lines.join('\n'), o.fix && !vol.fixedAt ? '확정하기' : '저장하기'))) return;
     const bad: string[] = [];
@@ -272,7 +282,7 @@ export function VolunteerForm(p: IProps): React.ReactElement {
           }
         } catch (e) {
           // 원본을 못 올려도 적은 내용은 저장한다
-          bad.push(`확인서 파일을 보관하지 못했습니다(${friendlyError(e)}). '확인서 올리기'로 다시 올려 주세요.`);
+          bad.push(`확인서 파일을 보관하지 못했습니다(${friendlyError(e)}). ${certAgain(!!next.fixedAt, own)}`);
         }
       }
       setBusy('저장하는 중...');

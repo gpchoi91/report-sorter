@@ -1,5 +1,6 @@
 import { IHomonymLink, homonymEmail, knownMailOf } from './names';
 import { Graph, IDriveItem, friendlyError, getAllPages, inWorkbookSession, isStatus } from './graph';
+import { chatFailText, mayHaveArrived } from './limits';
 import { classFolderPath } from './classFolder';
 import {
   IHomeroom,
@@ -356,6 +357,8 @@ export interface IClassResult {
   uploaded: number;
   students: string[];
   notified: boolean | 'self';
+  /** 담임 알림의 응답이 끊겨 이미 갔을 수 있음(다시 보내기 전에 묻는다, R3G-1) */
+  notifyMaybe?: boolean;
   errors: string[];
   /** 학번 → 저장된 파일 이름('새로 낸 것 확인'에서 고쳐 내기 전 파일을 찾을 때) */
   files?: { [id: string]: string[] };
@@ -542,6 +545,7 @@ export async function notifyTeachers(
         continue;
       }
     }
+    let posting = false;
     try {
       const user = await o.graph.findUser(mail, hr.teacherEmail || !mail ? hr.teacherName : undefined);
       if (!user) throw new Error('담임 계정을 찾지 못함');
@@ -561,12 +565,20 @@ export async function notifyTeachers(
         note: o.note,
         appLink: o.appLink
       });
+      posting = true;
       await o.graph.sendOneOnOne(o.me.id, user.id, html);
-      list.forEach((x) => (x.r.notified = true));
+      list.forEach((x) => {
+        x.r.notified = true;
+        x.r.notifyMaybe = undefined;
+      });
       o.onLog(`${label}: ${hr.teacherName} 선생님께 채팅 알림 보냄`, 'ok');
     } catch (e) {
-      list.forEach((x) => x.r.errors.push(`알림 실패: ${friendlyError(e)}`));
-      o.onLog(`${label}: 채팅 알림 실패 (${friendlyError(e)})`, 'warn');
+      const why = posting ? chatFailText(e) : friendlyError(e);
+      list.forEach((x) => {
+        x.r.errors.push(`알림 실패: ${why}`);
+        if (posting && mayHaveArrived(e)) x.r.notifyMaybe = true;
+      });
+      o.onLog(`${label}: 채팅 알림 실패 (${why})`, 'warn');
     }
   }
 }

@@ -175,6 +175,9 @@ export function RemindLog(p: IRemindLogProps): React.ReactElement {
     };
   }, [own, date, p.refreshKey, p.matchKey]);
   React.useEffect(load, [load]);
+  /** 취소·다시 보내기가 끝난 뒤에는 지금 고른 날짜로 읽는다(누른 때의 날짜가 아니라, R3G-3) */
+  const loadRef = React.useRef(load);
+  loadRef.current = load;
 
   /** 이 화면이 남긴 잡힌 줄은 mine 표시(R17C-2: '다른 화면이 바꾸는 중'이 아닌 '확인 필요') */
   const ownIds = p.ownClaims || [];
@@ -272,7 +275,7 @@ export function RemindLog(p: IRemindLogProps): React.ReactElement {
       });
     } finally {
       setBusy(false);
-      load();
+      loadRef.current();
     }
   };
 
@@ -337,7 +340,7 @@ export function RemindLog(p: IRemindLogProps): React.ReactElement {
       setMsg({ ok: false, text: `${total}건 중 ${done}건만 다시 예약하고 멈췄습니다(${friendlyError(e)}). 목록을 다시 읽었으니 남은 것을 확인해 주세요.` });
     } finally {
       setBusy(false);
-      load();
+      loadRef.current();
     }
   };
 
@@ -385,8 +388,8 @@ export function RemindLog(p: IRemindLogProps): React.ReactElement {
         </MessageBar>
       )}
       <div className={styles.ccSummary} style={{ alignItems: 'flex-end' }}>
-        <TextField label={p.dateLabel || '알림 날'} type="date" value={date} onChange={(_, v) => setDate(v || '')} styles={{ root: { width: 170 } }} />
-        <DefaultButton text="🔄 새로 고침" onClick={load} />
+        <TextField label={p.dateLabel || '알림 날'} type="date" value={date} disabled={busy} onChange={(_, v) => setDate(v || '')} styles={{ root: { width: 170 } }} />
+        <DefaultButton text="🔄 새로 고침" disabled={busy} onClick={load} />
         {p.canEdit && (
           <>
             <DefaultButton

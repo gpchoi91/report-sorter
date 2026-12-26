@@ -199,7 +199,8 @@ export function MyClassAttend({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
   const addOne = (): void => {
     const late = a.what === '지각' && !l.some((x) => x.what === '조퇴' && x.from === a.from);
     const from = late ? a.from : nextDay(l.reduce((d, x) => (x.to > d ? x.to : d), a.to));
-    const n: IAttend = { ...a, key: '', at: '', told: 0, from, to: from, days: 1, periods: [], what: late ? '조퇴' : a.what, p: late ? Math.min(5, maxP) : a.p };
+    // 안내·받음 표시는 새로 더한 건에 이어 쓰지 않는다(R3E-1: 받은 적 없는 날이 '다 받음'이 되지 않게)
+    const n: IAttend = { ...a, key: '', at: '', told: 0, got: false, from, to: from, days: 1, periods: [], what: late ? '조퇴' : a.what, p: late ? Math.min(5, maxP) : a.p };
     fill(l.concat(n), own);
     setAt(l.length);
   };
@@ -261,12 +262,15 @@ export function MyClassAttend({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
     }
     // 학생을 바꿨으면 앞 학생 기록은 두고 새 기록으로. 같은 학생이라도 받은 뒤 날짜가 아예 달라졌으면 고치는 것인지 묻는다
     let fresh = other;
+    let stop = false;
     if (base && base.saved && !base.edit && !other && !fit.some((q) => base.list.some((b) => q.from <= b.to && b.from <= q.to)))
       fresh = !(await ask(
         `${a.name} 학생은 앞에서 ${base.list.map(oneLine).join(', ')} 기록을 남겼습니다. 지금 날짜는 그 기록과 다릅니다.\n• 다른 날 출결이면 '새 기록으로 남기기'를 눌러 주세요.\n• 앞에서 날짜를 잘못 넣은 것이면 '앞 기록 고치기'를 눌러 주세요.`,
         '앞 기록 고치기',
-        { cancelText: '새 기록으로 남기기', safe: true }
+        { cancelText: '새 기록으로 남기기', safe: true, onDismiss: () => (stop = true) }
       ));
+    // 묻는 창을 취소나 Esc로 닫으면 저장도 내려받기도 하지 않는다(R3I-6)
+    if (stop) return;
     const x: IAttend[] = fit.map((q) => ({ ...q, ...(fresh ? { key: '', at: '', got: false, told: 0, group: undefined } : {}) })).map((q) => ({ ...q, key: q.key || newAttendKey(), at: q.at || today, reason: q.reason.trim(), proofText: q.proofText.trim(), howText: q.howText.trim() }));
     // 여러 건이면 한 서류로 묶는다. 고치다 한 건만 남아도 묶음을 이어 써야 뺀 건이 기록에서 빠진다
     const group = x.reduce((g, q) => g || q.group || '', '') || (x.length > 1 ? x[0].key : '');

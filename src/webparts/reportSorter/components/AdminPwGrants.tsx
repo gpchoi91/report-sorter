@@ -2,6 +2,7 @@ import * as React from 'react';
 import { Checkbox, DefaultButton, MessageBar, MessageBarType, SearchBox, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { Graph, friendlyError } from '../services/graph';
+import { failName } from '../services/limits';
 import { DEFAULT_CONFIG, IAppConfig, IAppData, effectiveAdmins, featureState } from '../services/config';
 import { shortName } from '../services/classify';
 import { isTestEnv } from '../services/env';
@@ -186,8 +187,8 @@ export function AdminPwGrants(props: IProps): React.ReactElement {
           const u = await graph.findUser(t.email, undefined);
           if (!u) throw new Error('없음');
           await graph.sendOneOnOne(data.me.id, u.id, noticeChat({ by: me, what, g, now: nowSec(), changed: change, appLink: props.appLink }));
-        } catch {
-          miss.push(t.name);
+        } catch (e) {
+          miss.push(failName(t.name, e));
         }
       }
       return { ...r, text: `${r.text} ${miss.length ? `다만 ${miss.join(', ')} 선생님께는 채팅으로 알리지 못했습니다.` : 'Teams 채팅으로도 알렸습니다.'}` };

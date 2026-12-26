@@ -1,5 +1,6 @@
 import { Graph } from './graph';
 import { IPerson } from './config';
+import { failName } from './limits';
 
 function esc(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -38,8 +39,8 @@ export async function notifyNewManagers(
       ].join('');
       await graph.sendOneOnOne(me.id, u.id, html);
       sent++;
-    } catch {
-      failed.push(p.name);
+    } catch (e) {
+      failed.push(failName(p.name, e));
     }
   }
   return { sent, failed };

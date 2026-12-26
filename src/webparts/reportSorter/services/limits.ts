@@ -54,3 +54,19 @@ export function chatFailText(e: unknown, stage: 'chat' | 'send' = 'send'): strin
   if (st === 403) return '보낼 권한이 없습니다';
   return friendlyError(e);
 }
+
+/** 못 보낸 분 이름. 응답만 끊겨 이미 갔을 수 있으면 그 말을 붙인다(R3G-1: 다시 보내거나 직접 알리기 전에 확인하시게) */
+export function failName(name: string, e: unknown): string {
+  return mayHaveArrived(e) ? `${name}(${chatFailText(e)})` : name;
+}
+
+/** 채널에 올리다 응답만 끊겼을 때(이미 올라갔을 수 있음) */
+export const CHANNEL_CUT_MSG = '응답이 끊겨 채널에 올라갔는지 알 수 없습니다. 채널에 글이 보이는지 확인한 뒤, 없을 때만 다시 올려 주세요.';
+
+/** 1:1 채팅 한 통을 보내다 응답만 끊겼을 때(이미 갔을 수 있음) */
+export const CHAT_CUT_MSG = '응답이 끊겨 갔는지 알 수 없습니다. Teams 채팅에서 확인한 뒤, 없을 때만 다시 보내 주세요.';
+
+/** 이미 받았을 수 있는 분께 다시 보내기 전에 묻는 글(회람·채팅 보내기와 같은 말). who는 이름 뒤에 붙는 말 */
+export function maybeAskText(names: string[], who: string = ' 선생님'): string {
+  return `${names.join(', ')}${who}은 지난번에 응답이 끊겨 이미 받았을 수 있습니다. Teams 채팅에서 확인한 뒤, 받지 못한 것이 맞으면 보내 주세요(두 번 갈 수 있음).`;
+}

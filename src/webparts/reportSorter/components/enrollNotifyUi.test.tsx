@@ -44,11 +44,17 @@ import { EnrollmentView } from './EnrollmentView';
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const chats: { to: string; html: string }[] = [];
+/** 다음 한 통은 간 뒤 답만 끊긴다 */
+let cutOnce = false;
 const graph = {
   canAskScopes: false,
   call: async () => Promise.reject(Object.assign(new Error('없음'), { status: 404 })),
   sendOneOnOne: async (_me: string, to: string, html: string) => {
     chats.push({ to, html });
+    if (cutOnce) {
+      cutOnce = false;
+      throw Object.assign(new Error('Gateway Timeout'), { status: 504 });
+    }
   }
 } as unknown as Graph;
 const config = DEFAULT_CONFIG;
@@ -148,4 +154,19 @@ it('1:1로 보낸 뒤 학생을 더 기록하면 새 학생 안내만 간다(R2H
   expect(chats[1].to).toBe('t3');
   expect(chats[1].html).toContain('나루이');
   expect(chats[1].html).not.toContain('가람이');
+});
+
+it('응답이 끊겨 이미 갔을 수 있는 분은 화면을 옮겼다 와도 물은 뒤에만 다시 간다(R3G-1)', async () => {
+  await record('10307', '가람이');
+  cutOnce = true;
+  await sendChat();
+  expect(chats).toHaveLength(1);
+  expect(document.body.textContent).toContain('담삼이(응답이 끊겼습니다. 이미 갔을 수 있습니다)');
+  await click('현황', '[role=tab]');
+  await click('입력', '[role=tab]');
+  await sendChat();
+  expect(chats).toHaveLength(1);
+  expect(document.body.textContent).toContain('담삼이 선생님은 지난번에 응답이 끊겨 이미 받았을 수 있습니다');
+  await confirmIfAsked('그래도 보내기');
+  expect(chats).toHaveLength(2);
 });

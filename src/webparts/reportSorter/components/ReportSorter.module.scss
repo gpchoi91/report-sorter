@@ -2996,7 +2996,8 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
 @media (max-width: 860px) {
   .seatA { order: 1; }
   .seatMapBox { order: 2; margin-bottom: 12px; }
-  .seatPair { order: 3; }
+  // 교실 그림보다 아래에 있어, 화면 아래쪽에 붙여 자리를 고르자마자 보이게(R3I-5)
+  .seatPair { order: 3; position: sticky; bottom: 12px; z-index: 5; box-shadow: 0 6px 24px rgba(0, 0, 0, .28); }
   .seatB { order: 4; }
   .seatC { order: 5; }
 }

@@ -2,6 +2,7 @@ import * as React from 'react';
 import { Link, MessageBar, MessageBarType, Spinner, SpinnerSize } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { friendlyError } from '../services/graph';
+import { CHAT_CUT_MSG, chatFailText, mayHaveArrived } from '../services/limits';
 import { audit } from '../services/audit';
 import { saveBlob, safeFileName } from '../services/download';
 import { IStudent, classKey, shortName } from '../services/classify';
@@ -597,7 +598,7 @@ function Differ({ vol, v, cls }: { vol: IVol; v: IVolCtx; cls: string }): React.
       setOpen(false);
       setText('');
     } catch (e) {
-      setMsg({ ok: false, t: `보내지 못했습니다. ${friendlyError(e)}` });
+      setMsg({ ok: false, t: mayHaveArrived(e) ? CHAT_CUT_MSG : `보내지 못했습니다. ${chatFailText(e)}` });
     } finally {
       setBusy(false);
     }

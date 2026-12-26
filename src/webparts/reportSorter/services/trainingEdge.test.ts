@@ -498,6 +498,27 @@ describe('표와 예약 독촉 걸기', () => {
     expect(r.ok).toBe(1);
   });
 
+  it('T43-1 예전에 걸어 둔 날은, 걸린 목록을 못 읽으면 더 걸지 않고 못 건 것으로 센다(같은 날 두 번 가지 않게, R3G)', async () => {
+    const rem: IRem = { added: [], have: [{ id: '1', trainingId: 'tr1', email: 'b@x.kr', notifyDate: '2026-12-21', sent: false }] };
+    const c = ctxOf({ rem }) as unknown as { reminders: { itemsOn: () => Promise<IRem['have']> } };
+    let down = 2;
+    c.reminders.itemsOn = async () => {
+      if (down-- > 0) throw err(429);
+      return rem.have;
+    };
+    const t = T({ end: '2026-12-24', remindDates: ['2026-12-21'] });
+    const who = [{ name: '나', email: 'b@x.kr' }];
+    // 새로 더한 날(12-23)은 걸고, 예전에 걸어 둔 날만 미룬다
+    expect(await armReminders(c as never, t, who, ['2026-12-21', '2026-12-23'])).toEqual({ ok: 1, failed: 1 });
+    expect(rem.added).toEqual([{ email: 'b@x.kr', date: '2026-12-23' }]);
+    // 한 번만 실패했으면 다시 읽어 그대로 가린다
+    down = 1;
+    expect(await armReminders(c as never, t, who, ['2026-12-21'])).toEqual({ ok: 0, failed: 0 });
+    // 예전 독촉을 다 지운 뒤(old 없음)면 그대로 건다
+    down = 2;
+    expect(await armReminders(c as never, t, who, ['2026-12-21'], undefined, [])).toEqual({ ok: 1, failed: 0 });
+  });
+
   it('T44 쓰기: 마감한 연수·지지난 학년도는 막고, 지난 학년도는 받는다(3월 초 늦은 제출)', () => {
     const y = currentSchoolYear();
     expect(writable({ year: y } as never, T({ year: y, closed: true }))).toBe(false);
@@ -871,6 +892,20 @@ describe('예약 알림 목록', () => {
     const { g, r } = mk();
     expect(await r.clear('tr1', [])).toBe(0);
     expect(g.calls).toBe(0);
+  });
+
+  it('T77-1 한 줄이라도 못 지우면(429 등) 나머지는 지우고 오류를 낸다: 부른 화면이 독촉이 갈 수 있다고 알리게(R3G-2)', async () => {
+    const { g, r } = mk();
+    await r.add({ trainingId: 'tr1', email: 'a@x.kr', date: '2026-12-18', html: '', sender: '', name: '' });
+    await r.add({ trainingId: 'tr1', email: 'b@x.kr', date: '2026-12-18', html: '', sender: '', name: '' });
+    const real = g.call.bind(g);
+    g.call = (async (m: string, p: string) => {
+      if (m === 'DELETE' && g.items.length === 2 && p.indexOf(`/items/${g.items[0].id}`) > 0) throw err(429);
+      return real(m, p);
+    }) as typeof g.call;
+    await expect(r.clear('tr1', ['2026-12-18'])).rejects.toMatchObject({ status: 429 });
+    expect(g.items).toHaveLength(1);
+    expect(await r.clear('tr1', ['2026-12-18'])).toBe(1);
   });
 
   it('T78 그사이 흐름이 보냈거나 지워서 404면 지운 것으로 센다', async () => {
