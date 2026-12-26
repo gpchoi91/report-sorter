@@ -265,6 +265,8 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
   const [nameFormat, setNameFormat] = React.useState<NameFormat>('name');
   const [groupPick, setGroupPick] = React.useState<{ [k: string]: string }>({});
   const [manual, setManual] = React.useState<{ [id: string]: string }>({});
+  /** 직접 고른 것 가운데 그대로 바꾸기를 끝낸 것(떠날 때 다시 묻지 않게) */
+  const [manualDone, setManualDone] = React.useState<{ [id: string]: string }>({});
   const [createUnmatched, setCreateUnmatched] = React.useState(false);
   /** 지금 학생 계정 명단 받기 상태 */
   const [list, setList] = React.useState<{ busy?: string; err?: string; msg?: string }>({});
@@ -295,7 +297,8 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
   const [trialDone, setTrialDone] = React.useState(false);
   const [skipTrial, setSkipTrial] = React.useState(false);
   const [progress, setProgress] = React.useState<{ done: number; total: number; text: string } | undefined>();
-  useLeaveGuard(!!progress || busy === RECHECKING);
+  // 못 찾은 학생마다 직접 고른 계정이 있으면(아직 바꾸지 않음) 떠나기 전에 묻는다
+  useLeaveGuard(!!progress || busy === RECHECKING ? 'busy' : Object.keys(manual).some((id) => !!manual[id] && manual[id] !== manualDone[id]) && 'dirty');
   const [run, setRun] = React.useState<ISaRun | undefined>();
   const [runPlan, setRunPlan] = React.useState<ISaPlan | undefined>();
   const [history, setHistory] = React.useState<ISaHistory | undefined>();
@@ -399,6 +402,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
       const movedIssue = issues.find((i) => i.level === 'warn' && /전출·자퇴·휴학/.test(i.text));
       setFile({ name: f.name, part: !!named && /일부/.test(named.name), list: r.list, moved: (movedIssue && movedIssue.rows) || [], warns: issues.filter((i) => i.level === 'warn').map(rowText) });
       setManual({});
+      setManualDone({});
     } catch (e) {
       setReadErr([`${f.name}: 읽지 못했습니다(${friendlyError(e)}). 암호가 걸린 파일이면 암호를 풀고 올려 주세요.`]);
     } finally {
@@ -605,6 +609,10 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
       setRun(r);
       setRunPlan(p);
       if (trial) setTrialDone(r.status === 'done' || !!r.test);
+      const bad = r.items.filter((x) => x.status === 'failed').map((x) => x.label.split(' ')[0]);
+      const used: { [id: string]: string } = { ...manualDone };
+      p.students.forEach((x) => manual[x.id] && bad.indexOf(x.id) < 0 && (used[x.id] = manual[x.id]));
+      setManualDone(used);
       audit('admin', `학생 계정 바꾸기${trial ? '(한 명 먼저)' : ''}${test ? '(시험)' : ''}`, r.items.filter((x) => x.status === 'done').length, r.status);
       setHistory(await loadHistory());
       // 끝난 뒤 다시 읽어 미리 보기를 새로(남은 것만 보이게)

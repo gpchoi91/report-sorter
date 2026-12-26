@@ -300,7 +300,7 @@ export function AdminPhotos(props: { graph: Graph; data: IAppData }): React.Reac
     });
 
   /** 새 학년도에 옮긴 사진을 지우거나 다른 학생에게 옮길 때: '아직 옮기지 못한 사진'으로 다시 뜨지 않게 적어 둔다(짝 목록에 없는 학생이면 아무것도 안 함) */
-  const noCarry = (s: PhotoStudent): Promise<unknown> => decideCarry(graph, driveId, year!, [toStudentId(s)], false);
+  const noCarry = (s: PhotoStudent): Promise<unknown> => decideCarry(graph, driveId, year!, [toStudentId(s)], false, ok);
 
   const remove = async (s: PhotoStudent, item: IPhotoItem): Promise<void> => {
     if (!(await ask(`${who(s)} 사진을 지웁니다.\n• 지운 사진은 SharePoint 휴지통에서 되살릴 수 있습니다.`, '이 사진 지우기', { safe: true }))) return;
@@ -328,14 +328,14 @@ export function AdminPhotos(props: { graph: Graph; data: IAppData }): React.Reac
 
   const copyCarry = (pairs: ICarryPair[], decided?: string[]): Promise<void> =>
     act('지난 사진을 새 학번으로 옮기는 중…', async () => {
-      if (decided) await decideCarry(graph, driveId, year!, decided, true);
+      if (decided) await decideCarry(graph, driveId, year!, decided, true, ok);
       const r = await copyPhotos(graph, driveId, year!, pairs, carry!.old, (n) => setBusy(`지난 사진을 새 학번으로 옮기는 중…(${n}/${pairs.length})`));
       audit('admin', '학생 사진 새 학번으로 옮김', r.ok);
       return r.failed ? { ok: false, text: `사진 ${r.ok}장을 옮겼습니다. ${r.failed}장은 옮기지 못했으니 다시 눌러 주세요.` } : { ok: true, text: `사진 ${r.ok}장을 새 학번으로 옮겼습니다.` };
     });
   const notSame = (p: ICarryPair): Promise<void> =>
     act('적는 중…', async () => {
-      await decideCarry(graph, driveId, year!, [p.b], false);
+      await decideCarry(graph, driveId, year!, [p.b], false, ok);
       return { ok: true, text: `${p.b} ${p.bn} 학생은 지난 사진을 옮기지 않습니다. 새 사진을 올려 주세요.` };
     });
 

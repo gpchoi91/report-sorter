@@ -20,6 +20,7 @@ import { clubMemberBook, readClubs, textWorkbook } from '../services/myClassStor
 import { studentClubRoster } from '../services/clubRoster';
 import { toStudentId } from '../services/classify';
 import { historyOf, nyTiming } from '../services/newYearApply';
+import { carryState, loadCarry } from '../services/photoCarry';
 import { loadPhotoItems, mapPhotos, photoFor, photoYearOf, rosterCheckOf } from '../services/studentPhotos';
 import { NewYearTab } from './AdminNewYear';
 
@@ -475,6 +476,35 @@ describe('바꾸는 중 연결이 끊김 → 같은 파일 다시(R3B-2)', () =>
     expect(buttons(APPLY)).toHaveLength(1);
   });
 
+  it("다시 한 바꾸기가 쓰기 전에 멈춰도 '바꾸기 전으로 되돌리기'가 남고, 그 뒤 다시 하거나 되돌려도 맞음(R4A-1)", async () => {
+    at('2027-02-25');
+    await open();
+    await upload(S27, S26);
+    await apply(cutAtEnroll);
+    await open();
+    await upload(S27, S26);
+    // 보관본을 만든 뒤 새 학년도 동아리 대기 읽기만 잠깐 실패
+    const real = drive.fetch;
+    let backup = false;
+    const t = await apply(() => {
+      (global as any).fetch = (u: string, i: any) => {
+        const url = decodeURIComponent(u);
+        if (/\/보관\//.test(url) && i && i.method === 'PUT') backup = true;
+        return backup && /worksheets\/학생\/usedRange/.test(url) ? Promise.reject(new TypeError('끊김')) : real(u, i);
+      };
+    });
+    (global as any).fetch = real;
+    expect(t).toContain('아무것도 바꾸지 않음');
+    await open();
+    expect(shown()).toContain('시작한 바꾸기가 끝나지 않았습니다');
+    expect(buttons('바꾸기 전으로 되돌리기')).toHaveLength(1);
+    await upload(S27, S26);
+    expect(await apply()).toContain('재학생 사진 16장을 새 학번으로 옮겼습니다.');
+    expect(await wrong(S27, none)).toEqual([]);
+    await undo();
+    expect(await wrong(S26, clubIn26)).toEqual([]);
+  });
+
   it('새 창에서 되돌린 뒤 그대로 다시 올려도 같음', async () => {
     at('2027-02-25');
     await open();
@@ -513,5 +543,28 @@ describe('번호가 바뀐 확정 명단(R3B-1·5)', () => {
     if (/파일을 다시 읽었으니/.test(t)) t = await apply();
     expect(t).toContain('재학생 사진 4장을 새 학번으로 옮겼습니다.');
     expect(await wrong(FINAL, (p) => (p === some.p ? '합창부' : ''))).toEqual([]);
+  });
+
+  it('확인할 학생을 아직 확인하지 않고 번호가 바뀐 확정 명단을 올려도 확인 목록에 새 번호로 남음(R4A-2)', async () => {
+    at('2027-02-25');
+    await open();
+    // 지난 학번을 모두 비운 임시 명단: 이름과 학년으로만 찾음
+    await upload(S27, { year: 0, rows: [] });
+    expect(await apply()).toContain('학생 16명은 이름과 학년으로만 찾아');
+    await open();
+    await upload(FINAL, S27);
+    await until(() => /같은 학생인지 확인할 학생\s*4명/.test(shown()), '미리 보기 글');
+    expect(await apply()).toContain('학생 4명은 이름과 학년으로만 찾아');
+    const ask = async (): Promise<string[]> => {
+      await open();
+      const f = (await loadCarry(graph, 'D', 2027))!;
+      const l = async (y: number): Promise<ReturnType<typeof mapPhotos>> => mapPhotos(await loadPhotoItems(graph, 'D', y));
+      return carryState(f.pairs, await l(2026), await l(2027), rosterCheckOf(data.students)).ask.map((p) => `${textOf(drive.find('root', `${PHOTOS}/2026/${p.a}_${p.an}.jpg`)!.buf)} ${p.b}`).sort();
+    };
+    const old = (s: ISchool): string[] => s.rows.filter((r) => idIn(S26, r.p)).map((r) => `${r.p} ${r.id}`).sort();
+    expect(await ask()).toEqual(old(FINAL));
+    // 확정 명단을 되돌리면 임시 명단 번호로 그대로
+    await undo();
+    expect(await ask()).toEqual(old(S27));
   });
 });

@@ -832,6 +832,12 @@ export interface IImportResult {
   lost?: number;
 }
 
+/** 번호만 바뀐 같은 학생(예전 줄 → 새 줄) */
+interface IMovedStudent {
+  from: IStudentDetail;
+  to: IStudentDetail;
+}
+
 const normName = (s: string): string => (s || '').replace(/\s/g, '');
 
 /**
@@ -842,11 +848,11 @@ const normName = (s: string): string => (s || '').replace(/\s/g, '');
 export function mergePrevious(
   list: IStudentDetail[],
   prev: { students: IStudentDetail[]; counsels: ICounsel[] } | undefined
-): { students: IStudentDetail[]; counsels: ICounsel[]; dropped: number; renamed: number; lost?: number } {
+): { students: IStudentDetail[]; counsels: ICounsel[]; dropped: number; renamed: number; lost?: number; moved?: IMovedStudent[] } {
   if (!prev) return { students: list, counsels: [], dropped: 0, renamed: 0 };
   const count = (l: IStudentDetail[], name: string): number => l.filter((x) => normName(x.name) === normName(name)).length;
   /** 번호가 바뀐 학생: 예전 줄 → 새 줄(담임이 명단 상태를 정한 줄은 그대로 남기므로 뺀다) */
-  const moved: { from: IStudentDetail; to: IStudentDetail }[] = [];
+  const moved: IMovedStudent[] = [];
   list.forEach((s) => {
     if (!normName(s.name) || count(list, s.name) !== 1 || count(prev.students, s.name) !== 1) return;
     const p = prev.students.find((x) => normName(x.name) === normName(s.name)) as IStudentDetail;
@@ -871,12 +877,33 @@ export function mergePrevious(
   const dropped = prev.students.filter((p) => !p.mark && !movedFrom(p) && !list.some((s) => s.id === p.id)).length;
   const renamed = prev.students.filter((p) => !movedFrom(p) && list.some((s) => s.id === p.id && normName(s.name) !== normName(p.name))).length;
   const lost = prev.students.filter((p) => !p.mark && !movedFrom(p) && !inNew(p) && !!(p.note || p.extra)).length;
-  return { students, counsels, dropped, renamed, lost };
+  return { students, counsels, dropped, renamed, lost, moved };
+}
+
+/** 출결 기록 시트 이름(attend.ts의 ATTEND_SHEET와 같음. 이 파일은 편의 기능 API도 쓰므로 출결 코드를 불러오지 않는다) */
+const ATTEND_SHEET = '출결';
+/** 번호가 바뀐 학생: '출결' 시트에서 예전 학번·이름이 모두 같은 줄의 학번만 새 번호로 고친다(상담 기록과 같게, R4E-3) */
+function moveAttendRows(sheets: ISheetRows[], moved: IMovedStudent[]): ISheetRows[] {
+  if (!moved.length) return sheets;
+  return sheets.map((x) => {
+    const head = x.name === ATTEND_SHEET ? x.rows.filter((r) => r.some((v) => String(v || '').trim()))[0] : undefined;
+    const col = (h: string): number => (head || []).map((v) => String(v || '').trim()).indexOf(h);
+    const id = col('학번');
+    const name = col('이름');
+    if (id < 0 || name < 0) return x;
+    return {
+      ...x,
+      rows: x.rows.map((r) => {
+        const mv = moved.filter((m) => m.from.id === String(r[id] || '').trim() && normName(m.from.name) === normName(String(r[name] || '')))[0];
+        return mv ? r.map((v, i) => (i === id ? mv.to.id : v)) : r;
+      })
+    };
+  });
 }
 
 /**
  * 관리자: 전체 학생 상세 → 반 파일로 나눠 저장한다(파일 권한은 관리자가 화면을 열 때 classFileLock이 담임·관리자로 맞춤).
- * 반마다 예전 파일의 상담 기록과 담임이 적은 전화·비고·명단 상태를 이어받는다(학번·이름이 같고 새 칸이 비었을 때만).
+ * 반마다 예전 파일의 상담·출결 기록과 담임이 적은 전화·비고·명단 상태를 이어받는다(학번·이름이 같고 새 칸이 비었을 때만).
  * 예전 파일을 읽지 못하면(일시 오류) 상담 기록을 지우지 않게 그 반은 건너뛴다.
  */
 export async function importDetails(o: {
@@ -912,7 +939,7 @@ export async function importDetails(o: {
     const m = mergePrevious(c.list, prev.state === 'ok' ? prev : undefined);
     try {
       // 읽은 판일 때만 덮어씀: 그사이 담임이 상담 기록을 저장했으면 지우지 않게 실패로 알림. 다른 시트는 그대로 둔다
-      await saveDetail(graph, loc, year, c.grade, c.cls, m.students, m.counsels, prev.state === 'ok' ? prev.item : undefined, prev.state === 'ok' ? { others: prev.others } : undefined);
+      await saveDetail(graph, loc, year, c.grade, c.cls, m.students, m.counsels, prev.state === 'ok' ? prev.item : undefined, prev.state === 'ok' ? { others: moveAttendRows(prev.others || [], m.moved || []) } : undefined);
     } catch (e) {
       out.push({ grade: c.grade, cls: c.cls, count: c.list.length, ok: false, error: friendlyError(e) });
       continue;

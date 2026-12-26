@@ -99,6 +99,7 @@ import {
   carryFrom,
   changedSince,
   staleUnfinished,
+  unfinished,
   downloadRef,
   fileRef,
   historyOf,
@@ -109,7 +110,7 @@ import {
   withHistory
 } from '../services/newYearApply';
 import { loadPhotoIndex, photoYearOf } from '../services/studentPhotos';
-import { ICarryPair, IPhotoMoves, carryUnsure, carryWithNote, loadCarry, oldPhotoOf, planCarry } from '../services/photoCarry';
+import { ICarryPair, IPhotoMoves, carryUnsure, carryWithNote, loadCarry, oldPhotoOf, planCarry, waitingPairs } from '../services/photoCarry';
 import { ExternalFluentLink } from './ExternalLink';
 
 /** 바꾸기 확인 창의 동아리 칸 수. column = 동아리 편성만 지금 '학생' 시트 동아리 칸에, withRoster = 학생 명단과 함께 */
@@ -710,15 +711,17 @@ export function NewYearTab(props: IProps): React.ReactElement {
       .then((index) => {
         if (!live) return;
         const have = oldPhotoOf(index);
-        const mine = plan.pairs.filter((x) => !!have(x));
-        const unsure = plan.unsure.filter((x) => !!have(x)).length;
+        // 앞 바꾸기에서 아직 확인하거나 옮기지 않은 학생(지난 학년도 사진)도 함께 센다
+        const withPhoto = (l: ICarryPair[]): ICarryPair[] => l.filter((x) => !!have(x)).concat(waitingPairs(l.filter((x) => !have(x)), lastPairs));
+        const mine = withPhoto(plan.pairs);
+        const unsure = withPhoto(plan.unsure).length;
         if (mine.length || unsure) setPhotoCount({ go: mine.filter((x) => !x.ask).length, ask: mine.filter((x) => !!x.ask).length, unsure });
       })
       .catch(() => undefined);
     return () => {
       live = false;
     };
-  }, [graph, data.rosterDriveId, plan.pairs, plan.unsure, photoFrom, photoOk]);
+  }, [graph, data.rosterDriveId, plan.pairs, plan.unsure, photoFrom, photoOk, lastPairs]);
 
   // 바꾼 뒤 다시 읽을 때 나와야 할 수(앱과 같은 방법으로 센다)
   const expect = React.useMemo(() => {
@@ -790,8 +793,7 @@ export function NewYearTab(props: IProps): React.ReactElement {
   const history = historyOf(data.settings);
   const last = rollbackTarget(history);
   const me0 = shortName(data.me.displayName);
-  const interrupted =
-    history[0] && history[0].status === 'running' && !history[0].rolledBackAt && !history[0].backups.every((b) => b.rolledBackAt) ? history[0] : undefined;
+  const interrupted = unfinished(history);
   const runningOther = othersRunning(history, me0);
   const routed = routeSheets(plan.sheets);
   /** 동아리 칸에 쓰면 학생 통합 자료도 바꾸고 보관해 둔다(되돌리기 대상) */

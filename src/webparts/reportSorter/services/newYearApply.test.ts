@@ -1167,6 +1167,30 @@ describe('새 학년도 4회차: 끝나지 않은 기록', () => {
   const rec = (x: Partial<INyHistory>): INyHistory => ({ at: '2027-03-01T09:00:00Z', by: '나', year: 2027, parts: [], status: 'running', backups: [{ ...B }], ...x });
   const now = Date.parse('2027-03-01T12:00:00Z');
 
+  it('이어받은 실행이 쓰기 전에 멈추면 앞 보관본으로 되돌리기·다시 하기가 그대로 남는다(R4A-1)', async () => {
+    const f = fake(sheetHr2(), { files: { old: new ArrayBuffer(3) } });
+    const save = async (): Promise<void> => {
+      throw new Error('설정 저장 실패');
+    };
+    const r = await run(f, planHr(ROWS2, 2), { carry: rec({ backups: [{ ...B }, { ...SB }] }), save });
+    expect(r.ok).toBe(false);
+    expect(f.calls.some((c) => /^(PATCH|REPLACE)/.test(c))).toBe(false);
+    expect(rollbackTarget([r.history!])).toBe(r.history);
+    expect(carryFrom([r.history!])).toBe(r.history);
+    expect(r.history!.backups.map((b) => b.id)).toEqual(['old', 'olds']);
+  });
+
+  it('이어받은 파일 가운데 이번에 되돌리지 않은 것이 있으면 끝나지 않은 기록으로 남고, 모두 되돌렸으면 바뀐 것 없음이다(R4A-1)', async () => {
+    const files = (): { [id: string]: ArrayBuffer } => ({ old: new ArrayBuffer(3) });
+    // 학생 통합 자료만 다시 올려 쓰다 실패·복구: 선생님 통합 자료는 앞 바꾸기에서 반쯤 바뀐 채
+    const half = await run(fake(sheetHr2(), { files: files() }), planHr(ROWS2, 9), { carry: rec({ backups: [{ ...B }, { ...SB }] }) });
+    expect([half.ok, half.restored]).toEqual([false, true]);
+    expect(rollbackTarget([half.history!])!.backups.map((b) => b.id)).toEqual(['old', 'olds']);
+    const all = await run(fake(sheetHr2(), { files: files() }), planHr(ROWS2, 9), { carry: rec({}) });
+    expect([all.ok, all.restored]).toEqual([false, true]);
+    expect(rollbackTarget([all.history!])).toBeUndefined();
+  });
+
   it('실패했는데 자동 복구를 못 한 기록도 이어받는다', () => {
     const h = rec({ status: 'failed', restored: false });
     expect(carryFrom([h], now)).toBe(h);

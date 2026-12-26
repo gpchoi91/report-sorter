@@ -1030,13 +1030,18 @@ export async function applyPlan(
     const isChanged = e instanceof NyChangedError;
     const touched = restores.some((r) => r.touched);
     const restored = touched ? await restoreTouched() : true;
+    // 끝나지 않은 앞 바꾸기를 이어받았으면 앞에서 반쯤 바뀐 파일까지 이번에 모두 되돌린 때만 '바뀐 것 없음'이다.
+    // 쓰기 전에 멈췄으면 앞 보관본을 그대로 남겨 다시 하기·되돌리기가 이어지게 한다(R4A-1)
+    const half = (history.carriedAt && carry && carry.backups.filter((b) => !b.rolledBackAt)) || [];
+    if (half.length && !touched) backups.splice(0, backups.length, ...carry!.backups.map((b) => ({ ...b })));
+    const clean = restored && half.every((b) => restores.some((r) => r.touched && r.ref.id === b.target.id));
     return {
       ok: false,
       done,
       warnings,
       restored: touched && restored,
       // 쓰기 전에 멈췄으면 restored(바뀐 것 없음)로 남겨 되돌리기 대상에서 빠지게 한다
-      history: backups.length ? { ...history, parts: [], status: 'failed', restored } : undefined,
+      history: backups.length ? { ...history, parts: [], status: 'failed', restored: clean } : undefined,
       error: isChanged ? `${(e as Error).message} 파일을 다시 읽었으니 미리 보기를 확인한 뒤 다시 바꿔 주세요.` : `바꾸지 못했습니다: ${friendlyError(e)}`
     };
   }

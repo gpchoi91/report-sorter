@@ -615,4 +615,46 @@ describe('새 학년도에 옮기기', () => {
     expect(pairs).toHaveLength(2);
     expect(carryUnsure(TEMP, fixed, pairs)).toEqual([]);
   });
+
+  it('확인 전·옮기지 못한 학생의 번호가 또 바뀌면 짝 목록에 새 번호로 이어 적고, 확인 결과는 지금 그 번호를 쓰는 학생에게만 적는다(R4A-2)', async () => {
+    const d = drive();
+    d.put(`${O}/10305_강하늘.jpg`, new Uint8Array([3]).buffer);
+    d.folders.push(N);
+    const last: ICarryFile = {
+      v: 1,
+      from: 2026,
+      to: 2027,
+      at: 'x',
+      pairs: [
+        { a: '10401', an: '한여름', b: '20205', bn: '한여름', ask: true },
+        { a: '10402', an: '윤겨울', b: '20206', bn: '윤겨울', ask: true },
+        { a: '10305', an: '강하늘', b: '20207', bn: '강하늘' }
+      ]
+    };
+    d.put(`${N}/${CARRY_FILE}`, new TextEncoder().encode(JSON.stringify(last)).buffer as ArrayBuffer);
+    // 한여름·윤겨울은 번호를 서로 바꾸고, 앞에서 옮기지 못한 강하늘은 8번으로
+    const pairs = [
+      { a: '20205', an: '한여름', b: '20206', bn: '한여름' },
+      { a: '20206', an: '윤겨울', b: '20205', bn: '윤겨울' },
+      { a: '20207', an: '강하늘', b: '20208', bn: '강하늘' }
+    ];
+    expect(await carryPhotos(d.graph(), 'D', 2027, 2027, pairs)).toEqual({ ok: 1, failed: 0, ask: 2 });
+    expect(new Uint8Array(d.files[`${N}/20208_강하늘.jpg`].data)[0]).toBe(3);
+    const now = rosterCheckOf([st(2, 2, 6, '한여름'), st(2, 2, 5, '윤겨울'), st(2, 2, 8, '강하늘')]);
+    const state = async (check: typeof now): Promise<string[][]> => {
+      const s = carryState((await loadCarry(d.graph(), 'D', 2027))!.pairs, mapPhotos(itemsOf(d, O)), mapPhotos(itemsOf(d, N)), check);
+      return [s.todo, s.ask].map((l) => l.map((p) => `${p.a} ${p.b} ${p.bn}`));
+    };
+    expect(await state(now)).toEqual([[], ['10401 20206 한여름', '10402 20205 윤겨울']]);
+    await decideCarry(d.graph(), 'D', 2027, ['20206'], true, now);
+    expect(await state(now)).toEqual([['10401 20206 한여름'], ['10402 20205 윤겨울']]);
+    // 되돌리면 앞 번호 줄이 그대로(윤겨울 20206은 여전히 확인 전)
+    const before = rosterCheckOf([st(2, 2, 5, '한여름'), st(2, 2, 6, '윤겨울'), st(2, 2, 7, '강하늘')]);
+    expect((await state(before))[1]).toEqual(['10401 20205 한여름', '10402 20206 윤겨울']);
+    // 다시 올려도 줄이 겹치지 않고 확인한 결과가 남는다
+    const n = (await loadCarry(d.graph(), 'D', 2027))!.pairs.length;
+    expect(await carryPhotos(d.graph(), 'D', 2027, 2027, pairs)).toEqual({ ok: 2, failed: 0, ask: 1 });
+    expect((await loadCarry(d.graph(), 'D', 2027))!.pairs).toHaveLength(n);
+    expect(new Uint8Array(d.files[`${N}/20206_한여름.jpg`].data)[0]).toBe(1);
+  });
 });

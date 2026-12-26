@@ -105,6 +105,19 @@ export function carryState(pairs: ICarryPair[], old: PhotoIndex, now: PhotoIndex
   return st;
 }
 
+/**
+ * 같은 학년도 명단을 다시 올려 번호가 또 바뀐 학생(pairs: 지금 학번 → 새 학번) 가운데, 짝 목록(last)에서 아직 확인하거나 옮기지 않은 학생:
+ * 지난 학년도 학번 → 이번 새 학번으로 이은 짝(확인이 필요한 표시는 그대로). 이어 두지 않으면 확인 목록에서 말없이 빠진다(R4A-2)
+ */
+export function waitingPairs(pairs: ICarryPair[], last: ICarryPair[] | undefined): ICarryPair[] {
+  const out: ICarryPair[] = [];
+  pairs.forEach((q) => {
+    const p = (last || []).filter((x) => x.b === q.a && !x.no && sameStudentName({ name: x.bn, formalName: x.af }, q.an))[0];
+    if (p) out.push({ ...p, b: q.b, bn: q.bn });
+  });
+  return out;
+}
+
 const locOf = (driveId: string, year: number): { driveId: string; path: string } => ({ driveId, path: photoYearPath(year) });
 
 const carryOf = (f: ICarryFile | undefined, year: number): ICarryFile | undefined => (f && f.to === year && Number(f.from) > 0 && Array.isArray(f.pairs) ? f : undefined);
@@ -114,16 +127,20 @@ export async function loadCarry(graph: Graph, driveId: string, year: number): Pr
   return carryOf(await readJson<ICarryFile>(graph, locOf(driveId, year), CARRY_FILE), year);
 }
 
-/** 확인 결과 적기: 다시 읽어 그 학생만 고친다(다른 관리자가 함께 확인해도 덮지 않게) */
-export async function decideCarry(graph: Graph, driveId: string, year: number, ids: string[], same: boolean): Promise<ICarryFile | undefined> {
+/**
+ * 확인 결과 적기: 다시 읽어 그 학생만 고친다(다른 관리자가 함께 확인해도 덮지 않게).
+ * ok: 지금 명단. 번호가 바뀌기 전에 그 학번을 쓰던 다른 학생의 짝은 고치지 않는다
+ */
+export async function decideCarry(graph: Graph, driveId: string, year: number, ids: string[], same: boolean, ok?: RosterCheck): Promise<ICarryFile | undefined> {
+  const hit = (p: ICarryPair): boolean => ids.indexOf(p.b) >= 0 && (!ok || ok(p.b, p.bn));
   const saved = await updateJson<ICarryFile>(graph, locOf(driveId, year), CARRY_FILE, (cur) => {
     const f = carryOf(cur, year);
     // 그 학생의 짝이 없으면 쓰지 않는다(사진 지우기·옮기기에서도 부르므로)
-    if (!f || !f.pairs.some((p) => ids.indexOf(p.b) >= 0)) return undefined;
+    if (!f || !f.pairs.some(hit)) return undefined;
     return {
       ...f,
       pairs: f.pairs.map((p) => {
-        if (ids.indexOf(p.b) < 0) return p;
+        if (!hit(p)) return p;
           if (!same) return { ...p, no: true };
           const next: ICarryPair = { ...p };
           delete next.ask;
@@ -172,13 +189,14 @@ export interface ICarryResult {
  * 새 학년도 바꾸기가 끝난 바로 뒤: 짝 목록을 남기고 확인이 필요 없는 학생 사진을 옮긴다.
  * 지난 학년도 사진이 한 장도 없으면(사진을 쓰지 않는 학교) 아무것도 하지 않고 undefined.
  * from과 to가 같으면(같은 학년도 명단을 다시 올려 번호가 바뀜) 같은 폴더에 새 학번 이름으로 복사한다.
- * 앞 파일은 남겨 바꾸기를 되돌려도 사진이 보이고, 지난 학년도 짝 목록(CARRY_FILE)은 건드리지 않는다
+ * 앞 파일은 남겨 바꾸기를 되돌려도 사진이 보인다. 아직 확인하거나 옮기지 않은 학생은 짝 목록(CARRY_FILE)에 새 학번으로 이어 적는다
  */
 export async function carryPhotos(graph: Graph, driveId: string, from: number, to: number, pairs: ICarryPair[], onStep?: (text: string) => void): Promise<ICarryResult | undefined> {
   const old = mapPhotos(await loadPhotoItems(graph, driveId, from));
   const have = oldPhotoOf(old);
   const mine = pairs.filter((p) => !!have(p));
-  if (!mine.length) return undefined;
+  const more = from === to ? await carryWaiting(graph, driveId, to, pairs.filter((p) => !have(p)), onStep) : undefined;
+  if (!mine.length) return more;
   if (from !== to) {
     await photoYearFolder(graph, driveId, to);
     await writeJson(graph, locOf(driveId, to), CARRY_FILE, { v: 1, from, to, at: new Date().toISOString(), pairs: mine } as ICarryFile);
@@ -187,6 +205,31 @@ export async function carryPhotos(graph: Graph, driveId: string, from: number, t
   const now: IPhotoListItem[] = (await loadPhotoItems(graph, driveId, to)).filter((x) => from !== to || !photoIdOf(x.name));
   const st = carryState(mine, old, mapPhotos(now), rosterCheckOf(mine.map((p): PhotoStudent => ({ ...refOf(p.b), name: p.bn }))));
   const r = await copyPhotos(graph, driveId, to, st.todo, old, (n) => onStep && onStep(`학생 사진을 새 학번으로 옮기는 중…(${n}/${st.todo.length})`));
+  return { ok: r.ok + st.done + (more ? more.ok : 0), failed: r.failed + (more ? more.failed : 0), ask: st.ask.length + (more ? more.ask : 0) };
+}
+
+const samePair = (x: ICarryPair, y: ICarryPair): boolean => x.a === y.a && x.b === y.b && sameStudentName({ name: x.bn }, y.bn);
+
+/**
+ * 번호가 또 바뀐 학생 가운데 앞 바꾸기에서 아직 확인하거나 옮기지 않은 학생: 짝 목록에 새 학번 줄을 더하고(앞 줄은 남겨 되돌려도 맞게),
+ * 확인이 필요 없는 학생은 지난 학년도 사진을 바로 옮긴다
+ */
+async function carryWaiting(graph: Graph, driveId: string, year: number, pairs: ICarryPair[], onStep?: (text: string) => void): Promise<ICarryResult | undefined> {
+  if (!pairs.length) return undefined;
+  let next: ICarryPair[] = [];
+  const saved = await updateJson<ICarryFile>(graph, locOf(driveId, year), CARRY_FILE, (cur) => {
+    const f = carryOf(cur, year);
+    next = waitingPairs(pairs, f && f.pairs);
+    // 되돌린 뒤 다시 올려 이미 이어 적은 줄은 그때 확인한 결과를 그대로 둔다(그 뒤 앞 줄에서 확인했으면 확인한 것으로)
+    const add = f ? next.filter((n) => !f.pairs.some((x) => samePair(x, n) && (!x.ask || !!n.ask))) : [];
+    return f && add.length ? { ...f, pairs: f.pairs.filter((x) => !add.some((n) => samePair(x, n))).concat(add) } : undefined;
+  });
+  const f = carryOf(saved, year);
+  if (!f || !next.length) return undefined;
+  const lines = f.pairs.filter((x) => next.some((n) => samePair(x, n)));
+  const old = mapPhotos(await loadPhotoItems(graph, driveId, f.from));
+  const st = carryState(lines, old, mapPhotos((await loadPhotoItems(graph, driveId, year)).filter((x) => !photoIdOf(x.name))), rosterCheckOf(lines.map((p): PhotoStudent => ({ ...refOf(p.b), name: p.bn }))));
+  const r = await copyPhotos(graph, driveId, year, st.todo, old, (n) => onStep && onStep(`학생 사진을 새 학번으로 옮기는 중…(${n}/${st.todo.length})`));
   return { ok: r.ok + st.done, failed: r.failed, ask: st.ask.length };
 }
 

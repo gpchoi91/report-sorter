@@ -166,8 +166,8 @@ export function NewStudentBox(p: ITabProps): React.ReactElement {
   const savedPw = pwInfo ? pwInfo.password : '';
 
   const list = rows.filter(filled);
-  // 적던 학생이 있으면 떠나기 전에 묻는다
-  useLeaveGuard(!results.length && (list.length > 0 || !!paste.trim()) && 'dirty');
+  // 적던 학생이 있으면 떠나기 전에 묻는다(만든 줄은 저절로 비워지므로 남은 줄은 아직 안 만든 것)
+  useLeaveGuard((list.length > 0 || !!paste.trim()) && 'dirty');
   const autoLocal = (r: IStudentRow): string => (prefix ? `${prefix}_${r.id.trim()}` : r.id.trim());
   const local = (r: IStudentRow): string => (r.local.trim() ? r.local.trim().toLowerCase().replace(/@.*$/, '') : autoLocal(r).toLowerCase());
   const autoName = (r: IStudentRow): string => displayNameOf(nameFormat, r.id.trim(), studentNameParts(r).full);
@@ -239,12 +239,20 @@ export function NewStudentBox(p: ITabProps): React.ReactElement {
       todo.forEach((r) => (byGroup[groupOf(r).id] = (byGroup[groupOf(r).id] || []).concat([r])));
       const out: ICApplyResult[] = [];
       let done = 0;
+      /** 뒤 반에서 멈춘 까닭(앞 반은 이미 만들었으므로 결과·비밀번호·메일 그룹·동아리는 그대로 이어서 한다) */
+      let stopped: unknown;
       for (const gid of Object.keys(byGroup)) {
         const part = byGroup[gid];
         const base = done;
-        const r = await createCenterUsers(p.deps((d) => setProgress({ done: base + d, total: todo.length })), part.map(asNew), opts(gid), { groups: data.groupMap, skus: data.skus });
-        done += part.length;
-        out.push(r);
+        try {
+          const r = await createCenterUsers(p.deps((d) => setProgress({ done: base + d, total: todo.length })), part.map(asNew), opts(gid), { groups: data.groupMap, skus: data.skus });
+          done += part.length;
+          out.push(r);
+        } catch (e) {
+          if (!out.length) throw e;
+          stopped = e;
+          break;
+        }
       }
       // 학교 대표 비밀번호는 창에 다시 보이지 않는다(모두가 아는 값)
       const shown = out.map((r) => ({ ...r, passwords: pwMode === 'same' ? [] : r.passwords }));
@@ -253,6 +261,7 @@ export function NewStudentBox(p: ITabProps): React.ReactElement {
       if (pws.length) setPwShow(pws);
       const madeUpn = out.reduce((a, r) => a.concat(r.run.rows.filter((x) => x.steps.length && (x.steps[0].result === 'ok' || x.steps[0].result === 'simulated')).map((x) => x.upn.toLowerCase())), [] as string[]);
       const made = todo.filter((r) => madeUpn.indexOf(`${local(r).toLowerCase()}@${domain.toLowerCase()}`) >= 0);
+      if (stopped) setNote(`학생 ${todo.length}명 가운데 ${made.length}명은 만들었고, 나머지는 만들지 못해 표에 남겨 두었습니다. 다시 눌러 주세요. ${friendlyError(stopped)}`);
       // 메일 그룹(반 메일 그룹·더 넣을 메일 그룹): 만든 계정을 실행기로 넣는다
       const mailExtra = grpNow.filter(isMailId).map((id) => data.groupMap[id]);
       const after: IMailAfterItem[] = made
