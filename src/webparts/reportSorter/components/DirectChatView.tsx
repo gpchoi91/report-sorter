@@ -33,6 +33,7 @@ import { safeChatHtml } from './safeHtml';
 import { BlockedLink } from './BlockedLink';
 import { audit } from '../services/audit';
 import { ExternalFluentLink, ExternalLink, useExternalOpener } from './ExternalLink';
+import { useStayGate } from './useLeaveGuard';
 
 interface IProps {
   graph: Graph;
@@ -146,6 +147,12 @@ export function DirectChatView(props: IProps): React.ReactElement {
   /** 선생님마다 쓰던 글·첨부(다른 선생님을 골랐다 돌아와도 남게, M-34) */
   const drafts = React.useRef<{ [userId: string]: { html: string; files: File[]; pasted: IChatImage[] } }>({});
   const [restoreHtml, setRestoreHtml] = React.useState('');
+  /** 지금 고른 선생님(보내는 사이 '← 목록'이나 다른 선생님을 눌렀는지) */
+  const curSel = React.useRef<string>();
+  /** 보내는 사이 다른 화면으로 옮긴 뒤 못 보낸 까닭: 그 선생님을 다시 고르면 보인다 */
+  const failNotes = React.useRef<{ [userId: string]: string }>({});
+  // 이 화면을 떠나면 쓰던 글이 사라지므로 묻는다
+  useStayGate('direct', step ? 'busy' : (sel && (hasText || files.length || pasted.length)) || Object.keys(drafts.current).length ? 'dirty' : undefined);
   const addImages = (list: File[]): void => {
     Promise.all(list.map((f, i) => prepareImage(f, pasted.length + i + 1)))
       .then((x) => setPasted((cur) => cur.concat(x)))
@@ -428,6 +435,7 @@ export function DirectChatView(props: IProps): React.ReactElement {
     setStep('보내는 중...');
     setSendErr(undefined);
     const cid = chatId;
+    const to = sel;
     const sentFiles = files;
     const sentPasted = pasted;
     let posting = false;
@@ -439,21 +447,33 @@ export function DirectChatView(props: IProps): React.ReactElement {
       if (quote) await dc.replyQuote(chatId, quote, html, att, importance, pasted);
       else sentAs = await dc.send(chatId, html, att, importance, pasted);
       audit('chat', '1:1 대화 보냄', 1, sel.name);
-      setQuote(undefined);
-      // 보낸 것만 비운다(보내는 사이 대화가 바뀌었거나 더 쓴 글은 남긴다)
-      if (curChat.current === cid) {
+      // 보낸 것만 비운다(보내는 사이 다른 선생님을 골랐거나 더 쓴 글은 남긴다)
+      if (curSel.current === to.id) {
+        setQuote(undefined);
         if (editor.current && editor.current.getHtml() === html) editor.current.clear();
         setFiles((x) => x.filter((f) => sentFiles.indexOf(f) < 0));
         setPasted((x) => x.filter((im) => sentPasted.indexOf(im) < 0));
+        setImportance('normal');
+        if (importance === 'urgent' && sentAs !== 'urgent') setSendErr('긴급으로는 보낼 수 없어 중요 메시지로 보냈습니다.');
       }
-      setImportance('normal');
-      if (importance === 'urgent' && sentAs !== 'urgent') setSendErr('긴급으로는 보낼 수 없어 중요 메시지로 보냈습니다.');
+      // 보내는 사이 '← 목록'이나 다른 선생님을 눌렀으면 그분 몫으로 둔 글에서도 보낸 것을 뺀다(다시 열어 또 보내지 않게)
+      const d = drafts.current[to.id];
+      if (d) {
+        const left = { html: d.html === html ? '' : d.html, files: d.files.filter((f) => sentFiles.indexOf(f) < 0), pasted: d.pasted.filter((im) => sentPasted.indexOf(im) < 0) };
+        if (left.html || left.files.length || left.pasted.length) drafts.current[to.id] = left;
+        else delete drafts.current[to.id];
+      }
     } catch (e) {
-      setSendErr(
+      const why =
         posting && mayHaveArrived(e)
           ? '응답이 끊겨 갔는지 알 수 없습니다. 대화에 메시지가 보이는지 확인한 뒤, 없을 때만 다시 보내 주세요.'
-          : `보내지 못했습니다: ${friendlyError(e)}`
-      );
+          : `보내지 못했습니다: ${friendlyError(e)}`;
+      if (curSel.current === to.id) setSendErr(why);
+      else {
+        // 다른 선생님 화면에 보이지 않게, 보낸 분 화면에 남겨 두고 짧게 알린다
+        failNotes.current[to.id] = why;
+        say(`⚠️ ${toWhom(to.name)} 보낸 메시지가 가지 않았을 수 있습니다. 그 대화를 다시 열어 확인해 주세요.`);
+      }
       setStep(undefined);
       setSending(false);
       return;
@@ -464,7 +484,7 @@ export function DirectChatView(props: IProps): React.ReactElement {
       const r = await dc.messages(cid);
       if (curChat.current === cid) setMsgs((m) => mergeMsgs(m, r.items));
     } catch {
-      setSendErr('보냈습니다. 다만 대화를 새로 읽지 못했습니다. 잠시 뒤 저절로 다시 읽습니다.');
+      if (curSel.current === to.id) setSendErr('보냈습니다. 다만 대화를 새로 읽지 못했습니다. 잠시 뒤 저절로 다시 읽습니다.');
     } finally {
       setStep(undefined);
       setSending(false);
@@ -509,7 +529,7 @@ export function DirectChatView(props: IProps): React.ReactElement {
       if (tooBig) throw new Error(tooBig);
       att = await dc.attach(files, who.email, onStep);
     }
-    const run = async (needMsg: boolean): Promise<INotifyResult> => {
+    const run = async (needMsg: boolean, wasMaybe: boolean = false): Promise<INotifyResult> => {
       try {
         if (needMsg) {
           onStep('메시지 보내는 중...');
@@ -525,7 +545,8 @@ export function DirectChatView(props: IProps): React.ReactElement {
       } catch (e) {
         await refresh().catch(() => undefined);
         const left = needMsg;
-        return { ok: 0, fail: [`${who.name}(${chatFailText(e)})`], maybe: mayHaveArrived(e) ? [who.name] : [], retry: () => run(left) };
+        const unsure = wasMaybe || mayHaveArrived(e);
+        return { ok: 0, fail: [`${who.name}(${chatFailText(e)})`], maybe: unsure ? [who.name] : [], retry: () => run(left, unsure) };
       }
     };
     return run(withMessage && !!(html || att.length || imgs.length));
@@ -729,14 +750,17 @@ export function DirectChatView(props: IProps): React.ReactElement {
     delete drafts.current[t.id];
     // 편집기가 이미 있으면 바로 바꾸고, 새로 그려지면 처음 내용으로
     setRestoreHtml(d ? d.html : '');
+    setHasText(!!(d && d.html));
     if (editor.current) editor.current.setHtml(d ? d.html : '');
     setImportance('normal');
     setFiles(d ? d.files : []);
     setPasted(d ? d.pasted : []);
-    setSendErr(undefined);
+    setSendErr(failNotes.current[t.id]);
+    delete failNotes.current[t.id];
     setQuote(undefined);
     setMenuFor(undefined);
     setActFor(undefined);
+    curSel.current = t.id;
     setSel(t);
     // 고른 선생님의 안 읽음 표시는 바로 지운다(Teams의 읽음 상태는 바뀌지 않음)
     setRecents((r) => r && r.map((x) => (x.userId === t.id ? { ...x, unread: false } : x)));
@@ -848,6 +872,7 @@ export function DirectChatView(props: IProps): React.ReactElement {
             <div className={styles.dmHead}>
               <button type="button" className={`${styles.pillBtn} ${styles.dmBack}`} onClick={() => {
                 keepDraft();
+                curSel.current = undefined;
                 setSel(undefined);
               }}>
                 ← 목록

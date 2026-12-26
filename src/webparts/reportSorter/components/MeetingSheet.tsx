@@ -13,6 +13,7 @@ import { DAYS, IScheduleGrid } from '../services/schedule';
 import { myRow, slotsOn } from '../services/today';
 import { appTeacherNames, homonymLinks, resolveMyName } from '../services/names';
 import { audit } from '../services/audit';
+import { mayHaveArrived } from '../services/limits';
 import { useLeaveWarning } from './useLeaveWarning';
 import {
   Avail,
@@ -239,7 +240,12 @@ export function MeetingSheet(props: IProps): React.ReactElement {
         attendees.map((t) => ({ name: t.displayName || t.name, email: t.email }))
       );
     } catch (e) {
-      setErr(calendarErr(e));
+      // 응답만 끊겼으면 일정·초대는 이미 갔을 수 있다: 그대로 다시 누르면 두 번 생긴다
+      setErr(
+        mayHaveArrived(e)
+          ? '응답이 끊겨 모임이 이미 만들어졌을 수 있습니다(초대도 갔을 수 있음). Outlook 일정에서 확인한 뒤, 없을 때만 다시 눌러 주세요.'
+          : calendarErr(e)
+      );
       setPhase('edit');
       setStep('');
       return;

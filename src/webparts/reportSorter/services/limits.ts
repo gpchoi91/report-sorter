@@ -33,14 +33,14 @@ export function longestName(names: string[]): string {
 }
 
 /**
- * 서버가 처리한 뒤 응답만 끊겼을 수 있는 실패인지(504·502·연결 끊김).
+ * 서버가 처리한 뒤 응답만 끊겼을 수 있는 실패인지(504·502·연결 끊김, 받던 응답이 잘림).
  * 이런 실패는 실제로는 메시지가 갔을 수 있어, 다시 보내면 두 번 갈 수 있다.
  */
 export function mayHaveArrived(e: unknown): boolean {
   const err = e as { status?: number; code?: string; message?: string };
   if (!err) return false;
   if (err.status === 502 || err.status === 504 || err.status === 0 || err.code === 'network') return true;
-  return /Failed to fetch|NetworkError|Load failed/i.test(err.message || '');
+  return /Failed to fetch|Network ?Error|network connection was lost|Load failed|Unexpected end of (JSON|input)/i.test(err.message || '');
 }
 
 /**

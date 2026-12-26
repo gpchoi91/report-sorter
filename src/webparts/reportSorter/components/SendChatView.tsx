@@ -41,6 +41,7 @@ import { INotifyResult, MeetingSheet } from './MeetingSheet';
 import { PollSheet } from './PollSheet';
 import { PollView } from './PollView';
 import { IChatImage, prepareImage } from '../services/chatImage';
+import { askStay, stayWhy, useStayGate } from './useLeaveGuard';
 
 interface IProps {
   data: IAppData;
@@ -122,6 +123,8 @@ export function SendChatView(props: IProps): React.ReactElement {
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);
   }, [phase]);
+  // 앱의 다른 화면으로 옮길 때 묻기(이 화면 안의 탭은 오가도 남는다)
+  useStayGate('chatBulk', phase === 'sending' ? 'busy' : phase === 'edit' && (html || files.length || images.length) ? 'dirty' : undefined);
   const [stepText, setStepText] = React.useState('');
   const [sendErr, setSendErr] = React.useState<string | undefined>();
   const uploaded = React.useRef<{ key: string; att: IChatAttachment[] } | undefined>();
@@ -168,12 +171,22 @@ export function SendChatView(props: IProps): React.ReactElement {
   }, [graph, data.me, props.config.teacherGroupMail, data.settings.teacherSource]);
   React.useEffect(load, [load]);
 
+  /** 회람 쓰기·1:1 대화는 탭을 떠나면 적던 것이 사라지므로 먼저 묻는다(보내는 중이면 기다리게) */
+  const leaveMode = async (go: () => void): Promise<void> => {
+    const why = stayWhy(mode);
+    if (!why) go();
+    else if (why === 'busy') await ask('보내는 중입니다. 다 보낼 때까지 잠시 기다려 주세요.', '확인', { cancelText: '닫기' });
+    else if (await askStay(ask, mode)) go();
+  };
+
   // 회람 확인 탭은 선생님 목록 읽기와 따로(회람 화면이 스스로 읽음)
   const tabs = (
     <FeaturePivot
       feature="chat"
       selected={mode}
-      onSelect={(k) => setMode(k as Mode)}
+      onSelect={(k) => {
+        if (k !== mode) leaveMode(() => setMode(k as Mode)).catch(() => undefined);
+      }}
       show={show}
       icons={{ bulk: 'Group', direct: 'Chat', circular: 'Megaphone', poll: 'PollResults' }}
       headersOnly
@@ -194,6 +207,7 @@ export function SendChatView(props: IProps): React.ReactElement {
             <CircularView data={data} graph={graph} config={props.config} appName={props.appName || ''} appLink={props.appLink} openId={circOpen.current} embedded />
           </>
         )}
+        {confirmEl}
       </div>
     );
 
@@ -308,6 +322,10 @@ export function SendChatView(props: IProps): React.ReactElement {
     );
     if (!ok) return;
     stopRef.current = false;
+    /** 다시 보내기 전 상태: 다시 보내지 못했을 때 이미 받은 분·'이미 받았을 수 있음' 표시를 잃지 않게 */
+    const before = status;
+    const wasMaybe = (id: string): boolean => !!(before[id] && before[id].maybe);
+    const again = Object.keys(before).length > 0;
     setPhase('sending');
     setSendErr(undefined);
     setStatus((s) => {
@@ -319,9 +337,20 @@ export function SendChatView(props: IProps): React.ReactElement {
     try {
       att = await prepareFiles(targets);
     } catch (e) {
-      setSendErr(`파일을 올리지 못해 보내지 않았습니다: ${friendlyError(e)}`);
-      setPhase('edit');
-      setStatus({});
+      setSendErr(`${again ? '파일을 공유하지 못해 다시 보내지 않았습니다' : '파일을 올리지 못해 보내지 않았습니다'}: ${friendlyError(e)}`);
+      // 올려 둔 파일이 OneDrive에서 지워졌으면 다음에는 새로 올린다
+      if (isStatus(e, 404)) uploaded.current = undefined;
+      // 이번에 보내려던 분만 앞 상태로. 이미 받은 분은 ✅ 그대로라 다시 보내기 대상이 되지 않는다
+      setStatus((s) => {
+        const n = { ...s };
+        targets.forEach((t) => {
+          if (before[t.id]) n[t.id] = before[t.id];
+          else delete n[t.id];
+        });
+        return n;
+      });
+      setStepText('');
+      setPhase(again ? 'done' : 'edit');
       return;
     }
     let okCount = 0;
@@ -335,7 +364,8 @@ export function SendChatView(props: IProps): React.ReactElement {
         const rest = targets.slice(i);
         setStatus((s) => {
           const n = { ...s };
-          rest.forEach((x) => (n[x.id] = { state: 'skip', error: '보내지 않음' }));
+          // 지난번에 이미 받았을 수 있는 분은 그 표시를 남긴다(다음에 묻지 않고 다시 보내지 않게)
+          rest.forEach((x) => (n[x.id] = wasMaybe(x.id) ? before[x.id] : { state: 'skip', error: '보내지 않음' }));
           return n;
         });
         break;
@@ -354,7 +384,7 @@ export function SendChatView(props: IProps): React.ReactElement {
       } catch (e) {
         throttled = isStatus(e, 429) || isStatus(e, 503) ? throttled + 1 : 0;
         const maybeSent = stage === 'send' && mayHaveArrived(e);
-        setStatus((s) => ({ ...s, [t.id]: { state: 'fail', error: chatFailText(e, stage), maybe: maybeSent } }));
+        setStatus((s) => ({ ...s, [t.id]: { state: 'fail', error: chatFailText(e, stage), maybe: maybeSent || wasMaybe(t.id) } }));
       }
     }
     // 관리자 기록에는 본문을 남기지 않는다(M-38)
@@ -386,6 +416,7 @@ export function SendChatView(props: IProps): React.ReactElement {
     setFiles([]);
     setImages([]);
     uploaded.current = undefined;
+    setSendErr(undefined);
   };
 
   const preview = sel.length ? byId[sel[0]] : undefined;
@@ -415,7 +446,8 @@ export function SendChatView(props: IProps): React.ReactElement {
       att = await prepareFiles(list);
     }
     const withMsg = !!body || att.length > 0 || imgs.length > 0;
-    type Job = { t: ITeacher; needMsg: boolean };
+    /** maybe = 앞서 응답이 끊겨 이미 받았을 수 있음(다시 보내기가 또 실패해도 표시를 남긴다) */
+    type Job = { t: ITeacher; needMsg: boolean; maybe?: boolean };
     const run = async (jobs: Job[]): Promise<INotifyResult> => {
       const fail: string[] = [];
       const maybe: string[] = [];
@@ -439,8 +471,9 @@ export function SendChatView(props: IProps): React.ReactElement {
           ok++;
         } catch (e) {
           fail.push(`${t.name}(${chatFailText(e, stage)})`);
-          if (stage === 'send' && mayHaveArrived(e)) maybe.push(t.name);
-          again.push({ t, needMsg });
+          const unsure = !!jobs[i].maybe || (stage === 'send' && mayHaveArrived(e));
+          if (unsure) maybe.push(t.name);
+          again.push({ t, needMsg, maybe: unsure });
         }
       }
       if (msgs) audit('chat', '채팅 보냄', msgs, memo);
@@ -478,7 +511,8 @@ export function SendChatView(props: IProps): React.ReactElement {
         <FeatureIntro feature="chat" />
         {tabs}
         <Guide id="chatDirect" />
-        <DirectChatView graph={graph} data={data} config={props.config} appLink={props.appLink} teachers={teachers} onOpenPoll={showPoll} />
+        <DirectChatView graph={graph} data={data} config={props.config} appLink={props.appLink} teachers={teachers} onOpenPoll={(id) => leaveMode(() => showPoll(id)).catch(() => undefined)} />
+        {confirmEl}
       </div>
     );
 
