@@ -42,7 +42,7 @@ type Ask = (message: string, okText?: string, opts?: { cancelText?: string; safe
 export async function askStay(ask: Ask, key?: string): Promise<boolean> {
   const why = stayWhy(key);
   if (!why) return true;
-  if (why === 'run') return ask('시간표를 짜는 중입니다. 나가면 짜던 것은 사라집니다. 나갈까요?', '나가기', { cancelText: '계속 짜기', safe: true });
+  if (why === 'run') return ask('시간표를 짜는 중입니다. 나가면 짜던 것과 적던 내용은 사라집니다. 나갈까요?', '나가기', { cancelText: '계속 짜기', safe: true });
   if (why === 'dirty') return ask('적던 내용이 있습니다. 저장하지 않고 닫을까요?', '저장하지 않고 닫기', { cancelText: '계속 적기', safe: true });
   await ask('저장하거나 담임 선생님께 알리는 중입니다. 끝날 때까지 잠시 기다려 주세요.', '확인', { cancelText: '닫기' });
   return false;

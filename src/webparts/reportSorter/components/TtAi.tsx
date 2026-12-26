@@ -453,9 +453,14 @@ interface INote {
   more?: string[];
 }
 function Note({ note }: { note?: INote }): React.ReactElement | null {
+  const box = React.useRef<HTMLDivElement>(null);
+  // 누른 자리 아래로 밀려 안 보이지 않게
+  React.useEffect(() => {
+    if (note && note.warn && box.current && box.current.scrollIntoView) box.current.scrollIntoView({ block: 'center' });
+  }, [note]);
   if (!note) return null;
   return (
-    <div role="status" className={note.warn ? css.noteWarn : css.noteOk}>
+    <div ref={box} role="status" className={note.warn ? css.noteWarn : css.noteOk}>
       {note.text}
       {note.more && note.more.length > 0 && (
         <ul className={css.list}>

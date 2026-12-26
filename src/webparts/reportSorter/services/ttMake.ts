@@ -981,11 +981,11 @@ export function readDraft(x: unknown): ITtDraft | undefined {
 }
 
 /** 교시 수를 줄이면 없어진 칸의 못 하는 시간·정해진 수업도 뺀다 */
-export function withPeriods(d: ITtDraft, q: number, n: number): ITtDraft {
+/** 요일의 교시 수를 바꾼다. grow = 그날이나 그날 오후를 통째로 비우던 분은 늘어난 교시도 비운다(말로 한 번에 바꿀 때만. 단추로 하나씩 오르내릴 때는 켜지 않는다) */
+export function withPeriods(d: ITtDraft, q: number, n: number, grow: boolean = false): ITtDraft {
   const ok = (s: string): boolean => slotOf(s).d !== q || slotOf(s).p <= n;
-  // 그날을 통째로 비우던 분은 교시가 늘어도 통째로 비운다
-  const was = Array.from({ length: d.periods[q] }, (_, i) => slotKey(q, i + 1));
-  const more = Array.from({ length: Math.max(0, n - d.periods[q]) }, (_, i) => slotKey(q, d.periods[q] + i + 1));
+  const was = Array.from({ length: d.periods[q] }, (_, i) => slotKey(q, i + 1)).slice(d.periods[q] > d.lunch ? d.lunch : 0);
+  const more = Array.from({ length: grow ? Math.max(0, n - d.periods[q]) : 0 }, (_, i) => slotKey(q, d.periods[q] + i + 1));
   const fit = (l: string[]): string[] => l.filter(ok).concat(more.length && was.length && was.every((s) => l.indexOf(s) >= 0) ? more.filter((s) => l.indexOf(s) < 0) : []);
   const no: ITtDraft['no'] = {};
   Object.keys(d.no).forEach((t) => (no[t] = fit(d.no[t])));

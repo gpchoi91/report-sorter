@@ -117,8 +117,8 @@ const COMMON = '이상 이하 이내 이수 이동 이번 이론 이후 이전 �
 const nameRe = (n: string, flag: string = ''): RegExp => {
   const l = Array.from(n.replace(/\s/g, '')).map(esc);
   if (COMMON.indexOf(n) >= 0) return new RegExp(`(?<=학생\\s*)${l.join('')}|(?<![가-힣])${l.join('')}(?=\\s*학생)`, flag);
-  // 세 글자부터는 뒤에 무엇이 붙어도 가린다(잘못 가린 것은 화면에서 풀 수 있다)
-  return new RegExp(l.length > 2 ? `${before}${l.join('\\s*')}` : `${before}${l.join('')}${after}|(?<![가-힣]|[가-힣] )${l.join('\\s+')}${after}`, flag);
+  // 세 글자부터는 앞뒤에 무엇이 붙어도 가린다. '이동수업', '정기고사' 같은 말만 빼고(잘못 가린 것은 화면에서 풀 수 있다)
+  return new RegExp(l.length > 2 ? `${l.join('\\s*')}(?!업|사)` : `${before}${l.join('')}${after}|(?<![가-힣]|[가-힣] )${l.join('\\s+')}${after}`, flag);
 };
 /** 학번이 있는 줄에 홀로 적힌 이름(흔한 말과 같아도 이름이 맞다) */
 const withId = (line: string): boolean => new RegExp(ID.source).test(line) || /[1-3]-\d{1,2}-\d{1,2}/.test(line);

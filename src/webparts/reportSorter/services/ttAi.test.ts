@@ -4,13 +4,14 @@ import { IAiRaw, TtAiError, aiDefaults, applyAi, askTt, buildAi, partsOf, readAn
 import { demoHourRows, fakeCopilot } from './ttAiDemo';
 import { rowsPrompt, ttNow, wishPrompt } from './ttAiGuide';
 import { demoDouble, demoDraft } from './ttDemo';
-import { ITtDraft, avoidOf, emptyDraft, isJoin, jobsOf, pairsOf, teacherHours, teachersOf } from './ttMake';
+import { ITtDraft, avoidOf, emptyDraft, isJoin, jobsOf, pairsOf, teacherHours, teachersOf, withPeriods } from './ttMake';
 import { ITtSheet, maskSheets, maskText, readTtFile, sheetText, studentNamesIn } from './ttRead';
 
 (globalThis as unknown as { TextDecoder: unknown }).TextDecoder = TextDecoder;
 
 /** 코파일럿으로 채우기·말로 고치기. 이름과 시수는 모두 지어낸 것, 코파일럿은 흉내 */
 const sheet = (rows: string[][], file: string = '시수표.xlsx', ocr?: boolean): ITtSheet => ({ file, part: '', ocr, rows: rows.map((r, i) => ({ n: i + 1, cells: r.map((text, c) => ({ c, text })).filter((x) => !!x.text) })) });
+const uniqOf = (l: string[]): string[] => l.filter((x, i) => l.indexOf(x) === i);
 const wish = (d: ITtDraft, ...lines: string[]): ReturnType<typeof buildAi> => buildAi(d, { got: [{ sheet: -1, lines: readAnswer(lines.join('\n')).lines }], failed: [] }, []);
 const put = (d: ITtDraft, ...lines: string[]): ITtDraft => {
   const r = wish(d, ...lines);
@@ -115,7 +116,6 @@ describe('적은 말 → 조건', () => {
     // 교시 수를 줄인 뒤에 없는 교시
     const r = wish(d, '교시|수|7|수', '정해진|회의|수 6-7|-|회의');
     expect(r.conds.find((c) => c.label === '정해진 수업')!.text).toContain('수 6~7교시');
-    expect(wish(d, '못함|황슬기|월 7, 금 7|x').conds[0].doubt).toContain('금 7교시는 없는 교시');
   });
   it('한 칸에 과목이 여럿이면 하나도 빠뜨리지 않는다', () => {
     const e = { ...d, rooms: [] };
@@ -161,6 +161,26 @@ describe('적은 말 → 조건', () => {
     expect(wish(d, '합반|1|진로|도도담|1-3, 1-4|x').conds.map((c) => c.text)).toEqual(['1학년 진로 3~4반을 한꺼번에(도도담)']);
     expect(wish(d, '규칙|하루최대|' + d.rules.maxDay + '|x').conds[0].doubt).toBe('지금도 그렇게 되어 있습니다');
     expect(readWhen(d, '오전 화, 오후 목')).toBeUndefined();
+  });
+  it('체크된 것만 넣어도 두 분이 되거나 맡은 분이 사라지지 않는다', () => {
+    const on = (...l: string[]): ITtDraft => put(d, ...l);
+    const count = (x: ITtDraft, sub: string, c: number): number => x.jobs.filter((j) => j.g === 1 && j.sub === sub && j.cls.indexOf(c) >= 0).length;
+    const a = on('빼기|황슬기|-|-|-|x', '시수|구단비|1|음악|1~5|2|-|-|x', '시수|김새별|2|미비|9,10|2|-|-|x');
+    expect([1, 2, 3, 4, 5].map((c) => count(a, '음악', c))).toEqual([1, 1, 1, 1, 1]);
+    const b = on('빼기|황슬기|1|음악|1-5|x', '시수|구단비|1|음악|1~5|2|-|-|x');
+    expect([1, 5].map((c) => count(b, '음악', c))).toEqual([1, 1]);
+    // 원래 여러 분이 나눠 맡는 과목은 묻지 않는다
+    const share = d.jobs.filter((j) => j.g === 1 && j.sub === '통과');
+    expect(uniqOf(share.map((j) => j.t)).length).toBeGreaterThan(2);
+    expect(wish(d, `시수|${share[0].t}|1|통과|${share[0].cls.join(',')}|${share[0].h + 1}|-|-|x`).conds[0].doubt).toBeUndefined();
+    // 없는 교시가 섞인 못함, 이름만 다른 같은 곳
+    expect(wish(d, '못함|황슬기|수 5-7|x').conds[0].doubt).toBeUndefined();
+    expect(wish(d, '함께|운동장|체육, 스포, 운동|4|x').conds[0].doubt).toBeUndefined();
+    // 같은 이름을 1학년만 새로 정하면 2·3학년 것이 빠지는 것은 알린다
+    expect(wish(d, '교시|수|4|x', '정해진|자율|금 5|1|x').conds.find((c) => c.label === '교시 수')!.doubt).toContain('자율');
+    const step = (n: number, x: ITtDraft): ITtDraft => withPeriods(x, 2, n);
+    const half = { ...d, no: { 황슬기: ['2-1', '2-2', '2-3', '2-4'] } };
+    expect(step(6, step(4, half)).no['황슬기'].length).toBe(4);
   });
   it('순서가 달라도, 시각이나 모르는 줄이 섞여도 말없이 틀리지 않는다', () => {
     const a = put(d, '못함|구단비|수 1|x', '나옴|구단비|월·수 종일|x').no['구단비'];
@@ -434,7 +454,7 @@ describe('보내는 글', () => {
     const names = studentNamesIn(t, st, ['가온누리(국어)']);
     expect(names).toEqual(['나래솔']);
     expect(maskText(t, names)).toBe('가온누리 선생님, ○○○은 #####, (가림), 솔비치 1학년 2반 3시간, ○○○');
-    ['나 래 솔', '나 래솔', '나래솔에게', '나래솔도', '나래솔이랑', '나래솔이는', '나래솔이한테', '나래솔입니다', '나래솔부', '학생나래솔', '3반나래솔', '1학년나래솔'].forEach((x) => {
+    ['나 래 솔', '나 래솔', '나래솔에게', '나래솔도', '나래솔이랑', '나래솔이는', '나래솔이한테', '나래솔입니다', '나래솔부', '담임나래솔', '학생나래솔', '3반나래솔', '1학년나래솔'].forEach((x) => {
       expect([x, studentNamesIn(x, st, [])]).toEqual([x, ['나래솔']]);
       expect(maskText(x, ['나래솔'])).toContain('○○○');
     });
