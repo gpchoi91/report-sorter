@@ -218,6 +218,21 @@ describe('지도 당번 선생님: 그룹 없이 더한 분만(R6C-2)', () => {
     await click('저장', 50);
     // 다른 지도 파일을 못 읽는 동안에도 저장된다(R6C-3)
     expect(wrote.map((l) => l.slice().sort())).toEqual([['가나', '다라', '마바']]);
+    // 관리에 명단이 정해진 지도: 자동 맞추기 때 돌아간다고 창과 저장 결과에 알린다(R7A-1)
+    expect((text().match(/자동 맞추기가 켜져 있으면 관리에서 정한 명단으로 돌아갑니다/g) || []).length).toBe(2);
+    expect(text()).toContain('계속 빼거나 넣으려면 관리 › 지도 당번 선생님에서 바꿔 주세요');
+    const again = async (more: any): Promise<void> => {
+      act(() => root.unmount());
+      root = createRoot(document.body.appendChild(document.createElement('div')));
+      await show(<Plan {...ctx} {...more} />);
+      await click(/^👥 .* 선생님 3명/);
+    };
+    await again({ admin: false });
+    expect(text()).toContain("관리자에게 '관리 › 지도 당번 선생님'에서 바꿔 달라고 해 주세요");
+    // 관리에서 정하지 않은 지도에는 안 나온다
+    await again({ data: { ...ctx.data, settings: {} } });
+    expect(text()).toContain('들어가는 선생님 (3명)');
+    expect(text()).not.toContain('자동 맞추기가 켜져 있으면');
   });
 });
 

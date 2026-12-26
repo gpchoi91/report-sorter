@@ -40,7 +40,8 @@ export const GRAPH_RUNBOOK_NAME = 'rs-graph-tasks';
  *     실패를 기억하지 않고(한 실행에 3번까지 다시 읽음) 그동안 학생 계정은 팀(또는 팀인지 모르는 그룹)에 넣지 않음(메일 그룹은 그대로)
  * 28(6회차 전체 점검 R6D-2·3·4): PowerShell에서 @(return ,$목록 하는 함수)는 목록을 한 겹 더 싸므로 @((함수))로 고침.
  *     전에는 권한 명단 버전 기록을 못 읽어 기본 관리자만 믿었고(다른 관리자가 저장한 일을 거절, 보호값도 안 씀), 지도 당번 선생님 명단은 어느 지도도
- *     맞추지 않았고, 학생 명단 맞추기의 지난 기록이 기다릴 때마다 한 겹씩 싸였음. M365 담당자가 고친 M365 담당자 명단은 앱처럼 받지 않음(관리자만)
+ *     맞추지 않았고, 학생 명단 맞추기의 지난 기록이 기다릴 때마다 한 겹씩 싸였음. M365 담당자가 고친 M365 담당자 명단은 앱처럼 받지 않음(관리자만).
+ *     사용 중지된 계정은 '더한 분'에 남아 있어도 지도 당번 명단에 넣지 않음(앱과 같음, R7A-2)
  */
 export const GRAPH_RUNBOOK_VERSION = 28;
 
@@ -1124,8 +1125,9 @@ function Duty-Members($p) {
     $mail = U-Mail $u
     $lm = Low $mail
     $upn = Low ([string]$u.userPrincipalName)
+    # a disabled account is left out even when added one by one (same as the app)
+    if ($u.accountEnabled -eq $false) { continue }
     if ($inc -notcontains $lm) {
-      if ($u.accountEnabled -eq $false) { continue }
       if ($upn.IndexOf('@') -lt 0 -or $upn.IndexOf('#ext#') -ge 0 -or $upn -match '^\d') { continue }
     }
     if ($ex -contains $lm) { continue }

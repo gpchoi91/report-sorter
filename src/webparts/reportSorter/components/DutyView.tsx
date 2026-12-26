@@ -679,6 +679,7 @@ function MineTab(ctx: ICtx): React.ReactElement {
     try {
       const done = await ctx.store.cancel(r, myName, now());
       audit('duty', '변경 요청 취소');
+      if (done.reverted || done.checkDates) refreshToday(ctx, requestDates(done));
       setMsg({ ok: !done.checkDates, warn: true, text: closedText('요청을 취소했습니다.', done) });
       ctx.refresh();
     } catch (e) {
@@ -1449,6 +1450,16 @@ function progressText(state: ApplyState): string {
   return state === 'full' ? '당번표는 이미 요청대로 바뀌어 있습니다.' : state === 'partial' ? '당번표 일부만 바뀌었습니다.' : '당번표는 그대로입니다.';
 }
 
+/** 당번이 바뀐 날의 오늘 한눈에 아침 채팅(신청한 분)의 당번 줄도 맞춘다(저장·수락·되돌림 모두, R7C-1) */
+function refreshToday(ctx: ICtx, dates: string[]): void {
+  refreshDigests({ graph: ctx.graph, config: ctx.config, data: ctx.data, link: featureLink(ctx.appLink, 'today') }, { dates }).catch(() => undefined);
+}
+
+/** 요청이 바꾸는 날(맞바꾸기면 두 날) */
+function requestDates(r: IDutyRequest): string[] {
+  return r.swapDate && r.swapDate !== r.date ? [r.date, r.swapDate] : [r.date];
+}
+
 /**
  * 수락(담당자·자동 허락) 뒤 공통: 예약 알림 다시 걸기, 이번 수락으로 처리할 수 없게 된 겹치는 대기 요청 자동 거절·알림
  */
@@ -1486,10 +1497,12 @@ async function afterAccept(
   const stale = overlappingRequests(done, cur.requests).filter((x) => !requestStillValid(x, cur.days));
   let n = 0;
   const autoFailed: string[] = [];
+  const days = requestDates(done);
   for (const x of stale) {
     try {
       const y = await ctx.store.reject(x, byName, now(), AUTO_REJECT);
       n++;
+      if (y.reverted || y.checkDates) days.push(...requestDates(y).filter((d) => days.indexOf(d) < 0));
       try {
         await ctx.chat(y.from, y.fromEmail || undefined, decisionHtml(y, { accept: false, by: byName, answer: AUTO_REJECT, appName: ctx.appName, appLink: ctx.link }));
       } catch (e) {
@@ -1500,6 +1513,7 @@ async function afterAccept(
       autoFailed.push(x.from);
     }
   }
+  refreshToday(ctx, days);
   if (n) text += ` 겹치던 요청 ${n}건은 당번표가 바뀌어 처리할 수 없어 자동 거절했습니다.`;
   if (autoFailed.length) {
     text += ` 자동 거절하지 못한 요청(${autoFailed.join(', ')} 선생님)은 담당자가 목록에서 직접 거절해야 합니다.`;
@@ -1611,6 +1625,7 @@ function DecideDialog(p: { ctx: ICtx; r: IDutyRequest; accept: boolean; onDismis
         done = await ctx.store.reject(r, ctx.myName, now(), answer.trim());
       }
       audit('duty', accept ? '변경 수락' : '변경 거절');
+      if (!accept && (done.reverted || done.checkDates)) refreshToday(ctx, requestDates(done));
       const after = accept ? await afterAccept(ctx, done, ctx.myName) : { text: '', failed: [], ok: true };
       const failed: string[] = after.failed.slice();
       if (notify) {
@@ -2291,8 +2306,7 @@ function PlanTab(ctx: ICtx): React.ReactElement {
         // 저장은 끝났다. 걸린 알림을 읽지 못해 아무것도 바꾸지 않았음을 알린다
         reNote = `예약 알림은 다시 걸지 못했습니다(${friendlyError(e)}). 옛 알림은 그대로이니 안내 보내기 탭에서 다시 예약해 주세요.`;
       }
-      // 오늘 한눈에 아침 채팅(신청한 분)의 당번 줄도 맞춘다
-      refreshDigests({ graph: ctx.graph, config: ctx.config, data: ctx.data, link: featureLink(ctx.appLink, 'today') }, { dates: Object.keys(changes) }).catch(() => undefined);
+      refreshToday(ctx, Object.keys(changes));
       // 저장하는 동안 이어서 적은 칸은 남긴다
       setDraft((x) => draftAfterSave(x, draft));
       // 저장은 됐다: 주의할 것이 있어도 빨간 오류가 아니라 주의로 보인다(R1U-1)
@@ -2370,6 +2384,9 @@ function PlanTab(ctx: ICtx): React.ReactElement {
           pool={poolList || dutyPool(ctx.teachers || []).map((t) => ({ name: t.name, email: t.email }))}
           // 그룹 없이 더한 분만 정해 둔 지도는 지금 시트에 있는 분도 보인다(예전에는 모두 들어갔으므로, 저장할 때 말없이 한꺼번에 빠지지 않게, R6C-2)
           poolOnly={!!poolList && !!src && src.groups.length > 0}
+          // 실행기의 명단 맞추기가 켜져 있으면 관리에서 정한 명단으로 돌아간다(R7A-1)
+          fixed={!!src && (src.groups.length > 0 || !!(src.include || []).length)}
+          admin={ctx.admin}
           current={book.kindTeachers[kind.key]}
           onSave={async (list, before) => {
             // 창을 열어 둔 사이 다른 분이 고친 시트를 되돌리지 않게, 다시 읽어 내가 더하고 뺀 분만 얹는다(R5D-2)

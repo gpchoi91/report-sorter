@@ -321,6 +321,9 @@ export function KindTeachersButton(p: {
   current: { name: string; email: string }[] | undefined;
   /** true = pool(지도 당번 선생님 명단)에 있는 분만 고르기 목록에 보임(뺀 분은 안 보임) */
   poolOnly?: boolean;
+  /** 관리 › 지도 당번 선생님에 이 지도 명단이 정해져 있음: 자동 맞추기 때 그 명단으로 돌아간다고 알린다(R7A-1) */
+  fixed?: boolean;
+  admin?: boolean;
   /** list = 고른 분, before = 창을 열 때(또는 저장한 때) 있던 이름. 엑셀에 실제로 넣은 명단을 돌려준다 */
   onSave: (list: { name: string; email: string }[], before: string[]) => Promise<{ name: string; email: string }[]>;
 }): React.ReactElement {
@@ -347,6 +350,7 @@ export function KindTeachersButton(p: {
     setOpen(!open);
   };
   const toggle = (n: string): void => setPicked((x) => (x.indexOf(n) >= 0 ? x.filter((y) => y !== n) : x.concat(n)));
+  const backNote = `자동 맞추기가 켜져 있으면 관리에서 정한 명단으로 돌아갑니다. 계속 빼거나 넣으려면 ${p.admin ? '관리 › 지도 당번 선생님에서 바꿔 주세요' : "관리자에게 '관리 › 지도 당번 선생님'에서 바꿔 달라고 해 주세요"}.`;
   const save = async (): Promise<void> => {
     setBusy(true);
     setMsg(undefined);
@@ -358,7 +362,7 @@ export function KindTeachersButton(p: {
       setPicked((x) => mergeNames(x, picked, now));
       setWas(now);
       setBefore(names);
-      setMsg({ ok: true, text: `${p.kind.short} 선생님 ${names.length}명을 저장했습니다(${p.kind.short} 당번표 엑셀 '선생님' 시트).` });
+      setMsg({ ok: true, text: `${p.kind.short} 선생님 ${names.length}명을 저장했습니다(${p.kind.short} 당번표 엑셀 '선생님' 시트).${p.fixed ? ` ${backNote}` : ''}` });
     } catch (e) {
       setMsg({ ok: false, text: friendlyError(e) });
     } finally {
@@ -389,6 +393,7 @@ export function KindTeachersButton(p: {
             </button>
           </div>
           {n === undefined && <div className={styles.muted}>아직 이 지도 선생님 명단이 비어 있어 모든 선생님이 들어가 있습니다. 저장하면 {p.kind.short} 당번표 엑셀 &lsquo;선생님&rsquo; 시트에 적힙니다.</div>}
+          {p.fixed && <div className={styles.muted}>여기서 바꾼 것은 {backNote}</div>}
           <div className={styles.kindTeachersGrid}>
             {shown.map((t) => (
               <label key={t.name} className={styles.todayPickItem}>

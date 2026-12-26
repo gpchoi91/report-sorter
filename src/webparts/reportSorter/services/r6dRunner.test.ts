@@ -78,6 +78,8 @@ class World {
     features: { au: { on: true }, folder: { on: true }, graduates: { on: true }, duty: { on: true }, roster: { on: true }, center: { on: true } }
   };
   private n = 0;
+  /** 사용 중지된 계정 */
+  public off: string[] = [];
 
   public put(folder: 'ADMIN' | 'SET', name: string, body: unknown, by: string = DEF, extra: Partial<IVer> = {}): void {
     const p = `${folder}/${name}`;
@@ -125,7 +127,7 @@ class World {
       if (m[2] === 'versions') return ok({ value: vers.map((v) => ({ id: v.id, ...this.who(v) })) });
       return ok(vers.filter((v) => v.id === m![3])[0].body);
     }
-    const user = (u: IUser): Json => ({ id: u.id, userPrincipalName: u.mail, mail: u.mail, displayName: u.name, accountEnabled: true });
+    const user = (u: IUser): Json => ({ id: u.id, userPrincipalName: u.mail, mail: u.mail, displayName: u.name, accountEnabled: this.off.indexOf(u.mail) < 0 });
     m = /^\/users\/([^/?]+)(\/transitiveMemberOf)?/.exec(p);
     if (m && method === 'GET') {
       const u = USERS.filter((x) => x.mail === m![1] || x.id === m![1])[0];
@@ -593,6 +595,14 @@ describe('R6D-3 지도 당번 선생님 명단 맞추기가 지도마다 한 번
     w.roles([DEF, 'adm2@school.kr'], [], 'adm2@school.kr', { guard: { dutyPool: { [k0]: { groups: [], include: [P('t12@school.kr'), P('t13@school.kr')], exclude: [] } }, dutyFiles: {} } });
     expect(w.run(GRAPH, 'duty').res).toMatchObject({ ok: true, kinds: 1 });
     expect(rows(w, 0).filter((x) => x[0]).map((x) => x[1]).sort()).toEqual(['t12@school.kr', 't13@school.kr']);
+  });
+  it("그만둔 분(계정 사용 중지)은 '더한 분'에 남아 있어도 넣지 않음(앱과 같게, R7A-2)", () => {
+    const w = world();
+    const k0 = DUTY_KINDS[0].key;
+    w.off = ['t12@school.kr'];
+    w.roles([DEF, 'adm2@school.kr'], [], 'adm2@school.kr', { guard: { dutyPool: { [k0]: { groups: [], include: [P('t12@school.kr'), P('t13@school.kr')], exclude: [] } }, dutyFiles: {} } });
+    expect(w.run(GRAPH, 'duty').res).toMatchObject({ ok: true, kinds: 1 });
+    expect(rows(w, 0).filter((x) => x[0]).map((x) => x[1])).toEqual(['t13@school.kr']);
   });
 });
 
