@@ -10,7 +10,6 @@
 import { Graph, friendlyError } from './graph';
 import { pool } from './pool';
 import { INyStudent, pairStudents } from './newYear';
-import { prevIdOf, prevMailOf } from './studentAccounts';
 import { sameStudentName } from './studentName';
 import { IPhotoItem, IPhotoListItem, PhotoIndex, RosterCheck, loadPhotoItems, mapPhotos, photoFor, photoIdOf, photoListChanged, photoYearPath, rosterCheckOf } from './studentPhotos';
 import { PhotoStudent, photoFileName, photoYearFolder } from './photoUpload';
@@ -39,28 +38,13 @@ export interface ICarryFile {
   pairs: ICarryPair[];
 }
 
-/** 올린 줄의 '지난 학번'(없으면 '지난 계정' 26_10103@… 속 학번) */
-const lastIdOf = (s: INyStudent): string => prevIdOf(s) || (/^\d{2}_(\d{5})@/.exec(prevMailOf(s)) || ['', ''])[1];
-
 /**
  * 지금 '학생' 시트와 올린 새 명단에서 같은 학생 짝(지금 시트의 한 학생을 둘 이상이 가리키면 뺀다). nameOf: 새 시트에 적힐 이름.
  * sameYear: 같은 학년도 명단을 다시 올림(임시 → 확정). 학번이 바뀐 학생만 짝으로 둔다.
- * last: 올해 처음 바꿀 때 남긴 짝 목록(지난해 학번 → 임시 학번). 확정 명단의 '지난 학번'에는 보통 지난해 학번이 적혀 있어, 지금 시트에서 못 찾으면 이것으로 잇는다
+ * last: 올해 처음 바꿀 때 남긴 짝 목록(지난해 학번 → 임시 학번). 확정 명단의 '지난 학번'에는 보통 지난해 학번이 적혀 있어, 지금 시트에서 못 찾으면 이것으로 잇는다(pairStudents)
  */
 export function planCarry(curRows: string[][] | undefined, list: INyStudent[], nameOf?: (s: INyStudent) => string, sameYear: boolean = false, last?: ICarryPair[]): ICarryPair[] {
-  const { cur, curFormal, picks, claims, viaName } = pairStudents(curRows, list, sameYear);
-  if (sameYear && last) {
-    list.forEach((s, k) => {
-      const id = picks[k] < 0 && lastIdOf(s);
-      const p = id ? last.filter((x) => x.a === id && !x.ask && !x.no && sameStudentName({ name: x.bn, formalName: x.af }, s.name))[0] : undefined;
-      if (!p) return;
-      cur.forEach((c, i) => {
-        if (c.id !== p.b || !sameStudentName({ name: c.name, formalName: curFormal[i] }, s.name)) return;
-        picks[k] = i;
-        claims[i] = (claims[i] || 0) + 1;
-      });
-    });
-  }
+  const { cur, curFormal, picks, claims, viaName } = pairStudents(curRows, list, sameYear, last);
   const out: ICarryPair[] = [];
   list.forEach((s, k) => {
     const i = picks[k];

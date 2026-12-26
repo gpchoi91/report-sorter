@@ -67,7 +67,13 @@ export const PART_LABEL: Record<NySheetKind, string> = { homeroom: '담임 명�
 export interface INyPlan {
   year: number;
   /** 학생 통합 자료(반·담임·학생·수강 시트). expect.courses는 담당 수업과 수강을 함께 읽어 센 수업 수 */
-  roster?: { ref: INyFileRef; sheets: INySheetPlan[]; expect: { homerooms?: number; students?: number; courses?: number } };
+  roster?: {
+    ref: INyFileRef;
+    sheets: INySheetPlan[];
+    expect: { homerooms?: number; students?: number; courses?: number };
+    /** 끝나지 않은 앞 바꾸기의 보관본(id)을 바꾸기 전 '학생' 시트로 보고 짝·학년도를 정했으면 그 보관본 */
+    from?: string;
+  };
   /**
    * 선생님 통합 자료. buf: 올린 시간표 파일(교사·학급 격자 시트만 지금 파일에 바꿔 넣음),
    * sheets: 담당 수업 시트. expect는 buf가 있을 때 격자의 교사·학급 수
@@ -754,6 +760,8 @@ export async function applyPlan(
 
     // 2) 보관본(바꾸는 파일마다)
     const current: { roster?: ArrayBuffer; schedule?: ArrayBuffer } = {};
+    /** 화면이 앞 바꾸기의 보관본과 견주었으면(plan.roster.from) 그 보관본 내용 */
+    let fromBuf: ArrayBuffer | undefined;
     for (const k of ['roster', 'schedule'] as const) {
       const ref = now[k];
       if (!ref) continue;
@@ -770,6 +778,7 @@ export async function applyPlan(
         // 반쯤 바뀐 지금 파일이 아니라, 끝나지 않은 앞 바꾸기 전에 만든 보관본으로 되돌리게 한다(자동 복구도 그 내용으로)
         const oldBuf = await downloadRef(graph, { driveId: old.driveId, id: old.id }).catch(() => undefined);
         if (oldBuf) {
+          if (k === 'roster' && plan.roster && plan.roster.from === old.id) fromBuf = oldBuf;
           const nb = backups[backups.length - 1];
           nb.carriedFrom = nb.name;
           nb.id = old.id;
@@ -781,6 +790,8 @@ export async function applyPlan(
         } else warnings.push(`끝나지 않았던 앞 바꾸기의 보관본(${old.name})을 찾지 못해, 지금 파일을 보관본으로 삼았습니다.`);
       }
     }
+    if (plan.roster && plan.roster.from && !fromBuf)
+      throw new Error('끝나지 않은 앞 바꾸기의 보관본을 다시 읽지 못해 시작하지 않았습니다(이번에는 아무것도 바꾸지 않음). 앱을 닫았다 다시 연 뒤 다시 해 주세요.');
     // 이어받은 앞 기록에서 이번에 바꾸지 않는 파일의 보관본도 새 기록으로 옮긴다(앞 기록을 지워도 되돌릴 수 있게)
     if (history.carriedAt && carry) {
       for (const ob of carry.backups) {
@@ -813,16 +824,24 @@ export async function applyPlan(
     //  새 학년도 동아리를 함께 올리지 않았으면, 3월에 앱에서 미리 넣어 둔 새 학년도 동아리(앱 설정 폴더·대기)를 빈 칸에 채운다.
     //  시트 학년도는 바꾸기 기록이 없어도 알 수 있게 방금 내려받은 파일의 수강 시트 학년도·'학생' 시트 MS 계정과 함께 본다
     if (current.roster) {
-      const fy = await rosterFileYear(cfg, current.roster).catch(() => undefined);
-      const students = await rosterFileStudents(cfg, current.roster).catch(() => undefined);
+      const was = fromBuf || current.roster;
+      const fy = await rosterFileYear(cfg, was).catch(() => undefined);
+      const students = await rosterFileStudents(cfg, was).catch(() => undefined);
       sheetYear = rosterSheetYearOf(rosterYearFor({ settings: data.settings, rosterYear: fy !== undefined ? fy : data.rosterYear, students }));
     }
     const stPlan = plan.roster ? plan.roster.sheets.find((x) => x.kind === 'student') : undefined;
     if (stPlan && now.roster) {
       let old: ReturnType<typeof readClubColumn> | undefined;
       let oldErr: unknown;
+      let halfClubs: IClubMember[] = [];
       try {
-        old = readClubColumn(await new Book(graph, now.roster).rows(stPlan.sheet));
+        const rows = await new Book(graph, now.roster).rows(stPlan.sheet);
+        const was = fromBuf ? await rosterFileRows(cfg, fromBuf, 'student') : undefined;
+        old = readClubColumn(was || rows);
+        // 앞 바꾸기가 끊긴 뒤 새 명단 줄에 들어간 동아리(보관본에 없는 값)
+        const seen = was && old ? old.list : undefined;
+        const live = seen ? readClubColumn(rows) : undefined;
+        if (seen && live) halfClubs = live.list.filter((x) => x.club && !seen.some((o) => o.id === x.id && o.name === x.name)).map((x) => ({ id: x.id, name: x.name, club: x.club }));
       } catch (e) {
         oldErr = e;
       }
@@ -866,6 +885,7 @@ export async function applyPlan(
               `앱 설정 폴더의 ${plan.year}학년도 동아리(앱에서 미리 넣어 둔 동아리·대기)를 읽지 못해 시작하지 않았습니다(통합 자료는 아무것도 바꾸지 않았습니다). 잠시 뒤 다시 해 주세요. ${friendlyError(e)}`
             );
           }
+          if (halfClubs.length) stPlan.rows = fillBlankClubs(stPlan.header, stPlan.rows, halfClubs).rows;
           const fill = fillBlankClubs(stPlan.header, stPlan.rows, ((cur && cur.members) || []).concat(pend));
           if (fill.filled) {
             stPlan.rows = fill.rows;

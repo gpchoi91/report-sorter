@@ -218,17 +218,18 @@ export function rosterYearFor(data: IRosterYearData, now: Date = new Date()): { 
 
 /**
  * 지금 학생 통합 자료 '파일'의 명단 학년도. 이 창을 연 뒤 앱에서 명단을 바꾸거나 되돌렸으면 기억한 학생·수강 학년도는
- * 바꾸기 전 것이라 빼고 바꾸기 기록으로 정한다. 그 밖에는 rosterYearFor와 같다. 파일을 고치는 관리 화면만 쓴다
+ * 바꾸기 전 것이라 빼고 바꾸기 기록으로 정한다(이 창에서 바꾸고 다시 되돌렸으면 기억한 것이 맞다). 그 밖에는 rosterYearFor와 같다. 파일을 고치는 관리 화면만 쓴다
  */
 export function rosterFileYearFor(data: IRosterYearData, now: Date = new Date()): { year: number; stale?: number; guess?: boolean } {
   const at = data.loadedAt;
   const after = (t: string | undefined): boolean => at !== undefined && !!t && Date.parse(t) > at;
-  const moved = rosterHist(data).some(
-    (h) =>
-      h.status === 'done' &&
-      (h.parts || []).indexOf('학생 명단') >= 0 &&
-      (after(h.at) || after(h.rolledBackAt) || (h.backups || []).some((b) => b.kind === 'roster' && (after(b.afterAt) || after(b.rolledBackAt))))
-  );
+  const moved = rosterHist(data).some((h) => {
+    const rb = (h.backups || []).filter((b) => b.kind === 'roster');
+    const put = after(h.at) || rb.some((b) => after(b.afterAt));
+    if (h.status === 'done') return (h.parts || []).indexOf('학생 명단') >= 0 && put !== (after(h.rolledBackAt) || rb.some((b) => after(b.rolledBackAt)));
+    // 끊긴 바꾸기는 바꾼 것(parts)이 적혀 있지 않다: 반쯤 바뀐 파일을 읽은 창에서 되돌렸으면 기억한 것은 옛것
+    return !put && rb.some((b) => after(b.rolledBackAt));
+  });
   return rosterYearFor(moved ? { settings: data.settings } : data, now);
 }
 

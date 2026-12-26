@@ -740,6 +740,9 @@ export function buildPlan(input: ISaPlanInput): ISaPlan {
     const base = mk(s);
     const man = manual[s.id];
     if (man === 'skip') return { ...base, action: 'unmatched', why: '하지 않음으로 고름' };
+    // 고른 대로 이미 만들어졌으면(바꾼 뒤 다시 그린 미리 보기) 그 계정(R3C-1)
+    const made = man === 'new' ? byUpn[base.toUpn] : undefined;
+    if (made && sameName(made, s.name, s.id)) return found(base, made, '새로 만든 계정');
     if (man === 'new') return { ...base, action: 'create', how: '새로 만들기로 고름' };
     if (man && byIdKey[man]) return found(base, byIdKey[man], '직접 고름');
     if (excluded[s.row]) return { ...base, action: 'unmatched', why: '명단에 전출·자퇴·휴학 등으로 적혀 있어 하지 않습니다(계속하려면 직접 고르세요).' };

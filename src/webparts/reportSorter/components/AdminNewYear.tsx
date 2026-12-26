@@ -21,13 +21,13 @@ import {
   sheetOf,
   sheetOf as configSheetOf
 } from '../services/config';
-import { Graph, friendlyError } from '../services/graph';
+import { Graph, friendlyError, isStatus } from '../services/graph';
 import { shortName } from '../services/classify';
-import { planClubCells, readClubColumn, rosterFileYearFor } from '../services/clubRoster';
+import { IRosterYearData, planClubCells, readClubColumn, rosterFileYearFor } from '../services/clubRoster';
 import { rosterSheetYearOf } from '../services/myClass';
 import { loadWorkbook, sheetToRows } from '../services/excelSplit';
 import { parseHomerooms, parseStudents } from '../services/roster';
-import { buildTimetable, findLabelValue } from '../services/timetable';
+import { buildTimetable, enrollSheetYear, findLabelValue } from '../services/timetable';
 import { parseGrid, parseSchedule } from '../services/schedule';
 import { Steps } from './Steps';
 import { HELP_SHEET, TEMPLATE_KINDS, NyTemplateKind, buildTemplate, defaultSemester, mergeHeaderInfo, templateFileName } from '../services/newYearTemplate';
@@ -167,6 +167,8 @@ const PICK_OPTIONS: { key: Pick; text: string }[] = [
 
 /** 지금 두 통합 자료에서 읽은 시트(머리글 비교·미리 보기용). sheets·names는 학생 통합 자료, schedule*은 선생님 통합 자료 */
 interface ITarget {
+  /** 읽기 시작한 때 */
+  at: number;
   ref: INyFileRef;
   sheets: { [name: string]: string[][] };
   names: string[];
@@ -177,14 +179,21 @@ interface ITarget {
 }
 
 const sheetKey = (fi: number, sheet: string): string => `${fi}|${sheet}`;
+/** 학생 통합 자료 파일 → 시트마다 줄 */
+async function readRoster(graph: Graph, ref: { driveId: string; id: string }): Promise<{ sheets: { [name: string]: string[][] }; names: string[] }> {
+  const wb = await loadWorkbook('roster.xlsx', await downloadRef(graph, ref));
+  const sheets: { [n: string]: string[][] } = {};
+  wb.worksheets.forEach((w) => {
+    sheets[w.name] = sheetToRows(w);
+  });
+  return { sheets, names: wb.worksheets.map((w) => w.name) };
+}
 const MAX_FILE = 30 * 1024 * 1024;
 
 export function NewYearTab(props: IProps): React.ReactElement {
   const { data, graph, config } = props;
   const accounts = useSchoolAccounts();
   const [year, setYear] = React.useState<number>(props.initialYear || nextSchoolYear());
-  /** 지금 '학생' 시트가 담고 있는 학년도(MS 계정, 새 학년도 바꾸기 기록, 학생 통합 자료 수강 시트의 학년도로 정함) */
-  const sheetYear = React.useMemo(() => rosterSheetYearOf(rosterFileYearFor(data)), [data.settings, data.rosterYear, data.students, data.loadedAt]);
   const [files, setFiles] = React.useState<IUpFile[]>([]);
   const [picks, setPicks] = React.useState<{ [k: string]: Pick }>({});
   const [target, setTarget] = React.useState<ITarget | undefined>();
@@ -214,12 +223,9 @@ export function NewYearTab(props: IProps): React.ReactElement {
   const loadTarget = React.useCallback(async (): Promise<void> => {
     setTargetErr(undefined);
     try {
+      const at = Date.now();
       const ref = await fileRef(graph, config, data, 'roster');
-      const wb = await loadWorkbook('roster.xlsx', await downloadRef(graph, ref));
-      const sheets: { [n: string]: string[][] } = {};
-      wb.worksheets.forEach((w) => {
-        sheets[w.name] = sheetToRows(w);
-      });
+      const { sheets, names } = await readRoster(graph, ref);
       let scheduleRef: INyFileRef | undefined;
       let scheduleError: string | undefined;
       const scheduleSheets: { [n: string]: string[][] } = {};
@@ -235,7 +241,7 @@ export function NewYearTab(props: IProps): React.ReactElement {
       } catch (e) {
         scheduleError = friendlyError(e);
       }
-      setTarget({ ref, sheets, names: wb.worksheets.map((w) => w.name), scheduleRef, scheduleSheets, scheduleNames, scheduleError });
+      setTarget({ at, ref, sheets, names, scheduleRef, scheduleSheets, scheduleNames, scheduleError });
     } catch (e) {
       setTargetErr(`지금 ${FILE_LABEL.roster} 파일을 읽지 못했습니다. ${friendlyError(e)} (⚙️ 관리 › 파일·연결에서 ${FILE_LABEL.roster} 연결을 확인해 주세요.)`);
     }
@@ -243,6 +249,63 @@ export function NewYearTab(props: IProps): React.ReactElement {
   React.useEffect(() => {
     loadTarget().catch(() => undefined);
   }, [loadTarget]);
+
+  // 끝나지 않은 앞 바꾸기(연결 끊김 등)가 있으면 지금 '학생' 시트는 이미 새 명단이거나 반쯤 바뀐 것이다. 학생 명단을 다시 올리면
+  // 그때 만든 보관본(바꾸기 전 명단)과 견주어야 지난 학번을 찾아 사진·센스쿨 계정을 옮기고 동아리도 맞는 학년도로 간다
+  const [half, setHalf] = React.useState<{ id: string; sheets?: { [name: string]: string[][] }; names: string[]; gone?: boolean } | undefined>();
+  const halfRef = React.useMemo(() => {
+    const h = carryFrom(historyOf(data.settings));
+    return target && h ? h.backups.filter((b) => b.kind === 'roster' && !b.rolledBackAt && b.target.id === target.ref.id)[0] : undefined;
+  }, [data.settings, target]);
+  const halfId = halfRef && halfRef.id;
+  React.useEffect(() => {
+    // 바꾸는 동안에는 이번 바꾸기의 기록이므로 읽지 않는다
+    if (busy || !halfRef || (half && half.id === halfRef.id && half.sheets)) return undefined;
+    let live = true;
+    // 끊긴 동안 읽지 못했으면 파일을 다시 읽거나 올릴 때 다시 해 본다
+    setHalf(undefined);
+    const id = halfRef.id;
+    readRoster(graph, halfRef).then(
+      (r) => live && setHalf({ id, ...r }),
+      (e) => live && setHalf({ id, names: [], gone: isStatus(e, 404) })
+    );
+    return () => {
+      live = false;
+    };
+  }, [graph, halfId, target, !!busy]);
+  const studentUp = Object.keys(picks).some((k) => picks[k] === 'student');
+  const halfNow = studentUp && half && half.id === halfId ? half : undefined;
+  /** 앞 바꾸기의 보관본을 아직 읽는 중(다 읽기 전에는 바꾸기를 막는다) */
+  const halfLoading = studentUp && !!halfRef && !halfNow;
+  /** 올린 명단과 견줄 지금 명단: 학생 통합 자료 파일에서 읽은 것(이 창을 연 뒤 바꾸거나 되돌렸어도 맞게). 읽기 전에는 앱을 열 때 읽은 것 */
+  const base = React.useMemo(() => {
+    const from = halfNow && halfNow.sheets ? { sheets: halfNow.sheets, names: halfNow.names } : target;
+    const rowsOf = (k: 'student' | 'enroll' | 'homeroom'): string[][] | undefined => {
+      const at = from && configSheetOf(config, k, from.names);
+      return at && from ? from.sheets[at] : undefined;
+    };
+    const read = <T,>(k: 'student' | 'homeroom', parse: (rows: string[][]) => T[]): T[] => {
+      const rows = rowsOf(k);
+      try {
+        return rows ? parse(rows) : [];
+      } catch {
+        return [];
+      }
+    };
+    const students = read('student', parseStudents);
+    const homerooms = read('homeroom', parseHomerooms);
+    const enroll = rowsOf('enroll');
+    const now: IRosterYearData = target && students.length ? { settings: data.settings, rosterYear: enroll && enrollSheetYear(enroll), students, loadedAt: target.at } : data;
+    return {
+      now,
+      /** 지금 '학생' 시트 줄 */
+      rows: rowsOf('student'),
+      students: students.length ? students : data.students,
+      homerooms: homerooms.length ? homerooms : data.homerooms
+    };
+  }, [target, halfNow, config, data.settings, data.rosterYear, data.students, data.homerooms, data.loadedAt]);
+  /** 지금 '학생' 시트가 담고 있는 학년도(MS 계정, 새 학년도 바꾸기 기록, 학생 통합 자료 수강 시트의 학년도로 정함) */
+  const sheetYear = React.useMemo(() => rosterSheetYearOf(rosterFileYearFor(base.now)), [base]);
   // 지금 '학생' 시트가 지난 학년도 명단이면 새 학년도 동아리는 앱 설정 폴더에 있다(미리 보기에서 올린 값이 바꾸는 학생을 알리려고 읽는다)
   // all: 파일 + 대기(새 '학생' 시트에 채울 것), file: 파일만(동아리 편성만 올리면 이 파일을 통째로 바꿈). 다 읽기 전에는 바꾸기를 막는다
   const [appClubs, setAppClubs] = React.useState<{ all: IClubKeep; file: IClubKeep } | undefined>();
@@ -275,10 +338,9 @@ export function NewYearTab(props: IProps): React.ReactElement {
   const [snapInfo, setSnapInfo] = React.useState<{ members: number; fileOnly: number } | 'error' | undefined>();
   const snapRows = React.useMemo(() => {
     if (!target || sheetYear === year) return undefined;
-    const cur = configSheetOf(config, 'student', target.names);
-    const c = cur && target.sheets[cur] ? readClubColumn(target.sheets[cur]) : undefined;
+    const c = base.rows ? readClubColumn(base.rows) : undefined;
     return c ? c.list : undefined;
-  }, [target, config, sheetYear, year]);
+  }, [target, base, sheetYear, year]);
   React.useEffect(() => {
     setSnapInfo(undefined);
     if (!snapRows) return;
@@ -354,6 +416,20 @@ export function NewYearTab(props: IProps): React.ReactElement {
     setFiles(next);
   };
 
+  // 같은 학년도 명단을 다시 올릴 때: 올해 처음 바꾸며 남긴 짝 목록(확정 명단에 적힌 지난해 학번을 지금 학번과 잇는다)
+  const [lastPairs, setLastPairs] = React.useState<ICarryPair[] | undefined>();
+  React.useEffect(() => {
+    setLastPairs(undefined);
+    if (sheetYear !== year) return undefined;
+    let live = true;
+    loadCarry(graph, data.rosterDriveId, year)
+      .then((f) => live && setLastPairs(f && f.pairs))
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [graph, data.rosterDriveId, sheetYear, year, photoAgain]);
+
   // ----- 고른 자료 읽기·검사 -----
   const model = React.useMemo(() => {
     const issues: INyIssue[] = [];
@@ -401,10 +477,9 @@ export function NewYearTab(props: IProps): React.ReactElement {
     if (hr) issues.push(...checkHomerooms(hr.list, st ? st.list : undefined));
     if (st) issues.push(...checkStudents(st.list));
     // 편성에 적힌 정식 이름은 지금 '학생' 시트 비고에서 이어받을 정식 이름과도 견준다(실제로 넣을 때와 같게)
-    const curStudent = target ? configSheetOf(config, 'student', target.names) : undefined;
-    const formalOf = cl && st && target && curStudent ? planSenCarry(target.sheets[curStudent], st.list, sheetYear === year).formalOf : undefined;
+    const formalOf = cl && st && target && base.rows ? planSenCarry(base.rows, st.list, sheetYear === year, lastPairs).formalOf : undefined;
     if (cl) issues.push(...checkClubs(cl.list, st ? st.list : undefined, cd ? cd.list : undefined, undefined, formalOf));
-    const ttStudents = st ? st.list : data.students;
+    const ttStudents = st ? st.list : base.students;
     // 담당 수업·수강 가운데 하나만 올렸으면 지금 통합 자료의 다른 시트와 함께 읽어 본다(올린 시트만 바꿈)
     const curCourse = target ? configSheetOf(config, 'course', target.scheduleNames) : undefined;
     const curEnroll = target ? configSheetOf(config, 'enroll', target.names) : undefined;
@@ -450,28 +525,15 @@ export function NewYearTab(props: IProps): React.ReactElement {
         issues.push({ level: 'warn', kind: 'homeroom', text: `학교 계정에서 찾지 못한 담임 이메일: ${gone.map((h) => `${h.grade}-${h.cls} ${h.teacherEmail}`).join(', ')}. 오타인지 확인해 주세요.`, rows: gone.map((h) => h.row) });
     }
     if (cd) issues.push(...checkClubList(cd.list, ready ? known : undefined));
-    const diff = diffRoster(data.homerooms, data.students, hr && hr.list, st && st.list);
+    const diff = diffRoster(base.homerooms, base.students, hr && hr.list, st && st.list);
     return { issues, hr, st, stS, cl, cd, co, sc, coS, enS, scheduleFile, gridSheets, dropSheets, diff, ready, known, current };
-  }, [files, picks, data.homerooms, data.students, accounts, year, target, targetErr, config, sheetYear]);
+  }, [files, picks, base, accounts, year, target, targetErr, config, sheetYear, lastPairs]);
 
   // ----- 통합 자료 시트에 쓸 계획(담당 수업은 선생님 통합 자료, 나머지는 학생 통합 자료) -----
   const namesIn = (t: ITarget, k: NySheetKind): string[] => (SHEET_FILE[k] === 'schedule' ? t.scheduleNames : t.names);
   const rowsIn = (t: ITarget, k: NySheetKind, sheet: string): string[][] | undefined => (SHEET_FILE[k] === 'schedule' ? t.scheduleSheets : t.sheets)[sheet];
-  const photoFrom = React.useMemo(() => photoYearOf(data), [data.settings, data.rosterYear, data.students]);
+  const photoFrom = React.useMemo(() => photoYearOf(base.now), [base]);
   const photoOk = photoFrom !== undefined && (sheetYear === year ? photoFrom === year : photoFrom < year);
-  // 같은 학년도 명단을 다시 올릴 때: 올해 처음 바꾸며 남긴 짝 목록(확정 명단에 적힌 지난해 학번을 지금 학번과 잇는다)
-  const [lastPairs, setLastPairs] = React.useState<ICarryPair[] | undefined>();
-  React.useEffect(() => {
-    setLastPairs(undefined);
-    if (sheetYear !== year || !photoOk) return undefined;
-    let live = true;
-    loadCarry(graph, data.rosterDriveId, year)
-      .then((f) => live && setLastPairs(f && f.pairs))
-      .catch(() => undefined);
-    return () => {
-      live = false;
-    };
-  }, [graph, data.rosterDriveId, sheetYear, year, photoOk]);
   const plan = React.useMemo(() => {
     const issues: INyIssue[] = [];
     const sheets: (INySheetPlan & { before: number; blank: string[]; pii: string[] })[] = [];
@@ -491,16 +553,24 @@ export function NewYearTab(props: IProps): React.ReactElement {
       // 올린 학생 줄의 동아리 칸이 비었으면(열이 없거나 칸이 빔) 지금 '학생' 시트의 동아리 칸을 같은 학번·이름 학생에게 그대로 남긴다
       // (지금 시트가 같은 학년도 명단일 때만: 지난 학년도 동아리가 새 학년도로 넘어가지 않게)
       // 반·번호가 바뀐 학생은 센스쿨 계정·사진과 같은 짝으로 새 학번에 이어받는다
-      const same = cur && target.sheets[cur] && sheetYear === year ? clubsForSameYear(target.sheets[cur], model.st.list) : undefined;
+      const same = base.rows && sheetYear === year ? clubsForSameYear(base.rows, model.st.list, lastPairs) : undefined;
       const keep = same && same.keep;
       // 센스쿨 계정: 올린 칸이 빈 학생은 지금 값을 이어받는다(3월에 받은 아이디가 지워지지 않게).
       // 같은 학년도면 학번·이름, 그다음 '지난 학번'·'지난 계정' 열, MS 계정, 다른 학년도면 이름과 지난 학년으로 같은 학생을 찾는다(검토 6회차 G1)
-      const sen = planSenCarry(cur ? target.sheets[cur] : undefined, model.st.list, sheetYear === year);
+      const sen = planSenCarry(base.rows, model.st.list, sheetYear === year, lastPairs);
       // 정식 이름(비고 '정식 이름: …'): 올린 비고에 없으면 같은 학생의 지금 값을 이어받는다(9회차 R9F-3).
       // 올린 이름이 지금 정식 이름이면 학생 시트 이름(부르는 이름)을 그대로 둔다(10회차 R10C-2)
       const records = studentRecords(model.st.list, keep, sen.senOf, sen.formalOf, sen.nameOf);
-      pairs = planCarry(cur ? target.sheets[cur] : undefined, model.st.list, sen.nameOf, sheetYear === year, lastPairs);
-      if (sheetYear === year) unsure = carryUnsure(cur ? target.sheets[cur] : undefined, model.st.list, pairs);
+      pairs = planCarry(base.rows, model.st.list, sen.nameOf, sheetYear === year, lastPairs);
+      if (sheetYear === year) unsure = carryUnsure(base.rows, model.st.list, pairs);
+      if (halfNow && !halfNow.sheets)
+        issues.push({
+          level: halfNow.gone ? 'warn' : 'error',
+          kind: 'student',
+          text: halfNow.gone
+            ? '끝나지 않은 앞 바꾸기의 보관본이 없어 반쯤 바뀐 지금 시트와 견줍니다. 재학생 사진·센스쿨 계정·동아리를 이어받지 못할 수 있습니다.'
+            : "끝나지 않은 앞 바꾸기의 보관본을 읽지 못했습니다. 인터넷 연결을 확인하고 파일을 다시 올리거나, 위의 '바꾸기 전으로 되돌리기'를 먼저 눌러 주세요."
+        });
       const senText = senCarryText(sen);
       if (senText) issues.push({ level: 'warn', kind: 'student', text: senText });
       const formalText = formalCarryText(sen);
@@ -626,7 +696,7 @@ export function NewYearTab(props: IProps): React.ReactElement {
     if (model.scheduleFile && !target.scheduleRef) issues.push({ level: 'error', kind: 'schedule', text: `지금 ${FILE_LABEL.schedule} 파일을 찾지 못해 시간표를 바꿀 수 없습니다. ${target.scheduleError || ''}` });
     const withStudent = clubsInStudent && sheets.some((x) => x.kind === 'student');
     return { issues, sheets, clubsInStudent: withStudent, clubStats: clubStats && (clubStats.mode === 'column' || withStudent) ? clubStats : undefined, pairs, unsure };
-  }, [target, model, config, sheetYear, year, appClubs, lastPairs]);
+  }, [target, model, config, sheetYear, year, appClubs, lastPairs, base, halfNow]);
 
   // 학생 사진: 지난 학년도 사진 가운데 새 학번으로 옮길 것이 몇 장인지(사진을 쓰지 않는 학교면 아무 말도 하지 않음)
   const photoMoves: IPhotoMoves | undefined = plan.pairs.length && photoFrom !== undefined && photoOk ? { from: photoFrom, to: year, pairs: plan.pairs } : undefined;
@@ -660,7 +730,7 @@ export function NewYearTab(props: IProps): React.ReactElement {
       const h = as('homeroom');
       if (h) e.homerooms = parseHomerooms(h).length;
       const s = as('student');
-      const stList = s ? parseStudents(s) : data.students;
+      const stList = s ? parseStudents(s) : base.students;
       if (s) e.students = stList.length;
       // 하나만 바꾸면 다른 하나는 지금 시트로 센다(바꾼 뒤 다시 읽을 때도 그렇게 셈)
       const c = as('course') || model.current.course;
@@ -670,7 +740,7 @@ export function NewYearTab(props: IProps): React.ReactElement {
       /* 아래 검사에서 막힌다 */
     }
     return e;
-  }, [plan, data.students, model.current]);
+  }, [plan, base, model.current]);
 
   const details = React.useMemo(() => {
     const st = model.st;
@@ -738,7 +808,7 @@ export function NewYearTab(props: IProps): React.ReactElement {
       ? `${isoDate(new Date(stale.at))}에 시작한 바꾸기가 끝나지 않은 채 하루가 지났습니다. 반쯤 바뀐 파일을 새 보관본으로 삼지 않도록, 먼저 위의 '바꾸기 전으로 되돌리기'를 눌러 주세요.`
       : undefined;
   // 앱 설정 폴더 새 학년도 동아리를 읽는 중이면(바뀌는 학생 알림이 아직 없음) 바꾸기를 막는다
-  const canApply = hasWork && !errors.length && !!target && !busy && !testWhy && !settingsWhy && !runningWhy && appClubsState !== 'loading';
+  const canApply = hasWork && !errors.length && !!target && !busy && !testWhy && !settingsWhy && !runningWhy && appClubsState !== 'loading' && !halfLoading;
   /** 동아리만 바꾼 결과(학생 명단·시간표·담당 수업을 바꾸지 않음) */
   const clubsOnlyResult = !!result && result.ok && !!result.history && result.history.parts.length > 0 && result.history.parts.every((x) => x === '동아리');
   const [since, setSince] = React.useState<{ name: string; when?: string; by?: string }[] | undefined>();
@@ -752,7 +822,7 @@ export function NewYearTab(props: IProps): React.ReactElement {
     const p: INyPlan = { year };
     // 시트마다 들어 있는 파일로 나눈다(SHEET_FILE)
     const r = routeSheets(plan.sheets.map(({ kind, sheet, header, rows, labels }) => ({ kind, sheet, header, rows, labels })));
-    if (r.roster.length && target) p.roster = { ref: target.ref, sheets: r.roster, expect };
+    if (r.roster.length && target) p.roster = { ref: target.ref, sheets: r.roster, expect, ...(halfNow && halfNow.sheets && r.roster.some((x) => x.kind === 'student') ? { from: halfNow.id } : {}) };
     if (expect.courses !== undefined) p.expectCourses = expect.courses;
     if ((model.scheduleFile || r.schedule.length) && target && target.scheduleRef) {
       p.schedule = { ref: target.scheduleRef, expect: {} };
@@ -865,8 +935,8 @@ export function NewYearTab(props: IProps): React.ReactElement {
       props.onSettings(saved);
     };
     try {
-      // 시트 학년도는 방금 새로 읽은 설정의 기록으로 정한다(화면을 연 뒤 다른 관리자가 바꾼 기록까지 보게)
-      const r = await applyPlan(graph, config, { ...data, settings: cur.s }, await buildPlan(), me, (t) => setBusy(t), (h) => saveH(h), carry);
+      // 시트 학년도는 미리 볼 때 읽은 파일과 방금 새로 읽은 설정의 기록으로 정한다(화면을 연 뒤 다른 관리자가 바꾼 기록까지 보게)
+      const r = await applyPlan(graph, config, { ...data, ...base.now, settings: cur.s }, await buildPlan(), me, (t) => setBusy(t), (h) => saveH(h), carry);
       if (r.history) {
         const h = r.history;
         // 끝 기록은 꼭 남긴다(못 남기면 다음에 '끝나지 않음'으로 보임): 세 번까지
@@ -1043,15 +1113,16 @@ export function NewYearTab(props: IProps): React.ReactElement {
           {last.backups.length > 0 && (
             <DefaultButton text="바꾸기 전으로 되돌리기" iconProps={{ iconName: 'Undo' }} disabled={!!busy} onClick={openRollback} styles={{ root: { marginTop: 8 } }} />
           )}
-          {rbMsg && (
-            <MessageBar messageBarType={rbMsg.ok ? MessageBarType.success : MessageBarType.warning} isMultiline styles={{ root: { marginTop: 8 } }}>
-              {rbMsg.lines.map((l, i) => (
-                <div key={i}>{l}</div>
-              ))}
-              {rbMsg.ok && <div>앱을 닫았다 다시 열면 되돌린 명단이 보입니다.</div>}
-            </MessageBar>
-          )}
         </div>
+      )}
+      {/* 다 되돌리면 위 '마지막으로 바꾼 것' 칸이 없어지므로 결과는 그 밖에 보인다 */}
+      {rbMsg && (
+        <MessageBar messageBarType={rbMsg.ok ? MessageBarType.success : MessageBarType.warning} isMultiline styles={{ root: { marginBottom: 12 } }}>
+          {rbMsg.lines.map((l, i) => (
+            <div key={i}>{l}</div>
+          ))}
+          {rbMsg.ok && <div>앱을 닫았다 다시 열면 되돌린 명단이 보입니다.</div>}
+        </MessageBar>
       )}
 
       {targetErr && (
@@ -1390,6 +1461,7 @@ export function NewYearTab(props: IProps): React.ReactElement {
                   ⚠ 아직 {year}학년도(3월 1일) 전입니다. 지금 바꾸면 남은 {year - 1}학년도 보고서도 새 반·새 담임으로 나뉩니다. 2월 말이나 3월 1일 이후에 바꾸는 것을 권합니다.
                 </MessageBar>
               )}
+              {halfLoading && <Spinner size={SpinnerSize.small} label="끝나지 않은 앞 바꾸기의 보관본을 읽는 중…" labelPosition="right" styles={{ root: { justifyContent: 'flex-start', marginTop: 6 } }} />}
               {appClubsState === 'loading' && (
                 <div role="status" style={{ marginBottom: 8 }}>
                   <Spinner size={SpinnerSize.small} label={`앱 설정 폴더의 ${year}학년도 동아리를 읽는 중…(다 읽으면 바꿀 수 있습니다)`} labelPosition="right" styles={{ root: { justifyContent: 'flex-start' } }} />

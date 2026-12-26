@@ -152,6 +152,8 @@ export function studentPrefix(users: ICUser[], year: number): string {
   const yy = String(year % 100).padStart(2, '0');
   const best = Object.keys(n).sort((a, b) => n[b] - n[a] || (a < b ? 1 : -1))[0];
   if (best && n[yy]) return yy;
+  // 2월에 졸업생까지 모두 막아 올해 앞자리 계정이 없고 다음 학년도 앞자리만 남아도, 3월 전에는 올해 앞자리다(R3C-2)
+  if (best === String((year + 1) % 100).padStart(2, '0')) return yy;
   return best !== undefined ? best : yy;
 }
 
