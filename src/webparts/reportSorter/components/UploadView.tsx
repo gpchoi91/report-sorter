@@ -160,6 +160,11 @@ export function UploadView(props: IProps): React.ReactElement {
   React.useEffect(() => {
     if (tab === 'survey' && !show.survey) setTab(first);
   }, [show.survey]);
+  /** 한 번 연 올리기 화면은 탭을 옮겨도 그대로 둔다(저장하는 중·결과 화면이 사라지지 않게) */
+  const [seen, setSeen] = React.useState(tab === 'upload');
+  React.useEffect(() => {
+    if (tab === 'upload') setSeen(true);
+  }, [tab]);
   const [history, setHistory] = React.useState<IUploadHistory[]>(() => loadHistory(user));
   const [confirm, confirmEl] = useConfirm();
 
@@ -176,6 +181,11 @@ export function UploadView(props: IProps): React.ReactElement {
         suffix={{ history: ` (${history.length})` }}
       />
       <div style={{ marginTop: 12 }}>
+        {(seen || tab === 'upload') && (
+          <div hidden={tab !== 'upload'}>
+            <UploadFlow {...props} history={history} onSaved={(year, act, r, work, meta) => setHistory(addHistory(user, year, act, r, work, meta))} />
+          </div>
+        )}
         {tab === 'survey' && show.survey ? (
           sv.state === 'paused' ? (
             <SubPaused name={svName} note={sv.note} />
@@ -185,9 +195,7 @@ export function UploadView(props: IProps): React.ReactElement {
               <SurveyView data={props.data} graph={props.graph} config={props.config} appName={props.appName || ''} appLink={props.appLink} embedded />
             </>
           )
-        ) : tab === 'upload' ? (
-          <UploadFlow {...props} history={history} onSaved={(year, act, r, work, meta) => setHistory(addHistory(user, year, act, r, work, meta))} />
-        ) : (
+        ) : tab === 'upload' ? null : (
           <HistoryList
             list={history}
             renderWork={props.teamsWork && props.teamsWork.state === 'open' ? (h) => <WorkHistory {...props} entry={h} onDone={setHistory} user={user} /> : undefined}

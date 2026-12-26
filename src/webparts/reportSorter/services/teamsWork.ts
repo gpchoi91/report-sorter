@@ -1,13 +1,18 @@
 import { Graph, IDriveItem, friendlyError, getAllPages, inWorkbookSession, isStatus } from './graph';
 import { classFolderPath } from './classFolder';
+import { rosterYearFor } from './clubRoster';
 import { IHomeroom, IStudent, classKey, sanitizeName, shortName, toClassCode, toStudentId, yearFolderName } from './classify';
 import { activityKey, normStudentId } from './activities';
+import type { IAppData } from './config';
 import { LOG_TABLE } from './excelSplit';
+import { rosterSheetYearOf } from './myClass';
 import { logKind } from './participants';
 import { pool } from './pool';
 import { BACKUP_FOLDER, IClassResult, INotifyOptions, IPlan, IPlanItem, IRunOptions, notifyTeachers, nowStamp, runPlan } from './processor';
 import { WORK_PERM, WORK_SCOPES, workConsentText } from './teamsWorkPerm';
+import { sameStudentName } from './studentName';
 import { IClassTeams, isTeamPermError, listClassTeams } from './teamMembers';
+import { hashText } from './volunteer';
 
 /**
  * 보고서 올리기 '팀즈 과제에서 가져오기': 내가 교사(소유자)인 수업 팀의 과제에 학생이 낸 파일을 읽어
@@ -211,6 +216,15 @@ export function studentFinder(roster: IStudent[], schoolYear: number): (accounts
   };
 }
 
+/**
+ * 계정의 앞자리 학년도와 견줄, 지금 학생 명단이 담은 학년도. 2월에 새 명단으로 바꾸면 달력보다 먼저 새 학년도가 된다.
+ * 달로 짐작한 것뿐이면(guess) 달력 학년도 그대로
+ */
+export function workSchoolYear(data: Pick<IAppData, 'settings'> & { rosterYear?: number }, now: Date = new Date()): number {
+  const r = rosterYearFor(data, now);
+  return r.guess ? r.year : rosterSheetYearOf(r);
+}
+
 export interface IWorkResult {
   plan: IPlan;
   /** 과제를 받은 학생 수(명단에서 찾은 학생, 면제 뺌) */
@@ -312,6 +326,8 @@ export interface IWorkRecord {
   title: string;
   due?: string;
   sent: { [id: string]: string };
+  /** 학번 → 이 과제로 저장한 파일의 지문(파일 이름에 학생 이름이 있을 수 있어 이름 대신 둠). 예전 기록에는 없음 */
+  files?: { [id: string]: string[] };
   /** 나중에 더 보낸 때와 학생 수 */
   more?: { at: string; n: number }[];
 }
@@ -342,19 +358,30 @@ export function workChanges(rec: Pick<IWorkRecord, 'sent'>, now: IWorkResult): I
   return Array.from(byId.values()).sort((a, b) => toStudentId(a.student).localeCompare(toStudentId(b.student)));
 }
 
+const fileMark = (name: string): string => hashText(name.trim().normalize('NFC'));
+
+/** 이 학생들이 이번에 저장한 파일의 지문(올린 기록에 둠). 파일이 없는 학생은 빈 목록 */
+export function savedMarks(results: Pick<IClassResult, 'files'>[], ids: string[]): { [id: string]: string[] } {
+  const out: { [id: string]: string[] } = {};
+  ids.forEach((id) => (out[id] = results.reduce<string[]>((a, r) => a.concat(((r.files || {})[id] || []).map(fileMark)), [])));
+  return out;
+}
+
 /** 고쳐 낸 학생의 예전 줄에 적는 상태. '나중에 제출'로 시작해 예전 판의 앱도 이 줄을 세지 않는다(participants.logKind) */
 export const STATUS_REPLACED = '나중에 제출함(고쳐 낸 파일로 바뀜)';
 
 /**
  * 고쳐서 다시 낸 학생의 예전 파일을 원본 백업 폴더로 옮기고, 참여기록의 그 줄을 '고쳐 낸 파일로 바뀜'으로 바꾼다.
- * 내가 올린 줄만 옮긴다. 다른 학생 줄이 같은 파일을 쓰면 그 파일은 그대로 둔다. 새 파일을 다 받아 둔 뒤에 불러야 한다.
+ * 내가 이 과제로 올린 줄만 옮긴다: 올린 기록에 지문(known.files)이 있으면 그 파일만, 없는 예전 기록이면 그 활동에 그 학생의
+ * 줄이 하나일 때만(여럿이면 다른 과제의 파일일 수 있어 두고 onKept로 알림). 이름이 다른 학생의 줄은 그대로 둔다. 다른 학생 줄이 같은 파일을 쓰면 그 파일은 그대로 둔다. 새 파일을 다 받아 둔 뒤에 불러야 한다.
  * 돌려주는 값은 옮긴 파일 수
  */
 export async function retireOld(
   o: Pick<IRunOptions, 'driveId' | 'rootFolder' | 'year' | 'activity' | 'me' | 'onLog'> & { graph: Graph },
   hr: IHomeroom,
   studentIds: string[],
-  stamp: string = nowStamp()
+  stamp: string = nowStamp(),
+  known: { files?: IWorkRecord['files']; students?: IStudent[]; onKept?: (id: string) => void } = {}
 ): Promise<number> {
   const { graph, driveId } = o;
   const classPath = await classFolderPath(graph, driveId, o.rootFolder, o.year, hr);
@@ -379,7 +406,19 @@ export async function retireOld(
     const live = rows.value
       .map((r, i) => ({ v: (r.values && r.values[0]) || [], index: typeof r.index === 'number' ? r.index : i }))
       .filter((r) => activityKey(cell(r.v, '활동명')) === activityKey(o.activity) && !!cell(r.v, '파일 이름') && logKind(cell(r.v, '제출 상태'), 'x') === 'submitted');
-    const old = live.filter((r) => want.has(normStudentId(cell(r.v, '학번'))) && cell(r.v, '담당 교사') === teacher);
+    const idOf = (r: { v: (string | number)[] }): string => normStudentId(cell(r.v, '학번'));
+    const mine = live.filter((r) => {
+      if (!want.has(idOf(r)) || cell(r.v, '담당 교사') !== teacher) return false;
+      const stu = (known.students || []).find((s) => toStudentId(s) === idOf(r));
+      return !stu || !cell(r.v, '이름') || sameStudentName(stu, cell(r.v, '이름'));
+    });
+    const old = mine.filter((r) => {
+      const marks = known.files && known.files[idOf(r)];
+      return marks ? marks.indexOf(fileMark(cell(r.v, '파일 이름'))) >= 0 : mine.filter((x) => idOf(x) === idOf(r)).length === 1;
+    });
+    studentIds.forEach((id) => {
+      if (known.onKept && !(known.files && known.files[id]) && mine.filter((r) => idOf(r) === id).length > 1) known.onKept(id);
+    });
     let moved = 0;
     let folder: IDriveItem | undefined;
     for (const r of old) {
@@ -430,7 +469,7 @@ export function savedOk(r: IClassResult): boolean {
  * 고쳐 낸 학생은 새 파일을 먼저 다 받은 뒤 예전 파일을 백업 폴더로 옮긴다. 받기·옮기기에 실패한 반은 건너뛴다(예전 파일 그대로)
  */
 export async function sendWorkChanges(
-  o: Omit<IRunOptions, 'onLog' | 'onProgress' | 'missing'> & Pick<INotifyOptions, 'appLink' | 'myClasses' | 'homonyms' | 'links'>,
+  o: Omit<IRunOptions, 'onLog' | 'onProgress' | 'missing'> & Pick<INotifyOptions, 'appLink' | 'myClasses' | 'homonyms' | 'links'> & Pick<IWorkRecord, 'files'>,
   list: IWorkChange[],
   onStatus: (s: string) => void = () => undefined
 ): Promise<{ sent: IWorkChange[]; errors: string[]; results: IClassResult[] }> {
@@ -446,7 +485,11 @@ export async function sendWorkChanges(
       if (hr && again.length) {
         onStatus(`${label}: 고쳐 낸 파일을 받는 중...`);
         await preload(again.reduce<IPlanItem[]>((a, c) => a.concat(c.items), []));
-        await retireOld({ ...o, onLog }, hr, again.map((c) => toStudentId(c.student)));
+        await retireOld({ ...o, onLog }, hr, again.map((c) => toStudentId(c.student)), undefined, {
+          files: o.files,
+          students: again.map((c) => c.student),
+          onKept: (id) => errors.push(`${label}: ${id} 학생은 이 활동에 파일이 여럿 있어 예전 파일을 그대로 두고 새 파일만 더합니다. 필요 없는 예전 파일은 반 폴더에서 확인해 주세요.`)
+        });
       }
       ready.push(...group);
     } catch (e) {

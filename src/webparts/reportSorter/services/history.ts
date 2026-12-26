@@ -78,11 +78,11 @@ export function addHistory(user: string, year: number, activity: string, results
 }
 
 /** 팀즈 과제 기록에 나중에 더 보낸 학생을 더한다 */
-export function addHistoryMore(user: string, at: string, activity: string, sent: { [id: string]: string }, files: number): IUploadHistory[] {
+export function addHistoryMore(user: string, at: string, activity: string, sent: { [id: string]: string }, files: number, marks: IWorkRecord['files'] = {}): IUploadHistory[] {
   const n = Object.keys(sent).length;
   const list = loadHistory(user).map((h) =>
     h.at === at && h.activity === activity && h.work
-      ? { ...h, fileCount: h.fileCount + files, work: { ...h.work, sent: { ...h.work.sent, ...sent }, more: [...(h.work.more || []), { at: new Date().toISOString(), n }].slice(-5) } }
+      ? { ...h, fileCount: h.fileCount + files, work: { ...h.work, sent: { ...h.work.sent, ...sent }, files: { ...h.work.files, ...marks }, more: [...(h.work.more || []), { at: new Date().toISOString(), n }].slice(-5) } }
       : h
   );
   store(list);

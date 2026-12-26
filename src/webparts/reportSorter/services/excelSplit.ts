@@ -4,12 +4,14 @@ import {
   IStudentRef,
   MAX_CLASS,
   classKey,
+  classifyPath,
   findClassOnly,
   findStudentByName,
   findStudentRefs,
   lookupStudent
 } from './classify';
 import { toArrayBuffer } from './graph';
+import { sameStudentName, studentNameKey, studentNameKeys } from './studentName';
 import { loadJSZip } from './zip';
 
 type Workbook = ExcelJSType.Workbook;
@@ -20,6 +22,10 @@ export interface IRowHit {
   grade: number;
   cls: number;
   student?: IStudent | IStudentRef;
+  /** 학번과 이름 칸이 서로 다른 학생 */
+  clash?: boolean;
+  /** 학생 명단에 없는 학번 */
+  unknown?: boolean;
 }
 
 export interface ISheetAnalysis {
@@ -32,6 +38,10 @@ export interface ISheetAnalysis {
   chosenCol: number;
   hits: IRowHit[];
   unassignedRows: number[];
+  /** 학번과 이름이 서로 다른 학생인 행. 열을 직접 고르지 않았으면 반을 정하지 않는다(unassignedRows에도 들어 있음) */
+  clashRows?: number[];
+  /** 학생 명단에 없는 학번이 적힌 행(반은 학번대로) */
+  unknownRows?: number[];
   sheetClass?: { grade: number; cls: number; student?: IStudent | IStudentRef };
 }
 
@@ -293,6 +303,18 @@ function headerCols(ws: Worksheet, headerRow: number): { index: number; title: s
   return out;
 }
 
+/** 학생 본인의 이름 칸 머리글만('짝 이름'·'책 이름' 같은 칸은 아님) */
+const OWN_NAME_HEAD = /^(학생|본인|내)?(이름|성명|성함)(\d*|[(（].*|[을를]?(적|쓰|입력).*)$/;
+
+/** 이름 칸의 글이 이 학번 학생이 아니라 명단의 다른 학생을 가리키는지(명단에 없는 이름·별명은 아님) */
+function namesOther(name: string, ref: IStudentRef, roster: IStudent[]): boolean {
+  const key = studentNameKey(name);
+  if (!key) return false;
+  const own = roster.filter((s) => s.grade === ref.grade && s.cls === ref.cls && s.num === ref.num);
+  if (own.some((s) => studentNameKeys(s).some((k) => key.indexOf(k) >= 0))) return false;
+  return roster.some((s) => sameStudentName(s, name)) || !!findStudentByName(name, roster);
+}
+
 function lookup(roster: IStudent[], r: IStudentRef): IStudent | IStudentRef {
   // 같은 학번이 명단에 둘 이상이면(전학생 행이 남음) 이름을 붙이지 않는다
   return lookupStudent(roster, r).student;
@@ -308,11 +330,20 @@ function rowStudent(
 ): IRowHit | undefined {
   const row = ws.getRow(r);
   const get = (c: number): string => cellText(row.getCell(c).value).trim();
+  /** 학번으로 찾은 행. 이름 칸이 다른 학생이거나 명단에 없는 학번이면 표시한다(파일 이름의 conflict·id-unknown과 같게) */
+  const byRef = (ref: IStudentRef, idText: string = ''): IRowHit => {
+    const own = cols.find((x) => x.index !== chosenCol && OWN_NAME_HEAD.test(x.title.replace(/\s/g, '')));
+    const l = lookupStudent(roster, ref);
+    const hit: IRowHit = { row: r, grade: ref.grade, cls: ref.cls, student: l.student };
+    if ((own && namesOther(get(own.index), ref, roster)) || (idText && classifyPath(idText, roster).reason === 'conflict')) hit.clash = true;
+    else if (roster.length && !l.known) hit.unknown = true;
+    return hit;
+  };
 
   if (chosenCol > 0) {
     const t = get(chosenCol);
     const refs = findStudentRefs(t);
-    if (refs.length) return { row: r, grade: refs[0].grade, cls: refs[0].cls, student: lookup(roster, refs[0]) };
+    if (refs.length) return byRef(refs[0], t);
     const byName = findStudentByName(t, roster);
     if (byName) return { row: r, grade: byName.grade, cls: byName.cls, student: byName };
     return undefined;
@@ -325,8 +356,9 @@ function rowStudent(
   // 1) 학번 열
   const idCol = col(/학번/);
   if (idCol) {
-    const refs = findStudentRefs(get(idCol));
-    if (refs.length) return { row: r, grade: refs[0].grade, cls: refs[0].cls, student: lookup(roster, refs[0]) };
+    const t = get(idCol);
+    const refs = findStudentRefs(t);
+    if (refs.length) return byRef(refs[0], t);
   }
   // 2) 학년·반(·번호) 열
   const gCol = col(/^학년$/);
@@ -337,8 +369,7 @@ function rowStudent(
     const nCol = col(/^번호$|^번$/);
     const n = nCol ? parseInt(get(nCol), 10) : NaN;
     if (g >= 1 && g <= 3 && c >= 1 && c <= MAX_CLASS) {
-      const ref: IStudentRef | undefined = n >= 1 ? { grade: g, cls: c, num: n } : undefined;
-      return { row: r, grade: g, cls: c, student: ref ? lookup(roster, ref) : undefined };
+      return n >= 1 ? byRef({ grade: g, cls: c, num: n }) : { row: r, grade: g, cls: c };
     }
   }
   // 3) 행 전체 텍스트(이메일 26_10415@..., "[1학년 4반 15번]홍길동" 등)
@@ -351,9 +382,7 @@ function rowStudent(
   const weak = new Set<string>();
   const refs = findStudentRefs(all, weak).filter((x) => !roster.length || !weak.has(`${x.grade}-${x.cls}-${x.num}`) || lookupStudent(roster, x).known);
   const classes = new Set(refs.map((x) => classKey(x.grade, x.cls)));
-  if (refs.length && classes.size === 1) {
-    return { row: r, grade: refs[0].grade, cls: refs[0].cls, student: lookup(roster, refs[0]) };
-  }
+  if (refs.length && classes.size === 1) return byRef(refs[0]);
   // 4) 이름 열로 명단 대조
   const nameCol = col(/이름|성명/);
   if (nameCol) {
@@ -376,16 +405,22 @@ export function analyzeSheet(ws: Worksheet, roster: IStudent[], chosenCol: numbe
   const cols = headerCols(ws, headerRow);
   const hits: IRowHit[] = [];
   const unassigned: number[] = [];
+  const clash: number[] = [];
+  const unknown: number[] = [];
   for (let r = headerRow + 1; r <= ws.rowCount; r++) {
     if (isBlankRow(ws, r)) continue;
     const h = rowStudent(ws, r, cols, chosenCol, roster);
-    if (h) hits.push(h);
+    if (h && h.clash) clash.push(r);
+    if (h && h.unknown) unknown.push(r);
+    // 학번과 이름이 다른 학생이면 어느 쪽인지 알 수 없어 반을 정하지 않는다. 선생님이 열을 골랐으면 그 열대로
+    if (h && (!h.clash || chosenCol)) hits.push(h);
     else unassigned.push(r);
   }
+  const odd = { ...(clash.length ? { clashRows: clash } : {}), ...(unknown.length ? { unknownRows: unknown } : {}) };
   const distinct = new Set(hits.map((h) => (h.student ? `${h.grade}-${h.cls}-${(h.student as IStudentRef).num}` : `${h.row}`)));
 
   if (hits.length >= 2 && distinct.size >= 2) {
-    return { name: ws.name, mode: 'rows', headerRow, columns: cols, chosenCol, hits, unassignedRows: unassigned };
+    return { name: ws.name, mode: 'rows', headerRow, columns: cols, chosenCol, hits, unassignedRows: unassigned, ...odd };
   }
 
   // 머리글이 있는 표에서 한 행만 학번이 읽히고 못 읽은 행이 더 있으면, 여러 반이 섞였을 수 있다.
@@ -397,9 +432,28 @@ export function analyzeSheet(ws: Worksheet, roster: IStudent[], chosenCol: numbe
   // 시트 전체가 한 학생(또는 한 반)
   const sheetCls = sheetClass(ws, roster);
   if (sheetCls) {
-    return { name: ws.name, mode: 'sheet', headerRow, columns: cols, chosenCol, hits: [], unassignedRows: [], sheetClass: sheetCls };
+    return { name: ws.name, mode: 'sheet', headerRow, columns: cols, chosenCol, hits: [], unassignedRows: [], ...odd, sheetClass: sheetCls };
   }
   return { name: ws.name, mode: 'unknown', headerRow, columns: cols, chosenCol, hits, unassignedRows: unassigned };
+}
+
+/** 나누기 전에 선생님이 확인할 행 안내(학생 이름 없이 행 번호만) */
+export function rowNotes(a: IWorkbookAnalysis): string[] {
+  const rows = (l: number[]): string => `${l.slice(0, 8).join(', ')}${l.length > 8 ? ` 등 ${l.length}개` : ''}행`;
+  const out: string[] = [];
+  a.sheets.forEach((s) => {
+    const head = `${a.fileName} › ${s.name}: `;
+    if (s.clashRows)
+      out.push(
+        `${head}${rows(s.clashRows)}은 학번과 이름이 서로 다른 학생입니다. ${
+          s.mode === 'rows' && !s.chosenCol
+            ? '어느 학생 것인지 알 수 없어 반별 파일에서 뺐습니다. 엑셀에서 고쳐 다시 올리거나, 아래에서 맞는 열(학번이나 이름)을 골라 주세요.'
+            : '반과 학생이 맞는지 확인해 주세요.'
+        }`
+      );
+    if (s.unknownRows) out.push(`${head}${rows(s.unknownRows)}의 학번은 학생 명단에 없습니다. 적힌 학번대로 반을 정했으니, 전학생이거나 학번을 잘못 쓴 것인지 확인해 주세요.`);
+  });
+  return out;
 }
 
 function sheetClass(ws: Worksheet, roster: IStudent[]): ISheetAnalysis['sheetClass'] {
@@ -448,6 +502,8 @@ export interface ISplitStats {
   /** 계산값이 있는 수식 칸 수: 하나라도 있으면 엑셀이 계산해 저장한 파일로 본다
    *  (=IF(…,"",…)처럼 결과가 빈 글자인 칸은 계산값 없음처럼 읽혀 오탐이 나므로) */
   withResult: number;
+  /** 반별 파일에 옮기지 못한 그림·차트 수 */
+  lost?: number;
 }
 
 /** 계산값 없는 수식을 알릴지: 수식이 하나도 계산돼 있지 않은 파일(수식만 쓰는 프로그램이 만든 파일)일 때만 */
@@ -506,6 +562,32 @@ export function copyWholeSheet(src: Worksheet, dst: Worksheet, stats?: ISplitSta
   copyMergesWithin(src, dst, Number.MAX_SAFE_INTEGER);
 }
 
+/** 시트의 그림을 같은 자리에 옮긴다. 옮기지 못한 수를 돌려준다 */
+function copyImages(from: Workbook, src: Worksheet, to: Workbook, dst: Worksheet): number {
+  let lost = 0;
+  src.getImages().forEach((im) => {
+    const pic = from.getImage(Number(im.imageId));
+    const at = im.range as unknown as { tl: { model: object }; br?: { model: object }; ext?: object; editAs?: string };
+    if (!pic || !pic.buffer || (!at.br && !at.ext)) {
+      lost++;
+      return;
+    }
+    const range = { tl: at.tl.model, br: at.br && at.br.model, ext: at.ext, editAs: at.editAs };
+    dst.addImage(to.addImage({ buffer: pic.buffer, extension: pic.extension }), range as unknown as ExcelJSType.ImageRange);
+  });
+  return lost;
+}
+
+/** 엑셀 안의 차트 수(ExcelJS는 차트를 읽지 못해 반별 파일에 옮길 수 없음) */
+async function countCharts(data: ArrayBuffer): Promise<number> {
+  try {
+    const zip = await (await loadJSZip()).loadAsync(data);
+    return Object.keys(zip.files).filter((n) => /^xl\/charts\/chart\d*\.xml$/.test(n)).length;
+  } catch {
+    return 0;
+  }
+}
+
 function safeSheetName(name: string, used: Set<string>): string {
   let base = name.replace(/[\\/?*[\]:]/g, ' ').slice(0, 31) || 'Sheet';
   let n = 2;
@@ -532,6 +614,7 @@ export async function splitWorkbook(
 ): Promise<ISplitOutput[]> {
   const ExcelJS = await loadExcelJS();
   const src = await loadWorkbook(fileName, data);
+  let lost = await countCharts(data);
   const byClass = new Map<string, { grade: number; cls: number; wb: Workbook; used: Set<string>; students: (IStudent | IStudentRef)[] }>();
   const bucket = (g: number, c: number): { grade: number; cls: number; wb: Workbook; used: Set<string>; students: (IStudent | IStudentRef)[] } => {
     const k = classKey(g, c);
@@ -550,8 +633,11 @@ export async function splitWorkbook(
       const b = bucket(sa.sheetClass.grade, sa.sheetClass.cls);
       const dst = b.wb.addWorksheet(safeSheetName(sa.name, b.used));
       copyWholeSheet(ws, dst, stats);
+      lost += copyImages(src, ws, b.wb, dst);
       if (sa.sheetClass.student) b.students.push(sa.sheetClass.student);
     } else if (sa.mode === 'rows') {
+      // 줄로 나눌 때는 어느 학생의 그림인지 확실하지 않아 옮기지 않고 알린다(다른 반에 가지 않게)
+      lost += ws.getImages().length;
       const groups = new Map<string, IRowHit[]>();
       sa.hits.forEach((h) => {
         const k = classKey(h.grade, h.cls);
@@ -572,6 +658,7 @@ export async function splitWorkbook(
     }
   }
 
+  if (stats) stats.lost = lost;
   const base = fileName.replace(/\.(xlsx|xlsm|xls)$/i, '');
   const outputs: ISplitOutput[] = [];
   for (const b of Array.from(byClass.values())) {
