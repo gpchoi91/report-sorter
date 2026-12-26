@@ -16,6 +16,8 @@ import { PersonPicker } from './PersonPicker';
 import { useConfirm } from './Confirm';
 import { audit } from '../services/audit';
 import { idsByName, withDeptIds } from '../services/deptSpace';
+import { mergeDepts, mergeSubjects } from '../services/settingsLists';
+import { same } from './follow';
 
 interface IProps {
   graph: Graph;
@@ -122,16 +124,26 @@ function SubjectEditor(props: IProps): React.ReactElement {
   const setGroup = (gi: number, patch: Partial<ISubjectSetting>): void => change((draft || []).map((g, i) => (i === gi ? { ...g, ...patch } : g)));
   const setCourses = (gi: number, courses: ISubjectSetting['courses']): void => setGroup(gi, { courses });
 
-  const save = async (next: IAppSettings, what: string): Promise<void> => {
+  const latestDraft = React.useRef(draft);
+  latestDraft.current = draft;
+  const save = async (next: IAppSettings, what: string): Promise<boolean> => {
+    // 이름을 안 적어 저장되지 않는 교과라도 선생님을 넣어 두었으면 화면에 남긴다
+    const sent = (draft || []).filter((g) => !!g.name.trim() || !(g.people || []).length && !g.courses.some((c) => !!c.people.length));
     setBusy(true);
     try {
       const r = await saveSettingsAs(graph, data, next, 'subjectGroups', shortName(data.me.displayName));
       props.onSettings(r);
       audit('admin', `${what} 바꿈`);
-      setDirty(false);
+      // 다른 관리자가 그사이 바꾼 것까지 합친 결과로 화면을 맞추되, 저장하는 동안 이어 고친 것은 '저장 전'으로 남긴다(R4H-1·R4B-3)
+      const saved2 = r.subjectGroups ? clone(r.subjectGroups) : undefined;
+      const left = saved2 && mergeSubjects(latestDraft.current || [], sent, saved2);
+      if (left) setDraft(left);
+      setDirty(!!left && !same(left, saved2));
       setMsg({ ok: true, text: `${what}을(를) 저장했습니다. 선생님들이 앱을 새로 열면 적용됩니다.` });
+      return true;
     } catch (e) {
       setMsg({ ok: false, text: `저장하지 못했습니다: ${friendlyError(e)}` });
+      return false;
     } finally {
       setBusy(false);
     }
@@ -152,7 +164,7 @@ function SubjectEditor(props: IProps): React.ReactElement {
     if (!(await ask('관리자가 정한 교과 묶음을 지우고, 교사 시간표로 자동으로 묶을까요?', '자동으로 되돌리기'))) return;
     const next = { ...data.settings };
     delete next.subjectGroups;
-    await save(next, '교과 묶음(자동으로 되돌림)');
+    if (!(await save(next, '교과 묶음(자동으로 되돌림)'))) return;
     if (teachers) setDraft(await fromSchedule(teachers).catch(() => []));
   };
 
@@ -208,6 +220,7 @@ function SubjectEditor(props: IProps): React.ReactElement {
                 type="button"
                 className={styles.ceBtn}
                 title="교과 지우기"
+                disabled={busy}
                 aria-label={`${g.name} 교과 지우기`}
                 onClick={async () => {
                   if (await ask(`'${g.name || '(이름 없음)'}' 교과를 지울까요? 세부 교과와 선생님 묶음도 함께 지워집니다.`, '지우기')) change(draft.filter((_, i) => i !== gi));
@@ -219,7 +232,7 @@ function SubjectEditor(props: IProps): React.ReactElement {
             {g.direct && (
               <div className={styles.sbCourse}>
                 <div className={styles.sbPeople}>{(g.people || []).length ? (g.people || []).map((p) => p.name).join(', ') : <span className={styles.muted}>선생님 없음</span>}</div>
-                <DefaultButton text={`선생님 ${(g.people || []).length}명 고르기`} onClick={() => setPick({ g: gi, c: -1 })} />
+                <DefaultButton text={`선생님 ${(g.people || []).length}명 고르기`} disabled={busy} onClick={() => setPick({ g: gi, c: -1 })} />
               </div>
             )}
             {!g.direct && g.courses.map((c, ci) => (
@@ -235,7 +248,7 @@ function SubjectEditor(props: IProps): React.ReactElement {
                 <div className={styles.sbPeople}>
                   {c.people.length ? c.people.map((p) => p.name).join(', ') : <span className={styles.muted}>선생님 없음</span>}
                 </div>
-                <DefaultButton text={`선생님 ${c.people.length}명 고르기`} onClick={() => setPick({ g: gi, c: ci })} />
+                <DefaultButton text={`선생님 ${c.people.length}명 고르기`} disabled={busy} onClick={() => setPick({ g: gi, c: ci })} />
                 <button
                   type="button"
                   className={styles.ceBtn}
@@ -330,16 +343,23 @@ function DeptEditor(props: IProps): React.ReactElement {
   };
   const setDept = (i: number, patch: Partial<IDeptSetting>): void => change((draft || []).map((d, j) => (j === i ? { ...d, ...patch } : d)));
 
-  const save = async (next: IAppSettings, what: string): Promise<void> => {
+  const latestDraft = React.useRef(draft);
+  latestDraft.current = draft;
+  const save = async (next: IAppSettings, what: string, sent: IDeptSetting[]): Promise<boolean> => {
     setBusy(true);
     try {
       const r = await saveSettingsAs(graph, data, next, 'deptGroups', shortName(data.me.displayName));
       props.onSettings(r);
       audit('admin', `${what} 바꿈`);
-      setDirty(false);
+      // 다른 관리자가 그사이 바꾼 것까지 합친 결과로 화면을 맞추되, 저장하는 동안 이어 고친 것은 '저장 전'으로 남긴다(R4H-1·R4B-3)
+      const left = r.deptGroups && mergeDepts(latestDraft.current || [], sent, r.deptGroups);
+      if (left) setDraft(left);
+      setDirty(!!left && !same(left, r.deptGroups));
       setMsg({ ok: true, text: `${what}을(를) 저장했습니다. 선생님들이 앱을 새로 열면 적용됩니다.` });
+      return true;
     } catch (e) {
       setMsg({ ok: false, text: `저장하지 못했습니다: ${friendlyError(e)}` });
+      return false;
     } finally {
       setBusy(false);
     }
@@ -349,17 +369,22 @@ function DeptEditor(props: IProps): React.ReactElement {
     const clean = (draft || []).map((d) => ({ ...d, name: d.name.trim(), people: d.people })).filter((d) => d.name);
     // 번호 없는 부서는 같은 이름의 옛 부서 공간 번호를 이어 받는다(자동으로 되돌린 뒤 다시 저장해도 부서 공간이 이어지게)
     const groups = withDeptIds(clean, idsByName(data.settings));
+    // 새 번호를 화면의 부서에도 붙여 둔다(같은 화면에서 다시 저장해도 번호가 바뀌지 않게, R4H-2)
+    const ids = groups.map((g) => g.id);
+    const sent = (draft || []).map((d) => (d.name.trim() ? { ...d, id: ids.shift() } : d));
+    setDraft(sent);
+    latestDraft.current = sent;
     // 부서 공간 설정에 적어 둔 이름도 새 이름으로(나중에 번호를 이어 줄 때 옛 이름으로 남의 자료가 붙지 않게)
     const spaces = { ...(data.settings.deptSpaces || {}) };
     groups.forEach((g) => g.id && spaces[g.id] && (spaces[g.id] = { ...spaces[g.id], name: g.name }));
-    save({ ...data.settings, deptGroups: groups, ...(data.settings.deptSpaces ? { deptSpaces: spaces } : {}) }, '부서 묶음').catch(() => undefined);
+    save({ ...data.settings, deptGroups: groups, ...(data.settings.deptSpaces ? { deptSpaces: spaces } : {}) }, '부서 묶음', sent.filter((d) => !!d.name.trim() || !d.people.length)).catch(() => undefined);
   };
   const reset = async (): Promise<void> => {
     const spacesOn = Object.keys(data.settings.deptSpaces || {}).some((k) => !!data.settings.deptSpaces && !!data.settings.deptSpaces[k] && data.settings.deptSpaces[k].on);
     if (!(await ask(`관리자가 정한 부서 묶음을 지우고, 계정에 적힌 부서로 되돌릴까요?${spacesOn ? ' 켜 둔 부서 공간 타일이 잠시 사라집니다. 같은 이름 부서로 다시 저장하면(관리 › 부서 공간 또는 이 탭) 부서 공지·업무 분장이 다시 이어집니다.' : ''}`, '자동으로 되돌리기'))) return;
     const next = { ...data.settings };
     delete next.deptGroups;
-    await save(next, '부서 묶음(자동으로 되돌림)');
+    if (!(await save(next, '부서 묶음(자동으로 되돌림)', draft || []))) return;
     if (teachers) setDraft(fromAccounts(teachers));
   };
   const reload = async (): Promise<void> => {
@@ -398,11 +423,12 @@ function DeptEditor(props: IProps): React.ReactElement {
             {ds.handle('depts', i, draft.length, d.name || '부서', (a, b) => change(reorder(draft, a, b)))}
             <TextField ariaLabel="부서 이름" placeholder="부서 이름(예: 교육정보부)" value={d.name} onChange={(_, v) => setDept(i, { name: v || '' })} styles={{ root: { width: 190 } }} />
             <div className={styles.sbPeople}>{d.people.length ? d.people.map((p) => p.name).join(', ') : <span className={styles.muted}>선생님 없음</span>}</div>
-            <DefaultButton text={`선생님 ${d.people.length}명 고르기`} onClick={() => setPick(i)} />
+            <DefaultButton text={`선생님 ${d.people.length}명 고르기`} disabled={busy} onClick={() => setPick(i)} />
             <button
               type="button"
               className={styles.ceBtn}
               title="부서 지우기"
+              disabled={busy}
               aria-label={`${d.name} 부서 지우기`}
               onClick={async () => {
                 if (await ask(`'${d.name || '(이름 없음)'}' 부서를 지울까요?${d.id && data.settings.deptSpaces && data.settings.deptSpaces[d.id] && data.settings.deptSpaces[d.id].on ? ' 이 부서의 부서 공간 타일도 사라집니다(부서 공지·업무 분장 파일은 남습니다).' : ''}`, '지우기')) change(draft.filter((_, j) => j !== i));

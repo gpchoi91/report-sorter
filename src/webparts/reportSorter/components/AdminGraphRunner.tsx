@@ -5,7 +5,7 @@ import { FILE_LABEL, IAppConfig, STUDENT_FILE_NAME, IAppData, IAppSettings, conf
 import { Graph, friendlyError } from '../services/graph';
 import { audit } from '../services/audit';
 import { isTestEnv } from '../services/env';
-import { readJson, writeJson } from '../services/store';
+import { mergeChanged, readJson, writeJson } from '../services/store';
 import { centerFolder } from '../services/centerFolder';
 import { ARM, ARM_SCOPES, IRunnerConfig, armError } from '../services/exoRunner';
 import { runnerDeps } from '../services/exoRunnerStore';
@@ -400,6 +400,21 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
   };
 
 
+  /**
+   * 이 화면을 연 뒤 다른 분이 저장했는지. 그랬으면 그 값에 내가 고친 것만 얹어 보이고, 확인한 뒤 다시 누르게 한다
+   * (옛 화면으로 저장해 그분이 켜거나 바꾼 것을 말없이 되돌리지 않게)
+   */
+  const savedElsewhere = async (mine: ITaskConfig): Promise<boolean> => {
+    const file = await readJson<ITaskConfig>(graph, data.settingsLoc, TASK_FILE).catch(() => undefined);
+    const now = file ? cleanTaskConfig(file) : undefined;
+    const next = laterTaskConfig(mine, saved, now);
+    if (!now || !next) return false;
+    setSaved(now);
+    setDraft(next);
+    setMsg({ ok: false, text: `이 화면을 연 뒤 ${now.savedBy ? `${now.savedBy}님이` : '다른 분이'} 자동 작업 설정을 저장해, 아직 저장하지 않았습니다. 그 내용에 여기서 고친 것을 얹어 두었으니 아래 켜기·요일·시각을 확인하고 다시 눌러 주세요.` });
+    return true;
+  };
+
   /** 처음 한 번(또는 다시): runbook·권한·사이트 권한·설정·예약 */
   const setup = async (): Promise<void> => {
     if (lock.current || !rc || !draft) return;
@@ -411,6 +426,7 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
     setMsg(undefined);
     let step = '';
     try {
+      if (await savedElsewhere(draft)) return;
       step = '권한 동의';
       setBusy("Azure 권한 창이 뜨면 수락해 주세요.");
       await graph.call('GET', `${ARM}/subscriptions?api-version=2022-12-01`, undefined, undefined, ARM_SCOPES);
@@ -472,6 +488,7 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
     setMsg(undefined);
     setBusy('저장하는 중…');
     try {
+      if (await savedElsewhere(draft)) return;
       const tc = await build(draft, saved ? saved.runbookVersion : undefined);
       const probs = taskConfigProblems(tc, saved);
       if (probs.length) throw new Error(probs.join(' '));
@@ -1001,6 +1018,12 @@ export function staleRun(f: { days: number[] }, savedAt: string | undefined, las
 
 /** 실행기가 저장한 명단을 지금 권한 명단에 있는 분으로 좁혀 썼을 때 붙는 말(체크리스트도 같은 말을 쓴다) */
 export const PEOPLE_NARROWED = '지금 권한 명단 파일에도 있는 분만';
+
+/** 화면을 연 뒤(saved) 다른 분이 켜기·요일·시각을 바꿔 저장했으면(now) 그 값에 내가 고친 것(mine)만 얹은 설정, 아니면 undefined */
+export function laterTaskConfig(mine: ITaskConfig, saved: ITaskConfig | undefined, now: ITaskConfig | undefined): ITaskConfig | undefined {
+  if (!saved || !now || now.savedAt === saved.savedAt || JSON.stringify(now.features) === JSON.stringify(saved.features)) return undefined;
+  return { ...now, features: mergeChanged(mine.features, saved.features, now.features) };
+}
 
 /**
  * 실행기가 믿은 명단의 출처(people)를 쉬운 말로(R3U-21). 실행기는 'record' 또는 'config (까닭)'을 돌려준다.

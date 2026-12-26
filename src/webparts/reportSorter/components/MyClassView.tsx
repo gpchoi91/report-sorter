@@ -1117,7 +1117,7 @@ function AddStudent(props: { ctx: IMyClassCtx; onClose: () => void; onSaved: (ms
       <p className={styles.muted} style={{ marginTop: 0 }}>
         학적변동 엑셀에 아직 적히지 않은 전입생을 먼저 넣을 때 씁니다. 학적변동에 적히면 그 기록을 따릅니다.
       </p>
-      <TextField label="번호" inputMode="numeric" value={num} onChange={(_, v) => setNum((v || '').replace(/\D/g, '').slice(0, 2))} styles={{ root: { width: 120 } }} />
+      <TextField label="번호" disabled={busy} inputMode="numeric" value={num} onChange={(_, v) => setNum((v || '').replace(/\D/g, '').slice(0, 2))} styles={{ root: { width: 120 } }} />
       {taken && <p className={styles.badText}>{n}번은 이미 {taken.name} 학생의 번호입니다. 다른 번호를 적어 주세요.</p>}
       {okNum && !taken && (
         <p className={styles.muted}>
@@ -1125,8 +1125,8 @@ function AddStudent(props: { ctx: IMyClassCtx; onClose: () => void; onSaved: (ms
           {wasLeft ? ` (빠진 ${wasLeft.name} 학생의 번호를 이어 씁니다)` : ''}
         </p>
       )}
-      <TextField label="이름" value={name} onChange={(_, v) => setName((v || '').slice(0, 20))} />
-      <TextField label="MS 계정(선택)" value={email} onChange={(_, v) => setEmail((v || '').trim())} placeholder="학교 Microsoft 365 메일 주소" />
+      <TextField label="이름" disabled={busy} value={name} onChange={(_, v) => setName((v || '').slice(0, 20))} />
+      <TextField label="MS 계정(선택)" disabled={busy} value={email} onChange={(_, v) => setEmail((v || '').trim())} placeholder="학교 Microsoft 365 메일 주소" />
       {badMail && <p className={styles.badText}>MS 계정 주소 모양이 아닙니다.</p>}
       <p className={styles.muted}>센스쿨 계정은 관리자가 학기 중 다시 올리기로 넣습니다.</p>
       {closeEl}
@@ -1267,6 +1267,8 @@ export function EditStudent(props: {
   const clashLabels = editLabels(clash.map((c) => c.key));
   // 학생을 찾지 못했으면 칸을 고칠 수 없게 하고, '다시 해 주세요' 안내는 감춘다(빨간 안내 하나만, R12U-5)
   const locked = !!props.gone;
+  // 저장이 끝나면 닫히는 창이라, 저장하는 동안 적은 글이 사라지지 않게 칸을 잠근다(R4B-3)
+  const fixed = locked || busy;
   const typed = mineNow();
   const [close, closeEl] = useSheetClose(!locked && STUDENT_EDIT_KEYS.some((k) => typed[k] !== openRef.current[k]), props.onClose);
   return (
@@ -1324,10 +1326,10 @@ export function EditStudent(props: {
       <TextField label="MS 계정" value={s.email || BLANK_CELL} readOnly borderless />
       {!!s.senAccount && <TextField label="센스쿨 계정" value={s.senAccount} readOnly borderless />}
       {/* 잠긴 글 칸은 disabled가 아니라 readOnly(쓰던 글을 골라 복사할 수 있게, R14C-4). 화면 읽기에는 aria-disabled로 잠김을 알리고 저장 단추만 막는다 */}
-      <TextField label="학생 전화" value={phone} readOnly={locked} aria-disabled={locked || undefined} onChange={(_, v) => setPhone(v || '')} placeholder={locked ? undefined : '010-0000-0000'} styles={locked ? lockedFieldStyles : undefined} />
-      <TextField label="보호자 전화" value={parent} readOnly={locked} aria-disabled={locked || undefined} onChange={(_, v) => setParent(v || '')} placeholder={locked ? undefined : '010-0000-0000'} styles={locked ? lockedFieldStyles : undefined} />
-      <TextField label="비고" value={note} readOnly={locked} aria-disabled={locked || undefined} onChange={(_, v) => setNote((v || '').slice(0, 200))} multiline autoAdjustHeight styles={locked ? lockedFieldStyles : undefined} />
-      <fieldset disabled={locked} style={{ marginTop: 10, border: 0, padding: 0, minWidth: 0 }}>
+      <TextField label="학생 전화" value={phone} readOnly={fixed} aria-disabled={fixed || undefined} onChange={(_, v) => setPhone(v || '')} placeholder={locked ? undefined : '010-0000-0000'} styles={locked ? lockedFieldStyles : undefined} />
+      <TextField label="보호자 전화" value={parent} readOnly={fixed} aria-disabled={fixed || undefined} onChange={(_, v) => setParent(v || '')} placeholder={locked ? undefined : '010-0000-0000'} styles={locked ? lockedFieldStyles : undefined} />
+      <TextField label="비고" value={note} readOnly={fixed} aria-disabled={fixed || undefined} onChange={(_, v) => setNote((v || '').slice(0, 200))} multiline autoAdjustHeight styles={locked ? lockedFieldStyles : undefined} />
+      <fieldset disabled={fixed} style={{ marginTop: 10, border: 0, padding: 0, minWidth: 0 }}>
         {/* 묶음 이름을 legend로(화면 읽기에서 이름 없는 묶음이 되지 않게, R13U-6) */}
         <legend className={styles.sectionTitle} style={{ padding: 0 }}>
           우리 반 명단
@@ -1399,7 +1401,10 @@ function CounselSheet(props: { ctx: IMyClassCtx; s: IClassStudent; renamedFrom?:
     if (!text.trim()) return;
     // 붙여 넣은 제어 문자는 저장 전에 뺀다(파일에는 남지 않아 다음 저장이 멈추던 것, 11회차 R11F-10)
     const c: ICounsel = { date, id: s.id, name: s.name, kind, text: cleanCellText(text.trim()), by: ctx.myName };
-    await write((l) => [c].concat(l), '상담 기록 쓰기').then(() => setText('')).catch(() => undefined);
+    await write((l) => [c].concat(l), '상담 기록 쓰기')
+      // 저장하는 동안 이어 적은 글은 지우지 않는다(R4B-3)
+      .then(() => setText((t) => (t === text ? '' : t)))
+      .catch(() => undefined);
   };
   const remove = async (c: ICounsel): Promise<void> => {
     if (busyRef.current) return;
@@ -1826,4 +1831,4 @@ export function ChatTab({ ctx }: { ctx: IMyClassCtx }): React.ReactElement {
 }
 
 /** 시험용 */
-export const MyClassViewParts = { ChatTab };
+export const MyClassViewParts = { ChatTab, CounselSheet };
