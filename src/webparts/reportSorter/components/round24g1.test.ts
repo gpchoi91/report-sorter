@@ -117,7 +117,7 @@ describe('R24C-1 보강수업 현황을 결강 선생님마다 따로 올리는 
   it('실제 파서: 보강수업 현황 한 파일은 결강 선생님 한 분(출처 하나)', () => {
     expect(changeSources(gaga)).toEqual([`${D}|보강|가가`]);
     expect(changeSources(nana)).toEqual([`${D}|보강|나나`]);
-    // 시트를 둘 넣어도 첫 보강 시트만 읽음(결강 선생님 한 분)
+    // 시트를 둘 넣으면 둘 다 읽고 출처는 결강 선생님마다 따로(DUT-2: 둘째 시트를 말없이 버리지 않음)
     const two = parseChangeWorkbook(
       [
         { name: '가가', rows: [['가가T 보강수업 현황'], ['날짜', '교시', '학반', '과목', '보강수업선생님'], ['2026-12-10', '3', '102', '국어', '선생A']] },
@@ -126,7 +126,7 @@ describe('R24C-1 보강수업 현황을 결강 선생님마다 따로 올리는 
       undefined,
       READ_ON
     );
-    expect(changeSources(two.changes)).toEqual([`${D}|보강|가가`]);
+    expect(changeSources(two.changes)).toEqual([`${D}|보강|가가`, `${D}|보강|나나`]);
   });
 
   it('7:20 전(전날 오후·아침 일찍): 나나 파일을 올려도 가가 결강 알림을 "이번 엑셀에 없는 결강"으로 세지 않음', () => {

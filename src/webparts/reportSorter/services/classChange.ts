@@ -122,10 +122,22 @@ function englishName(s: string): boolean {
   return s.split(' ').every((w) => !(w.replace(/[^A-Za-z]/g, '').length >= 2 && w === w.toUpperCase()));
 }
 
-/** 제목 'OOOT 보강수업 현황'에서 결강 선생님 이름(한글 2~5자 또는 영문 세 낱말까지 'John Smith'). 못 찾으면 '' */
-export function absentFromTitle(title: string): string {
+/**
+ * 제목 'OOOT 보강수업 현황'에서 결강 선생님 이름(한글 2~5자 또는 영문 세 낱말까지 'John Smith'). 못 찾으면 ''.
+ * teachers(학기 시간표의 선생님 이름)가 있으면 같은 이름 선생님의 괄호('김영수(국어)T')까지 그대로 읽는다
+ */
+export function absentFromTitle(title: string, teachers?: string[]): string {
   // '고동현T 12월 24일 보강수업 현황'처럼 이름과 '보강' 사이의 날짜는 빼고 본다
   title = title.replace(TITLE_DATE, ' ').replace(/\s+/g, ' ');
+  const squashed = title.replace(/\s/g, '');
+  const paren = (teachers || []).find((n) => {
+    if (!nameParen(n)) return false;
+    const i = squashed.indexOf(n.replace(/\s/g, ''));
+    return i === 0 || (i > 0 && !/[가-힣A-Za-z]/.test(squashed.charAt(i - 1)));
+  });
+  if (paren) return paren.trim();
+  // 시간표에 없는 괄호('고동현(출장)T', '김영수(국어)T')는 떼고 본다
+  title = title.replace(/([가-힣]{2,5})\s*\([^)]*\)\s*(?=T|선생님|교사)/g, '$1');
   const re = /(?:^|[\s(\[])([가-힣]{2,5}?|[A-Za-z][A-Za-z.'-]*(?: [A-Za-z][A-Za-z.'-]+){0,2})\s*(?:T|선생님|교사)?\s*(?:의\s*)?(?:보강|수업)/g;
   for (let m = re.exec(title); m; m = re.exec(title)) {
     const ok = /^[가-힣]/.test(m[1]) ? !NOT_NAME.test(m[1]) && !NOT_ABSENT_CELL.test(m[1]) : englishName(m[1]);
@@ -332,8 +344,19 @@ export function dateFromTitle(title: string, today?: Date): string {
 }
 
 
-/** 날짜 칸에 적힌 결강 선생님 이름('고동현', '고동현T', '고동현 선생님', '고동현(출장)'). 이름이 아니면 '' */
-function absentInCell(cell: string): string {
+/** 결강 선생님 이름 칸에 있어도 '바로 위 선생님 그대로'로 볼 수 있는 글: '〃'·요일·때·결강 까닭 */
+const SAME_ABSENT_CELL =
+  /^(?:[〃"″'·\-~]+|상동|위와\s*같음|[월화수목금토일](?:요일)?|오전|오후|종일|하루|금일|당일|익일|출장|연가|병가|조퇴|공가|외출|연수|휴가)$/;
+const sameAbsent = (t: string): boolean => SAME_ABSENT_CELL.test(t.replace(/[()[\]]/g, '').trim());
+
+/**
+ * 날짜 칸에 적힌 결강 선생님 이름('고동현', '고동현T', '고동현 선생님', '고동현(출장)'). 이름이 아니면 ''.
+ * 괄호까지 든 이름('김영수(국어)')이 학기 시간표(teachers)에 그대로 있으면 괄호를 떼지 않는다(같은 이름 선생님 구분)
+ */
+function absentInCell(cell: string, teachers?: string[]): string {
+  const whole = cell.replace(/\s/g, '').replace(/(?:T|선생님|교사)$/, '');
+  const paren = (teachers || []).find((n) => !!nameParen(n) && n.replace(/\s/g, '') === whole);
+  if (paren) return paren.trim();
   const t = cell.replace(/\s*[(\[][^)\]]*[)\]]\s*$/, '').trim();
   const m =
     /^([가-힣]{2,5}?)\s*(?:T|선생님|교사)?$/.exec(t) || /^([A-Za-z][A-Za-z.'-]*(?: [A-Za-z][A-Za-z.'-]+){0,2}?)\s*(?:T|선생님|교사)?$/.exec(t);
@@ -364,7 +387,9 @@ export function parseCover(rows: Cell[][], today?: Date, teachers?: string[]): I
   let dateTitled = false;
   /** 학기 시간표 없이 표 맨 왼쪽 칸에서 읽은 결강 선생님 / 시간표에 없어 결강 선생님으로 보지 않은 이름 */
   const fromCell: string[] = [];
-  const notTeacher: string[] = [];
+  const notTeacher: { name: string; row: number }[] = [];
+  /** 결강 선생님 칸에 글이 있는데 이름으로 읽지 못한 줄('고동현 국어') */
+  const unreadCell: { text: string; row: number }[] = [];
 
   for (const b of blocks) {
     // 이 표의 줄: 머리줄 다음부터 칸이 겹치는 다음 머리줄 앞까지(그 사이 다음 표의 제목 줄에서 끝)
@@ -381,30 +406,47 @@ export function parseCover(rows: Cell[][], today?: Date, teachers?: string[]): I
       for (let r = b.h - 1; r >= top; r--) {
         const t = titleIn(rows[r], from, to);
         if (!t) continue;
-        if (absentFromTitle(t) || dateFromTitle(t, today)) return t;
+        if (absentFromTitle(t, known) || dateFromTitle(t, today)) return t;
         if (!near) near = t;
       }
       return near;
     };
-    const title = findTitle(b.left, b.right) || findTitle(b.lo, b.hi);
-    const absent = title ? absentFromTitle(title) : '';
-    // 제목의 이름이 학기 시간표에 없으면(제목에 낀 다른 말일 수 있음) 표 맨 왼쪽 칸의 이름을 먼저 쓴다
-    const weak = !!absent && !isTeacher(absent);
-    // 제목의 날짜는 제목에 결강 선생님이 없거나 'O월 O일'로 적혔을 때만 쓴다('홍길동T 보강수업 현황 (1/2)'의 쪽 번호는 날짜가 아님)
-    const titleDate = title && (!absent || weak || /\d\s*월\s*\d{1,2}\s*일/.test(title)) ? dateFromTitle(title, today) : '';
-    let curDate = titleDate;
+    let title = '';
+    let absent = '';
+    let weak = false;
+    let titleDate = '';
+    let curDate = '';
     /** 제목이 날짜('12월 24일 보강수업 현황')이고 결강 선생님이 없을 때 날짜 칸에 적힌 결강 선생님 */
     let rowAbsent = '';
+    /** 결강 선생님 칸에 글이 있는데 누구인지 모르는 줄부터: 제목·바로 위 선생님의 수업으로 보지 않는다 */
+    let absentLost = false;
+    const useTitle = (t: string): void => {
+      title = t;
+      absent = title ? absentFromTitle(title, known) : '';
+      // 제목의 이름이 학기 시간표에 없으면(제목에 낀 다른 말일 수 있음) 표 맨 왼쪽 칸의 이름을 먼저 쓴다
+      weak = !!absent && !isTeacher(absent);
+      // 제목의 날짜는 제목에 결강 선생님이 없거나 'O월 O일'로 적혔을 때만 쓴다('홍길동T 보강수업 현황 (1/2)'의 쪽 번호는 날짜가 아님)
+      titleDate = title && (!absent || weak || /\d\s*월\s*\d{1,2}\s*일/.test(title)) ? dateFromTitle(title, today) : '';
+      curDate = titleDate;
+      rowAbsent = '';
+      absentLost = false;
+    };
+    useTitle(findTitle(b.left, b.right) || findTitle(b.lo, b.hi));
+    /** 머리줄(교시·학반…) 없이 제목만 다시 적고 이어 쓴 줄이 다음 머리줄 앞에 있는지 */
+    const moreRows = (from: number): boolean => rows.slice(from, stop).some((x) => !!str((x || [])[b.si]) && parsePeriods(str((x || [])[b.pi])).length > 0);
     for (let r = b.h + 1; r < stop; r++) {
       const row = rows[r] || [];
       // 아래 표의 제목 줄('김곤선T 보강수업 현황', 병합이면 옆 칸도 같은 글)에서 끝
       const tt = titleIn(row, b.left, b.right);
       if (
         tt &&
-        (/현황\s*$/.test(tt) || absentFromTitle(tt) || dateFromTitle(tt, today)) &&
+        (/현황\s*$/.test(tt) || absentFromTitle(tt, known) || dateFromTitle(tt, today)) &&
         [b.pi, b.ci, b.si].every((k) => !str(row[k]) || str(row[k]) === tt)
-      )
-        break;
+      ) {
+        if (!moreRows(r + 1)) break;
+        useTitle(tt);
+        continue;
+      }
       // 예시 줄('예시', '(예) …')은 읽지 않는다
       if (isExample(b.di >= 0 ? str(row[b.di]) : '') || isExample(str(row[b.si]))) continue;
       const dv = b.di >= 0 ? row[b.di] : undefined;
@@ -412,7 +454,7 @@ export function parseCover(rows: Cell[][], today?: Date, teachers?: string[]): I
         const t = typeof dv === 'number' ? String(dv) : str(dv);
         const full = /^(\d{4})\s*[-./년]\s*(\d{1,2})\s*[-./월]\s*(\d{1,2})/.exec(t);
         const m = /^(\d{1,2})\s*[./월-]\s*(\d{1,2})/.exec(t);
-        const who = !titleDate || (absent && !weak && !known) ? '' : absentInCell(t);
+        const who = !titleDate || (absent && !weak && !known) ? '' : absentInCell(t, known);
         if (full) {
           const d = new Date(Number(full[1]), Number(full[2]) - 1, Number(full[3]));
           curDate = d.getMonth() === Number(full[2]) - 1 ? dateKey(d) : '';
@@ -428,11 +470,22 @@ export function parseCover(rows: Cell[][], today?: Date, teachers?: string[]): I
           curDate = '';
         } else if (who && isTeacher(who) && (who !== absent || weak)) {
           rowAbsent = who;
+          absentLost = false;
           if (!known && fromCell.indexOf(who) < 0) fromCell.push(who);
-        } else if (who && who !== absent && (!absent || weak)) {
-          if (notTeacher.indexOf(who) < 0) notTeacher.push(who);
-        } else if (t === absent || t.replace(/\s*(T|선생님)$/, '') === absent) {
+        } else if (who && who !== absent && (!absent || weak || rowAbsent || absentLost)) {
+          // 시간표에 없는 이름(새로 오신 분·오타): 바로 위 결강 선생님의 수업으로 읽지 않는다
+          rowAbsent = '';
+          absentLost = true;
+          if (!notTeacher.some((x) => x.name === who)) notTeacher.push({ name: who, row: r + 1 });
+        } else if (absent && (who === absent || t === absent || t.replace(/\s*(T|선생님)$/, '') === absent)) {
           // 결강 선생님 이름을 날짜 칸에도 적은 것
+          rowAbsent = '';
+          absentLost = false;
+        } else if ((rowAbsent || absentLost) && !sameAbsent(t)) {
+          // '고동현 국어'처럼 이름으로 읽지 못한 글: 누구의 수업인지 몰라 바로 위 선생님 것으로 보지 않는다
+          rowAbsent = '';
+          absentLost = true;
+          if (!unreadCell.some((x) => x.text === t)) unreadCell.push({ text: t, row: r + 1 });
         } else if (curDate && carried.indexOf(t) < 0) carried.push(t);
       }
       const pv = str(row[b.pi]);
@@ -454,7 +507,7 @@ export function parseCover(rows: Cell[][], today?: Date, teachers?: string[]): I
       }
       const gc = parseRoomClass(room);
       if (!gc && room) warnings.push(`${r + 1}번째 줄: 반 '${room}'을(를) 읽지 못해 담임 선생님 안내가 빠집니다(예: 102, 1-2).`);
-      const who = rowAbsent || absent;
+      const who = absentLost ? '' : rowAbsent || absent;
       if (who && absents.indexOf(who) < 0) absents.push(who);
       if (!who) {
         noAbsent = true;
@@ -468,12 +521,18 @@ export function parseCover(rows: Cell[][], today?: Date, teachers?: string[]): I
     }
   }
   for (const n of notTeacher)
-    warnings.push(`표 맨 왼쪽 칸의 '${n}'은(는) 학기 시간표에 없는 이름이라 결강 선생님으로 보지 않았습니다. 이름이 맞으면 제목을 '${n}T 보강수업 현황'처럼 적어 주세요.`);
+    warnings.push(
+      `${n.row}번째 줄: 표 맨 왼쪽 칸의 '${n.name}'은(는) 학기 시간표에 없는 이름이라 결강 선생님으로 보지 않았습니다(다른 선생님의 수업으로도 읽지 않음). 원래 선생님께 직접 알려 주시고, 이름이 틀렸으면 고쳐서 다시 올려 주세요.`
+    );
+  for (const n of unreadCell)
+    warnings.push(`${n.row}번째 줄: 표 맨 왼쪽 칸의 '${n.text}'에서 결강 선생님 이름을 읽지 못했습니다(다른 선생님의 수업으로도 읽지 않음). 이 칸에는 이름만 적어 주세요.`);
   for (const n of fromCell)
     warnings.push(`표 맨 왼쪽 칸의 '${n}'을(를) 결강 선생님으로 읽었습니다. 학기 시간표를 읽지 못해 선생님 이름인지 확인하지 못했습니다.`);
   if (noAbsent)
     warnings.unshift(
-      dateTitled
+      absents.length
+        ? '결강 선생님 이름을 찾지 못한 줄이 있습니다. 그 줄은 원래 선생님께 가는 안내가 빠집니다.'
+        : dateTitled
         ? '결강 선생님 이름을 찾지 못했습니다. 제목에 이름을 넣거나(예: "홍길동T 보강수업 현황") 표 맨 왼쪽 칸에 이름을 적어 주세요. 원래 선생님께 가는 안내는 빠집니다.'
         : untitled
           ? '제목(예: "홍길동T 보강수업 현황")이 없어 결강 선생님을 알 수 없습니다. 원래 선생님께 가는 안내는 빠집니다.'
@@ -571,20 +630,93 @@ export function parseDiff(rows: Cell[][], base: IScheduleGrid | undefined, today
   return { format: 'diff', changes: uniq, warnings, ...(weeks.length ? { weeks } : {}) };
 }
 
-/** 엑셀의 모든 시트를 보고 형식을 알아낸다 */
-export function parseChangeWorkbook(sheets: { name: string; rows: Cell[][] }[], base: IScheduleGrid | undefined, today?: Date): IChangeSet {
-  for (const s of sheets) {
-    const c = parseCover(s.rows, today, base ? base.rows.map((r) => r.name) : undefined);
-    if (c && c.changes.length) {
-      c.warnings.push(...coverConflictWarnings(c.changes, base));
-      return c;
+/** 시트 이름 여러 개: "'24일', '28일'"(많으면 5개까지) */
+const sheetNames = (list: { name: string }[]): string => `'${list.slice(0, 5).map((s) => s.name).join("', '")}'${list.length > 5 ? ` 등 ${list.length}장` : ''}`;
+
+/** 같은 수업(같은 날·교시, 같은 결강 선생님. 결강을 모르면 같은 반)을 서로 다르게 적었는지: 고치기 전 사본 시트 등 */
+function coverClash(a: IChange[], b: IChange[]): boolean {
+  return b.some(
+    (y) =>
+      y.kind === 'cover' &&
+      a.some(
+        (x) =>
+          x.kind === 'cover' &&
+          x.date === y.date &&
+          x.period === y.period &&
+          (x.other && y.other ? x.other === y.other : !!x.grade && x.grade === y.grade && x.cls === y.cls) &&
+          changeKey(x) !== changeKey(y)
+      )
+  );
+}
+
+/**
+ * 보강수업 현황 시트가 여러 장(날짜·선생님마다 한 장)이면 모두 합친다. 읽지 않은 시트는 말없이 버리지 않고 이름을 알린다:
+ *  · 지난 날짜만 든 시트(오늘 이후 시트가 있을 때. 한 파일에 시트를 쌓아 쓰는 경우)
+ *  · 앞 시트와 같은 수업을 다르게 적은 시트(고치기 전 사본 등, 어느 것이 맞는지 알 수 없음)
+ */
+function mergeCovers(all: { name: string; set: IChangeSet }[], today: Date | undefined, base: IScheduleGrid | undefined): IChangeSet | undefined {
+  const covers = all.filter((c) => c.set.changes.length);
+  if (!covers.length) return undefined;
+  const now = dateKey(today || new Date());
+  const coming = covers.filter((c) => c.set.changes.some((x) => x.date >= now));
+  const use = coming.length ? coming : covers.slice(0, 1);
+  const past = covers.filter((c) => use.indexOf(c) < 0);
+  const read: typeof covers = [];
+  const clash: typeof covers = [];
+  let changes: IChange[] = [];
+  for (const c of use) {
+    if (coverClash(changes, c.set.changes)) {
+      clash.push(c);
+      continue;
     }
+    read.push(c);
+    changes = dedupeChanges(changes.concat(c.set.changes));
   }
+  const absents: string[] = [];
+  changes.forEach((c) => c.kind === 'out' && absents.indexOf(c.teacher) < 0 && absents.push(c.teacher));
+  const warnings: string[] = [];
+  if (read.length > 1) warnings.push(`보강 시트 ${read.length}장(${sheetNames(read)})을 함께 읽었습니다.`);
+  if (past.length) warnings.push(`${sheetNames(past)} 시트는 지난 날짜라 읽지 않았습니다.`);
+  if (clash.length) warnings.push(`${sheetNames(clash)} 시트는 앞 시트와 같은 수업을 다르게 적어 읽지 않았습니다. 이 시트가 맞으면 이 시트만 남겨 다시 올려 주세요.`);
+  // 합친 뒤 다시 보는 경고(겹침·쉬는 날)는 시트마다 두 번 나오지 않게 뺀다. 줄 번호가 든 경고에는 시트 이름을 붙인다
+  const many = all.length > 1;
+  const again = (c: IChangeSet): string[] => overlapWarnings(c.changes).concat(offDayWarnings(changeDates(c.changes)));
+  read.forEach((c) => {
+    const skip = again(c.set);
+    c.set.warnings.filter((w) => skip.indexOf(w) < 0).forEach((w) => warnings.push(many ? `[${c.name}] ${w}` : w));
+  });
+  all.filter((c) => !c.set.changes.length && c.set.warnings.length).forEach((c) => warnings.push(`'${c.name}' 시트는 읽지 못했습니다. ${c.set.warnings.join(' ')}`));
+  warnings.push(...overlapWarnings(changes), ...offDayWarnings(changeDates(changes)), ...coverConflictWarnings(changes, base));
+  return { format: 'cover', absent: absents.length ? absents.join(', ') : undefined, changes, warnings };
+}
+
+/** 엑셀의 모든 시트를 보고 형식을 알아낸다. hidden = 숨긴 시트(보강 시트가 보이는 시트에 있으면 읽지 않음) */
+export function parseChangeWorkbook(sheets: { name: string; rows: Cell[][]; hidden?: boolean }[], base: IScheduleGrid | undefined, today?: Date): IChangeSet {
+  const readCovers = (list: typeof sheets): { name: string; set: IChangeSet }[] =>
+    list
+      .map((s) => ({ name: s.name, set: parseCover(s.rows, today, base ? base.rows.map((r) => r.name) : undefined) }))
+      .filter((c): c is { name: string; set: IChangeSet } => !!c.set);
+  const shown = readCovers(sheets.filter((s) => !s.hidden));
+  const cover = mergeCovers(shown, today, base) || mergeCovers(readCovers(sheets.filter((s) => s.hidden)), today, base);
+  if (cover) return cover;
   const teacherSheet = sheets.find((s) => s.name.indexOf('교사') >= 0) || sheets[0];
   const ordered = teacherSheet ? [teacherSheet].concat(sheets.filter((s) => s !== teacherSheet)) : sheets;
   for (const s of ordered) {
     const d = parseDiff(s.rows, base, today);
     if (d) return d;
+  }
+  // 보강수업 현황 표는 찾았는데 읽은 줄이 없으면 그 까닭을 알린다(양식이 틀린 줄 알고 막히지 않게)
+  if (shown.length) {
+    const why = ([] as string[]).concat(...shown.map((c) => c.set.warnings.map((w) => (shown.length > 1 ? `[${c.name}] ${w}` : w))));
+    const noDate = why.some((w) => w.indexOf('날짜를 알 수 없어') >= 0);
+    return {
+      format: 'cover',
+      changes: [],
+      warnings: [
+        ...(noDate ? ["보강수업 현황 표는 찾았지만 날짜를 알 수 없습니다. 제목에 날짜를 '12월 24일 보강수업 현황'처럼 적어 다시 올려 주세요."] : []),
+        ...(why.length ? why : ['보강수업 현황 표는 찾았지만 적힌 보강 수업이 없습니다.'])
+      ]
+    };
   }
   return { format: 'cover', changes: [], warnings: ['보강수업 현황이나 수업변경 시간표 모양을 찾지 못했습니다.'] };
 }
@@ -1338,8 +1470,8 @@ export function planReminders(o: {
 }
 
 /**
- * '이번 엑셀에 없는 출처'를 세는 종류: 수업변경 시간표('변경')만(R24C-1). 보강수업 현황은 첫 보강 시트만 쓰고 그 안의 결강 선생님
- * (보통 한 분, 한 시트에 표가 여럿이면 표마다)만 다루므로(parseCover·parseChangeWorkbook) 결강 선생님마다 파일이 따로 온다. 결강마다 따로 올리는 평소 작업에서 다른 결강이 이번 엑셀에
+ * '이번 엑셀에 없는 출처'를 세는 종류: 수업변경 시간표('변경')만(R24C-1). 보강수업 현황은 읽은 보강 시트 안의 결강 선생님
+ * (보통 한 분, 표나 시트가 여럿이면 표마다)만 다루므로(parseCover·parseChangeWorkbook) 결강 선생님마다 파일이 따로 온다. 결강마다 따로 올리는 평소 작업에서 다른 결강이 이번 엑셀에
  * 없는 것은 늘 그런 것이라 취소의 근거가 아니다(그 결강의 취소는 같은 선생님 파일을 다시 올릴 때 덜어 내기·dayGone·stale이 다룬다)
  */
 export const GONE_SOURCE_KIND = '변경';

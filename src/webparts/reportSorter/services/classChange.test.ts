@@ -320,3 +320,113 @@ describe('보강수업 현황: 학교에서 실제로 받은 양식들', () => {
     expect(absentFromTitle('12월 24일 보강수업 현황')).toBe('');
   });
 });
+
+describe('보강수업 현황 점검(DUT-1·2·3·8·9)', () => {
+  const on = new Date(2026, 11, 24, 10);
+  const names = ['가나다', '라마바', '김영수(국어)', '김영수(수학)', '보강일', '보강이'];
+  const base = { rows: names.map((name) => ({ name, slots: [] })) } as unknown as Parameters<typeof parseChangeWorkbook>[1];
+  const head = ['', '교시', '학반', '보강수업선생님'];
+  const T = '12월 24일 보강수업 현황';
+  type Rows = (string | number | null)[][];
+  const read = (...sheets: { name: string; rows: Rows; hidden?: boolean }[]): ReturnType<typeof parseChangeWorkbook> => parseChangeWorkbook(sheets, base, on);
+  const one = (rows: Rows): ReturnType<typeof parseChangeWorkbook> => read({ name: 'Sheet1', rows });
+  const covers = (r: { changes: { kind: string; date: string; period: number; other?: string; teacher: string }[] }): unknown[] =>
+    r.changes.filter((c) => c.kind === 'cover').map((c) => [c.date.slice(5), c.period, c.other || '', c.teacher]);
+
+  it('DUT-1 시간표에 없는 결강 선생님의 줄을 바로 위 선생님 수업으로 읽지 않는다', () => {
+    const r = one([[T], [], head, ['가나다', '4', '205', '보강일'], ['', '6', '203', '보강이'], ['새로온', '2', '307', '보강일'], ['', '3', '308', '보강이'], ['라마바', '1', '101', '보강일']]);
+    expect(covers(r)).toEqual([
+      ['12-24', 4, '가나다', '보강일'],
+      ['12-24', 6, '가나다', '보강이'],
+      ['12-24', 2, '', '보강일'],
+      ['12-24', 3, '', '보강이'],
+      ['12-24', 1, '라마바', '보강일']
+    ]);
+    expect(r.changes.filter((c) => c.kind === 'out').map((c) => [c.teacher, c.period])).toEqual([['가나다', 4], ['가나다', 6], ['라마바', 1]]);
+    expect(r.absent).toBe('가나다, 라마바');
+    const w = r.warnings.join(' ');
+    expect(w).toMatch(/6번째 줄: 표 맨 왼쪽 칸의 '새로온'은\(는\) 학기 시간표에 없는 이름/);
+    expect(w).toContain('다른 선생님의 수업으로도 읽지 않음');
+    expect(w).toContain('그 줄은 원래 선생님께 가는 안내가 빠집니다');
+  });
+
+  it("DUT-1 이름으로 읽지 못한 글('라마바 국어')도 바로 위 선생님 것이 아니고, 까닭·'〃'·요일은 이어 읽는다", () => {
+    const r = one([[T], [], head, ['가나다', '4', '205', '보강일'], ['라마바 국어', '2', '307', '보강일'], ['', '3', '308', '보강이']]);
+    expect(covers(r).map((c) => (c as unknown[])[2])).toEqual(['가나다', '', '']);
+    expect(r.warnings.join(' ')).toContain("5번째 줄: 표 맨 왼쪽 칸의 '라마바 국어'에서 결강 선생님 이름을 읽지 못했습니다");
+    const same = one([[T], [], head, ['가나다', '1', '205', '보강일'], ['(출장)', '2', '205', '보강일'], ['〃', '3', '205', '보강일'], ['목', '4', '205', '보강일']]);
+    expect(covers(same).map((c) => (c as unknown[])[2])).toEqual(['가나다', '가나다', '가나다', '가나다']);
+  });
+
+  it('DUT-1 제목에 결강 선생님이 있으면 제목의 선생님, 왼쪽 칸에 다시 적으면 그 선생님으로 돌아온다', () => {
+    const r = one([['가나다T 12월 24일 보강수업 현황'], [], head, ['', '1', '205', '보강일'], ['라마바', '2', '205', '보강일'], ['가나다', '3', '205', '보강일']]);
+    expect(covers(r).map((c) => (c as unknown[])[2])).toEqual(['가나다', '라마바', '가나다']);
+    // 예전 양식(날짜 칸)은 그대로
+    const old = one([['가나다T 보강수업 현황'], [], ['날짜', '교시', '학반', '보강수업선생님'], ['12.24', '4', '205', '보강일'], ['(목)', '5', '205', '보강일'], ['12.28', '1', '101', '보강이']]);
+    expect(covers(old)).toEqual([
+      ['12-24', 4, '가나다', '보강일'],
+      ['12-24', 5, '가나다', '보강일'],
+      ['12-28', 1, '가나다', '보강이']
+    ]);
+    // 제목 선생님이 시간표에 없어도(새로 오신 분) 예전 양식은 제목대로
+    expect(covers(one([['새로온T 보강수업 현황'], [], ['날짜', '교시', '학반', '보강수업선생님'], ['12.24', '4', '205', '보강일']]))).toEqual([['12-24', 4, '새로온', '보강일']]);
+  });
+
+  it('DUT-2 보강 시트가 여러 장이면 모두 읽고, 읽지 않은 시트는 이름을 알린다', () => {
+    const s = (name: string, title: string, rows: Rows, hidden?: boolean): { name: string; rows: Rows; hidden?: boolean } => ({ name, rows: [[title], [], head, ...rows], hidden });
+    const a = s('24일', T, [['가나다', '4', '205', '보강일']]);
+    const b = s('28일', '12월 28일 보강수업 현황', [['라마바', '4', '205', '보강일']]);
+    const r = read(a, b);
+    expect(covers(r)).toEqual([
+      ['12-24', 4, '가나다', '보강일'],
+      ['12-28', 4, '라마바', '보강일']
+    ]);
+    expect(r.absent).toBe('가나다, 라마바');
+    expect(r.warnings).toEqual(["보강 시트 2장('24일', '28일')을 함께 읽었습니다."]);
+    // 시트를 쌓아 쓰는 파일: 지난 날 시트는 읽지 않고 알림(앞에 있어도)
+    const past = read(s('21일', '12월 21일 보강수업 현황', [['라마바', '1', '101', '보강이']]), a);
+    expect(covers(past)).toEqual([['12-24', 4, '가나다', '보강일']]);
+    expect(past.warnings).toEqual(["'21일' 시트는 지난 날짜라 읽지 않았습니다."]);
+    // 같은 수업을 다르게 적은 사본은 합치지 않고 알림, 똑같은 사본은 한 번만
+    const copy = read(a, s('24일 고침', T, [['가나다', '4', '205', '보강이']]));
+    expect(covers(copy)).toEqual([['12-24', 4, '가나다', '보강일']]);
+    expect(copy.warnings.join(' ')).toContain("'24일 고침' 시트는 앞 시트와 같은 수업을 다르게 적어 읽지 않았습니다");
+    expect(covers(read(a, { ...a, name: '사본' }))).toHaveLength(1);
+    // 날짜를 안 고친 시트·숨긴 시트
+    const bad = read(a, s('다음', '○월 ○일 보강수업 현황', [['라마바', '1', '101', '보강이']]));
+    expect(bad.warnings.join(' ')).toContain("'다음' 시트는 읽지 못했습니다. 4번째 줄: 날짜를 알 수 없어 건너뜁니다.");
+    expect(covers(read({ ...b, hidden: true }, a))).toEqual([['12-24', 4, '가나다', '보강일']]);
+  });
+
+  it("DUT-3 제목 날짜를 안 고쳤으면 '모양을 찾지 못했습니다'가 아니라 날짜를 적으라고 알린다", () => {
+    for (const t of ['○월 ○일 보강수업 현황', '26.12.24 보강수업 현황']) {
+      const r = one([[t], [], head, ['가나다', '4', '205', '보강일']]);
+      expect(r.changes).toEqual([]);
+      expect(r.warnings[0]).toContain("제목에 날짜를 '12월 24일 보강수업 현황'처럼 적어");
+      expect(r.warnings.join(' ')).not.toContain('모양을 찾지 못했습니다');
+    }
+    expect(one([['○월 ○일 보강수업 현황'], [], head]).warnings.join(' ')).toContain('적힌 보강 수업이 없습니다');
+    expect(one([['아무 표'], ['이름', '전화']]).warnings.join(' ')).toContain('모양을 찾지 못했습니다');
+  });
+
+  it('DUT-8 같은 이름 선생님의 괄호가 시간표에 있으면 떼지 않는다', () => {
+    const r = one([[T], [], head, ['김영수(국어)', '4', '205', '보강일'], ['김영수 (수학) 선생님', '2', '307', '보강이'], ['가나다(출장)', '1', '101', '보강이']]);
+    expect(covers(r).map((c) => (c as unknown[])[2])).toEqual(['김영수(국어)', '김영수(수학)', '가나다']);
+    expect(absentFromTitle('김영수(국어)T 보강수업 현황', names)).toBe('김영수(국어)');
+    expect(absentFromTitle('가나다(출장)T 보강수업 현황', names)).toBe('가나다');
+    expect(covers(one([['김영수(국어)T 보강수업 현황'], [], ['날짜', ...head.slice(1)], ['12.24', '4', '205', '보강일']]))).toEqual([['12-24', 4, '김영수(국어)', '보강일']]);
+  });
+
+  it('DUT-9 머리줄 없이 제목만 다시 적은 둘째 표도 읽는다', () => {
+    const rows: Rows = [[T], [], head, ['가나다', '4', '205', '보강일'], [], ['12월 28일 보강수업 현황'], ['라마바', '4', '205', '보강일'], ['', '5', '205', '보강이']];
+    const want = [
+      ['12-24', 4, '가나다', '보강일'],
+      ['12-28', 4, '라마바', '보강일'],
+      ['12-28', 5, '라마바', '보강이']
+    ];
+    expect(covers(one(rows))).toEqual(want);
+    // 그 아래 머리줄을 갖춘 표가 또 있어도
+    const more = one(rows.concat([[], ['12월 29일 보강수업 현황'], head, ['가나다', '1', '101', '보강일']]));
+    expect(covers(more)).toEqual(want.concat([['12-29', 1, '가나다', '보강일']]));
+  });
+});

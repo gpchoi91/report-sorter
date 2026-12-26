@@ -11,6 +11,7 @@ import {
   eventDays,
   eventPayload,
   excelToItems,
+  workbookToItems,
   gradeSuffix,
   hasTarget,
   looksLikeMail,
@@ -689,5 +690,29 @@ describe('학사력: 되돌리기 막기·이번 주 학사일정 중복', () =>
     } finally {
       (global as unknown as { fetch: unknown }).fetch = realFetch;
     }
+  });
+});
+
+describe('시트가 여러 장인 학사일정 엑셀(DUT-15)', () => {
+  const head = ['시작 날짜', '끝 날짜', '일정 이름', '대상'];
+  const one = { name: '1학기', rows: [head, ['2027-03-02', '', '입학식', ''], ['미정', '', '체육대회', '']] };
+  const two = { name: '2학기', rows: [head, ['2027-08-17', '', '2학기 개학', ''], ['2027-03-02', '', '입학식', '']] };
+  // '빈 양식 받기'의 두 번째 시트(머리글이 아닌 설명)
+  const help = { name: '작성 방법', rows: [['시작 날짜', '2027-03-02, 3/2, 3월 2일처럼 적습니다. 연도가 없으면 위에서 고른 학년도로 봅니다.'], ['끝 날짜', '여러 날 일정(시험·방학)만 적습니다.'], ['일정 이름', '학사력에 보일 이름입니다.'], ['대상', '비워도 됩니다.']] };
+  it('일정이 든 시트를 모두 합치고(똑같은 줄은 하나) 시트 이름을 알린다', () => {
+    const r = workbookToItems([one, two, help], 2027);
+    expect(r.items.map((i) => i.name)).toEqual(['입학식', '2학기 개학']);
+    expect(r.names).toEqual(['1학기', '2학기']);
+    expect(r.dupes).toBe(1);
+    expect(r.errors).toHaveLength(1);
+    expect(r.errors[0].row).toBe(3);
+    expect(r.errors[0].msg).toMatch(/^\[1학기 시트\] .*미정/);
+  });
+  it('한 장(＋작성 방법)이면 그대로, 머리글이 없으면 까닭', () => {
+    const r = workbookToItems([one, help], 2027);
+    expect(r.names).toBeUndefined();
+    expect(r).toEqual(excelToItems(one.rows, 2027));
+    expect(workbookToItems([help], 2027).headerRow).toBeUndefined();
+    expect(workbookToItems([help], 2027).errors[0].msg).toMatch(/머리글/);
   });
 });

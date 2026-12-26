@@ -8,7 +8,7 @@ import { IAppConfig, IAppData } from './config';
 import { Graph, IDriveItem, getAllPages } from './graph';
 import { IStoreLocation, readJson, writeJson } from './store';
 import { openRemindList } from './remindList';
-import { htmlToText, myDutiesView, myRowView, noticeLines, slotsOn } from './today';
+import { htmlToText, isChangeTitle, myDutiesView, myRowView, noticeLines, slotsOn } from './today';
 import { loadSchedule } from './scheduleSource';
 import { DutyStore, dayLabel, rosterNames, slotDesc } from './duty';
 import { HOMONYM_ME_MSG, HOMONYM_SHARED_MSG, HOMONYM_TAG, appTeacherNames, homonymLinks, resolveMyName } from './names';
@@ -265,7 +265,7 @@ async function refreshNow(env: IDigestEnv, opt: { emails?: string[]; dates?: str
     const changesFor = (email: string): string[] => {
       const out: string[] = [];
       items
-        .filter((x) => (x.fields.ToEmail || '').toLowerCase() === email && !isDigestTitle(x.fields.Title) && (x.fields.Title || '').indexOf('당번') !== 0 && (x.fields.Title || '').indexOf('감독') !== 0)
+        .filter((x) => (x.fields.ToEmail || '').toLowerCase() === email && isChangeTitle(x.fields.Title))
         .forEach((x) => noticeLines(htmlToText(x.fields.Message || '')).forEach((l) => out.indexOf(l) < 0 && out.push(l)));
       return out;
     };

@@ -1,6 +1,6 @@
 import { toIso } from './enrollment';
 import { homonymBases, sameName } from './names';
-import { isNoDuty } from './dutyBase';
+import { isNoDuty, sk } from './dutyBase';
 
 /** 당번 정하기 도우미: 당번 서는 계정·학년도·횟수·엑셀 입력·요청 번호(duty.ts에서 나눔. duty.ts가 그대로 다시 내보낸다) */
 
@@ -128,6 +128,31 @@ export interface IDraftStore {
   getItem(key: string): unknown;
   setItem(key: string, value: string): void;
   removeItem(key: string): void;
+}
+
+/** 저장한 칸(saved)만 뺀 나머지: 저장하는 동안 이어서 적은 칸은 남긴다 */
+export function draftAfterSave(draft: PlanCells, saved: PlanCells): PlanCells {
+  const out: PlanCells = {};
+  for (const d of Object.keys(draft))
+    for (const k of Object.keys(draft[d])) {
+      if (saved[d] && saved[d][k] !== undefined && saved[d][k] === draft[d][k].trim()) continue;
+      (out[d] = out[d] || {})[k] = draft[d][k];
+    }
+  return out;
+}
+
+/** 자리 설정을 바꾼 뒤의 저장 안 한 칸: 이름을 바꾼 자리는 새 이름으로 옮기고, 뺀 자리의 칸만 버린다 */
+export function draftAfterSlots(draft: PlanCells, kindKey: string, renamed: { from: string; to: string }[], slots: { name: string }[]): PlanCells {
+  const to: { [key: string]: string } = {};
+  renamed.forEach((x) => (to[sk(kindKey, x.from)] = sk(kindKey, x.to)));
+  const have = slots.map((s) => sk(kindKey, s.name));
+  const out: PlanCells = {};
+  for (const d of Object.keys(draft))
+    for (const k of Object.keys(draft[d])) {
+      const key = to[k] || k;
+      if (have.indexOf(key) >= 0) (out[d] = out[d] || {})[key] = draft[d][k];
+    }
+  return out;
 }
 
 interface IKeptDraft {

@@ -9,7 +9,7 @@ import { safeUrl } from '../services/safeUrl';
 import { isChunkLoadError } from '../services/version';
 import { shortName } from '../services/classify';
 import { isoDate } from '../services/dates';
-import { IStoredCal, hasCalendar, loadCalendarEvents, splitEventNames, storedCalLoader } from '../services/schoolCal';
+import { IStoredCal, hasCalendar, loadCalendarEvents, storedCalLoader, weekEventsOf } from '../services/schoolCal';
 import {
   IWpConflictText,
   IWpDept,
@@ -127,6 +127,8 @@ export function WeeklyPlanView(props: IProps): React.ReactElement {
   const [err, setErr] = React.useState<string | undefined>();
   const [events, setEvents] = React.useState<WeekEvents>({});
   /** 학사 일정을 다 읽었는지(읽는 중·실패면 저장할 때 다시 읽는다, W-5) */
+  /** 이 주 학사일정을 (일부라도) 읽지 못함: 표에 일정이 비어 보이는 까닭을 알린다 */
+  const [eventsFail, setEventsFail] = React.useState(false);
   const eventsOk = React.useRef<'loading' | 'ok' | 'fail'>('loading');
   /** 읽지 못한 부서 이름(그 부서는 '안 쓴 부서'로 보이지 않게, W-3) */
   const [failed, setFailed] = React.useState<string[]>([]);
@@ -155,31 +157,23 @@ export function WeeklyPlanView(props: IProps): React.ReactElement {
   const writeSave = React.useRef<(() => Promise<boolean>) | undefined>();
   if (props.saveRef) props.saveRef.current = () => (writeSave.current ? writeSave.current() : Promise.resolve(false));
 
-  /** 그 주의 학사 일정(달력을 안 쓰면 빈 것, 읽지 못하면 실패) */
-  const fetchEvents = (m: string): Promise<WeekEvents> => {
+  /** 그 주의 학사 일정(달력을 안 쓰면 빈 것). 학사력·NEIS를 읽지 못했으면 ok=false와 읽은 것만 */
+  const fetchEvents = (m: string): Promise<{ events: WeekEvents; ok: boolean }> => {
     const neis = settings.neis;
-    if (!hasCalendar(neis, settings.schoolCal)) return Promise.resolve({});
+    if (!hasCalendar(neis, settings.schoolCal)) return Promise.resolve({ events: {}, ok: true });
     return loadCalendarEvents(
       neis,
       settings.schoolCal,
       m,
       addDaysIso(m, 4),
       storedCalLoader((rel) => readJson<IStoredCal>(graph, data.settingsLoc, rel), settings.schoolCal && settings.schoolCal.file)
-    ).then((r) => {
-      const out: WeekEvents = {};
-      Object.keys(r.ev).forEach((d) => {
-        const v = r.ev[d];
-        const names = splitEventNames(String(v.name || ''));
-        if (names.length) out[d] = names;
-      });
-      return out;
-    });
+    ).then(weekEventsOf);
   };
   /** Word를 만들 때 쓸 학사 일정: 다 읽었으면 그것, 아니면 다시 읽는다(실패하면 ok=false: Word에 일정 줄이 빠짐을 알린다) */
   const getEvents = async (m: string): Promise<{ events: WeekEvents; ok: boolean }> => {
     if (m === mondayRef.current && eventsOk.current === 'ok') return { events, ok: true };
     try {
-      return { events: await fetchEvents(m), ok: true };
+      return await fetchEvents(m);
     } catch {
       return { events: m === mondayRef.current ? events : {}, ok: false };
     }
@@ -207,15 +201,18 @@ export function WeeklyPlanView(props: IProps): React.ReactElement {
         setErr(`주간 업무 계획을 읽지 못했습니다. ${friendlyError(e)}`);
       });
     eventsOk.current = 'loading';
+    setEventsFail(false);
     fetchEvents(monday)
-      .then((out) => {
+      .then((r) => {
         if (!alive) return;
-        eventsOk.current = 'ok';
-        setEvents(out);
+        eventsOk.current = r.ok ? 'ok' : 'fail';
+        setEventsFail(!r.ok);
+        setEvents(r.events);
       })
       .catch(() => {
         if (!alive) return;
         eventsOk.current = 'fail';
+        setEventsFail(true);
         setEvents({});
       });
     setPdfUrl(undefined);
@@ -373,6 +370,11 @@ export function WeeklyPlanView(props: IProps): React.ReactElement {
       {missing.length > 0 && tab !== 'settings' && tab !== 'archive' && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline>
           마감({deadlineText(settings)})이 지났는데 아직 안 쓴 부서: {missing.map((d) => d.name).join(', ')}
+        </MessageBar>
+      )}
+      {eventsFail && tab !== 'settings' && tab !== 'archive' && (
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline>
+          학사일정을 읽지 못해 이 주 일정이 빠져 있을 수 있습니다. 잠시 뒤 아래 ‘다시 불러오기’를 눌러 주세요.
         </MessageBar>
       )}
       {!entries && tab !== 'settings' && tab !== 'archive' && <Spinner size={SpinnerSize.large} label="주간 업무 계획을 불러오는 중..." />}
@@ -1179,7 +1181,7 @@ function Write(p: {
       else p.onSaved(undefined, r.item.webUrl, pdf && pdf.webUrl, monday);
       const notes: string[] = [];
       if (r.stale) notes.push('만드는 동안 다른 부서가 계속 저장해서 Word가 가장 최신이 아닐 수 있습니다. 잠시 뒤 ‘Word만 다시 만들기’를 눌러 주세요.');
-      if (!ev.ok) notes.push('학사일정을 읽지 못해 Word에 학사일정 줄이 빠졌습니다. 잠시 뒤 ‘Word만 다시 만들기’를 눌러 주세요.');
+      if (!ev.ok) notes.push('학사일정을 읽지 못해 Word에 학사일정 줄이 빠졌을 수 있습니다. 잠시 뒤 ‘Word만 다시 만들기’를 눌러 주세요.');
       return {
         ok: !notes.length,
         text: `${done}Word 파일도 바꿨습니다: ${wordPathText(f, monday)}${notes.length ? ` ${notes.join(' ')}` : ''}`,
