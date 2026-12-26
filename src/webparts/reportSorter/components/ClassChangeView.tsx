@@ -312,7 +312,7 @@ export function ClassChangeView(props: IProps): React.ReactElement {
     try {
       const wb = await loadWorkbook(f.name, await f.arrayBuffer());
       const r = parseChangeWorkbook(
-        wb.worksheets.map((w) => ({ name: w.name, rows: sheetToRows(w) })),
+        wb.worksheets.map((w) => ({ name: w.name, rows: sheetToRows(w), hidden: w.state === 'hidden' || w.state === 'veryHidden' })),
         base
       );
       if (!r.changes.length) throw new Error(r.warnings.join(' ') || '바뀐 수업을 찾지 못했습니다.');

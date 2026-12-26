@@ -1,13 +1,13 @@
 import * as React from 'react';
 import { DefaultButton } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
-import { IDutyCount, IDutyKind, IDutySlot, dutyCounts, planFromRows, schoolYearRange, sk } from '../services/duty';
+import { IDutyCount, IDutyKind, IDutySlot, dutyCounts, monthRange, planFromRows, schoolYearRange, shiftMonth, sk } from '../services/duty';
 import { friendlyError } from '../services/graph';
 import { buildPlanSheet, readPlanRows } from '../services/dutyBook';
 import { saveBlob, XLSX_TYPE } from '../services/download';
 import { audit } from '../services/audit';
 import { Segment } from './LookupView';
-import { INeisEvent, INeisSettings } from '../services/neis';
+import { INeisEvent, INeisSettings, hasNeis, loadSchoolEvents } from '../services/neis';
 import { ICalEvent, ISchoolCalSettings, directCalendarKey, hasCalendar, loadCalendarEvents } from '../services/schoolCal';
 import { OffKind, WORK_DAY } from '../services/holidays';
 
@@ -36,6 +36,37 @@ export function useNeisEvents(
     };
   }, [key, from, to]);
   return st;
+}
+
+/** NEIS가 답하지 않아도 예약이 멈추지 않게 기다리는 시간(밀리초) */
+const NEIS_WAIT_MS = 8000;
+
+/**
+ * 예약 알림에서 쉬는 날로 볼 NEIS 휴업일(재량휴업일·방학). 이번 달부터 반년치를 달 단위로 읽는다(하루 동안 이 기기에 캐시).
+ * ready()를 부를 때 처음 읽고, 읽지 못하면 msg로 알리고 다음에 다시 읽는다(그동안은 공휴일·담당자가 정한 날로만)
+ */
+export function useNeisOff(neis: INeisSettings | undefined, today: string): { events: () => { [date: string]: INeisEvent }; ready: () => Promise<void>; msg?: string } {
+  const events = React.useRef<{ [date: string]: INeisEvent }>({});
+  const job = React.useRef<Promise<void> | undefined>();
+  const [msg, setMsg] = React.useState<string | undefined>();
+  const ready = (): Promise<void> => {
+    if (!neis || !hasNeis(neis)) return Promise.resolve();
+    if (!job.current) {
+      const m = today.slice(0, 7);
+      job.current = loadSchoolEvents(neis, monthRange(m).from, monthRange(shiftMonth(m, 6)).to).then(
+        (ev) => {
+          events.current = ev;
+          setMsg(undefined);
+        },
+        (e) => {
+          job.current = undefined;
+          setMsg(`NEIS 휴업일을 읽지 못해 공휴일과 '당번 없는 날'로 정한 날만 쉬는 날로 봅니다(${friendlyError(e)}).`);
+        }
+      );
+    }
+    return Promise.race([job.current, new Promise<void>((resolve) => setTimeout(resolve, NEIS_WAIT_MS))]);
+  };
+  return { events: () => events.current, ready, msg };
 }
 
 /** 날짜 → '지도/자리' → 이름('' = 비움) */

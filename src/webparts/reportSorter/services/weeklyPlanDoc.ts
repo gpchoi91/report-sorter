@@ -207,6 +207,12 @@ export function htmlToBlocks(html: string, conv: IConv, prefix?: string): string
     if (runs || force) out.push(pXml(runs, pStyle));
     runs = '';
   };
+  /** 표·줄이 먼저 나오면 부서 이름표를 그 위에 따로 한 줄로(이름표가 표 아래에 찍혀 앞 부서 표로 보이지 않게) */
+  const putTag = (): void => {
+    if (!pending) return;
+    out.push(pXml(pending, {}));
+    pending = '';
+  };
   const inline = (n: IHNode, st: IRunStyle): void => {
     if (n.tag === '#text') {
       let t = n.text || '';
@@ -258,10 +264,12 @@ export function htmlToBlocks(html: string, conv: IConv, prefix?: string): string
     const align = ALIGN[(css['text-align'] || n.attrs.align || '').toLowerCase()];
     const my: IParaStyle = { ...ps, ...(align ? { align } : {}) };
     if (n.tag === 'hr') {
+      putTag();
       out.push(pXml('', { border: true }));
       return;
     }
     if (n.tag === 'table') {
+      putTag();
       const avail = Math.max(1200, conv.width - (my.indent || 0));
       const ind = Math.min(Math.max(0, avail - 1200), tableIndent * SPACE_TWIP);
       tableIndent = 0;
@@ -290,13 +298,28 @@ export function htmlToBlocks(html: string, conv: IConv, prefix?: string): string
     const keep = pStyle;
     const wasPre = preMode;
     if (n.tag === 'pre') preMode = true;
-    n.children.forEach((c, k) => {
-      if (c.tag === 'table') tableIndent = leadSpaces(n.children, k);
-      if (BLOCKS.indexOf(c.tag) >= 0) {
-        block(c, runStyle, n.tag === 'li' ? { ...keep, hanging: 0 } : keep, n.tag === 'li' ? depth : depth);
-        pStyle = n.tag === 'li' ? { ...keep, hanging: 0 } : keep;
-      } else inline(c, runStyle);
-    });
+    const after = n.tag === 'li' ? { ...keep, hanging: 0 } : keep;
+    /** first: 목록 항목의 첫 내용. 붙여 넣은 목록의 <li><p>글</p></li>는 점과 글이 한 줄이 되게 p·div를 풀어 이어 쓴다 */
+    const kids = (list: IHNode[], first: boolean): void => {
+      const at = first ? list.findIndex((c) => c.tag !== '#text' || !!(c.text || '').trim()) : -1;
+      list.forEach((c, k) => {
+        if (k < at) return;
+        if (k === at && (c.tag === 'p' || c.tag === 'div')) {
+          const al = ALIGN[(styleOf(c)['text-align'] || c.attrs.align || '').toLowerCase()];
+          if (al) pStyle = { ...pStyle, align: al };
+          kids(c.children, true);
+          flush();
+          pStyle = after;
+          return;
+        }
+        if (c.tag === 'table') tableIndent = leadSpaces(list, k);
+        if (BLOCKS.indexOf(c.tag) >= 0) {
+          block(c, runStyle, after, depth);
+          pStyle = after;
+        } else inline(c, runStyle);
+      });
+    };
+    kids(n.children, n.tag === 'li');
     preMode = wasPre;
     flush(n.tag === 'p' || n.tag === 'div' ? runs !== '' : false);
     pStyle = ps;
