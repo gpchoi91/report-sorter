@@ -4,19 +4,24 @@ import css from './TtMake.module.scss';
 import { IAppConfig, IAppData } from '../services/config';
 import { Graph, friendlyError } from '../services/graph';
 import { isStoreConflict } from '../services/store';
-import { ITtDraft, ITtPlan, draftSum, emptyDraft } from '../services/ttMake';
+import { ITtDraft, ITtPlan, draftSum, emptyDraft, precheck } from '../services/ttMake';
 import { ITtRun, runTt } from '../services/ttRun';
 import { TtStore, ttWhere } from '../services/ttStore';
+import { applyAi } from '../services/ttAi';
 import { useConfirm } from './Confirm';
 import { Guide } from './Guide';
+import { TtAiFix } from './TtAi';
 import { TtFix } from './TtFix';
 import { TtHours } from './TtHours';
 import { ITtRunning, TtPlanStep } from './TtPlan';
 import { TtRules } from './TtRules';
 import { useLeaveGuard, useStayGate } from './useLeaveGuard';
+import { useTtAi } from './useTtAi';
 
 /** 짜는 시간(다 맞으면 일찍 끝남) */
 const RUN_MS = 30000;
+/** 말로 고친 뒤 조금만 옮겨 다시 짜는 시간 */
+const NEAR_MS = 15000;
 /** 고친 뒤 저장까지 */
 const SAVE_MS = 1500;
 const UNDO_MAX = 30;
@@ -26,6 +31,8 @@ interface IMsg {
   text: string;
   type: MessageBarType;
   more?: string[];
+  /** 바로 앞으로 되돌리기 */
+  back?: boolean;
 }
 
 /** 시간표 짜기(관리자만): 시수 → 조건 → 자동으로 짜기 → 고치고 받기 */
@@ -45,6 +52,10 @@ export default function TtMakeView(props: { data: IAppData; graph: Graph; config
   const live = React.useRef(true);
   const now = React.useRef<ITtDraft | undefined>();
   now.current = draft;
+  const fill = useTtAi({ draft, graph: props.graph, config: props.config, data: props.data });
+  const fix = useTtAi({ draft, graph: props.graph, config: props.config, data: props.data });
+  /** 코파일럿으로 바꾸기 앞의 초안(되돌리기). after = 바꾼 바로 뒤의 모습 */
+  const [back, setBack] = React.useState<{ was: ITtDraft; after?: ITtDraft; fix: boolean; moved?: boolean } | undefined>();
 
   // ---- 저장: 고친 뒤 잠깐 쉬면 저절로. 저장하는 동안 더 고치면 끝난 뒤 한 번 더
   const dirty = React.useRef(false);
@@ -99,6 +110,7 @@ export default function TtMakeView(props: { data: IAppData; graph: Graph; config
       dirty.current = false;
       setDraft(d || emptyDraft());
       setUndo([]);
+      setBack(undefined);
       setSaving('saved');
       setMsg(undefined);
     } catch (e) {
@@ -127,18 +139,25 @@ export default function TtMakeView(props: { data: IAppData; graph: Graph; config
     if (top.current && top.current.scrollIntoView) top.current.scrollIntoView({ block: 'start' });
   };
 
-  const start = async (): Promise<void> => {
-    if (!draft || run.current) return;
-    if (draft.plan && draft.plan.edited && !(await ask(`손으로 ${draft.plan.edited}번 고친 시간표가 있습니다. 다시 짜면 고친 것이 사라집니다. 다시 짤까요?`, '다시 짜기'))) return;
-    const input: ITtDraft = { ...draft, plan: undefined };
+  /** 짜기. near를 주면 그 시간표에서 꼭 필요한 수업만 옮긴다 */
+  const solve = async (d0: ITtDraft, near?: ITtPlan): Promise<void> => {
+    const input: ITtDraft = { ...d0, plan: undefined };
     setMsg(undefined);
     setRunning({ ratio: 0, miss: -1 });
     const setRun = (r: ITtRun | undefined): ITtRun | undefined => (run.current = r);
     try {
-      const plan = await setRun(runTt(input, RUN_MS, Math.floor(Math.random() * 1e9), (o) => live.current && setRunning((r) => (r ? { ...r, ...o } : r))))!.result;
+      const plan = await setRun(runTt(input, near ? NEAR_MS : RUN_MS, Math.floor(Math.random() * 1e9), (o) => live.current && setRunning((r) => (r ? { ...r, ...o } : r)), near))!.result;
       if (!live.current) return;
-      change((d) => ({ ...d, plan }));
+      const next: ITtDraft = { ...d0, plan };
+      change(() => next);
       setUndo([]);
+      if (near) {
+        const lost = (p: ITtPlan): number => p.miss.reduce((a, m) => a + m.n, 0);
+        const moved = Object.keys(plan.cells).reduce((a, k) => a + Object.keys(plan.cells[k]).filter((s) => plan.cells[k][s] !== (near.cells[k] || {})[s]).length, 0);
+        setBack((b) => b && { ...b, after: next, moved: moved > 0 });
+        if (lost(plan) > lost(near)) tell(`다시 짰지만 ${lost(plan)}시간을 넣지 못했습니다. '3. 자동으로 짜기'에서 처음부터 다시 짜면 더 들어갈 수 있습니다.`, MessageBarType.warning);
+        else tell(moved ? `다시 짰습니다. 반마다 초록으로 표시한 칸, 모두 ${moved}칸이 바뀌었습니다.` : '새 조건에 이미 맞아서 바뀐 수업이 없습니다.', MessageBarType.success);
+      }
     } catch (e) {
       if (live.current) tell(friendlyError(e), MessageBarType.error);
     } finally {
@@ -146,9 +165,53 @@ export default function TtMakeView(props: { data: IAppData; graph: Graph; config
       if (live.current) setRunning(undefined);
     }
   };
+  const start = async (): Promise<void> => {
+    if (!draft || run.current) return;
+    if (draft.plan && draft.plan.edited && !(await ask(`손으로 ${draft.plan.edited}번 고친 시간표가 있습니다. 다시 짜면 고친 것이 사라집니다. 다시 짤까요?`, '다시 짜기'))) return;
+    setBack(undefined);
+    await solve(draft);
+  };
   const stop = (): void => {
     setRunning((r) => (r ? { ...r, stopping: true } : r));
     if (run.current) run.current.stop();
+  };
+
+  const undoAi = async (): Promise<void> => {
+    if (!back || !draft) return;
+    if (back.after && back.after !== draft && !(await ask('그 뒤에 고친 것도 함께 사라집니다. 되돌릴까요?', '되돌리기'))) return;
+    const was = back.was;
+    change(() => was);
+    setUndo([]);
+    setBack(undefined);
+    setMsg(undefined);
+  };
+  const applyFill = (): void => {
+    if (!draft || !fill.result) return;
+    const next = applyAi(draft, fill.result, fill.on);
+    setBack({ was: draft, after: next, fix: false });
+    change(() => next);
+    const n = fill.result.teachers.filter((x) => fill.on[x.id] && x.state !== 'same').length;
+    const c = fill.result.conds.filter((x) => fill.on[x.id]).length;
+    fill.close(true);
+    setMsg({
+      type: MessageBarType.success,
+      text: `${[n ? `선생님 ${n}명의 시수` : '', c ? `조건 ${c}개` : ''].filter((x) => !!x).join('와 ')}를 채웠습니다. 아래에서 확인하고, 조건은 '2. 조건'에서 볼 수 있습니다.`,
+      back: true
+    });
+    if (top.current && top.current.scrollIntoView) top.current.scrollIntoView({ block: 'start' });
+  };
+  const applyFix = (): void => {
+    if (!draft || !draft.plan || !fix.result || run.current) return;
+    const next = applyAi(draft, fix.result, fix.on);
+    const bad = precheck(next).filter((x) => x.stop);
+    if (bad.length) {
+      tell('이대로는 짤 수 없습니다. 아래를 먼저 고쳐 주세요.', MessageBarType.warning, bad.map((x) => x.text));
+      return;
+    }
+    setBack({ was: draft, fix: true });
+    fix.close(true);
+    change(() => next);
+    void solve(next, draft.plan);
   };
 
   if (failed)
@@ -167,7 +230,7 @@ export default function TtMakeView(props: { data: IAppData; graph: Graph; config
       {askEl}
       <Guide id="ttMake" />
       <div className={css.top}>
-        <span className={css.lock}>🔒 관리자에게만 보임</span>
+        <span className={css.lock}>🔒 관리자와 담당자에게만 보임</span>
         <span className={`${css.saved} ${saving === 'bad' || saving === 'conflict' ? css.savedBad : ''}`} role="status" title={ttWhere()}>
           {saving === 'saved' ? (draft.jobs.length ? '저장됨' : '') : saving === 'bad' ? '저장 못 함' : saving === 'conflict' ? '저장 멈춤' : '저장하는 중…'}
         </span>
@@ -183,7 +246,14 @@ export default function TtMakeView(props: { data: IAppData; graph: Graph; config
         </MessageBar>
       )}
       {msg && (
-        <MessageBar messageBarType={msg.type} isMultiline styles={{ root: { marginBottom: 12 } }} onDismiss={() => setMsg(undefined)} dismissButtonAriaLabel="닫기">
+        <MessageBar
+          messageBarType={msg.type}
+          isMultiline
+          styles={{ root: { marginBottom: 12 } }}
+          onDismiss={() => setMsg(undefined)}
+          dismissButtonAriaLabel="닫기"
+          actions={msg.back && back ? <DefaultButton text="바로 앞으로 되돌리기" onClick={() => void undoAi()} /> : undefined}
+        >
           {msg.text}
           {msg.more && msg.more.length > 0 && (
             <ul className={css.list}>
@@ -202,7 +272,7 @@ export default function TtMakeView(props: { data: IAppData; graph: Graph; config
           </button>
         ))}
       </div>
-      {step === 0 && <TtHours key={open ? open.n : 0} open={open && open.t} draft={draft} change={change} graph={props.graph} config={props.config} data={props.data} ask={ask} tell={tell} />}
+      {step === 0 && <TtHours key={open ? open.n : 0} open={open && open.t} draft={draft} change={change} graph={props.graph} config={props.config} data={props.data} ask={ask} tell={tell} ai={fill} applyAi={applyFill} />}
       {step === 1 && <TtRules draft={draft} change={change} />}
       {step === 2 && (
         <TtPlanStep
@@ -224,7 +294,22 @@ export default function TtMakeView(props: { data: IAppData; graph: Graph; config
             title={title}
             tell={tell}
             toPlan={() => go(2)}
+            was={back && back.fix && back.moved && !running ? back.was.plan : undefined}
+            busy={!!running}
+            ai={
+              <TtAiFix
+                graph={props.graph}
+                config={props.config}
+                data={props.data}
+                ai={fix}
+                apply={applyFix}
+                running={running}
+                stop={stop}
+                back={back && back.fix ? () => void undoAi() : undefined}
+              />
+            }
             setPlan={(p) => {
+              if (running) return;
               setUndo([draft.plan!].concat(undo).slice(0, UNDO_MAX));
               change((d) => ({ ...d, plan: p }));
             }}

@@ -1,7 +1,7 @@
 import * as React from 'react';
 import css from './TtMake.module.scss';
 import { DAYS } from '../services/schedule';
-import { ITtDraft, ITtFixed, blocksOf, fixedAt, gradesOf, rangeText, slotKey, slotName, slotOf, slotsText, teachersOf } from '../services/ttMake';
+import { ITtDraft, ITtFixed, blocksOf, fixedAt, gradesOf, rangeText, slotKey, slotName, slotOf, slotsText, teachersOf, withPeriods } from '../services/ttMake';
 import { BlockBadge } from './LookupView';
 import { Num, Pick, Switch, TtChange, Week } from './TtParts';
 
@@ -207,6 +207,22 @@ export function TtRules(props: { draft: ITtDraft; change: TtChange }): React.Rea
             </button>
           </div>
         </div>
+        {(draft.avoid || []).length > 0 && (
+          <div className={css.card}>
+            <h3 style={{ marginBottom: 8 }}>과목이 피할 시간</h3>
+            {(draft.avoid || []).map((a, i) => (
+              <div key={`${a.g}${a.sub}`} className={css.row}>
+                <b>
+                  {a.g}학년 {a.sub}
+                </b>
+                <span>{slotsText(draft, a.slots)}</span>
+                <button type="button" className={`${css.text} ${css.push}`} aria-label={`${a.g}학년 ${a.sub} 피할 시간 지우기`} onClick={() => change((d) => ({ ...d, avoid: (d.avoid || []).filter((_, k) => k !== i) }))}>
+                  지우기
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
         <div className={css.card}>
           <h3 style={{ marginBottom: 8 }}>
             함께 움직이는 선택과목 <span className={css.muted}>시수에서 채웠습니다</span>
@@ -256,12 +272,4 @@ export function TtRules(props: { draft: ITtDraft; change: TtChange }): React.Rea
       </div>
     </div>
   );
-}
-
-/** 교시 수를 줄이면 없어진 칸의 못 하는 시간·정해진 수업도 뺀다 */
-export function withPeriods(d: ITtDraft, q: number, n: number): ITtDraft {
-  const ok = (s: string): boolean => slotOf(s).d !== q || slotOf(s).p <= n;
-  const no: ITtDraft['no'] = {};
-  Object.keys(d.no).forEach((t) => (no[t] = d.no[t].filter(ok)));
-  return { ...d, periods: d.periods.map((x, i) => (i === q ? n : x)), no, fixed: d.fixed.filter((f) => ok(slotKey(f.day, f.period))) };
 }

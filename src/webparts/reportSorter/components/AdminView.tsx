@@ -698,7 +698,7 @@ const WHO_OPTIONS: { key: GuideWho; text: string }[] = [
   { key: 'admin', text: '관리자만' }
 ];
 /** 담당자가 있어 '관리자·담당자만' 줄이 뜻이 있는 기능 */
-const MANAGED_GUIDES = ['classChange', 'enrollment', 'duty', 'training', 'm365'];
+const MANAGED_GUIDES = ['classChange', 'enrollment', 'duty', 'training', 'm365', 'ttMake'];
 type Viewer = 'teacher' | 'manager' | 'admin';
 const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
 

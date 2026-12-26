@@ -8,7 +8,9 @@ import { loadSchedule } from '../services/scheduleSource';
 import { buildHoursBook, readHoursBook, withJobs } from '../services/ttBook';
 import { ITtDraft, ITtJob, classLoads, clsKey, clsName, draftFromSchedule, gradesOf, isBlk, isJoin, jobsOf, newJobId, pairsOf, rangeText, teacherHours, teachersOf } from '../services/ttMake';
 import { BlockBadge } from './LookupView';
-import { Num, Pick, Seg, Switch, TtChange } from './TtParts';
+import { JobChip, Num, Pick, Seg, Switch, TtChange } from './TtParts';
+import { TtAiFill, TtAiReview } from './TtAi';
+import { ITtAi } from './useTtAi';
 
 const BLOCKS = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'].map((b) => ({ key: b, text: b }));
 const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
@@ -23,18 +25,9 @@ interface IProps {
   tell: (text: string, type?: MessageBarType, more?: string[]) => void;
   /** 처음부터 펼칠 선생님(못 넣은 수업의 '시수 고치기') */
   open?: string;
-}
-
-function Chip({ j }: { j: ITtJob }): React.ReactElement {
-  return (
-    <span className={`${css.chip} ${isBlk(j) ? css.chipBlk : ''}`}>
-      <b>
-        {j.g}학년 {j.sub}
-      </b>
-      {isBlk(j) ? j.blk.map((b) => <BlockBadge key={b} block={b} />) : j.cls.length ? ` ${rangeText(j.cls)}반` : ' 반을 고르세요'} {isJoin(j) ? `합반 ${j.h}시간` : `${j.h}시간씩`}
-      {pairsOf(j) > 0 && ` · 이어서 ${pairsOf(j)}번`}
-    </span>
-  );
+  ai: ITtAi;
+  /** 코파일럿이 읽은 것 가운데 체크한 것을 채운다 */
+  applyAi: () => void;
 }
 
 function JobEdit(props: { draft: ITtDraft; j: ITtJob; put: (j: ITtJob | undefined) => void }): React.ReactElement {
@@ -116,6 +109,10 @@ export function TtHours(props: IProps): React.ReactElement {
   const file = React.useRef<HTMLInputElement>(null);
   /** 새로 더한 선생님은 수업을 고를 때까지 표에 이름만 둔다 */
   const [fresh, setFresh] = React.useState<string[]>([]);
+  /** 코파일럿 칸은 시수가 비었을 때 펼쳐 두고, 채워져 있으면 한 줄로 접어 둔다 */
+  const ai = props.ai;
+  const [aiOpen, setAiOpen] = React.useState(!draft.jobs.length || ai.files.length > 0 || !!ai.wish || !!ai.busy || !!ai.err);
+  const hand = React.useRef<HTMLDivElement>(null);
 
   const have = React.useMemo(() => teachersOf(draft), [draft]);
   const teachers = fresh.filter((t) => have.indexOf(t) < 0).concat(have);
@@ -201,8 +198,76 @@ export function TtHours(props: IProps): React.ReactElement {
     </span>
   );
 
+  // 읽은 내용을 확인하는 동안에는 그것만 보여 준다(그 아래 시수와 헷갈리지 않게)
+  if (ai.result)
+    return (
+      <TtAiReview
+        ai={ai}
+        apply={() => {
+          props.applyAi();
+          setAiOpen(false);
+          setFresh([]);
+          setOpen(undefined);
+          setFind('');
+        }}
+      />
+    );
   return (
     <>
+      <div className={aiOpen ? `${css.cols} ${css.colsAi}` : `${css.stack} ${css.colsAi}`}>
+        {aiOpen ? (
+          <TtAiFill graph={props.graph} config={props.config} data={props.data} ai={ai} byHand={() => hand.current && hand.current.scrollIntoView({ block: 'nearest' })} />
+        ) : (
+          <div className={`${css.ai} ${css.line}`}>
+            <h3>✨ 코파일럿으로 채우기</h3>
+            <span className={css.muted}>자료를 올리거나 원하는 것을 말로 적으면 시수와 조건으로 정리해 줍니다.</span>
+            <button type="button" className={`${css.btn} ${css.aiBtn} ${css.push}`} onClick={() => setAiOpen(true)}>
+              열기
+            </button>
+          </div>
+        )}
+        <div className={css.side} ref={hand}>
+          <div className={`${css.card} ${aiOpen ? '' : css.handRow}`}>
+            <h3>직접 넣기</h3>
+            <p className={css.muted}>{aiOpen ? '코파일럿 없이 쓰는 방법입니다. 지금 쓰는 시간표를 세어 먼저 채우고, 새 학기에 달라진 것만 고치세요.' : '코파일럿 없이 쓰는 방법입니다.'}</p>
+            <button type="button" className={`${css.btn} ${css.pri} ${css.wide}`} disabled={!!busy || !!ai.busy} onClick={() => void fill()}>
+              {busy === '지금 시간표에서 채우기' ? '채우는 중…' : '🗓️ 지금 시간표에서 채우기'}
+            </button>
+            <button type="button" className={`${css.btn} ${css.wide}`} disabled={!!busy || !!ai.busy} onClick={() => file.current && file.current.click()}>
+              {busy === '엑셀 읽기' ? '읽는 중…' : '📊 엑셀로 올리기'}
+            </button>
+            <button
+              type="button"
+              className={`${css.btn} ${css.wide}`}
+              disabled={!!busy}
+              onClick={() => void run('엑셀 양식 받기', async () => {
+                saveBlob(new Blob([await buildHoursBook(draft)], { type: XLSX }), '시간표 짜기 시수.xlsx');
+              })}
+            >
+              엑셀 양식 받기
+            </button>
+            <input
+              ref={file}
+              type="file"
+              accept=".xlsx"
+              hidden
+              onChange={(e) => {
+                const f = e.target.files && e.target.files[0];
+                e.target.value = '';
+                if (f) void upload(f);
+              }}
+            />
+          </div>
+          {aiOpen && !draft.jobs.length && (
+            <div className={css.card}>
+              <b>함께 쓰면 좋습니다</b>
+              <p className={css.muted} style={{ marginBottom: 0 }}>
+                먼저 지금 시간표에서 채우고, 새 학기에 달라진 것만 코파일럿에게 말로 알려 주면 빠릅니다.
+              </p>
+            </div>
+          )}
+        </div>
+      </div>
       <div className={css.stats}>
         {[
           [`${have.length}명`, '선생님'],
@@ -252,7 +317,7 @@ export function TtHours(props: IProps): React.ReactElement {
                         <td>
                           <span className={css.chips}>
                             {jobsOf(draft, t).map((j) => (
-                              <Chip key={j.id} j={j} />
+                              <JobChip key={j.id} j={j} />
                             ))}
                           </span>
                         </td>
@@ -364,37 +429,6 @@ export function TtHours(props: IProps): React.ReactElement {
           )}
         </div>
         <div className={css.side}>
-          <div className={css.card}>
-            <h3>채우는 방법</h3>
-            <p className={css.muted}>지금 쓰는 시간표에서 선생님, 과목, 반, 시간을 세어 먼저 채워 둡니다. 새 학기에 달라진 것만 고치세요.</p>
-            <button type="button" className={`${css.btn} ${css.pri} ${css.wide}`} disabled={!!busy} onClick={() => void fill()}>
-              {busy === '지금 시간표에서 채우기' ? '채우는 중…' : '🗓️ 지금 시간표에서 채우기'}
-            </button>
-            <button type="button" className={`${css.btn} ${css.wide}`} disabled={!!busy} onClick={() => file.current && file.current.click()}>
-              {busy === '엑셀 읽기' ? '읽는 중…' : '📊 엑셀로 올리기'}
-            </button>
-            <button
-              type="button"
-              className={`${css.btn} ${css.wide}`}
-              disabled={!!busy}
-              onClick={() => void run('엑셀 양식 받기', async () => {
-                saveBlob(new Blob([await buildHoursBook(draft)], { type: XLSX }), '시간표 짜기 시수.xlsx');
-              })}
-            >
-              엑셀 양식 받기
-            </button>
-            <input
-              ref={file}
-              type="file"
-              accept=".xlsx"
-              hidden
-              onChange={(e) => {
-                const f = e.target.files && e.target.files[0];
-                e.target.value = '';
-                if (f) void upload(f);
-              }}
-            />
-          </div>
           <div className={css.card}>
             <h3 style={{ marginBottom: 8 }}>반마다 시간이 맞는지</h3>
             {grades.map((g) => {

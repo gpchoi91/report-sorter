@@ -274,6 +274,8 @@ export interface IAppSettings {
   noStudentTeams?: { id: string; name?: string }[];
   /** 🧰 M365 간편 관리센터(1.86.0): 관리자 말고도 쓸 담당자(이메일로 판정) */
   m365?: { managers?: IPerson[] };
+  /** 시간표 짜기를 쓰는 선생님(관리자는 늘 씀) */
+  ttMake?: { managers?: IPerson[] };
   /** 시험 감독 알림(수업 변경 안내 안 탭, 담당자 같음): 감독배정표를 올릴 채널 */
   exam?: {
     channel?: { teamId: string; channelId: string; teamName: string; channelName: string };
@@ -1685,8 +1687,8 @@ export const DEFAULT_FEATURE: { [key: string]: IFeatureState } = {
   myclass: { mode: 'admin', hide: true },
   volunteer: { mode: 'admin', hide: true },
   teamsWork: { mode: 'admin', hide: true },
-  // 시간표 짜기는 관리자만(사용자 요청 2026-12-25)
-  ttMake: { mode: 'admin', hide: true },
+  // 시간표 짜기는 관리자와 담당자만(사용자 요청 2026-12-27, 담당자가 없으면 관리자만)
+  ttMake: { mode: 'managers' },
   // M365 간편 관리센터는 관리자·담당자만(사용자 요청 2026-12-11, '모두 사용'은 고를 수 없음)
   m365: { mode: 'managers' }
 };
@@ -1713,10 +1715,19 @@ export function isM365Manager(settings: IAppSettings, myMail: string): boolean {
   return !!me && m365Managers(settings).some((p) => String(p.email || '').trim().toLowerCase() === me);
 }
 
+/** 시간표 짜기 담당자 */
+export function ttManagers(settings: IAppSettings): IPerson[] {
+  const l = settings.ttMake && settings.ttMake.managers;
+  return Array.isArray(l) ? l.filter((p) => p && typeof p === 'object') : [];
+}
+/** 내가 시간표 짜기 담당자인지(이메일이 같아야 함). 메일과 로그인 이름이 다른 계정도 맞게 둘 다 본다 */
+export function isTtManager(settings: IAppSettings, me: { mail?: string; userPrincipalName?: string }): boolean {
+  const mine = [me.mail, me.userPrincipalName].map((x) => String(x || '').trim().toLowerCase()).filter((x) => !!x);
+  return ttManagers(settings).some((p) => mine.indexOf(String(p.email || '').trim().toLowerCase()) >= 0);
+}
+
 /** 기능마다 고를 수 없는 상태('모두 사용' 등) */
 export const FEATURE_NO_ALL = ['m365', 'ttMake'];
-/** 관리자만 쓰는 기능(다른 상태로 저장돼 있어도 관리자만) */
-const FEATURE_ADMIN_ONLY = ['ttMake'];
 
 /** 시간표 짜기를 운영에 열었는가. false면 테스트 주소에서만 보인다(운영에 올리라고 하시면 true로) */
 export const TT_MAKE_LIVE: boolean = true;
@@ -1728,7 +1739,6 @@ export function featureState(settings: IAppSettings, key: string): IFeatureState
   // 손으로 고치다 깨진 값({} 등, mode가 없거나 틀림)은 없는 것으로 본다
   const ok = !!saved && typeof saved === 'object' && MODES.indexOf(saved.mode) >= 0;
   const st = (ok ? saved : undefined) || DEFAULT_FEATURE[key] || { mode: 'all' };
-  if (FEATURE_ADMIN_ONLY.indexOf(key) >= 0) return { ...st, mode: 'admin' };
   // 예전 '끔'은 '관리자만'으로 본다(끔 선택지는 1.9.3에서 뺌)
   if (st.mode === 'off') return { ...st, mode: 'admin' };
   // 관리자·담당자만 쓰는 기능은 '모두 사용'으로 저장돼 있어도 관리자·담당자만

@@ -1,5 +1,7 @@
 jest.mock('uuid', () => ({ v4: () => `u${Math.random().toString(16).slice(2)}` }));
-import { DEFAULT_FEATURE, TT_MAKE_LIVE, featureState, notYetLive } from './config';
+import { DEFAULT_CONFIG, DEFAULT_FEATURE, TT_MAKE_LIVE, featureState, isTtManager, notYetLive, ttManagers } from './config';
+import { pickRoles } from './adminRecord';
+import { roleRows } from './roles';
 import { setAppEnv } from './env';
 import { sheetToRows, loadWorkbook } from './excelSplit';
 import { parseSchedule } from './schedule';
@@ -350,19 +352,29 @@ describe('시간표 짜기: 엑셀', () => {
   });
 });
 
-describe('시간표 짜기: 관리자만', () => {
+describe('시간표 짜기: 관리자와 담당자만', () => {
   afterEach(() => setAppEnv('production'));
-  it('처음에는 관리자만+숨김이고, 다르게 저장돼 있어도 관리자만이다', () => {
-    expect(DEFAULT_FEATURE.ttMake).toEqual({ mode: 'admin', hide: true });
-    expect(featureState({ features: { ttMake: { mode: 'all' } } }, 'ttMake').mode).toBe('admin');
-    expect(featureState({ features: { ttMake: { mode: 'managers' } } }, 'ttMake').mode).toBe('admin');
-  });
-  it('운영에도 열렸다(2.4.28). 운영에서도 관리자만', () => {
-    setAppEnv('production');
+  it('처음에는 관리자·담당자만이고, 모두 사용으로 저장돼 있어도 모두에게 열리지 않는다', () => {
+    expect(DEFAULT_FEATURE.ttMake).toEqual({ mode: 'managers' });
+    expect(featureState({ features: { ttMake: { mode: 'all' } } }, 'ttMake').mode).toBe('managers');
+    expect(featureState({ features: { ttMake: { mode: 'admin' } } }, 'ttMake').mode).toBe('admin');
     expect([TT_MAKE_LIVE, notYetLive('ttMake')]).toEqual([true, false]);
-    expect(featureState({ features: { ttMake: { mode: 'all' } } }, 'ttMake').mode).toBe('admin');
-    expect(notYetLive('m365')).toBe(false);
-    setAppEnv('test');
-    expect(notYetLive('ttMake')).toBe(false);
+  });
+  it('담당자는 이메일로만 가리고, 없으면 관리자만 쓴다', () => {
+    const s = { ttMake: { managers: [{ name: '봄가람', email: 'Bom@x' }, { name: '하늘빛' }] } };
+    expect(isTtManager(s, { mail: 'bom@X' })).toBe(true);
+    expect(isTtManager(s, { mail: '', userPrincipalName: 'bom@x' })).toBe(true);
+    expect(isTtManager(s, { mail: '하늘빛' })).toBe(false);
+    expect(isTtManager(s, { mail: '' })).toBe(false);
+    expect(isTtManager({}, { mail: 'bom@x' })).toBe(false);
+  });
+  it('담당자는 두세 분도 넣을 수 있고, 관리자만으로 저장돼 있던 것은 함께 연다', () => {
+    const row = roleRows(DEFAULT_CONFIG, { settings: {} }).find((x) => x.key === 'ttMake.managers')!;
+    const l = [{ name: '가', email: 'a@x' }, { name: '나', email: 'b@x' }, { name: '다', email: 'c@x' }];
+    const next = row.apply({ features: { ttMake: { mode: 'admin', hide: true }, duty: { mode: 'all' } } }, l);
+    expect(ttManagers(next)).toEqual(l);
+    expect(featureState(next, 'ttMake').mode).toBe('managers');
+    expect(next.features!.duty).toEqual({ mode: 'all' });
+    expect(pickRoles(next).ttMake).toEqual({ managers: l });
   });
 });

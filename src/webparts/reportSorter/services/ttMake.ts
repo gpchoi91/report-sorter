@@ -45,6 +45,13 @@ export interface ITtRoom {
   max: number;
 }
 
+/** 과목이 피할 시간: 이 학년의 이 반 수업은 이 칸들에 넣지 않는다(체육은 1교시 말고, 음악은 오전에만) */
+export interface ITtAvoid {
+  g: number;
+  sub: string;
+  slots: string[];
+}
+
 export interface ITtRules {
   /** 한 반에 같은 과목은 하루 한 번만 */
   once: boolean;
@@ -69,6 +76,7 @@ export interface ITtDraft {
   no: { [t: string]: string[] };
   fixed: ITtFixed[];
   rooms: ITtRoom[];
+  avoid?: ITtAvoid[];
   rules: ITtRules;
   plan?: ITtPlan;
 }
@@ -149,6 +157,9 @@ export function fixedAt(d: ITtDraft, g: number, slot: string): ITtFixed | undefi
 }
 /** 그 학년이 수업을 넣을 수 있는 칸(정해진 수업을 뺀 칸) */
 export const openSlots = (d: ITtDraft, g: number): string[] => allSlots(d).filter((s) => !fixedAt(d, g, s));
+
+/** 이 수업이 피할 칸들 */
+export const avoidOf = (d: ITtDraft, j: Pick<ITtJob, 'g' | 'sub'>): string[] => (d.avoid || []).filter((a) => a.g === j.g && a.sub === j.sub).reduce((l: string[], a) => l.concat(a.slots), []);
 
 export function teachersOf(d: ITtDraft): string[] {
   const seen: { [t: string]: boolean } = {};
@@ -367,6 +378,7 @@ export function auditPlan(d: ITtDraft, plan: ITtPlan, only?: { t: string[]; cls:
     });
   });
   const jm = jobMap(d);
+  const avoid = d.avoid || [];
   const put: { [k: string]: number } = {};
   gradesOf(d).forEach((g) => {
     for (let c = 1; c <= d.classes[g]; c++) {
@@ -381,6 +393,7 @@ export function auditPlan(d: ITtDraft, plan: ITtPlan, only?: { t: string[]; cls:
           put[`${j.id}|${c}`] = (put[`${j.id}|${c}`] || 0) + 1;
           if (isJoin(j) && j.cls.some((x) => (plan.cells[clsKey(g, x)] || {})[s] !== j.id)) a.cls.push(`${nm}: 합반이 갈라짐`);
         }
+        if (j && avoid.length && avoidOf(d, j).indexOf(s) >= 0) a.no.push(`${roomNo(g, c)} ${j.sub} ${slotName(s)}`);
         if (slots.indexOf(s) < 0) a.cls.push(`${nm}: 없는 교시`);
         if (fixedAt(d, g, s)) a.cls.push(`${nm}: ${fixedAt(d, g, s)!.name}과 겹침`);
         if (blockAt(plan, g, s)) a.cls.push(`${nm}: ${blockAt(plan, g, s)} 묶음과 겹침`);
@@ -466,7 +479,10 @@ function roomUse(d: ITtDraft, plan: ITtPlan, r: ITtRoom, s: string, seats: { [t:
 export function draftSum(d: ITtDraft): string {
   const jobs = d.jobs.map((j) => JSON.stringify([j.id, j.t, j.sub, j.g, j.cls.slice().sort((a, b) => a - b), j.blk.slice().sort(), j.h, j.parts || 0, pairsOf(j), isJoin(j)])).sort();
   const no = Object.keys(d.no).filter((t) => d.no[t].length).sort().map((t) => [t, d.no[t].slice().sort()]);
-  const t = JSON.stringify([d.classes, d.periods, d.lunch, jobs, no, d.fixed, d.rooms, d.rules]);
+  const avoid = (d.avoid || []).filter((x) => x.slots.length).map((x) => [x.g, x.sub, x.slots.slice().sort()]);
+  // 피할 시간이 없으면 예전에 짠 시간표의 지문과 같게
+  const all: unknown[] = [d.classes, d.periods, d.lunch, jobs, no, d.fixed, d.rooms, d.rules];
+  const t = JSON.stringify(avoid.length ? all.concat([avoid]) : all);
   let a = 0x811c9dc5;
   for (let i = 0; i < t.length; i++) a = Math.imul(a ^ t.charCodeAt(i), 0x01000193) >>> 0;
   return `${t.length}:${a.toString(16)}`;
@@ -482,11 +498,13 @@ export function whyMissed(d: ITtDraft, plan: ITtPlan, m: ITtMiss): string {
   if (short) return short;
   if (isJoin(j)) return '합반은 함께 하는 반이 모두 비고 선생님도 되는 시간이라야 들어갑니다. 다시 짜거나, 그 반들의 다른 수업을 조금 줄여 보세요.';
   const cells = plan.cells[clsKey(j.g, m.c)] || {};
+  const av = avoidOf(d, j);
+  if (av.length && openSlots(d, j.g).filter((s) => av.indexOf(s) < 0).length < j.h) return `${j.g}학년 ${j.sub}이 피할 시간이 많아 들어갈 칸이 모자랍니다. '2. 조건'에서 피할 시간을 줄여 주세요.`;
   const free = openSlots(d, j.g).filter((s) => !cells[s] && !blockAt(plan, j.g, s));
   const seats = teacherSeats(d, plan)[j.t] || {};
   const no = d.no[j.t] || [];
   if (free.length && free.length <= 3) {
-    const parts = free.map((s) => `${slotName(s)}(${seats[s] ? `${seatRoom(seats[s][0])} 수업` : no.indexOf(s) >= 0 ? '못 하는 시간' : '다른 조건'})`);
+    const parts = free.map((s) => `${slotName(s)}(${seats[s] ? `${seatRoom(seats[s][0])} 수업` : no.indexOf(s) >= 0 ? '못 하는 시간' : av.indexOf(s) >= 0 ? '과목이 피할 시간' : '다른 조건'})`);
     return `이 반의 빈 칸은 ${parts.join(', ')}뿐이라 선생님 시간이 안 맞습니다. 직접 바꿔 넣거나 다시 짜 보세요.`;
   }
   return '맞는 자리를 찾지 못했습니다. 다시 짜거나 조건을 조금 풀어 보세요.';
@@ -940,7 +958,16 @@ export function readDraft(x: unknown): ITtDraft | undefined {
   if (!d || typeof d !== 'object' || !Array.isArray(d.jobs) || !Array.isArray(d.periods) || !d.classes) return undefined;
   const e = emptyDraft();
   const jobs = d.jobs.filter((j) => j && typeof j.t === 'string' && Array.isArray(j.cls) && Array.isArray(j.blk) && j.h > 0);
-  return { ...e, ...d, v: 1, lunch: d.lunch > 0 ? d.lunch : e.lunch, jobs, no: d.no || {}, fixed: Array.isArray(d.fixed) ? d.fixed : [], rooms: Array.isArray(d.rooms) ? d.rooms : [], rules: { ...e.rules, ...(d.rules || {}) } };
+  return { ...e, ...d, v: 1, lunch: d.lunch > 0 ? d.lunch : e.lunch, jobs, no: d.no || {}, fixed: Array.isArray(d.fixed) ? d.fixed : [], rooms: Array.isArray(d.rooms) ? d.rooms : [], avoid: Array.isArray(d.avoid) ? d.avoid.filter((x) => x && Array.isArray(x.slots)) : [], rules: { ...e.rules, ...(d.rules || {}) } };
+}
+
+/** 교시 수를 줄이면 없어진 칸의 못 하는 시간·정해진 수업도 뺀다 */
+export function withPeriods(d: ITtDraft, q: number, n: number): ITtDraft {
+  const ok = (s: string): boolean => slotOf(s).d !== q || slotOf(s).p <= n;
+  const no: ITtDraft['no'] = {};
+  Object.keys(d.no).forEach((t) => (no[t] = d.no[t].filter(ok)));
+  const avoid = (d.avoid || []).map((x) => ({ ...x, slots: x.slots.filter(ok) })).filter((x) => x.slots.length);
+  return { ...d, avoid, periods: d.periods.map((x, i) => (i === q ? n : x)), no, fixed: d.fixed.filter((f) => ok(slotKey(f.day, f.period))) };
 }
 
 /** [1,2,3,5] → '1~3, 5' */

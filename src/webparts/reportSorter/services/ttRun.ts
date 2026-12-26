@@ -9,6 +9,8 @@ export interface ITtRunIn {
   ms?: number;
   seed?: number;
   stop?: boolean;
+  /** 이 시간표에서 되도록 적게 옮겨 다시 짠다(말로 고치기) */
+  start?: ITtPlan;
 }
 export interface ITtRunOut {
   ratio: number;
@@ -32,11 +34,11 @@ export function setTtWorker(f: (() => Worker) | undefined): void {
 }
 
 /** 화면과 같은 곳에서 잠깐씩 나눠 돌리기 */
-export function runInline(draft: ITtDraft, ms: number, seed: number, on: (o: ITtRunOut) => void, slice: number = 12): () => void {
+export function runInline(draft: ITtDraft, ms: number, seed: number, on: (o: ITtRunOut) => void, slice: number = 12, start?: ITtPlan): () => void {
   let stop = false;
   import(/* webpackChunkName: 'tt-solve' */ './ttSolve')
     .then(({ TtSolver }) => {
-      const s = new TtSolver(draft, ms, seed);
+      const s = new TtSolver(draft, ms, seed, start);
       const turn = (): void => {
         const r = s.step(slice);
         const end = stop || r.done;
@@ -58,7 +60,7 @@ function hands(): number {
   return Math.max(1, Math.min(3, n - 1));
 }
 
-export function runTt(draft: ITtDraft, ms: number, seed: number, on: (o: { ratio: number; miss: number }) => void): ITtRun {
+export function runTt(draft: ITtDraft, ms: number, seed: number, on: (o: { ratio: number; miss: number }) => void, start?: ITtPlan): ITtRun {
   const last: (ITtRunOut | undefined)[] = [];
   let stops: (() => void)[] = [];
   let ended = false;
@@ -86,7 +88,7 @@ export function runTt(draft: ITtDraft, ms: number, seed: number, on: (o: { ratio
     };
     const inline = (): void => {
       stops = [() => undefined];
-      stops[0] = runInline(draft, ms, seed, (o) => got(0, o));
+      stops[0] = runInline(draft, ms, seed, (o) => got(0, o), undefined, start);
     };
     const workers: Worker[] = [];
     try {
@@ -114,7 +116,7 @@ export function runTt(draft: ITtDraft, ms: number, seed: number, on: (o: { ratio
         last.length = 0;
         inline();
       };
-      w.postMessage({ draft, ms, seed: seed + i * 101 } as ITtRunIn);
+      w.postMessage({ draft, ms, seed: seed + i * 101, start } as ITtRunIn);
     });
   });
   return { stop: () => stops.forEach((f) => f()), result };

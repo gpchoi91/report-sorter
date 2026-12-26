@@ -52,6 +52,8 @@ export interface ICertReaders {
   hwpToHwpx(data: ArrayBuffer): Promise<ArrayBuffer>;
   readPdf(data: ArrayBuffer, onStatus: (s: string) => void): Promise<ICertFile>;
   readImage(file: Blob, onStatus: (s: string) => void): Promise<ICertFile>;
+  /** 확인서가 아닌 자료(시간표 짜기의 시수표 등): 표와 글을 있는 그대로 줄로 */
+  readPlain?(file: File, pdf: boolean, onStatus: (s: string) => void): Promise<ICertFile>;
 }
 
 let loader: (() => Promise<ICertReaders>) | undefined;
@@ -66,6 +68,16 @@ export class CertReadError extends Error {
     super(msg);
     Object.setPrototypeOf(this, CertReadError.prototype);
     this.name = 'CertReadError';
+  }
+}
+
+/** 무거운 읽기 도구를 받아 온다 */
+export async function loadCertReaders(): Promise<ICertReaders> {
+  if (!loader) throw new CertReadError(NO_TOOL);
+  try {
+    return await loader();
+  } catch {
+    throw new CertReadError('읽는 도구를 받지 못했습니다. 인터넷 연결을 확인하고 다시 올리거나 직접 적어 주세요.');
   }
 }
 
@@ -180,14 +192,8 @@ export async function readCertFile(file: File, onStatus: (s: string) => void = (
   if (file.size > 40 * 1024 * 1024) throw new CertReadError('파일이 너무 큽니다(40MB까지). 확인서만 따로 스캔해 올려 주세요.');
   onStatus('확인서를 읽는 중...');
   if (ext === 'hwpx') return readHwpx(await file.arrayBuffer());
-  if (!loader) throw new CertReadError(NO_TOOL);
-  let tool: ICertReaders;
-  try {
-    onStatus('읽는 도구를 준비하는 중...');
-    tool = await loader();
-  } catch {
-    throw new CertReadError('읽는 도구를 받지 못했습니다. 인터넷 연결을 확인하고 다시 올리거나 직접 적어 주세요.');
-  }
+  onStatus('읽는 도구를 준비하는 중...');
+  const tool = await loadCertReaders();
   if (ext === 'hwp') {
     onStatus('한글 파일을 여는 중(처음에는 조금 걸립니다)...');
     let x: ArrayBuffer;

@@ -10,7 +10,7 @@ import { dailyDigestRefresh } from '../services/todayDigest';
 import { MessageBar, MessageBarType, Spinner, SpinnerSize, Link, ThemeProvider, createTheme, Theme } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { IReportSorterProps } from './IReportSorterProps';
-import { DEFAULT_CONFIG, IAppData, REQUEST_AUTO_OFF, dismissRoleNote, effectiveAdmins, onRoleNote, roleNoteInfo, fileLink, FEATURE_NO_ALL, m365Managers, featureState, notYetLive, isM365Manager, loadAppData, nameOnlyAdminMatch, needsRequestAutoOff, orderFeatures, saveSettingsAs, settingsUnavailable } from '../services/config';
+import { DEFAULT_CONFIG, IAppData, REQUEST_AUTO_OFF, dismissRoleNote, effectiveAdmins, onRoleNote, roleNoteInfo, fileLink, FEATURE_NO_ALL, m365Managers, featureState, notYetLive, isM365Manager, isTtManager, loadAppData, nameOnlyAdminMatch, needsRequestAutoOff, orderFeatures, saveSettingsAs, settingsUnavailable } from '../services/config';
 import { friendlyError } from '../services/graph';
 import { AdminView, DEFAULT_SOON } from './AdminView';
 import { shortName } from '../services/classify';
@@ -211,7 +211,7 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
     key: 'ttMake',
     icon: '🧩',
     title: '시간표 짜기',
-    who: '관리자',
+    who: '관리자·담당자',
     desc: '선생님별 수업 시수와 조건을 넣으면 새 학기 시간표를 자동으로 짜고, 손으로 고친 뒤 엑셀로 받습니다. 지금 쓰는 시간표는 바뀌지 않습니다.',
     color: '#5b5fc7',
     managersOnly: true
@@ -611,7 +611,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   // M365 간편 관리센터 담당자(이메일로만)
   const m365Manager = !!data && isM365Manager(data.settings, data.me.mail || data.me.userPrincipalName || '');
   const managerOf = (key: Role): boolean =>
-    key === 'classChange' ? manager : key === 'duty' ? dutyManager : key === 'training' ? trainingManager : key === 'm365' ? m365Manager : false;
+    key === 'classChange' ? manager : key === 'duty' ? dutyManager : key === 'training' ? trainingManager : key === 'm365' ? m365Manager : key === 'ttMake' ? !!data && isTtManager(data.settings, data.me) : false;
   /** 학교 계정 목록을 읽는 중이라 담당자인지 아직 모름(타일 '확인 중') */
   const pendingOf = (key: Role): boolean => !!access && (key === 'classChange' ? access.pending.classChange : key === 'duty' ? access.pending.duty : false);
   /** 타일 상태: open = 쓸 수 있음, paused = '점검 중' 회색 타일, checking = 담당자 확인 중, hidden = 안 보임 */
@@ -1331,7 +1331,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
             config={props.config}
             appName={APP_NAME}
             appLink={props.appLink}
-            features={ordered.filter((f) => f.key !== 'admin').map((f) => ({ key: f.key, icon: f.icon, title: f.title, who: f.who, desc: f.desc, color: f.color, managed: f.key === 'classChange' || f.key === 'duty' || f.key === 'training' || f.key === 'm365', noAll: FEATURE_NO_ALL.indexOf(f.key) >= 0 }))}
+            features={ordered.filter((f) => f.key !== 'admin').map((f) => ({ key: f.key, icon: f.icon, title: f.title, who: f.who, desc: f.desc, color: f.color, managed: f.key === 'classChange' || f.key === 'duty' || f.key === 'training' || f.key === 'm365' || f.key === 'ttMake', noAll: FEATURE_NO_ALL.indexOf(f.key) >= 0 }))}
             subFeatures={FEATURES.filter((f) => isSub(f.key)).map((f) => ({ key: f.key, icon: f.icon, title: f.title, parent: FEATURE_TITLES[parentOf(f.key)], parentKey: parentOf(f.key), stateKey: subStateKey(f.key) }))}
             tileDefaults={TILE_DEFAULTS}
             nameDefaults={FEATURE_TITLES}

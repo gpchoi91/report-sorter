@@ -35,7 +35,10 @@
 
 .cols { display: grid; grid-template-columns: minmax(0, 1fr) 280px; gap: 14px; align-items: start; }
 .colsHalf { grid-template-columns: minmax(0, 11fr) minmax(0, 13fr); }
-.colsFix { grid-template-columns: minmax(0, 1fr) 340px; }
+.colsFix { grid-template-columns: minmax(0, 1fr) 360px; }
+.colsAi { margin-bottom: 14px; }
+// 코파일럿 칸을 접었을 때는 직접 넣기도 한 줄로
+.handRow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; p { margin: 0 auto 0 0; } .wide { width: auto; margin: 0; min-height: 40px; } }
 .side { display: grid; gap: 14px; min-width: 0; }
 .card { background: var(--rs-card); border: 1px solid var(--rs-border); border-radius: 14px; padding: 16px; min-width: 0; }
 .cardPick { border: 2px solid var(--tt-pick); }
@@ -89,6 +92,7 @@
 .wGood.wGood { border: 2px solid var(--rs-ok); background: var(--rs-ok-soft); span, small { color: var(--rs-ok); } }
 .wWarn.wWarn { border: 2px dashed var(--rs-warn); background: var(--rs-warn-soft); small { color: var(--rs-warn); } }
 .wBad.wBad { background: var(--rs-bad-soft); border-color: transparent; span, small { color: var(--rs-bad); } }
+.wNew.wNew { border: 2px solid var(--rs-ok); background: var(--rs-ok-soft); }
 .wTo.wTo { outline: 3px solid var(--rs-ok); outline-offset: -3px; }
 
 .all { border-collapse: separate; border-spacing: 0; font-size: 12px; th, td { border-right: 1px solid var(--rs-grid); border-bottom: 1px solid var(--rs-grid); text-align: center; padding: 3px 2px; min-width: 46px; box-sizing: border-box; height: 38px; line-height: 1.3; }
@@ -108,6 +112,27 @@
 .stack { display: grid; gap: 12px; }
 .foot { display: flex; align-items: center; gap: 10px; margin-top: 16px; flex-wrap: wrap; }
 .list { margin: 6px 0 0; padding-left: 18px; font-size: 14px; line-height: 1.6; }
+
+// 코파일럿으로 채우기·말로 고치기
+.ai { background: var(--rs-accent-soft); border: 1.5px solid var(--rs-accent); border-radius: 14px; padding: 16px; min-width: 0; }
+.aiBtn.aiBtn { background: #6b4fd3; border-color: #6b4fd3; color: #fff; min-height: 42px; }
+.aiTag { background: var(--rs-card); color: var(--rs-accent); font-size: 13px; font-weight: 600; padding: 3px 10px; border-radius: 99px; }
+.aiLab { display: block; font-weight: 700; margin: 14px 0 6px; }
+.aiNote { background: var(--rs-card); border-radius: 10px; padding: 9px 12px; margin: 14px 0 0; font-size: 13px; color: var(--rs-muted); }
+.aiErr { background: var(--rs-card); border: 1.5px solid var(--rs-bad); border-radius: 12px; padding: 14px; margin-top: 12px; b { font-size: 16px; } }
+.aiAsk { background: var(--rs-warn-soft); border: 1px solid var(--rs-warn); border-radius: 12px; padding: 12px 14px; }
+.drop { border: 2px dashed var(--rs-accent); border-radius: 12px; background: var(--rs-card); padding: 14px; text-align: center; }
+.dropOn { background: var(--rs-accent-soft); }
+.dropBtn { display: block; width: 100%; min-height: 38px; border: 0; background: none; font-weight: 600; font-size: 15px; }
+.files { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; margin-top: 10px; }
+.file { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; text-align: left; background: var(--rs-sub); border: 1px solid var(--rs-border); border-radius: 9px; padding: 3px 4px 3px 11px; font-size: 13px; font-weight: 600; button { flex: none; width: 32px; height: 32px; border: 0; background: none; } }
+.fileBad { border-color: var(--rs-bad); color: var(--rs-bad); }
+.wish { display: block; width: 100%; box-sizing: border-box; font: inherit; font-size: 14px; line-height: 1.6; padding: 10px 12px; margin-top: 8px; border-radius: 10px; border: 1px solid var(--rs-muted); background: var(--rs-card); color: var(--rs-text); resize: vertical; }
+.ex { min-height: 32px; padding: 3px 11px; border-radius: 99px; border: 1px solid var(--rs-accent); background: var(--rs-card); color: var(--rs-accent) !important; font-size: 13px; }
+.check { width: 20px; height: 20px; flex: none; margin: 0; accent-color: #6b4fd3; cursor: pointer; }
+.warnTag { background: var(--rs-warn-soft); color: var(--rs-warn); font-weight: 600; font-size: 13px; padding: 2px 10px; border-radius: 99px; }
+.warnText { color: var(--rs-warn); font-size: 13px; margin-top: 4px; }
+.wait { opacity: .6; pointer-events: none; }
 
 @media (max-width: 900px) {
   .cols, .colsHalf, .colsFix { grid-template-columns: minmax(0, 1fr); }
