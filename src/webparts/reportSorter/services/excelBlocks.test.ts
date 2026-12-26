@@ -486,6 +486,38 @@ describe('낸 학생과 반을 정하는 모양 모음(R7B-1~5)', () => {
     expect(p.items.filter((i) => i.cls)).toEqual([]);
   });
 
+  it('여러 명이 쓴 보고서를 끝줄의 발표자·추천한 친구 반으로 보내지 않는다(R16A-1)', async () => {
+    const who = (c: number, n: number): string => `${20000 + c * 100 + n} ${nm(c, n)}`;
+    const p = await plan((wb) => add(wb, [['모둠원', who(1, 1), who(1, 2), who(3, 1)], ['활동 이름', '캠페인'], ['발표자', who(3, 1)]]));
+    expect(p.items.filter((i) => i.cls)).toEqual([]);
+    const q = await plan((wb) => add(wb, [['모둠원', who(1, 1), who(1, 2)], ['책 이름', '데미안'], ['추천할 친구', who(1, 4)]]));
+    expect(ids(q).some((x) => / 4\b/.test(x))).toBe(false);
+  });
+
+  it("머리글이 '학생명'이어도 내용에 적힌 다른 반 학생 학번으로 가지 않는다(R16A-2)", async () => {
+    const rows = (c: number, memo: string): Row[] => [['번호', '학생명', '활동'], ...N3.map((n): Row => [n, nm(c, n), n === 2 ? memo : '청소'])];
+    const memo = `20301 ${nm(3, 1)}와 함께`;
+    expect(ids(await plan((wb) => add(wb, rows(1, memo)))).some((x) => /^2-3/.test(x))).toBe(false);
+    const p = await plan((wb) => {
+      add(wb, rows(1, memo), '2학년 1반');
+      return add(wb, rows(2, '청소'), '2학년 2반');
+    });
+    expect(ids(p).some((x) => /^2-3/.test(x))).toBe(false);
+  });
+
+  it("시트 이름이 '2-1반'이면 내용에 적힌 '2학년 3반과 함께'보다 시트 이름의 반으로(R16A-4)", async () => {
+    const p = await plan((wb) => {
+      add(wb, [['번호', '이름', '활동'], [3, nm(1, 3), '2학년 3반과 함께 캠페인'], ['합계']], '2-1반');
+      return add(wb, [['번호', '이름', '활동'], ...N3.map((n): Row => [n, nm(2, n), '청소'])], '2-2반');
+    });
+    expect(ids(p).map((x) => x.slice(0, 3))).toEqual(['2-1', '2-2']);
+  });
+
+  it("'학번 | 20108 | 이름 | ○○○' 줄을 머리글로 보아 모둠원 반으로 나누지 않는다(R16A-3)", async () => {
+    const p = await plan((wb) => add(wb, [['학번', 20104, '이름', nm(1, 4)], ['모둠원1', `20103 ${nm(1, 3)}`], ['모둠원2', `20301 ${nm(3, 1)}`], ['활동 이름', '캠페인'], ['내용', '청소']]));
+    expect(p.items.filter((i) => i.cls)).toEqual([]);
+  });
+
   it("가로로 합친 '1학기 소계' 줄을 1학년 1반 학생으로 읽지 않는다(R11A-2)", async () => {
     const p = await plan((wb) => {
       const ws = add(wb, [['학년', '반', '번호', '이름', '내용'], ...N3.map((n): Row => [2, 1, n, nm(1, n), '글']), ['1학기 소계', '', '', '', ''], ['3월', '', '', '', '']]);
