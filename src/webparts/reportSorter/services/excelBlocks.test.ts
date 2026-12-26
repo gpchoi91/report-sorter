@@ -438,6 +438,13 @@ describe('낸 학생과 반을 정하는 모양 모음(R7B-1~5)', () => {
     }
   });
 
+  it('다른 반 학생이 함께 적힌 한 짝·한 팀 일지는 앞 학생 반으로 정하지 않는다(R13A-1)', async () => {
+    const pair = await plan((wb) => add(wb, [['날짜', '멘토 이름', '멘티 이름', '내용'], ...N3.map((n): Row => [`4월 ${n}일`, nm(1, 1), nm(3, 1), '글'])]));
+    expect(pair.items.filter((i) => i.cls)).toEqual([]);
+    const team = await plan((wb) => add(wb, [['날짜', '학번', '내용'], ...N3.map((n): Row => [`4월 ${n}일`, '20101, 20301', '글'])]));
+    expect(team.items.filter((i) => i.cls)).toEqual([]);
+  });
+
   it("가로로 합친 '1학기 소계' 줄을 1학년 1반 학생으로 읽지 않는다(R11A-2)", async () => {
     const p = await plan((wb) => {
       const ws = add(wb, [['학년', '반', '번호', '이름', '내용'], ...N3.map((n): Row => [2, 1, n, nm(1, n), '글']), ['1학기 소계', '', '', '', ''], ['3월', '', '', '', '']]);
