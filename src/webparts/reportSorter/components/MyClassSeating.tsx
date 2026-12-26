@@ -37,9 +37,10 @@ import {
   toggleCell,
   toggleCol,
   toggleRow,
+  undoSeats,
   unpinStudent
 } from '../services/seating';
-import { loadSeatPlans, removeSeatPlan, saveSeatPlan, seatWhere } from '../services/seatStore';
+import { isSeatChanged, loadSeatPlans, removeSeatPlan, saveSeatPlan, seatWhere } from '../services/seatStore';
 import { canvasJpeg, drawSheet, jpegPdf, printImage } from '../services/seatSheet';
 import { useConfirm } from './Confirm';
 import { Segment } from './LookupView';
@@ -47,6 +48,7 @@ import { Sheet } from './Sheet';
 import { IPhotoCtx, usePhotoCtx } from './StudentPhoto';
 import { useLeaveGuard, useStayGate } from './useLeaveGuard';
 import type { IMyClassCtx } from './MyClassView';
+import { enrollFailed } from './MyClassView';
 
 type Step = 'setup' | 'swap' | 'view';
 type Msg = { type: MessageBarType; text: string };
@@ -354,12 +356,20 @@ export function MyClassSeating({ ctx }: { ctx: IMyClassCtx }): React.ReactElemen
 
   if (!ready || !plan) return <Spinner size={SpinnerSize.large} label="자리표를 불러오는 중..." />;
 
+  /** keep: 되돌리기로 돌아올 수 있게 지금 자리표를 남긴다(자리나 교실 모양이 바뀔 때) */
   const change = (p: ISeatPlan, keep: boolean = false): void => {
     if (keep) setPast((l) => l.concat([plan]).slice(-30));
     setPlan(p);
     setPicked([]);
     setMsg(undefined);
   };
+  const undo = (): void => {
+    if (!past.length) return;
+    change(undoSeats(plan, past[past.length - 1]));
+    setPast(past.slice(0, -1));
+  };
+  // 앉은 학생 가운데 사진이 있는 학생이 한 명도 없으면(사진을 안 올린 학년 등) 빈 사진 자리 없이 이름만 그린다
+  const faces = !!photo && Object.keys(plan.seats).some((k) => !!photoOf(plan.seats[k]));
   const free = seatCells(plan).length;
   const short = seatsShort(plan, students.length);
   const diff = rosterDiff(plan, students);
@@ -369,7 +379,10 @@ export function MyClassSeating({ ctx }: { ctx: IMyClassCtx }): React.ReactElemen
   const fill = (): void => {
     const next = fillSeats(plan, students, { order, dir, from });
     if (!next) return;
-    change(next, step === 'swap');
+    // 처음 채우기는 되돌릴 자리가 없다. 섞어 둔 자리를 다시 채우면 되돌릴 수 있게 남긴다
+    const had = step === 'swap' || seated > plan.pins.length;
+    change(next, had);
+    if (!had) setPast([]);
     setStep('swap');
   };
   const match = (): void => {
@@ -387,12 +400,26 @@ export function MyClassSeating({ ctx }: { ctx: IMyClassCtx }): React.ReactElemen
   const save = async (): Promise<void> => {
     setBusy('save');
     setMsg(undefined);
+    const mineNow = { ...plan, title: plan.title.trim() || `${hr.grade}학년 ${hr.cls}반 자리표` };
     try {
-      const r = await saveSeatPlan(graph, { ...plan, title: plan.title.trim() || `${hr.grade}학년 ${hr.cls}반 자리표` });
+      let r: { plan: ISeatPlan; list: ISeatPlan[] };
+      try {
+        r = await saveSeatPlan(graph, mineNow);
+      } catch (e) {
+        if (!isSeatChanged(e)) throw e;
+        if (!live.current) return;
+        if (!(await ask('이 자리표를 연 뒤 다른 기기나 다른 창에서 고쳐 저장한 것이 있습니다. 지금 화면의 자리표로 덮어쓸까요?', '덮어쓰기', { cancelText: '저장하지 않기', safe: true }))) {
+          await load(false);
+          if (live.current) setMsg({ type: MessageBarType.warning, text: "저장하지 않았습니다. 다른 기기에서 저장한 자리표는 '저장한 자리표'에서 '열기'를 누르면 보입니다." });
+          return;
+        }
+        r = await saveSeatPlan(graph, mineNow, new Date(), true);
+      }
       audit('myclass', '자리표 저장', Object.keys(r.plan.seats).length, `${hr.grade}-${hr.cls}`);
       if (!live.current) return;
       setList(r.list);
-      setPlan(r.plan);
+      // 저장하는 동안 고친 제목·보기 등은 그대로 두고(다시 저장할 것으로 남음) 저장한 때만 넣는다
+      setPlan((cur) => cur && { ...cur, title: cur.title === plan.title ? r.plan.title : cur.title, savedAt: r.plan.savedAt });
       setBase(planText(r.plan));
       setLoadErr(undefined);
       setMsg({ type: MessageBarType.success, text: `저장했습니다. ${seatWhere()}` });
@@ -407,7 +434,7 @@ export function MyClassSeating({ ctx }: { ctx: IMyClassCtx }): React.ReactElemen
   const makeSheet = async (): Promise<{ jpeg: Blob; w: number; h: number; missed: number }> => {
     const pics: { [id: string]: HTMLImageElement } = {};
     let missed = 0;
-    if (photo && plan.view.photo !== 'none') {
+    if (photo && faces && plan.view.photo !== 'none') {
       const want = Object.keys(plan.seats)
         .map((k) => ({ s: plan.seats[k], item: photoOf(plan.seats[k]) }))
         .filter((x): x is { s: ISeatStudent; item: IPhotoItem } => !!x.item);
@@ -425,7 +452,7 @@ export function MyClassSeating({ ctx }: { ctx: IMyClassCtx }): React.ReactElemen
         }
       });
     }
-    const cv = drawSheet(plan, pics);
+    const cv = drawSheet(faces ? plan : { ...plan, view: { ...plan.view, photo: 'none' } }, pics);
     return { jpeg: await canvasJpeg(cv), w: cv.width, h: cv.height, missed };
   };
   const output = async (kind: 'print' | 'pdf'): Promise<void> => {
@@ -550,6 +577,11 @@ export function MyClassSeating({ ctx }: { ctx: IMyClassCtx }): React.ReactElemen
           저장한 자리표를 읽지 못했습니다. {loadErr} <Link onClick={() => load(false)}>다시 시도</Link>
         </MessageBar>
       )}
+      {!old && enrollFailed(ctx.enrollState) && (
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline>
+          학적변동 엑셀을 읽지 못해 전입·전출이 반영되지 않았습니다. 전출한 학생이 앉아 있거나 전입생이 빠졌을 수 있습니다. <Link onClick={ctx.retryEnroll}>다시 시도</Link>
+        </MessageBar>
+      )}
       {msg && (
         <MessageBar messageBarType={msg.type} isMultiline onDismiss={() => setMsg(undefined)} dismissButtonAriaLabel="닫기">
           {msg.text}
@@ -563,8 +595,8 @@ export function MyClassSeating({ ctx }: { ctx: IMyClassCtx }): React.ReactElemen
             <div className={styles.seatSide}>
               <div className={`${styles.section} ${styles.seatA}`}>
                 <b className={styles.seatH}>줄과 칸</b>
-                <Stepper label="세로" unit="줄" value={plan.rows} onChange={(n) => change(resizePlan(plan, n, plan.cols))} />
-                <Stepper label="가로" unit="칸(통로 포함)" value={plan.cols} onChange={(n) => change(resizePlan(plan, plan.rows, n))} />
+                <Stepper label="세로" unit="줄" value={plan.rows} onChange={(n) => change(resizePlan(plan, n, plan.cols), true)} />
+                <Stepper label="가로" unit="칸(통로 포함)" value={plan.cols} onChange={(n) => change(resizePlan(plan, plan.rows, n), true)} />
                 <p className={styles.muted}>
                   <b>칸 번호</b>나 <b>줄 번호</b>를 누르면 통로가 됩니다. <b>자리</b>를 누르면 학생을 미리 정하거나 그 자리를 비웁니다.
                 </p>
@@ -577,7 +609,7 @@ export function MyClassSeating({ ctx }: { ctx: IMyClassCtx }): React.ReactElemen
                       const at = seatOfStudent(plan, id);
                       const s = at && plan.seats[at];
                       return s ? (
-                        <button key={id} type="button" aria-label={`${s.name} 미리 정하기 풀기`} title="풀기" onClick={() => change(unpinStudent(plan, id))}>
+                        <button key={id} type="button" aria-label={`${s.name} 미리 정하기 풀기`} title="풀기" onClick={() => change(unpinStudent(plan, id), true)}>
                           📌 {s.name} ✕
                         </button>
                       ) : null;
@@ -607,12 +639,17 @@ export function MyClassSeating({ ctx }: { ctx: IMyClassCtx }): React.ReactElemen
                 <b>학생 {students.length}명</b>
                 <span className={short ? styles.seatShort : styles.seatOk}>{short ? `자리 ${free}개, ${short}개 모자랍니다` : `자리 ${free}개`}</span>
                 <span className={styles.spacer} />
+                {past.length > 0 && (
+                  <button type="button" className={styles.seatMini} onClick={undo}>
+                    되돌리기
+                  </button>
+                )}
                 <button
                   type="button"
                   className={styles.seatMini}
                   onClick={() => {
                     const f = fresh();
-                    change({ ...f, key: plan.key, title: plan.title, date: plan.date, savedAt: plan.savedAt });
+                    change({ ...f, key: plan.key, title: plan.title, date: plan.date, view: plan.view, savedAt: plan.savedAt }, true);
                   }}
                 >
                   처음 모양으로
@@ -621,19 +658,19 @@ export function MyClassSeating({ ctx }: { ctx: IMyClassCtx }): React.ReactElemen
               <SeatGrid
                 plan={plan}
                 step={step}
-                photo={photo}
+                photo={faces ? photo : undefined}
                 photoOf={photoOf}
                 onSeat={(k) => {
                   const { r, c } = cellAt(k);
                   if (isSeat(plan, r, c)) setCell(k);
-                  else change(toggleCell(plan, k));
+                  else change(toggleCell(plan, k), true);
                 }}
-                onRow={(r) => change(toggleRow(plan, r))}
-                onCol={(c) => change(toggleCol(plan, c))}
+                onRow={(r) => change(toggleRow(plan, r), true)}
+                onCol={(c) => change(toggleCol(plan, c), true)}
               />
             </div>
           </div>
-          {cell && <SeatSheet plan={plan} cell={cell} students={students} onChange={(p) => change(p)} onClose={() => setCell(undefined)} />}
+          {cell && <SeatSheet plan={plan} cell={cell} students={students} onChange={(p) => change(p, true)} onClose={() => setCell(undefined)} />}
           {savedBox}
         </>
       )}
@@ -665,12 +702,7 @@ export function MyClassSeating({ ctx }: { ctx: IMyClassCtx }): React.ReactElemen
                   type="button"
                   className={`${styles.folderBtn} ${styles.seatWide}`}
                   disabled={!past.length}
-                  onClick={() => {
-                    setPlan(past[past.length - 1]);
-                    setPast(past.slice(0, -1));
-                    setPicked([]);
-                    setMsg(undefined);
-                  }}
+                  onClick={undo}
                 >
                   되돌리기
                 </button>
@@ -692,7 +724,6 @@ export function MyClassSeating({ ctx }: { ctx: IMyClassCtx }): React.ReactElemen
                   className={`${styles.folderBtn} ${styles.seatWide}`}
                   onClick={() => {
                     setPicked([]);
-                    setPast([]);
                     setStep('setup');
                   }}
                 >
@@ -701,7 +732,7 @@ export function MyClassSeating({ ctx }: { ctx: IMyClassCtx }): React.ReactElemen
               </div>
             </div>
             <div className={styles.seatMapBox}>
-              <SeatGrid plan={plan} step={step} photo={photo} photoOf={photoOf} picked={picked} onSeat={pick} />
+              <SeatGrid plan={plan} step={step} photo={faces ? photo : undefined} photoOf={photoOf} picked={picked} onSeat={pick} />
             </div>
           </div>
         </>
@@ -720,7 +751,7 @@ export function MyClassSeating({ ctx }: { ctx: IMyClassCtx }): React.ReactElemen
               <b>이름</b>
               <Segment items={[{ key: 'name', text: '이름' }, { key: 'id', text: '이름과 학번' }, { key: 'num', text: '번호와 이름' }]} value={plan.view.name} onChange={(v) => change({ ...plan, view: { ...plan.view, name: v as SeatNameMode } })} />
             </div>
-            {photo ? (
+            {faces ? (
               <div>
                 <b>사진</b>
                 <Segment items={[{ key: 'none', text: '없음' }, { key: 'small', text: '작게' }, { key: 'large', text: '크게' }]} value={plan.view.photo} onChange={(v) => change({ ...plan, view: { ...plan.view, photo: v as SeatPhotoSize } })} />
@@ -752,7 +783,7 @@ export function MyClassSeating({ ctx }: { ctx: IMyClassCtx }): React.ReactElemen
               )}
             </div>
           </div>
-          <SeatGrid plan={plan} step={step} photo={photo} photoOf={photoOf} />
+          <SeatGrid plan={plan} step={step} photo={faces ? photo : undefined} photoOf={photoOf} />
           <div className={styles.seatBtns} style={{ margin: '12px 0' }}>
             {!old && (
               <button type="button" className={styles.folderBtn} disabled={!!busy} onClick={() => setStep('swap')}>

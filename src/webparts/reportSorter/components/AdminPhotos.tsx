@@ -298,9 +298,13 @@ export function AdminPhotos(props: { graph: Graph; data: IAppData }): React.Reac
       return { ok: true, text: `${who(s)} 사진을 올렸습니다.` };
     });
 
+  /** 새 학년도에 옮긴 사진을 지우거나 다른 학생에게 옮길 때: '아직 옮기지 못한 사진'으로 다시 뜨지 않게 적어 둔다(짝 목록에 없는 학생이면 아무것도 안 함) */
+  const noCarry = (s: PhotoStudent): Promise<unknown> => decideCarry(graph, driveId, year!, [toStudentId(s)], false);
+
   const remove = async (s: PhotoStudent, item: IPhotoItem): Promise<void> => {
     if (!(await ask(`${who(s)} 사진을 지웁니다.\n• 지운 사진은 SharePoint 휴지통에서 되살릴 수 있습니다.`, '이 사진 지우기', { safe: true }))) return;
     await act('사진을 지우는 중…', async () => {
+      await noCarry(s);
       await removePhoto(graph, driveId, item.id);
       photoListChanged(driveId, year!);
       audit('admin', '학생 사진 지움', 1);
@@ -313,6 +317,7 @@ export function AdminPhotos(props: { graph: Graph; data: IAppData }): React.Reac
     const text = `지금 ${who(s)}에게 보이는 사진을 ${who(to)} 사진으로 옮깁니다.${old ? `\n• ${who(to)}의 지금 사진은 SharePoint 휴지통으로 갑니다.` : ''}`;
     if (!(await ask(text, '옮기기'))) return;
     await act('사진을 옮기는 중…', async () => {
+      await noCarry(s);
       await movePhoto(graph, driveId, item, to, old, items || []);
       photoListChanged(driveId, year!);
       audit('admin', '학생 사진 옮김', 1);
