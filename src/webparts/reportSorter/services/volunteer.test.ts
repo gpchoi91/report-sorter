@@ -248,6 +248,63 @@ describe('봉사활동: 학번 붙여넣기', () => {
     // 제목이 없으면 예전처럼 끝 숫자는 시간
     expect(read('강이루 3')).toEqual([['ok', '강이루', 3]]);
   });
+  describe('붙여 넣은 표의 열 순서를 모두 본다(R7B-6)', () => {
+    const cells: { [k: string]: (i: number) => string[] } = {
+      이름: (i) => [cls14[i].name],
+      학번: (i) => [cls14[i].id],
+      학년반번호: (i) => ['1', '4', String(+cls14[i].id.slice(3))],
+      번호: (i) => [String(+cls14[i].id.slice(3))],
+      시간: (i) => [i ? '' : '4'],
+      비고: () => ['안내함'],
+      연번: (i) => [String(i + 1)]
+    };
+    let hourTitle = '시간';
+    const head = (k: string): string[] => (k === '학년반번호' ? ['학년', '반', '번호'] : k === '시간' ? [hourTitle] : [k]);
+    const orders = (l: string[]): string[][] => (l.length < 2 ? [l] : l.reduce((a: string[][], x) => a.concat(orders(l.filter((y) => y !== x)).map((r) => [x, ...r])), []));
+    const paste = (order: string[], title: boolean): unknown[] =>
+      readPaste(
+        [...(title ? [order.map(head)] : []), ...[0, 1].map((i) => order.map((k) => cells[k](i)))].map((l) => l.map((c) => c.join('\t')).join('\t')).join('\n'),
+        roster
+      ).map((r) => [r.kind, r.student && r.student.name, r.h]);
+    const who = (h?: number): unknown[] => [['ok', '강이루', h], ['ok', '고아람', undefined]];
+    const IDS = ['학번', '학년반번호', '번호'];
+
+    it.each(['시간', '봉사시수', '인정 시간', 'H', '(h)', '봉사 시간(시간)'])("제목 줄이 있으면 '%s' 칸만 시간이다(첫 학생 4시간, 둘째 학생은 빈칸)", (h) => {
+      hourTitle = h;
+      IDS.forEach((id) => [[id, '이름', '시간'], [id, '이름', '시간', '비고']].forEach((set) =>
+        orders(set).forEach((o) => {
+          expect([o.join(' '), paste(o, true)]).toEqual([o.join(' '), who(4)]);
+          expect([`연번 ${o.join(' ')}`, paste(['연번', ...o], true)]).toEqual([`연번 ${o.join(' ')}`, who(4)]);
+        })
+      ));
+    });
+    it('제목 줄은 있는데 시간 칸이 없으면 번호를 시간으로 넣지 않는다', () => {
+      IDS.forEach((id) => [[id, '이름'], [id, '이름', '비고']].forEach((set) =>
+        orders(set).forEach((o) => {
+          // 번호가 이름 앞이면 줄 끝에 숫자가 없으니 시간도 없다
+          expect([o.join(' '), paste(o, true)]).toEqual([o.join(' '), who()]);
+          expect([`연번 ${o.join(' ')}`, paste(['연번', ...o], true)]).toEqual([`연번 ${o.join(' ')}`, who()]);
+        })
+      ));
+    });
+    it.each<[string, number | undefined]>([
+      ['학번 이름', undefined], ['이름 학번', undefined], ['학년반번호 이름', undefined], ['이름 학년반번호', undefined], ['번호 이름', undefined],
+      ['학번 이름 시간', 4], ['이름 학번 시간', 4], ['이름 시간 학번', 4], ['학년반번호 이름 시간', 4], ['이름 학년반번호 시간', 4], ['이름 시간 학년반번호', 4], ['번호 이름 시간', 4], ['이름 번호 시간', 4],
+      // 시간이 맨 앞이면 연번과 구별할 수 없어 읽지 않는다(번호를 시간으로 읽지도 않음)
+      ['시간 이름 학번', undefined], ['시간 학번 이름', undefined], ['시간 이름 학년반번호', undefined], ['시간 학년반번호 이름', undefined], ['시간 번호 이름', undefined], ['시간 이름', undefined],
+      ['연번 학년반번호 이름 시간', 4], ['연번 학년반번호 이름', undefined], ['연번 학번 이름', undefined], ['연번 학번 이름 시간', 4], ['연번 이름 학번', undefined]
+    ])('제목 줄이 없을 때: %s', (o, h) => {
+      expect(paste(o.split(' '), false)[0]).toEqual(['ok', '강이루', h]);
+      if (!/시간/.test(o)) expect(paste(o.split(' '), false)[1]).toEqual(['ok', '고아람', undefined]);
+    });
+    it('시간 칸이 아닌 숫자·읽지 못한 시간은 넣지 않았다고 알린다', () => {
+      const odd = (x: string): unknown => { const r = readPaste(x, roster)[0]; return [r.student && r.student.name, r.h, r.odd]; };
+      expect(odd('성명\t학번\t횟수\n강이루\t10401\t4')).toEqual(['강이루', undefined, '4']);
+      expect(odd('성명\t학번\t봉사시수\n강이루\t10401\t4.5')).toEqual(['강이루', undefined, '4.5']);
+      expect(odd('성명\t시작 시간\t종료 시간\t인정시간\n강이루\t13:00\t16:00\t3')).toEqual(['강이루', 3, undefined]);
+      expect(odd('1학년 4반 12월 봉사 명단\n10401 강이루 3')).not.toContain('차은호');
+    });
+  });
   it('한 줄에 학번이 여럿이어도 읽는다', () => {
     expect(readPaste('10401, 10402, 10403', roster).map((r) => r.student && r.student.name)).toEqual(['강이루', '고아람', '남다솜']);
   });

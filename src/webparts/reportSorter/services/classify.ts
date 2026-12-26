@@ -62,15 +62,32 @@ function normalize(text: string): string {
     .replace(/[ 　]/g, ' ');
 }
 
+/** 질문·양식에 적어 둔 예시('(예: 1학년 1반 1번 홍길동)', '예) 10101'). 닫는 괄호나 칸 끝까지 */
+const EXAMPLE = /(?<![가-힣A-Za-z])(?:(?:예시?|ex)\s*[:：)\]>]|예를 들(?:어|면))[^)|\n]*/gi;
+
+/** 예시를 뺀 글: 예시로 적힌 학생·반은 그 자료의 학생·반이 아니다(R7B-2) */
+export function withoutExample(text: string): string {
+  return text.replace(EXAMPLE, ' ');
+}
+
 /**
- * 텍스트에서 학생 참조를 모두 찾는다. 순서대로 반환, 중복 제거.
+ * 'N반' 뒤 숫자가 학생 번호가 아니게 하는 말(정규식 글, 숫자 바로 뒤): 2차·3모둠·12월·25명·1인 1역·3분·1박 2일·2번째·3D·12.24·12/24·1번~10번.
+ * 명·인은 성이기도 해서 뒤에 한글이 둘 이상 이어지면('15명가온') 번호로 본다(R7B-1)
+ */
+export const NOT_NUMBER =
+  '(?:차|회|조|모둠|팀|기|주|장|단원|학기|교시|쪽|페이지|부|월|일(?!기)|분(?!석)|번째|[명인](?![가-힣]{2})|명(?:에게|이서|으로)|박\\s*\\d|D(?![A-Za-z])' +
+  '|\\.\\d|\\/\\d{1,2}(?=$|[\\s가-힣(])|\\s*번?\\s*[~∼]\\s*\\d|-\\d{1,2}\\s*번)';
+const KOREAN_ID = `([1-3])\\s*학년\\s*(\\d{1,2})\\s*반\\s*(\\d{1,2})(?!\\d)(?!${NOT_NUMBER})\\s*번?`;
+
+/**
+ * 텍스트에서 학생 참조를 모두 찾는다. 순서대로 반환, 중복 제거. 예시로 적은 학생은 보지 않는다.
  * 인식 형식:
  *  - 1학년 4반 15번 / 1학년4반15번 / 1학년 4반 15 (공백·생략 허용)
  *  - 1-4-15, 1_4_15, 1.4.15 (구분자 - _ . 공백. 점은 시각·버전 모양이면 제외)
  *  - 5자리 학번 10415 (앞뒤가 숫자가 아닐 때만. 26_10415@... 처럼 접두가 붙어도 인식)
  */
 export function findStudentRefs(raw: string, weakOut?: Set<string>): IStudentRef[] {
-  const text = normalize(raw);
+  const text = withoutExample(normalize(raw));
   const found: IStudentRef[] = [];
   const seen = new Set<string>();
   /** weak: 띄어쓰기 구분('1 2 3')·5자리 숫자(금액 30520 등)처럼 학번이 아닐 수도 있는 모양(U-10) */
@@ -84,9 +101,10 @@ export function findStudentRefs(raw: string, weakOut?: Set<string>): IStudentRef
   };
 
   // 1) 한글 표기: 1학년 4반 15번
-  // '2학년 3반 2차 보고서', '3반 2조'처럼 숫자에 바로 붙은 차·회·조…는 학생 번호로 보지 않는다
+  // '2학년 3반 2차 보고서', '3반 2조'처럼 숫자에 바로 붙은 차·회·조…(NOT_NUMBER)는 학생 번호로 보지 않는다
   // (띄어 쓴 '15 장미영', '7 조민수'는 번호 + 이름)
-  const kor = /([1-3])\s*학년\s*(\d{1,2})\s*반\s*(\d{1,2})(?!\d)(?!(?:차|회|조|모둠|팀|기|주|장|단원|학기|교시|쪽|페이지|부))\s*번?/g;
+  // eslint-disable-next-line @rushstack/security/no-unsafe-regexp -- 코드에 박은 상수
+  const kor = new RegExp(KOREAN_ID, 'g');
   let m: RegExpExecArray | null;
   while ((m = kor.exec(text)) !== null) push(+m[1], +m[2], +m[3]);
 
@@ -123,7 +141,8 @@ export function dropSerial(text: string): string {
     .map((l) => {
       if (/^\s*(연번|순번|순|no\.?)[\t ]+\S/i.test(l)) on = true;
       else if (/^\s*(학년|학번|반|번호|이름|성명)[\t ]+\S/.test(l) && !/\d/.test(l)) on = false;
-      return on ? l.replace(/^ *\d{1,3}\.?[\t ]+(?=\S)/, '') : l;
+      // 탭은 하나만 뺀다(바로 뒤 빈칸의 자리를 지킴)
+      return on ? l.replace(/^ *\d{1,3}\.?(?: *\t| +)(?=[\t ]*\S)/, '') : l;
     })
     .join('\n');
 }
@@ -137,7 +156,7 @@ export function findStudentRef(text: string): IStudentRef | undefined {
  * "1학년 4반", "1-4반", "104반" 처럼 반만 적힌 경우(시트 이름·폴더 이름 등).
  */
 export function findClassOnly(raw: string): { grade: number; cls: number } | undefined {
-  const text = normalize(raw);
+  const text = withoutExample(normalize(raw));
   let m = /([1-3])\s*학년\s*(\d{1,2})\s*반/.exec(text);
   if (m) return checkClass(+m[1], +m[2]);
   m = /(?:([1-3])\s*학년\s*)?(?<!\d)([1-3])\s*-\s*(\d{1,2})\s*반/.exec(text);
@@ -150,7 +169,7 @@ export function findClassOnly(raw: string): { grade: number; cls: number } | und
 
 /** 글에 적힌 반을 모두(겹치지 않게). '2학년 1반~3반'·'2학년 1반, 2반'처럼 학년 없이 이어 적은 반도 센다 */
 export function findClasses(raw: string): { grade: number; cls: number }[] {
-  const text = normalize(raw);
+  const text = withoutExample(normalize(raw));
   const out: { grade: number; cls: number }[] = [];
   const push = (g: number, c: number): void => {
     const k = checkClass(g, c);
@@ -259,7 +278,7 @@ const sameRef = (a: IStudentRef, b: IStudentRef): boolean => a.grade === b.grade
  * - 정식 이름으로만 걸린 학생이 둘 이상이어도 모호
  */
 export function matchStudentByName(text: string, roster: IStudent[]): { student: IStudent; weak: boolean } | undefined {
-  const t = normalize(text);
+  const t = withoutExample(normalize(text));
   const byName: { s: IStudent; k: 'strong' | 'weak' }[] = [];
   const byFormal: { s: IStudent; k: 'strong' | 'weak' }[] = [];
   roster.forEach((s) => {

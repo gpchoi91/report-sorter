@@ -311,7 +311,8 @@ export async function resplitExcel(
   const wb = await loadWorkbook(src.fileName, src.data);
   const ws = wb.getWorksheet(sheetName);
   if (!ws) return plan;
-  const sheets = src.analysis.sheets.map((s) => (s.name === sheetName ? analyzeSheet(ws, roster, col) : s));
+  const named = src.analysis.named;
+  const sheets = src.analysis.sheets.map((s) => (s.name === sheetName ? analyzeSheet(ws, roster, col, named && { ...named, sure: true }) : s));
   const newSrc: IExcelSource = { ...src, analysis: { ...src.analysis, sheets } };
   const stats: ISplitStats = { missing: new Set(), withResult: 0 };
   const parts = await excelItems(newSrc, stats);

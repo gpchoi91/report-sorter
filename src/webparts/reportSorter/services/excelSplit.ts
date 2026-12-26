@@ -9,7 +9,9 @@ import {
   findClasses,
   findStudentByName,
   findStudentRefs,
-  lookupStudent
+  lookupStudent,
+  pad2,
+  withoutExample
 } from './classify';
 import { toArrayBuffer } from './graph';
 import { sameStudentName, studentNameKey, studentNameKeys } from './studentName';
@@ -27,6 +29,8 @@ export interface IRowHit {
   clash?: boolean;
   /** 학생 명단에 없는 학번 */
   unknown?: boolean;
+  /** 두 단으로 만든 표에서 같은 줄 오른쪽 단의 같은 반 학생(R7B-5) */
+  also?: (IStudent | IStudentRef)[];
 }
 
 export interface ISheetAnalysis {
@@ -52,10 +56,16 @@ export interface ISheetAnalysis {
   mixed?: boolean;
   /** 이름을 그 반 명단에서 찾지 못해 학생을 적지 않은 행(번호만으로는 순번일 수 있음). 반은 제목·학급 칸대로 */
   namelessRows?: number[];
+  /** 이름이 같은 학생이 여럿인데 어느 반인지 알 수 없어 정하지 못한 행(unassignedRows에도 들어 있음, R7B-3) */
+  twinRows?: number[];
+  /** 두 단으로 만든 표에서 오른쪽 단 학생을 확인하지 못해 적지 않은 행(R7B-5) */
+  rightRows?: number[];
 }
 
 export interface IWorkbookAnalysis {
   fileName: string;
+  /** 파일·폴더 이름에 적힌 한 반(열을 직접 골라 다시 나눌 때도 씀) */
+  named?: { grade: number; cls: number };
   sheets: ISheetAnalysis[];
 }
 
@@ -271,7 +281,10 @@ const HEADER_HINT = /학번|학년|^반$|번호|이름|성명|이메일|메일|�
 const isMergedFollower = (c: ExcelJSType.Cell): boolean => !!(c.isMerged && c.master && c.master.address !== c.address);
 const isFormula = (v: unknown): v is Record<string, unknown> =>
   !!v && typeof v === 'object' && ('formula' in (v as object) || 'sharedFormula' in (v as object));
-const STUDENT_CELL = /^\d{5}$|\d학년\d{1,2}반\d{1,2}번?|^\d-\d{1,2}-\d{1,2}$/;
+/** 학생을 가리키는 칸(띄어쓰기 뺀 글): '10415', '1-4-15', '1학년4반15번 홍길동'. '2학년1반12월'·예시는 아님 */
+const isStudentCell = (t: string): boolean => /^\d{5}$|^\d-\d{1,2}-\d{1,2}$/.test(t) || (/\d학년\d{1,2}반\d/.test(t) && findStudentRefs(t).length > 0);
+/** 구글폼·Forms의 긴 질문('학번과 이름을 … 적어 주세요') */
+const LONG_QUESTION = /(학번|이름|성명).*(적|쓰|입력|기입|기재|작성|주세요|주십시오|바랍니다)/;
 
 /**
  * 머리글 행 찾기: 첫 15행에서 머리글 낱말(학번·이름…)이 든 첫 행.
@@ -280,10 +293,16 @@ const STUDENT_CELL = /^\d{5}$|\d학년\d{1,2}반\d{1,2}번?|^\d-\d{1,2}-\d{1,2}$
 export function pickHeaderRow(rows: string[][]): number {
   let fallback = 0;
   for (let r = 0; r < Math.min(rows.length, 15); r++) {
-    const cells = (rows[r] || []).map((t) => (t || '').replace(/\s/g, '')).filter((t) => t);
+    const cells = (rows[r] || []).map((t) => withoutExample(t || '').replace(/\s/g, '')).filter((t) => t);
     // '1학년1반4번 홍길동'·'10104'처럼 학생을 가리키는 칸이 있는 행은 자료 행이지 머리글이 아니다
-    if (cells.some((t) => STUDENT_CELL.test(t))) continue;
-    const hits = cells.filter((t) => t.length <= 20 && HEADER_HINT.test(t)).length;
+    if (cells.some(isStudentCell)) continue;
+    // 폼 응답은 첫 줄이 질문이다. 질문이 모두 길어도 학번·이름을 묻는 질문이 있으면 머리글(R7B-2). 바로 아래에 진짜 머리글이 있으면 안내 줄
+    const form =
+      !r &&
+      cells.length > 1 &&
+      !cells.some((t) => findStudentRefs(t).length > 0) &&
+      !rows.slice(1, 4).some((x) => x.filter((t) => isNameHead(t || '') || /^(학번|번호|학년|반)$/.test((t || '').replace(/\s/g, ''))).length > 1);
+    const hits = cells.filter((t) => (t.length <= 20 && HEADER_HINT.test(t)) || (form && LONG_QUESTION.test(t))).length;
     if (!hits) continue;
     // 칸이 둘 이상이거나, 한 칸이라도 '이름'·'학번'처럼 짧은 머리글 낱말이면 머리글
     if (cells.length >= 2 || cells[0].length <= 5) return r + 1;
@@ -323,10 +342,51 @@ const OWN_NAME_HEAD = /^(학생|본인|내)?(이름|성명|성함)(\d*|[(（].*|
 
 /** 이름 칸으로 볼 다른 머리글: '학생명'·'학생'·'참가자'·'대표 학생' 등 */
 const STUDENT_HEAD = /^(학생|본인|조원|(참가|참여|신청|대표|발표|작성|응답|제출|수상|해당|대상)(학생|자))(이름|성명|성함|명)?(\d*|[(（].*)$/;
-const isNameHead = (title: string): boolean => {
+function isNameHead(title: string): boolean {
   const t = title.replace(/\s/g, '');
   return OWN_NAME_HEAD.test(t) || STUDENT_HEAD.test(t);
-};
+}
+
+/** 다른 학생을 적는 칸의 머리글 */
+const OTHER_PERSON = /짝|친구|상대|멘토|멘티|추천|교사|선생|담임|부모|보호자|작가|저자/;
+/** 본인 칸이 따로 없을 때는 이 칸의 학생이 그 줄의 학생('멘토 이름 | 멘티 이름', '추천 학생 학번') */
+const SUBJECT_PERSON = /학생|멘토|멘티/;
+interface ICol {
+  index: number;
+  title: string;
+}
+/** 그 줄 학생 본인의 이름·학번 칸이 있는 표인지 */
+const hasOwn = (cols: ICol[]): boolean => cols.some((c) => isNameHead(c.title) || (/학번/.test(c.title) && !OTHER_PERSON.test(c.title)));
+/** 그 줄 학생 본인의 칸들. 없으면 다른 학생 칸 가운데 활동한 학생으로 볼 칸(R7B-4) */
+function ownCols(cols: ICol[], re: RegExp): ICol[] {
+  const at = cols.filter((c) => re.test(c.title.replace(/\s/g, '')));
+  const own = at.filter((c) => !OTHER_PERSON.test(c.title));
+  return own.length || hasOwn(cols) ? own : at.filter((c) => SUBJECT_PERSON.test(c.title));
+}
+
+/**
+ * 이름 칸으로 그 줄의 학생을 list(전교 또는 한 반)에서 찾는다. 이름이 하나뿐일 때만 정한다.
+ * 본인 이름 칸(이름·성명·학생명·참가자)이 먼저고, '책 이름' 같은 칸은 그 칸으로 알 수 없을 때만 본다('짝 이름'은 보지 않음).
+ * 이름이 같은 학생이 여럿이면 다른 칸으로 넘어가지 않고 twins로 돌려준다. wide가 아니면 이름·성명이 든 머리글만
+ */
+function byNameCell(cols: ICol[], get: (c: number) => string, list: IStudent[], wide: boolean): { student?: IStudent; twins?: IStudent[] } {
+  const heads = cols.filter((c) => isNameHead(c.title));
+  const other = ownCols(cols, /이름|성명/).filter((c) => heads.indexOf(c) < 0);
+  for (const c of heads.concat(other)) {
+    const student = findStudentByName(get(c.index), list);
+    const twins = student ? [] : twinsOf(get(c.index), list);
+    if (!student && twins.length < 2) continue;
+    if (!wide && !/이름|성명/.test(c.title.replace(/\s/g, ''))) return {};
+    return student ? { student } : { twins };
+  }
+  return {};
+}
+
+/** 이름이 같은 학생들('7 김민준', '김민준(1반)'도) */
+function twinsOf(text: string, list: IStudent[]): IStudent[] {
+  const name = text.replace(/\s/g, '').replace(/^\d+번?|[(（].*$/g, '');
+  return name.length > 1 ? list.filter((s) => sameStudentName(s, name)) : [];
+}
 
 /** 이름 칸의 글이 이 학번 학생이 아니라 명단의 다른 학생을 가리키는지(명단에 없는 이름·별명은 아님) */
 function namesOther(name: string, ref: IStudentRef, roster: IStudent[]): boolean {
@@ -342,14 +402,35 @@ function lookup(roster: IStudent[], r: IStudentRef): IStudent | IStudentRef {
   return lookupStudent(roster, r).student;
 }
 
-/** 한 행에서 학생을 찾는다. wide: 이름 칸을 '학생명'·'참가자' 같은 머리글까지 넓혀 본다 */
+/** 양식의 예시 줄('예) 10101 | 홍길동', '예시 | …'). 맨 앞 칸이나 학번·이름 칸에 적힌 것만 */
+const SAMPLE = /^[(（[<※*]*\s*(?:(?:예시?|ex)\s*[:：)）\]>]|(?:작성|입력|기입)?\s*예시\s*(?:$|\d))/i;
+function isSampleRow(ws: Worksheet, r: number, cols: ICol[]): boolean {
+  let first = true;
+  let sample = false;
+  ws.getRow(r).eachCell((c, col) => {
+    const t = cellText(c.value).trim();
+    if (!t || isMergedFollower(c)) return;
+    if (SAMPLE.test(t) && (first || cols.some((x) => x.index === col && (/학번/.test(x.title) || isNameHead(x.title))))) sample = true;
+    first = false;
+  });
+  return sample;
+}
+
+/**
+ * 한 행에서 학생을 찾는다. 다음 가운데 하나가 맞을 때만 그 학생이 낸 것으로 적는다(확실하지 않으면 undefined).
+ * 1) 본인 학번 칸의 학번(이름 칸이 다른 학생이면 clash) 2) 학년·반·번호 칸 3) 줄에 적힌 학번이 모두 한 반
+ * 4) 본인 이름 칸의 이름이 전교에 하나뿐. 이름이 같은 학생이 여럿이면 twins에 남기고 settleTwins가 반을 확인해 정한다
+ * wide: 이름 칸을 '학생명'·'참가자' 같은 머리글까지 넓혀 본다. side: 두 단 표에서 볼 칸 범위(cols의 칸만 봄)
+ */
 function rowStudent(
   ws: Worksheet,
   r: number,
-  cols: { index: number; title: string }[],
+  cols: ICol[],
   chosenCol: number,
   roster: IStudent[],
-  wide: boolean = false
+  wide: boolean = false,
+  twins?: { [row: number]: IStudent[] },
+  side: boolean = false
 ): IRowHit | undefined {
   const row = ws.getRow(r);
   const get = (c: number): string => cellText(row.getCell(c).value).trim();
@@ -369,6 +450,8 @@ function rowStudent(
     if (refs.length) return byRef(refs[0], t);
     const byName = findStudentByName(t, roster);
     if (byName) return { row: r, grade: byName.grade, cls: byName.cls, student: byName };
+    const same = twinsOf(t, roster);
+    if (twins && same.length > 1) twins[r] = same;
     return undefined;
   }
 
@@ -377,9 +460,9 @@ function rowStudent(
     return c ? c.index : 0;
   };
   // 1) 학번 열
-  const idCol = col(/학번/);
+  const idCol = ownCols(cols, /학번/)[0];
   if (idCol) {
-    const t = get(idCol);
+    const t = get(idCol.index);
     const refs = findStudentRefs(t);
     if (refs.length) return byRef(refs[0], t);
   }
@@ -397,8 +480,10 @@ function rowStudent(
   }
   // 3) 행 전체 텍스트(이메일 26_10415@..., "[1학년 4반 15번]홍길동" 등)
   const texts: string[] = [];
-  row.eachCell((c) => {
-    texts.push(cellText(c.value));
+  // 본인 칸이 있는 표의 '짝 학번'·'멘토 학번' 칸은 이 줄의 학생이 아니다(R7B-4)
+  const others = hasOwn(cols) ? cols.filter((c) => OTHER_PERSON.test(c.title) && /학번|이름|성명/.test(c.title)) : [];
+  row.eachCell((c, i) => {
+    if (side ? cols.some((x) => x.index === i) : !others.some((x) => x.index === i)) texts.push(cellText(c.value));
   });
   const all = texts.join(' | ');
   // 띄어쓰기 구분·5자리 숫자(금액 등)로만 잡힌 학번은 명단에 있을 때만(U-20). 명단이 비었으면 예전처럼
@@ -407,17 +492,9 @@ function rowStudent(
   const classes = new Set(refs.map((x) => classKey(x.grade, x.cls)));
   if (refs.length && classes.size === 1) return byRef(refs[0]);
   // 4) 이름 열로 명단 대조
-  const nameCol = col(/이름|성명/);
-  if (nameCol) {
-    const byName = findStudentByName(get(nameCol), roster);
-    if (byName) return { row: r, grade: byName.grade, cls: byName.cls, student: byName };
-  }
-  if (wide) {
-    for (const c of cols.filter((x) => isNameHead(x.title))) {
-      const byName = findStudentByName(get(c.index), roster);
-      if (byName) return { row: r, grade: byName.grade, cls: byName.cls, student: byName };
-    }
-  }
+  const who = byNameCell(cols, get, roster, wide);
+  if (who.student) return { row: r, grade: who.student.grade, cls: who.student.cls, student: who.student };
+  if (twins && who.twins) twins[r] = who.twins;
   return undefined;
 }
 
@@ -437,19 +514,29 @@ export interface IClassHint {
 }
 
 export function analyzeSheet(ws: Worksheet, roster: IStudent[], chosenCol: number = 0, hint?: IClassHint): ISheetAnalysis {
-  const base = analyzeRows(ws, roster, chosenCol, findHeader(ws));
-  return classBlocks(ws, roster, base, hint) || base;
+  let headerRow = findHeader(ws);
+  // '2학년 1반'뿐인 제목이 머리글로 잡혔는데 그 아래 표에 '멘토 학번' 칸이 있으면, 그 학번을 낸 학생으로 읽지 않게 진짜 머리글을 본다(R7B-4)
+  const top = headerCols(ws, headerRow);
+  if (top.length === 1 && findClassOnly(top[0].title) && headerCols(ws, headerRow + 1).some((c) => /학번/.test(c.title) && OTHER_PERSON.test(c.title))) headerRow++;
+  const base = analyzeRows(ws, roster, chosenCol, headerRow, false, hint);
+  return classBlocks(ws, roster, base, chosenCol ? undefined : hint) || base;
 }
 
-function analyzeRows(ws: Worksheet, roster: IStudent[], chosenCol: number, headerRow: number, wide: boolean = false): ISheetAnalysis {
+function analyzeRows(ws: Worksheet, roster: IStudent[], chosenCol: number, headerRow: number, wide: boolean = false, hint?: IClassHint): ISheetAnalysis {
   const cols = headerCols(ws, headerRow);
   const hits: IRowHit[] = [];
   const unassigned: number[] = [];
   const clash: number[] = [];
   const unknown: number[] = [];
+  const samples: number[] = [];
+  const twins: { [row: number]: IStudent[] } = {};
   for (let r = headerRow + 1; r <= ws.rowCount; r++) {
     if (isBlankRow(ws, r)) continue;
-    const h = rowStudent(ws, r, cols, chosenCol, roster, wide);
+    if (isSampleRow(ws, r, cols)) {
+      samples.push(r);
+      continue;
+    }
+    const h = rowStudent(ws, r, cols, chosenCol, roster, wide, twins);
     if (h && h.clash) clash.push(r);
     if (h && h.unknown) unknown.push(r);
     // 학번과 이름이 다른 학생이면 어느 쪽인지 알 수 없어 반을 정하지 않는다. 선생님이 열을 골랐으면 그 열대로
@@ -460,7 +547,18 @@ function analyzeRows(ws: Worksheet, roster: IStudent[], chosenCol: number, heade
   const distinct = new Set(hits.map((h) => (h.student ? `${h.grade}-${h.cls}-${(h.student as IStudentRef).num}` : `${h.row}`)));
 
   if (hits.length >= 2 && distinct.size >= 2) {
-    return { name: ws.name, mode: 'rows', headerRow, columns: cols, chosenCol, hits, unassignedRows: unassigned, ...odd };
+    const rows: ISheetAnalysis = { name: ws.name, mode: 'rows', headerRow, columns: cols, chosenCol, hits, unassignedRows: [], ...odd };
+    const settled = settleTwins(ws, rows, twins, hint);
+    rows.unassignedRows = unassigned.filter((r) => settled.indexOf(r) < 0).concat(samples).sort((a, b) => a - b);
+    const twinRows = Object.keys(twins).map(Number).filter((r) => settled.indexOf(r) < 0);
+    if (twinRows.length) rows.twinRows = twinRows;
+    const sides = chosenCol ? [] : rightSides(ws, headerRow, cols);
+    if (sides.length) {
+      const one = uniqueClasses(hits).length === 1 && saysClass(ws, headerRow, hits[0], hint) ? hits[0] : undefined;
+      const right = hits.filter((h) => addRight(ws, h, sides, roster, one ? roster.filter((s) => sameClass(s, one)) : [])).map((h) => h.row);
+      if (right.length) rows.rightRows = right;
+    }
+    return rows;
   }
 
   // 머리글이 있는 표에서 한 행만 학번이 읽히고 못 읽은 행이 더 있으면, 여러 반이 섞였을 수 있다.
@@ -496,8 +594,12 @@ const CLASS_HEAD = /^(학급|반|학년반|학년[·ㆍ/-]반|소속|소속학�
 const CLASS_LABEL = /^(?:[1-3]학년\d{1,2}반|[1-3]-\d{1,2}반|[1-3]\d{2}반)$/;
 const tight = (t: string): string => t.replace(/\s/g, '');
 const keyOf = (c: IClass): string => classKey(c.grade, c.cls);
-const sameClass = (a: IClass, b: IClass): boolean => a.grade === b.grade && a.cls === b.cls;
-const uniqueClasses = (l: IClass[]): IClass[] => l.filter((c, i) => l.map(keyOf).indexOf(keyOf(c)) === i);
+function sameClass(a: IClass, b: IClass): boolean {
+  return a.grade === b.grade && a.cls === b.cls;
+}
+function uniqueClasses(l: IClass[]): IClass[] {
+  return l.filter((c, i) => l.map(keyOf).indexOf(keyOf(c)) === i);
+}
 const classNames = (l: IClass[]): string => l.map((c) => `${c.grade}학년 ${c.cls}반`).join(', ');
 /** 이 자료의 반이 아니라 함께하거나 견준 반을 적는 칸·글('협력 학급', '상대: 2학년 2반') */
 const OTHER_CLASS = /^(협력|상대|교류|비교|참관|예선|본선|준결승|결승|\d+강)/;
@@ -505,8 +607,6 @@ const OTHER_CLASS = /^(협력|상대|교류|비교|참관|예선|본선|준결�
 const JOINT_NOTE = /[(（][^)）]*(합동|함께|교류|협력|연합|대항)[^)）]*[)）]/g;
 /** 경기 결과('2학년 3반 승') */
 const GAME_RESULT = /\s(승|패|무승부|우승|준우승)$/;
-/** 다른 학생을 적는 칸의 머리글 */
-const OTHER_PERSON = /짝|친구|상대|멘토|멘티|추천|교사|선생|담임|부모|보호자|작가|저자/;
 /** 반만 적은 제목('2학년 1반', '2-1반 명단') */
 const BARE_TITLE = /^(?:[1-3]학년)?(?:[1-3]-)?\d{1,3}반(명단|명렬표?|\d+명)?$/;
 /** 한 모둠·한 편의 보고서 제목 */
@@ -536,7 +636,7 @@ const isTableHead = (l: ILine | undefined): boolean =>
   !!l &&
   l.cells.length >= 2 &&
   l.cells.some((c) => NUM_HEAD.test(tight(c.text)) || isNameHead(c.text)) &&
-  !l.cells.some((c) => STUDENT_CELL.test(tight(c.text)));
+  !l.cells.some((c) => isStudentCell(tight(withoutExample(c.text))));
 
 /** 제목으로 볼 만한 칸의 반. grade: 앞 제목의 학년('2학년 1반' 다음 '2반'처럼 학년을 줄인 제목) */
 function titleClasses(raw: string, grade: number): IClass[] {
@@ -568,6 +668,98 @@ function sideBySide(ws: Worksheet, lines: ILine[], a: ISheetAnalysis, roster: IS
   });
 }
 
+/** 그 줄 학생의 반을 적는 칸('반', '학반', '소속 학급', '반을 고르세요'). '상대 반'·'희망 학급'은 아님 */
+const ROW_CLASS_HEAD = /^(본인|자신|현재|원|소속|원적)?의?(소속)?(학년)?[·ㆍ/-]?(학급|반|학반|소속)([(（?]|[을은의이]|$)/;
+
+/** 그 줄의 반 칸에 적힌 반('2학년 1반', '2-1', '201'. '1반'·'1'은 grade 학년). 반 칸이 없거나 반이 아니면 undefined */
+function rowClass(ws: Worksheet, r: number, cols: ICol[], grade: number): IClass | undefined {
+  const col = cols.filter((c) => ROW_CLASS_HEAD.test(tight(withoutExample(c.title))))[0];
+  const m = col ? /^(?:([1-3])(?:학년|[-./])(\d{1,2})|([1-3])(\d{2})|(\d{1,2}))반?$/.exec(tight(cellText(ws.getRow(r).getCell(col.index).value))) : null;
+  return m ? { grade: +(m[1] || m[3] || grade), cls: +(m[2] || m[4] || m[5]) } : undefined;
+}
+
+/** 번호 칸이 순번이 아니라 진짜 번호인지(찾은 학생의 번호와 모두 같음) */
+function realNumbers(ws: Worksheet, a: ISheetAnalysis): ICol | undefined {
+  const col = a.columns.filter((c) => /^번호?$/.test(tight(c.title)))[0];
+  return col && a.hits.every((h) => !!h.student && +cellText(ws.getRow(h.row).getCell(col.index).value) === h.student.num) ? col : undefined;
+}
+
+/**
+ * 이름이 같은 학생이 여럿인 줄(twins)의 학생을 정해 hits에 더한다(R7B-3). 정한 줄 번호를 돌려준다.
+ * - 그 줄의 반 칸이 가리키는 반에 그 이름이 하나뿐
+ * - 이미 찾은 줄이 모두 한 반이고, 시트·파일 이름이나 제목에도 그 반이 적혀 있고, 그 반에 그 이름이 하나뿐
+ * - 이미 찾은 줄이 모두 한 반이고 번호 칸이 모두 진짜 번호이며, 그 반 그 이름 학생의 번호와도 같음
+ */
+function settleTwins(ws: Worksheet, a: ISheetAnalysis, twins: { [row: number]: IStudent[] }, hint?: IClassHint): number[] {
+  const known = uniqueClasses(a.hits);
+  const grade = known.every((c) => c.grade === known[0].grade) ? known[0].grade : 0;
+  const one = known.length === 1 && !otherBelow(ws, a.headerRow, known[0]) ? known[0] : undefined;
+  const sure = !!one && saysClass(ws, a.headerRow, one, hint);
+  const num = realNumbers(ws, a);
+  const done: number[] = [];
+  Object.keys(twins).map(Number).forEach((r) => {
+    const c = rowClass(ws, r, a.columns, grade);
+    const found = twins[r].filter((s) =>
+      c ? sameClass(s, c) : !!one && sameClass(s, one) && (sure || (!!num && +cellText(ws.getRow(r).getCell(num.index).value) === s.num))
+    );
+    if (found.length !== 1) return;
+    a.hits.push({ row: r, grade: found[0].grade, cls: found[0].cls, student: found[0] });
+    done.push(r);
+  });
+  a.hits.sort((x, y) => x.row - y.row);
+  return done;
+}
+
+/** 시트·파일 이름이나 표 위 제목에 이 반만 적혀 있는지('2학년 1반', '2-1', '201', '1반') */
+function saysClass(ws: Worksheet, headerRow: number, c: IClass, hint?: IClassHint): boolean {
+  const texts = [ws.name];
+  sheetLines(ws).forEach((l) => l.row < headerRow && l.cells.forEach((x) => texts.push(withoutExample(x.text))));
+  if (hint && hint.sure) texts.push(`${hint.grade}학년 ${hint.cls}반`);
+  if (texts.some((t) => AND_MORE.test(t) || findClasses(t).some((x) => !sameClass(x, c)))) return false;
+  return texts.some((t) => findClasses(t).length > 0 || shortClass(t, c));
+}
+
+/** '2-1', '201', '1반'처럼 줄여 적은 이 반 */
+function shortClass(t: string, c: IClass): boolean {
+  // eslint-disable-next-line @rushstack/security/no-unsafe-regexp -- 학년·반 숫자만 끼워 넣음
+  const re = new RegExp(`(^|[\\s([<_])(${c.grade}-0?${c.cls}(?![-\\d])|${c.grade}${pad2(c.cls)}(?!\\d)|${c.cls}\\s*반(?!장))`);
+  return re.test(t) && (t.match(/\d\s*반/g) || []).length < 2;
+}
+
+/** 표 아래쪽에 다른 반 제목이 있는지(반별 표가 이어진 시트) */
+function otherBelow(ws: Worksheet, headerRow: number, c: IClass): boolean {
+  return sheetLines(ws).some((l) => l.row > headerRow && titleClasses(l.cells[0].text, c.grade).some((x) => !sameClass(x, c)));
+}
+
+/** 머리글 위에 적힌 칸 묶음 이름이 서로 다른 역할('멘토 | 멘티')이면 두 단으로 만든 명단이 아니다 */
+const ROLE = /^(멘토|멘티|튜터|튜티|짝|상대|친구)\S{0,4}$/;
+/** 두 단으로 만든 표('번호 | 성명 | 서명 | 번호 | 성명 | 서명')의 오른쪽 단 칸들 */
+function rightSides(ws: Worksheet, headerRow: number, cols: ICol[]): ICol[][] {
+  const name = (c: ICol): string => tight(c.title);
+  const first = cols.filter((c) => cols.some((x) => x !== c && name(x) === name(c)))[0];
+  if (!first) return [];
+  let role = false;
+  if (headerRow > 1) ws.getRow(headerRow - 1).eachCell((c) => (role = role || ROLE.test(tight(cellText(c.value)))));
+  if (role) return [];
+  const starts = cols.filter((c) => name(c) === name(first)).map((c) => c.index);
+  const sides = starts.map((s, i) => cols.filter((c) => c.index >= s && (i + 1 >= starts.length || c.index < starts[i + 1])));
+  return sides.every((l) => l.some((c) => name(c) === '학번' || isNameHead(c.title))) ? sides.slice(1) : [];
+}
+
+/** 오른쪽 단의 학생을 hit에 더한다. 왼쪽 학생과 같은 반임이 확실할 때만(mates: 반이 확실하면 그 반 학생). 확인하지 못한 학생이 있으면 true */
+function addRight(ws: Worksheet, h: IRowHit, sides: ICol[][], roster: IStudent[], mates: IStudent[]): boolean {
+  let left = false;
+  const get = (c: number): string => cellText(ws.getRow(h.row).getCell(c).value).trim();
+  sides.forEach((cols) => {
+    if (!cols.some((c) => (tight(c.title) === '학번' || isNameHead(c.title)) && !!get(c.index))) return;
+    const x = rowStudent(ws, h.row, cols, 0, roster, true, undefined, true);
+    const s = x ? (!x.clash && !x.unknown && sameClass(x, h) ? x.student : undefined) : byNameCell(cols, get, mates, true).student;
+    if (s) h.also = (h.also || []).concat(s);
+    else left = true;
+  });
+  return left;
+}
+
 /**
  * 한 시트에 여러 반이 적혀 있는지 보고, 여러 반 명단이 확실하면(적힌 이름이 그 반 명단과 맞음) 반마다 나눈다.
  * 파일·시트 이름이 한 반이면 그 반 자료로 두고, 그 밖에 확실하지 않으면 첫 반 담임께 통째로 보내지 않고 까닭을 적어 unknown으로 둔다.
@@ -592,7 +784,7 @@ function classBlocks(ws: Worksheet, roster: IStudent[], base: ISheetAnalysis, hi
   const byRows = base.mode === 'rows';
   // 줄마다 학생을 찾지 못했으면 '학생명'·'참가자' 같은 머리글도 이름 칸으로 보고 다시 찾는다
   const nameLine = lines.filter((l) => l.cells.some((c) => isNameHead(c.text)))[0];
-  const tried = !byRows && !base.chosenCol && nameLine && !(base.sheetClass && base.sheetClass.student) ? analyzeRows(ws, roster, 0, nameLine.row, true) : undefined;
+  const tried = !byRows && !base.chosenCol && nameLine && !(base.sheetClass && base.sheetClass.student) ? analyzeRows(ws, roster, 0, nameLine.row, true, hint) : undefined;
   const wide = tried && tried.mode === 'rows' && tried.hits.length >= tried.unassignedRows.length ? tried : undefined;
   const table = byRows ? base : wide;
   if (table && !base.chosenCol && sideBySide(ws, lines, table, roster))
@@ -605,7 +797,7 @@ function classBlocks(ws: Worksheet, roster: IStudent[], base: ISheetAnalysis, hi
   const named: IClass | undefined = (AND_MORE.test(ws.name) ? undefined : findClassOnly(ws.name)) || (hint && hint.sure ? hint : undefined);
   const clashName = (c: IClass, found: IClass[]): ISheetAnalysis =>
     stop(
-      `${findClassOnly(ws.name) ? '시트' : '파일·폴더'} 이름은 ${classNames([c])}인데 다른 반(${classNames(uniqueClasses(found).filter((x) => !sameClass(x, c)))}) 학생 명단도 있어 나누지 않았습니다. ${ONE_CLASS_TIP}엑셀에서 반마다 시트를 따로 나누거나 이름에서 반을 빼고 다시 올려 주세요.`,
+      `${findClassOnly(ws.name) ? '시트 이름' : named ? '파일·폴더 이름' : '제목'}은 ${classNames([c])}인데 다른 반(${classNames(uniqueClasses(found).filter((x) => !sameClass(x, c)))}) 학생 명단도 있어 나누지 않았습니다. ${ONE_CLASS_TIP}엑셀에서 반마다 시트를 따로 나누거나 이름에서 반을 빼고 다시 올려 주세요.`,
       headLine ? headerCols(ws, headLine.row) : [],
       true
     );
@@ -619,6 +811,7 @@ function classBlocks(ws: Worksheet, roster: IStudent[], base: ISheetAnalysis, hi
   let side = false;
   let head: ILine | undefined;
   lines.forEach((l, i) => {
+    if (isSampleRow(ws, l.row, [])) return;
     const alone = l.cells.length === 1;
     const own = isTableHead(l);
     const overTable = !own && isTableHead(lines[i + 1]);
@@ -642,6 +835,8 @@ function classBlocks(ws: Worksheet, roster: IStudent[], base: ISheetAnalysis, hi
       if (alone || all || inNum || (overTable && (k === 0 || label)) || (own && k === 0 && label) || (k > 0 && CLASS_HEAD.test(tight(l.cells[k - 1].text)))) {
         cells++;
         here.push(...found[k]);
+      } else if (label && OTHER_CLASS.test(under)) {
+        aside.push(...found[k]); // '상대 반' 칸
       } else if (label) {
         labels.push({ col: c.col, line: i, c: found[k][0], own: CLASS_HEAD.test(under) });
       }
@@ -687,6 +882,15 @@ function classBlocks(ws: Worksheet, roster: IStudent[], base: ISheetAnalysis, hi
 
   if (inTitles.length < 2 && inLabels.length < 2) {
     if (list) return named ? clashName(named, list.hits) : list;
+    // 적힌 학생이 모두 한 반인데 이름·제목의 반과 다르면: 시트 이름·반 칸·번호가 그 학생들 반과 맞을 때만 그 반으로, 아니면 정하지 않는다
+    const solo = wide && uniqueClasses(wide.hits).length === 1 ? wide.hits[0] : undefined;
+    const told = named || inTitles[0];
+    if (wide && solo && told && !sameClass(told, solo)) {
+      if (shortClass(ws.name, solo) || !!realNumbers(ws, wide) || wide.hits.every((h) => ((c) => !!c && sameClass(c, h))(rowClass(ws, h.row, wide.columns, h.grade)))) return wide;
+      if (wide.hits.length > 2) return clashName(told, wide.hits);
+    }
+    // 반이 어디에도 없으면 '이름' 머리글처럼 찾은 학생의 반으로 나눈다
+    if (wide && solo && !told && base.mode === 'unknown') return wide;
     if (base.mode !== 'sheet' || !base.sheetClass || base.sheetClass.student || findClassOnly(ws.name)) return undefined;
     const now = base.sheetClass;
     // 적힌 학생이 모두 한 반이거나 맨 위 제목이 한 반이면, 글 속에 먼저 나온 다른 반('2학년 3반과 함께')이 아니라 그 반
@@ -696,7 +900,7 @@ function classBlocks(ws: Worksheet, roster: IStudent[], base: ISheetAnalysis, hi
     // 글 속에만 적힌 반보다 파일·폴더 이름에 적힌 반이 먼저
     if (hint && hint.sure) return whole(hint);
     // 제목이 아니라 글 속 첫 반으로만 정해졌는데 다른 반도 적혀 있으면 정하지 않는다
-    const said = findClasses(lines.filter((l) => l.row <= 40).map((l) => l.cells.map((c) => c.text).join(' | ')).join(' | '));
+    const said = findClasses(lines.filter((l) => l.row <= 40 && !isSampleRow(ws, l.row, [])).map((l) => l.cells.map((c) => c.text).join(' | ')).join(' | '));
     if (said.length < 2) return undefined;
     if (hint && said.some((c) => sameClass(c, hint))) return whole(hint);
     return stop(`여러 반(${classNames(said)})이 적혀 있어 어느 반 자료인지 정하지 못했습니다.${pick}`, cols, false);
@@ -705,7 +909,7 @@ function classBlocks(ws: Worksheet, roster: IStudent[], base: ISheetAnalysis, hi
   let numbers = false;
   if (base.chosenCol) {
     // 열을 고른 경우: 그 열로 나누되, 제목 줄이 아니라 진짜 머리글까지 반별 파일에 넣는다
-    if (byRows) return headLine && headLine.row !== base.headerRow ? analyzeRows(ws, roster, base.chosenCol, headLine.row) : undefined;
+    if (byRows) return headLine && headLine.row !== base.headerRow ? analyzeRows(ws, roster, base.chosenCol, headLine.row, false, hint) : undefined;
   } else if (!side) {
     const done = splitBlocks(ws, roster, base, lines, titles, inTitles.length > 1 ? [] : marks);
     if (done === 'unsure' || done === 'numbers') {
@@ -838,6 +1042,7 @@ function splitBlocks(
   const unknown: number[] = [];
   let other = 0;
   const nameless: number[] = [];
+  const right: number[] = [];
   // ok: 그 반 학생으로 확인한 줄 수, miss: 번호나 이름은 있는데 확인하지 못한 줄 수
   const groups: { c: IClass; rows: number[]; ok: number; miss: number; nums: number }[] = [];
   const top: number[] = [];
@@ -858,6 +1063,10 @@ function splitBlocks(
         continue;
       }
       const cols = head ? headerCols(ws, head.row) : [];
+      if (isSampleRow(ws, l.row, cols)) {
+        loose.push(l.row);
+        continue;
+      }
       const h = rowStudent(ws, l.row, cols, 0, roster, true);
       const lone = !h && l.cells.length === 1 ? findStudentByName(l.cells[0].text, roster) : undefined;
       const names = cols.filter((c) => isNameHead(c.title));
@@ -888,14 +1097,16 @@ function splitBlocks(
       const num = cols.filter((c) => /^번호?$/.test(tight(c.title)))[0];
       if (cols.some((c) => NUM_HEAD.test(tight(c.title)) && /^\d+$/.test(text(c)))) g.nums++;
       let student = h ? h.student : lone;
-      names.forEach((c) => (student = student || findStudentByName(text(c), mates)));
+      student = student || byNameCell(cols, (c) => text({ index: c }), mates, true).student;
       if (!student && ours.length === 1) student = ours[0];
       if (student || ours.length) g.ok++;
       else if ((num && /^\d+$/.test(text(num))) || (names.length > 0 && names.some((c) => !!text(c)) && !(num && text(num)))) {
         g.miss++;
         nameless.push(l.row);
       }
-      hits.push({ row: l.row, ...p.c, ...(student ? { student } : {}) });
+      const hit: IRowHit = { row: l.row, ...p.c, ...(student ? { student } : {}) };
+      if (head && addRight(ws, hit, rightSides(ws, head.row, cols), roster, mates)) right.push(l.row);
+      hits.push(hit);
     }
     // 같은 반 표가 또 이어지면 사이에 빈 줄 하나
     if (!byCol && lines[p.to] && lines[p.to].row > lines[p.to - 1].row + 1) g.rows.push(lines[p.to - 1].row + 1);
@@ -926,6 +1137,7 @@ function splitBlocks(
     ...(clash.length ? { clashRows: clash } : {}),
     ...(unknown.length ? { unknownRows: unknown } : {}),
     ...(nameless.length ? { namelessRows: nameless } : {}),
+    ...(right.length ? { rightRows: right } : {}),
     blocks
   };
 }
@@ -946,6 +1158,8 @@ export function rowNotes(a: IWorkbookAnalysis): string[] {
       );
     if (s.unknownRows) out.push(`${head}${rows(s.unknownRows)}의 학번은 학생 명단에 없습니다. 적힌 학번대로 반을 정했으니, 전학생이거나 학번을 잘못 쓴 것인지 확인해 주세요.`);
     if (s.namelessRows) out.push(`${head}${rows(s.namelessRows)}은 적힌 이름을 그 반 명단에서 찾지 못해 학생을 적지 않았습니다(번호는 순번일 수 있음). 반은 제목이나 학급 칸대로 나눴습니다.`);
+    if (s.twinRows) out.push(`${head}${rows(s.twinRows)}은 이름이 같은 학생이 학교에 여럿이라 어느 학생인지 정하지 못해 뺐습니다. 엑셀에 학번 칸을 넣어 다시 올려 주세요.`);
+    if (s.rightRows) out.push(`${head}${rows(s.rightRows)}은 한 줄에 학생이 둘인데, 오른쪽 학생은 확인하지 못해 참여기록에 적지 않았습니다. 필요하면 한 줄에 한 학생씩 적어 다시 올려 주세요.`);
   });
   return out;
 }
@@ -956,6 +1170,7 @@ function sheetClass(ws: Worksheet, roster: IStudent[]): ISheetAnalysis['sheetCla
   const texts: string[] = [];
   const max = Math.min(ws.rowCount, 40);
   for (let r = 1; r <= max; r++) {
+    if (isSampleRow(ws, r, [])) continue;
     ws.getRow(r).eachCell((c) => {
       texts.push(cellText(c.value));
     });
@@ -982,7 +1197,7 @@ export async function analyzeWorkbook(fileName: string, data: ArrayBuffer, roste
   if (found.length === 1) sheets = sheets.map((s, i) => (s.why ? analyzeSheet(list[i], roster, 0, { ...found[0], sure: false }) : s));
   // 다른 시트로 반별 파일이 만들어지면 이 시트만 따로 반을 고를 수는 없다
   if (found.length) sheets = sheets.map((s) => (s.why ? { ...s, why: s.why.replace(ONE_CLASS_TIP, '이 시트는 반별 파일에서 빠졌습니다. ') } : s));
-  return { fileName, sheets };
+  return { fileName, sheets, ...(named ? { named } : {}) };
 }
 
 // ---------------- 분리해서 새 통합 문서 만들기 ----------------
@@ -1106,6 +1321,9 @@ async function countCharts(data: ArrayBuffer): Promise<number> {
   }
 }
 
+/** 그 줄에서 적을 학생(두 단 표는 오른쪽 단까지) */
+const studentsOf = (h: IRowHit): (IStudent | IStudentRef)[] => (h.student ? [h.student as IStudent | IStudentRef] : []).concat(h.also || []);
+
 function safeSheetName(name: string, used: Set<string>): string {
   let base = name.replace(/[\\/?*[\]:]/g, ' ').slice(0, 31) || 'Sheet';
   let n = 2;
@@ -1163,7 +1381,7 @@ export async function splitWorkbook(
           copySheetFrame(ws, dst);
           bl.rows.forEach((r, i) => copyRow(ws, dst, r, i + 1, stats));
           copyMergesAt(ws, dst, bl.rows);
-          sa.hits.forEach((h) => h.grade === bl.grade && h.cls === bl.cls && h.student && b.students.push(h.student));
+          sa.hits.forEach((h) => h.grade === bl.grade && h.cls === bl.cls && b.students.push(...studentsOf(h)));
         });
         continue;
       }
@@ -1181,7 +1399,7 @@ export async function splitWorkbook(
         let to = sa.headerRow + 1;
         hits.forEach((h) => {
           copyRow(ws, dst, h.row, to++, stats);
-          if (h.student) b.students.push(h.student);
+          b.students.push(...studentsOf(h));
         });
       });
     }
