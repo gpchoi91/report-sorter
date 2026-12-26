@@ -587,6 +587,13 @@ describe('R6D-3 지도 당번 선생님 명단 맞추기가 지도마다 한 번
     expect(rows(w, 0).filter((x) => x[0])).toEqual([['사아자', 't13@school.kr']]);
     expect(rows(w, 1)).toEqual([['가나다', 't11@school.kr']]);
   });
+  it('그룹 없이 더한 분만 정한 지도는 그분들만(학교 계정 전체를 읽지 않음, R6C-2)', () => {
+    const w = world();
+    const k0 = DUTY_KINDS[0].key;
+    w.roles([DEF, 'adm2@school.kr'], [], 'adm2@school.kr', { guard: { dutyPool: { [k0]: { groups: [], include: [P('t12@school.kr'), P('t13@school.kr')], exclude: [] } }, dutyFiles: {} } });
+    expect(w.run(GRAPH, 'duty').res).toMatchObject({ ok: true, kinds: 1 });
+    expect(rows(w, 0).filter((x) => x[0]).map((x) => x[1]).sort()).toEqual(['t12@school.kr', 't13@school.kr']);
+  });
 });
 
 // ---------------------------------------------------------------- 학생 명단 맞추기(R6D-4)

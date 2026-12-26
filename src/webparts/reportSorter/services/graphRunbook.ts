@@ -1100,9 +1100,8 @@ function Duty-Members($p) {
       if ($gs.Count -eq 0) { throw ('group not found: ' + $mail) }
       foreach ($u in (G-All ('/groups/' + $gs[0].id + '/transitiveMembers/microsoft.graph.user?' + $USER_SEL + '&$top=999'))) { [void]$users.Add($u) }
     }
-  } else {
-    foreach ($u in (G-All ('/users?' + $USER_SEL + '&$top=999'))) { [void]$users.Add($u) }
   }
+  # no group: only the people added one by one below (never 'every account in the school')
   $seen = @{}
   $uniq = New-Object System.Collections.ArrayList
   foreach ($u in $users) { $id = [string]$u.id; if ($id -and -not $seen.ContainsKey($id)) { $seen[$id] = $true; [void]$uniq.Add($u) } }
