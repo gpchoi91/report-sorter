@@ -375,7 +375,7 @@ function ActCard({ c, p, open, busy, onOpen, change, onDone, size }: { c: IClass
           <Neis c={c} p={p} busy={busy} change={change} />
           <div className={styles.volFoot}>
             {(vol.certs || []).map((x) => (
-              <ExternalLink key={x.url} href={x.url} className={styles.pillBtn}>
+              <ExternalLink key={x.url} href={x.url} className={styles.pillBtn} style={{ whiteSpace: 'normal', flex: '0 1 auto', minWidth: 0, overflowWrap: 'anywhere' }}>
                 📎 확인서 · {x.name}
               </ExternalLink>
             ))}

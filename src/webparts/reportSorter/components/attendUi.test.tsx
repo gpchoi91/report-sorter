@@ -572,3 +572,90 @@ describe('출결 1회차 점검(2026-12-26)', () => {
     expect(field('사유').value).toBe('두통');
   });
 });
+
+describe('출결 2회차 점검(2026-12-26)', () => {
+  const FAIL = '파일이 열려 있어 저장하지 못했습니다.';
+  const start = async (): Promise<void> => {
+    await press('3 노을찬');
+    await press('조퇴');
+    await type(field('날짜'), DAY);
+    await type(field('사유'), '감기');
+    saveFail = FAIL;
+    await press('서류 받고 선생님께 알리기');
+    await until('2분께 알림 보내기');
+    expect(box.textContent).toContain('기록은 아직 저장하지 못했습니다');
+    // 적은 것이 기록에 없으니 떠날 때 묻는다
+    expect(stayWhy('attend')).toBe('dirty');
+  };
+  const send = async (): Promise<void> => {
+    await press('2분께 알림 보내기');
+    await yes('알림 보내기');
+    await until('2분께 1:1 채팅으로 보냈습니다');
+    await closed();
+  };
+  const end = async (): Promise<void> => {
+    act(() => Array.from(document.querySelectorAll('button')).filter((b) => b.textContent === '마치기')[0].click());
+    await wait();
+  };
+
+  it('R2A-1 기록을 저장하지 못한 채 알려도, 보낼 때 저장되면 기록이 남는다', async () => {
+    await start();
+    saveFail = undefined;
+    await send();
+    await until('앞에서 저장하지 못한 것까지');
+    expect(log()).toHaveLength(1);
+    expect(log()[0]).toMatchObject({ name: '노을찬', reason: '감기', told: 2 });
+    expect(stayWhy('attend')).toBeUndefined();
+    await end();
+    await until('우리 반 출결 기록');
+    expect(box.textContent).toContain('2분 보냄');
+    // 입력 화면은 새로 시작한다
+    await press('출결 입력');
+    expect(field('사유').value).toBe('');
+  });
+
+  it('R2A-1 끝까지 저장하지 못했으면 마쳐도 적은 것이 남고, 다시 받으면 한 줄로 남는다', async () => {
+    await start();
+    await send();
+    await until('채팅은 보냈지만 출결 기록은 아직 저장하지 못했습니다');
+    await end();
+    await until('아직 출결 기록에 남기지 못했습니다');
+    expect(box.textContent).toContain('다시 보내지 않으셔도 됩니다');
+    expect(field('사유').value).toBe('감기');
+    expect(stayWhy('attend')).toBe('dirty');
+    expect(log()).toHaveLength(0);
+    saveFail = undefined;
+    await got();
+    expect(log().map((a) => [a.name, a.reason])).toEqual([['노을찬', '감기']]);
+    expect(stayWhy('attend')).toBeUndefined();
+  });
+
+  it('R2A-1 알리지 않고 마쳐도 저장하지 못한 입력은 남는다', async () => {
+    await start();
+    await press('알리지 않고 마치기');
+    expect(box.textContent).toContain('아직 출결 기록에 남기지 못했습니다');
+    expect(box.textContent).not.toContain('다시 보내지 않으셔도');
+    expect(field('사유').value).toBe('감기');
+  });
+
+  it('학생을 바꿔 저장하지 못한 뒤 앞 학생으로 되돌아와 받아도 앞 학생 기록은 한 줄', async () => {
+    await press('3 노을찬');
+    await type(field('첫날'), DAY);
+    await type(field('사유'), '감기');
+    await got();
+    const key = log()[0].key;
+    await press('1 강이루');
+    saveFail = FAIL;
+    await press('서류만 받기');
+    await until('기록은 저장하지 못했습니다');
+    saveFail = undefined;
+    await press('3 노을찬');
+    await type(field('사유'), '독감');
+    await got();
+    expect(log().map((a) => [a.key, a.name, a.reason])).toEqual([[key, '노을찬', '독감']]);
+    // 이어서 다른 학생은 새 줄
+    await press('1 강이루');
+    await got();
+    expect(log().map((a) => a.name).sort()).toEqual(['강이루', '노을찬']);
+  });
+});

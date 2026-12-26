@@ -104,6 +104,23 @@ describe('UIX-1 표의 짧은 말이 글자 단위로 꺾이지 않게', () => {
   });
 });
 
+describe('R2E 휴대폰·태블릿에서 화면 전체가 옆으로 밀리지 않게', () => {
+  it('두 칸 화면(.chatSplit)의 칸은 안에 든 표만큼 늘어나지 않는다', () => {
+    const at = scss.indexOf('\n.chatSplit {');
+    const rule = scss.slice(at, scss.indexOf('\n}', at));
+    expect(rule).toContain('grid-template-columns: minmax(280px, 400px) minmax(0, 1fr);');
+    expect(rule).toContain('@media (max-width: 760px) { grid-template-columns: minmax(0, 1fr); }');
+  });
+  it("봉사활동 '나이스 칸'은 태블릿 세로(920px 이하)부터 한 칸", () => {
+    expect(scss).toContain('@media (max-width: 920px) { .volNeis { grid-template-columns: minmax(0, 1fr); } }');
+    // 세 칸 규칙보다 뒤에 있어야 이긴다
+    expect(scss.indexOf('@media (max-width: 920px) { .volNeis')).toBeGreaterThan(scss.indexOf('\n.volNeis {'));
+  });
+  it('확인서 단추는 파일 이름이 길면 줄을 바꾼다', () => {
+    expect(read('components/MyClassVolunteer.tsx')).toMatch(/className=\{styles\.pillBtn\} style=\{\{ whiteSpace: 'normal', flex: '0 1 auto', minWidth: 0, overflowWrap: 'anywhere' \}\}>\s*📎 확인서/);
+  });
+});
+
 describe('UIX-2·3·10 긴 표의 쪽 번호', () => {
   const nums = Array.from({ length: 45 }).map((_, i) => i + 1);
   const table = (rows: number[], reset?: string, picked?: (n: number) => boolean): React.ReactElement => (

@@ -10,6 +10,8 @@
 import { Graph, friendlyError } from './graph';
 import { pool } from './pool';
 import { INyStudent, pairStudents } from './newYear';
+import { prevIdOf, prevMailOf } from './studentAccounts';
+import { sameStudentName } from './studentName';
 import { IPhotoItem, IPhotoListItem, PhotoIndex, RosterCheck, loadPhotoItems, mapPhotos, photoFor, photoIdOf, photoListChanged, photoYearPath, rosterCheckOf } from './studentPhotos';
 import { PhotoStudent, photoFileName, photoYearFolder } from './photoUpload';
 import { readJson, updateJson, writeJson } from './store';
@@ -37,12 +39,28 @@ export interface ICarryFile {
   pairs: ICarryPair[];
 }
 
+/** 올린 줄의 '지난 학번'(없으면 '지난 계정' 26_10103@… 속 학번) */
+const lastIdOf = (s: INyStudent): string => prevIdOf(s) || (/^\d{2}_(\d{5})@/.exec(prevMailOf(s)) || ['', ''])[1];
+
 /**
  * 지금 '학생' 시트와 올린 새 명단에서 같은 학생 짝(지금 시트의 한 학생을 둘 이상이 가리키면 뺀다). nameOf: 새 시트에 적힐 이름.
- * sameYear: 같은 학년도 명단을 다시 올림(임시 → 확정). 학번이 바뀐 학생만 짝으로 둔다
+ * sameYear: 같은 학년도 명단을 다시 올림(임시 → 확정). 학번이 바뀐 학생만 짝으로 둔다.
+ * last: 올해 처음 바꿀 때 남긴 짝 목록(지난해 학번 → 임시 학번). 확정 명단의 '지난 학번'에는 보통 지난해 학번이 적혀 있어, 지금 시트에서 못 찾으면 이것으로 잇는다
  */
-export function planCarry(curRows: string[][] | undefined, list: INyStudent[], nameOf?: (s: INyStudent) => string, sameYear: boolean = false): ICarryPair[] {
+export function planCarry(curRows: string[][] | undefined, list: INyStudent[], nameOf?: (s: INyStudent) => string, sameYear: boolean = false, last?: ICarryPair[]): ICarryPair[] {
   const { cur, curFormal, picks, claims, viaName } = pairStudents(curRows, list, sameYear);
+  if (sameYear && last) {
+    list.forEach((s, k) => {
+      const id = picks[k] < 0 && lastIdOf(s);
+      const p = id ? last.filter((x) => x.a === id && !x.ask && !x.no && sameStudentName({ name: x.bn, formalName: x.af }, s.name))[0] : undefined;
+      if (!p) return;
+      cur.forEach((c, i) => {
+        if (c.id !== p.b || !sameStudentName({ name: c.name, formalName: curFormal[i] }, s.name)) return;
+        picks[k] = i;
+        claims[i] = (claims[i] || 0) + 1;
+      });
+    });
+  }
   const out: ICarryPair[] = [];
   list.forEach((s, k) => {
     const i = picks[k];
@@ -55,6 +73,22 @@ export function planCarry(curRows: string[][] | undefined, list: INyStudent[], n
       bn: (nameOf && nameOf(s)) || s.name,
       ...(viaName[k] ? { ask: true } : {})
     });
+  });
+  return out;
+}
+
+/**
+ * 같은 학년도 명단을 다시 올릴 때 이름과 학년은 같은데 같은 학생인지 알 수 없어 사진을 옮기지 않는 학생(지금 시트 쪽).
+ * pairs: planCarry가 찾은 짝
+ */
+export function carryUnsure(curRows: string[][] | undefined, list: INyStudent[], pairs: ICarryPair[]): ICarryPair[] {
+  const { cur, curFormal, picks, claims } = pairStudents(curRows, list, true);
+  const left = list.filter((s, k) => picks[k] < 0 && !pairs.some((p) => p.b === s.id));
+  const out: ICarryPair[] = [];
+  cur.forEach((c, i) => {
+    if (claims[i] === 1 || pairs.some((p) => p.a === c.id)) return;
+    const s = left.filter((x) => x.grade === c.grade && sameStudentName({ name: c.name, formalName: curFormal[i] }, x.name))[0];
+    if (s) out.push({ a: c.id, an: c.name, ...(curFormal[i] ? { af: curFormal[i] } : {}), b: s.id, bn: s.name });
   });
   return out;
 }

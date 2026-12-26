@@ -762,8 +762,9 @@ a.navBtn { display: inline-block; text-decoration: none; line-height: normal; }
 
 // ---------- 선생님께 채팅 보내기 ----------
 .chatSplit {
-  display: grid; grid-template-columns: minmax(280px, 400px) 1fr; gap: 16px; align-items: start; margin-top: 12px;
-  @media (max-width: 760px) { grid-template-columns: 1fr; }
+  // minmax(0, …): 안에 든 넓은 표가 칸을 늘리지 않고 표만 옆으로 밀리게
+  display: grid; grid-template-columns: minmax(280px, 400px) minmax(0, 1fr); gap: 16px; align-items: start; margin-top: 12px;
+  @media (max-width: 760px) { grid-template-columns: minmax(0, 1fr); }
 }
 .pickPanel, .composePanel { background: var(--rs-card); border-radius: 12px; box-shadow: var(--rs-shadow); padding: 14px; min-width: 0; }
 .panelTitle { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-weight: 600; margin-bottom: 10px; font-size: 14px; }
@@ -2919,6 +2920,8 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
   > div { display: flex; align-items: stretch; border: 1px solid var(--rs-grid); border-width: 0 1px 1px 0; min-width: 0; }
   .pillBtn { align-self: center; margin: 4px 6px 4px 0; }
 }
+/* 태블릿 세로에서도 한 칸으로(세 칸이면 날짜·장소가 글자 단위로 꺾인다) */
+@media (max-width: 920px) { .volNeis { grid-template-columns: minmax(0, 1fr); } }
 .volReq, .volOpt { flex: none; width: 104px; display: flex; align-items: center; padding: 8px; background: var(--rs-sub); font-weight: 600; font-size: 13px; word-break: keep-all; }
 .volReq { color: var(--rs-bad); }
 .volVal { flex: 1; min-width: 0; align-self: center; padding: 8px 10px; overflow-wrap: anywhere; user-select: text; }
@@ -2934,7 +2937,6 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
 .volMatrix td.volTodoCell, .volTodoCell { background: var(--rs-warn-soft); }
 @media (max-width: 760px) {
   .volModes, .volPaste, .volSplit { grid-template-columns: minmax(0, 1fr); }
-  .volNeis { grid-template-columns: minmax(0, 1fr); }
   .volCols { grid-template-columns: minmax(0, 1fr); flex-basis: 100%; }
   .volWide { grid-column: auto; }
   .volNarrow { max-width: none; }
