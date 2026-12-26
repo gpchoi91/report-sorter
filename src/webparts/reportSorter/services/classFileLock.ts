@@ -479,6 +479,8 @@ export interface IClassLockResult {
   years?: number[];
   /** 담임 명단을 쓸 수 없어 건드리지 않은 학년도(R2C-3) */
   waitYears?: number[];
+  /** waitYears의 까닭이 명단이 지난 학년도 것이라서('sure')이거나 그럴 수 있어서('maybe')면 적음(R2F-2) */
+  oldRoster?: 'sure' | 'maybe';
   /** 권한 명단을 믿을 수 없어 아무것도 하지 않음(R2F-1) */
   waiting?: boolean;
   error?: string;
@@ -885,7 +887,11 @@ export function classLockNote(r: IClassLockResult, who: (mail: string) => string
   if (r.error) return { ok: false, text: r.error };
   const parts: string[] = [];
   if (r.locked || r.fixed) parts.push(`학생 정보 파일 ${r.locked + r.fixed}개를 그 반 담임·관리자만 보게 맞췄습니다${r.years && r.years.length > 1 ? '(지난·다음 학년도 파일은 관리자만)' : ''}.`);
-  if (r.waitYears && r.waitYears.length)
+  if (r.waitYears && r.waitYears.length && r.oldRoster)
+    parts.push(
+      `학교 명단이 ${r.oldRoster === 'sure' ? '아직 지난 학년도 것이라' : '지난 학년도 것일 수 있어'} ${r.waitYears.join('·')}학년도 학생 정보 파일 권한은 바꾸지 않고 그대로 두었습니다. 새 학년도 명단으로 바꾼 뒤 이 화면을 다시 열면 맞춥니다.`
+    );
+  else if (r.waitYears && r.waitYears.length)
     parts.push(`담임 명단을 읽지 못했거나 비어 있어 ${r.waitYears.join('·')}학년도 학생 정보 파일 권한은 그대로 두었습니다(다른 선생님도 열 수 있음). 담임 명단을 확인한 뒤 이 화면을 다시 열어 주세요.`);
   if (r.skipped.length)
     parts.push(`담임 메일을 정하지 못했거나 담임 명단에 없는 반(${r.skipped.join(', ')})의 학생 정보 파일은 담임이 못 열게 될까 봐 그대로 두었습니다(다른 선생님도 열 수 있음). 담임 명단에 담임과 메일을 적어 주세요.`);
@@ -918,7 +924,7 @@ export function classLockNote(r: IClassLockResult, who: (mail: string) => string
   // 앱이 넣었을 수 있는 분이 보류로 남았으면(R4C-2), 처음 맞춤으로 손 공유를 두었거나 기록을 저장하지 못했으면(R6C-1)도 '정상'이 아님
   const detail = byFileDetail(r, who);
   return {
-    ok: !r.skipped.length && !(r.waitYears && r.waitYears.length) && !r.foreignGroups && !(r.held && r.held.length) && !r.firstKept && !r.saveFailed,
+    ok: !r.skipped.length && !(r.waitYears && r.waitYears.length && r.oldRoster !== 'sure') && !r.foreignGroups && !(r.held && r.held.length) && !r.firstKept && !r.saveFailed,
     text: parts.join(' '),
     ...(detail ? { detail } : {})
   };

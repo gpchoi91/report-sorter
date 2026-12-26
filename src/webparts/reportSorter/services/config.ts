@@ -204,6 +204,8 @@ export interface IAppData {
    * 어느 학년도 것인지 파일 자체로 알기 위해 쓴다(rosterYearFor). 읽지 못하면 없음
    */
   rosterYear?: number;
+  /** 이 자료(학생 명단 등)를 읽은 때. 그 뒤 이 창에서 명단을 바꾸거나 되돌렸으면 기억한 명단은 옛것이다(rosterFileYearFor) */
+  loadedAt?: number;
   /** 앱 안에서 바꾸는 설정(담당자 등) */
   settings: IAppSettings;
   /** 설정을 저장하는 폴더 */
@@ -1295,6 +1297,7 @@ const koreanError = (e: unknown, fallback: string): string => {
 };
 
 export async function loadAppData(graph: Graph, cfg: IAppConfig): Promise<IAppData> {
+  const loadedAt = Date.now();
   // 서로 기다릴 필요 없는 요청은 함께 보낸다
   const mePromise = graph.me();
   mePromise.catch(() => undefined); // 실패는 아래 Promise.all에서 받는다
@@ -1408,7 +1411,7 @@ export async function loadAppData(graph: Graph, cfg: IAppConfig): Promise<IAppDa
   // 내 반: 담임 명단 이메일 먼저, 이름만 적힌 줄은 같은 이름 규칙(권한이라 엄격: 연결표까지 보고, 누구인지 모르면 넣지 않음)
   const myClass = myClasses(homerooms, me, undefined, permissionWho({ homerooms, timetable, settings, me }))[0];
 
-  return { driveId, rosterDriveId, homerooms, students, me, myClass, timetable, timetableError, rosterError, ...(rosterWarnings ? { rosterWarnings } : {}), ...(rosterYear ? { rosterYear } : {}), settings, settingsLoc, config: cfg };
+  return { driveId, rosterDriveId, homerooms, students, me, myClass, timetable, timetableError, rosterError, ...(rosterWarnings ? { rosterWarnings } : {}), ...(rosterYear ? { rosterYear } : {}), loadedAt, settings, settingsLoc, config: cfg };
 }
 
 /** 수강 시트 학년도 칸이 비었을 때의 알림(관리 › 파일·연결 노란 막대·연결 확인·우리 반) */

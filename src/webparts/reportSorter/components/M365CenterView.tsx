@@ -5,6 +5,8 @@ import { IAppData } from '../services/config';
 import { Graph, friendlyError, silentScopes } from '../services/graph';
 import { shortName, toStudentId } from '../services/classify';
 import { idOfUpn, isStudentUpn } from '../services/studentAccounts';
+import { rosterYearFor } from '../services/clubRoster';
+import { rosterSheetYearOf } from '../services/myClass';
 import { ClubEditBox, plainStudentName } from './ClubInput';
 import { isTestEnv } from '../services/env';
 import { readJson, updateJson, writeJson } from '../services/store';
@@ -481,12 +483,15 @@ export function ChangeTab(p: ITabProps & { preset?: IChangePreset; embedded?: bo
   const [clubOn, setClubOn] = React.useState(false);
   const clubStudents = React.useMemo(() => {
     const app = p.runner && p.runner.app;
+    const sheetYear = app ? rosterSheetYearOf(rosterYearFor(app)) : undefined;
     return targets
       .filter((u) => isStudentUpn(u.userPrincipalName))
       .map((u) => {
         const id = idOfUpn(u.userPrincipalName) || '';
-        const r = app ? app.students.find((s) => toStudentId(s) === id) : undefined;
-        return { id, name: r ? r.name : plainStudentName(u.displayName) };
+        // 앞자리가 명단 학년도와 다른 계정은 같은 학번이 다른 학생이라(학년 전환 앞뒤) 명단에서 이름을 가져오지 않는다
+        const yy = (/^(\d{2})_/.exec(u.userPrincipalName) || [])[1] || '';
+        const r = app && (!yy || Number(yy) === sheetYear! % 100) ? app.students.find((s) => toStudentId(s) === id) : undefined;
+        return { id, name: r ? r.name : plainStudentName(u.displayName), yy };
       })
       .filter((s) => /^\d{5}$/.test(s.id) && !!s.name);
   }, [targets, p.runner && p.runner.app]);

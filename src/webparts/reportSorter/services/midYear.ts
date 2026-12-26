@@ -4,7 +4,7 @@ import { SEN_CLEAR, SEN_PASSWORD_HEAD, colOf, detectKind, hasSenColumn, senColum
 import { splitClubCell } from './roster';
 import { friendlyError } from './graph';
 import { formalNameFromNote, sameStudentName } from './studentName';
-import { IStudent, toStudentId } from './classify';
+import { IStudent, IStudentRef, toStudentId } from './classify';
 
 /**
  * ⚙️ 관리 › 새 학년도·학생 자료 › 학기 중 다시 올리기(1.77.0).
@@ -92,6 +92,50 @@ export function msAccountYear(rows: string[][]): number | undefined {
   );
   const best = Object.keys(cnt).sort((a, b) => cnt[b] - cnt[a])[0];
   return best !== undefined && cnt[best] * 2 > total ? 2000 + Number(best) : undefined;
+}
+
+/** 학생 시트 한 줄의 MS 계정과 학번 */
+export type IAccountRow = { email?: string } & Partial<IStudentRef>;
+
+/**
+ * MS 계정 앞자리를 믿어도 되는가(사진 3회차 R2): 계정이 있는 줄 가운데 절반 넘게 계정 속 학번('yy_학번@')이 그 줄 학번과 같을 때만.
+ * 명단은 새 학년도로 바꿨는데 계정은 지난해 그대로인 시트(계정 속 학번이 지난해 학번)는 앞자리가 명단 학년도를 말하지 않는다.
+ * 사진 6회차 U1: 맞는 줄은 가장 많은 앞자리(ms, 주지 않으면 msAccountYear로 구함)의 줄만 센다.
+ * 다른 앞자리 줄이 맞아도 그 앞자리 학년도를 말해 주지 않는다
+ */
+export function msAccountMatchesRows(rows: IAccountRow[] | undefined, ms?: number): boolean {
+  const list = rows || [];
+  const year = ms !== undefined ? ms : msAccountYear(list.map((s) => [String((s && s.email) || '')]));
+  if (year === undefined) return false;
+  const yy = String(year % 100).padStart(2, '0');
+  let has = 0;
+  let same = 0;
+  list.forEach((s) => {
+    const e = String((s && s.email) || '').trim();
+    if (!/^\d{2}_\d{4,6}@/.test(e)) return;
+    has++;
+    const m = /^(\d{2})_(\d{5})@/.exec(e);
+    if (!m || m[1] !== yy) return;
+    const g = Number(s.grade);
+    const c = Number(s.cls);
+    const n = Number(s.num);
+    if ([g, c, n].every((v) => Number.isInteger(v) && v > 0) && m[2] === toStudentId({ grade: g, cls: c, num: n })) same++;
+  });
+  return same * 2 > has;
+}
+
+/**
+ * '학생' 시트 MS 계정으로 확실히 아는 명단 학년도(앞자리를 믿을 수 없으면 undefined).
+ * marked: 바꾸기 기록·수강 시트 학년도 칸이 말하는 학년도. 그것과 다르게 말하려면 계정이 있는 줄만이 아니라
+ * 명단 전체의 절반 넘는 줄이 그래야 한다(계정을 아직 몇 명만 적은 명단에서 우연히 맞은 한두 줄로 기록을 뒤집지 않게)
+ */
+export function accountRosterYear(rows: IAccountRow[] | undefined, marked?: number): number | undefined {
+  const list = rows || [];
+  const ms = msAccountYear(list.map((s) => [String((s && s.email) || '')]));
+  if (ms === undefined || !msAccountMatchesRows(list, ms)) return undefined;
+  if (marked === undefined || marked === ms) return ms;
+  const yy = `${String(ms % 100).length < 2 ? '0' : ''}${ms % 100}_`;
+  return list.filter((s) => String((s && s.email) || '').trim().indexOf(yy) === 0).length * 2 > list.length ? ms : undefined;
 }
 
 /**
