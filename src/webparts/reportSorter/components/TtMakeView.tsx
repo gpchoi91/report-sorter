@@ -16,7 +16,7 @@ import { TtHours } from './TtHours';
 import { ITtRunning, TtPlanStep } from './TtPlan';
 import { TtRules } from './TtRules';
 import { useLeaveGuard, useStayGate } from './useLeaveGuard';
-import { useTtAi } from './useTtAi';
+import { IAiFile, useTtAi } from './useTtAi';
 
 /** 짜는 시간(다 맞으면 일찍 끝남) */
 const RUN_MS = 30000;
@@ -39,7 +39,12 @@ interface IBack {
   was: ITtDraft;
   after: ITtDraft;
   fix: boolean;
+  /** 그때 적어 둔 말과 올린 자료 */
+  typed: { files: IAiFile[]; wish: string };
+  /** 그때까지 손으로 고친 것(되돌리기) */
+  undo: ITtPlan[];
 }
+const same = (a: ITtDraft, b: ITtDraft): boolean => a === b || JSON.stringify(a) === JSON.stringify(b);
 
 /** 시간표 짜기(관리자와 담당자만): 시수 → 조건 → 자동으로 짜기 → 고치고 받기 */
 export default function TtMakeView(props: { data: IAppData; graph: Graph; config: IAppConfig; dark?: boolean }): React.ReactElement {
@@ -64,7 +69,9 @@ export default function TtMakeView(props: { data: IAppData; graph: Graph; config
   const [backs, setBacks] = React.useState<IBack[]>([]);
   const back: IBack | undefined = backs[0];
   /** 말로 고치기의 결과(그 칸 안에 보여 준다) */
-  const [note, setNote] = React.useState<{ text: string; warn?: boolean; more?: string[] } | undefined>();
+  const [note, setNote] = React.useState<{ at: ITtDraft; text: string; warn?: boolean; more?: string[] } | undefined>();
+  /** 다시 불러오면 짜던 것의 결과를 버린다 */
+  const turn = React.useRef(0);
 
   // ---- 저장: 고친 뒤 잠깐 쉬면 저절로. 저장하는 동안 더 고치면 끝난 뒤 한 번 더
   const dirty = React.useRef(false);
@@ -111,6 +118,8 @@ export default function TtMakeView(props: { data: IAppData; graph: Graph; config
   }, []);
 
   const load = React.useCallback(async (): Promise<void> => {
+    turn.current++;
+    if (run.current) run.current.stop();
     setFailed(undefined);
     try {
       const d = await store.load();
@@ -140,7 +149,7 @@ export default function TtMakeView(props: { data: IAppData; graph: Graph; config
   }, [load]);
   const typed = fill.dirty || fix.dirty;
   useLeaveGuard(saving !== 'saved' || !!running || typed);
-  useStayGate('ttMake', running ? undefined : saving === 'conflict' || saving === 'bad' || typed ? 'dirty' : undefined);
+  useStayGate('ttMake', saving === 'conflict' || saving === 'bad' || typed || running ? 'dirty' : undefined);
 
   const tell = (text: string, type: MessageBarType = MessageBarType.info, more?: string[]): void => setMsg({ text, type, more });
   // 아래쪽에서 눌러도 알림 글과 새 화면의 처음부터 보이게(다 그려진 뒤에)
@@ -156,12 +165,13 @@ export default function TtMakeView(props: { data: IAppData; graph: Graph; config
   /** 짜기. near를 주면 그 시간표에서 꼭 필요한 수업만 옮긴다(from = 그 시간표를 짠 초안) */
   const solve = async (d0: ITtDraft, near?: ITtPlan, from?: ITtDraft): Promise<void> => {
     const input: ITtDraft = { ...d0, plan: undefined };
+    const mine = ++turn.current;
     setMsg(undefined);
     setRunning({ ratio: 0, miss: -1 });
     const setRun = (r: ITtRun | undefined): ITtRun | undefined => (run.current = r);
     try {
       const plan = await setRun(runTt(input, near ? NEAR_MS : RUN_MS, Math.floor(Math.random() * 1e9), (o) => live.current && setRunning((r) => (r ? { ...r, ...o } : r)), near))!.result;
-      if (!live.current) return;
+      if (!live.current || mine !== turn.current) return;
       const next: ITtDraft = { ...d0, plan: near && near.edited ? { ...plan, edited: near.edited } : plan };
       change(() => next);
       setUndo([]);
@@ -169,12 +179,12 @@ export default function TtMakeView(props: { data: IAppData; graph: Graph; config
         const lost = (p: ITtPlan): number => p.miss.reduce((a, m) => a + m.n, 0);
         const moved = Object.keys(movedCells({ ...(from || d0), plan: near }, next)).length;
         setBacks((l) => (l.length ? [{ ...l[0], after: next }].concat(l.slice(1)) : l));
-        if (lost(plan) > lost(near)) setNote({ warn: true, text: `다시 짰지만 ${lost(plan)}시간을 넣지 못했습니다. '3. 자동으로 짜기'에서 처음부터 다시 짜면 더 들어갈 수 있습니다.` });
-        else setNote({ text: moved ? `다시 짰습니다. 반마다 초록으로 표시한 칸, 모두 ${moved}칸이 바뀌었습니다.` : '새 조건에 이미 맞아서 바뀐 수업이 없습니다.' });
+        if (lost(plan) > lost(near)) setNote({ at: next, warn: true, text: `다시 짰지만 ${lost(plan)}시간을 넣지 못했습니다. '3. 자동으로 짜기'에서 처음부터 다시 짜면 더 들어갈 수 있습니다.` });
+        else setNote({ at: next, text: moved ? `다시 짰습니다. 반마다 초록으로 표시한 칸, 모두 ${moved}칸이 바뀌었습니다.` : '새 조건에 이미 맞아서 바뀐 수업이 없습니다.' });
       }
     } catch (e) {
-      if (!live.current) return;
-      if (near) setNote({ warn: true, text: friendlyError(e) });
+      if (!live.current || mine !== turn.current) return;
+      if (near) setNote({ at: d0, warn: true, text: friendlyError(e) });
       else tell(friendlyError(e), MessageBarType.error);
     } finally {
       setRun(undefined);
@@ -195,19 +205,21 @@ export default function TtMakeView(props: { data: IAppData; graph: Graph; config
 
   const undoAi = async (): Promise<void> => {
     if (!back || !draft) return;
-    if (back.after !== draft && !(await ask('그 뒤에 고친 것도 함께 사라집니다. 되돌릴까요?', '되돌리기'))) return;
+    if (!same(back.after, draft) && !(await ask('그 뒤에 고친 것도 함께 사라집니다. 되돌릴까요?', '되돌리기'))) return;
     const was = back.was;
     change(() => was);
-    setUndo([]);
+    setUndo(back.undo);
     setBacks((l) => l.slice(1));
-    setMsg(undefined);
     setNote(undefined);
-    (back.fix ? fix : fill).restore();
+    (back.fix ? fix : fill).restore(back.typed);
+    if (back.fix) setMsg(undefined);
+    else tell('채우기 바로 앞으로 되돌렸습니다. 올린 자료와 적은 내용은 그대로 있습니다.');
   };
   const applyFill = (): void => {
     if (!draft || !fill.result) return;
     const next = applyAi(draft, fill.result, fill.on);
-    setBacks([{ was: draft, after: next, fix: false }]);
+    setBacks((l) => [{ was: draft, after: next, fix: false, typed: { files: fill.files, wish: fill.wish }, undo }].concat(l).slice(0, UNDO_MAX));
+    setUndo([]);
     change(() => next);
     const n = fill.result.teachers.filter((x) => fill.on[x.id] && x.state !== 'same').length;
     const c = fill.result.conds.filter((x) => fill.on[x.id]).length;
@@ -224,11 +236,11 @@ export default function TtMakeView(props: { data: IAppData; graph: Graph; config
     const next = applyAi(draft, fix.result, fix.on);
     const bad = precheck(next).filter((x) => x.stop);
     if (bad.length) {
-      setNote({ warn: true, text: '이대로는 짤 수 없습니다. 아래를 먼저 고쳐 주세요.', more: bad.map((x) => x.text) });
+      setNote({ at: draft, warn: true, text: '이대로는 짤 수 없습니다. 아래를 먼저 고쳐 주세요.', more: bad.map((x) => x.text) });
       return;
     }
     setNote(undefined);
-    setBacks((l) => [{ was: draft, after: next, fix: true }].concat(l).slice(0, UNDO_MAX));
+    setBacks((l) => [{ was: draft, after: next, fix: true, typed: { files: fix.files, wish: fix.wish }, undo }].concat(l).slice(0, UNDO_MAX));
     fix.close(true);
     change(() => next);
     void solve(next, draft.plan, draft);
@@ -327,7 +339,7 @@ export default function TtMakeView(props: { data: IAppData; graph: Graph; config
                 running={running}
                 stop={stop}
                 back={back && back.fix ? () => void undoAi() : undefined}
-                note={note}
+                note={note && note.at === draft ? note : undefined}
                 clearNote={() => setNote(undefined)}
               />
             }

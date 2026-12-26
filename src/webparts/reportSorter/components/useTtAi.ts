@@ -40,8 +40,8 @@ export interface ITtAi {
   answer: (a: IAiAsk, i: number) => void;
   /** 읽은 것을 지우고 처음 모습으로(올린 자료와 적은 말은 clear일 때만 지움) */
   close: (clear?: boolean) => void;
-  /** clear로 지운 자료와 적은 말을 되살린다(채운 것을 되돌릴 때) */
-  restore: () => void;
+  /** 올린 자료와 적은 말을 그때 것으로 되살린다(채운 것을 되돌릴 때) */
+  restore: (old: { files: IAiFile[]; wish: string }) => void;
   /** 떠나면 잃는 것이 있음 */
   dirty: boolean;
   admin: boolean;
@@ -63,7 +63,6 @@ export function useTtAi(o: { draft: ITtDraft | undefined; graph: Graph; config: 
   const seq = React.useRef(0);
   const ids = React.useRef(0);
   const asked = React.useRef<Promise<string[]> | undefined>();
-  const gone = React.useRef<{ files: IAiFile[]; wish: string } | undefined>();
   /** 물음에 고른 답(적은 말에는 보이지 않게 따로 두고 함께 보낸다) */
   const said = React.useRef<string[]>([]);
   React.useEffect(() => {
@@ -120,15 +119,16 @@ export function useTtAi(o: { draft: ITtDraft | undefined; graph: Graph; config: 
       const known = await learnNames();
       if (!mine()) return false;
       // 화면에 보이던 목록이 아니라 방금 읽은 선생님 이름까지 넣어 다시 고른다
-      const cover = studentNamesIn(`${sheetText(use)}\n${text}`, data.students || [], staff.concat(known));
-      const cleaned = maskSheets(use, cover);
+      const all = staff.concat(known);
+      const cover = studentNamesIn(`${sheetText(use)}\n${text}`, data.students || [], all);
+      const cleaned = maskSheets(use, cover, all);
       const raw = await askTt({
         ask: (t) => graph.askCopilot(t),
         licensed: () => graph.hasCopilotLicense(),
         // 다시 물을 때는 자료에서 찾은 선생님도 알려 준다
         draft: keep && base ? putTeachers(draft, base.teachers) : draft,
         sheets: cleaned,
-        wish: maskText(text, cover),
+        wish: maskText(text, cover, all),
         on: (done, total) => mine() && setBusy({ done, total }),
         stopped: () => !mine()
       });
@@ -199,17 +199,13 @@ export function useTtAi(o: { draft: ITtDraft | undefined; graph: Graph; config: 
       setAnswers({});
       setPicked({});
       if (clear) {
-        gone.current = { files, wish };
         setFiles([]);
         setWish('');
       }
     },
-    restore: () => {
-      if (!gone.current) return;
-      const g = gone.current;
-      gone.current = undefined;
-      setFiles((l) => (l.length ? l : g.files));
-      setWish((t) => t || g.wish);
+    restore: (old) => {
+      setFiles(old.files);
+      setWish(old.wish);
     },
     dirty: !!busy || !!got || files.length > 0 || !!wish.trim(),
     admin: isAdmin(config, data)

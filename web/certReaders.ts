@@ -419,11 +419,15 @@ function tight(c: HTMLCanvasElement): HTMLCanvasElement {
 async function ocrTable(ocr: IOcr, gray: IGrayImage, table: ICellBox[][], colAt: (x: number) => number, onPart: (r: number) => void): Promise<string[][]> {
   const out = table.map((r) => r.map(() => ''));
   const cells: { r: number; k: number; c: number; img: HTMLCanvasElement }[] = [];
+  /** 여러 줄에 걸친 칸은 한 번만 읽는다 */
+  const where = new Map<ICellBox, [number, number]>();
   const read = async (w: OcrWorker, img: HTMLCanvasElement): Promise<string> => (await w.recognize(img)).data.text.replace(/\s+/g, ' ').trim();
   await ocr.kor.setParameters({ tessedit_pageseg_mode: PSM.SINGLE_BLOCK });
   for (let r = 0; r < table.length; r++) {
     await new Promise((x) => setTimeout(x));
     for (let k = 0; k < table[r].length; k++) {
+      if (where.has(table[r][k])) continue;
+      where.set(table[r][k], [r, k]);
       const img = cellImage(gray, table[r][k], true);
       if (!img) continue;
       if (r < 2) out[r][k] = await read(ocr.kor, img);
@@ -452,6 +456,12 @@ async function ocrTable(ocr: IOcr, gray: IGrayImage, table: ICellBox[][], colAt:
     for (const x of blank) out[x.r][x.k] = (digit[x.c] && (await read(ocr.num, tight(x.img)))) || '?';
     await ocr.num.setParameters({ tessedit_pageseg_mode: PSM.SINGLE_LINE });
   }
+  table.forEach((row, r) =>
+    row.forEach((b, k) => {
+      const [p, q] = where.get(b)!;
+      out[r][k] = out[p][q];
+    })
+  );
   return out;
 }
 /** 표를 지운 그림(표 밖의 글만 읽으려고) */
@@ -463,6 +473,26 @@ function withoutTable(c: HTMLCanvasElement, table: ICellBox[][]): HTMLCanvasElem
   table.forEach((r) => r.forEach((b) => x.fillRect(b.x - m, b.y - m, b.w + m * 2, b.h + m * 2)));
   return out;
 }
+/**
+ * 칸들을 표의 줄로. 여러 줄을 합친 칸(이름, 교과)은 가운데 높이로 묶으면 엉뚱한 줄에 가므로,
+ * 보통 높이의 칸으로 줄을 세운 뒤 합친 칸을 그 칸이 걸친 모든 줄에 넣는다(엑셀에서 읽을 때와 같은 모양)
+ */
+function tableRows(found: ICellBox[][], width: number): ICellBox[][] {
+  const all = found.reduce((a: ICellBox[], r) => a.concat(r), []);
+  const hs = all.map((b) => b.h).sort((a, b) => a - b);
+  const mid = hs[Math.floor(hs.length / 2)] || 0;
+  // 칸마다 그 세로줄 폭 안에 가운데가 둘 이상 들어가면 합친 칸
+  const tall = all.filter((b) => b.h > mid * 1.6 && all.filter((x) => x !== b && x.h < b.h * 0.7 && x.y >= b.y - 6 && x.y + x.h <= b.y + b.h + 6).length > 1);
+  const rows = cellRows(all.filter((b) => tall.indexOf(b) < 0), width);
+  tall.forEach((b) =>
+    rows.forEach((r) => {
+      const own = r.find((x) => tall.indexOf(x) < 0)!;
+      const cy = own.y + own.h / 2;
+      if (cy > b.y && cy < b.y + b.h && !r.some((x) => x.x < b.x + b.w * 0.7 && x.x + x.w > b.x + b.w * 0.3)) r.push(b);
+    })
+  );
+  return rows.map((r) => r.sort((a, b) => a.x - b.x));
+}
 /** 표는 칸대로, 나머지 글은 줄대로 */
 async function plainPages(pages: IDrawn[], onStatus: (s: string) => void): Promise<ICertFile> {
   const out: ICertPage[] = [];
@@ -473,7 +503,7 @@ async function plainPages(pages: IDrawn[], onStatus: (s: string) => void): Promi
       const of = pages.length > 1 ? ` (${i + 1}/${pages.length}쪽)` : '';
       onStatus(`표를 찾는 중...${of}`);
       const g = await gridOf(p.canvas);
-      const found = g.rows.filter((r) => r.length > 1);
+      const found = tableRows(g.rows, g.gray.w).filter((r) => r.length > 1);
       const table = found.length < 2 ? [] : found;
       // 칸 번호는 줄마다가 아니라 표 전체에서 같은 세로줄로 매긴다(합친 칸이 있어도 머리글과 어긋나지 않게)
       const edges = table.reduce((a: number[], r) => a.concat(r.map((b) => b.x)), []).sort((a, b) => a - b).filter((x, k, l) => !k || x - l[k - 1] > g.gray.w * 0.006);
@@ -494,7 +524,7 @@ async function plainPages(pages: IDrawn[], onStatus: (s: string) => void): Promi
         await ocr.kor.setParameters({ tessedit_pageseg_mode: PSM.SINGLE_COLUMN });
         loose = looseRows(await ocrChars(ocr, table.length ? withoutTable(g.canvas, table) : g.canvas));
       }
-      const rows = table.map((r, k) => ({ y: r[0].y, row: r.map((b, j) => ({ c: colAt(b.x), text: text[k][j] })) }));
+      const rows = table.map((r, k) => ({ y: Math.max(...r.map((b) => b.y)), row: r.map((b, j) => ({ c: colAt(b.x), text: text[k][j] })) }));
       out.push({ rows: rows.concat(loose).sort((a, b) => a.y - b.y).map((x) => x.row) });
     }
   } finally {

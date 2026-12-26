@@ -67,7 +67,7 @@ function AskAdmin(p: IWho & { denied: boolean; done: (text: string) => void }): 
       </button>
       <Dialog hidden={text === undefined} onDismiss={() => !busy && setText(undefined)} dialogContentProps={{ type: DialogType.normal, title: '관리자에게 요청하기' }} modalProps={{ isBlocking: true }} minWidth={340}>
         <p style={{ marginTop: 0, wordBreak: 'keep-all' }}>{names} 선생님께 1:1 채팅으로 보냅니다.</p>
-        <TextField ariaLabel="보낼 글" multiline rows={4} value={text || ''} onChange={(_, v) => setText(v || '')} />
+        <TextField ariaLabel="보낼 글" multiline rows={4} styles={{ field: { wordBreak: 'keep-all' } }} value={text || ''} onChange={(_, v) => setText(v || '')} />
         {err && <p role="alert" style={{ wordBreak: 'keep-all', color: 'var(--rs-bad, #a4262c)' }}>{err}</p>}
         <DialogFooter styles={dialogFooterStyles}>
           <PrimaryButton text={busy ? '보내는 중...' : '보내기'} disabled={busy || !(text || '').trim()} onClick={() => void send()} />
@@ -518,7 +518,7 @@ export function TtAiFix(
           </button>
         </div>
       )}
-      {p.note && !p.running && !r && (
+      {p.note && !p.running && (!r || p.note.warn) && (
         <div role="status" className={p.note.warn ? css.noteWarn : css.noteOk}>
           {p.note.text}
           {p.note.more && p.note.more.length > 0 && (

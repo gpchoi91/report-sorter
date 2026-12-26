@@ -112,6 +112,11 @@ export function TtHours(props: IProps): React.ReactElement {
   /** 코파일럿 칸은 시수가 비었을 때 펼쳐 두고, 채워져 있으면 한 줄로 접어 둔다 */
   const ai = props.ai;
   const [aiOpen, setAiOpen] = React.useState(!draft.jobs.length || ai.files.length > 0 || !!ai.wish || !!ai.busy || !!ai.err);
+  // 되돌려서 자료와 적은 말이 되살아나면 보이게 펼친다
+  const held = ai.files.length > 0 || !!ai.wish;
+  React.useEffect(() => {
+    if (held) setAiOpen(true);
+  }, [held]);
   const hand = React.useRef<HTMLDivElement>(null);
   /** 확인 화면을 닫은 뒤 적던 칸으로 돌아간다 */
   const backToWish = (): void => {

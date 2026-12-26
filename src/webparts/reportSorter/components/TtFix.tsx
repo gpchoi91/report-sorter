@@ -40,7 +40,7 @@ export function TtFix(props: {
   const audit = React.useMemo(() => auditPlan(draft, plan), [draft, plan]);
   const stale = plan.sum !== draftSum(draft);
   /** 시수가 바뀌어 짠 결과와 반·수업이 어긋남: 고치지 못하게 하고 다시 짜기로 */
-  const broken = stale && (audit.cls.length > 0 || audit.count.length > 0);
+  const broken = !props.busy && stale && (audit.cls.length > 0 || audit.count.length > 0);
 
   const clear = (): void => {
     setPick(undefined);
@@ -77,6 +77,7 @@ export function TtFix(props: {
   };
   /** 말로 고친 뒤 그 반의 그 칸이 달라졌는가 */
   const green = React.useMemo(() => (props.was ? movedCells(props.was, { ...draft, plan }) : {}), [props.was, draft, plan]);
+  const greenIn = (k: string): number => Object.keys(green).filter((x) => x.indexOf(`${k}|`) === 0).length;
   const isNew = (g: number, c: number, s: string): boolean => !!green[`${clsKey(g, c)}|${s}`];
   const tone = (s: string): string => {
     if (!pick) return '';
@@ -171,6 +172,7 @@ export function TtFix(props: {
               {classes.map((x) => (
                 <option key={x} value={x}>
                   {clsName(Number(x.split('-')[0]), Number(x.split('-')[1]))}
+                  {greenIn(x) ? ` · ${greenIn(x)}칸 바뀜` : ''}
                 </option>
               ))}
             </select>
@@ -183,7 +185,7 @@ export function TtFix(props: {
               ))}
             </select>
           )}
-          <span className={css.muted}>{Object.keys(green).length > 0 && !pick ? '초록 칸이 이번에 바뀐 수업입니다.' : '옮길 수업을 누르면 바꿀 수 있는 칸이 초록으로 나옵니다.'}</span>
+          <span className={css.muted}>{Object.keys(green).length > 0 && !pick ? (by === 'c' && !greenIn(cls) ? '이 반은 바뀌지 않았습니다. 바뀐 반은 목록에 칸 수가 적혀 있습니다.' : '초록 칸이 이번에 바뀐 수업입니다.') : '옮길 수업을 누르면 바꿀 수 있는 칸이 초록으로 나옵니다.'}</span>
           <span className={css.push}>
             <Seg
               items={[
