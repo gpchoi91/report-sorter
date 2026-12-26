@@ -41,7 +41,7 @@ import {
   TILE_WHO_MAX,
   clampText,
   noEmailPeople,
-  unresolvedAdmins, effectiveAdmins, m365Managers, roleStatus } from '../services/config';
+  unresolvedAdmins, effectiveAdmins, isAdmin, m365Managers, roleStatus, settingsUnavailable } from '../services/config';
 import { RolesPanel } from './AdminRoles';
 import { LegacyFileBar } from './LegacyFileBar';
 import { Graph, friendlyError } from '../services/graph';
@@ -53,7 +53,8 @@ import { parseSchedule } from '../services/schedule';
 import { buildTimetable } from '../services/timetable';
 import { EnrollmentStore } from '../services/enrollment';
 import { loadTeacherList, teacherSource } from '../services/teachers';
-import { IAuditEntry, audit, monthKey, readAuditMonth } from '../services/audit';
+import { IAuditEntry, audit, auditMonths, purgeOldAudit, readAuditMonth } from '../services/audit';
+import { Pager, pageCount, pageRows } from './Pager';
 import { userFileName } from '../services/store';
 import { UserVersionsClean } from './UserVersionsClean';
 import { APP_VERSION } from '../services/version';
@@ -1691,20 +1692,49 @@ function AutoTab(props: IProps): React.ReactElement {
 
 function LogTab(props: IProps): React.ReactElement {
   const { data, graph } = props;
-  const months: string[] = [];
-  const d = new Date();
-  for (let i = 0; i < 12; i++) months.push(monthKey(new Date(d.getFullYear(), d.getMonth() - i, 1)));
+  const months = auditMonths();
   const [month, setMonth] = React.useState(months[0]);
   const [rows, setRows] = React.useState<IAuditEntry[] | undefined>();
   const [feature, setFeature] = React.useState('all');
   const [q, setQ] = React.useState('');
+  const [page, setPage] = React.useState(1);
+  /** 방금 지운 1년 지난 달 */
+  const [gone, setGone] = React.useState<string[]>([]);
+  const table = React.useRef<HTMLDivElement>(null);
 
   React.useEffect(() => {
+    // 달을 바로 다시 바꾸면 늦게 온 앞 달의 기록은 버린다
+    let live = true;
     setRows(undefined);
     readAuditMonth(graph, data.settingsLoc, month)
-      .then(setRows)
-      .catch(() => setRows([]));
+      .then((r) => live && setRows(r))
+      .catch(() => live && setRows([]));
+    return () => {
+      live = false;
+    };
   }, [graph, month]);
+
+  // 1년이 지난 달의 기록 지우기: 관리자가 이 화면을 열 때 뒤에서 한 번. 실패해도 화면은 그대로(다음에 열 때 다시)
+  React.useEffect(() => {
+    if (settingsUnavailable() || !isAdmin(props.config, data)) return undefined;
+    let live = true;
+    purgeOldAudit(graph, data.settingsLoc)
+      .then((m) => {
+        if (!m.length) return;
+        audit('admin', '1년 지난 사용 기록 지움', m.length, m.join(', '));
+        if (live) setGone(m);
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [graph]);
+
+  // 쪽을 넘겼는데 표 머리가 화면 위로 지나가 있으면 머리가 보이게
+  React.useEffect(() => {
+    const el = table.current;
+    if (el && el.scrollIntoView && el.getBoundingClientRect().top < 0) el.scrollIntoView({ block: 'start' });
+  }, [page]);
 
   const shown = (rows || []).filter(
     (r) => (feature === 'all' || r.feature === feature) && (!q.trim() || r.by.indexOf(q.trim()) >= 0 || (r.detail || '').indexOf(q.trim()) >= 0)
@@ -1712,57 +1742,67 @@ function LogTab(props: IProps): React.ReactElement {
   return (
     <div>
       <div className={styles.filterRow}>
-        <Dropdown label="달" selectedKey={month} options={months.map((m) => ({ key: m, text: m }))} onChange={(_, o) => o && setMonth(String(o.key))} styles={{ root: { minWidth: 110 } }} />
+        <Dropdown label="달" selectedKey={month} options={months.map((m) => ({ key: m, text: m }))} onChange={(_, o) => { if (o) { setMonth(String(o.key)); setPage(1); } }} styles={{ root: { minWidth: 110 } }} />
         <Dropdown
           label="기능"
           selectedKey={feature}
           options={[{ key: 'all', text: '전체' }].concat(Object.keys(FEATURE_NAME).map((k) => ({ key: k, text: FEATURE_NAME[k] })))}
-          onChange={(_, o) => o && setFeature(String(o.key))}
+          onChange={(_, o) => { if (o) { setFeature(String(o.key)); setPage(1); } }}
           styles={{ root: { minWidth: 130 } }}
         />
         <div style={{ alignSelf: 'flex-end', minWidth: 160 }}>
-          <SearchBox placeholder="선생님·내용 검색" value={q} onChange={(_, v) => setQ(v || '')} />
+          <SearchBox placeholder="선생님·내용 검색" value={q} onChange={(_, v) => { setQ(v || ''); setPage(1); }} />
         </div>
         <span className={styles.spacer} />
         <span className={styles.muted} style={{ alignSelf: 'flex-end' }}>
           {rows ? `${shown.length}건` : ''}
         </span>
       </div>
+      <p className={styles.muted}>1년이 지난 달의 기록은 관리자가 이 화면을 열 때 지워집니다(SharePoint 휴지통에서 되살릴 수 있음).</p>
+      {gone.length > 0 && (
+        <MessageBar messageBarType={MessageBarType.info} isMultiline onDismiss={() => setGone([])} dismissButtonAriaLabel="닫기" styles={{ root: { marginBottom: 8 } }}>
+          1년이 지난 사용 기록({gone.join(', ')})을 지웠습니다. SharePoint 휴지통에서 되살릴 수 있습니다.
+        </MessageBar>
+      )}
       {!rows && <Spinner label="기록을 읽는 중..." />}
       {rows && (
-        <div className={styles.tableWrap}>
-          <table className={styles.table}>
-            <thead>
-              <tr>
-                <th>때</th>
-                <th>선생님</th>
-                <th>기능</th>
-                <th>한 일</th>
-                <th>수</th>
-                <th>내용</th>
-              </tr>
-            </thead>
-            <tbody>
-              {shown.map((r, i) => (
-                <tr key={i}>
-                  <td style={{ whiteSpace: 'nowrap' }}>{when(r.at)}</td>
-                  <td>{r.by}</td>
-                  <td>{FEATURE_NAME[r.feature] || r.feature}</td>
-                  <td>{r.action}</td>
-                  <td>{r.count !== undefined ? r.count : ''}</td>
-                  <td className={styles.muted}>{r.detail}</td>
-                </tr>
-              ))}
-              {!shown.length && (
+        <>
+          {/* 우리 반 보고서 표와 같은 방식: 칸을 좁히지 않고 옆으로 밀어 본다 */}
+          <div ref={table} className={styles.tableWrap} tabIndex={0} role="region" aria-label="사용 기록 표(옆으로 밀어 보기)">
+            <table className={`${styles.table} ${styles.auditTable}`}>
+              <thead>
                 <tr>
-                  <td colSpan={6} className={styles.muted}>
-                    이 달의 기록이 없습니다. (기록은 1.9.0부터 남습니다)
-                  </td>
+                  <th>때</th>
+                  <th>선생님</th>
+                  <th>기능</th>
+                  <th>한 일</th>
+                  <th>수</th>
+                  <th>내용</th>
                 </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
+              </thead>
+              <tbody>
+                {pageRows(shown, page).map((r, i) => (
+                  <tr key={i}>
+                    <td>{when(r.at)}</td>
+                    <td>{r.by}</td>
+                    <td>{FEATURE_NAME[r.feature] || r.feature}</td>
+                    <td>{r.action}</td>
+                    <td>{r.count !== undefined ? r.count : ''}</td>
+                    <td className={styles.muted}>{r.detail}</td>
+                  </tr>
+                ))}
+                {!shown.length && (
+                  <tr>
+                    <td colSpan={6} className={styles.muted}>
+                      이 달의 기록이 없습니다. (기록은 1.9.0부터 남습니다)
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+          <Pager page={page} pages={pageCount(shown.length)} onPage={setPage} label="사용 기록 쪽 번호" />
+        </>
       )}
     </div>
   );
@@ -1951,4 +1991,4 @@ function NewYearArea(props: IProps & { initialPart?: string }): React.ReactEleme
 }
 
 /** 동작 시험용: 탭을 가짜 props로 그려 본다(R12C-13. 화면에는 쓰지 않음) */
-export const AdminViewParts = { AutoTab };
+export const AdminViewParts = { AutoTab, LogTab };

@@ -3190,3 +3190,21 @@ button.phCell { cursor: pointer; }
 .docMid { text-align: center; }
 .docRight { text-align: right; }
 .docTo { text-align: center; font-size: 1.25em; font-weight: 700; letter-spacing: 3px; }
+/* 관리 › 사용 기록: 칸마다 폭을 지키고(날짜·이름·기능·한 일·수는 한 줄) 표를 옆으로 밀어 본다. 내용만 넉넉한 폭에서 줄을 바꾼다 */
+.table.auditTable {
+  th, td { white-space: nowrap; min-width: 84px; }
+  th:nth-child(1) { min-width: 96px; }
+  th:nth-child(3) { min-width: 110px; }
+  th:nth-child(4) { min-width: 170px; }
+  th:nth-child(5), td:nth-child(5) { min-width: 40px; font-variant-numeric: tabular-nums; }
+  th:last-child, td:last-child { min-width: 300px; white-space: normal; }
+}
+/* 긴 표 아래 쪽 번호(Pager.tsx): 번호 8개와 ‹ ›가 휴대폰(390px)에서도 한 줄에 */
+.pager { display: flex; justify-content: center; gap: 2px; margin-top: 10px; }
+.pageBtn {
+  flex: 0 1 36px; min-width: 0; height: 36px; padding: 0; border: 1px solid transparent; border-radius: 6px;
+  background: none; color: var(--rs-text); font: inherit; font-size: 14px; font-variant-numeric: tabular-nums; cursor: pointer;
+  &:hover:not(:disabled) { background: var(--rs-sub); }
+  &:disabled { opacity: .4; cursor: default; }
+  &.pageOn { border-color: var(--rs-accent); background: var(--rs-accent-soft); color: var(--rs-accent); font-weight: 700; }
+}
