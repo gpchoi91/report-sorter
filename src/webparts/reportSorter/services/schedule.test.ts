@@ -27,8 +27,15 @@ describe('schedule', () => {
   it('칸 나누기', () => {
     expect(parseTeacherSlot('304 E_화작')).toEqual({ room: '304', block: 'E', subject: '화작' });
     expect(parseTeacherSlot('논술')).toEqual({ room: undefined, subject: '논술' });
+    expect(parseTeacherSlot('1학년 체육관 체육')).toEqual({ room: '1학년', subject: '체육관 체육' });
+    expect(parseTeacherSlot('E_화작')).toEqual({ room: undefined, block: 'E', subject: '화작' });
     expect(parseClassSlot('D_한탐 남하상')).toEqual({ teacher: '남하상', block: 'D', subject: '한탐' });
     expect(parseClassSlot('자율')).toEqual({ subject: '자율' });
+  });
+  it('강의실 이름에 숫자가 없거나 낱말이 둘이어도 묶음 글자 앞은 강의실로 읽는다', () => {
+    expect(parseTeacherSlot('물리실 A_역학')).toEqual({ room: '물리실', block: 'A', subject: '역학' });
+    expect(parseTeacherSlot('2학년 체육관 A_스포')).toEqual({ room: '2학년 체육관', block: 'A', subject: '스포' });
+    expect(parseTeacherSlot('과학실1 A/B_화학')).toEqual({ room: '과학실1', block: 'A/B', subject: '화학' });
   });
   it('강의실 → 반', () => {
     expect(roomToClass('209', ['2학년 9반'])).toBe('2학년 9반');
