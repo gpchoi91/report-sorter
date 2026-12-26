@@ -69,11 +69,7 @@ function clean(el: Element, doc: Document): void {
     }
     let c = node as HTMLElement;
     let tag = c.tagName.toUpperCase();
-    if (DROP.indexOf(tag) >= 0 || /:/.test(tag)) {
-      // o:p 같은 Word 태그는 글만 남긴다
-      if (/:/.test(tag) && DROP.indexOf(tag) < 0) {
-        while (c.firstChild) el.insertBefore(c.firstChild, c);
-      }
+    if (DROP.indexOf(tag) >= 0) {
       el.removeChild(c);
       continue;
     }
@@ -91,6 +87,7 @@ function clean(el: Element, doc: Document): void {
       tag = 'SPAN';
     }
     clean(c, doc);
+    // 모르는 태그(o:p 같은 Word 태그도)는 안쪽을 거른 뒤 벗긴다: 먼저 벗기면 안쪽이 걸러지지 않는다(R2I-2)
     if (KEEP.indexOf(tag) < 0) {
       while (c.firstChild) el.insertBefore(c.firstChild, c);
       el.removeChild(c);

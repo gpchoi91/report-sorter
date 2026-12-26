@@ -1,7 +1,7 @@
 /**
  * 수업 변경·시험 감독 안내(classChange) 오류 상황 회귀 테스트(1.61.0 점검에서 찾은 것).
  */
-import { IChange, absentFromTitle, buildNotices, changeSources, lineSource, planReminders, staleReminders, staleExamples, remindResultText, changeDates, dateLabel, mergeRemindFields, nearestDate, parseChangeWorkbook, parseClassSummary, parseCover, parseDiff, remindFields, reminderHtml, noticeHtml, parseRoomClass, sendConfirmText, todayTooLate, PRUNE_LATEST_TEXT } from './classChange';
+import { IChange, absentFromTitle, buildNotices, changeSources, knownCoverSlots, lineSource, planReminders, staleReminders, staleExamples, remindResultText, changeDates, dateLabel, mergeRemindFields, nearestDate, parseChangeWorkbook, parseClassSummary, parseCover, parseDiff, remindFields, reminderHtml, noticeHtml, parseRoomClass, sendConfirmText, todayTooLate, PRUNE_LATEST_TEXT } from './classChange';
 import { examDate, examDayLabel, parseExamSheets, numberMap } from './examProctor';
 import { toQueued, RemindQueue, isOtherReminder } from './remindQueue';
 import { offDayOf, holidayTableCovers } from './holidays';
@@ -595,6 +595,34 @@ describe('3회차 검토 반영(B팀): 줄 출처 = (날짜, 종류, 출처 선�
     toQueued([{ id: 'x', fields: { Title: 'x 2026-12-10', NotifyDate: D, ToEmail: 'a@x', Message: fields.Message as string } }])[0].lines;
   const plan = (changes: IChange[], queued: ReturnType<typeof toQueued>, quiet?: string[]): ReturnType<typeof planReminders> =>
     planReminders({ items: items(changes), queued, sources: changeSources(changes), sender: '최', prune: { dates: changeDates(changes), protect: [] }, quiet });
+
+  it('R2C-2 결강 이름을 모르는 채 보낸 뒤 고쳐 다시 올리면 같은 수업의 옛 보강 줄은 새 줄로 바뀐다', () => {
+    const one = (other: string | undefined, sub: string, period: number, cls = 2): IChange[] => [
+      { date: D, period, kind: 'cover', teacher: sub, grade: 1, cls, other },
+      ...(other ? [{ date: D, period, kind: 'out' as const, teacher: other, grade: 1, cls, other: sub }] : [])
+    ];
+    const again = (changes: IChange[], q: ReturnType<typeof toQueued>): ReturnType<typeof planReminders> =>
+      planReminders({ items: items(changes), queued: q, sources: changeSources(changes), slots: knownCoverSlots(changes), sender: '최', prune: { dates: changeDates(changes), protect: [] } });
+    const at = (email: string, p: ReturnType<typeof planReminders>): string[] => linesOf(p.update.filter((u) => u.email === email)[0].fields);
+    const q = queuedAfter(one(undefined, '김철수', 6));
+    // ① 이름만 고침: 같은 수업이 두 줄로 나오지 않음(빠진 수업으로 알리지도 않음)
+    const same = again(one('박하나', '김철수', 6), q);
+    expect(at(mail.김철수, same)).toEqual(['6교시 · 1학년 2반 · 박하나 선생님 수업 보강']);
+    expect(at(mail.최담임, same)).toEqual(['1학년 2반 6교시 · 박하나 선생님 → 김철수 선생님 보강']);
+    expect(same.update.every((u) => !u.dropped)).toBe(true);
+    // ② 보강 선생님도 바뀜: 빠진 분의 알림은 지우고 담임께는 새 줄만
+    const moved = again(one('박하나', '이수진', 6), q);
+    expect(moved.remove.map((x) => x.email)).toEqual([mail.김철수]);
+    expect(at(mail.최담임, moved)).toEqual(['1학년 2반 6교시 · 박하나 선생님 → 이수진 선생님 보강']);
+    // 빠진 분이 다른 보강을 받으면 그 알림에서 빠진 것을 알린다
+    const more = again([...one('박하나', '이수진', 6), ...one('박하나', '김철수', 2)], q);
+    expect(at(mail.김철수, more)).toEqual(['2교시 · 1학년 2반 · 박하나 선생님 수업 보강']);
+    expect(more.update.filter((u) => u.email === mail.김철수)[0].dropped).toBe('more');
+    // 다른 반·다른 교시나, 이번에도 결강을 모르면 예전처럼 그대로 둔다
+    expect(again(one('박하나', '이수진', 5), q).remove).toEqual([]);
+    expect(again(one('박하나', '이수진', 6, 3), q).remove).toEqual([]);
+    expect(again(one(undefined, '이수진', 6), q).remove).toEqual([]);
+  });
 
   /** 박하나 선생님 시간표 수업변경: 3교시 105 국어 → 107 국어 */
   const diffPark: IChange[] = [{ date: D, period: 3, kind: 'swap', teacher: '박하나', before: '105 국어', after: '107 국어' }];

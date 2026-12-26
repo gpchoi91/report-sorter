@@ -130,12 +130,15 @@ export interface IDraftStore {
   removeItem(key: string): void;
 }
 
-/** 저장한 칸(saved)만 뺀 나머지: 저장하는 동안 이어서 적은 칸은 남긴다 */
+/**
+ * 저장을 시작할 때 적혀 있던 칸(saved)을 뺀 나머지: 저장하는 동안 이어서 적은 칸은 남긴다.
+ * 바뀌지 않은 칸도 뺀다(남으면 다른 분이 바꾼 당번을 옛 이름으로 되돌린다, R2C-3)
+ */
 export function draftAfterSave(draft: PlanCells, saved: PlanCells): PlanCells {
   const out: PlanCells = {};
   for (const d of Object.keys(draft))
     for (const k of Object.keys(draft[d])) {
-      if (saved[d] && saved[d][k] !== undefined && saved[d][k] === draft[d][k].trim()) continue;
+      if (saved[d] && saved[d][k] !== undefined && saved[d][k].trim() === draft[d][k].trim()) continue;
       (out[d] = out[d] || {})[k] = draft[d][k];
     }
   return out;

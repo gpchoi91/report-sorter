@@ -545,6 +545,24 @@ describe('지도 당번 화면(동작)', () => {
     expect(button('저장 (1칸)').disabled).toBe(false);
   }, 30000);
 
+  it('R2C-3 당번 정하기: 표와 같은 칸은 적어 둔 칸으로 남지 않아, 그사이 다른 분이 바꾼 당번을 옛 이름으로 되돌리지 않는다', async () => {
+    // 저장을 시작할 때 적혀 있던 칸은 바뀌지 않았어도 뺀다
+    expect(draftAfterSave({ d1: { a: '가나', b: '다라', c: '바사' } }, { d1: { a: '가나', b: '다라 ', c: '마바' } })).toEqual({ d1: { c: '바사' } });
+    const days = [day('2026-12-21', { '지도 1': '가나', '지도 2': '다라' })];
+    const { ctx } = makeCtx({ days });
+    const Plan = DutyViewParts.PlanTab as unknown as React.FC<Record<string, unknown>>;
+    await render(<Plan {...ctx} />);
+    // 고쳤다가 원래 이름으로 되돌려 적음
+    await typeIn('12월 21일(월) 지도 1', '다라');
+    expect(button('저장 (1칸)').disabled).toBe(false);
+    await typeIn('12월 21일(월) 지도 1', '가나');
+    // 그사이 다른 분이 그 칸을 바꾼 표가 들어옴
+    days[0].cells[`${LUNCH.key}/지도 1`] = '마바';
+    await typeIn('12월 21일(월) 지도 2', '가나');
+    expect(cell('12월 21일(월) 지도 1')).toBe('마바');
+    expect(button('저장 (1칸)').disabled).toBe(false);
+  }, 30000);
+
   it('DUT-6 저장 안 한 칸: 자리 이름을 바꾸면 새 이름으로 옮기고 뺀 자리만 버린다, 저장한 칸만 뺀다', () => {
     const k = (s: string): string => `${LUNCH.key}/${s}`;
     const draft = { '2026-12-21': { [k('가')]: '김', [k('나')]: '이', [k('다')]: '박' } };
