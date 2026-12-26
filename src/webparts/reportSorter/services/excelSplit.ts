@@ -842,9 +842,10 @@ function classBlocks(ws: Worksheet, roster: IStudent[], base: ISheetAnalysis, hi
   });
   const byRows = base.mode === 'rows';
   // 줄마다 학생을 찾지 못했으면 '학생명'·'참가자' 같은 머리글도 이름 칸으로 보고 다시 찾는다
-  // '학번 | 20108 | 이름 | ○○○'처럼 학생을 적은 줄은 머리글이 아니다(R16A-3)
-  const nameLine = lines.filter((l) => l.cells.some((c) => isNameHead(c.text)) && !l.cells.some((c) => isStudentCell(tight(withoutExample(c.text)))))[0];
-  const tried = !byRows && !base.chosenCol && nameLine && !(base.sheetClass && base.sheetClass.student) ? analyzeRows(ws, roster, 0, nameLine.row, true, hint) : undefined;
+  // 다만 그 줄에 이미 학생이 적혀 있으면('학번 | 20108 | 이름 | ○○○', '조원1 | 20103 ○○○') 머리글이 아니라 개인·모둠 보고서다(R16A-3, R17A-1)
+  const nameLine = lines.filter((l) => l.cells.some((c) => isNameHead(c.text)))[0];
+  const filled = !!nameLine && nameLine.cells.some((c) => findStudentRefs(c.text).length > 0 || twinsOf(c.text, roster).length > 0);
+  const tried = !byRows && !base.chosenCol && nameLine && !filled && !(base.sheetClass && base.sheetClass.student) ? analyzeRows(ws, roster, 0, nameLine.row, true, hint) : undefined;
   const wide = tried && tried.mode === 'rows' && tried.hits.length >= tried.unassignedRows.length ? tried : undefined;
   const table = byRows ? base : wide;
   if (table && !base.chosenCol && sideBySide(ws, lines, table, roster))

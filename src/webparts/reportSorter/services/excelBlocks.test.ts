@@ -518,6 +518,17 @@ describe('낸 학생과 반을 정하는 모양 모음(R7B-1~5)', () => {
     expect(p.items.filter((i) => i.cls)).toEqual([]);
   });
 
+  it("'조원1 | 20103 ○○○'·'학생명 | ○○○' 줄도 머리글로 보아 모둠원 반으로 나누지 않는다(R17A-1)", async () => {
+    const who = (c: number, n: number): string => `${20000 + c * 100 + n} ${nm(c, n)}`;
+    const writers: Row[][] = [[['학번', 20104, '이름', nm(1, 4)]], [['학번', 20104], ['학생명', nm(1, 4)]]];
+    for (const w of writers) {
+      for (const l of ['조원', '참가자', '학생']) {
+        const p = await plan((wb) => add(wb, [...w, [`${l}1`, who(1, 1)], [`${l}2`, who(3, 1)], [`${l}3`, who(1, 2)], ['활동 이름', '캠페인']]));
+        expect(p.items.map((i) => i.cls).filter((c) => !!c)).toEqual([]);
+      }
+    }
+  });
+
   it("가로로 합친 '1학기 소계' 줄을 1학년 1반 학생으로 읽지 않는다(R11A-2)", async () => {
     const p = await plan((wb) => {
       const ws = add(wb, [['학년', '반', '번호', '이름', '내용'], ...N3.map((n): Row => [2, 1, n, nm(1, n), '글']), ['1학기 소계', '', '', '', ''], ['3월', '', '', '', '']]);
