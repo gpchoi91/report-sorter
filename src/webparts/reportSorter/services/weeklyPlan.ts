@@ -416,9 +416,9 @@ export async function loadWeek(graph: Graph, data: Pick<IAppData, 'settingsLoc' 
   return r.entries;
 }
 
-/** 내용이 있는 주(월요일) 목록, 최근 주 먼저 */
+/** 내용이 있는 주(월요일) 목록, 최근 주 먼저. 폴더가 아직 없으면 빈 목록, 읽지 못하면 던진다(R6A-3) */
 export async function listWeeks(graph: Graph, loc: IStoreLocation): Promise<string[]> {
-  const items = await listRel(graph, loc, WP_FOLDER).catch(() => [] as IDriveItem[]);
+  const items = await listRel(graph, loc, WP_FOLDER);
   return items
     .map((i) => i.name)
     .filter((n) => /^\d{4}-\d{2}-\d{2}$/.test(n) && validIso(n))

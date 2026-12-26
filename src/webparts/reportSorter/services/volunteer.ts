@@ -526,8 +526,8 @@ export const PASTE_SAMPLE = '예) 10105 홍길동\n1-4-7\n1학년 4반 20번\n10
 
 const sameName = (s: IStudent, t: string): boolean => cleanName(s.name) === cleanName(t) || (!!s.formalName && cleanName(s.formalName).toLowerCase() === cleanName(t).toLowerCase());
 
-/** 한 줄에서 학번(학년·반·번호)과 이름·시간을 찾는다 */
-export function readIdLine(raw: string): { id?: string; name?: string; h?: number; odd?: string } {
+/** 한 줄에서 학번(학년·반·번호)과 이름·시간을 찾는다. noHour: 줄 끝 숫자가 시간이 아님(제목 줄로 앎) */
+export function readIdLine(raw: string, noHour: boolean = false): { id?: string; name?: string; h?: number; odd?: string } {
   let t = String(raw || '')
     .normalize('NFKC')
     .replace(/←.*$/, '')
@@ -564,14 +564,18 @@ export function readIdLine(raw: string): { id?: string; name?: string; h?: numbe
       take(k[at], k[at + 1], k[at + 2], whole);
     } else {
       const four = /(?:^|\s)([1-3])(\d)(\d{2})(?=\s|$)/.exec(t);
+      // '이름 학년 반 번호' 차례의 칸(끝의 번호를 시간으로 읽지 않게, R6E-1)
+      const tail = /[가-힣A-Za-z]\s([1-3]) (\d{1,2}) (\d{1,2})$/.exec(t);
       if (four) take(four[1], four[2], four[3], four[0].trim());
+      else if (tail) take(tail[1], tail[2], tail[3], tail[0].slice(2));
     }
   }
   const words = t.split(/[ ,/()]+/).filter((x) => x);
   // 앞이 빈칸·괄호일 때만 시간으로 본다('4.5', '3/9', 전화번호의 끝 숫자는 시간이 아님)
   const hm = /(?:^|[\s(,])\(?(\d{1,3})\s*(?:시간|h|H)?\s*\)?$/.exec(t);
   let odd: string | undefined;
-  if (hm && Number(hm[1]) > 0 && (id || /[가-힣]/.test(t))) h = Number(hm[1]);
+  if (noHour) h = undefined;
+  else if (hm && Number(hm[1]) > 0 && (id || /[가-힣]/.test(t))) h = Number(hm[1]);
   else {
     const om = /(?:^|\s)(\S*\d\S*(?:\s*(?:시간|분))?(?:\s*\d+\s*분)?)$/.exec(t);
     if (om && (id || /[가-힣]{2}/.test(t))) odd = om[1].trim();
@@ -585,6 +589,25 @@ export function readIdLine(raw: string): { id?: string; name?: string; h?: numbe
     if (en) name = en[0].trim();
   }
   return { ...(id ? { id } : {}), ...(name ? { name } : {}), ...(h !== undefined ? { h } : {}), ...(odd ? { odd } : {}) };
+}
+
+/**
+ * 제목 줄('성명 | 학년 | 반 | 번호')을 보고, 줄 끝 숫자가 시간이 아닌 줄을 가린다(R6E-1):
+ * 번호 칸이 이름 뒤에 있는데 시간 칸이 없거나, 그 줄의 시간 칸이 비었을 때. 제목 줄이 없으면 예전처럼 본다
+ */
+function noHourLine(lines: string[]): (line: string) => boolean {
+  const title = lines.filter((l) => !/\d/.test(l) && /이름|성명/.test(l) && /번호|학번/.test(l))[0];
+  if (!title) return () => false;
+  const cells = (l: string): string[] => l.split(l.indexOf('\t') >= 0 ? '\t' : /\s+/).map((x) => x.replace(/\s/g, ''));
+  const heads = cells(title.replace(/^\s*(연번|순번|순|no\.?)[\t ]+/i, ''));
+  const at = (re: RegExp): number => heads.map((x) => re.test(x)).indexOf(true);
+  const [name, num, hour] = [at(/이름|성명/), at(/^(번호|번|학번|출석번호)$/), at(/시간|인정/)];
+  if (num < name) return () => false;
+  return (line) => {
+    if (hour < 0) return true;
+    const c = cells(line);
+    return line.indexOf('\t') >= 0 && c.length === heads.length && !c[hour];
+  };
 }
 
 /** 붙여 넣은 글을 학생 명단과 맞춘다. 빈 줄과 제목 줄(글자만)은 뺀다 */
@@ -602,9 +625,10 @@ export function readPaste(text: string, roster: IStudent[]): IPasteRow[] {
     });
   const seen: { [id: string]: boolean } = {};
   const rows: IPasteRow[] = [];
+  const noHour = noHourLine(lines);
   lines.forEach((line, i) => {
     const raw = line.replace(/\s+/g, ' ').trim();
-    const r = readIdLine(line);
+    const r = readIdLine(line, noHour(line));
     if (!r.id && !r.name) {
       // 학번도 이름도 없는 줄: 첫 줄의 제목(학년 반 번호 이름)은 말없이 넘긴다
       if (i > 0 || !/학년|학번|번호|이름|성명/.test(raw)) rows.push({ raw, kind: 'none' });
