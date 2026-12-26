@@ -37,7 +37,7 @@ import {
 import { tileVars } from './tint';
 import { Sheet } from './Sheet';
 import { useConfirm } from './Confirm';
-import { useLeaveGuard } from './useLeaveGuard';
+import { askStay, useCloseGuard, useLeaveGuard } from './useLeaveGuard';
 
 export interface IDeptLinkable {
   key: string;
@@ -107,6 +107,7 @@ export function DeptSpaceView(props: IProps): React.ReactElement {
   const [err, setErr] = React.useState<string | undefined>();
   const [broken, setBroken] = React.useState<string | undefined>();
   const [busy, setBusy] = React.useState(false);
+  useLeaveGuard(busy, 'dept');
   const [msg, setMsg] = React.useState<{ ok: boolean; text: string }>();
   const [ask, confirmEl] = useConfirm();
   const alive = React.useRef(true);
@@ -142,6 +143,7 @@ export function DeptSpaceView(props: IProps): React.ReactElement {
   React.useEffect(load, [load]);
 
   const go = async (p: Page): Promise<void> => {
+    if (!(await askStay(ask, 'dept'))) return;
     if (dirtyRef.current && !(await ask('저장하지 않은 변경이 있습니다. 저장하지 않고 나갈까요?', '나가기'))) return;
     clearDirty();
     setMsg(undefined);
@@ -449,7 +451,7 @@ function NoticeEditor(p: { init: IDeptNotice; busy: boolean; myName: string; myM
   const [body, setBody] = React.useState(p.init.body);
   const [pin, setPin] = React.useState(!!p.init.pin);
   const dirty = title !== p.init.title || body !== p.init.body || pin !== !!p.init.pin;
-  useLeaveGuard(dirty);
+  useCloseGuard(dirty);
   const [ask, confirmEl] = useConfirm();
   const close = async (): Promise<void> => {
     if (dirty && !(await ask('쓰던 공지를 버리고 닫을까요?', '버리기'))) return;
@@ -589,7 +591,7 @@ function ManagePage(p: { doc: IDeptData; dept: IDeptSpace; features: IDeptLinkab
   const rowsDirty = rowSig(rows) !== rowSig(startRows.current);
   const setDirty =
     intro.trim() !== (doc.intro || '') || JSON.stringify(shownKeys(hidden)) !== JSON.stringify(shownKeys(doc.hidden)) || JSON.stringify(links) !== JSON.stringify(doc.links || []);
-  useLeaveGuard(rowsDirty || setDirty);
+  useCloseGuard(rowsDirty || setDirty);
   React.useEffect(() => {
     p.onDirty(rowsDirty || setDirty);
   }, [rowsDirty, setDirty]);

@@ -2,7 +2,7 @@ import * as React from 'react';
 import { Checkbox, DefaultButton, MessageBar, MessageBarType, SearchBox, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { Graph, friendlyError } from '../services/graph';
-import { DEFAULT_CONFIG, IAppConfig, IAppData, effectiveAdmins } from '../services/config';
+import { DEFAULT_CONFIG, IAppConfig, IAppData, effectiveAdmins, featureState } from '../services/config';
 import { shortName } from '../services/classify';
 import { isTestEnv } from '../services/env';
 import { IAuditEntry, audit } from '../services/audit';
@@ -82,6 +82,12 @@ export function noticeChat(o: { by: string; what: string; g: Pick<IPwGrant, 'fro
   return `<p>🔑 ${o.changed ? '학생 비밀번호 변경 권한이 바뀌었습니다' : '학생 비밀번호를 바꿀 수 있는 권한을 드렸습니다'}. (${messageHtml(o.by)} 선생님)</p><p><b>${messageHtml(o.what)}</b> · ${when}</p><p>👉 ${link}에서 바꿀 수 있습니다. 그 탭은 받은 기간에만 보입니다.</p>`;
 }
 
+/** 받은 선생님이 바꾸는 화면이 '수업·분반 조회' 안에 있어, 그 기능이 닫혀 있으면 채팅을 보내지 않는다(링크를 눌러도 열 수 없음) */
+const pwTellOff = (data: IAppData): string | undefined =>
+  isTestEnv() || featureState(data.settings, 'lookup').mode === 'all'
+    ? undefined
+    : "'수업·분반 조회'가 닫혀 있어 권한을 받은 선생님이 비밀번호를 바꿀 수 없습니다. 기능 켜기·끄기에서 먼저 열어 주세요. 그때까지 선생님께 알리는 채팅은 보내지 않습니다.";
+
 /** 관리 › 학생 비밀번호 권한: 담임이 아닌 선생님께 정한 학년·반, 정한 기간만 */
 export function AdminPwGrants(props: IProps): React.ReactElement {
   const { graph, data, config } = props;
@@ -109,6 +115,7 @@ export function AdminPwGrants(props: IProps): React.ReactElement {
   const x: IPwCtx = { graph, loc: data.settingsLoc, admins, checked, ...(checked ? { seen } : {}), rosterYear, onStep: setBusy };
   const all = React.useMemo(() => exportClasses(data.students, data.homerooms).map((c) => clsKey(c.grade, c.cls)), [data.students, data.homerooms]);
   const me = shortName(data.me.displayName);
+  const tellOff = pwTellOff(data);
 
   const load = React.useCallback(async (): Promise<void> => {
     setLoadErr(undefined);
@@ -170,7 +177,7 @@ export function AdminPwGrants(props: IProps): React.ReactElement {
       if (r.saved) setForm(undefined);
       if (!r.saved) return r;
       audit('admin', change ? '학생 비밀번호 권한 바꿈' : g.from > nowSec() ? '학생 비밀번호 권한 예약' : '학생 비밀번호 권한 줌', g.teachers.length, `${g.id} ${what} ${periodText(g)}`);
-      if (!r.ok || !notify) return r;
+      if (!r.ok || !notify || tellOff) return r;
       if (r.unsure) return { ...r, text: `${r.text} 권한이 갔는지 아직 몰라 선생님께 알리는 채팅은 보내지 않았습니다. 목록에 '쓰는 중'으로 나오면 직접 알려 주세요.` };
       setBusy('선생님께 알리는 중…');
       const miss: string[] = [];
@@ -206,6 +213,11 @@ export function AdminPwGrants(props: IProps): React.ReactElement {
       {isTestEnv() && (
         <MessageBar messageBarType={MessageBarType.info} isMultiline>
           테스트 주소입니다. 여기서 권한을 주거나 거둬도 실제 M365 권한은 바뀌지 않고, 채팅은 나에게만 갑니다. 선생님 화면은 받는 분에 나를 넣으면 볼 수 있습니다.
+        </MessageBar>
+      )}
+      {tellOff && (
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline>
+          {tellOff}
         </MessageBar>
       )}
       {busy && <Spinner size={SpinnerSize.small} label={busy} labelPosition="right" styles={{ root: { justifyContent: 'flex-start', margin: '8px 0' } }} />}
@@ -383,6 +395,7 @@ function GrantForm(
   const [endDay, setEndDay] = React.useState(isoDay(edit ? edit.until - 1 : start0));
   const [why, setWhy] = React.useState(edit ? edit.why || '' : '');
   const [notify, setNotify] = React.useState(true);
+  const tellOff = pwTellOff(data);
 
   React.useEffect(() => {
     if (running) return undefined;
@@ -568,7 +581,7 @@ function GrantForm(
         </div>
       )}
       {!problem && noMail > 0 && <p className={styles.muted}>학생 명단에 MS 계정이 없는 {noMail}명은 빠집니다.</p>}
-      <Checkbox label="선생님께 Teams 채팅으로 알리기(누르면 바로 보냄)" checked={notify} onChange={(_, c) => setNotify(!!c)} disabled={props.busy} styles={{ root: { marginTop: 8 } }} />
+      <Checkbox label="선생님께 Teams 채팅으로 알리기(누르면 바로 보냄)" checked={notify && !tellOff} onChange={(_, c) => setNotify(!!c)} disabled={props.busy || !!tellOff} styles={{ root: { marginTop: 8 } }} />
       {gone > 0 && <p className={styles.muted}>뺀 선생님께는 알리지 않습니다.</p>}
       <div className={styles.volFoot}>
         <button type="button" className={styles.volMain} disabled={!!problem || props.busy} onClick={go}>

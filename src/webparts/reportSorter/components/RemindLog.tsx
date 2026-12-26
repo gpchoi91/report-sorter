@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { Checkbox, DefaultButton, MessageBar, MessageBarType, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
+import { useLeaveGuard } from './useLeaveGuard';
 import { PagedRows } from './Pager';
 import { IAppConfig } from '../services/config';
 import { Graph, clockSkewOf, friendlyError, serverNowOf } from '../services/graph';
@@ -148,6 +149,7 @@ export function RemindLog(p: IRemindLogProps): React.ReactElement {
   const [picked, setPicked] = React.useState<string[]>([]);
   const [open, setOpen] = React.useState<string | undefined>();
   const [busy, setBusy] = React.useState(false);
+  useLeaveGuard(busy, 'remindLog');
   const [msg, setMsg] = React.useState<{ ok: boolean; text: string } | undefined>();
   /** 목록에 보낸 시각(SentAt) 열이 아직 없어 빼고 읽었는지(R10X-13) */
   const [noSentAt, setNoSentAt] = React.useState(false);

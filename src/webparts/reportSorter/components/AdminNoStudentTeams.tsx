@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { DefaultButton, MessageBar, MessageBarType, PrimaryButton, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
+import { useLeaveGuard } from './useLeaveGuard';
 import { IAppData, IAppSettings, saveSettingsAs } from '../services/config';
 import { Graph, friendlyError, isStatus } from '../services/graph';
 import { ALWAYS_BLOCKED_TEAMS, INoStudentTeam, cleanNoStudentTeams, isTeamId } from '../services/teamMembers';
@@ -133,6 +134,7 @@ export function AdminNoStudentTeams(props: { graph: Graph; data: IAppData; onSet
   const [touched, setTouched] = React.useState(false);
   const [name, setName] = React.useState('');
   const [busy, setBusy] = React.useState(false);
+  useLeaveGuard(busy);
   const [msg, setMsg] = React.useState<{ ok: boolean; text: string } | undefined>();
   const [confirm, confirmEl] = useConfirm();
   const bad = teamIdError(id, touched);

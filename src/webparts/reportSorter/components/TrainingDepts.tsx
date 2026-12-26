@@ -2,6 +2,7 @@ import * as React from 'react';
 import { DefaultButton, MessageBar, MessageBarType, PrimaryButton, TextField } from '@fluentui/react';
 import { safeUrl } from '../services/safeUrl';
 import styles from './ReportSorter.module.scss';
+import { useLeaveGuard } from './useLeaveGuard';
 import { IAppSettings, saveSettingsAs } from '../services/config';
 import { friendlyError } from '../services/graph';
 import { audit } from '../services/audit';
@@ -18,6 +19,7 @@ export function DeptTab({ ctx }: { ctx: ICtx }): React.ReactElement {
   const depts = deptList(ctx.settings, true);
   const [name, setName] = React.useState('');
   const [busy, setBusy] = React.useState(false);
+  useLeaveGuard(busy);
   const [msg, setMsg] = React.useState<{ ok: boolean; text: string } | undefined>();
   const [pick, setPick] = React.useState<ITrainDept | undefined>();
   const [rename, setRename] = React.useState<{ id: string; name: string } | undefined>();

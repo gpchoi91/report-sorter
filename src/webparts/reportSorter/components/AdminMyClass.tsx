@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { MessageBar, MessageBarType, PrimaryButton } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
+import { useStay } from './useStay';
 import { DEFAULT_CONFIG, IAppConfig, IAppData, IAppSettings, trustedSettingsNow } from '../services/config';
 import { appGrantStore, classLockNote, classViewers, lockAllClassFiles, rolesNotReady } from '../services/classFileLock';
 import { loadTeacherList, mailLabeler, teacherSource } from '../services/teachers';
@@ -109,6 +110,7 @@ export function AdminMyClass(props: { data: IAppData; graph: Graph; config: IApp
   // 기본값은 담임 화면과 같은 '명단 학년도'(2월에 새 학년도로 미리 바꿨으면 새 학년도)
   const [year, setYear] = React.useState(() => rosterFileYearFor(data).year);
   const past = year < nowYear;
+  const [stay, stayEl] = useStay();
   /** 학생 몇 명만 올리기가 저장하는 중(학년도를 바꾸지 못하게) */
   const [midBusy, setMidBusy] = React.useState(false);
   // 앱을 열 때 읽은 명단의 학년도(담임 화면과 같음)
@@ -200,6 +202,7 @@ export function AdminMyClass(props: { data: IAppData; graph: Graph; config: IApp
           )}
         </MessageBar>
       )}
+      {stayEl}
       <fieldset disabled={midBusy} className={styles.filterRow} style={{ alignItems: 'center', border: 0, padding: 0, margin: 0 }}>
         <span className={styles.muted}>학년도:</span>
         <Segment
@@ -209,7 +212,7 @@ export function AdminMyClass(props: { data: IAppData; graph: Graph; config: IApp
             { key: nowYear - 1, text: `${nowYear - 1}학년도(지난 학년도)` }
           ]}
           value={year}
-          onChange={(v) => setYear(v)}
+          onChange={(v) => v !== year && stay(() => setYear(v))}
         />
       </fieldset>
       <h3 className={styles.sectionTitle}>👤 학생 몇 명만 올리기(학생 정보·수강·동아리)</h3>

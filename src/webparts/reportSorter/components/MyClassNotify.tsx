@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { ChatPreview } from './MyClassPreview';
+import { useLeaveGuard } from './useLeaveGuard';
 import { Link, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { friendlyError } from '../services/graph';
@@ -98,6 +99,7 @@ export function MyClassNotify({ ctx, preset }: { ctx: IMyClassCtx; preset?: IAtt
   const [setukDue, setSetukDue] = React.useState(addDays(isoDate(), 7));
   const [off, setOff] = React.useState<{ [k: string]: boolean }>({});
   const [busy, setBusy] = React.useState<string | undefined>();
+  useLeaveGuard(!!busy, 'classNotify');
   const [result, setResult] = React.useState<{ type: MessageBarType; text: string } | undefined>();
   /** 보내기에 성공한 '알림 내용#계정 id'와 그분께 간 교시(내용이 바뀌거나 교시를 더하면 자연히 새 알림) */
   const [sentKeys, setSentKeys] = React.useState<{ [k: string]: IAttendItem[] }>({});

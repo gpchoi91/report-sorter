@@ -260,6 +260,48 @@ describe('팀즈 과제에서 가져오기', () => {
     expect(text()).toContain('저장을 마쳤습니다');
   });
 
+  it('결과 화면에서 미제출 표시 취소를 누르면 확인창이 뜨고, 새로 낸 것을 보내는 중에는 다른 탭으로 옮기지 않는다(점검 2회차 R2B-1)', async () => {
+    const f = new Fake();
+    f.subs = [{ id: '10101', status: 'submitted', at, files: ['보고서.docx'] }, { id: '10102', status: 'working' }];
+    const hold: { on?: Promise<void> } = {};
+    const g = f.asGraph() as unknown as { upload: (...a: unknown[]) => Promise<unknown> };
+    const slow = new Proxy(g, { get: (t, k) => (k === 'upload' ? async (...a: unknown[]) => { if (hold.on) await hold.on; return g.upload(...a); } : (t as never)[k]) });
+    f.asGraph = () => slow as unknown as Graph;
+    await open(f);
+    await click('팀즈 과제에서 가져오기', '[role=radio]');
+    await until(has('빛의 이중성 탐구'), '과제');
+    await click('빛의 이중성 탐구', '[role=radio]');
+    await click('낸 보고서 가져오기');
+    await until(has('저장하고 알림 보내기'), '확인');
+    await click('저장하고 알림 보내기');
+    if (btns(DIALOG).length) await act(async () => btns(DIALOG).filter((b) => /저장|보내/.test(b.textContent || ''))[0].click());
+    await until(has('저장을 마쳤습니다'), '결과');
+    await wait(400);
+    // 전에는 확인창이 그려지지 않아 누른 뒤 단추가 모두 멈춰 있었다
+    const x = (): HTMLButtonElement => btns().filter((b) => /고아람.*미제출 표시 취소/.test(b.getAttribute('aria-label') || ''))[0];
+    await act(async () => x().click());
+    await until(() => btns(DIALOG).length > 0, '확인창');
+    await act(async () => btns(DIALOG).filter((b) => /^(취소|닫기)$/.test((b.textContent || '').trim()))[0].click());
+    await until(() => !!x() && !x().disabled, '단추가 다시 열림');
+    await wait(400);
+    // 새로 낸 학생을 보내는 중
+    f.subs[1] = { id: '10102', status: 'submitted', at: `${Y}-12-20T01:00:00Z`, files: ['늦은 보고서.docx'] };
+    await click('내가 올린 기록');
+    await click('새로 낸 것 확인');
+    await until(has('새로 낸 학생 1명'), '새로 낸 학생');
+    let go: () => void = () => undefined;
+    hold.on = new Promise<void>((resolve) => (go = resolve));
+    await click('이 1명만 담임 1명께 보내기');
+    await click('보고서 올리기', '[role=tab]');
+    expect(text()).toContain('저장하거나 보내는 중입니다');
+    await act(async () => btns(DIALOG).filter((b) => (b.textContent || '').trim() === '확인')[0].click());
+    await wait(400);
+    go();
+    await until(has('1명의 보고서를 보냈습니다'), '더 보내기');
+    await click('보고서 올리기', '[role=tab]');
+    expect(btns('[role=tab][aria-selected=true]')[0].textContent).toContain('보고서 올리기');
+  });
+
   it('명단에 없는 학생이 낸 파일은 이름과 함께 보이고, 반을 고르면 보낸다', async () => {
     const f = new Fake();
     f.subs = [{ id: '99999', status: 'submitted', at, files: ['보고서.docx'] }];

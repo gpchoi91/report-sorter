@@ -811,6 +811,8 @@ function RunnerStatus(p: { d: ReturnType<typeof runnerDeps>; cfg: IRunnerConfig;
 
 // ---------------------------------------------------------------- 실행 권한
 
+const LOOKING = '실행 권한을 읽는 중…';
+
 function Operators(p: { d: ReturnType<typeof runnerDeps>; cfg: IRunnerConfig; graph: Graph; data: IAppData; config: IAppConfig }): React.ReactElement {
   const { d, cfg, graph, data, config } = p;
   const people = React.useMemo(() => {
@@ -828,6 +830,8 @@ function Operators(p: { d: ReturnType<typeof runnerDeps>; cfg: IRunnerConfig; gr
   const [ids, setIds] = React.useState<{ [mail: string]: string }>({});
   const [ops, setOps] = React.useState<IOperator[] | undefined>();
   const [busy, setBusy] = React.useState<string | undefined>();
+  // 열 때 저절로 읽는 동안은 막지 않는다
+  useLeaveGuard(!!busy && busy !== LOOKING);
   const [msg, setMsg] = React.useState<{ ok: boolean; text: string } | undefined>();
   const [ask, setAsk] = React.useState(false);
 
@@ -848,7 +852,7 @@ function Operators(p: { d: ReturnType<typeof runnerDeps>; cfg: IRunnerConfig; gr
   };
 
   const look = async (): Promise<void> => {
-    setBusy('실행 권한을 읽는 중…');
+    setBusy(LOOKING);
     setMsg(undefined);
     try {
       const [list] = await Promise.all([listOperators(d, cfg), resolveIds()]);

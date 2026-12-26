@@ -36,7 +36,8 @@ import { FeatureIntro, FeaturePivot, FeatureTitle, Guide, useFirstTab, useTabNam
 import { SurveyView } from './SurveyView';
 import { ISubOpen, ISubState, SubAdminNote, SubPaused } from './SubFeature';
 import { useConfirm } from './Confirm';
-import { askStay, useStayGate } from './useLeaveGuard';
+import { useLeaveGuard } from './useLeaveGuard';
+import { useStay } from './useStay';
 import { filesFromDrop, filesFromInput, pathOf } from './folderPick';
 import { featureLink } from '../services/enrollment';
 import { effectiveMissing, refFromId } from '../services/participants';
@@ -147,6 +148,9 @@ export function dropSkippedNotice(failed: string[]): string {
   return `읽지 못한 파일·폴더 ${failed.length}개는 빼고 넣었습니다: ${failed.slice(0, 3).join(', ')}${failed.length > 3 ? ' 등' : ''}. 빠진 것은 '파일 고르기'로 다시 넣어 주세요.`;
 }
 
+/** 한 번 연 올리기 화면은 탭을 오가도 결과가 남는다. 설문 결과·올린 기록에서 저장하거나 보내는 중이면 끝날 때까지 기다린다 */
+const UP_KEEPS = ['upload'];
+
 export function UploadView(props: IProps): React.ReactElement {
   const user = props.data.me.mail || props.data.me.userPrincipalName || props.data.me.id;
   const sv: ISubState = props.survey || { state: 'hidden' };
@@ -168,6 +172,7 @@ export function UploadView(props: IProps): React.ReactElement {
   }, [tab]);
   const [history, setHistory] = React.useState<IUploadHistory[]>(() => loadHistory(user));
   const [confirm, confirmEl] = useConfirm();
+  const [stay, stayEl] = useStay(UP_KEEPS);
 
   return (
     <>
@@ -176,10 +181,8 @@ export function UploadView(props: IProps): React.ReactElement {
       <FeaturePivot
         feature="upload"
         selected={tab}
-        onSelect={async (k) => {
-          // 올리기는 탭을 오가도 결과가 남는다. 설문 결과·올린 기록에서 저장하거나 보내는 중이면 끝날 때까지
-          if (tab === 'upload' || (await askStay(confirm, 'sending'))) setTab(k as UpTab);
-        }}
+        onSelect={(k) => setTab(k as UpTab)}
+        keeps={UP_KEEPS}
         show={show}
         icons={{ upload: 'CloudUpload', history: 'History', survey: 'BarChartVertical' }}
         suffix={{ history: ` (${history.length})` }}
@@ -203,16 +206,17 @@ export function UploadView(props: IProps): React.ReactElement {
           <HistoryList
             list={history}
             renderWork={props.teamsWork && props.teamsWork.state === 'open' ? (h) => <WorkHistory {...props} entry={h} onDone={setHistory} user={user} /> : undefined}
-            onClear={async () => {
+            onClear={() => stay(async () => {
               if (!(await confirm('올리기 기록을 모두 지웁니다.\n• SharePoint에 저장된 파일은 그대로 남습니다.', '기록 모두 지우기'))) return;
               clearHistory(user);
               setHistory([]);
-            }}
-            onRemove={(h) => setHistory(removeHistory(user, h.at, h.activity))}
+            })}
+            onRemove={(h) => stay(() => setHistory(removeHistory(user, h.at, h.activity)))}
           />
         )}
       </div>
       {confirmEl}
+      {stayEl}
     </>
   );
 }
@@ -279,17 +283,9 @@ function UploadFlow({
   const [quizBusy, setQuizBusy] = React.useState(false);
 
   // 저장하는 동안 창을 닫으려 하면 한 번 묻는다(파일만 저장되고 담임 알림이 안 가는 일을 막음)
-  React.useEffect(() => {
-    if (!progress && !busy) return undefined;
-    const warn = (e: BeforeUnloadEvent): string => {
-      e.preventDefault();
-      e.returnValue = '';
-      return '';
-    };
-    window.addEventListener('beforeunload', warn);
-    return () => window.removeEventListener('beforeunload', warn);
-  }, [progress, busy]);
-  useStayGate('upload', progress || busy || quizBusy ? 'busy' : undefined);
+  useLeaveGuard(!!progress || !!busy || quizBusy, 'upload');
+  // 결과 화면에서 알림·미제출 표시를 보내는 중이면 새로 올리기로 비우지 않는다
+  const [stay, stayEl] = useStay();
 
   // 활동명 자동완성: 그 학년도에 이미 있는 활동 폴더 이름
   React.useEffect(() => {
@@ -692,9 +688,11 @@ function UploadFlow({
         ))}
         <LogBox log={log} />
         <div className={styles.row}>
-          {!byTeams && <PrimaryButton text="같은 활동으로 더 올리기" iconProps={{ iconName: 'Add' }} onClick={() => reset(true)} />}
-          <DefaultButton text="새 활동 올리기" iconProps={{ iconName: 'Refresh' }} onClick={() => reset(false)} />
+          {!byTeams && <PrimaryButton text="같은 활동으로 더 올리기" iconProps={{ iconName: 'Add' }} onClick={() => stay(() => reset(true))} />}
+          <DefaultButton text="새 활동 올리기" iconProps={{ iconName: 'Refresh' }} onClick={() => stay(() => reset(false))} />
         </div>
+        {confirmEl}
+        {stayEl}
       </>
     );
   }
@@ -1485,6 +1483,7 @@ function ResultTable({
   onRecordAgain?: (r: IClassResult) => Promise<void>;
 }): React.ReactElement {
   const [sending, setSending] = React.useState<string | undefined>();
+  useLeaveGuard(!!sending, 'upload');
   return (
     <>
       <div className={styles.tableWrap}>

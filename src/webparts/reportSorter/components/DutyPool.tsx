@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { DefaultButton, MessageBar, MessageBarType, PrimaryButton, SearchBox, Spinner } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
+import { useLeaveGuard } from './useLeaveGuard';
 import { IAppConfig, IAppData, IAppSettings, ITeacherSource, saveSettingsAs } from '../services/config';
 import { dutyPoolNames } from '../services/dutyPoolSync';
 import { Graph, IDirUser, friendlyError } from '../services/graph';
@@ -302,6 +303,7 @@ export function DutyPoolPanel(props: IBase & { config?: IAppConfig; onSettings: 
   };
   const [sheet, setSheet] = React.useState<{ ok: boolean; text: string } | undefined>();
   const [busy, setBusy] = React.useState(false);
+  useLeaveGuard(busy || st.busy);
   const pools = (data.settings.duty && data.settings.duty.pool) || {};
   const store = React.useMemo(() => new DutyStore(graph, data.settingsLoc, data.settings.files && data.settings.files.duty), [graph, data.settingsLoc, data.settings.files && data.settings.files.duty]);
   const [files, setFiles] = React.useState<{ [kind: string]: { webUrl: string } | undefined } | undefined>();

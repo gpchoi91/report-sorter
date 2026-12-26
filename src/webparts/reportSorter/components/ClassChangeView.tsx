@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { useLeaveGuard, useStayGate } from './useLeaveGuard';
+import { useLeaveGuard } from './useLeaveGuard';
 import { openRemindList } from '../services/remindList';
 import { refreshDigests } from '../services/todayDigest';
 import {
@@ -209,8 +209,7 @@ export function ClassChangeView(props: IProps): React.ReactElement {
   const [remind, setRemind] = React.useState(true);
 
   const [phase, setPhase] = React.useState<'edit' | 'sending' | 'done'>('edit');
-  useLeaveGuard(phase === 'sending');
-  useStayGate('classChange', phase === 'sending' ? 'busy' : undefined);
+  useLeaveGuard(phase === 'sending', 'classChange');
   const [status, setStatus] = React.useState<{ [name: string]: Status }>({});
   const [stepText, setStepText] = React.useState('');
   const [sendErr, setSendErr] = React.useState<string | undefined>();
@@ -946,7 +945,7 @@ export function ClassChangeView(props: IProps): React.ReactElement {
           {mgrPending ? ACCOUNTS_LOADING_MSG : mgrDenyText()}
         </MessageBar>
       )}
-      <FeaturePivot feature="classChange" selected={tab} onSelect={pickTab} show={{ exam: canManage }} icons={{ change: 'Calendar', exam: 'EditNote' }} />
+      <FeaturePivot feature="classChange" selected={tab} onSelect={pickTab} keeps={['classChange']} show={{ exam: canManage }} icons={{ change: 'Calendar', exam: 'EditNote' }} />
       {tab === 'exam' && canManage && (
         <ExamView data={data} graph={graph} config={config} appName={props.appName} appLink={props.appLink} onSettings={props.onSettings} />
       )}

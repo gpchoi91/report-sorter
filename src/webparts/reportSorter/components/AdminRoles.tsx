@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { Checkbox, DefaultButton, Dialog, DialogFooter, DialogType, MessageBar, MessageBarType, PrimaryButton, Spinner } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
+import { useLeaveGuard } from './useLeaveGuard';
 import {
   IAppConfig,
   IAppData,
@@ -257,6 +258,7 @@ export function RolesPanel(props: IRolesPanelProps): React.ReactElement {
   const [, setTick] = React.useState(0);
   React.useEffect(() => onRoleNote(() => setTick((n) => n + 1)), []);
   const [busy, setBusy] = React.useState(false);
+  useLeaveGuard(busy);
   const [msg, setMsg] = React.useState<{ ok: boolean; text: string } | undefined>();
   const [pickSucc, setPickSucc] = React.useState(false);
   const [sources, setSources] = React.useState<{ label: string; roles: IRoles; guard?: IRoleGuard }[] | undefined>();

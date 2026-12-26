@@ -20,8 +20,7 @@ import {
 import { FeatureIntro, FeaturePivot, Guide, useFirstTab, FeatureTitle } from './Guide';
 import { ACCOUNTS_LOADING_MSG, HOMONYM_ME_MSG, HOMONYM_SHARED_MSG, HOMONYM_TAG, IPermCheck, cellPermission, gwaWa, mineOf, myTeacherName, nameKey, permissionWho } from '../services/names';
 import { useSchoolAccounts } from './useSchoolAccounts';
-import { copyText, useConfirm, useCopyFallback } from './Confirm';
-import { askStay } from './useLeaveGuard';
+import { copyText, useCopyFallback } from './Confirm';
 import { IRollRow, buildRollbook } from '../services/rollbook';
 import { XLSX_TYPE, safeFileName, saveBlob } from '../services/download';
 import { GridTab, OverviewTab, StatusTab } from './LookupOverview';
@@ -234,7 +233,6 @@ export function LookupView(props: IProps): React.ReactElement {
     setClubSel(clubKey(club));
     setTab('club');
   };
-  const [askTab, askTabEl] = useConfirm();
   const openClass = (grade: number, cls: number): void => {
     setCGrade(grade);
     setCCls(cls);
@@ -286,10 +284,7 @@ export function LookupView(props: IProps): React.ReactElement {
       <FeaturePivot
         feature="lookup"
         selected={tab}
-        onSelect={async (k) => {
-          // 비밀번호를 바꾸는 중이면 끝날 때까지(누가 실패했는지 볼 수 있게)
-          if (await askStay(askTab)) setTab(k as Tab);
-        }}
+        onSelect={(k) => setTab(k as Tab)}
         show={showTabs}
         icons={{ student: 'Search', class: 'Group', course: 'BulletedList', club: 'People', grid: 'Table', status: 'BarChartVertical', overview: 'ViewDashboard', password: 'Permissions', homeroom: 'ContactList' }}
       />
@@ -375,7 +370,6 @@ export function LookupView(props: IProps): React.ReactElement {
         {tab === 'homeroom' && <HomeroomTab data={data} tt={tt} openClass={openClass} copy={copy} />}
       </div>
       {copyEl}
-      {askTabEl}
     </div>
     </PhotoContext.Provider>
   );

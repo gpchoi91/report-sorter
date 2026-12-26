@@ -115,8 +115,8 @@ export function M365CenterView(props: { data: IAppData; graph: Graph; manager: b
     if (props.openTab && okTab(props.openTab.key)) setTab(props.openTab.key);
   }, [props.openTab && props.openTab.n]);
   const [preset, setPreset] = React.useState<IChangePreset | undefined>();
+  /** 새로 고침·그룹 고르기를 끄는 표시(떠나기 전 묻기는 화면마다 스스로 건다) */
   const [busyAny, setBusyAny] = React.useState(false);
-  useLeaveGuard(busyAny);
   const loc = data.settingsLoc;
   const [tamper, setTamper] = React.useState<string | undefined>();
   /** 권한 명단을 아직 믿을 수 없어 기록 파일 판정을 미룬 안내(R3F-9) */
@@ -312,7 +312,8 @@ export function M365CenterView(props: { data: IAppData; graph: Graph; manager: b
         </MessageBar>
       )}
       <FeaturePivot feature="m365" selected={tab} onSelect={(k) => {
-          if (busyAny) return;
+          // 앞 탭이 남긴 바쁨 표시를 푼다(떠나도 되는지는 탭 줄이 이미 물음)
+          setBusyAny(false);
           setPreset(undefined);
           setTab(k as Tab);
         }} suffix={{ log: runs && runs.length ? ` (${runs.length})` : '' }} headersOnly />
@@ -425,6 +426,7 @@ export function ChangeTab(p: ITabProps & { preset?: IChangePreset; embedded?: bo
   const [plan, setPlan] = React.useState<{ plan: ICPlan; tasks: ICTasks; ctx: ICContext } | undefined>();
   const [off, setOff] = React.useState<{ [id: string]: boolean }>({});
   const [busy, setBusy] = React.useState<string | undefined>();
+  useLeaveGuard(!!busy);
   const [progress, setProgress] = React.useState<{ done: number; total: number } | undefined>();
   const [note, setNote] = React.useState<{ ok: boolean; text: string } | undefined>();
   const [ask, setAsk] = React.useState<'one' | 'all' | undefined>();

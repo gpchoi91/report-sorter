@@ -4,6 +4,7 @@ import styles from './ReportSorter.module.scss';
 import { Sheet, useSheetClose } from './Sheet';
 import { safeChatHtml } from './safeHtml';
 import { INotifyResult, RetryFailed } from './MeetingSheet';
+import { useLeaveWarning } from './useLeaveWarning';
 import { IAppData } from '../services/config';
 import { Graph, friendlyError } from '../services/graph';
 import { ITeacher } from '../services/teachers';
@@ -46,6 +47,8 @@ export function PollSheet(props: IProps): React.ReactElement {
   const hasMessage = !!props.message || !!props.fileCount;
   const [withMessage, setWithMessage] = React.useState(true);
   const [phase, setPhase] = React.useState<'edit' | 'sending' | 'done'>('edit');
+  useLeaveWarning(phase === 'sending');
+  const [retrying, setRetrying] = React.useState(false);
   const [step, setStep] = React.useState('');
   const [err, setErr] = React.useState<string>();
   const [done, setDone] = React.useState<{ poll: IPoll; sent: INotifyResult }>();
@@ -123,9 +126,9 @@ export function PollSheet(props: IProps): React.ReactElement {
     phase === 'done' && done ? (
       <>
         {props.onShow && (
-          <PrimaryButton text={done.poll.to.some((x) => x.email.toLowerCase() === myEmail) ? '🗳️ 내 투표·결과 보기' : '📊 결과 보기'} onClick={() => props.onShow && props.onShow(done.poll.id)} />
+          <PrimaryButton text={done.poll.to.some((x) => x.email.toLowerCase() === myEmail) ? '🗳️ 내 투표·결과 보기' : '📊 결과 보기'} disabled={retrying} onClick={() => props.onShow && props.onShow(done.poll.id)} />
         )}
-        <DefaultButton text="닫기" onClick={props.onClose} />
+        <DefaultButton text="닫기" disabled={retrying} onClick={props.onClose} />
       </>
     ) : (
       <>
@@ -139,7 +142,7 @@ export function PollSheet(props: IProps): React.ReactElement {
     );
 
   return (
-    <Sheet title="📊 투표 만들기" onClose={close} busy={phase === 'sending'} width={620} footer={footer}>
+    <Sheet title="📊 투표 만들기" onClose={close} busy={phase === 'sending' || retrying} width={620} footer={footer}>
       {phase === 'done' && done ? (
         <>
         <MessageBar messageBarType={done.sent.fail.length ? MessageBarType.warning : MessageBarType.success} isMultiline>
@@ -153,6 +156,7 @@ export function PollSheet(props: IProps): React.ReactElement {
             audit('chat', '투표 보냄', sent.ok - done.sent.ok, done.poll.question.slice(0, 40));
             setDone({ ...done, sent });
           }}
+          onBusy={setRetrying}
         />
         </>
       ) : (

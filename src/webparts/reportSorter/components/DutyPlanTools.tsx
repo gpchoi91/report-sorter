@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { DefaultButton } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
+import { useLeaveGuard } from './useLeaveGuard';
 import { IDutyCount, IDutyKind, IDutySlot, dutyCounts, monthRange, planFromRows, schoolYearRange, shiftMonth, sk } from '../services/duty';
 import { friendlyError } from '../services/graph';
 import { buildPlanSheet, readPlanRows } from '../services/dutyBook';
@@ -252,6 +253,7 @@ export function OffDayCell(p: {
 }): React.ReactElement {
   const [edit, setEdit] = React.useState<string | undefined>();
   const [saving, setSaving] = React.useState(false);
+  useLeaveGuard(saving, 'dutyPlan');
   const save = async (note: string | undefined): Promise<void> => {
     setSaving(true);
     try {
@@ -319,6 +321,7 @@ export function KindTeachersButton(p: {
   const [open, setOpen] = React.useState(false);
   const [picked, setPicked] = React.useState<string[]>([]);
   const [busy, setBusy] = React.useState(false);
+  useLeaveGuard(busy, 'dutyPlan');
   const [msg, setMsg] = React.useState<{ ok: boolean; text: string } | undefined>();
   const [q, setQ] = React.useState('');
   // 앱 명단 + 지금 시트(명단에 없는 분도 남김)

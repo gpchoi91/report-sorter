@@ -27,7 +27,7 @@ import {
 import { XLSX_TYPE, safeFileName, saveBlob } from '../services/download';
 import { audit } from '../services/audit';
 import { useConfirm } from './Confirm';
-import { useLeaveWarning } from './useLeaveWarning';
+import { useLeaveGuard } from './useLeaveGuard';
 import { BUSY_STOP_MSG, THROTTLE_STOP, isBusyError } from '../services/sendLoop';
 import { FeatureIntro, Guide, FeatureTitle } from './Guide';
 
@@ -77,7 +77,8 @@ export function SurveyView(props: IProps): React.ReactElement {
   const [note, setNote] = React.useState('');
   const [busy, setBusy] = React.useState<string>();
   // 반별로 보내는 동안 창을 닫으면 일부 반만 가니 한 번 묻는다(M-29)
-  useLeaveWarning(!!busy);
+  // 퀴즈는 보고서 올리기 화면 안에 남아 있어 그 화면과 같은 이름으로(탭을 오가도 묻지 않음)
+  useLeaveGuard(!!busy, quiz ? 'upload' : 'sending');
   React.useEffect(() => onBusy && onBusy(!!busy), [busy]);
   const [error, setError] = React.useState<string>();
   const [log, setLog] = React.useState<{ text: string; level: Level }[]>([]);

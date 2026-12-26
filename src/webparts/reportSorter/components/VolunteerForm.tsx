@@ -33,7 +33,7 @@ import { ITellResult } from '../services/volunteerStore';
 import { VolunteerStudents } from './VolunteerStudents';
 import { CertDrop, CertMatches } from './VolunteerCertPanel';
 import { useConfirm } from './Confirm';
-import { useLeaveGuard, useStayGate } from './useLeaveGuard';
+import { useLeaveGuard } from './useLeaveGuard';
 import { IVolCtx } from './useVolunteer';
 
 /** 저장한 결과(부른 화면이 알려 준다) */
@@ -122,8 +122,7 @@ export function VolunteerForm(p: IProps): React.ReactElement {
   }, []);
   const start = React.useRef(JSON.stringify(draft));
   const dirty = JSON.stringify(draft) !== start.current || !!cert;
-  useLeaveGuard(!!busy || dirty);
-  useStayGate(base ? base.id : 'new', busy ? 'busy' : dirty ? 'dirty' : undefined);
+  useLeaveGuard(busy ? 'busy' : dirty && 'dirty', base ? base.id : 'new');
   const onBusy = p.onBusy;
   React.useEffect(() => {
     if (!onBusy || !busy) return undefined;

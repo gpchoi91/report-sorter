@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { Checkbox, DefaultButton, MessageBar, MessageBarType, PrimaryButton, ProgressIndicator, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
+import { useLeaveGuard } from './useLeaveGuard';
 
 import { friendlyError } from '../services/graph';
 
@@ -47,6 +48,7 @@ export function TrainingEditor(p: { ctx: ICtx; depts: ITrainDept[]; dept: string
   const [notify, setNotify] = React.useState(!p.orig && !(ctx.today < `${ctx.year}-03-01`));
   const [remind, setRemind] = React.useState(p.orig ? !!(p.orig.remindDates && p.orig.remindDates.length) : true);
   const [busy, setBusy] = React.useState(false);
+  useLeaveGuard(busy);
   const [step, setStep] = React.useState<{ text: string; pct?: number } | undefined>();
   const [err, setErr] = React.useState<string | undefined>();
   const [done, setDone] = React.useState<string | undefined>();

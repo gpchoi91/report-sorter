@@ -30,6 +30,7 @@ import {
 } from '../services/poll';
 import { useConfirm } from './Confirm';
 import { useLeaveWarning } from './useLeaveWarning';
+import { useStay } from './useStay';
 import { IBarMsg, barType } from './barMsg';
 import { BUSY_STOP_MSG, sendInTurn } from '../services/sendLoop';
 
@@ -69,6 +70,9 @@ export function PollView(props: IProps): React.ReactElement {
   const [filter, setFilter] = React.useState<Filter>();
   const [openId, setOpenId] = React.useState<string | undefined>(props.openId);
   const today = isoDate();
+  // 다시 알리는 중에 다른 투표·목록·새로 고침을 누르면 못 보낸 분 안내가 사라진다
+  // (여러 선생님께 보내기에 적던 글은 이 목록을 옮겨도 남는다)
+  const [stay, stayEl] = useStay(['chatBulk']);
 
   const load = React.useCallback(() => {
     setErr(undefined);
@@ -121,6 +125,7 @@ export function PollView(props: IProps): React.ReactElement {
 
   return (
     <div>
+      {stayEl}
       <div className={styles.pollTop}>
         {props.allMode ? (
           <span className={styles.muted}>모든 선생님이 만든 투표 {list.length}개{more ? '(최근 것부터)' : ''} · 결과를 보고 마감하거나 지울 수 있습니다.</span>
@@ -132,20 +137,20 @@ export function PollView(props: IProps): React.ReactElement {
                 ['mine', `내가 만든 투표${mine.length ? ` (${mine.length})` : ''}`]
               ] as [Filter, string][]
             ).map(([k, t]) => (
-              <button key={k} type="button" aria-pressed={cur === k} className={cur === k ? styles.segOn : ''} onClick={() => setFilter(k)}>
+              <button key={k} type="button" aria-pressed={cur === k} className={cur === k ? styles.segOn : ''} onClick={() => stay(() => setFilter(k))}>
                 {t}
               </button>
             ))}
           </SlideTabs>
         )}
         <span className={styles.spacer} />
-        <button type="button" className={styles.pillBtn} onClick={load}>
+        <button type="button" className={styles.pillBtn} onClick={() => stay(load)}>
           🔄 새로 고침
         </button>
       </div>
       {failed > 0 && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginBottom: 10 } }}>
-          투표 {failed}개를 읽지 못해 목록에서 뺐습니다. <Link onClick={load}>다시 시도</Link>
+          투표 {failed}개를 읽지 못해 목록에서 뺐습니다. <Link onClick={() => stay(load)}>다시 시도</Link>
         </MessageBar>
       )}
       {missing && (
@@ -170,7 +175,7 @@ export function PollView(props: IProps): React.ReactElement {
                   key={s.p.id}
                   type="button"
                   className={`${styles.courseItem} ${open && s.p.id === open.p.id ? styles.courseOn : ''}`}
-                  onClick={() => setOpenId(s.p.id)}
+                  onClick={() => stay(() => setOpenId(s.p.id))}
                 >
                   {t ? <span className={styles.circNew} aria-label="투표 전" /> : <span style={{ width: 8 }} />}
                   <span className={styles.courseMain}>
@@ -191,7 +196,7 @@ export function PollView(props: IProps): React.ReactElement {
       )}
       {more && (
         <p className={styles.muted}>
-          최근 투표 {limit}개만 보입니다. <Link onClick={() => setLimit(limit + PAGE)}>더 오래된 투표 보기</Link>
+          최근 투표 {limit}개만 보입니다. <Link onClick={() => stay(() => setLimit(limit + PAGE))}>더 오래된 투표 보기</Link>
         </p>
       )}
     </div>
@@ -220,7 +225,7 @@ function PollDetail(
     voting.current = v;
   };
   const [ask, askEl] = useConfirm();
-  useLeaveWarning(sending);
+  useLeaveWarning(sending || !!busy);
   const today = isoDate();
   const myName = shortName(data.me.displayName);
 

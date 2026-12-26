@@ -51,7 +51,8 @@ import { useSubjects } from './useSubjects';
 import { FeatureIntro, FeaturePivot, Guide, useFirstTab, FeatureTitle } from './Guide';
 import { useConfirm } from './Confirm';
 import { useLeaveWarning } from './useLeaveWarning';
-import { useStayGate } from './useLeaveGuard';
+import { useCloseGuard, useStayGate } from './useLeaveGuard';
+import { useStay } from './useStay';
 import { BlockedLink } from './BlockedLink';
 import { IBarMsg, barType } from './barMsg';
 import { BUSY_STOP_MSG, sendInTurn } from '../services/sendLoop';
@@ -118,6 +119,9 @@ interface ICtx extends IProps {
   remove: (id: string) => void;
   link: (id: string) => string | undefined;
 }
+
+/** 새 회람과, 이 화면이 채팅 보내기 안 탭일 때 그쪽에 적던 글은 여기서 옮겨도 남는다 */
+const KEEPS = ['circular', 'chatBulk'];
 
 export function CircularView(props: IProps): React.ReactElement {
   const { data, graph, config } = props;
@@ -229,6 +233,7 @@ export function CircularView(props: IProps): React.ReactElement {
           feature="circular"
           selected={tab}
           onSelect={(k) => setTab(k as Tab)}
+          keeps={KEEPS}
           suffix={{ inbox: waiting ? ` (${waiting}${more ? '+' : ''})` : '', sent: sentCount ? ` (${sentCount})` : '' }}
           headersOnly
         />
@@ -300,6 +305,7 @@ function metaLine(c: ICircular, today: string): string {
 
 function InboxTab({ ctx }: { ctx: ICtx }): React.ReactElement {
   const [busy, setBusy] = React.useState(false);
+  useLeaveWarning(busy);
   const [msg, setMsg] = React.useState<IBarMsg | undefined>();
   const detailRef = React.useRef<HTMLDivElement>(null);
   const mine = ctx.list
@@ -417,16 +423,19 @@ function SentTab({ ctx }: { ctx: ICtx }): React.ReactElement {
   const [showBody, setShowBody] = React.useState(false);
   const [manage, setManage] = React.useState(false);
   const [ask, askEl] = useConfirm();
-  useLeaveWarning(!!step);
+  useLeaveWarning(busy);
+  // 다시 알리는 중에 다른 회람을 열면 못 보낸 분 안내가 다른 회람에 붙는다
+  const [stay, stayEl] = useStay(KEEPS);
   const detailRef = React.useRef<HTMLDivElement>(null);
   const mine = ctx.list.filter((s) => s.c.byEmail === ctx.myEmail || (ctx.admin && all)).sort((a, b) => (a.c.id < b.c.id ? 1 : -1));
 
   const head = ctx.admin && (
-    <Checkbox label="모든 선생님이 보낸 회람 보기(관리자)" checked={all} onChange={(_, c) => setAll(!!c)} styles={{ root: { marginBottom: 10 } }} />
+    <Checkbox label="모든 선생님이 보낸 회람 보기(관리자)" checked={all} onChange={(_, c) => stay(() => setAll(!!c))} styles={{ root: { marginBottom: 10 } }} />
   );
   if (!mine.length)
     return (
       <div>
+        {stayEl}
         {head}
         <div className={styles.empty}>
           <div className={styles.emptyIcon}>📮</div>
@@ -638,6 +647,7 @@ function SentTab({ ctx }: { ctx: ICtx }): React.ReactElement {
   return (
     <div>
       {askEl}
+      {stayEl}
       {head}
       <div className={styles.lookupSplit}>
         <div className={styles.courseList}>
@@ -649,12 +659,14 @@ function SentTab({ ctx }: { ctx: ICtx }): React.ReactElement {
                 key={x.c.id}
                 type="button"
                 className={`${styles.courseItem} ${x.c.id === s.c.id ? styles.courseOn : ''}`}
-                onClick={() => {
-                  setMsg(undefined);
-                  setShowBody(false);
-                  ctx.setOpenId(x.c.id);
-                  scrollToDetail(detailRef);
-                }}
+                onClick={() =>
+                  stay(() => {
+                    setMsg(undefined);
+                    setShowBody(false);
+                    ctx.setOpenId(x.c.id);
+                    scrollToDetail(detailRef);
+                  })
+                }
               >
                 <span className={styles.courseMain}>
                   <b>{x.c.title}</b>
@@ -835,7 +847,7 @@ function ComposeTab({ ctx, shown, onShow }: { ctx: ICtx; /** 지금 이 탭을 �
   const subjects = useSubjects(ctx.graph, ctx.config, ctx.data, ctx.teachers);
   // 40명 넘으면 '외 N명'으로 줄이되 누르면 모두 펼친다(훅은 아래 return보다 먼저 불러야 한다)
   const [showAll, setShowAll] = React.useState(false);
-  useLeaveWarning(phase === 'sending');
+  useCloseGuard(phase === 'sending');
   useStayGate('circular', phase === 'sending' ? 'busy' : phase === 'edit' && (title.trim() || body.trim() || files.length || selected.length) ? 'dirty' : undefined);
 
   const reset = (): void => {

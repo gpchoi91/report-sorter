@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { MessageBar, MessageBarType, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
+import { useStay } from './useStay';
 import { SlideTabs } from './SlideTabs';
 import { Graph, friendlyError } from '../services/graph';
 import { IAppConfig, IAppData, IAppSettings, saveSettingsAs } from '../services/config';
@@ -77,7 +78,7 @@ import { IWpEditorHandle, WpEditor } from './WpEditor';
 import { ManagerPicker } from './ManagerPicker';
 import { Sheet } from './Sheet';
 import { copyText, useConfirm, useCopyFallback, useSaveConfirm } from './Confirm';
-import { useLeaveGuard } from './useLeaveGuard';
+import { useCloseGuard, useLeaveGuard } from './useLeaveGuard';
 import { reorder, useDragSort } from './DragSort';
 import { ChannelPicker } from './EnrollmentView';
 import { IChannelRef } from '../services/enrollment';
@@ -141,6 +142,7 @@ export function WeeklyPlanView(props: IProps): React.ReactElement {
   const [wordUrl, setWordUrl] = React.useState<string | undefined>();
   const [pdfUrl, setPdfUrl] = React.useState<string | undefined>();
   const [pdfBusy, setPdfBusy] = React.useState(false);
+  useLeaveGuard(pdfBusy, 'weekly');
   const [reload, setReload] = React.useState(0);
   const depts = React.useMemo(() => wpDepts(settings), [settings]);
   const shown = depts.filter((d) => !d.off);
@@ -255,6 +257,8 @@ export function WeeklyPlanView(props: IProps): React.ReactElement {
     if (t !== 'write') setDirtyAll(false);
     setTab(t);
   };
+  // 설정을 저장하는 중이면 끝날 때까지(작성 화면의 저장은 위 writeBusy가 막음)
+  const [stay, stayEl] = useStay(['weekly']);
   const thisMonday = mondayOfIso(isoDate());
   // 읽지 못한 부서는 '안 쓴 부서'로 보지 않는다
   const missing = entries ? missingDepts(settings, monday, entries).filter((d) => failed.indexOf(d.name) < 0) : [];
@@ -270,6 +274,7 @@ export function WeeklyPlanView(props: IProps): React.ReactElement {
   return (
     <div className={styles.wpView}>
       {opener.dialog}
+      {stayEl}
       <div className={styles.wpTop}>
         <h2 className={styles.wpTitle}>📅 주간 업무 계획</h2>
         <div className={styles.wpWeekNav}>
@@ -355,7 +360,7 @@ export function WeeklyPlanView(props: IProps): React.ReactElement {
             aria-selected={tab === t.k}
             className={tab === t.k ? styles.segOn : ''}
             disabled={writeBusy && tab !== t.k}
-            onClick={() => changeTab(t.k)}
+            onClick={() => stay(() => changeTab(t.k))}
           >
             {t.t}
           </button>
@@ -948,7 +953,9 @@ function Write(p: {
     setBusyState(b);
     p.onBusy(!!b);
   };
-  useLeaveGuard(dirtyOn || !!busy);
+  // 적던 글은 이 화면이 '저장하고 / 저장하지 않고'로 따로 묻는다
+  useCloseGuard(dirtyOn);
+  useLeaveGuard(!!busy, 'weekly');
   React.useEffect(
     () => () => {
       window.clearTimeout(sizeTimer.current);
@@ -1632,6 +1639,7 @@ function Settings(
     time: (wp.deadline && wp.deadline.time) || '16:00'
   });
   const [busy, setBusy] = React.useState(false);
+  useLeaveGuard(busy);
   const [msg, setMsg] = React.useState<{ level: WpMsgLevel; text: string } | undefined>();
   const [pick, setPick] = React.useState<IWpDept | undefined>();
   const [posterPick, setPosterPick] = React.useState(false);

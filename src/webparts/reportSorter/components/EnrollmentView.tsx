@@ -15,6 +15,7 @@ import {
   TextField
 } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
+import { useStay } from './useStay';
 import { PagedRows } from './Pager';
 import {
   DEFAULT_CONFIG,
@@ -197,7 +198,9 @@ export function EnrollmentView(props: IProps): React.ReactElement {
     }
   };
   // 기록했지만 아직 채널에 알리지 않은 학생이 있으면 창을 닫거나 새로 고칠 때 한 번 묻는다(목록은 이 창에만 있다)
-  useLeaveGuard(pending.length > 0);
+  useLeaveGuard(pending.length > 0 && 'dirty', 'enrollTop', '기록했지만 아직 채널에 알리지 않은 학생이 있습니다. 나가면 이 목록이 사라집니다(엑셀 기록은 그대로). 그래도 나갈까요?');
+  // 새로 읽어도 알릴 학생 목록은 남는다
+  const [stay, stayEl] = useStay(['enrollTop']);
 
   return (
     <div>
@@ -278,7 +281,7 @@ export function EnrollmentView(props: IProps): React.ReactElement {
       )}
       {book && (
         <>
-          <FeaturePivot feature="enrollment" selected={tab} onSelect={(k) => setTab(k as Tab)} show={{ input: manager }} icons={{ view: 'BulletedList', input: 'EditNote' }} />
+          <FeaturePivot feature="enrollment" selected={tab} onSelect={(k) => setTab(k as Tab)} keeps={['enrollTop']} show={{ input: manager }} icons={{ view: 'BulletedList', input: 'EditNote' }} />
           <div className={styles.lookupBody}>
             {tab === 'view' && (
               <StatusTab
@@ -286,7 +289,7 @@ export function EnrollmentView(props: IProps): React.ReactElement {
                 rows={hidden.length ? rows.map((r) => maskEnrollRow(r, hidden)) : rows}
                 hidden={hidden}
                 manager={manager}
-                onReload={load}
+                onReload={() => stay(load)}
                 onEdit={(r) => {
                   setEditing(r);
                   setTab('input');
@@ -346,6 +349,7 @@ export function EnrollmentView(props: IProps): React.ReactElement {
         />
       )}
       {confirmEl}
+      {stayEl}
     </div>
   );
 }
@@ -363,6 +367,7 @@ function PrivacyBox(props: { settings: IAppSettings; onSave: (p: IEnrollPrivacy)
   const [birth, setBirth] = React.useState<EnrollShow>(cur.birth);
   const [reason, setReason] = React.useState<EnrollShow>(cur.reason);
   const [busy, setBusy] = React.useState(false);
+  useLeaveGuard(busy, 'enrollTop');
   const [err, setErr] = React.useState<string | undefined>();
   const changed = birth !== cur.birth || reason !== cur.reason;
   const save = async (): Promise<void> => {
@@ -427,6 +432,7 @@ function StatusTab(props: {
   const [q, setQ] = React.useState('');
   const [neis, setNeis] = React.useState('전체');
   const [busy, setBusy] = React.useState<number | undefined>();
+  useLeaveGuard(busy !== undefined, 'enrollTop');
 
   const count = (ks: string[]): number => rows.filter((r) => ks.indexOf(r.kind) >= 0).length;
   const classes = Array.from(new Set(rows.map((r) => (parseId(r.id) ? parseId(r.id)!.cls : 0)).filter((c) => c > 0))).sort((a, b) => a - b);
@@ -676,6 +682,7 @@ function InputTab(
   };
   const [subject, setSubject] = React.useState(`학적변동 안내 (${koDate(new Date())})`);
   const [posting, setPosting] = React.useState(false);
+  useLeaveGuard(saving || checking || posting);
   /** 방금 채널에 알린 학생(채널 알림 뒤에도 1:1 알림을 보낼 수 있게) */
   const [posted, setPosted] = React.useState<IEnrollDone[]>([]);
   const [picked, setPicked] = React.useState<boolean[]>([]);
@@ -1255,6 +1262,7 @@ function EnrollChatNotify(props: IProps & { entries: IEnrollDone[]; chatSent: { 
   const [off, setOff] = React.useState<{ [k: string]: boolean }>({});
   const [extra, setExtra] = React.useState('');
   const [sending, setSending] = React.useState(false);
+  useLeaveGuard(sending);
   const [result, setResult] = React.useState<{ type: MessageBarType; text: string } | undefined>();
   const myName = shortName(data.me.displayName);
   const myMail = (data.me.mail || data.me.userPrincipalName || '').toLowerCase();
@@ -1415,6 +1423,7 @@ export function ChannelPicker(props: {
   const [channelId, setChannelId] = React.useState(props.initial ? props.initial.channelId : '');
   const [err, setErr] = React.useState<string | undefined>();
   const [saving, setSaving] = React.useState(false);
+  useLeaveGuard(saving);
 
   React.useEffect(() => {
     listMyTeams(props.graph)
@@ -1435,7 +1444,7 @@ export function ChannelPicker(props: {
   return (
     <Dialog
       hidden={false}
-      onDismiss={props.onDismiss}
+      onDismiss={() => !saving && props.onDismiss()}
       dialogContentProps={{ type: DialogType.normal, title: '알림 채널 정하기', subText: props.subText || '학적변동 알림을 올릴 Teams 팀과 채널을 고릅니다. 입력 담당 선생님이 그 팀의 구성원이어야 글을 올릴 수 있습니다.' }}
       modalProps={{ isBlocking: true, className: styles.reqDialog }}
       minWidth={360}
@@ -1480,7 +1489,7 @@ export function ChannelPicker(props: {
             }
           }}
         />
-        <DefaultButton text="취소" onClick={props.onDismiss} />
+        <DefaultButton text="취소" disabled={saving} onClick={props.onDismiss} />
       </DialogFooter>
     </Dialog>
   );

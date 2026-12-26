@@ -2,6 +2,8 @@ import * as React from 'react';
 import { Checkbox, DefaultButton, MessageBar, MessageBarType, PrimaryButton, ProgressIndicator, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import { safeUrl } from '../services/safeUrl';
 import styles from './ReportSorter.module.scss';
+import { useStay } from './useStay';
+import { useLeaveGuard } from './useLeaveGuard';
 import { PagedRows } from './Pager';
 import { friendlyError } from '../services/graph';
 import { IRoleStatus, roleStatus } from '../services/config';
@@ -89,6 +91,8 @@ export function ManageTab({ ctx }: { ctx: ICtx }): React.ReactElement {
     return (own || used || depts[0] || { id: '' }).id;
   });
   const [sel, setSel] = React.useState<string | undefined>();
+  // 확인·마감·지우기를 하는 중에 다른 연수를 열면 결과 글이 사라진다
+  const [stay, stayEl] = useStay();
   const [edit, setEdit] = React.useState<ITraining | 'new' | undefined>();
   const [view, setView] = React.useState<'list' | 'matrix'>('list');
   const [handover, setHandover] = React.useState<ITrainDept | undefined>();
@@ -125,6 +129,7 @@ export function ManageTab({ ctx }: { ctx: ICtx }): React.ReactElement {
 
   return (
     <div>
+      {stayEl}
       <div className={styles.trDeptRow}>
         <div className={styles.trChoice} role="tablist" aria-label="부서">
           {depts.map((x) => (
@@ -134,10 +139,12 @@ export function ManageTab({ ctx }: { ctx: ICtx }): React.ReactElement {
               role="tab"
               aria-selected={x.id === d.id}
               className={`${styles.trChoiceBtn} ${x.id === d.id ? styles.trChoiceOn : ''}`}
-              onClick={() => {
-                setDept(x.id);
-                setSel(undefined);
-              }}
+              onClick={() =>
+                stay(() => {
+                  setDept(x.id);
+                  setSel(undefined);
+                })
+              }
             >
               {x.name}
               {x.hidden ? ' (숨김)' : ''}
@@ -165,10 +172,10 @@ export function ManageTab({ ctx }: { ctx: ICtx }): React.ReactElement {
       )}
       <div className={styles.trToolbar}>
         <div className={`${styles.trChoice} ${styles.trViewSwitch}`} role="radiogroup" aria-label="보기">
-          <button type="button" role="radio" aria-checked={view === 'list'} className={`${styles.trChoiceBtn} ${view === 'list' ? styles.trChoiceOn : ''}`} onClick={() => setView('list')}>
+          <button type="button" role="radio" aria-checked={view === 'list'} className={`${styles.trChoiceBtn} ${view === 'list' ? styles.trChoiceOn : ''}`} onClick={() => stay(() => setView('list'))}>
             📋 연수별
           </button>
-          <button type="button" role="radio" aria-checked={view === 'matrix'} className={`${styles.trChoiceBtn} ${view === 'matrix' ? styles.trChoiceOn : ''}`} onClick={() => setView('matrix')}>
+          <button type="button" role="radio" aria-checked={view === 'matrix'} className={`${styles.trChoiceBtn} ${view === 'matrix' ? styles.trChoiceOn : ''}`} onClick={() => stay(() => setView('matrix'))}>
             📊 선생님×연수 현황표
           </button>
         </div>
@@ -193,7 +200,7 @@ export function ManageTab({ ctx }: { ctx: ICtx }): React.ReactElement {
               const c = countOf[s.t.id] || counts(ctx, s);
               const over = !s.t.closed && isOverdue(s.t, ctx.today);
               return (
-                <button key={s.t.id} type="button" className={`${styles.courseItem} ${cur && cur.t.id === s.t.id ? styles.courseOn : ''}`} onClick={() => setSel(s.t.id)}>
+                <button key={s.t.id} type="button" className={`${styles.courseItem} ${cur && cur.t.id === s.t.id ? styles.courseOn : ''}`} onClick={() => stay(() => setSel(s.t.id))}>
                   <span className={styles.courseMain}>
                     <b>
                       {s.t.no}. {s.t.title}
@@ -322,6 +329,7 @@ function TrainingDetail({ ctx, s, onEdit, onRemoved }: { ctx: ICtx; s: ITrainSta
   const t = s.t;
   const [only, setOnly] = React.useState<'all' | 'todo' | 'check'>('all');
   const [busy, setBusy] = React.useState(false);
+  useLeaveGuard(busy);
   const [step, setStep] = React.useState<{ text: string; pct?: number } | undefined>();
   const [msg, setMsg] = React.useState<{ ok: boolean; text: string } | undefined>();
   const [chat, setChat] = React.useState<'notice' | 'remind' | undefined>();
@@ -804,6 +812,7 @@ function ChatSheet(p: { ctx: ICtx; s: ITrainState; kind: 'notice' | 'remind'; ro
   React.useEffect(() => setPicked(rows.map((r) => r.email)), [scope]);
   const [note, setNote] = React.useState('');
   const [busy, setBusy] = React.useState(false);
+  useLeaveGuard(busy);
   const [step, setStep] = React.useState<{ text: string; pct?: number } | undefined>();
   const [result, setResult] = React.useState<{ ok: number; failed: IRow[] } | undefined>();
   const [ask, askEl] = useConfirm();

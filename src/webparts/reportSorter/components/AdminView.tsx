@@ -15,6 +15,8 @@ import {
   TextField
 } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
+import { useStay } from './useStay';
+import { useLeaveGuard } from './useLeaveGuard';
 import { reorder, useDragSort } from './DragSort';
 import {
   DEFAULT_CONFIG,
@@ -230,6 +232,7 @@ function OldRunnerBar(props: IProps & { go: () => void; tab: string }): React.Re
 export function AdminView(props: IProps): React.ReactElement {
   const firstTab = useFirstTab('admin') as Tab;
   const [tab, setTab] = React.useState<Tab>(firstTab);
+  const [stay, stayEl] = useStay();
   /** 체크리스트 '바로 가기'로 열 새 학년도·학생 자료 갈래(탭을 직접 누르면 처음 갈래) */
   const [nyPart, setNyPart] = React.useState<string | undefined>();
   // 이메일 없이 이름만 적힌 관리자 항목은 동명이인 권한 상승을 막으려고 적용하지 않는다
@@ -253,7 +256,8 @@ export function AdminView(props: IProps): React.ReactElement {
         </MessageBar>
       )}
       {/* 실행기 탭에는 같은 글의 막대가 따로 있어 맨 위 막대는 숨긴다 */}
-      {tab !== 'runnerTasks' && <OldRunnerBar {...props} tab={tab} go={() => setTab('runnerTasks')} />}
+      {tab !== 'runnerTasks' && <OldRunnerBar {...props} tab={tab} go={() => stay(() => setTab('runnerTasks'))} />}
+      {stayEl}
       <LegacyFileBar graph={props.graph} data={props.data} config={props.config} />
       <FeaturePivot
         feature="admin"
@@ -289,11 +293,13 @@ export function AdminView(props: IProps): React.ReactElement {
             parts={NEW_YEAR_PARTS}
             canOpen={props.canOpen}
             onOpenFeature={props.onOpenFeature}
-            onGo={(t, part) => {
-              setNyPart(t === 'newYear' ? part : undefined);
-              setTab((t === 'mailRunner' ? 'runnerTasks' : t) as Tab);
-              if (typeof window !== 'undefined' && window.scrollTo) window.scrollTo(0, 0);
-            }}
+            onGo={(t, part) =>
+              stay(() => {
+                setNyPart(t === 'newYear' ? part : undefined);
+                setTab((t === 'mailRunner' ? 'runnerTasks' : t) as Tab);
+                if (typeof window !== 'undefined' && window.scrollTo) window.scrollTo(0, 0);
+              })
+            }
           />
         )}
         {tab === 'newYear' && <NewYearArea {...props} initialPart={nyPart} />}
@@ -311,6 +317,7 @@ export function AdminView(props: IProps): React.ReactElement {
 /** 설정 저장. save는 저장됐는지를 돌려준다(실패하면 적던 칸을 비우거나 됐다고 알리지 않게) */
 function useSaver(props: IProps): [(next: IAppSettings, key: string, what: string) => Promise<boolean>, { busy: boolean; msg?: { ok: boolean; text: string } }] {
   const [state, setState] = React.useState<{ busy: boolean; msg?: { ok: boolean; text: string } }>({ busy: false });
+  useLeaveGuard(state.busy);
   const save = async (next: IAppSettings, key: string, what: string): Promise<boolean> => {
     setState({ busy: true });
     try {
@@ -1970,8 +1977,11 @@ function NewYearArea(props: IProps & { initialPart?: string }): React.ReactEleme
   const [part, setPart] = React.useState<NyPart>(props.initialPart && NEW_YEAR_PARTS.indexOf(props.initialPart) >= 0 ? (props.initialPart as NyPart) : 'year');
   /** 학기 중 다시 올리기에서 '명단·수업·시간표 바꾸기'로 넘어온 학년도(1.73.0) */
   const [mid, setMid] = React.useState<number | undefined>();
+  // 바꾸거나 만드는 중에 갈래를 옮기면 화면이 사라져 결과를 볼 수 없다(R2F-3)
+  const [stay, stayEl] = useStay();
   return (
     <>
+      {stayEl}
       <div style={{ marginBottom: 10 }}>
         <Segment
           items={[
@@ -1982,8 +1992,11 @@ function NewYearArea(props: IProps & { initialPart?: string }): React.ReactEleme
           ]}
           value={part}
           onChange={(k) => {
-            setMid(undefined);
-            setPart(k as NyPart);
+            if (k === part) return;
+            stay(() => {
+              setMid(undefined);
+              setPart(k as NyPart);
+            });
           }}
         />
       </div>
@@ -2013,10 +2026,12 @@ function NewYearArea(props: IProps & { initialPart?: string }): React.ReactEleme
           graph={props.graph}
           config={props.config}
           onSettings={props.onSettings}
-          onGoSwap={(y) => {
-            setMid(y);
-            setPart('year');
-          }}
+          onGoSwap={(y) =>
+            stay(() => {
+              setMid(y);
+              setPart('year');
+            })
+          }
         />
       )}
     </>
@@ -2024,4 +2039,4 @@ function NewYearArea(props: IProps & { initialPart?: string }): React.ReactEleme
 }
 
 /** 동작 시험용: 탭을 가짜 props로 그려 본다(R12C-13. 화면에는 쓰지 않음) */
-export const AdminViewParts = { AutoTab, LogTab, FeaturesTab, NeisBox, SchoolCalBox };
+export const AdminViewParts = { AutoTab, LogTab, FeaturesTab, NeisBox, SchoolCalBox, NewYearArea };

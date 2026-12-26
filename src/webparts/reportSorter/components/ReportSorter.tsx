@@ -52,7 +52,7 @@ import { useConfirm, useSaveConfirm } from './Confirm';
 import { ViewBoundary } from './ViewBoundary';
 import { VolunteerView } from './VolunteerView';
 import { VolunteerBox } from './VolunteerBox';
-import { askStay } from './useLeaveGuard';
+import { askStay, stayWhy } from './useLeaveGuard';
 import { dialogFooterStyles } from './dialogStyles';
 import { appVersionLabel } from '../services/version';
 
@@ -562,6 +562,9 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
 
   /** 위쪽 단추(처음 화면·부서 공간)로 나가도 되는지: 저장하지 않은 것·보내는 중이면 먼저 묻는다 */
   const leaveOk = async (): Promise<boolean> => {
+    // 저장하거나 보내는 중이면 다른 것보다 먼저 기다리게 한다(10분 넘게 안 끝난 일은 그래도 나갈 수 있음)
+    const stuck = stayWhy() === 'busy';
+    if (stuck && !(await askStay(askLeave))) return false;
     if (weeklyDirty.current) {
       const c = await askSaveLeave('주간 업무 계획에 저장하지 않은 내용이 있습니다. 처음 화면으로 나갈까요?', '나가기');
       if (c === 'cancel' || (c === 'save' && !(weeklySave.current && (await weeklySave.current())))) return false;
@@ -569,8 +572,18 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
     clearWeeklyDirty();
     if (deptDirty.current && !(await askLeave('부서 관리에서 저장하지 않은 변경이 있습니다. 저장하지 않고 나갈까요?', '나가기'))) return false;
     clearDeptDirty();
-    // 봉사활동에 적던 내용(보내는 중이면 끝날 때까지 기다리게)
-    return askStay(askLeave);
+    // 다른 화면에 적던 내용. 주간 계획·부서 관리는 위에서 물었다(막 저장한 것을 한 번 더 묻지 않게)
+    return stuck || askStay(askLeave, undefined, ['weekly', 'dept']);
+  };
+  /** 화면 안의 단추로 다른 기능을 열 때(관리·부서 공간)도 똑같이 묻고 옮긴다 */
+  const leaveTo = (pick: Role, after?: () => void): void => {
+    leaveOk()
+      .then((ok) => {
+        if (!ok) return;
+        choose(pick);
+        if (after) after();
+      })
+      .catch(() => undefined);
   };
   const goHome = async (): Promise<void> => {
     if (await leaveOk()) choose(undefined);
@@ -906,8 +919,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
               onOpenFeature={(key) => {
                 if (!canUse(key)) return;
                 const from = dept.id;
-                choose(key as Role);
-                setBackDept(from);
+                leaveTo(key as Role, () => setBackDept(from));
               }}
             />
           </ViewBoundary>
@@ -1342,11 +1354,11 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
             tileDefaults={TILE_DEFAULTS}
             nameDefaults={FEATURE_TITLES}
             defaultOrder={FEATURES.filter((f) => f.key !== 'admin' && !isSub(f.key) && !notYetLive(f.key)).map((f) => f.key)}
-            onOpen={(key) => (adminCanOpen(key) || (isSub(key) && subState(key).state === 'open')) && choose(key as Role)}
+            onOpen={(key) => (adminCanOpen(key) || (isSub(key) && subState(key).state === 'open')) && leaveTo(key as Role)}
             canOpen={canUse}
-            onOpenFeature={(key) => (isSub(key) ? subState(key).state === 'open' : canUse(key)) && choose(key as Role)}
+            onOpenFeature={(key) => (isSub(key) ? subState(key).state === 'open' : canUse(key)) && leaveTo(key as Role)}
             onSettings={(settings) => setData((d) => (d ? { ...d, settings } : d))}
-            onOpenDept={(id) => choose(`dept:${id}` as Role)}
+            onOpenDept={(id) => leaveTo(`dept:${id}` as Role)}
           />
         )}
         {data && feature && role === 'upload' && (

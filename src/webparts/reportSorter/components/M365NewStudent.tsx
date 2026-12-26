@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { Checkbox, ChoiceGroup, DefaultButton, MessageBar, MessageBarType, PrimaryButton, ProgressIndicator, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
+import { useLeaveGuard } from './useLeaveGuard';
 import { DetailText } from './ViewBoundary';
 import { friendlyError } from '../services/graph';
 import { audit } from '../services/audit';
@@ -141,6 +142,7 @@ export function NewStudentBox(p: ITabProps): React.ReactElement {
   const [force, setForce] = React.useState(true);
   const [ask, setAsk] = React.useState(false);
   const [busy, setBusy] = React.useState<string | undefined>();
+  useLeaveGuard(!!busy);
   const [progress, setProgress] = React.useState<{ done: number; total: number } | undefined>();
   const [note, setNote] = React.useState<string | undefined>();
   const [clubNote, setClubNote] = React.useState<{ ok: boolean; warn?: boolean; text: string } | undefined>();

@@ -329,7 +329,7 @@ export function AdminAcademic(props: IProps): React.ReactElement {
   // ---- 넣기
   const [run, setRun] = React.useState<{ done: number; total: number; label: string } | undefined>();
   const stopRef = React.useRef(false);
-  useLeaveGuard(!!run);
+  useLeaveGuard(!!run || logFixBusy || findBusy);
 
   const pickedRows = plan ? plan.rows.filter((r) => picked[r.key]) : [];
 

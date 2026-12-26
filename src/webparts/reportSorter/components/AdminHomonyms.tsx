@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { DefaultButton, MessageBar, MessageBarType, Spinner, SpinnerSize } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
+import { useLeaveGuard } from './useLeaveGuard';
 import { IAppConfig, IAppData, IAppSettings, IPerson, SETTINGS_FILE, classChangeManagers, saveSettingsAs } from '../services/config';
 import { readJson } from '../services/store';
 import { Graph, friendlyError } from '../services/graph';
@@ -37,6 +38,7 @@ export function HomonymsTab(props: IProps): React.ReactElement {
   const [found, setFound] = React.useState<IFound | undefined>();
   const [pick, setPick] = React.useState<string | undefined>();
   const [busy, setBusy] = React.useState(false);
+  useLeaveGuard(busy);
   const [msg, setMsg] = React.useState<{ ok: boolean; text: string } | undefined>();
   const [ask, confirmEl] = useConfirm();
   // 학교 계정 목록(처음 화면이 앱 시작 때 읽은 것): 같은 기본 이름 계정 수·떠난 분 연결 찾기

@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { Checkbox, ChoiceGroup, DefaultButton, Dropdown, MessageBar, MessageBarType, PrimaryButton, ProgressIndicator, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
+import { useLeaveGuard } from './useLeaveGuard';
 import { friendlyError, silentScopes } from '../services/graph';
 import { CENTER_READ_SCOPES } from '../services/graphRunner';
 import { audit } from '../services/audit';
@@ -163,6 +164,7 @@ function NewStaffBox(p: ITabProps): React.ReactElement {
   const [force, setForce] = React.useState(true);
   const [ask, setAsk] = React.useState(false);
   const [busy, setBusy] = React.useState<string | undefined>();
+  useLeaveGuard(!!busy);
   const [progress, setProgress] = React.useState<{ done: number; total: number } | undefined>();
   const [note, setNote] = React.useState<string | undefined>();
   const [result, setResult] = React.useState<ICApplyResult | undefined>();
@@ -469,6 +471,7 @@ export function NewGroupTab(p: ITabProps): React.ReactElement {
   const [members, setMembers] = React.useState<ICUser[]>([]);
   const [ask, setAsk] = React.useState(false);
   const [busy, setBusy] = React.useState<string | undefined>();
+  useLeaveGuard(!!busy);
   const [note, setNote] = React.useState<string | undefined>();
   const [result, setResult] = React.useState<ICApplyResult | undefined>();
   const lock = React.useRef(false);
@@ -670,6 +673,7 @@ export function CenterLog(p: ITabProps & { runs?: ICRun[]; runsErr?: string; tam
   const [ask, setAsk] = React.useState<ICRun | undefined>();
   const [delCreated, setDelCreated] = React.useState(false);
   const [busy, setBusy] = React.useState<string | undefined>();
+  useLeaveGuard(!!busy);
   const [msg, setMsg] = React.useState<{ ok: boolean; text: string } | undefined>();
   const lock = React.useRef(false);
   React.useEffect(() => p.onBusy(!!busy), [busy]);

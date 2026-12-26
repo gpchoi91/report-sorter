@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { Checkbox, DefaultButton, Dialog, DialogFooter, DialogType, Dropdown, Link, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
+import { useLeaveGuard } from './useLeaveGuard';
 import {
   FILE_LABEL,
   IAppConfig,
@@ -189,6 +190,8 @@ export function NewYearTab(props: IProps): React.ReactElement {
   const [target, setTarget] = React.useState<ITarget | undefined>();
   const [targetErr, setTargetErr] = React.useState<string | undefined>();
   const [busy, setBusy] = React.useState<string | undefined>();
+  // 바꾸는 중에 화면을 옮기면 반별 학생 상세가 저장되지 않고 결과도 볼 수 없다
+  useLeaveGuard(!!busy);
   const [readErr, setReadErr] = React.useState<string[]>([]);
   const [resetSubjects, setResetSubjects] = React.useState(false);
   const [showAllHr, setShowAllHr] = React.useState(false);

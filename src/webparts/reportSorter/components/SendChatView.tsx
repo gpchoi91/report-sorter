@@ -41,7 +41,8 @@ import { INotifyResult, MeetingSheet } from './MeetingSheet';
 import { PollSheet } from './PollSheet';
 import { PollView } from './PollView';
 import { IChatImage, prepareImage } from '../services/chatImage';
-import { askStay, stayWhy, useStayGate } from './useLeaveGuard';
+import { useCloseGuard, useStayGate } from './useLeaveGuard';
+import { useStay } from './useStay';
 
 interface IProps {
   data: IAppData;
@@ -90,6 +91,9 @@ function fmtSize(n: number): string {
   return n < 1024 * 1024 ? `${Math.max(1, Math.round(n / 1024))}KB` : `${(n / 1024 / 1024).toFixed(1)}MB`;
 }
 
+/** 이 화면이 들고 있어 탭을 오가도 남는 것(여러 선생님께 보내기) */
+const KEEPS = ['chatBulk'];
+
 export function SendChatView(props: IProps): React.ReactElement {
   const { data, graph } = props;
   const myId = data.me.id;
@@ -113,16 +117,7 @@ export function SendChatView(props: IProps): React.ReactElement {
   const [status, setStatus] = React.useState<{ [id: string]: Status }>({});
   const [phase, setPhase] = React.useState<'edit' | 'sending' | 'done'>('edit');
   // 보내는 동안 창을 닫으려 하면 한 번 묻는다(일부 선생님께만 가는 일 방지)
-  React.useEffect(() => {
-    if (phase !== 'sending') return undefined;
-    const warn = (e: BeforeUnloadEvent): string => {
-      e.preventDefault();
-      e.returnValue = '';
-      return '';
-    };
-    window.addEventListener('beforeunload', warn);
-    return () => window.removeEventListener('beforeunload', warn);
-  }, [phase]);
+  useCloseGuard(phase === 'sending');
   // 앱의 다른 화면으로 옮길 때 묻기(이 화면 안의 탭은 오가도 남는다)
   useStayGate('chatBulk', phase === 'sending' ? 'busy' : phase === 'edit' && (html || files.length || images.length) ? 'dirty' : undefined);
   const [stepText, setStepText] = React.useState('');
@@ -171,23 +166,16 @@ export function SendChatView(props: IProps): React.ReactElement {
   }, [graph, data.me, props.config.teacherGroupMail, data.settings.teacherSource]);
   React.useEffect(load, [load]);
 
-  /** 회람 쓰기·1:1 대화는 탭을 떠나면 적던 것이 사라지므로 먼저 묻는다(보내는 중이면 기다리게) */
-  const leaveMode = async (go: () => void): Promise<void> => {
-    // 투표처럼 여러 분께 보내는 중('sending')이면 결과를 볼 수 있게 기다린다
-    const why = stayWhy('sending') || stayWhy(mode);
-    if (!why) go();
-    else if (why === 'busy') await ask('보내는 중입니다. 다 보낼 때까지 잠시 기다려 주세요.', '확인', { cancelText: '닫기' });
-    else if (await askStay(ask, mode)) go();
-  };
+  // 회람·투표·1:1 대화는 탭을 떠나면 적던 것이나 보낸 결과가 사라지므로 먼저 묻는다(탭 줄이 물음, 여러 선생님께 보내기는 남음)
+  const [stay, stayEl] = useStay(KEEPS);
 
   // 회람 확인 탭은 선생님 목록 읽기와 따로(회람 화면이 스스로 읽음)
   const tabs = (
     <FeaturePivot
       feature="chat"
       selected={mode}
-      onSelect={(k) => {
-        if (k !== mode) leaveMode(() => setMode(k as Mode)).catch(() => undefined);
-      }}
+      onSelect={(k) => setMode(k as Mode)}
+      keeps={KEEPS}
       show={show}
       icons={{ bulk: 'Group', direct: 'Chat', circular: 'Megaphone', poll: 'PollResults' }}
       headersOnly
@@ -208,7 +196,6 @@ export function SendChatView(props: IProps): React.ReactElement {
             <CircularView data={data} graph={graph} config={props.config} appName={props.appName || ''} appLink={props.appLink} openId={circOpen.current} embedded />
           </>
         )}
-        {confirmEl}
       </div>
     );
 
@@ -512,8 +499,8 @@ export function SendChatView(props: IProps): React.ReactElement {
         <FeatureIntro feature="chat" />
         {tabs}
         <Guide id="chatDirect" />
-        <DirectChatView graph={graph} data={data} config={props.config} appLink={props.appLink} teachers={teachers} onOpenPoll={(id) => leaveMode(() => showPoll(id)).catch(() => undefined)} />
-        {confirmEl}
+        <DirectChatView graph={graph} data={data} config={props.config} appLink={props.appLink} teachers={teachers} onOpenPoll={(id) => stay(() => showPoll(id))} />
+        {stayEl}
       </div>
     );
 
