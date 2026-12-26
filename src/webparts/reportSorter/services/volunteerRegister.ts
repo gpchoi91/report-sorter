@@ -1,5 +1,5 @@
 import { loadJSZip } from './zip';
-import { ISealImage, SEAL_FILE, SEAL_IN_CELL, base64Bytes, putPic, sealManifest, sealPic } from './hwpxSeal';
+import { ISealImage, SEAL_FILE, base64Bytes, sealAnchors, sealCell, sealManifest } from './hwpxSeal';
 import { IRosterName, IVol, clsOf, endOf, hoursOf, numOf, okHours, sameVolStudent, uniq } from './volunteer';
 
 /**
@@ -179,7 +179,7 @@ export function fillRegisterXml(form: string, o: IRegInput): { xml: string; page
         if (row === 21) {
           const text = `지도교사 서명 :    ${o.teacher}   (인)`;
           const done = cell(tc, [text]);
-          return o.seal ? putPic(done, sealPic(o.seal, { text, size: 1000, align: 'RIGHT', n, max: SEAL_IN_CELL })) : done;
+          return o.seal ? sealCell(done, o.seal, { text, size: 1000, gap: 1.6, align: 'RIGHT', n }) : done;
         }
         return tc;
       });
@@ -322,9 +322,8 @@ export function fillClassXml(form: string, o: IRegInput): string {
   const count = 7 + out.length;
   const foot = trs[7].replace(CELL, (tc) => {
     const text = signLine(o.teacher, cellWidth(tc));
-    let t = colOf(tc) === 5 ? setCell(tc, [text]) : tc;
-    if (o.seal && colOf(tc) === 5) t = putPic(t, sealPic(o.seal, { text, size: 1000, align: 'CENTER', max: SEAL_IN_CELL }));
-    return sizeCell(t, count - 1, 1, heightOf(trs[7]));
+    const t = sizeCell(colOf(tc) === 5 ? setCell(tc, [text]) : tc, count - 1, 1, heightOf(trs[7]));
+    return o.seal && colOf(tc) === 5 ? sealCell(t, o.seal, { text, size: 1000, gap: 1, align: 'CENTER' }) : t;
   });
   sum += heightOf(trs[7]);
   const a = src.indexOf('<hp:tr>');
@@ -345,6 +344,7 @@ export async function fillRegister(o: IRegInput, kind: RegForm = 'page'): Promis
   const form = await JSZip.loadAsync(base64, { base64: true });
   const section = await form.file('Contents/section0.xml')!.async('string');
   const r: { xml: string; pages?: number } = kind === 'class' ? { xml: fillClassXml(section, o) } : fillRegisterXml(section, o);
+  const filled = sealAnchors(await form.file('Contents/header.xml')!.async('string'), r.xml);
   const out = new JSZip();
   const title = `${o.year}학년도 학생 봉사활동 기록표(관리대장)`;
   const names = Object.keys(form.files).filter((f) => !form.files[f].dir);
@@ -352,7 +352,8 @@ export async function fillRegister(o: IRegInput, kind: RegForm = 'page'): Promis
   names.sort((a, b) => (a === 'mimetype' ? -1 : b === 'mimetype' ? 1 : 0));
   for (const f of names) {
     let body: string | Uint8Array = await form.files[f].async('uint8array');
-    if (f === 'Contents/section0.xml') body = r.xml;
+    if (f === 'Contents/section0.xml') body = filled.xml;
+    else if (f === 'Contents/header.xml') body = filled.header;
     else if (f === 'Preview/PrvText.txt') body = title;
     else if (f === 'Contents/content.hpf') {
       const hpf = (await form.files[f].async('string')).replace(/\d{4}학년도/g, `${o.year}학년도`);
