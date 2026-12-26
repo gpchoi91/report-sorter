@@ -125,7 +125,7 @@ it('R4C-1 오류·개선 요청: 모두 간 뒤 같은 글을 새로 보내면 �
   await again('특별실 예약');
   expect(got).toEqual(['a 특별실 예약', 'b 특별실 예약']);
   await click(/^닫기$/);
-  got.length = 0;
+  got.splice(0);
   fail.push(403);
   await again('자리 배치');
   expect(got).toEqual(['a 자리 배치']);
@@ -138,8 +138,8 @@ describe('R4B-4 시험 감독 알림', () => {
   const fail: number[] = [];
   const got: string[] = [];
   const open = async (people: string[]): Promise<void> => {
-    got.length = 0;
-    fail.length = 0;
+    got.splice(0);
+    fail.splice(0);
     jest.spyOn(teachersSvc, 'loadTeacherList').mockResolvedValue([T('a', '가람'), T('b', '나루')]);
     jest.spyOn(excelSplit, 'loadWorkbook').mockResolvedValue({ worksheets: [{ name: '배정' }, { name: '넘버' }] } as any);
     jest.spyOn(excelSplit, 'sheetToRows').mockReturnValue([]);
