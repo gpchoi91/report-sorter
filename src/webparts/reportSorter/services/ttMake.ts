@@ -2,7 +2,7 @@ import { DAYS, ISchedule, dayCount, parseClassName, parseClassSlot, parseTeacher
 import { findSameName, homonymBases } from './names';
 
 /**
- * 시간표 짜기(관리자만, 사용자 요청 2026-12-25): 선생님별 시수와 조건으로 새 학기 시간표 초안을 만든다.
+ * 시간표 짜기(관리자와 담당자만, 사용자 요청 2026-12-25): 선생님별 시수와 조건으로 새 학기 시간표 초안을 만든다.
  * 이 파일은 자료 모양과 계산만(화면·저장·풀이는 따로). 지금 쓰는 시간표(선생님 통합 자료)는 읽기만 하고 바꾸지 않는다.
  */
 

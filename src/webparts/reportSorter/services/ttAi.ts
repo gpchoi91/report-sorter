@@ -324,12 +324,18 @@ function headFor(all: ITtRow[], from: ITtRow, head: ITtRow[]): ITtRow[] {
   }
   return head.concat(more.sort((a, b) => a.n - b.n));
 }
-/** 표가 바뀌는 줄(성명·교사 칸이 있는 머리글) */
-const isHead = (r: ITtRow): boolean => r.cells.length > 1 && r.cells.some((q) => /^(성명|이름|교사|교사명|교사성명|담당교사|선생님)$/.test(q.text.replace(/\s/g, '')));
-/** 머리글 줄과 그 위의 제목(한 칸짜리 두 줄까지), 아래 두 줄 */
+/** 표가 바뀌는 줄(이름 칸이 있는 머리글). '교사', '담당'은 직위 열이나 다른 표에도 흔해 과목·반 같은 머리글이 함께 있을 때만 */
+const isHead = (r: ITtRow): boolean => {
+  const w = r.cells.map((q) => q.text.replace(/\s/g, ''));
+  if (w.length < 2) return false;
+  if (w.some((x) => /^(성명|이름|교사명|교사성명|담당교사)$/.test(x))) return true;
+  return w.some((x) => /^(교사|선생님|담당|담당자)$/.test(x)) && (w.some((x) => /^(교과|과목|과목명|담당과목|학년|반|담당반|시수|계|합계)$/.test(x)) || w.filter((x) => /^[1-3]학년/.test(x)).length > 1);
+};
+/** 머리글 줄과 그 위의 제목·학년 줄(두 줄까지), 아래 두 줄. 성명 칸을 두 줄로 합치면 머리글도 두 줄이다 */
 const headAt = (rows: ITtRow[], at: number): ITtRow[] => {
   let a = at;
-  while (a > 0 && at - a < 2 && rows[a - 1].cells.length === 1) a--;
+  while (a > 0 && isHead(rows[a - 1])) a--;
+  for (let k = 0; a > 0 && k < 2 && (rows[a - 1].cells.length === 1 || rows[a - 1].cells.some((q) => /^[1-3]\s*학년/.test(q.text))); k++) a--;
   return rows.slice(a, at + 3);
 };
 const headOf = (rows: ITtRow[]): ITtRow[] => {

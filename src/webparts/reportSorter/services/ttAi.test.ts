@@ -202,6 +202,21 @@ describe('적은 말 → 조건', () => {
       expect(head.filter((t) => /^[123]학년$/.test(t))).toEqual([grade]);
     });
   });
+  it('성명 칸을 두 줄로 합쳤거나, 직위 열에 교사가 있거나, 담당만 적은 표도 머리글을 바로 붙인다', () => {
+    const make = (top: string[][], body: (i: number) => string[], n: number): ITtSheet => sheet(top.concat(Array.from({ length: n }, (_, i) => body(i))));
+    const heads = (s: ITtSheet): string[] => partsOf([s]).slice(1).map((x) => x.head.map((r) => r.cells.map((c) => c.text).join(' ')).join('/'));
+    const nm = (i: number): string => `가나${String.fromCharCode(0xac00 + i * 28)}`;
+    const a = heads(make([['2027 시수표'], ['성명', '1학년', '1학년', '2학년', '계'], ['성명', '국어(4)', '영어(4)', '문학(3)', '계']], (i) => [nm(i), '1,2,3,4,5,6,7,8,9,10', '1,2,3,4,5', '4,5,6,7,8', '18'], 130));
+    expect(a.length).toBeGreaterThan(0);
+    a.forEach((x) => expect(x).toContain('2027 시수표/성명 1학년 1학년 2학년 계/성명 국어(4)'));
+    const b = heads(make([['번호', '직위', '성명', '과목', '학년', '반', '시수']], (i) => [`${i + 1}`, i % 9 ? '교사' : '부장', nm(i), '과목이름이긴것', '1', '1,2,3,4,5,6', '3'], 160));
+    expect(b.length).toBeGreaterThan(0);
+    b.forEach((x) => expect(x).toContain('번호 직위 성명'));
+    const c = [1, 2, 3].reduce((l: string[][], g) => l.concat([[`${g}학년`], ['과목', '담당', '반', '시수']], Array.from({ length: 60 }, (_, i) => ['과목이름이조금긴것', nm(i), '1,2,3,4,5,6,7,8', '2'])), []);
+    const last = heads(sheet(c)).pop()!;
+    expect(last).toContain('3학년/과목 담당');
+    expect(last).not.toContain('1학년');
+  });
   it('순서가 달라도, 시각이나 모르는 줄이 섞여도 말없이 틀리지 않는다', () => {
     const a = put(d, '못함|구단비|수 1|x', '나옴|구단비|월·수 종일|x').no['구단비'];
     expect(a.indexOf('2-1') >= 0).toBe(true);
