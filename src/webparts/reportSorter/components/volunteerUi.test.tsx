@@ -549,6 +549,28 @@ describe('우리 반 › 봉사활동', () => {
     expect(text()).toContain('우리 반 모두 체크');
   });
 
+  it("저장해 둔 우리 반 활동의 '고치기·확인서 올리기'에 확인서 올리는 칸이 있고, 올리면 빈칸이 채워진다(R4E-1)", async () => {
+    const g = new FakeGraph();
+    g.seed(CLS('1-1'), { acts: [vol({ id: 'a1', name: '교실 가꾸기', own: '1-1', by: { name: '담일', email: 't1@school.kr' }, from: '', to: '', hours: undefined, what: '', students: [{ id: '10101', name: '한가온' }] })], put: {}, notes: [] });
+    const rows = [[{ c: 0, text: '활동 일시' }, { c: 1, text: `${Y}. 5. 2. ~ ${Y}. 5. 3. 총 4시간` }]];
+    setCertReaders(async () => ({ readPdf: async () => ({ pages: [{ rows }], ocr: false }) }) as never);
+    await show(<MyClassVolunteer ctx={ctxOf(g)} />);
+    await until(() => text().indexOf('이어서 적기') >= 0, '적는 중 활동');
+    await click('이어서 적기');
+    await click('고치기·확인서 올리기');
+    expect(text()).toContain('확인서를 여기로');
+    const f = new File([new Uint8Array([1])], '확인서.pdf', { type: 'application/pdf' });
+    (f as unknown as { arrayBuffer: () => Promise<ArrayBuffer> }).arrayBuffer = async () => new Uint8Array([1]).buffer;
+    const input = all('input[type=file]')[0] as HTMLInputElement;
+    Object.defineProperty(input, 'files', { value: [f] });
+    await act(async () => {
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    const val = (label: string): string => (all('label').filter((x) => (x.textContent || '').indexOf(label) === 0)[0].querySelector('input') as HTMLInputElement).value;
+    await until(() => val('종료일자') === `${Y}-05-03`, '채움');
+    expect(val('시작일자')).toBe(`${Y}-05-02`);
+  });
+
   it('학생 한 명 봉사(이미 넣음)와 학생별 표, 관리대장 창', async () => {
     const g = new FakeGraph();
     g.seed(SCHOOL, { vols: [vol(fixed), vol({ id: 'v2', name: '도서관', hours: undefined })] });

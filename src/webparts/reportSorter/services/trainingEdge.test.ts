@@ -784,6 +784,29 @@ describe('저장소: 제목 바꾸기', () => {
     expect(statusOf((await store.reload(nt)) as ITrainState, 'a@x.kr')).toBe('ok');
   });
 
+  it('T69-1 담당자가 제목을 바꿔도 관리자가 확인한 담당자 본인 연수증이 제출로 떨어지지 않는다(R4D-3)', async () => {
+    const { g, store, t, folder } = await two();
+    store.reviewers = () => ['boss@x.kr', ME.email];
+    // 확인 파일은 관리자가 썼고, 지금 고치는 분은 담당자 본인(ME)
+    const item = g.item.bind(g);
+    const by: { [p: string]: string } = {};
+    g.item = (p, isFolder) => ({ ...item(p, isFolder), lastModifiedBy: { user: { email: by[p] || ME.email } } }) as never;
+    Object.keys(g.files).forEach((p) => /확인 /.test(p) && (by[p] = 'boss@x.kr'));
+    const put = g.put.bind(g);
+    g.put = (p, data) => {
+      delete by[p];
+      return put(p, data);
+    };
+    expect(statusOf((await store.reload(t)) as ITrainState, ME.email)).toBe('ok');
+    const nt = { ...t, title: '새 연수' };
+    await store.renameCerts(nt, t.title, 'A@x.kr');
+    const s = (await store.reload(nt)) as ITrainState;
+    expect(statusOf(s, ME.email)).toBe('ok');
+    expect(s.untrustedReviews).toBeUndefined();
+    // 파일 이름은 바뀌고, 제출 기록의 파일 번호는 그대로라 열린다
+    expect(certNames(g, folder)).toEqual(['최나상_새 연수.pdf']);
+  });
+
   it('T70 이름을 바꾸는 사이 선생님이 다시 낸 기록은 옛 기록으로 덮지 않는다(eTag)', async () => {
     const { g, store, t } = await two();
     const rel = `${DIR}/${subFile('a@x.kr')}`;

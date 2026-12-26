@@ -1765,14 +1765,19 @@ function SlotEditor(p: { ctx: ICtx; kind: IDutyKind; onSaved: (renamed: ISlotRen
   // 이 지도 자리 설정이 바뀐 때만 새로 채운다(당번 없는 날 등 다른 당번 설정을 저장해도 적던 자리가 사라지지 않게)
   React.useEffect(() => setRows(init()), [kind.key, JSON.stringify(saved)]);
   const dirty = JSON.stringify(rows.map((r) => [r.name.trim(), r.desc.trim()])) !== JSON.stringify(saved.map((s) => [s.name, s.desc || '']));
-  useLeaveGuard(dirty && 'dirty', 'dutyPlan');
   const set = (i: number, patch: Partial<{ name: string; desc: string }>): void => setRows((x) => x.map((r, j) => (j === i ? { ...r, ...patch } : r)));
   const ds = useDragSort();
   const moveTo = (a: number, b: number): void => setRows((x) => reorder(x, a, b));
   const futureCount = (slot: string): number => ctx.book.days.filter((d) => d.date >= ctx.today && d.cells[sk(kind.key, slot)]).length;
 
-  /** 이름 바꾸기가 중간에 멈춘 것(이어서 하기) 또는 엑셀은 바꿨는데 자리 설정 저장이 남은 것 */
-  const [left, setLeft] = React.useState<{ steps: ISlotRename[]; slots: IDutySlot[]; n: number; pairs: ISlotRename[] } | undefined>();
+  /** 이름 바꾸기가 중간에 멈춘 것(이어서 하기) 또는 엑셀은 바꿨는데 자리 설정 저장이 남은 것.
+   *  지도마다 따로 둔다: 다른 지도로 옮겨 누르면 그 지도 자리가 바뀌고, 버리면 돌아와서 마저 끝낼 수 없다(R4D-2) */
+  const [lefts, setLefts] = React.useState<{ [kind: string]: { steps: ISlotRename[]; slots: IDutySlot[]; n: number; pairs: ISlotRename[] } | undefined }>({});
+  const left = lefts[kind.key];
+  useLeaveGuard((dirty || !!left) && 'dirty', 'dutyPlan');
+  const setLeft = (x: typeof left): void => setLefts((l) => ({ ...l, [kind.key]: x }));
+  // 앞 지도의 결과 글이 다른 지도 자리에 붙지 않게
+  React.useEffect(() => setMsg(undefined), [kind.key]);
 
   /** 엑셀 자리 이름을 바꾼 뒤(steps) 자리 설정을 저장한다. 엑셀을 먼저 바꾸고 설정을 나중에 저장해, 엑셀이 멈추면 설정은 예전 그대로다(D-16) */
   const apply = async (steps: ISlotRename[], next: IDutySlot[], before: number, pairs: ISlotRename[]): Promise<void> => {
@@ -1909,7 +1914,7 @@ function SlotEditor(p: { ctx: ICtx; kind: IDutyKind; onSaved: (renamed: ISlotRen
                   {ds.handle('slots', i, rows.length, r.name || `${i + 1}번째 자리`, moveTo)}
                 </td>
                 <td>
-                  <input className={styles.dutyInput} style={{ width: 130 }} value={r.name} placeholder="예: 정문, 감독 1" onChange={(e) => set(i, { name: e.target.value })} />
+                  <input className={styles.dutyInput} style={{ width: 130 }} value={r.name} disabled={busy} placeholder="예: 정문, 감독 1" onChange={(e) => set(i, { name: e.target.value })} />
                   {r.orig && r.orig !== r.name.trim() && <div className={styles.muted}>원래 &lsquo;{r.orig}&rsquo;</div>}
                 </td>
                 <td>
@@ -1917,12 +1922,13 @@ function SlotEditor(p: { ctx: ICtx; kind: IDutyKind; onSaved: (renamed: ISlotRen
                     className={styles.dutyInput}
                     style={{ width: 300 }}
                     value={r.desc}
+                    disabled={busy}
                     placeholder="예: 본관 1층 복도, 07:50~08:20"
                     onChange={(e) => set(i, { desc: e.target.value })}
                   />
                 </td>
                 <td>
-                  <button type="button" className={styles.dutyBtn} onClick={() => setRows((x) => x.filter((_, j) => j !== i))}>
+                  <button type="button" className={styles.dutyBtn} disabled={busy} onClick={() => setRows((x) => x.filter((_, j) => j !== i))}>
                     빼기
                   </button>
                 </td>
@@ -1932,7 +1938,7 @@ function SlotEditor(p: { ctx: ICtx; kind: IDutyKind; onSaved: (renamed: ISlotRen
         </table>
       </div>
       <div className={styles.ccSummary}>
-        <button type="button" className={styles.pillBtn} style={{ marginLeft: 0 }} onClick={() => setRows((x) => x.concat({ name: `${kind.short === '정문지도' ? '자리' : kind.defaults[0].replace(/\s*\d+$/, '')} ${x.length + 1}`, desc: '' }))}>
+        <button type="button" className={styles.pillBtn} style={{ marginLeft: 0 }} disabled={busy} onClick={() => setRows((x) => x.concat({ name: `${kind.short === '정문지도' ? '자리' : kind.defaults[0].replace(/\s*\d+$/, '')} ${x.length + 1}`, desc: '' }))}>
           ＋ 자리 더하기
         </button>
         <PrimaryButton text={busy ? '저장 중...' : '자리 저장'} disabled={busy || !dirty || !!left} onClick={save} />
@@ -2325,6 +2331,7 @@ function PlanTab(ctx: ICtx): React.ReactElement {
         />
         <DefaultButton text={showRotate ? '순번 채우기 닫기' : '🔁 순번대로 채우기'} disabled={!slots.length} onClick={() => setShowRotate(!showRotate)} />
         <KindTeachersButton
+          key={kind.key}
           kind={kind}
           pool={poolList || dutyPool(ctx.teachers || []).map((t) => ({ name: t.name, email: t.email }))}
           poolOnly={!!poolList}
@@ -2371,6 +2378,7 @@ function PlanTab(ctx: ICtx): React.ReactElement {
       />
       {showRotate && (
         <RotatePanel
+          key={kind.key}
           ctx={ctx}
           kind={kind}
           slots={slots}
@@ -2563,7 +2571,8 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
     const duty = { ...d, remindNotices: { ...(d.remindNotices || {}), [kind.key]: rNotice } };
     try {
       ctx.onSettings(await saveSettingsAs(graph, data, { ...data.settings, duty }, 'duty.remindNotices', ctx.myName));
-      setRText(undefined);
+      // 저장하는 동안 이어서 적은 글은 남긴다(R4B-3)
+      setRText((x) => (x === rNotice ? undefined : x));
       setRMsg(REMIND_NOTICE_SAVED);
     } catch (e) {
       setRMsg(`저장하지 못했습니다: ${friendlyError(e)}`);
@@ -2635,7 +2644,8 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
     try {
       const next = await saveSettingsAs(graph, data, { ...data.settings, duty }, 'duty.notices', ctx.myName);
       ctx.onSettings(next);
-      setText(undefined);
+      // 저장하는 동안 이어서 적은 글은 남긴다(R4B-3)
+      setText((x) => (x === notice ? undefined : x));
       setSaveMsg('안내 문구를 저장했습니다. 이 지도 담당자가 함께 씁니다.');
     } catch (e) {
       setSaveMsg(`저장하지 못했습니다: ${friendlyError(e)}`);

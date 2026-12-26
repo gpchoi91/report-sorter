@@ -18,7 +18,7 @@ import { CertStatus, ITrainDept, ITrainState, ITraining, ReviewFlag as TrainFlag
 import { Sheet, useSheetClose } from './Sheet';
 import { useConfirm } from './Confirm';
 import { ManagerPicker } from './ManagerPicker';
-import { ICtx, IRow, lower, when, fmtSize, period, STATUS_ICON, StatusChip, registerable, Tag, userIdOf, rowsFor, HOLD_ICON, counts, ReasonSheet, showName, deptNameOf, writable, manageable, armReminders, todoRows } from './TrainingParts';
+import { ICtx, IRow, lower, when, fmtSize, period, STATUS_ICON, StatusChip, registerable, Tag, userIdOf, rowsFor, HOLD_ICON, counts, ReasonSheet, showName, deptNameOf, writable, manageable, armReminders, rearmNote, todoRows } from './TrainingParts';
 import { TrainingEditor } from './TrainingEditor';
 import { RemindLog } from './RemindLog';
 import { logStartDate, trainingRowMatch } from '../services/remindLog';
@@ -409,15 +409,19 @@ function TrainingDetail({ ctx, s, onEdit, onRemoved }: { ctx: ICtx; s: ITrainSta
       const next = await ctx.store.review(t, r.email, state, ctx.myName, reason, state ? seen : undefined, { email: ctx.myEmail, role: ctx.admin ? 'admin' : 'manager' });
       ctx.update(next);
       // 다시 내 달라고 했으면 예약 독촉을 다시 건다(낼 때까지 마감 전 알림을 받게)
-      if (state === 'redo') armReminders(ctx, next.t, [r]).catch(() => undefined);
+      const rearm = state === 'redo' ? rearmNote(ctx, next.t, r) : Promise.resolve('');
       audit('training', state === 'ok' ? '연수증 확인' : state === 'redo' ? '연수증 다시 요청' : '연수증 확인 지움', 1, `${t.title.slice(0, 30)} ${r.name}`);
       if (state === 'redo' && r.id) {
         try {
           await ctx.graph.sendOneOnOne(ctx.data.me.id, r.id, trainingHtml({ t, kind: 'redo', name: r.name, from: ctx.myName, appName: ctx.appName, link: ctx.link(t.id), reason }));
-          setMsg({ ok: true, text: `${r.name} 선생님께 다시 내 달라고 채팅으로 알렸습니다.` });
+          const note = await rearm;
+          setMsg({ ok: !note, text: `${r.name} 선생님께 다시 내 달라고 채팅으로 알렸습니다.${note}` });
         } catch (e) {
-          setMsg({ ok: false, text: `다시 제출 요청은 저장했지만 ${r.name} 선생님께 채팅을 보내지 못했습니다(${chatFailText(e)}).` });
+          setMsg({ ok: false, text: `다시 제출 요청은 저장했지만 ${r.name} 선생님께 채팅을 보내지 못했습니다(${chatFailText(e)}).${await rearm}` });
         }
+      } else {
+        const note = await rearm;
+        if (note) setMsg({ ok: false, text: `${r.name} 선생님께 다시 제출 요청을 저장했습니다.${note}` });
       }
     } catch (e) {
       const ch = e as { changed?: boolean; state?: ITrainState };
@@ -443,7 +447,10 @@ function TrainingDetail({ ctx, s, onEdit, onRemoved }: { ctx: ICtx; s: ITrainSta
       ctx.update(next);
       if (on && next.t.remindDates) ctx.reminders.clear(t.id, next.t.remindDates.filter((d) => d >= ctx.today), r.email).catch(() => setMsg({ ok: false, text: `'해당 없음'으로 표시했지만 ${r.name} 선생님께 걸어 둔 예약 독촉을 다 지우지 못했습니다. 마감 전 알림이 갈 수 있습니다.` }));
       // 다시 대상으로 돌렸고 아직 안 냈으면 예약 독촉을 다시 건다
-      if (!on && needsAction(statusOf(next, r.email))) armReminders(ctx, next.t, [r]).catch(() => undefined);
+      if (!on && needsAction(statusOf(next, r.email))) {
+        const note = await rearmNote(ctx, next.t, r);
+        if (note) setMsg({ ok: false, text: `${r.name} 선생님을 다시 대상으로 돌렸습니다.${note}` });
+      }
     } catch (e) {
       fail(e);
     } finally {

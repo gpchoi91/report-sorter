@@ -363,6 +363,7 @@ function ActCard({ c, p, open, busy, onOpen, change, onDone, size }: { c: IClass
             own={p.cls}
             people={p.people}
             base={vol}
+            cert
             vols={p.vols}
             onCancel={() => setEdit(false)}
             onDone={(r) => {

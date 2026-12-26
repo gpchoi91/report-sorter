@@ -184,7 +184,8 @@ function BookTab(p: ITabProps & { admin: boolean }): React.ReactElement {
     try {
       // 화면에서 본 그 예약일 때만 지운다(그사이 다른 분이 새로 잡았으면 지우지 않음)
       const w = await store.cancel(room.id, date, period, { byEmail: b.byEmail, at: b.at, byId: b.byId });
-      if (w.room === room.id && w.week === week) setData(w);
+      // 취소하는 사이 다른 특별실·주로 옮겼으면 지금 표는 그대로 둔다(R4D-4)
+      setData((now) => (now && (now.room !== w.room || now.week !== w.week) ? now : w));
       if (!w.removed) {
         setMsg({ ok: false, warn: true, text: '이미 취소됐거나 그사이 다른 선생님 예약으로 바뀌었습니다. 표를 새로 불러왔으니 다시 확인해 주세요.' });
         return;

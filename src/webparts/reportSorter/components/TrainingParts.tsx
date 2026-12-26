@@ -237,6 +237,15 @@ export async function armReminders(ctx: ICtx, t: ITraining, rows: IRow[], dates?
   return { ok, failed };
 }
 
+/** 한 분의 예약 독촉을 다시 걸고, 못 걸었으면 결과 글 뒤에 붙일 말을 돌려준다(다 걸었거나 걸 것이 없으면 '') */
+export async function rearmNote(ctx: ICtx, t: ITraining, r: IRow): Promise<string> {
+  const failed = await armReminders(ctx, t, [r]).then(
+    (x) => x.failed > 0,
+    () => true
+  );
+  return failed ? ' 예약 독촉은 다시 걸지 못해 마감 전 알림이 가지 않을 수 있습니다.' : '';
+}
+
 export function counts(ctx: ICtx, s: ITrainState): { done: number; total: number; ok: number } {
   const rows = rowsFor(ctx, s);
   // 대상 밖인데 낸 분은 표에는 보이되 'n/전체'에는 넣지 않는다(전체가 대상보다 커지지 않게)

@@ -320,8 +320,10 @@ export function KindTeachersButton(p: {
 }): React.ReactElement {
   const [open, setOpen] = React.useState(false);
   const [picked, setPicked] = React.useState<string[]>([]);
+  /** 창을 열 때(또는 저장한 때) 고른 것: 지금 고른 것과 다르면 떠날 때 묻는다 */
+  const [was, setWas] = React.useState<string[]>([]);
   const [busy, setBusy] = React.useState(false);
-  useLeaveGuard(busy, 'dutyPlan');
+  useLeaveGuard(busy ? 'busy' : open && picked.slice().sort().join('|') !== was.slice().sort().join('|') && 'dirty', 'dutyPlan');
   const [msg, setMsg] = React.useState<{ ok: boolean; text: string } | undefined>();
   const [q, setQ] = React.useState('');
   // 앱 명단 + 지금 시트(명단에 없는 분도 남김)
@@ -329,7 +331,9 @@ export function KindTeachersButton(p: {
   p.pool.concat(p.poolOnly ? [] : p.current || []).forEach((t) => !all.some((x) => x.name === t.name) && all.push(t));
   all.sort((a, b) => a.name.localeCompare(b.name, 'ko'));
   const show = (): void => {
-    setPicked((p.current && p.current.length ? p.current : p.pool).map((t) => t.name).filter((n) => !p.poolOnly || p.pool.some((t) => t.name === n)));
+    const now = (p.current && p.current.length ? p.current : p.pool).map((t) => t.name).filter((n) => !p.poolOnly || p.pool.some((t) => t.name === n));
+    setPicked(now);
+    setWas(now);
     setMsg(undefined);
     setOpen(!open);
   };
@@ -340,6 +344,7 @@ export function KindTeachersButton(p: {
     try {
       const list = all.filter((t) => picked.indexOf(t.name) >= 0);
       await p.onSave(list);
+      setWas(picked);
       setMsg({ ok: true, text: `${p.kind.short} 선생님 ${list.length}명을 저장했습니다(${p.kind.short} 당번표 엑셀 '선생님' 시트).` });
     } catch (e) {
       setMsg({ ok: false, text: friendlyError(e) });

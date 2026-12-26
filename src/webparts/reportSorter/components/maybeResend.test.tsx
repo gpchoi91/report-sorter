@@ -124,14 +124,18 @@ const trainingSetup = (over: any, state: any = {}): { items: any[]; render: () =
     },
     ...over
   };
-  const t: any = { id: 't1', year: 2027, deptId: 'd1', deptName: '새솔부', no: 1, title: '새솔 연수', required: true, end: '2027-05-11', target: 'all', remindDates: ['2027-05-10'], by: '라온', byEmail: 'me@s.kr', at: '2027-04-01T00:00:00Z' };
-  let s: any = { t, subs: [], oks: [], redos: [], ...state };
+  const t: any = { id: 't1', year: 2027, deptId: 'd1', deptName: '새솔부', no: 1, title: '새솔 연수', required: true, end: '2027-05-11', target: 'all', remindDates: ['2027-05-10'], by: '라온', byEmail: 'me@s.kr', at: '2027-04-01T00:00:00Z', ...state.t };
+  let s: any = { subs: [], oks: [], redos: [], ...state, t };
   const settings: any = { training: { depts: { d1: { id: 'd1', name: '새솔부' } }, managers: { d1: [{ name: '라온', email: 'me@s.kr' }] } } };
   const reminders = new TrainingReminders(graph, DEFAULT_CONFIG as any);
   const render = (): React.ReactElement => {
     const ctx: any = {
       data: { me, settings, settingsLoc: {}, homerooms: [] }, graph, config: DEFAULT_CONFIG, appName: '앱', onSettings: () => 0,
-      store: { reload: async () => s, patch: async (_: any, f: any) => (s = { ...s, t: f(s.t) || s.t }) },
+      store: {
+        reload: async () => s,
+        patch: async (_: any, f: any) => (s = { ...s, t: f(s.t) || s.t }),
+        review: async (_: any, email: string) => (s = { ...s, redos: [{ email, at: '2027-04-19T00:00:00Z', by: 'me@s.kr' }] })
+      },
       reminders, list: [s], year: 2027, thisYear: true, myEmail: 'me@s.kr', myName: '라온', admin: true, settings, teachers: people, reloadTeachers: () => 0, today: '2027-04-19',
       update: (x: any) => {
         s = x;
@@ -178,6 +182,31 @@ it("연수 마감: 예약 독촉을 한 줄이라도 못 지우면 '다 지우�
   await wait(200);
   expect(s.items.map((x) => x.id)).toEqual(['i1']);
   expect(text()).toContain('마감했습니다. 예약 독촉은 다 지우지 못했습니다.');
+});
+
+it("연수: '다시 대상으로'·'다시 제출 요청' 뒤 예약 독촉을 다시 걸지 못하면 알리고, 걸리면 더 말하지 않는다(R4C)", async () => {
+  const on = jest.spyOn(TrainingReminders.prototype, 'itemsOn').mockRejectedValue(err(503));
+  const add = jest.spyOn(TrainingReminders.prototype, 'add').mockResolvedValue(undefined as never);
+  const NOTE = '예약 독촉은 다시 걸지 못해 마감 전 알림이 가지 않을 수 있습니다.';
+  const exempt = [{ email: 'a@s.kr', name: '가람', reason: '휴직', by: '라온', at: '' }, { email: 'b@s.kr', name: '나루', reason: '휴직', by: '라온', at: '' }];
+  const chat = fakeChat({});
+  await show(trainingSetup(chat, { t: { exempt }, subs: [{ email: 'c@s.kr', at: '2027-04-18T00:00:00Z' }] }).render());
+  await click(/새솔 연수/);
+  await click(/^다시 대상으로$/);
+  await wait(100);
+  expect(text()).toContain(`선생님을 다시 대상으로 돌렸습니다. ${NOTE}`);
+  await click(/다시 제출 요청$/);
+  await click(/다시 요청하고 채팅 보내기/);
+  await wait(100);
+  expect(chat.got).toEqual({ c: 1 });
+  expect(text()).toContain(`다온 선생님께 다시 내 달라고 채팅으로 알렸습니다. ${NOTE}`);
+  expect(add).not.toHaveBeenCalled();
+  // 읽히면 걸고, 못 걸었다는 말은 없다
+  on.mockResolvedValue([]);
+  await click(/^다시 대상으로$/);
+  await wait(100);
+  expect(add).toHaveBeenCalledTimes(1);
+  expect(text()).not.toContain(NOTE);
 });
 
 // ---------------------------------------------------------------- 우리 반
