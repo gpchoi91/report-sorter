@@ -140,10 +140,10 @@ export function TtHours(props: IProps): React.ReactElement {
     }
   };
   const fill = async (): Promise<void> => {
-    if (draft.jobs.length && !(await props.ask('지금 적힌 시수와 짠 시간표를 지우고, 지금 쓰는 시간표에서 다시 채울까요?\n못 하는 시간과 지킬 것은 그대로 둡니다.', '다시 채우기'))) return;
+    if (draft.jobs.length && !(await props.ask('지금 적힌 시수와 짠 시간표를 지우고, 지금 쓰는 시간표에서 다시 채울까요?\n못 하는 시간, 지킬 것(함께 쓰는 곳), 점심은 그대로 둡니다. 정해진 수업과 교시 수, 반 수는 지금 시간표대로 바뀝니다.', '다시 채우기'))) return;
     await run('지금 시간표에서 채우기', async () => {
       const s = await loadSchedule(props.graph, props.config, props.data);
-      const r = draftFromSchedule(s, { no: draft.no, rules: draft.rules });
+      const r = draftFromSchedule(s, draft);
       change(() => r.draft);
       setFresh([]);
       setOpen(undefined);
@@ -168,12 +168,18 @@ export function TtHours(props: IProps): React.ReactElement {
     if (!name) return;
     const to = name.text.replace(/\s/g, '');
     if (!to) return;
-    if (to !== name.was && teachers.indexOf(to) >= 0) {
+    // 그대로 누르면 바꾸지 않고 칸만 닫는다
+    if (to === name.was) {
+      setName(undefined);
+      return;
+    }
+    if (teachers.indexOf(to) >= 0) {
       tell(`${to} 선생님이 이미 있습니다. 이름이 같은 분이면 뒤에 과목을 붙여 주세요. 예: ${to}(국어)`, MessageBarType.warning);
       return;
     }
     const was = name.was;
-    if (was)
+    if (was) {
+      setFresh(fresh.map((t) => (t === was ? to : t)));
       change((d) => {
         const no = { ...d.no };
         if (no[was]) {
@@ -182,7 +188,7 @@ export function TtHours(props: IProps): React.ReactElement {
         }
         return { ...d, no, jobs: d.jobs.map((j) => (j.t === was ? { ...j, t: to } : j)) };
       });
-    else setFresh(fresh.concat(to));
+    } else setFresh(fresh.concat(to));
     // 바꾼 이름의 줄이 바로 보이게
     setFind(to);
     setOpen(to);

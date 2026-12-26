@@ -203,7 +203,7 @@ export default function TtMakeView(props: { data: IAppData; graph: Graph; config
         ))}
       </div>
       {step === 0 && <TtHours key={open ? open.n : 0} open={open && open.t} draft={draft} change={change} graph={props.graph} config={props.config} data={props.data} ask={ask} tell={tell} />}
-      {step === 1 && <TtRules draft={draft} change={change} />}
+      {step === 1 && <TtRules draft={draft} change={change} ask={ask} />}
       {step === 2 && (
         <TtPlanStep
           draft={draft}

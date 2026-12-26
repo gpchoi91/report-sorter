@@ -15,6 +15,13 @@ describe('동아리 이름 다듬기', () => {
   it('쉼표로 나누고 겹친 것·빈칸을 뺀다', () => {
     expect(cleanClubs(['로봇, 방송', ' 로봇 ', '', '방 송', '천문;  과학'])).toEqual(['로봇', '방송', '천문', '과학']);
   });
+  it('이름에 가운뎃점이 든 동아리는 나누지 않는다', () => {
+    const name = '수학·과학 탐구반';
+    expect(cleanClubs([`${name}, 로봇`])).toEqual([name, '로봇']);
+    const r = applyClubEdits([], [{ club: name, teachers: [], place: '' }], [{ id: '10104', name: '라희', mode: 'set', clubs: [name] }]);
+    expect(r.members).toEqual([m('10104', '라희', name)]);
+    expect(r.newClubs).toEqual([]);
+  });
   it('목록과 학생 수, 목록에 없는 동아리', () => {
     const d = clubDirectory(dir, prev.concat([m('10104', '라희', '천문')]));
     expect(d.map((x) => `${x.club}:${x.students}:${x.listed}`)).toEqual(['로봇:2:true', '방송:2:true', '천문:1:false']);

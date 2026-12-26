@@ -209,9 +209,11 @@ export interface ISlotParts {
   teacher?: string;
 }
 
-/** 교사 시간표 칸: '209 화언', '304 E_화작'(줄이 여러 개면 첫 줄) */
+/** 교사 시간표 칸: '209 화언', '304 E_화작', '물리실 A_역학'(줄이 여러 개면 첫 줄). 묶음 글자가 있으면 그 앞은 모두 강의실 */
 export function parseTeacherSlot(text: string): ISlotParts {
   const t = (text.split(/\r?\n/).filter((x) => x.trim())[0] || '').replace(/\s+/g, ' ').trim();
+  const b = /^(.+?) ([A-H](?:[/·,][A-H])*_.+)$/.exec(t);
+  if (b) return { room: b[1], ...splitBlock(b[2]) };
   const m = /^(\S+)\s+(.+)$/.exec(t);
   const room = m && /\d/.test(m[1]) ? m[1] : undefined;
   return { room, ...splitBlock(room ? m![2] : t) };
