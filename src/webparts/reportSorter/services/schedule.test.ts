@@ -1,4 +1,4 @@
-import { busyBySlot, freeTeachers, parseClassSlot, parseGrid, parseTeacherSlot, roomToClass } from './schedule';
+import { busyBySlot, freeTeachers, parseClassSlot, parseGrid, parseSchedule, parseTeacherSlot, roomToClass } from './schedule';
 
 const rows = [
   ['2026학년도 2학기 교사시간표 (확정) — 교사별 주간 시간표'],
@@ -58,5 +58,20 @@ describe('schedule', () => {
     expect(freeTeachers(g, 1, 1).map((t) => t.name)).toEqual(['김바상']);
     // 수 1교시: 둘 다 빔, 그날 수업 수가 같으면 주당 수업 적은 순
     expect(freeTeachers(g, 2, 1).map((t) => t.name)).toEqual(['김바상', '인마온']);
+  });
+});
+
+describe('숨긴 시간표 시트(R5F-3)', () => {
+  const grid = (kind: string, name: string): string[][] => [[kind, '월', ''], ['', '1교시', '2교시'], [name, '국어', '수학']];
+  it('보이는 시트를 먼저 쓰고, 그 종류가 숨긴 시트에만 있으면 숨긴 것도 읽는다', () => {
+    const s = parseSchedule([
+      { name: '1학기', rows: grid('교사', '가나다'), hidden: true },
+      { name: '2학기', rows: grid('교사', '라마바') },
+      { name: '학급', rows: grid('학급', '1-1'), hidden: true }
+    ]);
+    expect(s.teacher!.sheet).toBe('2학기');
+    expect(s.cls!.sheet).toBe('학급');
+    // 숨긴 시트는 '같은 종류의 시트가 더 있습니다' 안내에도 넣지 않는다
+    expect(s.skipped).toBeUndefined();
   });
 });

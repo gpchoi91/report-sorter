@@ -50,7 +50,7 @@ import { LegacyFileBar } from './LegacyFileBar';
 import { Graph, friendlyError } from '../services/graph';
 import { isTestEnv } from '../services/env';
 import { shortName } from '../services/classify';
-import { loadWorkbook, sheetToRows } from '../services/excelSplit';
+import { isHiddenSheet, loadWorkbook, sheetToRows } from '../services/excelSplit';
 import { parseHomerooms, parseStudents } from '../services/roster';
 import { parseSchedule } from '../services/schedule';
 import { buildTimetable } from '../services/timetable';
@@ -1324,7 +1324,7 @@ function FilesTab(props: IProps): React.ReactElement {
           // 선생님 통합 자료: 담당 수업, 교사·학급 시간표
           const course = rowsOf('course');
           const tt = sheetParse('schedule', configSheet(config, 'course'), () => buildTimetable(course, [['반', '번호', '성명', '개설강의실']], []));
-          const s = parseSchedule(wb.worksheets.map((w) => ({ name: w.name, rows: sheetToRows(w) })));
+          const s = parseSchedule(wb.worksheets.map((w) => ({ name: w.name, rows: sheetToRows(w), hidden: isHiddenSheet(w) })));
           if (!s.teacher && !s.cls) throw new Error(`${FILE_LABEL.schedule}에서 교사·학급 시간표 표를 찾지 못했습니다.`);
           text = `정상: 담당 수업 ${tt.courses.length}개, 교사 시간표 ${s.teacher ? s.teacher.rows.length : 0}명, 학급 시간표 ${s.cls ? s.cls.rows.length : 0}개`;
         }

@@ -232,6 +232,10 @@ describe('봉사활동: 학번 붙여넣기', () => {
     expect(pasteStudents(rows, { 2: '11017', 5: '20408' }).map((s) => s.id)).toEqual(['10105', '10407', '11017', '20408', '20722']);
     expect(pasteStudents(rows, {})[2].h).toBe(3);
   });
+  it("맨 앞 '연번' 칸은 빼고 읽는다(R5F-2)", () => {
+    const rows = readPaste('연번\t학년\t반\t번호\r\n1\t1\t4\t2\r\n2\t1\t4\t3\r\n', roster);
+    expect(rows.map((r) => [r.kind, r.student && r.student.name, r.h])).toEqual([['ok', '고아람', undefined], ['ok', '남다솜', undefined]]);
+  });
   it('한 줄에 학번이 여럿이어도 읽는다', () => {
     expect(readPaste('10401, 10402, 10403', roster).map((r) => r.student && r.student.name)).toEqual(['강이루', '고아람', '남다솜']);
   });

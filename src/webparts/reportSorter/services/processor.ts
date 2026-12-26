@@ -10,7 +10,7 @@ import {
   classKey,
   classifyPath,
   cutText,
-  findClassOnly,
+  findClasses,
   findStudentByName,
   isUsableName,
   sanitizeName,
@@ -149,8 +149,8 @@ function fromClassify(f: IInputFile, roster: IStudent[]): IPlanItem {
   let c = classifyPath(f.path, roster);
   // zip 안 경로로 반을 못 찾으면 zip 파일 이름의 반 표기("1학년 1반.zip")를 쓴다(학생 학번은 보지 않음)
   if (c.reason === 'none' && f.fromZip) {
-    const z = findClassOnly(f.fromZip.replace(/\.zip$/i, ''));
-    if (z) c = { grade: z.grade, cls: z.cls, reason: 'class' };
+    const z = findClasses(f.fromZip.replace(/\.zip$/i, ''));
+    if (z.length) c = z.length > 1 ? { reason: 'ambiguous' } : { ...z[0], reason: 'class' };
   }
   const item: IPlanItem = {
     id: newId(),
@@ -281,7 +281,16 @@ export async function buildPlan(files: File[], roster: IStudent[], onStatus?: (s
     }
     const item = fromClassify(f, roster);
     // 학번 열을 고르면 이 원본을 반별 파일로 바꿀 수 있게
-    if (whole) item.excelKey = whole;
+    if (whole) {
+      item.excelKey = whole;
+      // 안에 여러 반이 섞인 것이 보이면 파일·폴더 이름의 반으로 통째로 보내지 않는다(R5F-1)
+      const src = plan.excels.filter((e) => e.key === whole)[0];
+      if (item.reason === 'class' && src && src.analysis.sheets.some((s) => s.mixed)) {
+        item.grade = undefined;
+        item.cls = undefined;
+        item.reason = 'ambiguous';
+      }
+    }
     plan.items.push(item);
   }
   return plan;

@@ -174,19 +174,20 @@ export function parseGrid(sheet: string, rows: Cell[][]): IScheduleGrid | undefi
   return undefined;
 }
 
-export function parseSchedule(sheets: { name: string; rows: Cell[][] }[]): ISchedule {
+/** 보이는 시트를 먼저 읽고, 숨긴 시트(지난 학기 시간표 등)는 보이는 시트에 그 종류의 격자가 없을 때만 쓴다(R5F-3) */
+export function parseSchedule(sheets: { name: string; rows: Cell[][]; hidden?: boolean }[]): ISchedule {
   const out: ISchedule = {};
   const skipped: string[] = [];
-  for (const s of sheets) {
+  for (const s of sheets.filter((x) => !x.hidden).concat(sheets.filter((x) => !!x.hidden))) {
     const g = parseGrid(s.name, s.rows);
     if (!g) continue;
     if (g.kind === 'teacher') {
       if (!out.teacher) out.teacher = g;
-      else skipped.push(s.name);
+      else if (!s.hidden) skipped.push(s.name);
     }
     if (g.kind === 'class') {
       if (!out.cls) out.cls = g;
-      else skipped.push(s.name);
+      else if (!s.hidden) skipped.push(s.name);
     }
   }
   if (skipped.length) out.skipped = skipped;

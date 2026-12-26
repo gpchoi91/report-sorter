@@ -1,4 +1,4 @@
-import { IStudent, classKey, pad2, sanitizeName, toStudentId } from './classify';
+import { IStudent, classKey, dropSerial, pad2, sanitizeName, toStudentId } from './classify';
 import { isoDate } from './dates';
 import { sameStudentName } from './studentName';
 
@@ -592,8 +592,7 @@ export function readPaste(text: string, roster: IStudent[]): IPasteRow[] {
   const map: { [id: string]: IStudent } = {};
   roster.forEach((s) => (map[toStudentId(s)] = s));
   const lines: string[] = [];
-  String(text || '')
-    .replace(/\r/g, '')
+  dropSerial(text)
     .split('\n')
     .forEach((l) => {
       // '10105, 10106, 10107'처럼 한 줄에 학번만 여럿

@@ -112,6 +112,22 @@ export function findStudentRefs(raw: string, weakOut?: Set<string>): IStudentRef
   return found;
 }
 
+/**
+ * 엑셀 표를 붙여 넣은 글에서 맨 앞 '연번' 칸의 숫자를 뺀다(머리글 줄의 첫 칸이 연번·순번일 때, 그 아래 줄들).
+ * '1 1 4 15'(연번 학년 반 번호)를 1학년 1반 4번으로 읽지 않게(R5F-2)
+ */
+export function dropSerial(text: string): string {
+  let on = false;
+  return String(text || '')
+    .split(/\r?\n/)
+    .map((l) => {
+      if (/^\s*(연번|순번|순|no\.?)[\t ]+\S/i.test(l)) on = true;
+      else if (/^\s*(학년|학번|반|번호|이름|성명)[\t ]+\S/.test(l) && !/\d/.test(l)) on = false;
+      return on ? l.replace(/^ *\d{1,3}\.?[\t ]+(?=\S)/, '') : l;
+    })
+    .join('\n');
+}
+
 /** 첫 번째로 찾은 학생 참조 */
 export function findStudentRef(text: string): IStudentRef | undefined {
   return findStudentRefs(text)[0];
@@ -124,11 +140,39 @@ export function findClassOnly(raw: string): { grade: number; cls: number } | und
   const text = normalize(raw);
   let m = /([1-3])\s*학년\s*(\d{1,2})\s*반/.exec(text);
   if (m) return checkClass(+m[1], +m[2]);
-  m = /(?<!\d)([1-3])\s*-\s*(\d{1,2})\s*반/.exec(text);
-  if (m) return checkClass(+m[1], +m[2]);
+  m = /(?:([1-3])\s*학년\s*)?(?<!\d)([1-3])\s*-\s*(\d{1,2})\s*반/.exec(text);
+  // '2학년 1-3반'은 1학년 3반이 아니라 2학년 1~3반
+  if (m) return m[1] && m[1] !== m[2] ? undefined : checkClass(+m[2], +m[3]);
   m = /(?<!\d)([1-3])(\d{2})\s*반/.exec(text);
   if (m) return checkClass(+m[1], +m[2]);
   return undefined;
+}
+
+/** 글에 적힌 반을 모두(겹치지 않게). '2학년 1반~3반'·'2학년 1반, 2반'처럼 학년 없이 이어 적은 반도 센다 */
+export function findClasses(raw: string): { grade: number; cls: number }[] {
+  const text = normalize(raw);
+  const out: { grade: number; cls: number }[] = [];
+  const push = (g: number, c: number): void => {
+    const k = checkClass(g, c);
+    if (k && !out.some((x) => x.grade === g && x.cls === c)) out.push(k);
+  };
+  let m: RegExpExecArray | null;
+  const kor = /([1-3])\s*학년\s*(\d{1,2})\s*반((?:[\s,·ㆍ~∼&+와과및-]{1,4}\d{1,2}\s*반(?!장))*)/g;
+  while ((m = kor.exec(text)) !== null) {
+    const g = +m[1];
+    push(g, +m[2]);
+    (m[3].match(/\d{1,2}/g) || []).forEach((c) => push(g, +c));
+  }
+  const dash = /(?:([1-3])\s*학년\s*)?(?<!\d)([1-3])\s*-\s*(\d{1,2})\s*반/g;
+  while ((m = dash.exec(text)) !== null) {
+    if (m[1] && m[1] !== m[2]) {
+      push(+m[1], +m[2]);
+      push(+m[1], +m[3]);
+    } else push(+m[2], +m[3]);
+  }
+  const three = /(?<!\d)([1-3])(\d{2})\s*반/g;
+  while ((m = three.exec(text)) !== null) push(+m[1], +m[2]);
+  return out;
 }
 
 function checkClass(g: number, c: number): { grade: number; cls: number } | undefined {
@@ -280,7 +324,7 @@ export function lookupStudent(roster: IStudent[], r: IStudentRef): { student: IS
 
 /**
  * 파일 경로(zip 내부 폴더 포함)로 반을 판별한다.
- * 여러 학생 참조가 있고 반이 서로 다르면 'ambiguous'.
+ * 여러 학생 참조가 있고 반이 서로 다르거나, 한 이름에 여러 반이 적혀 있으면('2학년 1반~3반') 'ambiguous'.
  */
 export function classifyPath(path: string, roster: IStudent[]): IClassifyResult {
   const weak = new Set<string>();
@@ -317,7 +361,10 @@ export function classifyPath(path: string, roster: IStudent[]): IClassifyResult 
     return { grade: s.grade, cls: s.cls, student: s, students: [s], reason: byName.weak ? 'name-weak' : 'name' };
   }
   const c = findClassOnly(path);
-  if (c) return { grade: c.grade, cls: c.cls, reason: 'class' };
+  if (c) {
+    const at = path.split(/[\/\\]/).filter((x) => !!findClassOnly(x))[0];
+    return at && findClasses(at).length > 1 ? { reason: 'ambiguous' } : { grade: c.grade, cls: c.cls, reason: 'class' };
+  }
   return { reason: 'none' };
 }
 

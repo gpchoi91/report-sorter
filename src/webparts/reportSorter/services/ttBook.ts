@@ -1,5 +1,5 @@
 import type * as ExcelJSType from 'exceljs';
-import { loadExcelJS, loadWorkbook, sheetToRows } from './excelSplit';
+import { loadExcelJS, loadWorkbook, sheetToRows, visibleFirst } from './excelSplit';
 import { toArrayBuffer } from './graph';
 import { DAYS } from './schedule';
 import { ITtDraft, ITtJob, ITtPlan, allSlots, blockAt, blockSlots, clsKey, clsName, fixedAt, gradesOf, isBlk, isJoin, jobMap, missName, newJobId, pairsOf, parseRange, rangeText, roomNo, seatRoom, sortJobs, teacherSeats, teachersOf, whyMissed } from './ttMake';
@@ -113,7 +113,7 @@ export function readHoursRows(rows: string[][], old?: ITtDraft): { jobs: ITtJob[
 }
 export async function readHoursBook(name: string, data: ArrayBuffer, old?: ITtDraft): Promise<{ jobs: ITtJob[]; bad: string[] }> {
   const wb = await loadWorkbook(name, data);
-  const ws = wb.getWorksheet('시수') || wb.worksheets[0];
+  const ws = wb.getWorksheet('시수') || visibleFirst(wb.worksheets)[0];
   if (!ws) return { jobs: [], bad: ['엑셀에 시트가 없습니다.'] };
   return readHoursRows(sheetToRows(ws), old);
 }
