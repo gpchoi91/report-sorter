@@ -568,8 +568,10 @@ function analyzeRows(ws: Worksheet, roster: IStudent[], chosenCol: number, heade
   const perRow = [/^학년$/, /^반$/].every((re) => cols.some((c) => re.test(tight(c.title))));
   const only = hits[0];
   // 못 읽은 줄이 없으면 한 줄뿐이거나 이름 칸만 있어도 그 학생의 시트(R12A-1)
-  const named = !!findStudentRefs(ws.name).length || !!findStudentByName(ws.name, roster);
-  const lone = headerRow > 0 && !unassigned.length && !named && (perRow || !hint || !hint.sure || (!!only && sameClass(hint, only)));
+  // 찾은 학생이 없는 빈 시트에서는 보지 않는다(R14A-1)
+  const owner = findStudentByName(ws.name, roster);
+  const named = !!findStudentRefs(ws.name).length || !!owner;
+  const lone = headerRow > 0 && !!only && !unassigned.length && !named && (perRow || !hint || !hint.sure || sameClass(hint, only));
   // 그 줄에 다른 반 학생이 함께 적혔거나(한 칸에 두 학번, 멘토·멘티, 두 단), 이름만으로 찾았는데 시트 이름·제목이 다른 반이면 정하지 않는다(R13A-1)
   const people = cols.filter((c) => (/학번/.test(c.title) || isNameHead(c.title) || (SUBJECT_PERSON.test(c.title) && /이름|성명/.test(c.title))) && !(hasOwn(cols) && OTHER_PERSON.test(c.title)));
   const withOther = lone && hits.some((h) => people.some((c) => {
@@ -578,9 +580,11 @@ function analyzeRows(ws: Worksheet, roster: IStudent[], chosenCol: number, heade
     return findStudentRefs(t).concat(s ? [s] : []).some((x) => !sameClass(x, only));
   }));
   const saidOther = lone && !perRow && !ownCols(cols, /학번/).length && [ws.name].concat(...sheetLines(ws).filter((l) => l.row < headerRow).map((l) => l.cells.map((c) => c.text))).some((t) => ((c) => !!c && !sameClass(c, only))(findClassOnly(t)));
-  if (!chosenCol && distinct.size === 1 && only.student && !clash.length && ((perRow && hits.length >= 2) || (lone && !withOther && !saidOther)))
+  if (!chosenCol && distinct.size === 1 && only.student && !clash.length && ((perRow && hits.length >= 2) || (lone && !withOther && !saidOther) || (!!owner && sameClass(owner, only) && owner.num === (only.student as IStudentRef).num)))
     return { name: ws.name, mode: 'sheet', headerRow, columns: cols, chosenCol, hits: [], unassignedRows: [], ...odd, sheetClass: { grade: only.grade, cls: only.cls, student: only.student } };
-  if ((chosenCol && hits.length > 0) || (hits.length >= 2 && (distinct.size >= 2 || perRow))) {
+  // 한 학생 기록의 한두 줄에 다른 학생 학번이 적혀 있으면 그 줄만 빼고 나눈다(시트를 통째로 그 다른 학생 반에 보내지 않게, R14A-2)
+  const mostly = clash.length > 0 && hits.length >= 2 && clash.length <= hits.length && !findStudentRefs(ws.name).length;
+  if ((chosenCol && hits.length > 0) || (hits.length >= 2 && (distinct.size >= 2 || perRow)) || mostly) {
     const rows: ISheetAnalysis = { name: ws.name, mode: 'rows', headerRow, columns: cols, chosenCol, hits, unassignedRows: [], ...odd };
     const settled = settleTwins(ws, rows, twins, hint);
     rows.unassignedRows = unassigned.filter((r) => settled.indexOf(r) < 0).concat(samples).sort((a, b) => a - b);
@@ -597,12 +601,12 @@ function analyzeRows(ws: Worksheet, roster: IStudent[], chosenCol: number, heade
 
   // 머리글이 있는 표에서 한 행만 학번이 읽히고 못 읽은 행이 더 있으면, 여러 반이 섞였을 수 있다.
   // 시트 이름에 반·학생이 적혀 있지 않으면 시트 전체를 한 반으로 보내지 않고 학번 열을 고르게 한다
-  if (!chosenCol && headerRow > 0 && hits.length === 1 && unassigned.length > 0 && !findStudentRefs(ws.name).length && !findClassOnly(ws.name)) {
+  if (!chosenCol && headerRow > 0 && (hits.length || clash.length) === 1 && unassigned.length > (hits.length ? 0 : 1) && !findStudentRefs(ws.name).length && !findClassOnly(ws.name)) {
     return { name: ws.name, mode: 'unknown', headerRow, columns: cols, chosenCol, hits, unassignedRows: unassigned };
   }
 
   // 거의 모든 줄의 학번과 이름이 어긋나면(번호가 하나씩 밀린 명단) 한 학생의 보고서로 보지 않고 열을 고르게 한다(R8A-4)
-  if (!chosenCol && headerRow > 0 && clash.length > 1) {
+  if (!chosenCol && headerRow > 0 && clash.length > 1 && findStudentRefs(ws.name).length !== 1) {
     return {
       name: ws.name,
       mode: 'unknown',

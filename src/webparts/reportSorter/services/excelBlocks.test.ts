@@ -445,6 +445,29 @@ describe('낸 학생과 반을 정하는 모양 모음(R7B-1~5)', () => {
     expect(team.items.filter((i) => i.cls)).toEqual([]);
   });
 
+  it('참가자가 없어 머리글만 있는 반 시트가 있어도 나머지 반은 나뉜다(R14A-1)', async () => {
+    const p = await plan((wb) => {
+      [1, 2, 3].forEach((c) => add(wb, [['번호', '이름', '활동'], ...(c === 3 ? [] : N3.map((n): Row => [n, nm(c, n), '글']))], `2학년 ${c}반`));
+      return wb.worksheets[0];
+    });
+    expect(ids(p).filter((x) => /\d$/.test(x)).sort()).toEqual(['2-1 1 2 3', '2-2 1 2 3']);
+    expect(p.items.every((i) => i.grade === 2)).toBe(true);
+  });
+
+  it('한 학생 기록의 한 줄에 다른 학생 학번이 있으면 통째로 그 반에 보내지 않는다(R14A-2)', async () => {
+    const p = await plan((wb) => add(wb, [['날짜', '이름', '내용'], ...[1, 2, 3, 4].map((n): Row => [`4월 ${n}일`, nm(1, 1), n === 2 ? `20301 ${nm(3, 1)}와 다툼` : '상담'])]));
+    expect(ids(p)).toEqual(['2-1 1 1 1']);
+  });
+
+  it('시트 이름의 학생과 줄의 학생이 같으면 밑에 다른 줄이 있어도 통째로 간다(R14A-3)', async () => {
+    const p = await plan((wb) => {
+      [1, 2].forEach((c) => add(wb, [['학년', '반', '번호', '이름'], [2, c, 1, nm(c, 1)], ['주제', '물'], ['내용', '긴 글']], nm(c, 1)));
+      return wb.worksheets[0];
+    });
+    expect(ids(p).sort()).toEqual(['2-1 1', '2-2 1']);
+    expect((await parts(p)).every((x) => /긴 글/.test(x))).toBe(true);
+  });
+
   it("가로로 합친 '1학기 소계' 줄을 1학년 1반 학생으로 읽지 않는다(R11A-2)", async () => {
     const p = await plan((wb) => {
       const ws = add(wb, [['학년', '반', '번호', '이름', '내용'], ...N3.map((n): Row => [2, 1, n, nm(1, n), '글']), ['1학기 소계', '', '', '', ''], ['3월', '', '', '', '']]);
