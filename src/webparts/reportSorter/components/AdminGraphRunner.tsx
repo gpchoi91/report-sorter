@@ -612,8 +612,10 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
   const { showOldBar, showSaveBlockBar } = runnerBars({ downText, oldText, saveBlock, rolesOk: rolesTrusted() });
   // 다른 곳에서 설정만 저장한 경우는 바꾼 것이 없어도 '켜기/끄기·요일·시각 저장'을 다시 누를 수 있게(R9F-12)
   const resave = !!down && down.kind === 'save';
-  const dirty = !!draft && !!saved && (metaDirty || JSON.stringify(sigOf(draft)) !== JSON.stringify(sigOf(saved)));
-  useLeaveGuard(busy || keepBusy ? 'busy' : dirty && 'dirty');
+  /** 이 화면에서 직접 고친 것(명단·주소만 달라진 metaDirty는 저장할 것일 뿐 적던 것이 아니라, 떠날 때 묻지 않는다) */
+  const typed = !!draft && !!saved && JSON.stringify(sigOf(draft)) !== JSON.stringify(sigOf(saved));
+  const dirty = typed || (!!draft && !!saved && metaDirty);
+  useLeaveGuard(busy || keepBusy ? 'busy' : typed && 'dirty');
   const featDirty = (k: TaskKey): boolean => !!draft && !!saved && JSON.stringify(sigOf({ ...saved, features: { ...saved.features, [k]: draft.features[k] } })) !== JSON.stringify(sigOf(saved));
   const setFeat = (k: TaskKey, patch: Partial<ITaskConfig['features'][TaskKey]>): void =>
     setDraft((t) => (t ? { ...t, features: { ...t.features, [k]: { ...t.features[k], ...patch } } } : t));

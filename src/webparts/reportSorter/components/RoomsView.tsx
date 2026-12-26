@@ -15,6 +15,7 @@ import {
 } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { useLeaveGuard } from './useLeaveGuard';
+import { follow, same, useFollow } from './follow';
 import { reorder, useDragSort } from './DragSort';
 import { IAppConfig, IAppData, IAppSettings, isAdmin, peekSettings, saveSettingsAs } from '../services/config';
 import { Graph, friendlyError } from '../services/graph';
@@ -49,7 +50,7 @@ import {
 } from '../services/rooms';
 import { FeatureIntro, FeaturePivot, Guide, useFirstTab, FeatureTitle } from './Guide';
 import { useConfirm } from './Confirm';
-import { Sheet } from './Sheet';
+import { Sheet, useSheetClose } from './Sheet';
 import { IRoomNotify, RoomNotify } from './RoomNotify';
 import { ITeacher } from '../services/teachers';
 import { useLeaveWarning } from './useLeaveWarning';
@@ -438,7 +439,7 @@ function BookDialog(
     setClashes(undefined);
     const t = setTimeout(() => {
       store
-        .findClashes(room.id, list, me.email)
+        .findClashes(room.id, list, me.email, me.id)
         .then((c) => alive && setClashes(c.map(clashText)))
         .catch(() => alive && setClashes([]));
     }, 250);
@@ -519,10 +520,12 @@ function BookDialog(
     .filter((x) => x.o)
     .map((x) => `${shortDay(x.d)} ${x.o ? x.o.note : ''}`);
 
+  const [close, closeEl] = useSheetClose(!!what.trim() || !!notify.note.trim(), p.onDismiss);
+
   return (
     <Sheet
       title={pickedDays.length === 1 ? `${room.name} 예약 · ${dayLabel(addDays(mon, pickedDays[0]))}` : `${room.name} 예약${pickedDays.length ? ` · ${pickedDays.map((d) => WEEKDAYS[d]).join('·')}요일` : ''}`}
-      onClose={p.onDismiss}
+      onClose={close}
       busy={busy}
       width={notify.on ? 760 : 480}
       footer={
@@ -532,10 +535,11 @@ function BookDialog(
             disabled={busy || !slotsOf().length || clashes === undefined || clashes.length > 0 || (notify.on && !notify.ids.length)}
             onClick={go}
           />
-          <DefaultButton text="닫기" disabled={busy} onClick={p.onDismiss} />
+          <DefaultButton text="닫기" disabled={busy} onClick={close} />
         </>
       }
     >
+      {closeEl}
       <TextField label="쓰는 일" placeholder="예: 2-3 과학 실험, 동아리" value={what} onChange={(_, v) => setWhat(v || '')} autoFocus />
       <div style={{ marginTop: 10, fontWeight: 600, fontSize: 14 }}>요일·교시 고르기</div>
       <div className={styles.muted} style={{ fontSize: 12 }}>
@@ -774,7 +778,6 @@ function SetupTab(p: IProps): React.ReactElement {
     return out.length ? out : undefined;
   };
   const [busy, setBusy] = React.useState(false);
-  useLeaveGuard(busy);
   const [msg, setMsg] = React.useState<IBarMsg | undefined>();
   const [ask, askEl] = useConfirm();
   const store = React.useMemo(() => new RoomStore(p.graph, p.data.settingsLoc), [p.graph, p.data.settingsLoc]);
@@ -783,6 +786,15 @@ function SetupTab(p: IProps): React.ReactElement {
   const dirty =
     JSON.stringify(rows) !== JSON.stringify(init()) ||
     JSON.stringify(hid) !== JSON.stringify(initHidden()) || periods !== periodsOf(cur) || JSON.stringify(endsToSave() || []) !== JSON.stringify((cur && cur.periodEnds) || []);
+  // 저장할 때 다른 관리자가 그사이 바꾼 것이 함께 오면, 내가 손대지 않은 칸은 그 값으로
+  const saved0 = { rows: init(), hid: initHidden(), periods: periodsOf(cur), ends: initEnds() };
+  useFollow(saved0, (was, now) => {
+    setRows((x) => follow(x, was.rows, now.rows));
+    setHid((x) => follow(x, was.hid, now.hid));
+    setPeriods((x) => follow(x, was.periods, now.periods));
+    setEnds((x) => follow(x, was.ends, now.ends));
+  });
+  useLeaveGuard(busy ? 'busy' : dirty && !same({ rows, hid, periods, ends }, saved0) && 'dirty');
   const badEnds = Array.from({ length: periods }, (_, i) => i).filter((i) => !!(ends[i] || '').trim() && !normTime(ends[i]));
   /** 앞 교시보다 끝 시각이 늦지 않은 교시(M-26) */
   const orderEnds = endsOutOfOrder(Array.from({ length: periods }, (_, i) => normTime(ends[i]) || ''));

@@ -119,8 +119,16 @@ export function auditTamperSigns(owner: string, versions: IAuditVersion[], entri
 /** 사용 기록 파일을 동시에 몇 개씩 읽을지 */
 export const AUDIT_READ_POOL = 4;
 
-/** 한 달 기록 모두 읽기(관리자 화면). 기록 파일에 고친 흔적이 있으면 feature 'audit'의 ⚠️ 줄을 더한다(E-31) */
-export async function readAuditMonth(graph: Graph, loc: IStoreLocation, month: string): Promise<IAuditEntry[]> {
+/**
+ * 한 달 기록 모두 읽기(관리자 화면). 기록 파일에 고친 흔적이 있으면 feature 'audit'의 ⚠️ 줄을 더한다(E-31)
+ * onFail: 다 읽지 못한 때 부른다(폴더를 못 읽었으면 까닭, 일부 선생님 파일만이면 못 읽은 수). 없는 달은 실패가 아니다(R3H-3)
+ */
+export async function readAuditMonth(
+  graph: Graph,
+  loc: IStoreLocation,
+  month: string,
+  onFail?: (f: { folder?: unknown; files?: number }) => void
+): Promise<IAuditEntry[]> {
   const folderRel = `${AUDIT_FOLDER}/${month}`;
   let items: { id: string; name: string; lastModifiedDateTime?: string }[] = [];
   try {
@@ -133,13 +141,18 @@ export async function readAuditMonth(graph: Graph, loc: IStoreLocation, month: s
       if (!f) return [];
       items = await graph.listChildren(loc.driveId, f.id);
     }
-  } catch {
+  } catch (e) {
+    if (onFail) onFail({ folder: e || new Error('읽지 못함') });
     return [];
   }
   const files = items.filter((i) => /\.json$/i.test(i.name));
   // 선생님 파일마다 내용·판 목록을 읽는다: 한꺼번에 부르면 요청 과다(429)가 몰려 화면이 오래 멈추므로 4개씩만(R3C-9)
+  let unread = 0;
   const all = await pool(files, AUDIT_READ_POOL, async (i) => {
-    const list = await readJson<IAuditEntry[]>(graph, loc, `${folderRel}/${i.name}`).catch(() => undefined);
+    const list = await readJson<IAuditEntry[]>(graph, loc, `${folderRel}/${i.name}`).catch(() => {
+      unread++;
+      return undefined;
+    });
     const entries = Array.isArray(list) ? list : [];
     // 판 기록으로 고친 흔적 찾기(못 읽으면 건너뜀: 기록 보기는 그대로)
     const versions = await getAllPages<IAuditVersion>(graph, `/drives/${loc.driveId}/items/${i.id}/versions?$select=id,size,lastModifiedDateTime,lastModifiedBy`).catch(
@@ -159,6 +172,7 @@ export async function readAuditMonth(graph: Graph, loc: IStoreLocation, month: s
       : [];
     return { entries, warn, ok: Array.isArray(list) };
   });
+  if (unread && onFail) onFail({ files: unread });
   const out: IAuditEntry[] = [];
   all.forEach((r) => {
     if (r.ok) out.push(...r.entries);

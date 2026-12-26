@@ -224,6 +224,8 @@ describe('관리자 화면', () => {
     await until(() => /윤겨울 선생님1학년/.test(text()), '바뀜');
     expect(grants(fake).map((g) => [g.id, g.teachers[0].name])).toEqual([[id, '윤겨울']]);
     await click('예약 취소');
+    // 물음 창의 닫는 단추는 '취소'가 아니라 '닫기'(R3I-7)
+    expect(all('.ms-Dialog-main button').map((b) => b.textContent).filter((t) => !!t)).toEqual(['예약 취소', '닫기']);
     await act(async () => (all('.ms-Dialog-main button, [role="dialog"] button, [role="alertdialog"] button').filter((b) => b.textContent === '예약 취소')[0] as HTMLButtonElement).click());
     await until(() => /예약 취소함/.test(text()), '취소');
     expect(grants(fake)[0].ended).toBeGreaterThan(0);
@@ -281,6 +283,17 @@ describe('관리자 화면', () => {
     expect(btn('+ 새로 권한 주기').disabled).toBe(true);
     await act(async () => (document.querySelector('input[type="checkbox"]') as HTMLInputElement).click());
     expect(btn('+ 새로 권한 주기').disabled).toBe(false);
+  });
+  it('R3F-1 적는 사이 목록이 바뀌어 저장이 막혀도 취소로 목록에 돌아가 살펴볼 수 있음', async () => {
+    await show();
+    await make();
+    if (/한 시간도/.test(text())) await click('이틀');
+    fake.put(GRANT, { schemaVersion: 1, grants: [] }, 'other@school.kr');
+    await click('🔑 권한 주기');
+    await until(() => /권한 목록을 먼저 살펴봐야/.test(text()), '막힘');
+    expect(btn('🔑 권한 주기').disabled).toBe(true);
+    await click('취소');
+    expect(text()).toContain('목록을 살펴봤습니다');
   });
   it('PWG-1 학생 명단을 못 읽었으면 고치기는 꺼지고 거두기만 됨', async () => {
     const now = nowSec();

@@ -83,6 +83,8 @@ export function SurveyView(props: IProps): React.ReactElement {
   const [error, setError] = React.useState<string>();
   const [log, setLog] = React.useState<{ text: string; level: Level }[]>([]);
   const [sent, setSent] = React.useState<{ [k: string]: ISent }>({});
+  // 보내기 전에 적은 말이나 손으로 정한 반이 있으면 떠날 때 묻는다
+  useLeaveGuard(!Object.keys(sent).length && (!!note.trim() || (!!parse && (off.length > 0 || Object.keys(placed).length > 0))) && 'dirty', quiz ? 'upload' : 'sending');
   const [dragOver, setDragOver] = React.useState(false);
   const inputRef = React.useRef<HTMLInputElement>(null);
   const [confirm, confirmEl] = useConfirm();

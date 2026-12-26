@@ -124,6 +124,8 @@ interface IActBlock extends IActivityMeta {
   missing?: string[];
   /** 팀즈 과제에서 가져온 묶음(files는 비어 있고 plan에 제출 파일이 들어 있음) */
   work?: IWorkPicked;
+  /** '같은 활동으로 더 올리기'로 남긴 이름·설명(그대로면 새로 적은 것이 아님) */
+  kept?: string;
 }
 
 interface IActResult {
@@ -137,6 +139,13 @@ interface IActResult {
 
 let blockSeq = 0;
 const newBlock = (name = ''): IActBlock => ({ id: ++blockSeq, name, files: [] });
+/** 팀즈 과제 제목으로 정한 처음 활동명 */
+const workName = (w: IWorkPicked): string => (w.assignment.title === '(제목 없음)' ? '' : w.assignment.title);
+const textSig = (b: IActivityMeta & { name: string }): string => JSON.stringify([b.name.trim(), (b.description || '').trim(), b.areas || [], (b.remark || '').trim()]);
+/** 손으로 넣거나 고친 것이 있는 묶음(비우기 전에 묻는다). 팀즈 과제는 고르기만 한 것이면 다시 고르면 되므로 묻지 않는다 */
+const blockTouched = (b: IActBlock): boolean =>
+  textSig(b) !== (b.kept || textSig({ name: b.work ? workName(b.work) : '' })) ||
+  (b.work ? b.plan !== b.work.result.plan || b.missing !== b.work.result.missing : b.files.length > 0 || !!b.plan);
 
 /** 같은 파일을 두 번 넣었을 때 안내(R2U-17: 앱이 알아서 한 번만 넣음 → 오류가 아니라 안내) */
 export function dupFilesNotice(paths: string[]): string {
@@ -283,7 +292,9 @@ function UploadFlow({
   const [quizBusy, setQuizBusy] = React.useState(false);
 
   // 저장하는 동안 창을 닫으려 하면 한 번 묻는다(파일만 저장되고 담임 알림이 안 가는 일을 막음)
-  useLeaveGuard(!!progress || !!busy || quizBusy, 'upload');
+  // 저장하기 전에 넣은 활동·파일이 있으면 처음 화면으로 갈 때 묻는다(R3I-1. 탭은 옮겨도 남아 묻지 않음)
+  const entered = blocks.some(blockTouched) || !!note.trim();
+  useLeaveGuard(!!progress || !!busy || quizBusy ? 'busy' : !results && entered && 'dirty', 'upload', '넣은 활동과 파일을 아직 저장하지 않았습니다. 나가면 모두 비워집니다. 그래도 나갈까요?');
   // 결과 화면에서 알림·미제출 표시를 보내는 중이면 새로 올리기로 비우지 않는다
   const [stay, stayEl] = useStay();
 
@@ -591,7 +602,7 @@ function UploadFlow({
   const reset = (keepActivity = false): void => {
     setBlocks((prev) =>
       keepActivity
-        ? prev.map((b) => ({ ...newBlock(b.name), id: b.id, description: b.description, areas: b.areas, remark: b.remark }))
+        ? prev.map((b) => ({ ...newBlock(b.name), id: b.id, description: b.description, areas: b.areas, remark: b.remark, kept: textSig(b) }))
         : [newBlock()]
     );
     setResults(undefined);
@@ -606,11 +617,17 @@ function UploadFlow({
 
   const changeSource = async (v: 'pc' | 'teams'): Promise<void> => {
     // 넣어 둔 파일·가져온 보고서가 있으면 한 번 묻는다. 묻고 나서는 누른 때가 지나 권한 창이 막힐 수 있어 '수업 팀 불러오기' 단추부터
-    const dirty = blocks.some((b) => b.files.length || b.name.trim() || b.plan) || !!quiz;
+    const dirty = blocks.some((b) => !!b.work) || entered || !!quiz;
     if (dirty && !(await confirm('지금 넣은 활동과 파일을 비우고 바꿉니다.', '바꾸기'))) return;
     setWorkAsked(v === 'teams' && !dirty ? graph.askScopes(WORK_SCOPES) : undefined);
     reset(false);
     setSource(v);
+  };
+
+  /** '처음부터'·'다른 과제 고르기': 넣거나 고친 것이 있으면 한 번 묻고 비운다(R3I-1) */
+  const startOver = async (message: string): Promise<void> => {
+    if (entered && !(await confirm(message, '비우기'))) return;
+    reset(false);
   };
 
   /** 고른 과제의 제출 파일을 분류 결과로 */
@@ -620,7 +637,7 @@ function UploadFlow({
       setQuiz(w);
       return;
     }
-    const b = newBlock(w.assignment.title === '(제목 없음)' ? '' : w.assignment.title);
+    const b = newBlock(workName(w));
     setBlocks([{ ...b, plan: w.result.plan, missing: w.result.missing, work: w }]);
     setSelected(new Set());
     setError(undefined);
@@ -727,7 +744,7 @@ function UploadFlow({
       {byTeams && quiz && (
         <>
           <div className={styles.row} style={{ alignItems: 'center' }}>
-            <DefaultButton text="다른 과제 고르기" iconProps={{ iconName: 'Back' }} disabled={quizBusy} onClick={() => reset(false)} />
+            <DefaultButton text="다른 과제 고르기" iconProps={{ iconName: 'Back' }} disabled={quizBusy} onClick={() => stay(() => reset(false))} />
             <span className={styles.muted}>
               📘 {quiz.team.displayName} › {quiz.assignment.title}
             </span>
@@ -769,7 +786,7 @@ function UploadFlow({
             roster={data.students}
           />
           <div className={styles.row} style={{ alignItems: 'center' }}>
-            <DefaultButton text="다른 과제 고르기" iconProps={{ iconName: 'Back' }} disabled={running} onClick={() => reset(false)} />
+            <DefaultButton text="다른 과제 고르기" iconProps={{ iconName: 'Back' }} disabled={running} onClick={() => startOver('적은 내용과 고친 반을 비우고 과제를 다시 고릅니다.')} />
             {!namesOk && !badNames.length && <span className={styles.badText}>활동명을 적어 주세요.</span>}
             {badNames.length > 0 && <span className={styles.badText}>활동명 &apos;{badNames.join("', '")}&apos;은(는) 폴더 이름으로 쓸 수 없습니다. 글자나 숫자를 넣어 주세요.</span>}
           </div>
@@ -1016,7 +1033,7 @@ function UploadFlow({
                 disabled={!!busy || !namesOk || dupNames || (!allItems.some((i) => i.grade && i.cls) && !anyMissing)}
                 onClick={run}
               />
-              <DefaultButton text="처음부터" onClick={() => reset(false)} disabled={!!busy} />
+              <DefaultButton text="처음부터" onClick={() => startOver('지금 넣은 활동과 파일을 비우고 처음부터 다시 합니다.')} disabled={!!busy} />
             </div>
           )}
           <p className={styles.muted}>저장 위치: 문서 › {config.rootFolder} › {year}학년도 › 학년반(담임) › 활동명</p>
@@ -1025,6 +1042,7 @@ function UploadFlow({
 
       {log.length > 0 && <LogBox log={log} />}
       {confirmEl}
+      {stayEl}
     </>
   );
 }

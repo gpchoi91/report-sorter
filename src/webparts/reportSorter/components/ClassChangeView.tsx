@@ -210,6 +210,9 @@ export function ClassChangeView(props: IProps): React.ReactElement {
 
   const [phase, setPhase] = React.useState<'edit' | 'sending' | 'done'>('edit');
   useLeaveGuard(phase === 'sending', 'classChange');
+  // 보내기 전에 날짜를 고치거나 받는 분을 뺀 것이 있으면 처음 화면으로 갈 때 묻는다
+  const fixed = !!set && (Object.keys(dateMap).some((d) => dateMap[d] !== d) || Object.keys(off).some((k) => off[k]));
+  useLeaveGuard(phase === 'edit' && fixed && 'dirty', 'classChange');
   const [status, setStatus] = React.useState<{ [name: string]: Status }>({});
   const [stepText, setStepText] = React.useState('');
   const [sendErr, setSendErr] = React.useState<string | undefined>();

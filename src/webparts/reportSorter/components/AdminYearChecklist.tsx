@@ -123,6 +123,8 @@ export function AdminYearChecklist(props: IProps): React.ReactElement {
   // 화면에는 꼭 알아야 할 항목만(문서에만 있는 참고 항목은 빼고 셈, 2026-12-20)
   const steps = orderedSteps(CHECK_STEPS);
   const recs = file ? yearRecords(file, year) : {};
+  // 적던 메모가 있으면 다른 탭·처음 화면으로 갈 때 묻는다
+  useLeaveGuard(!!noteEdit && noteEdit.text.trim() !== (((recs[noteEdit.id] || {}).note || '') as string).trim() && 'dirty');
   const pg = progress(recs, steps);
   const finished = pg.done + pg.skip;
   const left = pg.total - finished;

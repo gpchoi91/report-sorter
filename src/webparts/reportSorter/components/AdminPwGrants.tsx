@@ -160,7 +160,8 @@ export function AdminPwGrants(props: IProps): React.ReactElement {
     const wait = grantState(g, nowSec()) === 'wait';
     const ok = await ask(
       wait ? `${names(g)}의 예약을 취소합니다.\n• ${classesText(g.classes, all)} · ${periodText(g)}` : `${names(g)}의 권한을 지금 거둡니다.\n• ${classesText(g.classes, all)}\n• 바로 비밀번호를 바꿀 수 없게 됩니다.`,
-      wait ? '예약 취소' : '지금 거두기'
+      wait ? '예약 취소' : '지금 거두기',
+      { cancelText: '닫기' }
     );
     if (!ok) return;
     await act(async () => {
@@ -240,7 +241,7 @@ export function AdminPwGrants(props: IProps): React.ReactElement {
       <div>
         {askEl}
         {bar}
-        <GrantForm {...props} key={form.edit ? form.edit.id : 'new'} edit={form.edit} all={all} busy={!!busy || (!!bad && !checked)} onSave={save} onCancel={() => setForm(undefined)} />
+        <GrantForm {...props} key={form.edit ? form.edit.id : 'new'} edit={form.edit} all={all} busy={!!busy} locked={!!bad && !checked} onSave={save} onCancel={() => setForm(undefined)} />
       </div>
     );
 
@@ -376,7 +377,7 @@ export function AdminPwGrants(props: IProps): React.ReactElement {
 // ---------------------------------------------------------------- 주기·고치기
 
 function GrantForm(
-  props: IProps & { edit?: IPwGrant; all: string[]; busy: boolean; onSave: (g: IPwGrant, change: boolean, notify: boolean) => Promise<void>; onCancel: () => void }
+  props: IProps & { edit?: IPwGrant; all: string[]; busy: boolean; /** 목록을 살펴보기 전이라 저장만 막음 */ locked?: boolean; onSave: (g: IPwGrant, change: boolean, notify: boolean) => Promise<void>; onCancel: () => void }
 ): React.ReactElement {
   const { graph, data, config, edit, all } = props;
   const [start0] = React.useState(nowSec);
@@ -396,6 +397,10 @@ function GrantForm(
   const [why, setWhy] = React.useState(edit ? edit.why || '' : '');
   const [notify, setNotify] = React.useState(true);
   const tellOff = pwTellOff(data);
+  // 고친 것이 있으면 다른 탭·처음 화면으로 갈 때 묻는다(보내는 중은 목록 화면이 막음)
+  const now0 = JSON.stringify([teachers, classes, span, later, later && day, later && time, span === 'custom' && endDay, why.trim()]);
+  const [first] = React.useState(now0);
+  useLeaveGuard(!props.busy && now0 !== first && 'dirty');
 
   React.useEffect(() => {
     if (running) return undefined;
@@ -432,7 +437,7 @@ function GrantForm(
   const gone = edit ? edit.teachers.filter((t) => !teachers.some((y) => y.email === t.email)).length : 0;
 
   const go = (): void => {
-    if (problem || props.busy || from === undefined || until === undefined) return;
+    if (problem || props.busy || props.locked || from === undefined || until === undefined) return;
     const g: IPwGrant = {
       id: edit ? edit.id : newGrantId(),
       teachers,
@@ -583,8 +588,9 @@ function GrantForm(
       {!problem && noMail > 0 && <p className={styles.muted}>학생 명단에 MS 계정이 없는 {noMail}명은 빠집니다.</p>}
       <Checkbox label="선생님께 Teams 채팅으로 알리기(누르면 바로 보냄)" checked={notify && !tellOff} onChange={(_, c) => setNotify(!!c)} disabled={props.busy || !!tellOff} styles={{ root: { marginTop: 8 } }} />
       {gone > 0 && <p className={styles.muted}>뺀 선생님께는 알리지 않습니다.</p>}
+      {props.locked && <p className={styles.muted}>권한 목록을 먼저 살펴봐야 저장할 수 있습니다. &apos;취소&apos;를 누르면 목록이 나옵니다(여기 적은 것은 저장되지 않습니다).</p>}
       <div className={styles.volFoot}>
-        <button type="button" className={styles.volMain} disabled={!!problem || props.busy} onClick={go}>
+        <button type="button" className={styles.volMain} disabled={!!problem || props.busy || props.locked} onClick={go}>
           {edit ? '바꾸기' : later ? '🔑 권한 예약하기' : '🔑 권한 주기'}
         </button>
         <button type="button" className={styles.folderBtn} disabled={props.busy} onClick={props.onCancel}>

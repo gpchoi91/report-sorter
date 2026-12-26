@@ -406,6 +406,8 @@ const TASK_TITLE: Record<TaskKey, string> = {
   del: '🗑️ 계정 삭제'
 };
 
+const PREVIEWING = '지금 값을 읽어 미리 보기를 만드는 중…';
+
 /**
  * 계정 바꾸기. embedded(학적변동 계정 탭 안): 대상 고르기를 숨기고 채워 넘긴 할 일 칸만 보인다.
  * 미리 보기·관리자 역할 확인·기록·되돌리기는 그대로.
@@ -426,12 +428,15 @@ export function ChangeTab(p: ITabProps & { preset?: IChangePreset; embedded?: bo
   const [plan, setPlan] = React.useState<{ plan: ICPlan; tasks: ICTasks; ctx: ICContext } | undefined>();
   const [off, setOff] = React.useState<{ [id: string]: boolean }>({});
   const [busy, setBusy] = React.useState<string | undefined>();
-  useLeaveGuard(!!busy);
+  // 미리 보기는 계정을 읽기만 한다(나가도 잃는 것이 없음, R3A-2)
+  useLeaveGuard(!!busy && busy !== PREVIEWING);
   const [progress, setProgress] = React.useState<{ done: number; total: number } | undefined>();
   const [note, setNote] = React.useState<{ ok: boolean; text: string } | undefined>();
   const [ask, setAsk] = React.useState<'one' | 'all' | undefined>();
   const [trial, setTrial] = React.useState<{ id: string; ok: boolean } | undefined>();
   const [result, setResult] = React.useState<ICApplyResult | undefined>();
+  // 고른 계정과 할 일이 있으면(실행 전) 떠나기 전에 묻는다
+  useLeaveGuard(!p.embedded && !result && targets.length > 0 && TASK_KEYS.some((k) => !!on[k]) && 'dirty');
   const [pwShow, setPwShow] = React.useState<{ list: ICApplyResult['passwords']; force: boolean } | undefined>();
   const [roles, setRoles] = React.useState<{ [id: string]: string[] } | undefined>();
   const lock = React.useRef(false);
@@ -533,7 +538,7 @@ export function ChangeTab(p: ITabProps & { preset?: IChangePreset; embedded?: bo
     setNote(undefined);
     setResult(undefined);
     setTrial(undefined);
-    setBusy('지금 값을 읽어 미리 보기를 만드는 중…');
+    setBusy(PREVIEWING);
     setPlan(undefined);
     pwAcc.current = [];
     try {

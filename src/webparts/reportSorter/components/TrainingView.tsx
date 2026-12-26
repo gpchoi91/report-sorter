@@ -474,10 +474,17 @@ function SubmitSheet({ ctx, s, onClose }: { ctx: ICtx; s: ITrainState; onClose: 
     }
   };
 
+  // 파일을 골라 놓고 내지 않은 채 닫으면 낸 줄 알기 쉽다
+  const close = (): void => {
+    if (!files.length) return onClose();
+    ask('고른 연수증을 아직 내지 않았습니다. 그래도 닫을까요?', '그래도 닫기', { cancelText: '머무르기', safe: true })
+      .then((ok) => ok && onClose())
+      .catch(() => undefined);
+  };
   const samples = files.map((f, i) => certFileName(label, t.title, extOf(f.name), (mode === 'add' && sub ? sub.files.length : 0) + i));
 
   return (
-    <Sheet title={`📜 ${t.no}. ${t.title}`} onClose={onClose} busy={busy} width={640}>
+    <Sheet title={`📜 ${t.no}. ${t.title}`} onClose={close} busy={busy} width={640}>
       {askEl}
       {opener.dialog}
       <div className={styles.trMeta}>
@@ -607,7 +614,7 @@ function SubmitSheet({ ctx, s, onClose }: { ctx: ICtx; s: ITrainState; onClose: 
         {canSend && <PrimaryButton text={sub ? (mode === 'add' ? '더 내기' : '새로 내기') : '연수증 내기'} disabled={busy || listWait || !files.length || problems.length > 0} onClick={send} />}
         {canSend && !files.length && !busy && <span className={styles.muted}>파일을 고르면 누를 수 있습니다.</span>}
         {canSend && sub && st !== 'ok' && <DefaultButton text="제출 취소" disabled={busy} onClick={withdraw} />}
-        <DefaultButton text="닫기" disabled={busy} onClick={onClose} />
+        <DefaultButton text="닫기" disabled={busy} onClick={close} />
       </div>
     </Sheet>
   );

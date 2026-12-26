@@ -3,6 +3,7 @@ import { homonymKnown } from '../services/names';
 import { DefaultButton, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { useLeaveGuard } from './useLeaveGuard';
+import { useStay } from './useStay';
 import { SlideTabs } from './SlideTabs';
 import { reorder, useDragSort } from './DragSort';
 import { DEFAULT_CONFIG, IAppConfig, IAppData, IAppSettings, IDeptSetting, IPerson, ISubjectSetting, saveSettingsAs } from '../services/config';
@@ -47,13 +48,19 @@ function toCourses(g: ISubjectSetting): Partial<ISubjectSetting> {
 /** 관리 › 교과·부서 묶음: 받는 선생님 고르기의 교과별·부서별 목록을 관리자가 묶는다 */
 export function SubjectsTab(props: IProps): React.ReactElement {
   const [kind, setKind] = React.useState<'subject' | 'dept'>('subject');
+  // 갈래를 옮기면 저장하지 않은 묶음이 사라진다
+  const [stay, stayEl] = useStay();
+  const go = (k: 'subject' | 'dept'): void => {
+    if (k !== kind) stay(() => setKind(k));
+  };
   return (
     <div>
+      {stayEl}
       <SlideTabs className={styles.viewSwitch} selected={kind} label="묶음 종류" style={{ marginTop: 0, marginBottom: 10 }}>
-        <button type="button" role="tab" aria-selected={kind === 'subject'} className={kind === 'subject' ? styles.on : ''} onClick={() => setKind('subject')}>
+        <button type="button" role="tab" aria-selected={kind === 'subject'} className={kind === 'subject' ? styles.on : ''} onClick={() => go('subject')}>
           교과 묶음
         </button>
-        <button type="button" role="tab" aria-selected={kind === 'dept'} className={kind === 'dept' ? styles.on : ''} onClick={() => setKind('dept')}>
+        <button type="button" role="tab" aria-selected={kind === 'dept'} className={kind === 'dept' ? styles.on : ''} onClick={() => go('dept')}>
           부서 묶음
         </button>
       </SlideTabs>
@@ -75,9 +82,9 @@ function SubjectEditor(props: IProps): React.ReactElement {
   const [loadMsg, setLoadMsg] = React.useState<string>();
   const [pick, setPick] = React.useState<{ g: number; c: number }>();
   const [busy, setBusy] = React.useState(false);
-  useLeaveGuard(busy);
   const [msg, setMsg] = React.useState<{ ok: boolean; text: string }>();
   const [dirty, setDirty] = React.useState(false);
+  useLeaveGuard(busy ? 'busy' : dirty && 'dirty');
   const [ask, confirmEl] = useConfirm();
 
   const fromSchedule = React.useCallback(
@@ -293,9 +300,9 @@ function DeptEditor(props: IProps): React.ReactElement {
   const [teachers, setTeachers] = React.useState<ITeacher[]>();
   const [pick, setPick] = React.useState<number>();
   const [busy, setBusy] = React.useState(false);
-  useLeaveGuard(busy);
   const [msg, setMsg] = React.useState<{ ok: boolean; text: string }>();
   const [dirty, setDirty] = React.useState(false);
+  useLeaveGuard(busy ? 'busy' : dirty && 'dirty');
   const [ask, confirmEl] = useConfirm();
 
   const fromAccounts = (list: ITeacher[]): IDeptSetting[] =>

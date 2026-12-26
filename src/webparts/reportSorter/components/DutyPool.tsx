@@ -2,6 +2,8 @@ import * as React from 'react';
 import { DefaultButton, MessageBar, MessageBarType, PrimaryButton, SearchBox, Spinner } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { useLeaveGuard } from './useLeaveGuard';
+import { useStay } from './useStay';
+import { follow, same, useFollow } from './follow';
 import { IAppConfig, IAppData, IAppSettings, ITeacherSource, saveSettingsAs } from '../services/config';
 import { dutyPoolNames } from '../services/dutyPoolSync';
 import { Graph, IDirUser, friendlyError } from '../services/graph';
@@ -42,11 +44,21 @@ function LastChange(p: { settings: IAppSettings; k: string }): React.ReactElemen
 export function SourceEditor(p: {
   props: IBase;
   initial: ITeacherSource;
+  /** 지금 저장된 것: 이것과 다르면 떠날 때 묻는다 */
+  saved: ITeacherSource;
   intro: React.ReactNode;
   footer: (src: ITeacherSource, preview: ITeacher[] | undefined) => React.ReactNode;
 }): React.ReactElement {
   const { data, graph } = p.props;
   const [src, setSrc] = React.useState<ITeacherSource>(p.initial);
+  const saved = { groups: p.saved.groups, include: p.saved.include || [], exclude: p.saved.exclude || [] };
+  useFollow(saved, (was, now) =>
+    setSrc((s) => {
+      const next = { groups: follow(s.groups, was.groups, now.groups), include: follow(s.include || [], was.include, now.include), exclude: follow(s.exclude || [], was.exclude, now.exclude) };
+      return same({ groups: s.groups, include: s.include || [], exclude: s.exclude || [] }, next) ? s : next;
+    })
+  );
+  useLeaveGuard(!same({ groups: src.groups, include: src.include || [], exclude: src.exclude || [] }, saved) && 'dirty');
   const [counts, setCounts] = React.useState<{ [mail: string]: number | string }>({});
   // 계정 → 이름(뺀 계정에 이름도 보이게). 그룹 구성원과 미리보기 명단에서 모은다
   const [names, setNames] = React.useState<{ [mail: string]: string }>({});
@@ -93,31 +105,40 @@ export function SourceEditor(p: {
     });
   }, [src.groups]);
 
-  const loadPreview = (): void => {
+  React.useEffect(() => {
+    // 그룹을 더하고 바로 빼면 늦게 온 앞 명단은 버린다(뺀 그룹 선생님까지 저장되지 않게, R3D-1)
+    let live = true;
     setPreview(undefined);
     setErr(undefined);
     loadTeacherList(graph, { groups: src.groups, include: src.include || [], exclude: src.exclude || [] }, upn)
       .then((list) => {
-        setPreview(list);
         addNames(list.map((t) => ({ name: t.name, mail: t.email })));
+        if (live) setPreview(list);
       })
-      .catch((e) => setErr(`선생님 명단을 읽지 못했습니다: ${friendlyError(e)}`));
-  };
-  React.useEffect(loadPreview, [src]);
+      .catch((e) => live && setErr(`선생님 명단을 읽지 못했습니다: ${friendlyError(e)}`));
+    return () => {
+      live = false;
+    };
+  }, [src]);
 
+  /** 마지막에 찾은 것만 보인다(잇달아 찾을 때 늦게 온 앞 결과는 버림) */
+  const gNo = React.useRef(0);
+  const uNo = React.useRef(0);
   const findGroups = (): void => {
+    const no = ++gNo.current;
     setGFound(undefined);
     graph
       .searchGroups(gq)
-      .then(setGFound)
-      .catch((e) => setErr(`그룹을 찾지 못했습니다: ${friendlyError(e)}`));
+      .then((l) => no === gNo.current && setGFound(l))
+      .catch((e) => no === gNo.current && setErr(`그룹을 찾지 못했습니다: ${friendlyError(e)}`));
   };
   const findUsers = (): void => {
+    const no = ++uNo.current;
     setUFound(undefined);
     graph
       .searchUsers(uq)
-      .then(setUFound)
-      .catch((e) => setErr(`계정을 찾지 못했습니다: ${friendlyError(e)}`));
+      .then((l) => no === uNo.current && setUFound(l))
+      .catch((e) => no === uNo.current && setErr(`계정을 찾지 못했습니다: ${friendlyError(e)}`));
   };
   const ex = src.exclude || [];
   const inc = src.include || [];
@@ -314,6 +335,8 @@ export function DutyPoolPanel(props: IBase & { config?: IAppConfig; onSettings: 
       .catch(() => setFiles({}));
   }, [store]);
   const [syncOpen, setSyncOpen] = React.useState(false);
+  // 다른 지도로 옮기면 저장하지 않은 그룹·뺀 분이 사라진다
+  const [stay, stayEl] = useStay();
   const [syncFrom, setSyncFrom] = React.useState<IDutyKind>(DUTY_KINDS[0]);
   const [ver, setVer] = React.useState(0);
   /** 동기화: 고른 지도의 '선생님' 시트 명단(과 그룹 설정)을 다른 두 지도에 똑같이 */
@@ -408,6 +431,7 @@ export function DutyPoolPanel(props: IBase & { config?: IAppConfig; onSettings: 
   };
   return (
     <div>
+      {stayEl}
       <p className={styles.muted} style={{ marginTop: 0, wordBreak: 'keep-all' }}>
         여기서 정한 그룹·더한 분·뺀 분은 관리 › 실행기 자동 작업의 &lsquo;🧑‍🏫 지도 당번 선생님 명단 맞추기&rsquo;가 켜져 있으면 정한 요일·시각에 각 지도 엑셀 &lsquo;선생님&rsquo; 시트에 맞춥니다(켜고 끄는 것은 관리자). 바로 넣으려면 아래 &lsquo;저장하고 (지도) 엑셀에 반영&rsquo;을 누르세요.
       </p>
@@ -417,7 +441,7 @@ export function DutyPoolPanel(props: IBase & { config?: IAppConfig; onSettings: 
             text="🔗 지도 당번 선생님 동기화"
             disabled={busy || st.busy}
             title="한 지도의 당번 선생님 명단을 나머지 두 지도에 똑같이 넣습니다"
-            onClick={() => setSyncOpen(true)}
+            onClick={() => stay(() => setSyncOpen(true))}
           />
           <span className={styles.muted}>세 지도 선생님이 같을 때, 한 지도 명단을 나머지 두 지도에 똑같이 넣습니다.</span>
         </div>
@@ -471,10 +495,13 @@ export function DutyPoolPanel(props: IBase & { config?: IAppConfig; onSettings: 
             type="button"
             className={`${styles.dutyKindChip} ${k === kind ? styles.dutyKindOn : ''}`}
             style={{ borderLeftColor: k.color, cursor: 'pointer', color: 'inherit', font: 'inherit' }}
-            onClick={() => {
-              setKind(k);
-              setSheet(undefined);
-            }}
+            onClick={() =>
+              k !== kind &&
+              stay(() => {
+                setKind(k);
+                setSheet(undefined);
+              })
+            }
           >
             <b>
               {k.icon} {k.name}
@@ -487,6 +514,7 @@ export function DutyPoolPanel(props: IBase & { config?: IAppConfig; onSettings: 
         key={`${kind.key}-${ver}`}
         props={props}
         initial={pools[kind.key] || { groups: [], include: [], exclude: [] }}
+        saved={pools[kind.key] || { groups: [], include: [], exclude: [] }}
         intro={
           <React.Fragment>
             <b>{kind.name}</b>에 들어가는 선생님을 정합니다. 그룹을 고르면 그 구성원이 모두 들어가고, 오른쪽 명단에서 ✕로 뺄 분을 뺍니다. 저장하면{' '}

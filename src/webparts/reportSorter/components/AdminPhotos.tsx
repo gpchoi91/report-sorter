@@ -189,7 +189,8 @@ export function AdminPhotos(props: { graph: Graph; data: IAppData }): React.Reac
   const [ask, askEl] = useConfirm();
   const lock = React.useRef(false);
   const top = React.useRef<HTMLDivElement>(null);
-  useLeaveGuard(!!busy);
+  // 올리기 전에 사진의 학생을 직접 고른 것이 있으면 떠나기 전에 묻는다
+  useLeaveGuard(busy ? 'busy' : !!picked && ch !== NO_CHOICE && 'dirty');
 
   const load = React.useCallback(async (): Promise<void> => {
     if (!driveId || year === undefined) return;

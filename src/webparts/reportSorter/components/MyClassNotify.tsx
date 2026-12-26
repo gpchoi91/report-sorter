@@ -206,6 +206,8 @@ export function MyClassNotify({ ctx, preset }: { ctx: IMyClassCtx; preset?: IAtt
     }
   }
   const todo = targets.filter((t) => !sent[t.id] || !covers(sent[t.id], t.r.items));
+  // 보내기 전에 적은 말이 있으면 떠날 때 묻는다(모두 보냈으면 묻지 않음)
+  useLeaveGuard((!!extra.trim() || !!reason.trim()) && !(!todo.length && Object.keys(sent).length > 0) && 'dirty', 'classNotify');
   const isMe = (t: { id: string; email: string }): boolean => t.id === data.me.id || t.email.toLowerCase() === myMail;
   const rowSent = (r: IAttendRecipient, res?: { list: { id: string; email: string }[] }): boolean =>
     !!res && res.list.some((t) => !isMe(t)) && res.list.every((t) => isMe(t) || (!!sent[t.id] && covers(sent[t.id], r.items)));

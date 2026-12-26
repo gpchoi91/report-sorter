@@ -417,6 +417,26 @@ describe('사용 기록(E-31)', () => {
     expect(auditTamperSigns('a@school.kr', vs, [])).toEqual([]);
   });
 
+  it('R3H-3 readAuditMonth: 폴더나 파일을 못 읽으면 알리고, 없는 달은 알리지 않는다', async () => {
+    const said: unknown[] = [];
+    const busy = Object.assign(new Error('x'), { status: 503 });
+    const base = {
+      childAt: async () => ({ id: 'F' }),
+      listChildren: async () => [{ id: '1', name: 'a@s.kr.json' }, { id: '2', name: 'b@s.kr.json' }],
+      downloadAt: async (_d: string, _f: string, rel: string) => {
+        if (/b@s/.test(rel)) throw busy;
+        return [{ at: '2026-12-01T00:00:00Z', by: '가', feature: 'chat', action: 'x' }];
+      },
+      call: async () => ({ value: [] })
+    };
+    const run = (over: object): Promise<unknown[]> => readAuditMonth({ ...base, ...over } as never, { driveId: 'd', folderId: 'f' } as never, '2026-12', (f) => said.push(f));
+    expect(await run({})).toHaveLength(1);
+    expect(said.splice(0)).toEqual([{ files: 1 }]);
+    expect(await run({ listChildren: async () => Promise.reject(busy) })).toEqual([]);
+    expect(said.splice(0)).toEqual([{ folder: busy }]);
+    expect(await run({ childAt: async () => undefined })).toEqual([]);
+    expect(said).toEqual([]);
+  });
   it('readAuditMonth: 흔적이 있는 파일은 ⚠️ 줄을 더하고, 판을 못 읽으면 그냥 기록만', async () => {
     const g = new FakeFolder();
     const rel = '사용 기록/2026-12/a@school.kr.json';

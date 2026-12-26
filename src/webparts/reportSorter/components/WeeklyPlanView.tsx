@@ -79,6 +79,7 @@ import { ManagerPicker } from './ManagerPicker';
 import { Sheet } from './Sheet';
 import { copyText, useConfirm, useCopyFallback, useSaveConfirm } from './Confirm';
 import { useCloseGuard, useLeaveGuard } from './useLeaveGuard';
+import { follow, followKeys, same, useFollow } from './follow';
 import { reorder, useDragSort } from './DragSort';
 import { ChannelPicker } from './EnrollmentView';
 import { IChannelRef } from '../services/enrollment';
@@ -126,6 +127,8 @@ export function WeeklyPlanView(props: IProps): React.ReactElement {
   const [tab, setTab] = React.useState<Tab>('table');
   const [entries, setEntries] = React.useState<{ [id: string]: IWpEntry } | undefined>();
   const [err, setErr] = React.useState<string | undefined>();
+  /** 그 오류가 다시 불러오면 될 것(글 끝에 어디서 다시 불러오는지 붙인다) */
+  const [errAgain, setErrAgain] = React.useState(false);
   const [events, setEvents] = React.useState<WeekEvents>({});
   /** 학사 일정을 다 읽었는지(읽는 중·실패면 저장할 때 다시 읽는다, W-5) */
   /** 이 주 학사일정을 (일부라도) 읽지 못함: 표에 일정이 비어 보이는 까닭을 알린다 */
@@ -186,6 +189,7 @@ export function WeeklyPlanView(props: IProps): React.ReactElement {
     let alive = true;
     setEntries(undefined);
     setErr(undefined);
+    setErrAgain(false);
     setFailed([]);
     setWordUrl(undefined);
     loadWeek(graph, data, monday)
@@ -196,7 +200,8 @@ export function WeeklyPlanView(props: IProps): React.ReactElement {
         if (isWeekReadError(e)) {
           setEntries(e.partial);
           setFailed(e.failed);
-          setErr(`${e.failed.join(', ')} 계획을 읽지 못해 아래에 빠져 있을 수 있습니다. 잠시 뒤 아래 ‘다시 불러오기’를 눌러 주세요.`);
+          setErr(`${e.failed.join(', ')} 계획을 읽지 못해 빠져 있을 수 있습니다.`);
+          setErrAgain(true);
           return;
         }
         setEntries({});
@@ -260,6 +265,8 @@ export function WeeklyPlanView(props: IProps): React.ReactElement {
   // 설정을 저장하는 중이면 끝날 때까지(작성 화면의 저장은 위 writeBusy가 막음)
   const [stay, stayEl] = useStay(['weekly']);
   const thisMonday = mondayOfIso(isoDate());
+  // '다시 불러오기' 단추는 작성·설정 탭에는 없다(쓰던 글이 비워지지 않게, R3I-3)
+  const againText = tab === 'write' || tab === 'settings' ? "잠시 뒤 '통합 표' 탭으로 가서 맨 아래 '다시 불러오기'를 눌러 주세요." : "잠시 뒤 아래 '다시 불러오기'를 눌러 주세요.";
   // 읽지 못한 부서는 '안 쓴 부서'로 보지 않는다
   const missing = entries ? missingDepts(settings, monday, entries).filter((d) => failed.indexOf(d.name) < 0) : [];
   const tabs: { k: Tab; t: string }[] = [
@@ -340,6 +347,7 @@ export function WeeklyPlanView(props: IProps): React.ReactElement {
                   await w.go(u);
                 } catch (e) {
                   w.cancel();
+                  setErrAgain(false);
                   setErr(`PDF를 만들지 못했습니다. ${friendlyError(e)}`);
                 } finally {
                   setPdfBusy(false);
@@ -366,7 +374,12 @@ export function WeeklyPlanView(props: IProps): React.ReactElement {
           </button>
         ))}
       </SlideTabs>
-      {err && <MessageBar messageBarType={MessageBarType.error}>{err}</MessageBar>}
+      {err && (
+        <MessageBar messageBarType={MessageBarType.error} isMultiline>
+          {err}
+          {errAgain ? ` ${againText}` : ''}
+        </MessageBar>
+      )}
       {!shown.length && (
         <MessageBar messageBarType={MessageBarType.info} isMultiline>
           아직 부서가 없습니다. 관리자가 ⚙️ 관리 › 부서 공간에서 부서와 부장(부서 관리자)을 정하면 여기서 부서별로 쓸 수 있습니다.
@@ -379,7 +392,7 @@ export function WeeklyPlanView(props: IProps): React.ReactElement {
       )}
       {eventsFail && tab !== 'settings' && tab !== 'archive' && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline>
-          학사일정을 읽지 못해 이 주 일정이 빠져 있을 수 있습니다. 잠시 뒤 아래 ‘다시 불러오기’를 눌러 주세요.
+          학사일정을 읽지 못해 이 주 일정이 빠져 있을 수 있습니다. {againText}
         </MessageBar>
       )}
       {!entries && tab !== 'settings' && tab !== 'archive' && <Spinner size={SpinnerSize.large} label="주간 업무 계획을 불러오는 중..." />}
@@ -860,6 +873,10 @@ function AiAskBox(p: { value: string; week?: boolean; onChange: (v: string) => v
   );
 }
 
+/** 읽기만 하는 일(기다리는 동안 처음 화면으로 나가도 된다) */
+const LAST_WEEK = '지난주 내용을 불러오는 중...';
+const AI_WEEK = 'Copilot이 한 주 전체를 다듬는 중... (몇십 초 걸릴 수 있습니다)';
+
 function Write(p: {
   graph: Graph;
   data: IAppData;
@@ -955,7 +972,8 @@ function Write(p: {
   };
   // 적던 글은 이 화면이 '저장하고 / 저장하지 않고'로 따로 묻는다
   useCloseGuard(dirtyOn);
-  useLeaveGuard(!!busy, 'weekly');
+  // 지난주 불러오기·Copilot 답 기다리기는 읽기만 해 나가도 잃는 것이 없다(R3A-2: 저장하는 중이라며 막지 않게)
+  useLeaveGuard(!!busy && busy !== LAST_WEEK && busy !== AI_WEEK, 'weekly');
   React.useEffect(
     () => () => {
       window.clearTimeout(sizeTimer.current);
@@ -1072,7 +1090,7 @@ function Write(p: {
   };
   const lastWeek = async (): Promise<void> => {
     if (loadErr || entry === null) return;
-    setBusy('지난주 내용을 불러오는 중...');
+    setBusy(LAST_WEEK);
     setMsg(undefined);
     try {
       const e = await readEntry(graph, data, addDaysIso(monday, -7), dept.id);
@@ -1099,7 +1117,7 @@ function Write(p: {
     }
     const seq = ++aiSeq.current;
     const srcCells = allCells();
-    setBusy('Copilot이 한 주 전체를 다듬는 중... (몇십 초 걸릴 수 있습니다)');
+    setBusy(AI_WEEK);
     setMsg(undefined);
     try {
       const a = await graph.askCopilot(copilotPrompt(cur, request));
@@ -1622,24 +1640,43 @@ function Settings(
 ): React.ReactElement {
   const { graph, data, admin } = p;
   const wp = wpSettings(data.settings);
-  const [order, setOrder] = React.useState<string[]>(() => p.depts.map((d) => d.id));
-  const [tags, setTags] = React.useState<{ [id: string]: string }>(() => {
-    const o: { [id: string]: string } = {};
-    p.depts.forEach((d) => (o[d.id] = d.tag));
-    return o;
+  const tag0: { [id: string]: string } = {};
+  const off0: { [id: string]: boolean } = {};
+  p.depts.forEach((d) => {
+    tag0[d.id] = d.tag;
+    off0[d.id] = d.off;
   });
-  const [off, setOff] = React.useState<{ [id: string]: boolean }>(() => {
-    const o: { [id: string]: boolean } = {};
-    p.depts.forEach((d) => (o[d.id] = d.off));
-    return o;
-  });
-  const [folderUrl, setFolderUrl] = React.useState(wp.folderUrl || '');
-  const [dl, setDl] = React.useState({
-    dow: wp.deadline && typeof wp.deadline.dow === 'number' ? wp.deadline.dow : 4,
-    time: (wp.deadline && wp.deadline.time) || '16:00'
-  });
+  /** 지금 저장된 것 */
+  const init = {
+    order: p.depts.map((d) => d.id),
+    tags: tag0,
+    off: off0,
+    folderUrl: wp.folderUrl || '',
+    dl: {
+      dow: wp.deadline && typeof wp.deadline.dow === 'number' ? wp.deadline.dow : 4,
+      time: (wp.deadline && wp.deadline.time) || '16:00'
+    }
+  };
+  const [order, setOrder] = React.useState<string[]>(init.order);
+  const [tags, setTags] = React.useState<{ [id: string]: string }>(init.tags);
+  const [off, setOff] = React.useState<{ [id: string]: boolean }>(init.off);
+  const [folderUrl, setFolderUrl] = React.useState(init.folderUrl);
+  const [dl, setDl] = React.useState(init.dl);
   const [busy, setBusy] = React.useState(false);
-  useLeaveGuard(busy);
+  // 저장할 때 다른 관리자가 그사이 바꾼 것이 함께 오면, 내가 손대지 않은 칸은 그 값으로
+  useFollow(init, (was, now) => {
+    setOrder((x) => follow(x, was.order, now.order));
+    setTags((x) => followKeys(x, was.tags, now.tags));
+    setOff((x) => followKeys(x, was.off, now.off));
+    setFolderUrl((x) => follow(x, was.folderUrl, now.folderUrl));
+    setDl((x) => follow(x, was.dl, now.dl));
+  });
+  /** 저장될 이름표(비우면 부서 이름에서 '부'를 뺀 것) */
+  const tagOf = (d: IWpDept): string => (tags[d.id] || '').trim() || d.name.replace(/부$/, '');
+  const typed =
+    !!admin &&
+    (!same(order, init.order) || p.depts.some((d) => tagOf(d) !== d.tag || !!off[d.id] !== !!d.off) || folderUrl.trim() !== init.folderUrl || !same(dl, init.dl));
+  useLeaveGuard(busy ? 'busy' : typed && 'dirty');
   const [msg, setMsg] = React.useState<{ level: WpMsgLevel; text: string } | undefined>();
   const [pick, setPick] = React.useState<IWpDept | undefined>();
   const [posterPick, setPosterPick] = React.useState(false);

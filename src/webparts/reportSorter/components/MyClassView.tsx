@@ -198,6 +198,9 @@ function escHtml(s: string): string {
   return (s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
+/** 채팅 보내기에 적던 글의 문 이름 */
+const CHAT_TEXT = 'classChatText';
+
 export function MyClassView(props: IMyClassProps): React.ReactElement {
   const { data, graph } = props;
   const school = useSchoolAccounts();
@@ -236,7 +239,7 @@ export function MyClassView(props: IMyClassProps): React.ReactElement {
     volMoved.current = volN;
     setTab('volunteer');
   }, [toVol, show.volunteer, volN]);
-  const [stay, stayEl] = useStay();
+  const [stay, stayEl] = useStay([CHAT_TEXT]);
   const myName = shortName(data.me.displayName);
 
   // 동아리 편성(모든 선생님 읽기)
@@ -1626,9 +1629,11 @@ function ChatTab({ ctx }: { ctx: IMyClassCtx }): React.ReactElement {
   const [result, setResult] = React.useState<{ type: MessageBarType; text: string } | undefined>();
   // 보내는 동안 창을 닫으려 하면 한 번 묻는다(C-8)
   useLeaveGuard(!!busy, 'classChat');
+  // 적던 글은 다른 탭·처음 화면으로 가면 사라진다(R3I-2). 받는 분 종류나 반을 바꾸는 것으로는 남아 묻지 않는다
+  useLeaveGuard(!!text.trim() && 'dirty', CHAT_TEXT);
   const [ask, askEl] = useConfirm();
   // 보내는 중에 받는 분 종류를 바꾸면 못 보낸 분 안내가, 1:1 대화를 떠나면 쓰던 글이 사라진다
-  const [stay, stayEl] = useStay();
+  const [stay, stayEl] = useStay([CHAT_TEXT]);
   React.useEffect(() => {
     ctx.needTeachers();
   }, []);
@@ -1800,3 +1805,6 @@ function ChatTab({ ctx }: { ctx: IMyClassCtx }): React.ReactElement {
     </>
   );
 }
+
+/** 시험용 */
+export const MyClassViewParts = { ChatTab };

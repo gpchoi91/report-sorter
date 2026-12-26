@@ -192,6 +192,7 @@ export function NewYearTab(props: IProps): React.ReactElement {
   const [busy, setBusy] = React.useState<string | undefined>();
   // 바꾸는 중에 화면을 옮기면 반별 학생 상세가 저장되지 않고 결과도 볼 수 없다
   useLeaveGuard(!!busy);
+  useLeaveGuard(files.length > 0 && 'dirty', 'work', '올린 파일로 아직 바꾸지 않았습니다. 나가면 파일을 다시 올려야 합니다. 그래도 나갈까요?');
   const [readErr, setReadErr] = React.useState<string[]>([]);
   const [resetSubjects, setResetSubjects] = React.useState(false);
   const [showAllHr, setShowAllHr] = React.useState(false);
