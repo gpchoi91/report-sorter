@@ -105,7 +105,7 @@ export async function decideCarry(graph: Graph, driveId: string, year: number, i
     return {
       ...f,
       pairs: f.pairs.map((p) => {
-          if (ids.indexOf(p.b) < 0) return p;
+        if (ids.indexOf(p.b) < 0) return p;
           if (!same) return { ...p, no: true };
           const next: ICarryPair = { ...p };
           delete next.ask;

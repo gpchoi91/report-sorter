@@ -2,7 +2,7 @@ import * as React from 'react';
 import { Checkbox, DefaultButton, Dropdown, Link, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { safeChatHtml } from './safeHtml';
-import { Sheet } from './Sheet';
+import { Sheet, useSheetClose } from './Sheet';
 import { IAppConfig, IAppData } from '../services/config';
 import { Graph, friendlyError } from '../services/graph';
 import { ITeacher } from '../services/teachers';
@@ -127,8 +127,9 @@ export function MeetingSheet(props: IProps): React.ReactElement {
   const myEmail = (me.mail || me.userPrincipalName || '').toLowerCase();
   const myName = shortName(me.displayName);
   const first = React.useMemo(() => firstSlot(), []);
+  const [autoTitle] = React.useState(attendees.length === 1 ? `${attendees[0].name} 선생님과 협의` : '협의회');
   const [d, setD] = React.useState<IMeetingDraft>(() => ({
-    title: attendees.length === 1 ? `${attendees[0].name} 선생님과 협의` : '협의회',
+    title: autoTitle,
     date: first.date,
     start: first.start,
     minutes: 30,
@@ -321,18 +322,20 @@ export function MeetingSheet(props: IProps): React.ReactElement {
     />
   );
 
+  const typed = phase === 'edit' && !!((d.note || '').trim() || (d.location || '').trim() || d.title !== autoTitle);
+  const [close, closeEl] = useSheetClose(typed, props.onClose);
   const footer =
     phase === 'done' ? (
       <PrimaryButton text="닫기" onClick={props.onClose} />
     ) : (
       <>
         <PrimaryButton text={phase === 'saving' ? '만드는 중...' : '📅 모임 만들기'} disabled={!!problem || phase !== 'edit'} onClick={() => create()} />
-        <DefaultButton text="취소" disabled={phase === 'saving'} onClick={props.onClose} />
+        <DefaultButton text="취소" disabled={phase === 'saving'} onClick={close} />
       </>
     );
 
   return (
-    <Sheet title="📅 모임 예약" onClose={props.onClose} busy={phase === 'saving'} width={760} footer={footer}>
+    <Sheet title="📅 모임 예약" onClose={close} busy={phase === 'saving'} width={760} footer={footer}>
       {phase === 'done' && result ? (
         <div>
           <MessageBar messageBarType={(result.sent && result.sent.fail.length) || result.notifyErr ? MessageBarType.warning : MessageBarType.success} isMultiline>
@@ -575,6 +578,7 @@ export function MeetingSheet(props: IProps): React.ReactElement {
           <p className={styles.muted}>처음 쓸 때 일정 권한(Calendars.ReadWrite)을 묻는 창이 뜰 수 있습니다. &lsquo;관리자 승인 필요&rsquo;가 보이면 관리자에게 알려 주세요.</p>
         </div>
       )}
+      {closeEl}
     </Sheet>
   );
 }

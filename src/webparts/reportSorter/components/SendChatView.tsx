@@ -173,7 +173,8 @@ export function SendChatView(props: IProps): React.ReactElement {
 
   /** 회람 쓰기·1:1 대화는 탭을 떠나면 적던 것이 사라지므로 먼저 묻는다(보내는 중이면 기다리게) */
   const leaveMode = async (go: () => void): Promise<void> => {
-    const why = stayWhy(mode);
+    // 투표처럼 여러 분께 보내는 중('sending')이면 결과를 볼 수 있게 기다린다
+    const why = stayWhy('sending') || stayWhy(mode);
     if (!why) go();
     else if (why === 'busy') await ask('보내는 중입니다. 다 보낼 때까지 잠시 기다려 주세요.', '확인', { cancelText: '닫기' });
     else if (await askStay(ask, mode)) go();

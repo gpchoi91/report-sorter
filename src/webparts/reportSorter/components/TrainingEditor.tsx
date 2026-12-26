@@ -17,7 +17,7 @@ import { RecipientPicker, useSavedGroups } from './RecipientPicker';
 import { useSubjects } from './useSubjects';
 import { fitEnd } from '../services/dates';
 
-import { Sheet } from './Sheet';
+import { Sheet, useSheetClose } from './Sheet';
 
 import { ICtx, IRow, lower, userIdOf, rowsFor, armReminders, todoRows } from './TrainingParts';
 
@@ -256,8 +256,12 @@ export function TrainingEditor(p: { ctx: ICtx; depts: ITrainDept[]; dept: string
     }
   };
 
+  const textOf = (v?: string): string => (v || '').trim();
+  const typed = files.length > 0 || textOf(title) !== textOf(orig && orig.title) || textOf(desc) !== textOf(orig && orig.desc) || textOf(link) !== textOf(orig && orig.link);
+  const [close, closeEl] = useSheetClose(typed, p.onClose);
+
   return (
-    <Sheet title={p.orig ? `✏️ ${p.orig.no}. ${p.orig.title} 수정` : '＋ 연수 등록'} onClose={p.onClose} busy={busy} width={900}>
+    <Sheet title={p.orig ? `✏️ ${p.orig.no}. ${p.orig.title} 수정` : '＋ 연수 등록'} onClose={close} busy={busy} width={900}>
       {groups.el}
       {notAll && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginBottom: 10 } }}>
@@ -466,8 +470,9 @@ export function TrainingEditor(p: { ctx: ICtx; depts: ITrainDept[]; dept: string
       {problem && (title || end) && <p className={styles.circWarn}>{problem}</p>}
       <div className={styles.composeSend}>
         <PrimaryButton text={busy ? '저장하는 중...' : orig ? '저장' : '등록하기'} disabled={busy || !!problem || (noList && target === 'all')} onClick={save} />
-        <DefaultButton text="닫기" disabled={busy} onClick={p.onClose} />
+        <DefaultButton text="닫기" disabled={busy} onClick={close} />
       </div>
+      {closeEl}
     </Sheet>
   );
 }

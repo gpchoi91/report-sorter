@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { useLeaveGuard } from './useLeaveGuard';
+import { useLeaveGuard, useStayGate } from './useLeaveGuard';
 import { openRemindList } from '../services/remindList';
 import { refreshDigests } from '../services/todayDigest';
 import {
@@ -209,6 +209,7 @@ export function ClassChangeView(props: IProps): React.ReactElement {
 
   const [phase, setPhase] = React.useState<'edit' | 'sending' | 'done'>('edit');
   useLeaveGuard(phase === 'sending');
+  useStayGate('classChange', phase === 'sending' ? 'busy' : undefined);
   const [status, setStatus] = React.useState<{ [name: string]: Status }>({});
   const [stepText, setStepText] = React.useState('');
   const [sendErr, setSendErr] = React.useState<string | undefined>();

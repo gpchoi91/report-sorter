@@ -1213,7 +1213,7 @@ button.slotRoom, button.slotTeacher { color: var(--rs-accent); cursor: pointer; 
 .txLine { display: flex; gap: 8px; align-items: flex-start; padding: 6px 0; border-top: 1px dashed var(--rs-line); }
 .txNo { width: 20px; padding-top: 7px; text-align: right; color: var(--rs-muted); font-size: 12px; }
 .txSide { display: flex; flex-direction: column; gap: 4px; }
-.txDirty { font-size: 11px; color: #b45309; white-space: nowrap; }
+.txDirty { font-size: 11px; color: var(--rs-warn); white-space: nowrap; }
 .txMine { font-size: 11px; padding: 1px 7px; border-radius: 10px; background: var(--rs-accent-soft); color: var(--rs-accent); white-space: nowrap; }
 @media (max-width: 760px) {
   .txLine { flex-wrap: wrap; }
@@ -1226,9 +1226,9 @@ button.slotRoom, button.slotTeacher { color: var(--rs-accent); cursor: pointer; 
   &:focus-within { border-color: var(--rs-accent); box-shadow: 0 0 0 1px var(--rs-accent); }
 }
 .ceDisabled { opacity: .6; }
-.ceImportant { border-left: 4px solid #c4314b; }
+.ceImportant { border-left: 4px solid var(--rs-bad); }
 .ceImp {
-  display: flex; align-items: center; gap: 8px; padding: 5px 10px; font-size: 12.5px; font-weight: 600; color: #c4314b;
+  display: flex; align-items: center; gap: 8px; padding: 5px 10px; font-size: 12.5px; font-weight: 600; color: var(--rs-bad);
   border-bottom: 1px solid var(--rs-line);
   button { margin-left: auto; border: 0; background: none; color: inherit; cursor: pointer; font: inherit; }
 }
@@ -1266,7 +1266,7 @@ button.slotRoom, button.slotTeacher { color: var(--rs-accent); cursor: pointer; 
   &:hover { background: var(--rs-sub); }
   .muted { font-size: 12px; }
 }
-.ceImpTag { color: #c4314b; font-weight: 700; font-size: 12px; margin-bottom: 2px; }
+.ceImpTag { color: var(--rs-bad); font-weight: 700; font-size: 12px; margin-bottom: 2px; }
 .chatPreviewBody, .dmBody {
   ul, ol { margin: 2px 0; padding-left: 22px; }
   blockquote { margin: 4px 0; padding-left: 10px; border-left: 3px solid var(--rs-border); color: var(--rs-muted); }
@@ -1409,7 +1409,7 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
   &:hover { background: var(--rs-sub); }
 }
 .dmMenuIcon { width: 18px; text-align: center; }
-.dmMenuDanger { color: #c4314b; }
+.dmMenuDanger { color: var(--rs-bad); }
 .dmReacts { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 3px; }
 .dmReactChip {
   border: 1px solid var(--rs-border); background: var(--rs-card); color: var(--rs-text); border-radius: 999px; font: inherit; font-size: 12px;
@@ -1505,7 +1505,7 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
 
 /* 당번 정하기: 공휴일·당번 없는 날 */
 .dutyOffRow td { background: repeating-linear-gradient(45deg, transparent, transparent 5px, rgba(220, 38, 38, 0.10) 5px, rgba(220, 38, 38, 0.10) 9px); }
-.dutyOffRow td:first-child { color: #dc2626; }
+.dutyOffRow td:first-child { color: var(--rs-bad); }
 .offEdit { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 .offEdit .dutyInput { width: 120px; }
 .offHoliday { background: #fee2e2; color: #b91c1c; }
@@ -2020,6 +2020,10 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
   :where(.table tbody tr:hover) > td { background: rgba(91, 95, 199, .1); }
   :where(.dark .table tbody tr:hover) > td { background: rgba(160, 165, 255, .12); }
 }
+/* 칸의 가장 작은 폭을 '한 글자'가 아니라 '가장 긴 낱말'로: 학번·이름·"12시간"이 글자 단위로 꺾이지 않고, 좁은 화면에서는 표를 옆으로 민다(.tableWrap).
+   .app의 overflow-wrap: anywhere를 물려받지 않게만 하고(:where = 우선순위 0), 칸마다 따로 정한 규칙은 그대로 이긴다. 긴 이메일처럼 꺾어도 되는 칸은 anywhere와 min-width를 함께 준다 */
+:where(.table th, .table td) { overflow-wrap: break-word; }
+.table td.muted, .table td.mcWrap { overflow-wrap: break-word; }
 /* 활동 참여·보고서 미제출 */
 .missBox {
   margin-top: 12px; border: 1px solid var(--rs-border); border-radius: var(--rs-radius-sm);
@@ -2648,7 +2652,7 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
 .wpSettings { h3 { margin: 16px 0 4px; font-size: 15px; } }
 .wpSetTable {
   border-collapse: collapse; width: 100%; font-size: 13px;
-  th, td { border-bottom: 1px solid var(--rs-border); padding: 6px 8px; text-align: left; vertical-align: middle; }
+  th, td { border-bottom: 1px solid var(--rs-border); padding: 6px 8px; text-align: left; vertical-align: middle; overflow-wrap: break-word; }
 }
 .wpOrderBtns { white-space: nowrap; span { display: inline-block; min-width: 20px; } }
 .wpBanner {

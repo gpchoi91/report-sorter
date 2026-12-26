@@ -17,13 +17,12 @@ import { BlockBadge, Segment } from './LookupView';
 import { Graph, friendlyError } from '../services/graph';
 import { josa } from '../services/roleGuard';
 import { pool } from '../services/circular';
-import { useLeaveGuard } from './useLeaveGuard';
 import { IHomeroom, classKey, shortName, toStudentId } from '../services/classify';
 import { HomeroomView } from './HomeroomView';
 import { ChatPreview } from './MyClassPreview';
 import { FeatureIntro, FeaturePivot, FeatureTitle, Guide, useFirstTab, useFirstTabAfterCheck, useTabName } from './Guide';
 import { copyText, useConfirm, useCopyFallback } from './Confirm';
-import { Sheet } from './Sheet';
+import { Sheet, useSheetClose } from './Sheet';
 import { WeekTable } from './ScheduleView';
 import { ISchedule, IScheduleRow, blockList, parseClassSlot } from '../services/schedule';
 import { loadSchedule } from '../services/scheduleSource';
@@ -80,7 +79,7 @@ import { MyClassVolunteer } from './MyClassVolunteer';
 import { MyClassPassword } from './MyClassPassword';
 import { MyClassSeating } from './MyClassSeating';
 import { MyClassDirect } from './MyClassDirect';
-import { askStay } from './useLeaveGuard';
+import { askStay, useLeaveGuard, useStayGate } from './useLeaveGuard';
 import { ISubOpen, ISubState, SubAdminNote, SubPaused } from './SubFeature';
 import { saveBlob } from '../services/download';
 import { sameStudentName } from '../services/studentName';
@@ -1082,15 +1081,16 @@ function AddStudent(props: { ctx: IMyClassCtx; onClose: () => void; onSaved: (ms
       setBusy(false);
     }
   };
+  const [close, closeEl] = useSheetClose(!!(name.trim() || email.trim()), props.onClose);
   return (
     <Sheet
       title="➕ 우리 반에 학생 넣기"
-      onClose={props.onClose}
+      onClose={close}
       busy={busy}
       width={420}
       footer={
         <>
-          <button type="button" className={styles.folderBtn} onClick={props.onClose} disabled={busy}>
+          <button type="button" className={styles.folderBtn} onClick={close} disabled={busy}>
             닫기
           </button>
           <PrimaryButton text={busy ? '저장하는 중...' : '넣기'} onClick={() => save()} disabled={busy || !okNum || !name.trim() || !!taken || badMail} />
@@ -1126,6 +1126,7 @@ function AddStudent(props: { ctx: IMyClassCtx; onClose: () => void; onSaved: (ms
       <TextField label="MS 계정(선택)" value={email} onChange={(_, v) => setEmail((v || '').trim())} placeholder="학교 Microsoft 365 메일 주소" />
       {badMail && <p className={styles.badText}>MS 계정 주소 모양이 아닙니다.</p>}
       <p className={styles.muted}>센스쿨 계정은 관리자가 학기 중 다시 올리기로 넣습니다.</p>
+      {closeEl}
     </Sheet>
   );
 }
@@ -1262,15 +1263,17 @@ export function EditStudent(props: {
   const clashLabels = editLabels(clash.map((c) => c.key));
   // 학생을 찾지 못했으면 칸을 고칠 수 없게 하고, '다시 해 주세요' 안내는 감춘다(빨간 안내 하나만, R12U-5)
   const locked = !!props.gone;
+  const typed = mineNow();
+  const [close, closeEl] = useSheetClose(!locked && STUDENT_EDIT_KEYS.some((k) => typed[k] !== openRef.current[k]), props.onClose);
   return (
     <Sheet
       title={`✏️ ${s.num}번 ${s.name}`}
-      onClose={props.onClose}
+      onClose={close}
       busy={busy}
       width={460}
       footer={
         <>
-          <button type="button" className={styles.folderBtn} onClick={props.onClose} disabled={busy}>
+          <button type="button" className={styles.folderBtn} onClick={close} disabled={busy}>
             닫기
           </button>
           <PrimaryButton text={busy ? '저장하는 중...' : clash.length && !locked ? '내 값으로 저장' : '저장'} onClick={() => save()} disabled={busy || locked} />
@@ -1335,6 +1338,7 @@ export function EditStudent(props: {
         </p>
       </fieldset>
       <p className={styles.muted}>MS 계정·센스쿨 계정·생년월일은 관리자가 올린 명단을 따릅니다.</p>
+      {closeEl}
     </Sheet>
   );
 }
@@ -1356,6 +1360,7 @@ function CounselSheet(props: { ctx: IMyClassCtx; s: IClassStudent; renamedFrom?:
   /** '파일 다시 읽기' 뒤 안내(R10X-5) */
   const [okNote, setOkNote] = React.useState<string | undefined>();
   const [ask, askEl] = useConfirm();
+  const [close, closeEl] = useSheetClose(!!text.trim(), props.onClose);
   const write = async (fn: (latest: ICounsel[]) => ICounsel[], what: string, removing?: ICounsel): Promise<void> => {
     if (busyRef.current) {
       // 확인 창 뒤에 앞 저장이 아직 끝나지 않은 드문 경우도 화면에 알린다(R10X-13)
@@ -1402,8 +1407,9 @@ function CounselSheet(props: { ctx: IMyClassCtx; s: IClassStudent; renamedFrom?:
     }, '상담 기록 지우기', c).catch(() => undefined);
   };
   return (
-    <Sheet title={`📝 ${s.num}번 ${s.name} 상담 기록`} onClose={props.onClose} busy={busy} width={620}>
+    <Sheet title={`📝 ${s.num}번 ${s.name} 상담 기록`} onClose={close} busy={busy} width={620}>
       {askEl}
+      {closeEl}
       <p className={styles.muted} style={{ marginTop: 0 }}>
         상담 기록은 우리 반 학생 정보 파일(앱 설정 폴더)에 저장됩니다.
       </p>
@@ -1619,6 +1625,7 @@ function ChatTab({ ctx }: { ctx: IMyClassCtx }): React.ReactElement {
   const [result, setResult] = React.useState<{ type: MessageBarType; text: string } | undefined>();
   // 보내는 동안 창을 닫으려 하면 한 번 묻는다(C-8)
   useLeaveGuard(!!busy);
+  useStayGate('classChat', busy ? 'busy' : undefined);
   const [ask, askEl] = useConfirm();
   React.useEffect(() => {
     ctx.needTeachers();

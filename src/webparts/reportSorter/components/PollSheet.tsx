@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { Checkbox, DefaultButton, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
-import { Sheet } from './Sheet';
+import { Sheet, useSheetClose } from './Sheet';
 import { safeChatHtml } from './safeHtml';
 import { INotifyResult, RetryFailed } from './MeetingSheet';
 import { IAppData } from '../services/config';
@@ -118,6 +118,7 @@ export function PollSheet(props: IProps): React.ReactElement {
   };
 
   const opts = cleanOptions(d.options);
+  const [close, closeEl] = useSheetClose(phase === 'edit' && (!!d.question.trim() || opts.length > 0), props.onClose);
   const footer =
     phase === 'done' && done ? (
       <>
@@ -133,12 +134,12 @@ export function PollSheet(props: IProps): React.ReactElement {
           disabled={!!problem || phase !== 'edit'}
           onClick={() => send()}
         />
-        <DefaultButton text="취소" disabled={phase === 'sending'} onClick={props.onClose} />
+        <DefaultButton text="취소" disabled={phase === 'sending'} onClick={close} />
       </>
     );
 
   return (
-    <Sheet title="📊 투표 만들기" onClose={props.onClose} busy={phase === 'sending'} width={620} footer={footer}>
+    <Sheet title="📊 투표 만들기" onClose={close} busy={phase === 'sending'} width={620} footer={footer}>
       {phase === 'done' && done ? (
         <>
         <MessageBar messageBarType={done.sent.fail.length ? MessageBarType.warning : MessageBarType.success} isMultiline>
@@ -265,6 +266,7 @@ export function PollSheet(props: IProps): React.ReactElement {
           )}
         </div>
       )}
+      {closeEl}
     </Sheet>
   );
 }

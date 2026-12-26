@@ -1441,7 +1441,7 @@ export function AdminStudentAccounts(props: IProps): React.ReactElement {
                           iconProps={{ iconName: 'Undo' }}
                           disabled={!!progress || !!busy}
                           onClick={() => doRollback(r).catch(() => undefined)}
-                          styles={{ root: { marginLeft: 12, borderColor: '#a4262c', color: '#a4262c' }, rootHovered: { color: '#a4262c' } }}
+                          styles={{ root: { marginLeft: 12, borderColor: 'var(--rs-bad)', color: 'var(--rs-bad)' }, rootHovered: { color: 'var(--rs-bad)' } }}
                         />
                       )}
                     </td>

@@ -46,7 +46,7 @@ import { askStay } from './useLeaveGuard';
 import { SealBox, useSeal } from './Seal';
 import { mySealFor } from '../services/sealStore';
 import { attendOpen } from '../services/attend';
-import { Sheet } from './Sheet';
+import { Sheet, useSheetClose } from './Sheet';
 import type { IMyClassCtx } from './MyClassView';
 
 const ORDER: VolState[] = ['todo', 'doing', 'done'];
@@ -722,14 +722,15 @@ function SingleSheet({ p, onClose, onDone }: { p: IPart; onClose: () => void; on
       setBusy(false);
     }
   };
+  const [close, closeEl] = useSheetClose(!!(d.name.trim() || d.what.trim() || d.place.trim()), onClose);
   return (
     <Sheet
       title="학생 한 명 봉사 적기"
-      onClose={onClose}
+      onClose={close}
       busy={busy}
       footer={
         <>
-          <button type="button" className={styles.folderBtn} disabled={busy} onClick={onClose}>
+          <button type="button" className={styles.folderBtn} disabled={busy} onClick={close}>
             닫기
           </button>
           <button type="button" className={`${styles.volMain} ${styles.sheetMain}`} disabled={busy || miss.length > 0} onClick={save}>
@@ -811,6 +812,7 @@ function SingleSheet({ p, onClose, onDone }: { p: IPart; onClose: () => void; on
       {h.trim() && !okHours(d.hours) && <p className={styles.badText}>시간은 정수로 적어 주세요(예: 3).</p>}
       {miss.length > 0 && <p className={styles.muted}>저장하려면 채울 칸: {miss.filter((m) => m !== '활동 이름').join(', ')}</p>}
       {err && <p className={styles.badText}>{err}</p>}
+      {closeEl}
     </Sheet>
   );
 }

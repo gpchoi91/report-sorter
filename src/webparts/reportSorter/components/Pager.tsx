@@ -25,6 +25,11 @@ export function pageGroup(page: number, pages: number, nums: number = PAGE_NUMS)
   return out;
 }
 
+/** 여러 쪽이면 꼭 봐야 할 줄(hit)을 앞으로(뒤쪽에 묻히지 않게). 한 쪽이면 그대로 */
+export function pageFirst<T>(rows: T[], hit: (r: T) => boolean): T[] {
+  return pageCount(rows.length) > 1 ? rows.filter(hit).concat(rows.filter((r) => !hit(r))) : rows;
+}
+
 /** 표 아래 쪽 번호. ‹ ›는 앞·뒤 번호 묶음으로 넘긴다. 한 쪽뿐이면 보이지 않는다 */
 export function Pager(p: { page: number; pages: number; onPage: (page: number) => void; label: string }): React.ReactElement | null {
   if (p.pages <= 1) return null;
@@ -52,5 +57,31 @@ export function Pager(p: { page: number; pages: number; onPage: (page: number) =
         ›
       </button>
     </nav>
+  );
+}
+
+/**
+ * 긴 표를 쪽으로 나눠 그린다: children에 그 쪽의 줄을 주고, 표 아래에 쪽 번호를 단다.
+ * 거르기·차례(reset)가 바뀌면 1쪽으로. 줄이 줄어 그 쪽이 없어지면 마지막 쪽.
+ * picked: 고르기 체크가 있는 표에서 고른 줄인지(안 보이는 쪽에 고른 수를 표 아래에 알림)
+ */
+export function PagedRows<T>(p: { rows: T[]; label: string; reset?: string; picked?: (r: T) => boolean; children: (rows: T[]) => React.ReactNode }): React.ReactElement {
+  const [at, setAt] = React.useState<{ page: number; reset?: string }>({ page: 1, reset: p.reset });
+  const box = React.useRef<HTMLDivElement>(null);
+  const pages = pageCount(p.rows.length);
+  const page = at.reset === p.reset ? Math.min(at.page, pages) : 1;
+  const now = pageRows(p.rows, page);
+  const away = p.picked && pages > 1 ? p.rows.filter(p.picked).length - now.filter(p.picked).length : 0;
+  // 쪽을 넘겼는데 표 머리가 화면 위로 지나가 있으면 머리가 보이게
+  React.useEffect(() => {
+    const el = box.current;
+    if (el && el.scrollIntoView && el.getBoundingClientRect().top < 0) el.scrollIntoView({ block: 'start' });
+  }, [at]);
+  return (
+    <div ref={box}>
+      {p.children(now)}
+      {away > 0 && <p className={styles.muted} style={{ margin: '6px 0 0' }}>다른 쪽에 고른 것이 {away}개 더 있습니다.</p>}
+      <Pager page={page} pages={pages} onPage={(n) => setAt({ page: n, reset: p.reset })} label={p.label} />
+    </div>
   );
 }

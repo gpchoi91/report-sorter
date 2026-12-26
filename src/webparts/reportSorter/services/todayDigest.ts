@@ -137,7 +137,7 @@ export function digestHtml(date: string, parts: DigestPart[], v: IDigestDay, lin
   if (has('events')) out.push(block('events', '🏫 학사일정', v.events, '학사일정이 없습니다.'));
   if (has('meal')) out.push(block('meal', '🍚 급식', v.meal, '급식 정보가 없습니다.'));
   if (link) out.push(`<br>👉 <a href="${esc(link)}">편의 기능에서 오늘 한눈에 보기</a><br>`);
-  out.push('<br><i style="color:#888">※ 신청하신 오늘 한눈에 아침 채팅입니다. 그만 받거나 받을 내용을 바꾸려면 편의 기능 처음 화면의 ‘오늘 한눈에 채팅’ 단추를 눌러 주세요.</i>');
+  out.push('<br><i style="color:#888">※ 신청하신 오늘 한눈에 아침 채팅입니다. 그만 받거나 받을 내용을 바꾸려면 편의 기능 처음 화면 ‘⚙️ 내 설정’의 ‘오늘 한눈에 아침 채팅’에서 바꿔 주세요.</i>');
   return out.join('');
 }
 

@@ -1691,6 +1691,7 @@ function Settings(
       <p className={styles.muted}>
         발표 모드·통합 표·부서별 보기·Word가 이 순서를 따릅니다. 부장은 ⚙️ 관리 › 부서 공간의 부서 관리자이고, 담당자는 부장 말고 더 쓸 수 있는 선생님입니다(관리자와 그 부서 부장이 정함).
       </p>
+      <div className={styles.tableWrap}>
       <table className={styles.wpSetTable}>
         <thead>
           <tr>
@@ -1750,6 +1751,7 @@ function Settings(
           })}
         </tbody>
       </table>
+      </div>
       {admin && (
         <>
           <h3>Word 저장 위치</h3>

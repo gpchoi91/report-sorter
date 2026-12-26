@@ -4,7 +4,7 @@ import styles from './ReportSorter.module.scss';
 import { IMyClassCtx } from './MyClassView';
 import { isActive } from '../services/myClass';
 import { useConfirm } from './Confirm';
-import { useLeaveGuard } from './useLeaveGuard';
+import { useLeaveGuard, useStayGate } from './useLeaveGuard';
 import { audit } from '../services/audit';
 import { isTestEnv } from '../services/env';
 import { IResetResult, checkPassword, resetPasswords } from '../services/classPassword';
@@ -29,6 +29,7 @@ export function MyClassPassword({ ctx }: { ctx: IMyClassCtx }): React.ReactEleme
   const [ask, askEl] = useConfirm();
   // 바꾸는 동안 창을 닫으려 하면 한 번 묻는다(C-8)
   useLeaveGuard(!!busy);
+  useStayGate('classPassword', busy ? 'busy' : undefined);
   /** 확인창이 떠 있는 동안 두 번 누르기 막기 */
   const inFlight = React.useRef(false);
   const [asking, setAsking] = React.useState(false);
