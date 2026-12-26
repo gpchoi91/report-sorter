@@ -468,6 +468,24 @@ describe('낸 학생과 반을 정하는 모양 모음(R7B-1~5)', () => {
     expect((await parts(p)).every((x) => /긴 글/.test(x))).toBe(true);
   });
 
+  it('반 시트에 두 명뿐이고 한 줄에 다른 반 학생 학번이 있어도 그 반으로 가지 않는다(R15A-1)', async () => {
+    const p = await plan((wb) => {
+      add(wb, [['번호', '이름', '활동'], [3, nm(1, 3), '청소'], [4, nm(1, 4), `20301 ${nm(3, 1)}와 함께`]], '2학년 1반');
+      return add(wb, [['번호', '이름', '활동'], ...N3.map((n): Row => [n, nm(2, n), '청소'])], '2학년 2반');
+    });
+    expect(ids(p).some((x) => /^2-3/.test(x))).toBe(false);
+  });
+
+  it('개인 보고서 끝의 함께한 친구를 낸 학생으로 보지 않는다(R15A-2)', async () => {
+    const p = await plan((wb) => add(wb, [['독서 활동지'], ['학번', 20104, '이름', nm(1, 4)], ['책 이름', '데미안'], ['추천할 친구', `20103 ${nm(1, 3)}`]]));
+    expect(ids(p).some((x) => / 3\b/.test(x))).toBe(false);
+  });
+
+  it("학번이 밀린 명단은 시트 이름이 '2-1_12월'이어도 한 학생 것으로 보내지 않는다(R15A-3)", async () => {
+    const p = await plan((wb) => add(wb, [['학번', '이름'], ...N3.map((n): Row => [20100 + n, nm(1, n + 1)])], '2-1_3월'));
+    expect(p.items.filter((i) => i.cls)).toEqual([]);
+  });
+
   it("가로로 합친 '1학기 소계' 줄을 1학년 1반 학생으로 읽지 않는다(R11A-2)", async () => {
     const p = await plan((wb) => {
       const ws = add(wb, [['학년', '반', '번호', '이름', '내용'], ...N3.map((n): Row => [2, 1, n, nm(1, n), '글']), ['1학기 소계', '', '', '', ''], ['3월', '', '', '', '']]);

@@ -580,10 +580,18 @@ function analyzeRows(ws: Worksheet, roster: IStudent[], chosenCol: number, heade
     return findStudentRefs(t).concat(s ? [s] : []).some((x) => !sameClass(x, only));
   }));
   const saidOther = lone && !perRow && !ownCols(cols, /학번/).length && [ws.name].concat(...sheetLines(ws).filter((l) => l.row < headerRow).map((l) => l.cells.map((c) => c.text))).some((t) => ((c) => !!c && !sameClass(c, only))(findClassOnly(t)));
-  if (!chosenCol && distinct.size === 1 && only.student && !clash.length && ((perRow && hits.length >= 2) || (lone && !withOther && !saidOther) || (!!owner && sameClass(owner, only) && owner.num === (only.student as IStudentRef).num)))
+  // 머리글로 본 줄 위에 다른 학생의 학번이 있으면(개인 보고서의 '학번 | 20108') 아래 줄의 학생(함께한 친구)이 그 시트의 학생이 아니다(R15A-2)
+  const above = sheetLines(ws).filter((l) => l.row < headerRow).map((l) => l.cells.map((c) => c.text).join(' | ')).join(' | ');
+  const writer = findStudentRefs(above).filter((x) => lookupStudent(roster, x).known);
+  const ownerAbove = lone && !perRow && writer.length === 1 && !!only.student && !(sameClass(writer[0], only) && writer[0].num === (only.student as IStudentRef).num);
+  if (!chosenCol && distinct.size === 1 && only.student && !clash.length && ((perRow && hits.length >= 2) || (lone && !withOther && !saidOther && !ownerAbove) || (!!owner && sameClass(owner, only) && owner.num === (only.student as IStudentRef).num)))
     return { name: ws.name, mode: 'sheet', headerRow, columns: cols, chosenCol, hits: [], unassignedRows: [], ...odd, sheetClass: { grade: only.grade, cls: only.cls, student: only.student } };
+  // 시트 이름의 학번이 이 줄들의 학생일 때만 그 학생의 시트로 본다('2-1_12월'은 2학년 1반 12번이 아니다, R15A-3)
+  const nameRefs = findStudentRefs(ws.name);
+  const titled = nameRefs.length === 1 ? roster.filter((s) => sameClass(s, nameRefs[0]) && s.num === nameRefs[0].num) : [];
+  const own = titled.length > 0 && hits.map((h) => h.row).concat(clash).every((r) => cols.some((c) => titled.some((s) => sameStudentName(s, cellText(ws.getRow(r).getCell(c.index).value)))));
   // 한 학생 기록의 한두 줄에 다른 학생 학번이 적혀 있으면 그 줄만 빼고 나눈다(시트를 통째로 그 다른 학생 반에 보내지 않게, R14A-2)
-  const mostly = clash.length > 0 && hits.length >= 2 && clash.length <= hits.length && !findStudentRefs(ws.name).length;
+  const mostly = clash.length > 0 && hits.length >= (findClassOnly(ws.name) ? 1 : 2) && clash.length <= hits.length && !own;
   if ((chosenCol && hits.length > 0) || (hits.length >= 2 && (distinct.size >= 2 || perRow)) || mostly) {
     const rows: ISheetAnalysis = { name: ws.name, mode: 'rows', headerRow, columns: cols, chosenCol, hits, unassignedRows: [], ...odd };
     const settled = settleTwins(ws, rows, twins, hint);
@@ -606,7 +614,7 @@ function analyzeRows(ws: Worksheet, roster: IStudent[], chosenCol: number, heade
   }
 
   // 거의 모든 줄의 학번과 이름이 어긋나면(번호가 하나씩 밀린 명단) 한 학생의 보고서로 보지 않고 열을 고르게 한다(R8A-4)
-  if (!chosenCol && headerRow > 0 && clash.length > 1 && findStudentRefs(ws.name).length !== 1) {
+  if (!chosenCol && headerRow > 0 && clash.length > 1 && !own) {
     return {
       name: ws.name,
       mode: 'unknown',
