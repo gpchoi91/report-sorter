@@ -64,13 +64,14 @@
 // 옆으로 미는 표(칸 폭은 좁히지 않음)
 .scroll { overflow: auto; max-width: 100%; }
 .tall { max-height: 70vh; }
-.hours { width: 100%; min-width: 640px; border-collapse: collapse; th { text-align: left; background: var(--rs-sub); font-size: 13px; padding: 9px 10px; } td { padding: 9px 10px; border-top: 1px solid var(--rs-line); vertical-align: middle; } td:first-child { white-space: nowrap; font-weight: 700; } }
+.hours { width: 100%; min-width: 640px; border-collapse: collapse; th { text-align: left; background: var(--rs-sub); font-size: 13px; padding: 9px 10px; white-space: nowrap; } td { padding: 9px 10px; border-top: 1px solid var(--rs-line); vertical-align: middle; } td:first-child { white-space: nowrap; font-weight: 700; } }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .chip { display: inline-flex; align-items: center; gap: 4px; padding: 3px 9px; border-radius: 9px; border: 1px solid var(--rs-border); background: var(--rs-sub); font-size: 13px; }
 .chipBlk { background: var(--rs-accent-soft); }
 .bar { display: flex; align-items: center; gap: 9px; white-space: nowrap; i { width: 90px; height: 8px; border-radius: 9px; background: var(--rs-border); overflow: hidden; } i::before { content: ''; display: block; height: 100%; width: var(--w); background: var(--rs-accent); } }
 .edit { border: 2px solid var(--rs-accent); border-radius: 12px; padding: 4px 14px 12px; background: var(--rs-card); }
 .job { display: grid; gap: 8px; padding: 12px 0; border-bottom: 1px solid var(--rs-line); }
+.okTag, .badTag { white-space: nowrap; }
 .okTag { background: var(--rs-ok-soft); color: var(--rs-ok); font-weight: 600; font-size: 13px; padding: 2px 10px; border-radius: 99px; }
 .badTag { background: var(--rs-bad-soft); color: var(--rs-bad); font-weight: 600; font-size: 13px; padding: 2px 10px; border-radius: 99px; }
 
@@ -130,6 +131,10 @@
 .wish { display: block; width: 100%; box-sizing: border-box; font: inherit; font-size: 14px; line-height: 1.6; padding: 10px 12px; margin-top: 8px; border-radius: 10px; border: 1px solid var(--rs-muted); background: var(--rs-card); color: var(--rs-text); resize: vertical; }
 .ex { min-height: 32px; padding: 3px 11px; border-radius: 99px; border: 1px solid var(--rs-accent); background: var(--rs-card); color: var(--rs-accent) !important; font-size: 13px; }
 .check { width: 20px; height: 20px; flex: none; margin: 0; accent-color: #6b4fd3; cursor: pointer; }
+.checkBox { display: inline-grid; place-items: center; width: 40px; height: 40px; margin: -6px; cursor: pointer; }
+.noteOk, .noteWarn { margin-top: 10px; padding: 10px 12px; border-radius: 10px; font-weight: 600; font-size: 14px; }
+.noteOk { background: var(--rs-ok-soft); color: var(--rs-ok); }
+.noteWarn { background: var(--rs-warn-soft); color: var(--rs-warn); }
 .warnTag { background: var(--rs-warn-soft); color: var(--rs-warn); font-weight: 600; font-size: 13px; padding: 2px 10px; border-radius: 99px; }
 .warnText { color: var(--rs-warn); font-size: 13px; margin-top: 4px; }
 .wait { opacity: .6; pointer-events: none; }

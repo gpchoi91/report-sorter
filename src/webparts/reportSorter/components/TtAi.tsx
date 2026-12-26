@@ -26,7 +26,7 @@ interface IWho {
 }
 
 /** 관리자에게 라이선스 요청 채팅: 보낼 글을 먼저 보여 주고, 누를 때만 보낸다 */
-function AskAdmin(p: IWho & { done: (text: string) => void }): React.ReactElement | null {
+function AskAdmin(p: IWho & { denied: boolean; done: (text: string) => void }): React.ReactElement | null {
   const mine = [p.data.me.mail, p.data.me.userPrincipalName].map((x) => String(x || '').toLowerCase());
   const to = effectiveAdmins(p.config, p.data.settings).filter((x) => mine.indexOf(String(x.email || '').trim().toLowerCase()) < 0);
   const [text, setText] = React.useState<string | undefined>();
@@ -56,13 +56,19 @@ function AskAdmin(p: IWho & { done: (text: string) => void }): React.ReactElemen
   };
   return (
     <>
-      <button type="button" className={`${css.btn} ${css.pri}`} onClick={() => setText('안녕하세요. 편의 기능의 시간표 짜기에서 코파일럿을 쓰려는데 제 계정에 라이선스가 없다고 나옵니다. 코파일럿 라이선스를 넣어 주실 수 있을까요?')}>
+      <button type="button" className={`${css.btn} ${css.pri}`} onClick={() =>
+          setText(
+            p.denied
+              ? '안녕하세요. 편의 기능의 시간표 짜기에서 코파일럿을 쓰려는데 제 계정에 권한이 없다고 나옵니다. 코파일럿을 쓸 수 있는지 봐 주실 수 있을까요?'
+              : '안녕하세요. 편의 기능의 시간표 짜기에서 코파일럿을 쓰려는데 제 계정에 라이선스가 없다고 나옵니다. 코파일럿 라이선스를 넣어 주실 수 있을까요?'
+          )
+        }>
         관리자에게 요청하기
       </button>
       <Dialog hidden={text === undefined} onDismiss={() => !busy && setText(undefined)} dialogContentProps={{ type: DialogType.normal, title: '관리자에게 요청하기' }} modalProps={{ isBlocking: true }} minWidth={340}>
-        <p style={{ marginTop: 0 }}>{names} 선생님께 1:1 채팅으로 보냅니다.</p>
+        <p style={{ marginTop: 0, wordBreak: 'keep-all' }}>{names} 선생님께 1:1 채팅으로 보냅니다.</p>
         <TextField ariaLabel="보낼 글" multiline rows={4} value={text || ''} onChange={(_, v) => setText(v || '')} />
-        {err && <p style={{ color: 'var(--rs-bad, #a4262c)' }}>{err}</p>}
+        {err && <p role="alert" style={{ wordBreak: 'keep-all', color: 'var(--rs-bad, #a4262c)' }}>{err}</p>}
         <DialogFooter styles={dialogFooterStyles}>
           <PrimaryButton text={busy ? '보내는 중...' : '보내기'} disabled={busy || !(text || '').trim()} onClick={() => void send()} />
           <DefaultButton text="취소" disabled={busy} onClick={() => setText(undefined)} />
@@ -83,7 +89,7 @@ function AiError(p: IWho & { ai: ITtAi; byHand?: () => void; keep: string }): Re
       <b>{ai.err.message}</b>
       {sent && <p>{sent}</p>}
       <div className={css.line} style={{ marginTop: 10 }}>
-        {ai.err.kind === 'license' && !sent && <AskAdmin graph={p.graph} config={p.config} data={p.data} done={setSent} />}
+        {(ai.err.kind === 'license' || ai.err.kind === 'denied') && !sent && <AskAdmin denied={ai.err.kind === 'denied'} graph={p.graph} config={p.config} data={p.data} done={setSent} />}
         {p.byHand && (
           <button type="button" className={css.btn} onClick={() => (ai.clearErr(), p.byHand!())}>
             직접 넣기로 계속하기
@@ -102,7 +108,7 @@ function AiError(p: IWho & { ai: ITtAi; byHand?: () => void; keep: string }): Re
 function Busy({ ai, what }: { ai: ITtAi; what: string }): React.ReactElement {
   const b = ai.busy!;
   return (
-    <div className={css.line} role="status">
+    <div className={css.line} role="status" style={{ marginTop: 10 }}>
       <Spinner size={SpinnerSize.small} />
       <span>
         {what}
@@ -116,7 +122,7 @@ function Busy({ ai, what }: { ai: ITtAi; what: string }): React.ReactElement {
 }
 
 /** 코파일럿으로 채우기: 자료 올리기 + 원하는 내용 적기 */
-export function TtAiFill(p: IWho & { ai: ITtAi; byHand: () => void }): React.ReactElement {
+export function TtAiFill(p: IWho & { ai: ITtAi; empty: boolean; byHand: () => void }): React.ReactElement {
   const { ai } = p;
   const pick = React.useRef<HTMLInputElement>(null);
   const [over, setOver] = React.useState(false);
@@ -221,6 +227,11 @@ export function TtAiFill(p: IWho & { ai: ITtAi; byHand: () => void }): React.Rea
           </>
         )}
       </div>
+      {p.empty && !ai.files.length && !!ai.wish.trim() && !ai.busy && (
+        <p className={css.warnText} style={{ marginBottom: 0 }}>
+          아직 시수가 없습니다. 시수표를 함께 올리거나 ‘지금 시간표에서 채우기’를 먼저 눌러 주세요.
+        </p>
+      )}
       <p className={css.aiNote}>
         🔐 코파일럿에 보내는 것: 올린 자료의 글, 선생님 이름·과목·반·시수, 적은 내용.{' '}
         {ai.noRoster ? '학생 명단을 읽지 못해 학생 이름을 가리지 못합니다. 학생 이름이 든 자료는 올리지 마세요.' : '학생 이름과 학번, 전화번호는 가리고 보냅니다.'}
@@ -229,15 +240,17 @@ export function TtAiFill(p: IWho & { ai: ITtAi; byHand: () => void }): React.Rea
   );
 }
 
-function Check(p: { on: boolean; label: string; set: (v: boolean) => void }): React.ReactElement {
-  return <input type="checkbox" className={css.check} checked={p.on} aria-label={p.label} onChange={(e) => p.set(e.target.checked)} />;
+/** bare = 이미 줄 전체가 label 안에 있음. 아니면 손가락으로 누르기 쉽게 둘레까지 */
+function Check(p: { on: boolean; label: string; bare?: boolean; set: (v: boolean) => void }): React.ReactElement {
+  const box = <input type="checkbox" className={css.check} checked={p.on} aria-label={p.label} onChange={(e) => p.set(e.target.checked)} />;
+  return p.bare ? box : <label className={css.checkBox}>{box}</label>;
 }
 function Asks({ ai }: { ai: ITtAi }): React.ReactElement | null {
   const l = ai.result!.asks;
   if (!l.length) return null;
   return (
     <div className={css.aiAsk}>
-      <b>❓ {l.length === 1 ? '한 가지만' : `${l.length}가지만`} 알려 주세요</b>
+      <b style={{ display: 'block', marginBottom: 8 }}>❓ {['한', '두', '세', '네', '다섯'][l.length - 1] || l.length} 가지만 알려 주세요</b>
       {l.map((a: IAiAsk) => (
         <div key={a.id} className={css.row}>
           <span>{a.text}</span>
@@ -318,8 +331,13 @@ const nothing = (ai: ITtAi): boolean => !ai.result!.teachers.length && !ai.resul
 const countOn = (ai: ITtAi): number => ai.result!.conds.filter((x) => ai.on[x.id]).length + ai.result!.teachers.filter((x) => ai.on[x.id] && x.state !== 'same').length;
 
 /** 읽은 내용 확인: 체크한 것만 채운다 */
-export function TtAiReview(p: { ai: ITtAi; apply: () => void }): React.ReactElement {
+export function TtAiReview(p: { ai: ITtAi; apply: () => void; done: () => void }): React.ReactElement {
   const { ai } = p;
+  const head = React.useRef<HTMLHeadingElement>(null);
+  // 확인 화면이 열리면 제목부터 읽히고 보이게
+  React.useEffect(() => {
+    if (head.current) head.current.focus();
+  }, []);
   const r = ai.result!;
   const [diff, setDiff] = React.useState(true);
   const fresh = r.teachers.filter((x) => x.state !== 'same');
@@ -331,7 +349,9 @@ export function TtAiReview(p: { ai: ITtAi; apply: () => void }): React.ReactElem
   return (
     <div className={`${css.ai} ${css.stack}`}>
       <div className={css.line}>
-        <h3>✨ 코파일럿이 이렇게 읽었습니다</h3>
+        <h3 ref={head} tabIndex={-1} style={{ outline: 'none' }}>
+          ✨ 코파일럿이 이렇게 읽었습니다
+        </h3>
         <span className={`${css.muted} ${css.push}`}>아직 채우지 않았습니다. 맞는 것만 체크해 주세요.</span>
       </div>
       {ai.busy && <Busy ai={ai} what="답을 넣어 다시 정리하는 중입니다." />}
@@ -418,7 +438,7 @@ export function TtAiReview(p: { ai: ITtAi; apply: () => void }): React.ReactElem
         <button type="button" className={`${css.btn} ${css.aiBtn}`} disabled={!n || !!ai.busy} onClick={p.apply}>
           체크한 것만 채우기{n ? ` (${n}개)` : ''}
         </button>
-        <button type="button" className={css.btn} onClick={() => ai.close()}>
+        <button type="button" className={css.btn} onClick={() => (ai.close(), p.done())}>
           {nothing(ai) ? '돌아가기' : '취소'}
         </button>
         {n > 0 && <span className={css.muted}>채운 뒤에도 바로 앞으로 되돌릴 수 있습니다.</span>}
@@ -428,7 +448,9 @@ export function TtAiReview(p: { ai: ITtAi; apply: () => void }): React.ReactElem
 }
 
 /** 말로 고치기: 적은 말 → 바꿀 조건 → 지금 시간표에서 조금만 옮겨 다시 짜기 */
-export function TtAiFix(p: IWho & { ai: ITtAi; apply: () => void; running?: { ratio: number }; stop: () => void; back?: () => void }): React.ReactElement {
+export function TtAiFix(
+  p: IWho & { ai: ITtAi; apply: () => void; running?: { ratio: number }; stop: () => void; back?: () => void; note?: { text: string; warn?: boolean; more?: string[] }; clearNote: () => void }
+): React.ReactElement {
   const { ai } = p;
   const r = ai.result;
   const n = r ? countOn(ai) : 0;
@@ -446,6 +468,7 @@ export function TtAiFix(p: IWho & { ai: ITtAi; apply: () => void; running?: { ra
         placeholder="보기: 1학년 음악은 오전으로 옮겨 줘."
         onChange={(e) => {
           if (r) ai.close();
+          if (p.note) p.clearNote();
           ai.setWish(e.target.value);
         }}
       />
@@ -470,12 +493,12 @@ export function TtAiFix(p: IWho & { ai: ITtAi; apply: () => void; running?: { ra
           <Asks ai={ai} />
           {r.conds.length > 0 && (
             <div className={css.card}>
-              <b>이렇게 바꿔 다시 짭니다</b>
+              <b style={{ display: 'block', marginBottom: 8 }}>이렇게 바꿔 다시 짭니다</b>
               {r.conds.map((x) => (
                 <label key={x.id} className={css.row} style={{ flexWrap: 'nowrap' }}>
-                  <Check on={!!ai.on[x.id]} label={x.text} set={(v) => ai.setOn(x.id, v)} />
+                  <Check bare on={!!ai.on[x.id]} label={x.text} set={(v) => ai.setOn(x.id, v)} />
                   <span>
-                    {x.label === '못 하는 시간' ? `${x.text} 못 함` : x.label === '과목이 피할 시간' ? `${x.text}에는 안 넣기` : x.text}
+                    {x.label === '못 하는 시간' && !/만 나옴$/.test(x.text) ? `${x.text} 못 함` : x.label === '과목이 피할 시간' ? `${x.text}에는 안 넣기` : x.text}
                     {x.doubt && <span className={css.warnText}> 확인 필요: {x.doubt}</span>}
                   </span>
                 </label>
@@ -495,9 +518,21 @@ export function TtAiFix(p: IWho & { ai: ITtAi; apply: () => void; running?: { ra
           </button>
         </div>
       )}
+      {p.note && !p.running && !r && (
+        <div role="status" className={p.note.warn ? css.noteWarn : css.noteOk}>
+          {p.note.text}
+          {p.note.more && p.note.more.length > 0 && (
+            <ul className={css.list}>
+              {p.note.more.map((x) => (
+                <li key={x}>{x}</li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
       {p.back && !p.running && (
         <button type="button" className={`${css.btn} ${css.wide}`} onClick={p.back}>
-          ↩ 말로 고치기 전으로
+          ↩ 방금 말로 고친 것 되돌리기
         </button>
       )}
     </div>

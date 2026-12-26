@@ -26,7 +26,7 @@ const show = (err: unknown, admins: object[], admin: boolean = false): void => {
   const box = document.createElement('div');
   document.body.appendChild(box);
   root = createRoot(box);
-  act(() => root.render(React.createElement(TtAiFill, { ai, graph, config: DEFAULT_CONFIG, data: data(admins), byHand: () => undefined })));
+  act(() => root.render(React.createElement(TtAiFill, { ai, graph, config: DEFAULT_CONFIG, data: data(admins), empty: true, byHand: () => undefined })));
 };
 const btn = (t: string): HTMLButtonElement | undefined => Array.from(document.querySelectorAll('button')).find((b) => (b.textContent || '').trim() === t) as HTMLButtonElement | undefined;
 const press = async (t: string): Promise<void> => {
@@ -61,11 +61,14 @@ describe('코파일럿 라이선스가 없는 선생님', () => {
     show(new GraphError(403, RAW), two);
     await press('관리자에게 요청하기');
     await press('취소');
+    // 창이 닫히는 움직임이 끝난 뒤
+    await act(async () => new Promise<void>((resolve) => setTimeout(resolve, 500)));
     expect(sent).not.toHaveBeenCalled();
     fail = ['admin@x', 'admin2@x'];
     await press('관리자에게 요청하기');
     await press('보내기');
-    expect(document.body.textContent).toContain('보내지 못했습니다.');
+    expect(sent).not.toHaveBeenCalled();
+    expect((document.querySelector('[role="dialog"] [role="alert"]') || document.body).textContent).toContain('보내지 못했습니다.');
   });
   it('라이선스 말고 다른 까닭이면 요청 단추가 없다', () => {
     show(new GraphError(429, RAW.replace('license', '')), two);

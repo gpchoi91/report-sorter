@@ -3,7 +3,7 @@ import { IAppConfig, IAppData, isAdmin } from '../services/config';
 import { Graph } from '../services/graph';
 import { loadSchedule } from '../services/scheduleSource';
 import { ITtDraft, teachersOf } from '../services/ttMake';
-import { AiAnswers, IAiAsk, IAiRaw, IAiResult, TtAiError, aiDefaults, askTt, buildAi, ttAiError } from '../services/ttAi';
+import { WISH, AiAnswers, IAiAsk, IAiRaw, IAiResult, TtAiError, aiDefaults, askTt, buildAi, putTeachers, ttAiError } from '../services/ttAi';
 import { ITtSheet, maskSheets, maskText, readTtFile, sheetText, studentNamesIn } from '../services/ttRead';
 
 export interface IAiFile {
@@ -40,6 +40,10 @@ export interface ITtAi {
   answer: (a: IAiAsk, i: number) => void;
   /** 읽은 것을 지우고 처음 모습으로(올린 자료와 적은 말은 clear일 때만 지움) */
   close: (clear?: boolean) => void;
+  /** clear로 지운 자료와 적은 말을 되살린다(채운 것을 되돌릴 때) */
+  restore: () => void;
+  /** 떠나면 잃는 것이 있음 */
+  dirty: boolean;
   admin: boolean;
 }
 
@@ -58,7 +62,10 @@ export function useTtAi(o: { draft: ITtDraft | undefined; graph: Graph; config: 
   const live = React.useRef(true);
   const seq = React.useRef(0);
   const ids = React.useRef(0);
-  const asked = React.useRef<Promise<void> | undefined>();
+  const asked = React.useRef<Promise<string[]> | undefined>();
+  const gone = React.useRef<{ files: IAiFile[]; wish: string } | undefined>();
+  /** 물음에 고른 답(적은 말에는 보이지 않게 따로 두고 함께 보낸다) */
+  const said = React.useRef<string[]>([]);
   React.useEffect(() => {
     live.current = true;
     return () => {
@@ -68,13 +75,15 @@ export function useTtAi(o: { draft: ITtDraft | undefined; graph: Graph; config: 
   }, []);
 
   /** 선생님 이름(학생과 이름이 같아도 가리지 않게)은 지금 시간표에서 한 번만 읽는다 */
-  const learnNames = (): Promise<void> => {
+  const learnNames = (): Promise<string[]> => {
     if (!asked.current)
       asked.current = loadSchedule(graph, config, data)
         .then((s) => {
-          if (live.current && s.teacher) setNames(s.teacher.rows.map((r) => r.name));
+          const l = s.teacher ? s.teacher.rows.map((r) => r.name) : [];
+          if (live.current) setNames(l);
+          return l;
         })
-        .catch(() => undefined);
+        .catch(() => []);
     return asked.current;
   };
   const add = (l: File[]): void => {
@@ -101,34 +110,39 @@ export function useTtAi(o: { draft: ITtDraft | undefined; graph: Graph; config: 
   const base = React.useMemo(() => (draft && got ? buildAi(draft, got.raw, got.sheets, answers) : undefined), [draft, got, answers]);
   const on = React.useMemo(() => (base ? { ...aiDefaults(base), ...picked } : {}), [base, picked]);
 
-  const ask = async (use: ITtSheet[], text: string, keep?: IAiRaw): Promise<void> => {
-    if (!draft || busy) return;
+  const ask = async (use: ITtSheet[], text: string, keep?: IAiRaw): Promise<boolean> => {
+    if (!draft || busy) return false;
     const n = ++seq.current;
     const mine = (): boolean => live.current && n === seq.current;
     setErr(undefined);
     setBusy({ done: 0, total: 0 });
     try {
-      await learnNames();
-      if (!mine()) return;
-      const cleaned = maskSheets(use, hidden);
+      const known = await learnNames();
+      if (!mine()) return false;
+      // 화면에 보이던 목록이 아니라 방금 읽은 선생님 이름까지 넣어 다시 고른다
+      const cover = studentNamesIn(`${sheetText(use)}\n${text}`, data.students || [], staff.concat(known));
+      const cleaned = maskSheets(use, cover);
       const raw = await askTt({
         ask: (t) => graph.askCopilot(t),
         licensed: () => graph.hasCopilotLicense(),
-        draft,
+        // 다시 물을 때는 자료에서 찾은 선생님도 알려 준다
+        draft: keep && base ? putTeachers(draft, base.teachers) : draft,
         sheets: cleaned,
-        wish: maskText(text, hidden),
+        wish: maskText(text, cover),
         on: (done, total) => mine() && setBusy({ done, total }),
         stopped: () => !mine()
       });
-      if (!mine()) return;
-      if (keep) setGot((g) => g && { ...g, raw: { got: keep.got.concat(raw.got), failed: keep.failed.concat(raw.failed) } });
+      if (!mine()) return false;
+      if (keep) setGot((g) => g && { ...g, raw: { got: keep.got.concat(raw.got), failed: keep.failed.concat(raw.failed), cut: (keep.cut || []).concat(raw.cut || []) } });
       else {
         setGot({ raw, sheets: cleaned });
         setAnswers({});
         setPicked({});
       }
+      return true;
     } catch (e) {
       if (mine()) setErr(ttAiError(e));
+      return false;
     } finally {
       if (mine()) setBusy(undefined);
     }
@@ -145,7 +159,10 @@ export function useTtAi(o: { draft: ITtDraft | undefined; graph: Graph; config: 
     busy,
     err,
     clearErr: () => setErr(undefined),
-    run: () => void ask(sheets, wish),
+    run: () => {
+      said.current = [];
+      void ask(sheets, wish);
+    },
     stop: () => {
       seq.current++;
       setBusy(undefined);
@@ -166,11 +183,13 @@ export function useTtAi(o: { draft: ITtDraft | undefined; graph: Graph; config: 
         return;
       }
       if (!got) return;
-      // 코파일럿이 물은 것: 고른 답을 적은 말에 붙여 그 부분만 다시 묻는다
-      const text = `${wish.trim()}\n(${a.text} ${a.options[i]})`.trim();
-      setWish(text);
+      // 코파일럿이 물은 것: 고른 답을 적은 말에 붙여 그 부분만 다시 묻는다. 답을 받은 뒤에만 남겨 두 번 붙지 않게
+      const more = said.current.concat(`(${a.text} ${a.options[i]})`);
+      const text = [wish.trim(), ...more].join('\n').trim();
       const left = got.raw.got.filter((x) => x.sheet >= 0).map((x) => ({ ...x, lines: x.lines.filter((l) => !(l.kind === '질문' && l.f[0] === a.text)) }));
-      void ask([], text, { got: left, failed: got.raw.failed.filter((x) => x !== '적은 내용') });
+      void ask([], text, { got: left, failed: got.raw.failed.filter((x) => x !== WISH), cut: (got.raw.cut || []).filter((x) => x !== WISH) }).then((ok) => {
+        if (ok) said.current = more;
+      });
     },
     close: (clear) => {
       seq.current++;
@@ -180,10 +199,19 @@ export function useTtAi(o: { draft: ITtDraft | undefined; graph: Graph; config: 
       setAnswers({});
       setPicked({});
       if (clear) {
+        gone.current = { files, wish };
         setFiles([]);
         setWish('');
       }
     },
+    restore: () => {
+      if (!gone.current) return;
+      const g = gone.current;
+      gone.current = undefined;
+      setFiles((l) => (l.length ? l : g.files));
+      setWish((t) => t || g.wish);
+    },
+    dirty: !!busy || !!got || files.length > 0 || !!wish.trim(),
     admin: isAdmin(config, data)
   };
 }

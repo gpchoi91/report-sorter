@@ -305,7 +305,7 @@ async function scanWidth(page: pdfjs.PDFPageProxy): Promise<number | undefined> 
 }
 
 type IDrawn = { canvas: HTMLCanvasElement; chars?: IChar[] };
-async function readPdf(data: ArrayBuffer, onStatus: (s: string) => void, use: (pages: IDrawn[], onStatus: (s: string) => void) => Promise<ICertFile> = readPages): Promise<ICertFile> {
+async function readPdf(data: ArrayBuffer, onStatus: (s: string) => void, use: (pages: IDrawn[], onStatus: (s: string) => void) => Promise<ICertFile> = readPages, whole: boolean = false): Promise<ICertFile> {
   pdfjs.GlobalWorkerOptions.workerSrc = new URL(pdfWorkerUrl, document.baseURI).href;
   const dir = vendor(__PDF_DIR__);
   const task = pdfjs.getDocument({ data: new Uint8Array(data), cMapUrl: `${dir}/cmaps/`, cMapPacked: true, standardFontDataUrl: `${dir}/standard_fonts/`, wasmUrl: `${dir}/wasm/` });
@@ -316,6 +316,8 @@ async function readPdf(data: ArrayBuffer, onStatus: (s: string) => void, use: (p
     throw new CertReadError((e as Error).name === 'PasswordException' ? 'PDF에 암호가 걸려 있습니다. 암호를 풀어 다시 올려 주세요.' : 'PDF 파일을 열지 못했습니다. 파일이 깨지지 않았는지 확인해 주세요.');
   }
   try {
+    // 자료는 뒤쪽이 말없이 빠지면 안 되므로, 많으면 나눠 올리게 한다
+    if (whole && doc.numPages > MAX_PAGES) throw new CertReadError(`PDF가 ${doc.numPages}쪽입니다. ${MAX_PAGES}쪽까지 읽을 수 있으니 나눠 올려 주세요.`);
     const pages: IDrawn[] = [];
     for (let n = 1; n <= Math.min(doc.numPages, MAX_PAGES); n++) {
       onStatus(`PDF를 여는 중... ${n}/${Math.min(doc.numPages, MAX_PAGES)}쪽`);
@@ -500,7 +502,7 @@ async function plainPages(pages: IDrawn[], onStatus: (s: string) => void): Promi
   }
   return { pages: out, ocr: pages.some((p) => !p.chars) };
 }
-const readPlain = async (file: File, pdf: boolean, onStatus: (s: string) => void): Promise<ICertFile> => (pdf ? readPdf(await file.arrayBuffer(), onStatus, plainPages) : readImage(file, onStatus, plainPages));
+const readPlain = async (file: File, pdf: boolean, onStatus: (s: string) => void): Promise<ICertFile> => (pdf ? readPdf(await file.arrayBuffer(), onStatus, plainPages, true) : readImage(file, onStatus, plainPages));
 
 // ---------------------------------------------------------------- hwp
 

@@ -5,7 +5,7 @@ import { demoHourRows, fakeCopilot } from './ttAiDemo';
 import { rowsPrompt, ttNow, wishPrompt } from './ttAiGuide';
 import { demoDouble, demoDraft } from './ttDemo';
 import { ITtDraft, avoidOf, emptyDraft, isJoin, jobsOf, pairsOf, teacherHours, teachersOf } from './ttMake';
-import { ITtSheet, maskText, readTtFile, studentNamesIn } from './ttRead';
+import { ITtSheet, maskSheets, maskText, readTtFile, sheetText, studentNamesIn } from './ttRead';
 
 (globalThis as unknown as { TextDecoder: unknown }).TextDecoder = TextDecoder;
 
@@ -27,6 +27,10 @@ describe('답 읽기', () => {
       { kind: '이어서', f: ['1', '음악', '-', '1', '이어서'] }
     ]);
     expect(readAnswer('시수|가|1|국어|1|3|-|-|2').end).toBe(false);
+    ["'끝'", '| 끝 | | |', '끝입니다.', '끝!', '(끝)', '## 끝', '끝[1]'].forEach((x) => expect([x, readAnswer(x).end]).toEqual([x, true]));
+    ['3교시 끝', '끝나는 시간', '시수|끝'].forEach((x) => expect([x, readAnswer(x).end]).toEqual([x, false]));
+    const forms = ['[시수]|가온|1|국어|1|3|-|-|[2]', '시수: 가온[1]|1|국어|1|3|-|-|2', '① 시수|가온|1|국어|1|3|-|-|2', '### 시수|가온|1|국어|1|3|-|-|2', '"시수|가온|1|국어|1|3|-|-|2"', '시수\t가온\t1\t국어\t1\t3\t-\t-\t2'];
+    forms.forEach((x) => expect([x, readAnswer(x).lines]).toEqual([x, [{ kind: '시수', f: ['가온', '1', '국어', '1', '3', '-', '-', '2'] }]]));
   });
   it('여러 가지로 적은 시간을 칸으로 바꾼다', () => {
     const d = emptyDraft();
@@ -40,6 +44,19 @@ describe('답 읽기', () => {
     expect(w('매일 1교시')).toBe('0-1 1-1 2-1 3-1 4-1');
     expect(w('1교시')).toBe(w('매일 1'));
     expect(w('화 5-7, 금 1,2')).toBe('1-5 1-6 1-7 4-1 4-2');
+    // 요일을 되풀이하지 않은 시간은 앞의 요일을 잇는다(온 주로 번지지 않게)
+    expect(w('화 5교시부터 7교시까지')).toBe('1-5 1-6 1-7');
+    expect(w('목요일 5교시 이후 종일')).toBe('3-5 3-6 3-7');
+    expect(w('화 1,2교시와 5교시')).toBe('1-1 1-2 1-5');
+    expect(w('화 1교시, 마지막 교시')).toBe('1-1 1-7');
+    expect(w('월 오전 1')).toBe('0-1');
+    expect(w('화 오후 5교시')).toBe('1-5');
+    expect(w('화 오전, 오후')).toBe(w('화 종일'));
+    expect(w('월요일과 수요일 오전')).toBe('0-1 0-2 0-3 0-4 2-1 2-2 2-3 2-4');
+    expect(w('오후 전체')).toBe(w('매일 오후'));
+    expect(w('화 점심 직후')).toBe('1-5');
+    expect(w('화(5-7)')).toBe('1-5 1-6 1-7');
+    expect(w('주중 1')).toBe(w('매일 1'));
     expect(w('월~수 1')).toBe('0-1 1-1 2-1');
     expect(w('목 6교시 이후')).toBe('3-6 3-7');
     expect(w('토요일 오전')).toBe('못 읽음');
@@ -76,6 +93,42 @@ describe('적은 말 → 조건', () => {
     expect(js.filter(isJoin).map((j) => j.cls)).toEqual([[1, 2]]);
     expect(js.filter((j) => !isJoin(j)).map((j) => j.cls)).toEqual([[3, 4, 5, 6, 7, 8, 9]]);
     expect(teacherHours(y, '도도담')).toBe(teacherHours(d, '도도담') - 1);
+  });
+  it('나오는 날이 여러 줄이면 모으고, 다시 나오게 된 시간은 푼다', () => {
+    const x = put(d, '나옴|황슬기|화 종일|화목', '나옴|황슬기|목 종일|화목');
+    expect(x.no['황슬기'].filter((s) => s.charAt(0) === '1' || s.charAt(0) === '3')).toEqual([]);
+    expect(x.no['황슬기'].length).toBe(7 + 6 + 5);
+    const y = put(x, '나옴|황슬기|수 종일|수요일만');
+    expect(y.no['황슬기'].filter((s) => s.charAt(0) === '2')).toEqual([]);
+    expect(put(x, '풀기|황슬기|월 1-3|이제 돼요').no['황슬기'].length).toBe(18 - 3);
+    expect(put(d, '못함|황슬기, 구단비|금 1|두 분').no['구단비']).toEqual(['4-1']);
+  });
+  it('정해진 수업은 그 학년만 바꾸고 여러 줄은 모은다', () => {
+    const a = put(d, '정해진|자율|금 5|1-3|자율', '정해진|동아리|금 3|-|동', '정해진|동아리|금 4|-|동');
+    expect(a.fixed.filter((f) => f.name === '동아리').map((f) => f.period)).toEqual([3, 4]);
+    const b = put(a, '정해진|자율|수 6|1|1학년만');
+    expect(b.fixed.filter((f) => f.name === '자율').map((f) => `${f.day}-${f.period}:${f.grades.join()}`)).toEqual(['4-5:2,3', '2-6:1']);
+    // 교시 수를 줄인 뒤에 없는 교시
+    const r = wish(d, '교시|수|7|수', '정해진|회의|수 6-7|-|회의');
+    expect(r.conds.find((c) => c.label === '정해진 수업')!.text).toContain('수 6~7교시');
+    expect(wish(d, '못함|황슬기|월 7, 금 7|x').conds[0].doubt).toContain('금 7교시는 없는 교시');
+  });
+  it('반이나 학년을 못 읽으면 모두로 넓히지 않는다', () => {
+    expect(put(d, '빼기|황슬기|1|음악|1–2|x').jobs.find((j) => j.t === '황슬기' && j.sub === '음악')!.cls).toEqual([3, 4, 5]);
+    expect(put(d, '빼기|황슬기|1|음악|1반과 2반|x').jobs.find((j) => j.t === '황슬기' && j.sub === '음악')!.cls).toEqual([3, 4, 5]);
+    expect(wish(d, '빼기|황슬기|1|음악|앞 반들|x', '합반|1|진로|도도담|앞쪽|x', '시수|황슬기|1|음악|몇 반|3|-|-|x').conds).toEqual([]);
+    expect(wish(d, '합반|1|진로|도도담|1·2, 3·4|x').conds.map((c) => c.text)).toEqual(['1학년 진로 1~2반을 한꺼번에(도도담)', '1학년 진로 3~4반을 한꺼번에(도도담)']);
+    const a = put(d, '피하기|1,2|진로|매일 1|x');
+    expect((a.avoid || []).map((x) => x.g)).toEqual([1, 2]);
+    expect(wish(d, '규칙|하루한번|꺼짐|x').conds[0].text).toContain('두 번 해도 됨');
+    expect(wish(d, '규칙|하루한번|글쎄|x').conds).toEqual([]);
+  });
+  it('새 선생님의 조건, 두 분이 되는 반, 다른 곳에 있는 과목은 확인을 받는다', () => {
+    const r = wish(d, '시수|김새별|1|국어|1|2|-|-|새로', '못함|김새별|금 종일|금요일', '시수|구단비|1|음악|1|2|-|-|옮겨');
+    expect(r.cant).toEqual([]);
+    expect(r.conds.map((c) => !!c.doubt)).toEqual([true, true, true]);
+    expect(r.conds[2].doubt).toContain('황슬기 선생님도');
+    expect(wish(d, '함께|체육관|체육|4|x').conds[0]).toMatchObject({ doubt: expect.stringContaining('지금 ‘체육’에 3개 반까지') });
   });
   it('시수를 바꾸고 옮기고 뺀다', () => {
     const x = put(d, '빼기|황슬기|1|음악|1|한 반', '시수|구단비|1|음악|1|2|-|-|옮겨');
@@ -142,10 +195,40 @@ describe('자료 → 시수', () => {
     const { r } = await read(emptyDraft(), [sheet(rows)], bad);
     const by = (t: string): string[] => r.teachers.find((x) => x.t === t)!.doubts;
     expect(by('가온누리')).toEqual(['자료의 합계는 6시간인데 읽은 것은 3시간']);
-    expect(by('홍길동')).toEqual(['자료에서 이 이름을 찾지 못함']);
+    expect(by('홍길동')).toContain('자료에서 이 이름을 찾지 못함');
     expect(Object.values(aiDefaults(r))).toEqual([false, false]);
     const photo = await read(emptyDraft(), [sheet(rows, '사진.jpg', true)], async () => '시수|가온누리|1|국어|1,2|3|-|-|2\n끝');
     expect(photo.r.teachers[0].doubts).toEqual(['사진에서 읽은 글자']);
+  });
+  it('못 읽은 줄이 있는 선생님은 체크를 끄고, 그 수업을 지우지 않는다', async () => {
+    const d = demoDraft();
+    const t = '황슬기';
+    const rows = [['성명', '학년', '과목', '반', '시간'], [t, '1', '음악', '1-5', '2'], ['', '2', '음감', '여러', '3']];
+    const { r } = await read({ ...d, jobs: d.jobs.concat({ id: 'x', t, g: 2, sub: '음감', cls: [], blk: ['A'], h: 3 }) }, [sheet(rows)], async () => `시수|${t}|1|음악|1~5|2|-|-|2\n시수|${t}|2|음감|여러|3|-|-|3\n끝`);
+    expect(r.teachers[0].doubts).toEqual(['못 읽은 줄이 1개 있음']);
+    expect(r.teachers[0].jobs.some((j) => j.sub === '음감')).toBe(true);
+  });
+  it('엉뚱한 선생님, 더한 시간, 이름이 같은 두 분, 가린 이름을 가려낸다', async () => {
+    const rows = [['교과', '성명', '학년', '과목', '1반', '2반', '계'], ['국어', '가온누리', '1', '국어', '4', '4', '8'], ['', '', '2', '문학', '3', '3', '6'], ['', '나래솔', '1', '국어', '4', '4', '8']];
+    const { r } = await read(emptyDraft(), [sheet(rows)], async () => '시수|가온누리|1|국어|1,2|8|-|-|2\n시수|나래솔|2|문학|1,2|3|-|-|3\n시수|○○○|1|국어|1,2|4|-|-|4\n끝');
+    expect(r.teachers.map((x) => x.doubts)).toEqual([['8시간은 반마다가 아니라 모두 더한 시간으로 보임'], ['3번째 줄은 가온누리 선생님의 줄로 보임']]);
+    expect(r.notes.join(' ')).toContain('가린 이름');
+    const one = { ...emptyDraft(), jobs: [{ id: 'a', t: '가온누리', g: 1, sub: '국어', cls: [1], blk: [], h: 3 }] };
+    const two = await read(one, [sheet([['성명', '학년', '과목', '1반'], ['가온누리(국)', '1', '국어', '3'], ['가온누리(수)', '1', '수학', '3']])], async () => '시수|가온누리(국)|1|국어|1|3|-|-|2\n시수|가온누리(수)|1|수학|1|3|-|-|3\n끝');
+    expect(two.r.teachers.map((x) => x.t)).toEqual(['가온누리(국)', '가온누리(수)']);
+  });
+  it('나눈 자료에는 바로 위의 교과와 이름 줄을 붙이고, 이름이 적힌 줄에서 끊는다', () => {
+    const rows = [['안내'], ['안내 둘'], ['안내 셋'], ['안내 넷'], ['교과', '성명', '학년', '과목', '1반', '계']];
+    for (let i = 0; i < 90; i++) rows.push([i % 30 ? '' : `교과${i / 30}`, i % 3 ? '' : `가온${i}`, '1', `아주 긴 과목 이름 ${i} 가나다라마바사`, '3', '3']);
+    const parts = partsOf([sheet(rows)]);
+    expect(parts.length).toBeGreaterThan(1);
+    parts.slice(1).forEach((p) => {
+      const at = p.rows[0].n - 6;
+      expect(at % 3).toBe(0);
+      const heads = p.head.map((r) => r.cells.map((c) => c.text).join(' ')).join('/');
+      expect(heads).toContain('교과 성명 학년');
+      if (at % 30) expect(heads).toContain(`교과${Math.floor(at / 30)}`);
+    });
   });
   it('자료마다 시간이 다르면 묻고, 고른 쪽으로 채운다', async () => {
     const a = sheet([['성명', '학년', '과목', '1반'], ['가온누리', '2', '역학', '3']], '시수표.xlsx');
@@ -170,6 +253,17 @@ describe('자료 → 시수', () => {
     expect(raw.failed).toEqual([]);
     expect(r.teachers.length).toBe(60);
     expect(r.teachers.filter((x) => x.doubts.length)).toEqual([]);
+  });
+  it('끝이라는 글이 없어도 줄을 다 썼으면 한 번에 끝낸다', async () => {
+    let n = 0;
+    const { raw } = await read(emptyDraft(), [s], async (t) => (n++, fakeCopilot(t).replace(/\n끝$/, '')));
+    expect([n, raw.failed, raw.cut]).toEqual([partsOf([s]).length, [], []]);
+  });
+  it('적은 말은 자료를 읽은 뒤 그 선생님들을 함께 알려 주며 묻는다', async () => {
+    const asked: string[] = [];
+    await askTt({ ask: async (t) => (asked.push(t), fakeCopilot(t)), draft: emptyDraft(), sheets: [s], wish: '황슬기 선생님은 화요일 오후 빼 줘' });
+    expect(asked[asked.length - 1]).toContain('[적은 말]');
+    expect(asked[asked.length - 1]).toContain('황슬기: 1학년 음악');
   });
 });
 
@@ -215,6 +309,16 @@ describe('안 될 때는 짧은 한 줄만', () => {
     }
     expect((await run(async () => '무엇을 도와드릴까요?')).kind).toBe('unread');
   });
+  it('도중에 막히면 나머지도 바로 멈춘다', async () => {
+    const s = sheet(demoHourRows(demoDraft()).concat(demoHourRows(demoDraft())));
+    let n = 0;
+    const seen: number[] = [];
+    const go = askTt({ ask: async (t) => (++n === 2 ? Promise.reject(new GraphError(0, 'x', 'network')) : (await new Promise((resolve) => setTimeout(resolve, 20)), fakeCopilot(t))), draft: emptyDraft(), sheets: [s], wish: '가', on: (k) => seen.push(k) });
+    await expect(go).rejects.toThrow('인터넷이 끊겼습니다');
+    const [asked, told] = [n, seen.length];
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect([n, seen.length]).toEqual([asked, told]);
+  });
   it('막히는 까닭이면 되풀이해 묻지 않는다', async () => {
     let n = 0;
     await run(async () => {
@@ -250,12 +354,22 @@ describe('보내는 글', () => {
     const names = studentNamesIn(t, st, ['가온누리(국어)']);
     expect(names).toEqual(['나래솔']);
     expect(maskText(t, names)).toBe('가온누리 선생님, ○○○은 #####, (가림), 솔비치 1학년 2반 3시간, ○○○');
+    ['나 래 솔', '나래솔에게', '나래솔도', '나래솔이랑', '학생나래솔'].forEach((x) => {
+      expect([x, studentNamesIn(x, st, [])]).toEqual([x, ['나래솔']]);
+      expect(maskText(x, ['나래솔'])).toContain('○○○');
+    });
+    expect(maskText('2-3-12, 02-123-4567', [])).toBe('#-#-#, (가림)');
+    // 파일 이름과 시트 이름에 든 이름도
+    const s1: ITtSheet = { file: '나래솔 시간표.xlsx', part: '나래솔', rows: [] };
+    expect(maskSheets([s1], studentNamesIn(sheetText([s1]), st, []))[0]).toMatchObject({ file: '○○○ 시간표.xlsx', part: '○○○' });
   });
   it('csv와 엑셀을 줄과 칸으로 읽는다', async () => {
     const text = '성명,학년,과목\n가온누리,1,"국어, 문학"\n';
     const f = { name: '시수.csv', size: 50, arrayBuffer: async () => toArrayBuffer(Buffer.from(text)) } as unknown as File;
     const [s] = await readTtFile(f);
     expect(s.rows[1]).toEqual({ n: 2, cells: [{ c: 0, text: '가온누리' }, { c: 1, text: '1' }, { c: 2, text: '국어, 문학' }] });
+    const csv = async (t: string): Promise<string[]> => (await readTtFile({ name: '시수.csv', size: 50, arrayBuffer: async () => toArrayBuffer(Buffer.from(t)) } as unknown as File))[0].rows.map((r) => r.cells.map((c) => `${c.c}:${c.text}`).join(' '));
+    expect(await csv('성명,과목,1반,2반,3반\n"가온누리\n(기간제)",국어,2026-01-04,3,3\n,,3,3,3\n')).toEqual(['0:성명 1:과목 2:1반 3:2반 4:3반', '0:가온누리 (기간제) 1:국어 2:1-4 3:3 4:3', '2:3 3:3 4:3']);
     await expect(readTtFile({ name: '시수.xls', size: 1 } as File)).rejects.toThrow('.xlsx로 저장해');
   });
 });

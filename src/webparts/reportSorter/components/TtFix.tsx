@@ -4,7 +4,7 @@ import css from './TtMake.module.scss';
 import { friendlyError } from '../services/graph';
 import { saveBlob } from '../services/download';
 import { buildPlanBook } from '../services/ttBook';
-import { ITtDraft, ITtMove, ITtPick, ITtPlan, allSlots, auditPlan, blockAt, checkMove, clsKey, clsName, draftSum, fixedAt, gradesOf, isJoin, jobMap, missName, seatShort, slotName, slotsText, slotsWith, teacherSeats, teachersOf } from '../services/ttMake';
+import { ITtDraft, ITtMove, ITtPick, ITtPlan, allSlots, auditPlan, blockAt, checkMove, clsKey, clsName, draftSum, fixedAt, gradesOf, isJoin, jobMap, missName, movedCells, seatShort, slotName, slotsText, slotsWith, teacherSeats, teachersOf } from '../services/ttMake';
 import { Seg, Week } from './TtParts';
 import { TeacherWeek, classCellView } from './TtPlan';
 
@@ -17,7 +17,7 @@ export function TtFix(props: {
   title: string;
   tell: (text: string, type?: MessageBarType) => void;
   /** 말로 고치기 앞의 시간표: 그때와 달라진 칸을 초록으로 */
-  was?: ITtPlan;
+  was?: ITtDraft;
   /** 다시 짜는 중 */
   busy?: boolean;
   /** 말로 고치기 칸 */
@@ -76,11 +76,8 @@ export function TtFix(props: {
     if (moves[s] && moves[s].kind !== 'no') setTo(s);
   };
   /** 말로 고친 뒤 그 반의 그 칸이 달라졌는가 */
-  const isNew = (g: number, c: number, s: string): boolean => {
-    if (!props.was) return false;
-    const old = blockAt(props.was, g, s) || (props.was.cells[clsKey(g, c)] || {})[s];
-    return old !== (blockAt(plan, g, s) || jobAt(g, c, s));
-  };
+  const green = React.useMemo(() => (props.was ? movedCells(props.was, { ...draft, plan }) : {}), [props.was, draft, plan]);
+  const isNew = (g: number, c: number, s: string): boolean => !!green[`${clsKey(g, c)}|${s}`];
   const tone = (s: string): string => {
     if (!pick) return '';
     if (from.indexOf(s) >= 0) return css.wPick;
@@ -119,7 +116,7 @@ export function TtFix(props: {
     const go = mine && !!kind && kind !== 'no';
     const slotPick: ITtPick | undefined = x ? { g: x.job.g, c: x.c || 1, slot: s } : undefined;
     return {
-      tone: `${x && x.b ? css.wBlk : no && !x ? css.wNo : ''} ${mine ? tone(s) : x && !x.b && isNew(x.job.g, x.c || 1, s) ? css.wNew : ''}`,
+      tone: `${x && x.b ? css.wBlk : no && !x ? css.wNo : ''} ${mine ? tone(s) : x && isNew(x.job.g, x.c || 1, s) ? css.wNew : ''}`,
       body: (
         <>
           {x ? (
@@ -186,7 +183,7 @@ export function TtFix(props: {
               ))}
             </select>
           )}
-          <span className={css.muted}>{props.was && !pick ? '초록 칸이 이번에 바뀐 수업입니다.' : '옮길 수업을 누르면 바꿀 수 있는 칸이 초록으로 나옵니다.'}</span>
+          <span className={css.muted}>{Object.keys(green).length > 0 && !pick ? '초록 칸이 이번에 바뀐 수업입니다.' : '옮길 수업을 누르면 바꿀 수 있는 칸이 초록으로 나옵니다.'}</span>
           <span className={css.push}>
             <Seg
               items={[
@@ -268,7 +265,11 @@ export function TtFix(props: {
         {!pick && props.ai}
         <div className={css.card}>
           <h3>다 고쳤으면</h3>
-          {stale && <p style={{ color: 'var(--rs-warn)' }}>짠 뒤에 조건이 바뀌었습니다. 바뀐 조건은 다시 짜야 들어갑니다.</p>}
+          <p style={{ margin: '8px 0 4px' }}>
+            겹치는 수업{' '}
+            <span className={audit.clash.length ? css.badTag : css.okTag}>{audit.clash.length ? `${audit.clash.length}개` : '0개 ✓'}</span>
+          </p>
+          {stale && !props.busy && <p style={{ color: 'var(--rs-warn)' }}>짠 뒤에 조건이 바뀌었습니다. 바뀐 조건은 다시 짜야 들어갑니다.</p>}
           <button type="button" className={`${css.btn} ${css.go} ${css.wide}`} disabled={busy || props.busy} onClick={() => void download()}>
             {busy ? '만드는 중…' : '📊 엑셀로 받기'}
           </button>

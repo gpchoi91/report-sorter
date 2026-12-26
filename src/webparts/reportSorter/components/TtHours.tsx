@@ -113,6 +113,14 @@ export function TtHours(props: IProps): React.ReactElement {
   const ai = props.ai;
   const [aiOpen, setAiOpen] = React.useState(!draft.jobs.length || ai.files.length > 0 || !!ai.wish || !!ai.busy || !!ai.err);
   const hand = React.useRef<HTMLDivElement>(null);
+  /** 확인 화면을 닫은 뒤 적던 칸으로 돌아간다 */
+  const backToWish = (): void => {
+    setAiOpen(true);
+    setTimeout(() => {
+      const el = document.getElementById('tt-ai-wish');
+      if (el) el.focus();
+    });
+  };
 
   const have = React.useMemo(() => teachersOf(draft), [draft]);
   const teachers = fresh.filter((t) => have.indexOf(t) < 0).concat(have);
@@ -140,7 +148,7 @@ export function TtHours(props: IProps): React.ReactElement {
     if (draft.jobs.length && !(await props.ask('지금 적힌 시수와 짠 시간표를 지우고, 지금 쓰는 시간표에서 다시 채울까요?\n못 하는 시간과 지킬 것은 그대로 둡니다.', '다시 채우기'))) return;
     await run('지금 시간표에서 채우기', async () => {
       const s = await loadSchedule(props.graph, props.config, props.data);
-      const r = draftFromSchedule(s, { no: draft.no, rules: draft.rules });
+      const r = draftFromSchedule(s, { no: draft.no, rules: draft.rules, avoid: draft.avoid });
       change(() => r.draft);
       setFresh([]);
       setOpen(undefined);
@@ -210,13 +218,14 @@ export function TtHours(props: IProps): React.ReactElement {
           setOpen(undefined);
           setFind('');
         }}
+        done={backToWish}
       />
     );
   return (
     <>
       <div className={aiOpen ? `${css.cols} ${css.colsAi}` : `${css.stack} ${css.colsAi}`}>
         {aiOpen ? (
-          <TtAiFill graph={props.graph} config={props.config} data={props.data} ai={ai} byHand={() => hand.current && hand.current.scrollIntoView({ block: 'nearest' })} />
+          <TtAiFill graph={props.graph} config={props.config} data={props.data} ai={ai} empty={!draft.jobs.length} byHand={() => hand.current && hand.current.scrollIntoView({ block: 'nearest' })} />
         ) : (
           <div className={`${css.ai} ${css.line}`}>
             <h3>✨ 코파일럿으로 채우기</h3>

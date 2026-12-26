@@ -325,6 +325,24 @@ export function teacherSeats(d: ITtDraft, plan: ITtPlan): { [t: string]: { [slot
   d.jobs.forEach((job) => job.blk.forEach((b) => blockSlots(plan, job, b).forEach((s) => add(job.t, s, { job, b }))));
   return out;
 }
+/** 두 시간표에서 달라진 반 칸('1-3|2-5'). 수업 번호가 아니라 선생님과 과목, 묶음으로 견준다(시수만 고쳐 번호가 바뀐 것은 옮긴 것이 아님) */
+export function movedCells(was: ITtDraft, now: ITtDraft): { [k: string]: boolean } {
+  const out: { [k: string]: boolean } = {};
+  if (!was.plan || !now.plan) return out;
+  const text = (d: ITtDraft): ((g: number, c: number, s: string) => string) => {
+    const jm = jobMap(d);
+    return (g, c, s) => {
+      const b = blockAt(d.plan!, g, s);
+      const j = jm[(d.plan!.cells[clsKey(g, c)] || {})[s]];
+      return b || (j ? `${j.t}|${j.sub}` : '');
+    };
+  };
+  const [a, b] = [text(was), text(now)];
+  gradesOf(now).forEach((g) => {
+    for (let c = 1; c <= now.classes[g]; c++) allSlots(now).forEach((s) => a(g, c, s) !== b(g, c, s) && (out[`${clsKey(g, c)}|${s}`] = true));
+  });
+  return out;
+}
 export const seatRoom = (x: ITtSeat): string => (x.b ? (x.job.rooms && x.job.rooms[x.b]) || `${x.job.g}학년` : x.cs && x.cs.length > 1 ? `${roomNo(x.job.g, x.c!)} 합반` : roomNo(x.job.g, x.c!));
 /** 표에 짧게 쓰는 반: 합반이면 '101·102', 셋부터는 '101 외 2' */
 export const seatShort = (x: ITtSeat): string =>
@@ -774,7 +792,7 @@ export const movePlan = (d: ITtDraft, plan: ITtPlan, pick: ITtPick, to: string):
 const PE = /체육|스포|운동|체탐|체능/;
 
 /** 지금 쓰는 시간표를 세어 시수·정해진 수업·묶음을 채운다. notes는 사람이 볼 것 */
-export function draftFromSchedule(s: ISchedule, keep?: Pick<ITtDraft, 'no' | 'rules'>): { draft: ITtDraft; notes: string[] } {
+export function draftFromSchedule(s: ISchedule, keep?: Pick<ITtDraft, 'no' | 'rules' | 'avoid'>): { draft: ITtDraft; notes: string[] } {
   if (!s.cls) throw new Error('선생님 통합 자료에 학급 시간표가 없어 채울 수 없습니다.');
   const notes: string[] = [];
   const d = emptyDraft();
@@ -944,6 +962,7 @@ export function draftFromSchedule(s: ISchedule, keep?: Pick<ITtDraft, 'no' | 'ru
   if (keep) {
     const ts = teachersOf(d);
     Object.keys(keep.no).forEach((t) => ts.indexOf(t) >= 0 && (d.no[t] = keep.no[t].slice()));
+    if (keep.avoid) d.avoid = keep.avoid.filter((x) => d.jobs.some((j) => j.g === x.g && j.sub === x.sub));
   }
   sortJobs(d);
   return { draft: d, notes };
