@@ -353,6 +353,10 @@ class Drive {
         return { id: this.put(`${f.slice(2)}/${name}`, data) };
       },
       upload: async (_d: string, p: string, data: ArrayBuffer) => ({ id: this.put(p, data) }),
+      replaceContent: async (_d: string, id: string, data: ArrayBuffer) => {
+        write('');
+        return { id: this.put(this.pathOf(id), data) };
+      },
       download: async (_d: string, p: string) => {
         if (!this.files[p]) throw new GraphError(404, 'x', '없음');
         // 시험 환경의 ArrayBuffer로 옮겨 담는다(instanceof가 맞게)

@@ -7,7 +7,7 @@ import { loadTeacherList, mailLabeler, teacherSource } from '../services/teacher
 import { Graph, friendlyError } from '../services/graph';
 import { currentSchoolYear } from '../services/classify';
 import { rosterSwitchedFor, rosterYearFor } from '../services/clubRoster';
-import { rosterSheetYearOf } from '../services/myClass';
+import { rosterRecordYearOf, rosterSheetYearOf } from '../services/myClass';
 import { Segment } from './LookupView';
 import { loadSchedule } from '../services/scheduleSource';
 import { AdminPasswordAu } from './AdminPasswordAu';
@@ -118,7 +118,8 @@ export function AdminMyClass(props: { data: IAppData; graph: Graph; config: IApp
     if (wasBusy.current && !b) setUploads((n) => n + 1);
     wasBusy.current = b;
   }, []);
-  const lockNote = useClassFileLock(props, rosterYear, rosterStale !== undefined, uploads);
+  // 담임 화면이 읽는 학년도와 같게: 명단이 아직 지난 학년도 것이면 그 학년도 파일을 관리자만 열게 잠그지 않는다(담임이 아직 씀)
+  const lockNote = useClassFileLock(props, rosterRecordYearOf(ry), rosterStale !== undefined, uploads);
   const [lockHidden, setLockHidden] = React.useState(false);
 
   // ---- 우리 반이 쓰는 자료 한눈에(1.73.0 사용자: 학생 정보 말고 선택 과목 수강 등 필요한 자료도 학기 중에 다시 올릴 수 있게)

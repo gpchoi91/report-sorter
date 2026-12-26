@@ -12,7 +12,7 @@ import { pool } from './pool';
 import { INyStudent, pairStudents } from './newYear';
 import { IPhotoItem, IPhotoListItem, PhotoIndex, RosterCheck, loadPhotoItems, mapPhotos, photoFor, photoIdOf, photoListChanged, photoYearPath, rosterCheckOf } from './studentPhotos';
 import { PhotoStudent, photoFileName, photoYearFolder } from './photoUpload';
-import { readJson, writeJson } from './store';
+import { readJson, updateJson, writeJson } from './store';
 
 export const CARRY_FILE = '사진 옮기기.json';
 
@@ -89,29 +89,32 @@ export function carryState(pairs: ICarryPair[], old: PhotoIndex, now: PhotoIndex
 
 const locOf = (driveId: string, year: number): { driveId: string; path: string } => ({ driveId, path: photoYearPath(year) });
 
+const carryOf = (f: ICarryFile | undefined, year: number): ICarryFile | undefined => (f && f.to === year && Number(f.from) > 0 && Array.isArray(f.pairs) ? f : undefined);
+
 /** 남겨 둔 짝 목록(없거나 이 학년도 것이 아니면 undefined) */
 export async function loadCarry(graph: Graph, driveId: string, year: number): Promise<ICarryFile | undefined> {
-  const f = await readJson<ICarryFile>(graph, locOf(driveId, year), CARRY_FILE);
-  return f && f.to === year && Number(f.from) > 0 && Array.isArray(f.pairs) ? f : undefined;
+  return carryOf(await readJson<ICarryFile>(graph, locOf(driveId, year), CARRY_FILE), year);
 }
 
 /** 확인 결과 적기: 다시 읽어 그 학생만 고친다(다른 관리자가 함께 확인해도 덮지 않게) */
 export async function decideCarry(graph: Graph, driveId: string, year: number, ids: string[], same: boolean): Promise<ICarryFile | undefined> {
-  const f = await loadCarry(graph, driveId, year);
-  if (!f || !f.pairs.some((p) => ids.indexOf(p.b) >= 0)) return f;
-  const next: ICarryFile = {
-    ...f,
-    pairs: f.pairs.map((p) => {
-      if (ids.indexOf(p.b) < 0) return p;
-      if (!same) return { ...p, no: true };
-      const next: ICarryPair = { ...p };
-      delete next.ask;
-      delete next.no;
-      return next;
-    })
-  };
-  await writeJson(graph, locOf(driveId, year), CARRY_FILE, next);
-  return next;
+  const saved = await updateJson<ICarryFile>(graph, locOf(driveId, year), CARRY_FILE, (cur) => {
+    const f = carryOf(cur, year);
+    // 그 학생의 짝이 없으면 쓰지 않는다(사진 지우기·옮기기에서도 부르므로)
+    if (!f || !f.pairs.some((p) => ids.indexOf(p.b) >= 0)) return undefined;
+    return {
+      ...f,
+      pairs: f.pairs.map((p) => {
+          if (ids.indexOf(p.b) < 0) return p;
+          if (!same) return { ...p, no: true };
+          const next: ICarryPair = { ...p };
+          delete next.ask;
+          delete next.no;
+          return next;
+        })
+    };
+  });
+  return carryOf(saved, year);
 }
 
 /** 짝의 사진을 새 학년도 폴더로 복사(원본 크기 그대로). 한 장이 실패해도 나머지는 계속한다 */

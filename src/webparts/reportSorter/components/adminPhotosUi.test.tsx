@@ -60,6 +60,10 @@ class Drive {
         return { id: 'x' };
       },
       upload: async (_d: string, p: string, d: ArrayBuffer) => this.put(p, d),
+      replaceContent: async (_d: string, id: string, d: ArrayBuffer) => {
+        this.put(at(id), d);
+        return { id };
+      },
       download: async (_d: string, p: string) => {
         if (!this.files[p]) throw new GraphError(404, 'x', '없음');
         return new Uint8Array(new Uint8Array(this.files[p].data)).buffer;
