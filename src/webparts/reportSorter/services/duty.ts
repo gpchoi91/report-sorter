@@ -1800,6 +1800,14 @@ export class DutyStore {
     }
   }
 
+  /** 몇 지도만 새로 읽으면 되는 일에: 다른 지도 파일을 읽지 못해도 이어 가고, 그 지도를 읽지 못했을 때만 멈춘다(R6C-3) */
+  public async loadFor(kinds: IDutyKind[]): Promise<IDutyBook | undefined> {
+    const book = await this.loadSome();
+    const bad = this.failed.find((f) => kinds.indexOf(f.kind) >= 0);
+    if (bad) throw new Error(bad.why);
+    return book;
+  }
+
   /** 1.40까지의 합친 파일이 있으면 그 내용(나눠 옮기기용) */
   public loadLegacy(): Promise<IDutyBook | undefined> {
     return this.legacy.load();

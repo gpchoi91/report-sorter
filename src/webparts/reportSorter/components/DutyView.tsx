@@ -30,7 +30,7 @@ import { offDayOf, WORK_DAY } from '../services/holidays';
 import { DEFAULT_CONFIG, IAppConfig, IAppData, IAppSettings, IPerson, firstDenial, isAdmin, managerWho, peekSettings, saveSettingsAs } from '../services/config';
 import { Graph } from '../services/graph';
 import { allNames, shortName } from '../services/classify';
-import { ITeacher, loadTeacherList, teacherSource } from '../services/teachers';
+import { ITeacher, dutyTeacherSource, loadTeacherList, teacherSource } from '../services/teachers';
 import { dutyManagerDenied, dutyManagerPending } from '../services/dutyPoolSync';
 import { useSchoolAccounts } from './useSchoolAccounts';
 import { ACCOUNTS_LOADING, ACCOUNTS_LOADING_MSG, ISchoolAccounts, accountsReady, denyMessage, managerDenyMsg, HOMONYM_ME_MSG, HOMONYM_SHARED_MSG, HOMONYM_TAG, IMyName, ISharedTo, ambiguousName, homonymMissingMsg, mineOf, sharedEmails, appTeacherNames, homonymKnown, myTeacherName, sameName } from '../services/names';
@@ -293,8 +293,7 @@ export function DutyView(props: IProps): React.ReactElement {
       });
   }, [graph, config, data.settings.teacherSource, teacherVer]);
 
-  const findTeacher = (name: string, email?: string): ITeacher | undefined => {
-    const list = teachers || [];
+  const findTeacher = (name: string, email?: string, list: ITeacher[] = teachers || []): ITeacher | undefined => {
     const known = homonymKnown(data);
     const hom = who.homonyms;
     const mail = (email || (book ? emailOf(name, book.teachers, list, hom, known) : '') || '').toLowerCase();
@@ -334,7 +333,8 @@ export function DutyView(props: IProps): React.ReactElement {
     befores: number[],
     cc: { name: string; email: string }[],
     by: string = myName,
-    notifyFrom: string = firstNotifyDay(today)
+    notifyFrom: string = firstNotifyDay(today),
+    accountsNow?: ITeacher[]
   ): ReturnType<typeof planReminders> => {
     const b = store.book!;
     const ss = slots(kind);
@@ -345,7 +345,7 @@ export function DutyView(props: IProps): React.ReactElement {
         kind,
         ss
       ).map((e) => {
-        const t = findTeacher(e.name);
+        const t = findTeacher(e.name, undefined, accountsNow);
         const sh = t ? undefined : sharedMails(e.name);
         return { ...e, email: t ? t.email : undefined, emails: sh && sh.emails, sharedMissing: sh && sh.missing, desc: descOf(ss, e.slot) };
       })
@@ -381,6 +381,14 @@ export function DutyView(props: IProps): React.ReactElement {
     const items = (await reminders.itemsOn(notifyWindow(dates, today, 5, offDay))).filter((x) => x.kind === kind.key && dates.indexOf(x.date) >= 0);
     // 걸린 알림이 하나도 없던 날(예약하지 않은 날)은 손대지 않는다
     if (!items.length) return none;
+    // 선생님 명단을 아직 읽는 중이거나 읽지 못했으면 다시 읽는다. 그래도 안 되면 모든 분이 '계정 없음'이 되어
+    // 걸려 있던 알림까지 지워지므로, 알림은 건드리지 않고 멈춘다(R6C-1)
+    let accountsNow = teachers && !teacherErr ? teachers : undefined;
+    if (!accountsNow)
+      accountsNow = await loadTeacherList(graph, teacherSource(config, data.settings, DEFAULT_CONFIG.teacherGroupMail), data.me.userPrincipalName).catch((e) => {
+        throw new Error(`선생님 명단을 읽지 못함: ${friendlyError(e)}`);
+      });
+    if (!accountsNow.length) throw new Error('선생님 명단이 비어 있음');
     const first = firstNotifyDay(today);
     const adds: IRemindFields[] = [];
     const removes: string[] = [];
@@ -394,7 +402,7 @@ export function DutyView(props: IProps): React.ReactElement {
         .filter((v, i, a) => a.indexOf(v) === i)
         .map((email) => ({ name: email, email }));
       // 오늘 알림도 계획에 넣어 두고(바꿔 끼울 때만 쓰임) 맞춰 본다
-      const plan = planFor(kind, [date], befores, cc, by || myName, today);
+      const plan = planFor(kind, [date], befores, cc, by || myName, today, accountsNow);
       plan.missing.forEach((m) => missing.indexOf(m) < 0 && missing.push(m));
       // 내일 이후 알림은 글이 바뀌었으면(앱 예전 버전 문구 등) 새 글로 바꿔 끼운다(R3F-11). 오늘 알림은 그대로
       // 저녁 9시가 지났으면 오늘의 '당일 아침' 알림은 계획에서 빠지므로 그날 걸린 당일 알림은 지우지 않는다(R11C-3)
@@ -635,7 +643,8 @@ function MineTab(ctx: ICtx): React.ReactElement {
         setMsg({ ok: false, warn: true, text: '설정을 읽지 못해 마무리하지 않았습니다. 잠시 뒤 다시 눌러 주세요.' });
         return;
       }
-      await ctx.store.load();
+      const rk = kindOf(r.kind);
+      await (rk ? ctx.store.loadFor([rk]) : ctx.store.load());
       const cur = ctx.store.book || book;
       const r2 = cur.requests.find((x) => x.id === r.id) || r;
       const why = autoFinishBlock(r2, cur.days, cur.requests, latest, today);
@@ -2074,7 +2083,7 @@ function PlanTab(ctx: ICtx): React.ReactElement {
     let live = true;
     loadTeacherList(
       ctx.graph,
-      { groups: src.groups, include: src.include || [], exclude: (src.exclude || []).map((x) => x.toLowerCase()) },
+      dutyTeacherSource(src),
       ctx.data.me.userPrincipalName || ctx.data.me.mail || ''
     )
       .then((l) => live && setPoolList(dutyPool(l).map((t) => ({ name: t.name, email: t.email }))))
@@ -2359,11 +2368,13 @@ function PlanTab(ctx: ICtx): React.ReactElement {
           key={kind.key}
           kind={kind}
           pool={poolList || dutyPool(ctx.teachers || []).map((t) => ({ name: t.name, email: t.email }))}
-          poolOnly={!!poolList}
+          // 그룹 없이 더한 분만 정해 둔 지도는 지금 시트에 있는 분도 보인다(예전에는 모두 들어갔으므로, 저장할 때 말없이 한꺼번에 빠지지 않게, R6C-2)
+          poolOnly={!!poolList && !!src && src.groups.length > 0}
           current={book.kindTeachers[kind.key]}
           onSave={async (list, before) => {
             // 창을 열어 둔 사이 다른 분이 고친 시트를 되돌리지 않게, 다시 읽어 내가 더하고 뺀 분만 얹는다(R5D-2)
-            const fresh = await ctx.store.load();
+            // 다른 지도 파일을 못 읽는 동안에도 이 지도는 저장된다(R6C-3)
+            const fresh = await ctx.store.loadFor([kind]);
             const cur = (fresh && fresh.kindTeachers[kind.key]) || [];
             const next = cur.length
               ? mergeNames(

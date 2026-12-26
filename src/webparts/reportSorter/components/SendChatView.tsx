@@ -415,7 +415,7 @@ export function SendChatView(props: IProps): React.ReactElement {
     chatSizeProblem(personalizeHtml(editor.current ? editor.current.getHtml() : html, longestName(targetsOf().map((t) => t.name))), images, files);
 
   /**
-   * 고른 선생님마다 1:1 채팅으로 post를 보낸다. withMessage면 입력 칸의 메시지·파일을 먼저 보내고 칸을 비운다.
+   * 고른 선생님마다 1:1 채팅으로 post를 보낸다. withMessage면 입력 칸의 메시지·파일을 먼저 보내고, 한 분께라도 갔으면 칸을 비운다.
    * 아무에게도 보내기 전(크기·파일 올리기)에만 예외를 던지고, 보내다 실패한 분은 fail·retry로 돌려준다
    */
   const sendEach = async (post: (chatId: string, name: string) => Promise<void>, what: string, onStep: (s: string) => void, withMessage: boolean): Promise<INotifyResult> => {
@@ -464,21 +464,21 @@ export function SendChatView(props: IProps): React.ReactElement {
           again.push({ t, needMsg, maybe: unsure });
         }
       }
-      if (msgs) audit('chat', '채팅 보냄', msgs, memo);
+      if (msgs) {
+        audit('chat', '채팅 보냄', msgs, memo);
+        // 보낸 메시지는 입력 칸에서 지운다(받는 선생님 고른 것은 그대로). 못 보낸 분께 다시 보낼 내용은 retry가 기억한다.
+        // 한 분께도 가지 않았으면 쓴 글·파일을 그대로 둔다(R6E-2)
+        if (editor.current) editor.current.clear();
+        setText('');
+        setHtml('');
+        setImportance('normal');
+        setFiles([]);
+        setImages([]);
+        uploaded.current = undefined;
+      }
       return { ok, fail, maybe, retry: again.length ? () => run(again) : undefined };
     };
-    const r = await run(list.map((t) => ({ t, needMsg: withMsg })));
-    if (withMessage) {
-      // 보낸 메시지는 입력 칸에서 지운다(받는 선생님 고른 것은 그대로). 못 보낸 분께 다시 보낼 내용은 retry가 기억한다
-      if (editor.current) editor.current.clear();
-      setText('');
-      setHtml('');
-      setImportance('normal');
-      setFiles([]);
-      setImages([]);
-      uploaded.current = undefined;
-    }
-    return r;
+    return run(list.map((t) => ({ t, needMsg: withMsg })));
   };
   /** 모임 안내: 고른 선생님마다 1:1 채팅으로. withMessage면 입력 칸의 메시지·파일을 먼저 보낸다 */
   const notifyEach = (make: (name: string) => string, onStep: (s: string) => void, withMessage: boolean): Promise<INotifyResult> =>

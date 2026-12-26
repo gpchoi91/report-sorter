@@ -3,7 +3,7 @@ import { IAppConfig, IAppData, fileLink, homonymDeniedClasses, isAdmin, myClasse
 import { IMyName, resolveMyName } from './names';
 import { EnrollmentStore, isNoYearSheet } from './enrollment';
 import { Graph, friendlyError } from './graph';
-import { IClubRow, IEnrollMove, IStudentDetail, applyEnrollment, isActive, mergeClassStudents, rosterRecordYearOf, studentLines } from './myClass';
+import { IClassStudent, IClubRow, IEnrollMove, IStudentDetail, applyEnrollment, isActive, mergeClassStudents, notEnrolled, rosterRecordYearOf, studentLines } from './myClass';
 import { readClubs, readDetail, textWorkbook } from './myClassStore';
 import { rosterYearFor, studentClubRoster } from './clubRoster';
 import { COMMON_BLOCK, ITimetable } from './timetable';
@@ -80,6 +80,18 @@ export function exportClasses(students: IStudent[], homerooms: IHomeroom[]): { g
   return out.sort((a, b) => a.grade - b.grade || a.cls - b.cls);
 }
 
+/** 그 반에서 엑셀에 넣는 학생(빠진 학생·들어올 예정인 학생은 뺌) */
+function exportList(o: IExportInput, grade: number, cls: number): IClassStudent[] {
+  return applyEnrollment(mergeClassStudents(o.students, o.details[`${grade}-${cls}`], grade, cls), o.moves, grade, cls, o.today).filter(isActive);
+}
+
+/** 수강 명단에서 (번호나 이름이 달라) 찾지 못해 선택 과목 칸이 비는 학생의 학번(R6B-1) */
+export function exportNotEnrolled(o: IExportInput): string[] {
+  const out: string[] = [];
+  exportClasses(o.students, o.homerooms).forEach(({ grade, cls }) => exportList(o, grade, cls).forEach((s) => notEnrolled(o.tt, s) && out.push(s.id)));
+  return out;
+}
+
 export function buildExportRows(o: IExportInput): string[][] {
   const clubs = o.clubs || [];
   const people: { base: string[]; subjects: string[] }[] = [];
@@ -87,11 +99,11 @@ export function buildExportRows(o: IExportInput): string[][] {
   const cols: { [label: string]: { grade: number; subject: string; teacher: string } } = {};
   exportClasses(o.students, o.homerooms).forEach(({ grade, cls }) => {
     const hrs = o.homerooms.filter((h) => h.grade === grade && h.cls === cls).map((h) => h.teacherName).filter((n) => !!n);
-    const list = applyEnrollment(mergeClassStudents(o.students, o.details[`${grade}-${cls}`], grade, cls), o.moves, grade, cls, o.today).filter(isActive);
-    list.forEach((s) => {
+    exportList(o, grade, cls).forEach((s) => {
       // 같은 학번의 동아리 줄은 이름까지 같을 때(번호를 이어 쓴 전입생에게 옛 학생 동아리가 붙지 않게)
       const myClubs = clubs.filter((c) => c.id === s.id && (!c.name || !s.name || sameStudentName(s, c.name)));
-      const lines = studentLines(o.tt, s.id).filter((l) => l.kind === 'subject' && (!l.course || l.course.block !== COMMON_BLOCK));
+      // 수강도 학번과 이름이 모두 맞을 때만(번호가 바뀐 명단에서 다른 학생 과목이 찍히지 않게, R6B-1)
+      const lines = studentLines(o.tt, s).filter((l) => l.kind === 'subject' && (!l.course || l.course.block !== COMMON_BLOCK));
       const subjects: string[] = [];
       lines.forEach((l) => {
         const label = subjectLabel(l.subject, l.teacher);
@@ -200,7 +212,10 @@ export async function buildStudentExport(graph: Graph, config: IAppConfig, data:
 
   const pad = (n: number): string => String(n).padStart(2, '0');
   const today = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
-  const rows = buildExportRows({ students, homerooms, details, moves, clubs, tt: data.timetable, today });
+  const input: IExportInput = { students, homerooms, details, moves, clubs, tt: data.timetable, today };
+  const rows = buildExportRows(input);
+  const missed = exportNotEnrolled(input);
+  if (missed.length) notes.push(`수강 명단에서 (번호나 이름이 달라) 찾지 못한 학생 ${missed.length}명은 선택 과목 칸이 비어 있습니다: ${missed.slice(0, 10).join(', ')}${missed.length > 10 ? ' 외' : ''}`);
   const what = sc.kind === 'all' ? '재학생' : sc.classes.map((c) => `${c.grade}학년 ${c.cls}반`).join('·');
   const help = [
     ['안내'],

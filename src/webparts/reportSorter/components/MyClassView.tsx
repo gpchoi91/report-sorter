@@ -1596,7 +1596,7 @@ function TeachersTab({ ctx, onChat }: { ctx: IMyClassCtx; onChat: () => void }):
                     {studentLines(tt, sel, clubs).length === 0 && (
                       <tr>
                         <td colSpan={4} className={styles.muted}>
-                          수강 명단에 이 학생 수업이 없거나 번호가 다릅니다(1학년·전입생은 반 시간표를 보세요).
+                          수강 명단에 이 학생 수업이 없거나 번호나 이름이 다릅니다(1학년·전입생은 반 시간표를 보세요).
                         </td>
                       </tr>
                     )}

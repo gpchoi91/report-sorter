@@ -707,7 +707,7 @@ async function followNumbers(
   if (r.moved) done.push(`번호가 바뀐 학생 ${r.moved}명의 우리 반 전화·상담·출결 기록도 바뀐 번호로 옮겼습니다.`);
   if (r.left.length)
     warnings.push(
-      `번호나 반이 바뀐 학생 ${r.left.length}명(바뀌기 전 학번 ${r.left.slice(0, 5).join(', ')}${r.left.length > 5 ? ' 외' : ''})은 같은 이름 학생이 있거나 반이 바뀌었거나 담임 선생님이 빼기·남기기를 정해 두어, 우리 반 전화·상담·출결 기록을 옮기지 않았습니다. 담임 선생님께 확인을 부탁해 주세요.`
+      `번호나 반이 바뀐 학생 ${r.left.length}명(바뀌기 전 학번 ${r.left.slice(0, 5).join(', ')}${r.left.length > 5 ? ' 외' : ''})은 같은 이름 학생이 있거나 반이 바뀌었거나 담임 선생님이 빼기·남기기를 정해 두어, 우리 반 전화·상담·출결 기록을 옮기지 않았습니다. 다른 반에 같은 이름 학생이 있는 경우는 생년월일이나 전화번호를 함께 넣은 학생 명단을 한 번 더 올리면 새 번호로 옮겨집니다. 나머지는 담임 선생님께 확인을 부탁해 주세요.`
     );
   if (r.failed.length)
     warnings.push(
