@@ -404,9 +404,19 @@ describe('낸 학생과 반을 정하는 모양 모음(R7B-1~5)', () => {
     expect(two.excels[0].analysis.sheets[0].hits.map((h) => h.row)).not.toContain(3);
   });
 
+  it.each<[string, Row, (c: number, n: number) => Row]>([
+    ['작성자(선생님) | 학생 이름', ['작성자', '학생 이름', '관찰'], (c, n) => ['봄가람', nm(c, n), '좋음']],
+    ['응답자(보호자) | 이름', ['응답자', '이름'], (c, n) => ['보호자', nm(c, n)]],
+    ['학생(참여 표시) | 성명', ['학생', '성명'], (c, n) => ['O', nm(c, n)]],
+    ['번호 없이 학년 | 반 | 이름(R9A-2)', ['학년', '반', '이름'], (c, n) => [2, c, nm(c, n)]]
+  ])('이름 칸이 둘이면 학생 이름 칸을 먼저 본다(R9A-1): %s', async (_n, head, row) => {
+    const p = await plan((wb) => add(wb, [head, ...both(row)]));
+    expect(ids(p).sort()).toEqual(ALL);
+  });
+
   it("파일 이름의 '(예시)' 뒤 학번·이름·반은 읽고, '예) 10101'은 읽지 않는다(R8A-2)", () => {
     const id = (f: string): string => { const c = classifyPath(f, ROSTER); return `${c.grade}-${c.cls} ${(c.students || []).map((s) => s.num).join()}`; };
-    ['(예시) 탐구보고서_20101 강이루.hwp', '[예시]탐구_20101 강이루.hwp', '탐구보고서(작성 예시) 20101.pdf', '탐구보고서(예시)_강이루.hwp'].forEach((f) => expect([f, id(f)]).toEqual([f, '2-1 1']));
+    ['(예시) 탐구보고서_20101 강이루.hwp', '[예시]탐구_20101 강이루.hwp', '탐구보고서(작성 예시) 20101.pdf', '탐구보고서(예시)_강이루.hwp', '(보고서 예시) 20101 강이루.hwp'].forEach((f) => expect([f, id(f)]).toEqual([f, '2-1 1']));
     expect(id('(예시)2학년 1반 자율활동.hwp')).toBe('2-1 ');
     expect(classifyPath('예) 20101 강이루.hwp', ROSTER).reason).toBe('none');
   });

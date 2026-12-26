@@ -370,7 +370,9 @@ function ownCols(cols: ICol[], re: RegExp): ICol[] {
  * 이름이 같은 학생이 여럿이면 다른 칸으로 넘어가지 않고 twins로 돌려준다. wide가 아니면 이름·성명이 든 머리글만
  */
 function byNameCell(cols: ICol[], get: (c: number) => string, list: IStudent[], wide: boolean): { student?: IStudent; twins?: IStudent[] } {
-  const heads = cols.filter((c) => isNameHead(c.title));
+  // '작성자(선생님) | 학생 이름'에서는 학생 이름 칸이 먼저, 그다음 이름·성명, 그 밖(작성자·학생·참가자). 같은 차례면 왼쪽부터(R9A-1)
+  const rank = (c: ICol): number => (/^학생(이름|성명|성함|명)/.test(tight(c.title)) ? 0 : OWN_NAME_HEAD.test(tight(c.title)) ? 1 : 2);
+  const heads = cols.filter((c) => isNameHead(c.title)).sort((a, b) => rank(a) - rank(b) || a.index - b.index);
   const other = ownCols(cols, /이름|성명/).filter((c) => heads.indexOf(c) < 0);
   for (const c of heads.concat(other)) {
     const text = get(c.index);
@@ -484,7 +486,10 @@ function rowStudent(
     const nCol = col(/^번호$|^번$/);
     const n = nCol ? parseInt(get(nCol), 10) : NaN;
     if (g >= 1 && g <= 3 && c >= 1 && c <= MAX_CLASS) {
-      return n >= 1 ? byRef({ grade: g, cls: c, num: n }) : { row: r, grade: g, cls: c };
+      if (n >= 1) return byRef({ grade: g, cls: c, num: n });
+      // 번호가 없으면 그 반에서 이름으로 찾는다(R9A-2)
+      const s = byNameCell(cols, get, roster.filter((x) => x.grade === g && x.cls === c), true).student;
+      return { row: r, grade: g, cls: c, ...(s ? { student: s } : {}) };
     }
   }
   // 3) 행 전체 텍스트(이메일 26_10415@..., "[1학년 4반 15번]홍길동" 등)
