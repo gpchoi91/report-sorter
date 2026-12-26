@@ -173,6 +173,8 @@ function NewStaffBox(p: ITabProps): React.ReactElement {
   React.useEffect(() => p.onBusy(!!busy), [busy]);
 
   const list = rows.filter(filled);
+  // 적던 선생님이 있으면 떠나기 전에 묻는다
+  useLeaveGuard(!result && (list.length > 0 || !!paste.trim()) && 'dirty');
   /** 부서·직함·사무실·사무실 전화 칸(좁은 화면에서 표가 너무 넓어지지 않게 기본은 접음, 값이 있으면 펼침) */
   const moreFilled = rows.some((r) => [r.department, r.jobTitle, r.officeLocation, r.businessPhones].some((x) => !!String(x || '').trim()));
   const more = moreOpen || moreFilled;
@@ -487,6 +489,8 @@ export function NewGroupTab(p: ITabProps): React.ReactElement {
   /** 만들기 결과: true = 만들어짐(같은 주소로 다시 만들면 안 됨), false = 못 만듦·되돌려 지움 */
   const [made, setMade] = React.useState<boolean | undefined>();
   const locked = !!busy || !!mailRun;
+  // 적던 그룹이 있으면 떠나기 전에 묻는다
+  useLeaveGuard(!result && !mailRun && (!!g.name.trim() || !!(g.description || '').trim() || members.length > 0) && 'dirty');
   const mailOps = React.useMemo((): IMailOp[] => {
     if (!mailOnly || !domain) return [];
     const addr = `${g.alias.trim().toLowerCase()}@${domain}`;

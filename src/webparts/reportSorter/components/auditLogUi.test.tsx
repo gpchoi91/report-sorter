@@ -159,7 +159,7 @@ describe('사용 기록 화면', () => {
     await click('4쪽');
     await pick('달', auditMonths()[12]);
     expect(now()).toBe('1');
-    expect(readMock).toHaveBeenLastCalledWith(G, LOC, auditMonths()[12]);
+    expect(readMock).toHaveBeenLastCalledWith(G, LOC, auditMonths()[12], expect.any(Function));
   });
 
   it('쪽을 넘겼을 때 표 머리가 화면 위로 지나가 있으면 머리를 보인다(보이면 그대로)', async () => {
@@ -183,6 +183,42 @@ describe('사용 기록 화면', () => {
     await act(async () => late(many));
     expect(host.textContent).toContain('1건');
     expect(rows()).toHaveLength(1);
+  });
+});
+
+describe('R3H-3 읽지 못한 기록', () => {
+  type Fail = (f: { folder?: unknown; files?: number }) => void;
+  const button = (t: string): HTMLButtonElement => (list('button') as HTMLButtonElement[]).filter((b) => (b.textContent || '').trim() === t)[0];
+  it("폴더를 읽지 못하면 '기록이 없습니다'가 아니라 까닭을 말하고 다시 읽을 수 있다", async () => {
+    readMock.mockImplementationOnce(async (_g: unknown, _l: unknown, _m: string, onFail: Fail) => {
+      onFail({ folder: Object.assign(new Error('x'), { status: 503 }) });
+      return [];
+    });
+    await mount(view());
+    expect(host.textContent).toContain('기록을 읽지 못했습니다');
+    expect(host.textContent).not.toContain('이 달의 기록이 없습니다');
+    expect(host.textContent).not.toContain('0건');
+    await act(async () => button('다시 시도').click());
+    await flush();
+    expect(host.textContent).not.toContain('읽지 못했습니다');
+    expect(host.textContent).toContain('908건');
+  });
+
+  it('일부 선생님 파일만 못 읽으면 읽은 것을 보이고 몇 분이 빠졌는지 알린다', async () => {
+    readMock.mockImplementation(async (_g: unknown, _l: unknown, _m: string, onFail: Fail) => {
+      onFail({ files: 2 });
+      return many;
+    });
+    await mount(view());
+    expect(host.textContent).toContain('선생님 2분의 기록을 읽지 못해');
+    expect(rows()).toHaveLength(20);
+  });
+
+  it('정말 기록이 없는 달은 그대로 없다고 한다', async () => {
+    readMock.mockResolvedValue([]);
+    await mount(view());
+    expect(host.textContent).toContain('이 달의 기록이 없습니다');
+    expect(host.textContent).not.toContain('읽지 못');
   });
 });
 

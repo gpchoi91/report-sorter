@@ -682,9 +682,11 @@ function InputTab(
   };
   const [subject, setSubject] = React.useState(`학적변동 안내 (${koDate(new Date())})`);
   const [posting, setPosting] = React.useState(false);
-  useLeaveGuard(saving || checking || posting);
   /** 방금 채널에 알린 학생(채널 알림 뒤에도 1:1 알림을 보낼 수 있게) */
   const [posted, setPosted] = React.useState<IEnrollDone[]>([]);
+  // 적던 학생(고치는 중이면 고친 것이 있을 때만)이나 덧붙일 말이 있으면 떠나기 전에 묻는다
+  const typed = editing ? !sameEntry(editing, e) : [e.id, e.name, e.birth, e.reason].some((v) => !!v.trim());
+  useLeaveGuard(saving || checking || posting ? 'busy' : (typed || (!!extra.trim() && !posted.length)) && 'dirty');
   const [picked, setPicked] = React.useState<boolean[]>([]);
   const [sheetPick, setSheetPick] = React.useState(book.sheet);
   const [switching, setSwitching] = React.useState(false);
@@ -1431,11 +1433,16 @@ export function ChannelPicker(props: {
       .catch((e) => setErr(`팀 목록을 읽지 못했습니다: ${friendlyError(e)}`));
   }, [props.graph]);
   React.useEffect(() => {
+    // 팀을 바로 다시 고르면 늦게 온 앞 팀의 채널은 버린다(앞 팀 채널이 새 팀 채널로 저장되지 않게)
+    let live = true;
     setChannels(undefined);
-    if (!teamId) return;
+    if (!teamId) return undefined;
     listChannels(props.graph, teamId)
-      .then(setChannels)
-      .catch((e) => setErr(`채널 목록을 읽지 못했습니다: ${friendlyError(e)}`));
+      .then((l) => live && setChannels(l))
+      .catch((e) => live && setErr(`채널 목록을 읽지 못했습니다: ${friendlyError(e)}`));
+    return () => {
+      live = false;
+    };
   }, [props.graph, teamId]);
 
   const team = teams && teams.find((t) => t.id === teamId);
@@ -1485,6 +1492,7 @@ export function ChannelPicker(props: {
               await props.onSave({ teamId: team.id, teamName: team.displayName, channelId: ch.id, channelName: ch.displayName });
             } catch (e) {
               setErr(`저장하지 못했습니다: ${friendlyError(e)}`);
+            } finally {
               setSaving(false);
             }
           }}

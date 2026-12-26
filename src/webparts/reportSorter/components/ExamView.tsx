@@ -103,6 +103,8 @@ export function ExamView(props: IProps): React.ReactElement {
   // 감독 선생님께 보내는 중에 옮기면 누구에게 못 갔는지 볼 수 없다
   useLeaveGuard(busy);
   const [result, setResult] = React.useState<{ ok: boolean; text: string } | undefined>();
+  // 보내기 전에 적은 말이나 넣은 그림이 있으면 떠날 때 묻는다(다 보냈으면 묻지 않음)
+  useLeaveGuard(!(result && result.ok) && (!!extra.trim() || !!chExtra.trim() || !!image) && 'dirty');
   const today = isoDate();
   // 화면을 오래 열어 두어도 고를 수 있는 시각이 지금에 맞게(1분마다 다시 그림, R11F-9). 시험 날이 오늘일 때만
   const [, setTick] = React.useState(0);

@@ -116,7 +116,7 @@ import { ManagerPicker } from './ManagerPicker';
 import { Segment } from './LookupView';
 import { FeatureIntro, FeaturePivot, Guide, useFirstTab, useFirstTabAfterCheck, FeatureTitle } from './Guide';
 import { useConfirm } from './Confirm';
-import { useCloseGuard, useLeaveGuard } from './useLeaveGuard';
+import { stayWhy, useCloseGuard, useLeaveGuard } from './useLeaveGuard';
 
 interface IProps {
   data: IAppData;
@@ -1761,8 +1761,10 @@ function SlotEditor(p: { ctx: ICtx; kind: IDutyKind; onSaved: (renamed: ISlotRen
   const [busy, setBusy] = React.useState(false);
   useLeaveGuard(busy, 'dutyPlan');
   const [msg, setMsg] = React.useState<{ level: 'ok' | 'warn' | 'err'; text: string } | undefined>();
-  React.useEffect(() => setRows(init()), [kind.key, ctx.data.settings.duty]);
+  // 이 지도 자리 설정이 바뀐 때만 새로 채운다(당번 없는 날 등 다른 당번 설정을 저장해도 적던 자리가 사라지지 않게)
+  React.useEffect(() => setRows(init()), [kind.key, JSON.stringify(saved)]);
   const dirty = JSON.stringify(rows.map((r) => [r.name.trim(), r.desc.trim()])) !== JSON.stringify(saved.map((s) => [s.name, s.desc || '']));
+  useLeaveGuard(dirty && 'dirty', 'dutyPlan');
   const set = (i: number, patch: Partial<{ name: string; desc: string }>): void => setRows((x) => x.map((r, j) => (j === i ? { ...r, ...patch } : r)));
   const ds = useDragSort();
   const moveTo = (a: number, b: number): void => setRows((x) => reorder(x, a, b));
@@ -2274,6 +2276,12 @@ function PlanTab(ctx: ICtx): React.ReactElement {
   useCloseGuard(nChanged > 0);
   useLeaveGuard(busy, 'dutyPlan');
   const [stay, stayEl] = useStay();
+  // 달을 옮겨도 위 자리 설정에 적던 것은 남는다: 저장하는 중일 때만 막는다
+  const changeMonth = (m: string): void => {
+    const go = (): Promise<void> => switchTo(() => setMonth(m));
+    if (stayWhy() === 'busy') stay(go);
+    else go().catch(() => undefined);
+  };
   // 앱 안에서 다른 기능·처음 화면으로 나가도 저장하지 않은 칸이 사라지지 않게 창 안에 적어 둔다(돌아오면 다시 불러옴)
   const changesKey = JSON.stringify(changes);
   React.useEffect(() => keepPlanDraft(draftStore(), draftKey, kind.key, month, changes, cur), [changesKey, kind.key, month, draftKey]);
@@ -2295,7 +2303,7 @@ function PlanTab(ctx: ICtx): React.ReactElement {
       )}
       <SlotEditor ctx={ctx} kind={kind} onSaved={(renamed, list) => setDraft((x) => draftAfterSlots(x, kind.key, renamed, list))} />
       <div className={styles.filterRow}>
-        <MonthNav month={month} onChange={(m) => stay(() => switchTo(() => setMonth(m)))} />
+        <MonthNav month={month} onChange={changeMonth} />
       </div>
       {msg && (
         <MessageBar messageBarType={barType(msg)} onDismiss={() => setMsg(undefined)} isMultiline>
@@ -2565,7 +2573,10 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
   const [cc, setCc] = React.useState<boolean>(remindSaved.cc);
   const [off, setOff] = React.useState<string[]>([]);
   const [busy, setBusy] = React.useState(false);
-  useLeaveGuard(busy);
+  /** 이미 보내거나 예약에 쓴 안내 문구(저장하지 않았어도 떠날 때 묻지 않음) */
+  const [used, setUsed] = React.useState<string[]>([]);
+  const typed = (v: string, was: string): boolean => v !== was && used.indexOf(v) < 0;
+  useLeaveGuard(busy ? 'busy' : (typed(notice, saved) || typed(rNotice, rSaved)) && 'dirty');
   /** '예약하기'를 누른 뒤 확인 창 전에 걸린 알림을 읽는 중(아직 예약하지 않음, R3U-16) */
   const [checking, setChecking] = React.useState(false);
   const [result, setResult] = React.useState<BarMsg | undefined>();
@@ -2603,15 +2614,18 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
   /** 예약 확인·보낸 기록을 다시 읽게(예약·취소 뒤). 처음 열 때는 기록이 스스로 읽으므로 세지 않음 */
   const [logVer, setLogVer] = React.useState(0);
   const loadedOnce = React.useRef(false);
+  const itemsNo = React.useRef(0);
   const loadItems = React.useCallback(() => {
+    // 지도·기간을 바로 바꾸면 늦게 온 앞 목록은 버린다(다른 지도의 예약을 보고 취소하지 않게)
+    const no = ++itemsNo.current;
     setItems(undefined);
     if (loadedOnce.current) setLogVer((v) => v + 1);
     loadedOnce.current = true;
     const dates = weekdays(from, to);
     (ctx.offReady ? ctx.offReady() : Promise.resolve())
       .then(() => ctx.reminders.itemsOn(notifyWindow(dates, ctx.today, 5, ctx.offDay)))
-      .then((list) => setItems(list.filter((x) => x.kind === kind.key && x.date >= from && x.date <= to)))
-      .catch((e) => setItems(friendlyError(e)));
+      .then((list) => no === itemsNo.current && setItems(list.filter((x) => x.kind === kind.key && x.date >= from && x.date <= to)))
+      .catch((e) => no === itemsNo.current && setItems(friendlyError(e)));
   }, [from, to, kind.key]);
   React.useEffect(loadItems, [loadItems]);
 
@@ -2671,6 +2685,7 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
       }
     }
     audit('duty', '당번 안내 보내기', ok.length);
+    if (ok.length) setUsed((l) => l.concat(notice));
     setResult({
       ok: !failed.length && !noAccount.length && !lost,
       warn: ok.length > 0,
@@ -2886,6 +2901,7 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
       const t = replaceText(r, "다시 '예약하기'를 눌러 주세요.");
       // 새 알림이 하나라도 남았으면(다 됐거나 일부만) 고른 '며칠 전'·사본 설정도 저장한다(R1U-2)
       if (plan.items.length && !(r.stopped && !r.leftover)) {
+        setUsed((l) => l.concat(remindNotice));
         const duty = { ...(data.settings.duty || {}), remind: { ...((data.settings.duty && data.settings.duty.remind) || {}), [kind.key]: { days: befores, cc } } };
         saveSettingsAs(graph, data, { ...data.settings, duty }, 'duty.remind', ctx.myName)
           .then(ctx.onSettings)

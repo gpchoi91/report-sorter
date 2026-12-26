@@ -707,7 +707,8 @@ export function diffTabs(feature: string, draft: { key: string; name: string }[]
   const defs = tabDefs(feature);
   const out: ITabText = {};
   const order = draft.map((t) => t.key);
-  if (order.join() !== defs.map((d) => d.key).join()) out.order = order;
+  // 적힌 줄 순서가 아니라 화면에 나오는 기본 순서와 견준다(나중에 더한 탭은 after 자리에 끼워 보임, R3H-2)
+  if (order.join() !== featureTabs(feature).map((d) => d.key).join()) out.order = order;
   const names: { [key: string]: string } = {};
   draft.forEach((t) => {
     const d = defs.find((x) => x.key === t.key);

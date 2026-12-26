@@ -64,6 +64,14 @@ describe('guides', () => {
     expect(diffTabs('rooms', [def[0], { ...def[1], name: '  ' }, def[2]])).toBeUndefined();
   });
 
+  it('R3H-2 아무것도 바꾸지 않은 탭은 어느 기능에서도 고친 것이 아니다(나중에 더한 탭을 끼워 보여도)', () => {
+    Object.keys(FEATURE_TABS).forEach((f) => expect([f, diffTabs(f, featureTabs(f))]).toEqual([f, undefined]));
+    // 예전에 저장된 같은 순서도 '고침'이 아니다
+    const order = featureTabs('admin').map((t) => t.key);
+    expect(diffTabs('admin', featureTabs('admin', { tabs: { admin: { order } } }))).toBeUndefined();
+    expect(diffTabs('admin', featureTabs('admin').reverse())!.order).toEqual(order.slice().reverse());
+  });
+
   it('맨 위 소개 글: 기본과 다를 때만 저장(비우기도 저장)', () => {
     const t = buildTexts({}, {}, {}, { intros: { circular: '', chat: '  채팅 소개  ', duty: '' } });
     expect(t).toEqual({ intros: { circular: '', chat: '채팅 소개' } });

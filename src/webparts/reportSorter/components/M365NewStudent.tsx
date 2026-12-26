@@ -166,6 +166,8 @@ export function NewStudentBox(p: ITabProps): React.ReactElement {
   const savedPw = pwInfo ? pwInfo.password : '';
 
   const list = rows.filter(filled);
+  // 적던 학생이 있으면 떠나기 전에 묻는다
+  useLeaveGuard(!results.length && (list.length > 0 || !!paste.trim()) && 'dirty');
   const autoLocal = (r: IStudentRow): string => (prefix ? `${prefix}_${r.id.trim()}` : r.id.trim());
   const local = (r: IStudentRow): string => (r.local.trim() ? r.local.trim().toLowerCase().replace(/@.*$/, '') : autoLocal(r).toLowerCase());
   const autoName = (r: IStudentRow): string => displayNameOf(nameFormat, r.id.trim(), studentNameParts(r).full);
