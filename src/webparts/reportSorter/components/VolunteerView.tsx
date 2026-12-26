@@ -2,6 +2,7 @@ import * as React from 'react';
 import { Link, MessageBar, MessageBarType, Spinner, SpinnerSize } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { Graph, friendlyError } from '../services/graph';
+import { maybeAskText } from '../services/limits';
 import { IAppConfig, IAppData } from '../services/config';
 import { audit } from '../services/audit';
 import { classKey, toStudentId } from '../services/classify';
@@ -145,7 +146,8 @@ function MyVols(p: { v: IVolCtx; vols: IVol[]; mine: IVol[]; onChange: (x: IVol)
       return { cls, n, done: c.done, at: c.at };
     });
   const send = async (x: IVol, targets: ITellTarget[], why: string): Promise<void> => {
-    if (!(await ask(`'${x.name}' 활동을 ${why} 담임 선생님께 알립니다.\n• ${targets.map((t) => clsLabel(t.cls)).join(', ')}\n• Teams 채팅이 반마다 한 통씩 갑니다.`, '알리기'))) return;
+    const cut = v.store.maybeTold(x.id, targets);
+    if (!(await ask(`'${x.name}' 활동을 ${why} 담임 선생님께 알립니다.\n• ${targets.map((t) => clsLabel(t.cls)).join(', ')}\n• Teams 채팅이 반마다 한 통씩 갑니다.${cut.length ? `\n• ⚠ ${maybeAskText(cut.map(clsLabel), ' 담임 선생님')}` : ''}`, cut.length ? '그래도 알리기' : '알리기'))) return;
     setErr(undefined);
     setBusy({ id: x.id, text: '담임 선생님께 알리는 중...' });
     try {
@@ -253,7 +255,7 @@ function MyVols(p: { v: IVolCtx; vols: IVol[]; mine: IVol[]; onChange: (x: IVol)
       // 확정했던 활동이면 반 폴더의 엑셀에서도 뺀다
       if (put && !v.tellOff) {
         const r = await v.store.tell({ ...x, students: [] }, putCls.map((cls): ITellTarget => ({ cls, kind: 'changed' })), { ...v.tell, onStatus: (text) => setBusy({ id: x.id, text }) });
-        const no = r.list.filter((t) => t.state === 'fail').map((t) => clsLabel(t.cls));
+        const no = r.list.filter((t) => t.state === 'fail').map((t) => (t.maybe ? `${clsLabel(t.cls)}(${t.why})` : clsLabel(t.cls)));
         if (no.length) setErr(`활동은 지웠지만 ${no.join(', ')} 담임 선생님께는 알리지 못했습니다. 나이스에서 지워 달라고 직접 알려 주세요.`);
       }
       if (x.fixedAt) await v.store.writeClassBooks(sortCls(uniq(x.students.map((s) => clsOf(s.id)))), v.data.homerooms, undefined, x.id).catch(() => undefined);

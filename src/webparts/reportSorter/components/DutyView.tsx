@@ -106,6 +106,7 @@ import {
   restorePlanDraft
 } from '../services/duty';
 import { friendlyError } from '../services/graph';
+import { chatFailText, failName, mayHaveArrived, maybeAskText } from '../services/limits';
 import { buildMonthSheet } from '../services/dutyBook';
 import { DutyFilesMaker, DutyOpenLink } from './DutyFiles';
 import { myDutiesView } from '../services/today';
@@ -957,8 +958,8 @@ function RequestDialog(p: { ctx: ICtx; duty: IMyDuty; onDismiss: () => void; onD
       for (const m of receivers) {
         try {
           await ctx.chat(m.name, m.email, html);
-        } catch {
-          failed.push(m.name);
+        } catch (e) {
+          failed.push(failName(m.name, e));
         }
       }
       p.onDone(
@@ -1399,8 +1400,8 @@ async function notifyAutoDone(ctx: ICtx, done: IDutyRequest, receivers: IPerson[
   for (const t of sends) {
     try {
       await ctx.chat(t.name, t.email || undefined, t.html);
-    } catch {
-      failed2.push(t.name);
+    } catch (e) {
+      failed2.push(failName(t.name, e));
     }
   }
   return (
@@ -1480,8 +1481,8 @@ async function afterAccept(
       n++;
       try {
         await ctx.chat(y.from, y.fromEmail || undefined, decisionHtml(y, { accept: false, by: byName, answer: AUTO_REJECT, appName: ctx.appName, appLink: ctx.link }));
-      } catch {
-        failed.push(y.from);
+      } catch (e) {
+        failed.push(failName(y.from, e));
       }
     } catch {
       // 이미 처리됐거나 연결 오류: 목록에 남아 있으니 담당자가 직접 거절
@@ -1608,8 +1609,8 @@ function DecideDialog(p: { ctx: ICtx; r: IDutyRequest; accept: boolean; onDismis
         for (const t of targets) {
           try {
             await ctx.chat(t.name, t.email || undefined, t.html);
-          } catch {
-            failed.push(t.name);
+          } catch (e) {
+            failed.push(failName(t.name, e));
           }
         }
       }
@@ -2641,6 +2642,11 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
     }
   };
 
+  /** 같은 안내를 앞서 보낸 결과(받는 분 이메일|글): ok = 받음(같은 이름 선생님 가운데 일부만 간 때), cut = 응답이 끊겨 이미 받았을 수 있음(R3G-1) */
+  const before = React.useRef<{ [k: string]: 'ok' | 'cut' }>({});
+  const mark = (k: string, v: 'ok' | 'cut'): void => {
+    before.current[k] = v;
+  };
   const sendNow = async (): Promise<void> => {
     if (!chosen.length) return;
     if (ctx.teacherErr) return setResult({ ok: false, text: `선생님 명단을 읽지 못해 보낼 수 없습니다(${ctx.teacherErr}). 위 '다시 시도'를 눌러 주세요.` });
@@ -2649,10 +2655,18 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
     const both = (p: { name: string }): ISharedTo => (ctx.findTeacher(p.name) ? none : ctx.sharedMails(p.name));
     const nBoth = chosen.filter((p) => both(p).emails.length > 0).length;
     const nLost = chosen.reduce((a, p) => a + both(p).missing.length, 0);
+    /** 이 선생님 칸으로 갈 채팅(계정 이메일과 글). 이메일이 없으면 이름으로 찾아 보낸다 */
+    const goes = (p: typeof chosen[0]): { mail?: string; html: string; key: string }[] => {
+      const sh = both(p);
+      if (!sh.emails.length) return [{ html: html(p), key: `${p.name}|${html(p)}` }];
+      const text = withSentNote(html(p), sh.emails.length, sh.missing.length);
+      return sh.emails.map((mail) => ({ mail, html: text, key: `${mail}|${text}` }));
+    };
+    const cut = chosen.filter((p) => goes(p).some((x) => before.current[x.key] === 'cut')).map((p) => p.name);
     if (
       !(await ask(
-        `${kind.name} 당번 ${chosen.length}명께 지금 1:1 채팅으로 안내를 보낼까요?${nBoth ? `\n• 같은 이름 선생님 칸 ${nBoth}곳은 기본 이름만 적혀 같은 이름 선생님께 함께 보냅니다.` : ''}${nLost ? `\n• ${homonymMissingMsg(nLost)}.` : ''}`,
-        '보내기'
+        `${kind.name} 당번 ${chosen.length}명께 지금 1:1 채팅으로 안내를 보낼까요?${nBoth ? `\n• 같은 이름 선생님 칸 ${nBoth}곳은 기본 이름만 적혀 같은 이름 선생님께 함께 보냅니다.` : ''}${nLost ? `\n• ${homonymMissingMsg(nLost)}.` : ''}${cut.length ? `\n• ⚠ ${maybeAskText(cut)}` : ''}`,
+        cut.length ? '그래도 보내기' : '보내기'
       ))
     )
       return;
@@ -2670,18 +2684,27 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
         noAccount.push(p.name);
         continue;
       }
-      try {
-        if (sh.emails.length) {
-          lost += sh.missing.length;
-          for (const m of sh.emails) await ctx.chat(p.name, m, withSentNote(html(p), sh.emails.length, sh.missing.length));
-          ok.push(sh.emails.length > 1 ? `${p.name}(${sh.emails.length}분)` : p.name);
-          continue;
+      lost += sh.missing.length;
+      const go = goes(p);
+      let bad: unknown;
+      for (const x of go) {
+        // 같은 이름 선생님 가운데 앞서 받은 분께는 다시 보내지 않는다
+        if (before.current[x.key] === 'ok') continue;
+        try {
+          await ctx.chat(p.name, x.mail, x.html);
+          mark(x.key, 'ok');
+        } catch (e) {
+          if (bad === undefined || mayHaveArrived(e)) bad = e;
+          if (mayHaveArrived(e)) mark(x.key, 'cut');
         }
-        await ctx.chat(p.name, undefined, html(p));
-        ok.push(p.name);
-      } catch (e) {
-        failed.push(p.name);
-        why = why || friendlyError(e);
+      }
+      if (bad === undefined) {
+        ok.push(go.length > 1 ? `${p.name}(${go.length}분)` : p.name);
+        // 다 간 안내는 잊는다(같은 안내를 일부러 한 번 더 보낼 수 있게)
+        go.forEach((x) => delete before.current[x.key]);
+      } else {
+        failed.push(failName(p.name, bad));
+        if (!mayHaveArrived(bad)) why = why || chatFailText(bad);
       }
     }
     audit('duty', '당번 안내 보내기', ok.length);
@@ -2690,7 +2713,7 @@ function NoticeTab(ctx: ICtx): React.ReactElement {
       ok: !failed.length && !noAccount.length && !lost,
       warn: ok.length > 0,
       text: `채팅 ${ok.length}명 보냄.${noAccount.length ? ` 계정을 찾지 못한 분: ${noAccount.join(', ')}.` : ''}${
-        failed.length ? ` 보내지 못한 분: ${failed.join(', ')}. ${why.replace(/\.?$/, '.')} 잠시 뒤 이분들만 골라 다시 보내 주세요.` : ''
+        failed.length ? ` 보내지 못한 분: ${failed.join(', ')}. ${why ? `${why.replace(/\.?$/, '.')} ` : ''}잠시 뒤 이분들만 골라 다시 보내 주세요.` : ''
       }${lost ? ` ${homonymMissingMsg(lost)}.` : ''}`
     });
     setBusy(false);

@@ -30,6 +30,7 @@ import {
   saveSettingsAs
 } from '../services/config';
 import { Graph, IChatAttachment, friendlyError, isStatus } from '../services/graph';
+import { chatFailText, mayHaveArrived, maybeAskText } from '../services/limits';
 import {
   IFailedRemind,
   INotRemoved,
@@ -123,7 +124,8 @@ interface IProps {
   onSettings: (s: IAppSettings) => void;
 }
 
-type Status = { state: 'wait' | 'sending' | 'ok' | 'fail' | 'skip'; error?: string };
+/** maybe = 응답이 끊겨 이미 받았을 수 있음(다시 보내기 전에 묻는다, R3G-1) */
+type Status = { state: 'wait' | 'sending' | 'ok' | 'fail' | 'skip'; error?: string; maybe?: boolean };
 
 const CHAT_FOLDER = 'Microsoft Teams 채팅 파일';
 /** 결과 안내의 '예약된 당일 알림 보기'가 내려갈 곳 */
@@ -792,6 +794,10 @@ export function ClassChangeView(props: IProps): React.ReactElement {
     }
     const hasToday = changes.some((c) => c.date === dateKey(at));
     const nShared = list.filter((r) => r.notice.shared && r.teacher).length;
+    /** 다시 보내기 전 상태: 다시 보내지 못했을 때 이미 받은 분·'이미 받았을 수 있음' 표시를 잃지 않게 */
+    const before = status;
+    const wasMaybe = (nm: string): boolean => retry && !!(before[nm] && before[nm].maybe);
+    const unsure = targets.filter((r) => wasMaybe(r.notice.name)).map((r) => r.notice.name);
     const ok = await ask(
       sendConfirmText({
         n,
@@ -808,8 +814,8 @@ export function ClassChangeView(props: IProps): React.ReactElement {
         sentPruned,
         todaySkipped: remind && !retry && hasToday && todayTooLate(at),
         coverOf: set && set.format === 'cover' ? set.absent : undefined
-      }) + (nShared ? `\n• 같은 이름 선생님 ${nShared}분께는 칸에 기본 이름만 적혀 함께 보냅니다(메시지 끝에 안내 한 줄).` : ''),
-      n ? `${n}명께 보내기` : '알림만 예약하기'
+      }) + (nShared ? `\n• 같은 이름 선생님 ${nShared}분께는 칸에 기본 이름만 적혀 함께 보냅니다(메시지 끝에 안내 한 줄).` : '') + (unsure.length ? `\n• ⚠ ${maybeAskText(unsure)}` : ''),
+      unsure.length ? '그래도 보내기' : n ? `${n}명께 보내기` : '알림만 예약하기'
     );
     if (!ok) return;
     const sentAt = new Date();
@@ -825,9 +831,10 @@ export function ClassChangeView(props: IProps): React.ReactElement {
       try {
         att = await prepareAttachment(targets.map((r) => r.teacher!));
       } catch (e) {
-        setSendErr(`엑셀 파일을 올리지 못해 보내지 않았습니다: ${friendlyError(e)}`);
-        setPhase('edit');
-        setStatus({});
+        setSendErr(`엑셀 파일을 올리지 못해 ${retry ? '다시 ' : ''}보내지 않았습니다: ${friendlyError(e)}`);
+        // 다시 보내기였으면 앞 상태로. 이미 받은 분은 ✅ 그대로라 다시 보내기 대상이 되지 않는다
+        setStatus(retry ? before : {});
+        setPhase(retry ? 'done' : 'edit');
         return;
       }
     }
@@ -842,7 +849,7 @@ export function ClassChangeView(props: IProps): React.ReactElement {
         okCount++;
         setStatus((s) => ({ ...s, [nm]: { state: 'ok' } }));
       } catch (e) {
-        setStatus((s) => ({ ...s, [nm]: { state: 'fail', error: friendlyError(e) } }));
+        setStatus((s) => ({ ...s, [nm]: { state: 'fail', error: chatFailText(e), maybe: wasMaybe(nm) || mayHaveArrived(e) } }));
       }
     }
     audit('classChange', retry ? '수업 변경 안내 다시 보냄' : '수업 변경 안내 보냄', okCount, file ? file.name : undefined);
@@ -862,6 +869,9 @@ export function ClassChangeView(props: IProps): React.ReactElement {
   const names = Object.keys(status);
   const okNames = names.filter((k) => status[k].state === 'ok');
   const failNames = names.filter((k) => status[k].state === 'fail');
+  /** 확실히 못 받은 분 / 이미 받았을 수 있어 확인이 필요한 분 */
+  const sureNames = failNames.filter((k) => !status[k].maybe);
+  const maybeNames = failNames.filter((k) => status[k].maybe);
   const sentCount = names.filter((k) => status[k].state !== 'skip').length;
   const doneCount = okNames.length + failNames.length;
 
@@ -1194,7 +1204,12 @@ export function ClassChangeView(props: IProps): React.ReactElement {
           {phase === 'done' && (
             <MessageBar messageBarType={failNames.length ? MessageBarType.warning : MessageBarType.success} isMultiline styles={{ root: { marginTop: 12 } }}>
               {okNames.length}명께 보냈습니다.
-              {failNames.length > 0 && ` ${failNames.length}명은 보내지 못했습니다: ${failNames.map((k) => `${k}(${status[k].error})`).join(', ')}`}
+              {sureNames.length > 0 && ` ${sureNames.length}명은 보내지 못했습니다: ${sureNames.map((k) => `${k}(${status[k].error})`).join(', ')}`}
+              {maybeNames.length > 0 && (
+                <>
+                  <br />⚠ {maybeNames.join(', ')} 선생님은 응답이 끊겨 이미 받았을 수 있습니다. Teams 채팅에서 확인한 뒤 보내 주세요.
+                </>
+              )}
             </MessageBar>
           )}
           {remindResult && (
@@ -1292,8 +1307,11 @@ export function ClassChangeView(props: IProps): React.ReactElement {
             {phase === 'edit' && !canManage && !mgrPending && (
               <span className={styles.muted}>안내 보내기는 수업 변경 담당자{managers.length ? `(${managers.map((p) => p.name).join(', ')})` : ''}와 관리자만 할 수 있습니다. 시간표 비교는 그대로 볼 수 있습니다.</span>
             )}
-            {phase === 'done' && failNames.length > 0 && (
-              <PrimaryButton iconProps={{ iconName: 'Refresh' }} text={`실패한 ${failNames.length}명께 다시 보내기`} disabled={!canManage} onClick={() => send(failNames)} />
+            {phase === 'done' && sureNames.length > 0 && (
+              <PrimaryButton iconProps={{ iconName: 'Refresh' }} text={`실패한 ${sureNames.length}명께 다시 보내기`} disabled={!canManage} onClick={() => send(sureNames)} />
+            )}
+            {phase === 'done' && maybeNames.length > 0 && (
+              <DefaultButton iconProps={{ iconName: 'Refresh' }} text={`확인이 필요한 ${maybeNames.length}명께 보내기`} disabled={!canManage} onClick={() => send(maybeNames)} />
             )}
             {phase === 'done' && <DefaultButton text="새 엑셀 올리기" onClick={reset} />}
           </div>

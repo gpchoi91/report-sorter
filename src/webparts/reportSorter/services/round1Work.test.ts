@@ -117,6 +117,25 @@ describe('반별로 나눈 엑셀을 다시 올리기(TWK-2·TWK-6)', () => {
     expect(Object.keys(f.files).filter((p) => /독서기록_102/.test(p))).toHaveLength(2);
   });
 
+  it('담임 알림의 응답만 끊기면 이미 갔을 수 있다고 표시하고(다시 보내기 전에 묻게), 다시 보내 되면 지운다(R3G-1)', async () => {
+    const f = drive();
+    const g = f.g as unknown as { sendOneOnOne: (a: string, to: string) => Promise<unknown> };
+    const real = g.sendOneOnOne;
+    const status = [504, 403];
+    g.sendOneOnOne = async (a, to) => {
+      const st = status.shift();
+      if (st !== 403) await real(a, to);
+      if (st) throw Object.assign(new Error('x'), { status: st });
+      return undefined;
+    };
+    const r = await send(f.g, await book(ROWS));
+    expect(r.map((x) => [x.notified, !!x.notifyMaybe])).toEqual([[false, true], [false, false], [true, false]]);
+    expect(r[0].errors.join()).toContain('이미 갔을 수 있습니다');
+    expect(r[1].errors.join()).not.toContain('이미 갔을 수 있습니다');
+    await notifyTeachers({ graph: f.g, homerooms: HR, me: ME, onLog: () => undefined, force: true }, [{ activity: '탐구', results: [r[0]] }]);
+    expect([r[0].notified, !!r[0].notifyMaybe]).toEqual([true, false]);
+  });
+
   it('SharePoint가 문서 속성만 넣은 것은 같은 파일, 글·서식·링크가 다르면 다른 파일', async () => {
     const make = (color: string, url: string): Promise<ArrayBuffer> =>
       xlsx((wb) => {

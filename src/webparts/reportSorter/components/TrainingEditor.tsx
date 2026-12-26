@@ -4,6 +4,7 @@ import styles from './ReportSorter.module.scss';
 import { useLeaveGuard } from './useLeaveGuard';
 
 import { friendlyError } from '../services/graph';
+import { failName } from '../services/limits';
 
 import { ITeacher } from '../services/teachers';
 
@@ -188,16 +189,21 @@ export function TrainingEditor(p: { ctx: ICtx; depts: ITrainDept[]; dept: string
       const redo = !s.t.closed && (!orig || !sameTarget || orig.end !== s.t.end || (orig.start || '') !== (s.t.start || '') || JSON.stringify(oldDays) !== JSON.stringify(want) || orig.title !== s.t.title);
       let reserved = 0;
       if (redo) {
+        /** 예전 독촉이 남아 있을 수 있는 날(다 지웠으면 뺌): 걸린 것을 읽지 못하면 이 날은 걸지 않는다 */
+        let armed = oldDays.concat(s.t.remindDates || []);
         if (oldDays.some((d) => d >= ctx.today)) {
           setStep({ text: '예전 예약 독촉 지우는 중...' });
-          await ctx.reminders.clear(s.t.id, oldDays.filter((d) => d >= ctx.today)).catch(() => notes.push('예전 예약 독촉을 다 지우지 못했습니다.'));
+          await ctx.reminders.clear(s.t.id, oldDays.filter((d) => d >= ctx.today)).then(
+            () => (armed = armed.filter((d) => oldDays.indexOf(d) < 0)),
+            () => notes.push('예전 예약 독촉을 다 지우지 못했습니다.')
+          );
         }
         // 걸 날을 먼저 적어 둔다(중간에 끊겨도 나중에 지울 수 있게)
         // eslint-disable-next-line require-atomic-updates
         if (JSON.stringify(want) !== JSON.stringify(s.t.remindDates || [])) s = await ctx.store.patch(s.t, (l) => ({ ...l, remindDates: want }));
         if (want.length) {
           const who = todoRows(ctx, s);
-          const r = await armReminders(ctx, s.t, who, want, (n, total) => setStep({ text: `예약 독촉 거는 중 (${n}/${total})`, pct: n / total }));
+          const r = await armReminders(ctx, s.t, who, want, (n, total) => setStep({ text: `예약 독촉 거는 중 (${n}/${total})`, pct: n / total }), armed);
           reserved = r.ok;
           if (r.failed) notes.push(`예약 독촉 ${r.failed}건을 걸지 못했습니다.`);
         }
@@ -222,8 +228,8 @@ export function TrainingEditor(p: { ctx: ICtx; depts: ITrainDept[]; dept: string
             await ctx.graph.sendOneOnOne(ctx.data.me.id, uid, trainingHtml({ t: s.t, kind: 'notice', name: r.name, from: ctx.myName, appName: ctx.appName, link: ctx.link(s.t.id) }));
             noticed.current.add(`${s.t.id}|${r.email.toLowerCase()}`);
             sent++;
-          } catch {
-            failed.push(r.name);
+          } catch (e) {
+            failed.push(failName(r.name, e));
           }
         }
       }

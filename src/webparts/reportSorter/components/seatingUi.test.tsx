@@ -16,6 +16,8 @@ jest.mock('../services/seatSheet', () => ({
   }
 }));
 
+import * as fs from 'fs';
+import * as path from 'path';
 import * as React from 'react';
 import { createRoot, Root } from 'react-dom/client';
 import { act } from 'react-dom/test-utils';
@@ -270,4 +272,28 @@ it('앉은 학생 사진이 한 장도 없으면 이름만, 한 명이라도 있
   expect(box.textContent).toContain('👤');
   await press('PDF로 받기');
   expect(mockDrawn).toEqual(['none', 'large']);
+});
+
+it("자리가 꽉 찬 반에 전입생이 오면, 보기 화면에서는 '이 자리표 고치기'부터 누르라고 한다(R3I-4)", async () => {
+  const seats = { '0-0': { id: '10401', name: '한별' } };
+  const p = { key: 'k', year: 2026, grade: 1, cls: 4, title: '자리', date: '2026-03-02', rows: 1, cols: 1, offRows: [], offCols: [], off: [], seats, pins: [], view: { flip: false, photo: 'none', name: 'name' } } as unknown as ISeatPlan;
+  file = { value: { items: [p] }, n: 1 };
+  const match = async (): Promise<void> => {
+    act(() => (Array.from(document.querySelectorAll('button, a')).filter((x) => x.textContent === '명단에 맞추기')[0] as HTMLElement).click());
+    await wait();
+  };
+  await draw(ctxOf(['한별', '두별']));
+  await match();
+  expect(box.textContent).toContain("맨 아래 '이 자리표 고치기'를 누른 뒤 '교실 모양 고치기'에서 자리를 늘린 뒤");
+  await press('이 자리표 고치기');
+  await match();
+  expect(box.textContent).not.toContain('맨 아래');
+  expect(btn('교실 모양 고치기')).toBeTruthy();
+});
+
+it("좁은 화면에서는 '서로 바꾸기' 칸이 화면 아래에 붙어 보인다(R3I-5)", () => {
+  const css = fs.readFileSync(path.join(__dirname, '../../../../src/webparts/reportSorter/components/ReportSorter.module.scss'), 'utf8');
+  const narrow = css.slice(css.indexOf('// 좁은 화면 차례: 줄과 칸'), css.indexOf('.seatMapBox { min-width'));
+  expect(narrow).toMatch(/max-width: 860px/);
+  expect(narrow).toMatch(/\.seatPair \{[^}]*position: sticky; bottom: 12px/);
 });

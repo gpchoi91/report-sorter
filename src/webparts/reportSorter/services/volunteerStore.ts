@@ -1,4 +1,5 @@
 import { Graph, friendlyError, isStatus } from './graph';
+import { chatFailText, mayHaveArrived } from './limits';
 import { IStoreLocation, StoreConflictError, isStoreConflict, readJsonTagged, writeJsonIf } from './store';
 import { IHomeroom, classKey, sanitizeName, shortName, toClassCode, yearFolderName } from './classify';
 import { classFolderPath } from './classFolder';
@@ -111,6 +112,8 @@ export interface ITellResult {
   kind: TellKind;
   state: 'sent' | 'self' | 'fail';
   why?: string;
+  /** 응답이 끊겨 이미 갔을 수 있음 */
+  maybe?: boolean;
 }
 
 export interface ITellOptions {
@@ -128,7 +131,15 @@ export interface ITellOptions {
 const LOCKED = '엑셀 파일이 열려 있어 바꾸지 못했습니다. 닫은 뒤 다시 저장하면 바뀝니다';
 
 export class VolunteerStore {
+  /** 응답이 끊겨 담임이 이미 받았을 수 있는 안내('활동|반|종류'). 다시 알리기 전에 묻는다(R3G-1) */
+  private cut: { [key: string]: boolean } = {};
+
   constructor(private graph: Graph, private loc: IStoreLocation, private driveId: string, public readonly year: number) {}
+
+  /** 이번에 알릴 반 가운데 지난번에 이미 받았을 수 있는 반 */
+  public maybeTold(volId: string, targets: { cls: string; kind: TellKind }[]): string[] {
+    return targets.filter((t) => this.cut[`${volId}|${t.cls}|${t.kind}`]).map((t) => t.cls);
+  }
 
   private async read<T>(rel: string, shape: (x: unknown) => T, empty: T): Promise<{ value: T; tag: Awaited<ReturnType<typeof readJsonTagged>>['tag'] }> {
     const r = await readJsonTagged<unknown>(this.graph, this.loc, rel);
@@ -295,6 +306,9 @@ export class VolunteerStore {
       if (o.onStatus) o.onStatus(`담임 선생님께 알리는 중... ${i + 1}/${targets.length}`);
       const r = await this.tellOne(vol, t, o);
       out.push(r);
+      const cutKey = `${vol.id}|${t.cls}|${t.kind}`;
+      if (r.maybe) this.cut[cutKey] = true;
+      else if (r.state !== 'fail') delete this.cut[cutKey];
       if (r.state !== 'fail') {
         const to = toldAfter(now, t.cls, t.kind, new Date().toISOString());
         now = { ...now, told: { ...(now.told || {}), [t.cls]: to } };
@@ -322,9 +336,11 @@ export class VolunteerStore {
       mail = look.kind === 'email' ? look.email : knownMailOf(hr.teacherName, o.homerooms, o.links);
     }
     if (mail && mine.indexOf(mail.toLowerCase()) >= 0) return { cls, kind, state: 'self' };
+    let posting = false;
     try {
       const user = await this.graph.findUser(mail, hr.teacherEmail || !mail ? hr.teacherName : undefined);
       if (!user) throw new Error('담임 선생님 계정을 찾지 못했습니다');
+      posting = true;
       await this.graph.sendOneOnOne(
         o.me.id,
         user.id,
@@ -332,7 +348,7 @@ export class VolunteerStore {
       );
       return { cls, kind, state: 'sent' };
     } catch (e) {
-      return { cls, kind, state: 'fail', why: friendlyError(e) };
+      return { cls, kind, state: 'fail', why: posting ? chatFailText(e) : friendlyError(e), ...(posting && mayHaveArrived(e) ? { maybe: true } : {}) };
     }
   }
 }

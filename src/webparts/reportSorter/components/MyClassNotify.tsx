@@ -4,6 +4,7 @@ import { useLeaveGuard } from './useLeaveGuard';
 import { Link, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { friendlyError } from '../services/graph';
+import { chatFailText, mayHaveArrived, maybeAskText } from '../services/limits';
 import { appHomonyms, appTeacherNames, homonymLinks, homonymSentNote } from '../services/names';
 import { fitEnd, isoDate } from '../services/dates';
 import { audit } from '../services/audit';
@@ -37,7 +38,8 @@ interface IFailedGroup {
   withSetuk: boolean;
   /** 세특 부탁 기록에 쓸 보낸 때 값 */
   base: { grade: number; cls: number; kind: string; due: string; students: { id: string; name: string; date?: string }[] };
-  list: { t: ITarget; html: string }[];
+  /** maybe = 응답이 끊겨 이미 받았을 수 있음(다시 보내기 전에 묻는다, R3G-1) */
+  list: { t: ITarget; html: string; maybe?: boolean }[];
 }
 
 function mergeItems(a: IAttendItem[], b: IAttendItem[]): IAttendItem[] {
@@ -298,8 +300,8 @@ export function MyClassNotify({ ctx, preset }: { ctx: IMyClassCtx; preset?: IAtt
   /** 못 보낸 분: 보낸 때의 채팅 글·세특 부탁 내용 그대로 묶어 둔다(화면을 바꾼 뒤 다시 보내도 같은 내용이 가게, C-3) */
   const [failedSends, setFailedSends] = React.useState<IFailedGroup[]>([]);
 
-  /** 받는 분마다 정해 둔 글(list)을 보내고, 세특 부탁이면 보낸 때 내용으로 기록한다 */
-  const deliver = async (g: IFailedGroup, label: string): Promise<void> => {
+  /** 받는 분마다 정해 둔 글(list)을 보내고, 세특 부탁이면 보낸 때 내용으로 기록한다. rest = 같은 묶음에서 이번에 다시 보내지 않아 그대로 남길 분 */
+  const deliver = async (g: IFailedGroup, label: string, rest: IFailedGroup['list'] = []): Promise<void> => {
     setResult(undefined);
     let ok = 0;
     const failed: string[] = [];
@@ -315,8 +317,8 @@ export function MyClassNotify({ ctx, preset }: { ctx: IMyClassCtx; preset?: IAtt
         sentNow.push(f.t);
         ok++;
       } catch (e) {
-        failed.push(`${f.t.name}(${friendlyError(e)})`);
-        left.push(f);
+        failed.push(`${f.t.name}(${chatFailText(e)})`);
+        left.push({ ...f, maybe: f.maybe || mayHaveArrived(e) });
       }
     }
     setSentKeys((cur) => {
@@ -326,7 +328,8 @@ export function MyClassNotify({ ctx, preset }: { ctx: IMyClassCtx; preset?: IAtt
     });
     if (preset && ok) preset.onSent(sentNow.map((t) => ({ id: t.id, items: t.r.items })));
     // 같은 내용 묶음은 이번 결과로 바꾸고, 다른 내용 묶음은 그대로 둔다
-    setFailedSends((cur) => cur.filter((x) => x.sig !== g.sig).concat(left.length ? [{ ...g, list: left }] : []));
+    const keep = rest.concat(left);
+    setFailedSends((cur) => cur.filter((x) => x.sig !== g.sig).concat(keep.length ? [{ ...g, list: keep }] : []));
     let askWarn: string | undefined;
     let askSaved = 0;
     if (g.withSetuk && sentNow.length) {
@@ -352,7 +355,7 @@ export function MyClassNotify({ ctx, preset }: { ctx: IMyClassCtx; preset?: IAtt
       failed.length || askWarn
         ? {
             type: MessageBarType.warning,
-            text: [failed.length ? `${ok}분께 보냈습니다. 보내지 못한 분: ${failed.join(', ')}. 아래 '못 보낸 분께 다시 보내기'를 누르면 처음 보낸 내용 그대로 그분들께만 갑니다.` : `${ok}분께 1:1 채팅으로 보냈습니다.`, askWarn || '']
+            text: [failed.length ? `${ok}분께 보냈습니다. 보내지 못한 분: ${failed.join(', ')}. ${left.some((f) => !f.maybe) ? "아래 '못 보낸 분께 다시 보내기'를 누르면 처음 보낸 내용 그대로 그분들께만 갑니다." : ''}${left.some((f) => f.maybe) ? `${left.some((f) => !f.maybe) ? ' ' : ''}이미 갔을 수 있는 분은 Teams 채팅에서 확인한 뒤, 받지 못한 것이 맞으면 아래 '확인이 필요한 분께 보내기'를 눌러 주세요.` : ''}` : `${ok}분께 1:1 채팅으로 보냈습니다.`, askWarn || '']
               .filter((x) => !!x)
               .join(' ') + askNote
           }
@@ -363,11 +366,15 @@ export function MyClassNotify({ ctx, preset }: { ctx: IMyClassCtx; preset?: IAtt
   const send = async (): Promise<void> => {
     if (!todo.length) return;
     const shared = todo.filter((t) => t.shared > 0).length;
+    // 같은 내용으로 보내다 응답이 끊긴 분은 이미 받았을 수 있다(R3G-1)
+    const again = failedSends.find((x) => x.sig === sig);
+    const isMaybe = (id: string): boolean => !!again && again.list.some((f) => f.t.id === id && f.maybe);
+    const unsure = todo.filter((t) => isMaybe(t.id));
     const who = todo.map((t) => t.name);
     const q = `${kindName} 안내를 ${todo.length}분께 보냅니다.\n• 받는 분: ${who.slice(0, 50).join(', ')}${who.length > 50 ? ` 외 ${who.length - 50}분` : ''}${
       shared ? `\n• 같은 이름 선생님께 함께 가는 분이 ${shared}분 있습니다. 가르치지 않는 분은 끄고 보내 주세요.` : ''
-    }${withSetuk ? `\n• 세특 작성 부탁(마감 ${dayLabel(setukDue)})을 함께 보냅니다.` : ''}\n• 한 분씩 1:1 채팅으로 가며, 보낸 뒤에는 되돌릴 수 없습니다.`;
-    if (!(await ask(q, '알림 보내기'))) return;
+    }${withSetuk ? `\n• 세특 작성 부탁(마감 ${dayLabel(setukDue)})을 함께 보냅니다.` : ''}\n• 한 분씩 1:1 채팅으로 가며, 보낸 뒤에는 되돌릴 수 없습니다.${unsure.length ? `\n• ⚠ ${maybeAskText(unsure.map((t) => t.name))}` : ''}`;
+    if (!(await ask(q, unsure.length ? '그래도 보내기' : '알림 보내기'))) return;
     // 보내기를 누른 때의 글·학생·종류·마감을 묶는다(보내는 사이·보낸 뒤 화면을 바꿔도 이 값으로 보내고 기록)
     await deliver(
       {
@@ -375,21 +382,24 @@ export function MyClassNotify({ ctx, preset }: { ctx: IMyClassCtx; preset?: IAtt
         kind,
         withSetuk,
         base: { grade: hr.grade, cls: hr.cls, kind, due: setukDue, students: chosenFull.map((s) => ({ id: s.id, name: s.name, date: dates[0] })) },
-        list: todo.map((t) => ({ t, html: htmlFor(t) }))
+        list: todo.map((t) => ({ t, html: htmlFor(t) })).map((f) => (isMaybe(f.t.id) ? { ...f, maybe: true } : f))
       },
       `${kind} 알림`
     );
   };
 
+  /** 확실히 못 받은 분(maybe 아님) / 이미 받았을 수 있어 확인이 필요한 분(maybe)만 추린 묶음 */
+  const failedOf = (maybe: boolean): IFailedGroup[] => failedSends.map((g) => ({ ...g, list: g.list.filter((f) => !!f.maybe === maybe) })).filter((g) => g.list.length > 0);
+  const countOf = (gs: IFailedGroup[]): number => gs.reduce((m, g) => m + g.list.length, 0);
   /** 못 보낸 분께 보낸 때의 글 그대로 다시 보내기(지금 화면 값은 쓰지 않음) */
-  const resendFailed = async (): Promise<void> => {
-    const groups = failedSends;
+  const resendFailed = async (maybe: boolean): Promise<void> => {
+    const groups = failedOf(maybe);
     const n = groups.reduce((m, g) => m + g.list.length, 0);
     if (!n) return;
     const who = ([] as string[]).concat(...groups.map((g) => g.list.map((f) => f.t.name)));
-    const q = `처음 보낸 내용 그대로 못 보낸 ${n}분께 다시 보냅니다.\n• 받는 분: ${who.slice(0, 50).join(', ')}${who.length > 50 ? ` 외 ${who.length - 50}분` : ''}\n• 지금 화면에서 바꾼 학생·날짜·마감은 쓰지 않습니다.\n• 보낸 뒤에는 되돌릴 수 없습니다.`;
-    if (!(await ask(q, '다시 보내기'))) return;
-    for (const g of groups) await deliver(g, `${g.kind} 알림 다시 보내기`);
+    const q = `처음 보낸 내용 그대로 못 보낸 ${n}분께 다시 보냅니다.\n• 받는 분: ${who.slice(0, 50).join(', ')}${who.length > 50 ? ` 외 ${who.length - 50}분` : ''}\n• 지금 화면에서 바꾼 학생·날짜·마감은 쓰지 않습니다.\n• 보낸 뒤에는 되돌릴 수 없습니다.${maybe ? `\n• ⚠ ${maybeAskText(who)}` : ''}`;
+    if (!(await ask(q, maybe ? '그래도 보내기' : '다시 보내기'))) return;
+    for (const g of groups) await deliver(g, `${g.kind} 알림 다시 보내기`, ([] as IFailedGroup['list']).concat(...failedOf(!maybe).filter((x) => x.sig === g.sig).map((x) => x.list)));
   };
 
   return (
@@ -637,10 +647,17 @@ export function MyClassNotify({ ctx, preset }: { ctx: IMyClassCtx; preset?: IAtt
             {result.text}
           </MessageBar>
         )}
-        {failedSends.length > 0 && (
+        {countOf(failedOf(false)) > 0 && (
           <div style={{ marginTop: 8 }}>
-            <button type="button" className={styles.folderBtn} disabled={!!busy} onClick={() => resendFailed()}>
-              🔁 못 보낸 분께 다시 보내기({failedSends.reduce((m, g) => m + g.list.length, 0)}분, 처음 보낸 내용 그대로)
+            <button type="button" className={styles.folderBtn} disabled={!!busy} onClick={() => resendFailed(false)}>
+              🔁 못 보낸 분께 다시 보내기({countOf(failedOf(false))}분, 처음 보낸 내용 그대로)
+            </button>
+          </div>
+        )}
+        {countOf(failedOf(true)) > 0 && (
+          <div style={{ marginTop: 8 }}>
+            <button type="button" className={styles.folderBtn} disabled={!!busy} onClick={() => resendFailed(true)}>
+              🔁 확인이 필요한 {countOf(failedOf(true))}분께 보내기(처음 보낸 내용 그대로)
             </button>
           </div>
         )}

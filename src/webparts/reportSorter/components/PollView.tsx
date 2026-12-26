@@ -69,6 +69,8 @@ export function PollView(props: IProps): React.ReactElement {
   const [err, setErr] = React.useState<string>();
   const [filter, setFilter] = React.useState<Filter>();
   const [openId, setOpenId] = React.useState<string | undefined>(props.openId);
+  /** 저절로 열린 투표와 그 목록. 투표해 차례가 바뀌어도 그 투표를 그대로 열어 두어 '투표했습니다'가 보이게(R3G-4) */
+  const [auto, setAuto] = React.useState<{ id: string; tab: Filter }>();
   const today = isoDate();
   // 다시 알리는 중에 다른 투표·목록·새로 고침을 누르면 못 보낸 분 안내가 사라진다
   // (여러 선생님께 보내기에 적던 글은 이 목록을 옮겨도 남는다)
@@ -109,16 +111,20 @@ export function PollView(props: IProps): React.ReactElement {
   const cur: Filter = props.allMode
     ? 'all'
     : filter ||
-    (linked ? (isVoter(linked.p, myEmail) ? 'inbox' : isOwner(linked.p, myEmail) ? 'mine' : 'inbox') : inbox.some(todo) || !mine.length ? 'inbox' : 'mine');
+    (linked ? (isVoter(linked.p, myEmail) ? 'inbox' : isOwner(linked.p, myEmail) ? 'mine' : 'inbox') : auto ? auto.tab : inbox.some(todo) || !mine.length ? 'inbox' : 'mine');
   const shown = (cur === 'inbox' ? inbox : cur === 'mine' ? mine : list).slice().sort((a, b) => {
     if (cur === 'inbox' && todo(a) !== todo(b)) return todo(a) ? -1 : 1;
     return a.p.id < b.p.id ? 1 : -1;
   });
-  const open = shown.find((s) => s.p.id === openId) || shown[0];
-  const update = (s: IPollState): void => setList((l) => (l ? l.map((x) => (x.p.id === s.p.id ? s : x)) : l));
+  const open = shown.find((s) => s.p.id === openId) || shown.find((s) => !!auto && s.p.id === auto.id) || shown[0];
+  const update = (s: IPollState): void => {
+    setList((l) => (l ? l.map((x) => (x.p.id === s.p.id ? s : x)) : l));
+    setAuto({ id: s.p.id, tab: cur });
+  };
   const remove = (id: string): void => {
     setList((l) => (l ? l.filter((x) => x.p.id !== id) : l));
     setOpenId(undefined);
+    setAuto(undefined);
   };
   const waiting = inbox.filter(todo).length;
   const missing = openId && !linked;

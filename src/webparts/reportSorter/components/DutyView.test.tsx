@@ -603,6 +603,40 @@ describe('지도 당번 화면(동작)', () => {
     expect(bodyText()).toMatch(/보내지 못한 분: 가나\. .*잠깐 연결이 끊겼습니다.*다시 보내 주세요/);
   }, 30000);
 
+  it('R3G-1 지금 보내기: 응답이 끊긴 분은 다시 누를 때 묻고, 같은 이름 선생님 가운데 받은 분께는 또 가지 않는다', async () => {
+    const { ctx } = makeCtx({ days: [day('2026-12-21', { '지도 1': '가나', '지도 2': '바사' })] });
+    ctx.sharedMails = (n: string) => (n === '바사' ? { emails: ['p@x', 'q@x'], names: ['바사(국어)', '바사(수학)'], missing: [] } : { emails: [], names: [], missing: [] });
+    const got: string[] = [];
+    const fail: { [k: string]: number } = { 가나: 504, 'q@x': 403 };
+    ctx.chat = jest.fn(async (name: string, mail?: string) => {
+      const k = mail || name;
+      const st = fail[k];
+      delete fail[k];
+      if (!st || st === 504) got.push(k);
+      if (st) throw Object.assign(new Error('x'), { status: st });
+      return true;
+    });
+    const press = async (): Promise<void> => {
+      await click(button('명께 보내기'));
+    };
+    const yes = async (t: string): Promise<void> => {
+      const b = buttons().filter((x) => (x.textContent || '').trim() === t);
+      await click(b[b.length - 1]);
+      await settle();
+    };
+    await render(<Notice {...ctx} />);
+    await press();
+    await yes('보내기');
+    expect(got).toEqual(['가나', 'p@x']);
+    expect(bodyText()).toContain('가나(응답이 끊겼습니다. 이미 갔을 수 있습니다)');
+    expect(bodyText()).toContain('보낼 권한이 없습니다');
+    await press();
+    expect(bodyText()).toContain('가나 선생님은 지난번에 응답이 끊겨 이미 받았을 수 있습니다');
+    await yes('그래도 보내기');
+    expect(got).toEqual(['가나', 'p@x', '가나', 'q@x']);
+    expect(bodyText()).toContain('채팅 2명 보냄.');
+  }, 30000);
+
   it('DUT-13 예약하기: NEIS 휴업일을 다 읽은 뒤에 계획을 세워 그날 당번 알림은 걸지 않는다', async () => {
     let ready = false;
     const { ctx, calls } = makeCtx({ days: [day('2026-12-21', { '지도 1': '가나' }), day('2026-12-22', { '지도 1': '다라' })], off: (d) => ready && d === '2026-12-21' });

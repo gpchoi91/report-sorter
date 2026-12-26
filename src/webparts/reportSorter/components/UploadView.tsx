@@ -10,6 +10,7 @@ import { appHomonyms, homonymLinks, permissionWho } from '../services/names';
 import { homeroomNotes } from '../services/access';
 import { useSchoolAccounts } from './useSchoolAccounts';
 import { Graph, friendlyError } from '../services/graph';
+import { maybeAskText } from '../services/limits';
 import { IHomeroom, IStudent, IStudentRef, classKey, currentSchoolYear, isUsableName, maskStudents, sanitizeName, shortName, toStudentId } from '../services/classify';
 import {
   IClassResult,
@@ -537,6 +538,7 @@ function UploadFlow({
 
   /** 결과 화면에서 한 반에 알림을 (다시) 보낸다 */
   const notifyOne = async (x: IActResult, r: IClassResult): Promise<void> => {
+    if (r.notifyMaybe && !(await askWith(maybeAskText([r.teacher || `${r.grade}학년 ${r.cls}반 담임`]), '그래도 보내기'))) return;
     const onLog = (t: string, l: string = 'info'): void => setLog((prev) => [...prev, { t, l }]);
     r.errors = r.errors.filter((e) => e.indexOf('알림 실패') !== 0);
     r.notifySkipped = false;

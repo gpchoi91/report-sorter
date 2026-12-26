@@ -36,6 +36,8 @@ class FakeGraph {
   public failRead = '';
   public failWrite = '';
   public failChat = '';
+  /** 이 분께는 채팅이 간 뒤 답만 끊긴다 */
+  public cutChat = '';
   private n = 0;
   private put(path: string, data: ArrayBuffer): { id: string; eTag: string; webUrl: string; name: string; size: number } {
     if (this.failWrite && path.indexOf(this.failWrite) >= 0) throw new GraphError(503, 'x', '서버 오류');
@@ -85,6 +87,7 @@ class FakeGraph {
       sendOneOnOne: async (_me: string, to: string, html: string) => {
         if (self.failChat && to === self.failChat) throw new GraphError(403, 'x', '막힘');
         self.chats.push({ to, html });
+        if (self.cutChat && to === self.cutChat) throw new GraphError(504, 'x', 'Gateway Timeout');
       }
     };
     return g as unknown as Graph;
@@ -274,6 +277,53 @@ describe('봉사활동 기록하기', () => {
     await confirmBtn('알리기');
     await until(() => g.chats.length === 2, '다시 알림');
     await until(() => text().indexOf('알리지 않은 반') < 0, '다 알림');
+  });
+
+  it('응답이 끊겨 담임이 이미 받았을 수 있는 반은 다시 알리기 전에 묻는다(R3G-1)', async () => {
+    const g = new FakeGraph();
+    g.seed(SCHOOL, { vols: [vol({})] });
+    g.cutChat = 't2@school.kr';
+    await show(<VolunteerView data={dataOf('me@school.kr', '김담당')} graph={g.asGraph()} config={config} mine />);
+    await until(() => text().indexOf('환경지킴이') >= 0, '목록');
+    await click('확정하고 담임께 알리기');
+    await confirmBtn('확정하고 알리기');
+    await until(() => text().indexOf('알리지 못한 반: 1학년 2반(응답이 끊겼습니다. 이미 갔을 수 있습니다)') >= 0, '실패 반');
+    g.cutChat = '';
+    await until(() => text().indexOf('알리지 않은 반이 1개') >= 0, '남은 반');
+    await wait(500);
+    await click('지금 알리기');
+    await until(() => text().indexOf('1학년 2반 담임 선생님은 지난번에 응답이 끊겨 이미 받았을 수 있습니다') >= 0, '물음');
+    expect(g.chats.length).toBe(2);
+    await confirmBtn('그래도 알리기');
+    await until(() => text().indexOf('알리지 않은 반') < 0, '다 알림');
+    expect(g.chats.length).toBe(3);
+  });
+
+  it('확인서 파일만 보관하지 못하면 실제로 있는 단추로 다시 올리라고 한다(R3I-8)', async () => {
+    const pick = async (): Promise<void> => {
+      setCertReaders(async () => ({ hwp: async () => { throw new Error('깨짐'); }, pdf: async () => { throw new Error('깨짐'); }, image: async () => { throw new Error('깨짐'); } }) as never);
+      const f = new File([new Uint8Array([1])], '확인서.pdf', { type: 'application/pdf' });
+      (f as unknown as { arrayBuffer: () => Promise<ArrayBuffer> }).arrayBuffer = async () => new Uint8Array([1]).buffer;
+      const input = all('input[type=file]').filter((x) => !x.closest('[hidden]'))[0] as HTMLInputElement;
+      Object.defineProperty(input, 'files', { value: [f] });
+      await act(async () => {
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      await until(() => text().indexOf('파일은 저장할 때 함께 보관합니다') >= 0, '못 읽음');
+    };
+    const g = new FakeGraph();
+    g.seed(SCHOOL, { vols: [vol({})] });
+    g.fail('failWrite', '확인서 원본');
+    await show(<VolunteerView data={dataOf('me@school.kr', '김담당')} graph={g.asGraph()} config={config} mine />);
+    await until(() => text().indexOf('환경지킴이') >= 0, '목록');
+    await click('확인서 올려 채우기');
+    // 확정하지 않고 저장만: '확인서 올려 채우기'가 카드에 있다
+    await pick();
+    await click('저장하고 담임께 첫 안내 보내기');
+    await confirmBtn('저장하기');
+    await until(() => text().indexOf('확인서 파일을 보관하지 못했습니다') >= 0, '보관 실패');
+    expect(text()).toContain("'확인서 올려 채우기'로 다시 올려 주세요");
+    expect(btn('확인서 올려 채우기')).toBeTruthy();
   });
 
   it('다른 창에서 먼저 고친 활동은 덮어쓰지 않는다', async () => {

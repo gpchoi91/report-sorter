@@ -387,7 +387,7 @@ export function MyClassSeating({ ctx }: { ctx: IMyClassCtx }): React.ReactElemen
   const match = (): void => {
     const r = matchRoster(plan, students);
     change(r.plan, true);
-    if (r.left.length) setMsg({ type: MessageBarType.warning, text: `빈자리가 모자라 ${names(r.left)} 학생은 앉히지 못했습니다. '교실 모양 고치기'에서 자리를 늘린 뒤 다시 눌러 주세요.` });
+    if (r.left.length) setMsg({ type: MessageBarType.warning, text: `빈자리가 모자라 ${names(r.left)} 학생은 앉히지 못했습니다. ${step === 'view' ? "맨 아래 '이 자리표 고치기'를 누른 뒤 " : ''}'교실 모양 고치기'에서 자리를 늘린 뒤 다시 눌러 주세요.` });
   };
   const pick = (k: string): void => {
     if (picked.indexOf(k) >= 0) setPicked(picked.filter((x) => x !== k));

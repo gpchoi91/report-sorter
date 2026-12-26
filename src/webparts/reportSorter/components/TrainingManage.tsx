@@ -6,6 +6,7 @@ import { useStay } from './useStay';
 import { useLeaveGuard } from './useLeaveGuard';
 import { PagedRows } from './Pager';
 import { friendlyError } from '../services/graph';
+import { chatFailText, mayHaveArrived, maybeAskText } from '../services/limits';
 import { IRoleStatus, roleStatus } from '../services/config';
 import { isoDate } from '../services/dates';
 import { audit } from '../services/audit';
@@ -414,8 +415,8 @@ function TrainingDetail({ ctx, s, onEdit, onRemoved }: { ctx: ICtx; s: ITrainSta
         try {
           await ctx.graph.sendOneOnOne(ctx.data.me.id, r.id, trainingHtml({ t, kind: 'redo', name: r.name, from: ctx.myName, appName: ctx.appName, link: ctx.link(t.id), reason }));
           setMsg({ ok: true, text: `${r.name} 선생님께 다시 내 달라고 채팅으로 알렸습니다.` });
-        } catch {
-          setMsg({ ok: false, text: `다시 제출 요청은 저장했지만 ${r.name} 선생님께 채팅을 보내지 못했습니다.` });
+        } catch (e) {
+          setMsg({ ok: false, text: `다시 제출 요청은 저장했지만 ${r.name} 선생님께 채팅을 보내지 못했습니다(${chatFailText(e)}).` });
         }
       }
     } catch (e) {
@@ -440,7 +441,7 @@ function TrainingDetail({ ctx, s, onEdit, onRemoved }: { ctx: ICtx; s: ITrainSta
         return { ...l, exempt: on ? ex.concat({ email: r.email, name: r.name, reason: reason || '', by: ctx.myName, at: new Date().toISOString() }) : ex };
       });
       ctx.update(next);
-      if (on && next.t.remindDates) ctx.reminders.clear(t.id, next.t.remindDates.filter((d) => d >= ctx.today), r.email).catch(() => undefined);
+      if (on && next.t.remindDates) ctx.reminders.clear(t.id, next.t.remindDates.filter((d) => d >= ctx.today), r.email).catch(() => setMsg({ ok: false, text: `'해당 없음'으로 표시했지만 ${r.name} 선생님께 걸어 둔 예약 독촉을 다 지우지 못했습니다. 마감 전 알림이 갈 수 있습니다.` }));
       // 다시 대상으로 돌렸고 아직 안 냈으면 예약 독촉을 다시 건다
       if (!on && needsAction(statusOf(next, r.email))) armReminders(ctx, next.t, [r]).catch(() => undefined);
     } catch (e) {
@@ -814,15 +815,23 @@ function ChatSheet(p: { ctx: ICtx; s: ITrainState; kind: 'notice' | 'remind'; ro
   const [busy, setBusy] = React.useState(false);
   useLeaveGuard(busy);
   const [step, setStep] = React.useState<{ text: string; pct?: number } | undefined>();
-  const [result, setResult] = React.useState<{ ok: number; failed: IRow[] } | undefined>();
+  /** maybe = 못 보낸 분 가운데 응답이 끊겨 이미 받았을 수 있는 분(이메일), why = 못 보낸 까닭 */
+  const [result, setResult] = React.useState<{ ok: number; failed: IRow[]; maybe: string[]; why: { [email: string]: string } } | undefined>();
   const [ask, askEl] = useConfirm();
   const [close, closeEl] = useSheetClose(!!note.trim() && !result, onClose);
   const targets = rows.filter((r) => picked.indexOf(r.email) >= 0);
   const preview = targets[0];
+  const isMaybe = (r: IRow): boolean => !!result && result.maybe.indexOf(r.email) >= 0;
+  /** 확실히 못 받은 분 / 이미 받았을 수 있어 확인이 필요한 분 */
+  const sureFailed = result ? result.failed.filter((r) => !isMaybe(r)) : [];
+  const maybeFailed = result ? result.failed.filter(isMaybe) : [];
 
   const send = async (list: IRow[]): Promise<void> => {
     if (!list.length) return;
     if (!result && list.length > 30 && !(await ask(`${list.length}명께 1:1 채팅을 보냅니다.\n• 1분에 20명쯤 보내니 이 창을 닫지 말고 기다려 주세요.`, `${list.length}명께 보내기`))) return;
+    // 지난번에 이미 갔을 수 있는 분께는 한 번 묻고 보낸다(R3G-1)
+    const unsure = list.filter(isMaybe);
+    if (unsure.length && !(await ask(maybeAskText(unsure.map((r) => r.name)), '그래도 보내기'))) return;
     setBusy(true);
     // 독촉은 보내기 직전 최신 제출 상태로(그사이 낸 분은 뺀다)
     let send = list;
@@ -840,6 +849,8 @@ function ChatSheet(p: { ctx: ICtx; s: ITrainState; kind: 'notice' | 'remind'; ro
       }
     }
     const failed: IRow[] = [];
+    const maybe: string[] = [];
+    const why: { [email: string]: string } = {};
     for (let i = 0; i < send.length; i++) {
       const r = send[i];
       setStep({ text: `채팅 보내는 중 (${i + 1}/${send.length}) ${r.name} 선생님`, pct: (i + 1) / send.length });
@@ -847,12 +858,21 @@ function ChatSheet(p: { ctx: ICtx; s: ITrainState; kind: 'notice' | 'remind'; ro
         const id = r.id || (await userIdOf(ctx, r));
         if (!id) throw new Error('계정 없음');
         await ctx.graph.sendOneOnOne(ctx.data.me.id, id, trainingHtml({ t: { ...fresh.t, deptName: deptNameOf(ctx, fresh.t) }, kind, name: r.name, from: ctx.myName, appName: ctx.appName, link: ctx.link(fresh.t.id), note }));
-      } catch {
+      } catch (e) {
         failed.push(r);
+        why[r.email] = chatFailText(e);
+        if (isMaybe(r) || mayHaveArrived(e)) maybe.push(r.email);
       }
     }
     audit('training', kind === 'notice' ? '연수 안내 보냄' : '연수증 독촉 보냄', send.length - failed.length, s.t.title.slice(0, 40));
-    setResult({ ok: (result ? result.ok : 0) + send.length - failed.length, failed });
+    // 이번에 다시 보내지 않은 분(확인이 필요한 분 등)은 그대로 남긴다
+    const rest = result ? result.failed.filter((r) => list.indexOf(r) < 0) : [];
+    setResult({
+      ok: (result ? result.ok : 0) + send.length - failed.length,
+      failed: rest.concat(failed),
+      maybe: rest.filter(isMaybe).map((r) => r.email).concat(maybe),
+      why: { ...(result ? result.why : {}), ...why }
+    });
     setStep(undefined);
     setBusy(false);
   };
@@ -911,12 +931,18 @@ function ChatSheet(p: { ctx: ICtx; s: ITrainState; kind: 'notice' | 'remind'; ro
       {step && <ProgressIndicator label={step.text} percentComplete={step.pct} />}
       {result && (
         <MessageBar messageBarType={result.failed.length ? MessageBarType.warning : MessageBarType.success} isMultiline styles={{ root: { marginTop: 10 } }}>
-          {result.ok}명께 보냈습니다.{result.failed.length ? ` 못 보낸 분: ${result.failed.map((r) => r.name).join(', ')}` : ''}
+          {result.ok}명께 보냈습니다.{sureFailed.length ? ` 못 보낸 분: ${sureFailed.map((r) => `${r.name}(${result.why[r.email]})`).join(', ')}` : ''}
+          {maybeFailed.length > 0 && (
+            <>
+              <br />⚠ {maybeFailed.map((r) => r.name).join(', ')} 선생님은 응답이 끊겨 이미 받았을 수 있습니다. Teams 채팅에서 확인한 뒤 보내 주세요.
+            </>
+          )}
         </MessageBar>
       )}
       <div className={styles.composeSend}>
         {!result && <PrimaryButton text={`${targets.length}명께 보내기`} disabled={busy || !targets.length} onClick={() => send(targets)} />}
-        {result && result.failed.length > 0 && <PrimaryButton text={`못 보낸 ${result.failed.length}명께 다시`} disabled={busy} onClick={() => send(result.failed)} />}
+        {sureFailed.length > 0 && <PrimaryButton text={`못 보낸 ${sureFailed.length}명께 다시`} disabled={busy} onClick={() => send(sureFailed)} />}
+        {maybeFailed.length > 0 && <DefaultButton text={`확인이 필요한 ${maybeFailed.length}명께 보내기`} disabled={busy} onClick={() => send(maybeFailed)} />}
         <DefaultButton text="닫기" disabled={busy} onClick={close} />
       </div>
     </Sheet>
