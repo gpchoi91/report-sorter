@@ -190,6 +190,8 @@ export interface IExamRunResult {
   n: number;
   /** 다시 읽기에 실패해 아무것도 하지 않음(사용 기록·기록 다시 읽기 안 함) */
   stopped?: boolean;
+  /** 이번 안내가 아직 못 간(못 간 듯한) 분·채널이 있음. 계정을 못 찾은 분이나 파일 권한 안내뿐이면 아님(ok는 이때도 false) */
+  left?: boolean;
 }
 
 /** 줄들이 더는 '바꾸는 중'이 아닌 가장 늦은 때(서버 ms). 고친 때를 모르면 지금 + 15분 */
@@ -596,6 +598,7 @@ export async function runExamSend(d: IExamRunDeps, o: IExamRunInput): Promise<IE
     );
   return {
     n,
+    left: !!(failed.length || raced.length || unsure.length || busyNames.length || otherNames.length || selfSkips.length || sentSkips.length) || !channelDone,
     ok: !failed.length && !o.noAccount.length && !o.twins.length && !warn.length && !raced.length && !unsure.length,
     text:
       `${personal === 'morning' ? '예약했습니다' : '보냈습니다'}: 개인 ${n}명${self ? '(본인 제외)' : ''}` +

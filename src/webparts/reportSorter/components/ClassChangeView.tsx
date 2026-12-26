@@ -207,14 +207,13 @@ export function ClassChangeView(props: IProps): React.ReactElement {
   const inputRef = React.useRef<HTMLInputElement>(null);
 
   const [texts, setTexts] = React.useState(() => loadTexts(myName, data.settings.classChangeTexts));
+  /** 열 때(또는 보냈을 때)의 문구: 지금 것과 다르면 적던 것 */
+  const [texts0, setTexts0] = React.useState(texts);
   const [attach, setAttach] = React.useState(true);
   const [remind, setRemind] = React.useState(true);
 
   const [phase, setPhase] = React.useState<'edit' | 'sending' | 'done'>('edit');
   useLeaveGuard(phase === 'sending', 'classChange');
-  // 보내기 전에 날짜를 고치거나 받는 분을 뺀 것이 있으면 처음 화면으로 갈 때 묻는다
-  const fixed = !!set && (Object.keys(dateMap).some((d) => dateMap[d] !== d) || Object.keys(off).some((k) => off[k]));
-  useLeaveGuard(phase === 'edit' && fixed && 'dirty', 'classChange');
   const [status, setStatus] = React.useState<{ [name: string]: Status }>({});
   const [stepText, setStepText] = React.useState('');
   const [sendErr, setSendErr] = React.useState<string | undefined>();
@@ -434,6 +433,14 @@ export function ClassChangeView(props: IProps): React.ReactElement {
     const amb = recipients.filter((r) => r.ambiguous && off[r.notice.name] === undefined);
     if (amb.length) setOff((prev) => Object.assign({}, prev, ...amb.map((r) => ({ [r.notice.name]: true }))));
   }, [recipients]);
+  // 보내기 전에 날짜·문구를 고치거나 받는 분을 바꾼 것이 있으면 처음 화면으로 갈 때 묻는다(앱이 스스로 꺼 둔 같은 이름 선생님은 세지 않음, R4B-5)
+  const fixed =
+    texts.head !== texts0.head ||
+    texts.foot !== texts0.foot ||
+    (!!set &&
+      (Object.keys(dateMap).some((d) => dateMap[d] !== d) ||
+        recipients.some((r) => off[r.notice.name] !== undefined && off[r.notice.name] !== !!r.ambiguous)));
+  useLeaveGuard(phase === 'edit' && fixed && 'dirty', 'classChange');
 
   if (loadErr)
     return (
@@ -854,6 +861,7 @@ export function ClassChangeView(props: IProps): React.ReactElement {
     }
     audit('classChange', retry ? '수업 변경 안내 다시 보냄' : '수업 변경 안내 보냄', okCount, file ? file.name : undefined);
     if (remind && !retry) await saveReminders(list, sentAt, true);
+    setTexts0(texts);
     // 고친 머리말·맺음말은 앱 설정 폴더에 저장해 다른 담당자·다른 컴퓨터에서도 그대로 쓴다
     const prev = data.settings.classChangeTexts;
     if (!prev || prev.head !== texts.head || prev.foot !== texts.foot) {

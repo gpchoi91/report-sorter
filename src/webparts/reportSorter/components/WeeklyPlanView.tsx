@@ -974,8 +974,11 @@ function Write(p: {
   useCloseGuard(dirtyOn);
   // 지난주 불러오기·Copilot 답 기다리기는 읽기만 해 나가도 잃는 것이 없다(R3A-2: 저장하는 중이라며 막지 않게)
   useLeaveGuard(!!busy && busy !== LAST_WEEK && busy !== AI_WEEK, 'weekly');
+  /** 이 화면이 닫혔는지(늦게 온 지난주 내용이 없는 화면을 '저장 안 함'으로 만들지 않게, R4B-2) */
+  const gone = React.useRef(false);
   React.useEffect(
     () => () => {
+      gone.current = true;
       window.clearTimeout(sizeTimer.current);
       p.onBusy(false);
     },
@@ -1094,6 +1097,7 @@ function Write(p: {
     setMsg(undefined);
     try {
       const e = await readEntry(graph, data, addDaysIso(monday, -7), dept.id);
+      if (gone.current) return;
       if (!e || entryEmpty(e)) setMsg({ level: 'warn', text: '지난주에 쓴 내용이 없습니다.' });
       else if (!entryEmpty(current()) && !(await confirm('지금 칸의 내용을 지난주 내용으로 바꿀까요?', '바꾸기'))) return;
       else fill(e.days.map((c) => c.html).concat(e.note.html));
@@ -1673,9 +1677,11 @@ function Settings(
   });
   /** 저장될 이름표(비우면 부서 이름에서 '부'를 뺀 것) */
   const tagOf = (d: IWpDept): string => (tags[d.id] || '').trim() || d.name.replace(/부$/, '');
+  /** 저장될 마감(시각을 비우면 16:00) */
+  const dlOf = (d: typeof dl): typeof dl => ({ dow: d.dow, time: /^\d{1,2}:\d{2}$/.test(d.time) ? d.time : '16:00' });
   const typed =
     !!admin &&
-    (!same(order, init.order) || p.depts.some((d) => tagOf(d) !== d.tag || !!off[d.id] !== !!d.off) || folderUrl.trim() !== init.folderUrl || !same(dl, init.dl));
+    (!same(order, init.order) || p.depts.some((d) => tagOf(d) !== d.tag || !!off[d.id] !== !!d.off) || folderUrl.trim() !== init.folderUrl || !same(dlOf(dl), init.dl));
   useLeaveGuard(busy ? 'busy' : typed && 'dirty');
   const [msg, setMsg] = React.useState<{ level: WpMsgLevel; text: string } | undefined>();
   const [pick, setPick] = React.useState<IWpDept | undefined>();
@@ -1703,10 +1709,7 @@ function Settings(
       let s = withWp(data.settings, {
         order,
         folderUrl: folderUrl.trim() || undefined,
-        deadline: {
-          dow: dl.dow,
-          time: /^\d{1,2}:\d{2}$/.test(dl.time) ? dl.time : '16:00'
-        }
+        deadline: dlOf(dl)
       });
       order.forEach((id) => {
         const d = byId(id);
@@ -1718,6 +1721,8 @@ function Settings(
       });
       const next = await saveSettingsAs(graph, data, s, 'weeklyPlan', p.myName);
       p.onSettings(next);
+      // 비운 마감 시각은 저장된 값(16:00)으로 보인다(R4F-2)
+      setDl((x) => (same(x, dl) ? dlOf(x) : x));
       setMsg({ level: 'ok', text: '설정을 저장했습니다.' });
     } catch (e) {
       setMsg({

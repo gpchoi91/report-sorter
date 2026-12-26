@@ -88,6 +88,8 @@ export function FeedbackButton(props: { graph: Graph; config: IAppConfig; data: 
         setResult({ ok: false, text: mayHaveArrived(bad) ? CHAT_CUT_MSG : `${got.current.ids.length ? '일부 관리자께는 ' : ''}보내지 못했습니다: ${chatFailText(bad)}` });
         return;
       }
+      // 모두 갔으니 잊는다(나중에 같은 글을 새로 보내면 다시 가게, R4C-1)
+      got.current = { key: '', ids: [] };
       setResult({ ok: true, text: `${toName} 선생님께 Teams 채팅으로 보냈습니다. 고맙습니다!` });
     } catch (e) {
       setResult({ ok: false, text: `보내지 못했습니다: ${friendlyError(e)}` });

@@ -103,8 +103,17 @@ export function ExamView(props: IProps): React.ReactElement {
   // 감독 선생님께 보내는 중에 옮기면 누구에게 못 갔는지 볼 수 없다
   useLeaveGuard(busy);
   const [result, setResult] = React.useState<{ ok: boolean; text: string } | undefined>();
-  // 보내기 전에 적은 말이나 넣은 그림이 있으면 떠날 때 묻는다(다 보냈으면 묻지 않음)
-  useLeaveGuard(!(result && result.ok) && (!!extra.trim() || !!chExtra.trim() || !!image) && 'dirty');
+  /** 다 보낸(건) 글·그림: 지금 것이 이것과 같으면 떠날 때 묻지 않는다(결과 막대를 닫거나 다른 파일로 바꿔도, R4B-4) */
+  const [sent, setSent] = React.useState<{ extra: string; chExtra: string; subject: string; image?: typeof image }>({ extra: '', chExtra: '', subject: '' });
+  const unsent = (now: string, was: string): boolean => !!now.trim() && now !== was;
+  // 보내기 전에 적은 말이나 넣은 그림이 있으면 떠날 때 묻는다. 파일을 뺐거나 '보내지 않기'로 둔 곳의 칸은 화면에 없으니 묻지 않는다
+  useLeaveGuard(
+    !!file &&
+      ((personal !== 'none' && unsent(extra, sent.extra)) ||
+        (chWhen !== 'none' &&
+          (unsent(chExtra, sent.chExtra) || (!!image && image !== sent.image) || (subject !== autoSubject(date, examName) && unsent(subject, sent.subject))))) &&
+      'dirty'
+  );
   const today = isoDate();
   // 화면을 오래 열어 두어도 고를 수 있는 시각이 지금에 맞게(1분마다 다시 그림, R11F-9). 시험 날이 오늘일 때만
   const [, setTick] = React.useState(0);
@@ -509,6 +518,12 @@ export function ExamView(props: IProps): React.ReactElement {
       );
       setResult({ ok: res.ok, text: res.text });
       if (res.stopped) return;
+      // 못 간 분·채널이 남았으면 다시 보낼 때 쓸 글이라 그대로 묻는다
+      if (!res.left)
+        setSent((s) => ({
+          extra: personal !== 'none' ? extra : s.extra,
+          ...(chWhen !== 'none' ? { chExtra, subject, image } : { chExtra: s.chExtra, subject: s.subject, image: s.image })
+        }));
       audit('exam', personal === 'morning' ? '감독 안내 예약' : '감독 안내 보냄', res.n, `${date} ${examName}`);
       setListDate(date);
       setListVer((v) => v + 1);
