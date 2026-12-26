@@ -287,4 +287,24 @@ describe('관리 › 학생 사진', () => {
     expect(text()).not.toContain('같은 학생인지 확인해 주세요');
     expect(d.names(2025).length).toBe(3);
   });
+  it('새 학년도에 옮긴 사진을 지우면 아직 옮기지 못한 사진으로 다시 뜨지 않는다', async () => {
+    const d = new Drive();
+    d.put(`${ROOT}/2025/10102_한여름.jpg`);
+    d.put(`${ROOT}/${YEAR}/10401_한여름.jpg`);
+    d.put(`${ROOT}/${YEAR}/${CARRY_FILE}`, new TE().encode(JSON.stringify({ v: 1, from: 2025, to: YEAR, at: '', pairs: [{ a: '10102', an: '한여름', b: '10401', bn: '한여름' }] })).buffer as ArrayBuffer);
+    await show(d);
+    await press('반별로 보고 고치기');
+    const box = document.querySelector('input[aria-label="올라간 사진 학생 찾기"]') as HTMLInputElement;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(box, '한여름');
+      box.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await press('10401 한여름 고치기');
+    await press('이 사진 지우기');
+    await act(async () => (Array.from(document.querySelectorAll('[role="dialog"] button, [role="alertdialog"] button')).filter((b) => b.textContent === '이 사진 지우기')[0] as HTMLButtonElement).click());
+    await flush();
+    expect(d.names(YEAR)).toEqual([CARRY_FILE]);
+    expect(text()).toContain('사진을 지웠습니다');
+    expect(text()).not.toContain('아직 옮기지 못한 재학생 사진');
+  });
 });

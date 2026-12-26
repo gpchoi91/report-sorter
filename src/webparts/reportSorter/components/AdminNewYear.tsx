@@ -106,7 +106,7 @@ import {
   withHistory
 } from '../services/newYearApply';
 import { loadPhotoIndex, photoYearOf } from '../services/studentPhotos';
-import { ICarryPair, carryPhotos, oldPhotoOf, planCarry } from '../services/photoCarry';
+import { ICarryPair, IPhotoMoves, carryWithNote, oldPhotoOf, planCarry } from '../services/photoCarry';
 import { ExternalFluentLink } from './ExternalLink';
 
 /** 바꾸기 확인 창의 동아리 칸 수. column = 동아리 편성만 지금 '학생' 시트 동아리 칸에, withRoster = 학생 명단과 함께 */
@@ -193,6 +193,8 @@ export function NewYearTab(props: IProps): React.ReactElement {
   const [ask, setAsk] = React.useState<'apply' | 'rollback' | undefined>();
   const [typed, setTyped] = React.useState('');
   const [result, setResult] = React.useState<INyResult | undefined>();
+  /** 사진 옮기기가 실패했을 때 다시 옮길 것(짝은 이 화면에만 있다) */
+  const [photoAgain, setPhotoAgain] = React.useState<{ moves: IPhotoMoves; warnings: string[] } | undefined>();
   const [rbMsg, setRbMsg] = React.useState<{ ok: boolean; lines: string[] } | undefined>();
   const [dragOver, setDragOver] = React.useState(false);
   const inputRef = React.useRef<HTMLInputElement>(null);
@@ -450,7 +452,7 @@ export function NewYearTab(props: IProps): React.ReactElement {
   const plan = React.useMemo(() => {
     const issues: INyIssue[] = [];
     const sheets: (INySheetPlan & { before: number; blank: string[]; pii: string[] })[] = [];
-    /** 새 학년도로 이어지는 학생의 지난 학번 → 새 학번(학생 사진 옮기기) */
+    /** 새 명단으로 이어지는 학생의 지난 학번 → 새 학번(학생 사진 옮기기). 같은 학년도 명단이면 번호가 바뀐 학생만 */
     let pairs: ICarryPair[] = [];
     if (!target) return { issues, sheets, clubsInStudent: false, clubStats: undefined as IClubStats | undefined, pairs };
     const want: { kind: NySheetKind; sheet?: string; records?: ReturnType<typeof studentRecords> }[] = [];
@@ -470,7 +472,7 @@ export function NewYearTab(props: IProps): React.ReactElement {
       // 정식 이름(비고 '정식 이름: …'): 올린 비고에 없으면 같은 학생의 지금 값을 이어받는다(9회차 R9F-3).
       // 올린 이름이 지금 정식 이름이면 학생 시트 이름(부르는 이름)을 그대로 둔다(10회차 R10C-2)
       const records = studentRecords(model.st.list, keep, sen.senOf, sen.formalOf, sen.nameOf);
-      if (sheetYear !== year) pairs = planCarry(cur ? target.sheets[cur] : undefined, model.st.list, sen.nameOf);
+      pairs = planCarry(cur ? target.sheets[cur] : undefined, model.st.list, sen.nameOf, sheetYear === year);
       const senText = senCarryText(sen);
       if (senText) issues.push({ level: 'warn', kind: 'student', text: senText });
       const formalText = formalCarryText(sen);
@@ -598,11 +600,12 @@ export function NewYearTab(props: IProps): React.ReactElement {
 
   // 학생 사진: 지난 학년도 사진 가운데 새 학번으로 옮길 것이 몇 장인지(사진을 쓰지 않는 학교면 아무 말도 하지 않음)
   const photoFrom = React.useMemo(() => photoYearOf(data), [data.settings, data.rosterYear, data.students]);
-  const photoMoves = plan.pairs.length && photoFrom !== undefined && photoFrom < year ? { from: photoFrom, pairs: plan.pairs } : undefined;
+  const photoOk = photoFrom !== undefined && (sheetYear === year ? photoFrom === year : photoFrom < year);
+  const photoMoves: IPhotoMoves | undefined = plan.pairs.length && photoFrom !== undefined && photoOk ? { from: photoFrom, to: year, pairs: plan.pairs } : undefined;
   const [photoCount, setPhotoCount] = React.useState<{ go: number; ask: number } | undefined>();
   React.useEffect(() => {
     setPhotoCount(undefined);
-    if (!plan.pairs.length || photoFrom === undefined || photoFrom >= year) return undefined;
+    if (!plan.pairs.length || photoFrom === undefined || !photoOk) return undefined;
     let live = true;
     loadPhotoIndex(graph, data.rosterDriveId, photoFrom)
       .then((index) => {
@@ -615,7 +618,7 @@ export function NewYearTab(props: IProps): React.ReactElement {
     return () => {
       live = false;
     };
-  }, [graph, data.rosterDriveId, plan.pairs, photoFrom, year]);
+  }, [graph, data.rosterDriveId, plan.pairs, photoFrom, photoOk]);
 
   // 바꾼 뒤 다시 읽을 때 나와야 할 수(앱과 같은 방법으로 센다)
   const expect = React.useMemo(() => {
@@ -799,6 +802,7 @@ export function NewYearTab(props: IProps): React.ReactElement {
     setAsk(undefined);
     setTyped('');
     setResult(undefined);
+    setPhotoAgain(undefined);
     setRbMsg(undefined);
     setBusy('바꾸는 중…');
     const me = shortName(data.me.displayName);
@@ -862,17 +866,13 @@ export function NewYearTab(props: IProps): React.ReactElement {
       }
       audit('admin', r.ok ? `새 학년도 바꾸기(${year}학년도: ${r.history ? r.history.parts.join('·') : ''})` : '새 학년도 바꾸기 실패', undefined, r.error);
       if (r.ok) clearScheduleCache();
-      // 학생 사진은 명단을 바꾼 뒤에 옮긴다. 사진이 실패해도 바꾸기는 끝난 것이고, 관리 › 학생 사진에서 이어서 옮길 수 있다
+      // 학생 사진은 명단을 바꾼 뒤에 옮긴다. 사진이 실패해도 바꾸기는 끝난 것이고, 관리 › 학생 사진이나 이 결과 화면에서 이어서 옮길 수 있다
       if (r.ok && photoMoves) {
-        try {
-          setBusy('학생 사진을 새 학번으로 옮기는 중…');
-          const c = await carryPhotos(graph, data.rosterDriveId, photoMoves.from, year, photoMoves.pairs, (t) => setBusy(t));
-          if (c && c.ok) r.done.push(`재학생 사진 ${c.ok}장을 새 학번으로 옮겼습니다.`);
-          if (c && c.failed) r.warnings.push(`학생 사진 ${c.failed}장을 옮기지 못했습니다. 앱을 새로 연 뒤 관리 › 학생 사진에서 '이어서 옮기기'를 눌러 주세요.`);
-          if (c && c.ask) r.warnings.push(`학생 ${c.ask}명은 이름과 학년으로만 찾아 사진을 아직 옮기지 않았습니다. 앱을 새로 연 뒤 관리 › 학생 사진에서 같은 학생인지 확인해 주세요.`);
-        } catch (e) {
-          r.warnings.push(`학생 사진을 새 학번으로 옮기지 못했습니다(지난 사진은 그대로 있음). 앱을 새로 연 뒤 관리 › 학생 사진을 확인해 주세요. ${friendlyError(e)}`);
-        }
+        setBusy('학생 사진을 새 학번으로 옮기는 중…');
+        const c = await carryWithNote(graph, data.rosterDriveId, photoMoves, (t) => setBusy(t));
+        r.done.push(...c.done);
+        r.warnings.push(...c.warnings);
+        if (c.again) setPhotoAgain({ moves: photoMoves, warnings: c.warnings });
       }
       setResult(r);
       if (r.ok) {
@@ -889,11 +889,25 @@ export function NewYearTab(props: IProps): React.ReactElement {
     }
   };
 
+  /** 바꾸기는 끝났는데 사진 옮기기만 실패했을 때 */
+  const retryPhotos = async (): Promise<void> => {
+    if (!photoAgain || runLock.current) return;
+    runLock.current = true;
+    setBusy('학생 사진을 새 학번으로 옮기는 중…');
+    const c = await carryWithNote(graph, data.rosterDriveId, photoAgain.moves, (t) => setBusy(t));
+    setResult((r) => r && { ...r, done: r.done.concat(c.done), warnings: r.warnings.filter((t) => photoAgain.warnings.indexOf(t) < 0).concat(c.warnings) });
+    setPhotoAgain(c.again ? { moves: photoAgain.moves, warnings: c.warnings } : undefined);
+    setBusy(undefined);
+    // eslint-disable-next-line require-atomic-updates
+    runLock.current = false;
+  };
+
   const runRollback = async (h: INyHistory): Promise<void> => {
     setAsk(undefined);
     setTyped('');
     setRbMsg(undefined);
     setResult(undefined);
+    setPhotoAgain(undefined);
     if (runLock.current) return;
     runLock.current = true;
     setBusy('되돌리는 중…');
@@ -1398,6 +1412,7 @@ export function NewYearTab(props: IProps): React.ReactElement {
               {result.warnings.map((t, i) => (
                 <div key={`w${i}`}>{t}</div>
               ))}
+              {photoAgain && <DefaultButton text="사진 다시 옮기기" disabled={!!busy} onClick={() => retryPhotos().catch(() => undefined)} styles={{ root: { marginTop: 6 } }} />}
             </MessageBar>
           )}
         </div>

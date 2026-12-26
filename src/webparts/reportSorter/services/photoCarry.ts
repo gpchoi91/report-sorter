@@ -7,10 +7,10 @@
  * - 지난 학년도 폴더는 건드리지 않는다(새 학년도 바꾸기를 되돌려도 예전 사진이 그대로 보인다). 졸업생·전출생 사진도 지우지 않는다.
  * - 짝 목록은 새 학년도 사진 폴더의 CARRY_FILE에 남긴다. 중간에 멈춰도 그 목록으로 이어서 옮긴다
  */
-import { Graph } from './graph';
+import { Graph, friendlyError } from './graph';
 import { pool } from './pool';
 import { INyStudent, pairStudents } from './newYear';
-import { IPhotoItem, IPhotoListItem, PhotoIndex, RosterCheck, loadPhotoItems, mapPhotos, photoFor, photoListChanged, photoYearPath, rosterCheckOf } from './studentPhotos';
+import { IPhotoItem, IPhotoListItem, PhotoIndex, RosterCheck, loadPhotoItems, mapPhotos, photoFor, photoIdOf, photoListChanged, photoYearPath, rosterCheckOf } from './studentPhotos';
 import { PhotoStudent, photoFileName, photoYearFolder } from './photoUpload';
 import { readJson, writeJson } from './store';
 
@@ -37,13 +37,16 @@ export interface ICarryFile {
   pairs: ICarryPair[];
 }
 
-/** 지금 '학생' 시트와 올린 새 명단에서 같은 학생 짝(지금 시트의 한 학생을 둘 이상이 가리키면 뺀다). nameOf: 새 시트에 적힐 이름 */
-export function planCarry(curRows: string[][] | undefined, list: INyStudent[], nameOf?: (s: INyStudent) => string): ICarryPair[] {
-  const { cur, curFormal, picks, claims, viaName } = pairStudents(curRows, list, false);
+/**
+ * 지금 '학생' 시트와 올린 새 명단에서 같은 학생 짝(지금 시트의 한 학생을 둘 이상이 가리키면 뺀다). nameOf: 새 시트에 적힐 이름.
+ * sameYear: 같은 학년도 명단을 다시 올림(임시 → 확정). 학번이 바뀐 학생만 짝으로 둔다
+ */
+export function planCarry(curRows: string[][] | undefined, list: INyStudent[], nameOf?: (s: INyStudent) => string, sameYear: boolean = false): ICarryPair[] {
+  const { cur, curFormal, picks, claims, viaName } = pairStudents(curRows, list, sameYear);
   const out: ICarryPair[] = [];
   list.forEach((s, k) => {
     const i = picks[k];
-    if (i < 0 || claims[i] !== 1) return;
+    if (i < 0 || claims[i] !== 1 || (sameYear && cur[i].id === s.id)) return;
     out.push({
       a: cur[i].id,
       an: cur[i].name,
@@ -95,7 +98,7 @@ export async function loadCarry(graph: Graph, driveId: string, year: number): Pr
 /** 확인 결과 적기: 다시 읽어 그 학생만 고친다(다른 관리자가 함께 확인해도 덮지 않게) */
 export async function decideCarry(graph: Graph, driveId: string, year: number, ids: string[], same: boolean): Promise<ICarryFile | undefined> {
   const f = await loadCarry(graph, driveId, year);
-  if (!f) return undefined;
+  if (!f || !f.pairs.some((p) => ids.indexOf(p.b) >= 0)) return f;
   const next: ICarryFile = {
     ...f,
     pairs: f.pairs.map((p) => {
@@ -146,18 +149,52 @@ export interface ICarryResult {
 
 /**
  * 새 학년도 바꾸기가 끝난 바로 뒤: 짝 목록을 남기고 확인이 필요 없는 학생 사진을 옮긴다.
- * 지난 학년도 사진이 한 장도 없으면(사진을 쓰지 않는 학교) 아무것도 하지 않고 undefined
+ * 지난 학년도 사진이 한 장도 없으면(사진을 쓰지 않는 학교) 아무것도 하지 않고 undefined.
+ * from과 to가 같으면(같은 학년도 명단을 다시 올려 번호가 바뀜) 같은 폴더에 새 학번 이름으로 복사한다.
+ * 앞 파일은 남겨 바꾸기를 되돌려도 사진이 보이고, 지난 학년도 짝 목록(CARRY_FILE)은 건드리지 않는다
  */
 export async function carryPhotos(graph: Graph, driveId: string, from: number, to: number, pairs: ICarryPair[], onStep?: (text: string) => void): Promise<ICarryResult | undefined> {
   const old = mapPhotos(await loadPhotoItems(graph, driveId, from));
   const have = oldPhotoOf(old);
   const mine = pairs.filter((p) => !!have(p));
   if (!mine.length) return undefined;
-  await photoYearFolder(graph, driveId, to);
-  await writeJson(graph, locOf(driveId, to), CARRY_FILE, { v: 1, from, to, at: new Date().toISOString(), pairs: mine } as ICarryFile);
-  const now: IPhotoListItem[] = await loadPhotoItems(graph, driveId, to);
+  if (from !== to) {
+    await photoYearFolder(graph, driveId, to);
+    await writeJson(graph, locOf(driveId, to), CARRY_FILE, { v: 1, from, to, at: new Date().toISOString(), pairs: mine } as ICarryFile);
+  }
+  // 같은 학년도면 이름 없는 '학번.jpg'는 그 번호를 쓰던 다른 학생 사진일 수 있어 새 학번 사진으로 세지 않는다
+  const now: IPhotoListItem[] = (await loadPhotoItems(graph, driveId, to)).filter((x) => from !== to || !photoIdOf(x.name));
   const st = carryState(mine, old, mapPhotos(now), rosterCheckOf(mine.map((p): PhotoStudent => ({ ...refOf(p.b), name: p.bn }))));
   const r = await copyPhotos(graph, driveId, to, st.todo, old, (n) => onStep && onStep(`학생 사진을 새 학번으로 옮기는 중…(${n}/${st.todo.length})`));
   return { ok: r.ok + st.done, failed: r.failed, ask: st.ask.length };
 }
 
+/** 옮길 것: 지난 학년도(같은 학년도면 from = to)와 짝 */
+export interface IPhotoMoves {
+  from: number;
+  to: number;
+  pairs: ICarryPair[];
+}
+
+/**
+ * 바꾸기 결과 화면에 보일 말까지 함께(오류를 던지지 않음).
+ * again: 관리 › 학생 사진에서 이어서 옮길 수 없어(짝 목록이 남지 않았을 수 있음) 이 화면의 '사진 다시 옮기기'로 다시 해야 한다
+ */
+export async function carryWithNote(graph: Graph, driveId: string, m: IPhotoMoves, onStep?: (text: string) => void): Promise<{ done: string[]; warnings: string[]; again: boolean }> {
+  const done: string[] = [];
+  const warnings: string[] = [];
+  let again = false;
+  try {
+    const c = await carryPhotos(graph, driveId, m.from, m.to, m.pairs, onStep);
+    if (c && c.ok) done.push(`재학생 사진 ${c.ok}장을 새 학번으로 옮겼습니다.`);
+    if (c && c.failed) {
+      again = m.from === m.to;
+      warnings.push(`학생 사진 ${c.failed}장을 옮기지 못했습니다. ${again ? "아래 '사진 다시 옮기기'를 눌러 주세요." : "앱을 새로 연 뒤 관리 › 학생 사진에서 '이어서 옮기기'를 눌러 주세요."}`);
+    }
+    if (c && c.ask) warnings.push(`학생 ${c.ask}명은 이름과 학년으로만 찾아 사진을 아직 옮기지 않았습니다. 앱을 새로 연 뒤 관리 › 학생 사진에서 같은 학생인지 확인해 주세요.`);
+  } catch (e) {
+    again = true;
+    warnings.push(`학생 사진을 새 학번으로 옮기지 못했습니다(지난 사진은 그대로 있음). 이 화면을 닫기 전에 아래 '사진 다시 옮기기'를 눌러 주세요(닫았으면 바꾸기 전으로 되돌린 뒤 다시 바꾸면 옮깁니다). ${friendlyError(e)}`);
+  }
+  return { done, warnings, again };
+}
