@@ -21,6 +21,7 @@ import {
 } from './classify';
 import { IInputFile, expandZip, isJunk, isZipLimit, loadJSZip } from './zip';
 import {
+  AND_MORE,
   IWorkbookAnalysis,
   LOG_COLUMNS,
   LOG_TABLE,
@@ -243,14 +244,16 @@ export async function buildPlan(files: File[], roster: IStudent[], onStatus?: (s
       warnings.push(`${f.fromZip ? `${f.fromZip} › ` : ''}${f.path}: 빈 파일(0바이트)이라 뺐습니다.`);
       continue;
     }
-    const byName = classifyPath(f.path, roster);
+    const item = fromClassify(f, roster);
     let whole: string | undefined;
     // 파일 이름에 학생이 드러난 엑셀은 그 학생 한 명의 보고서로 본다
-    if (EXCEL_RE.test(f.name) && byName.reason !== 'id' && byName.reason !== 'name') {
+    if (EXCEL_RE.test(f.name) && item.reason !== 'id' && item.reason !== 'name') {
       onStatus?.(`엑셀 분석 중: ${f.name}`);
       let src: IExcelSource | undefined;
       try {
-        const analysis = await analyzeWorkbook(f.name, f.data, roster);
+        // 파일·폴더 이름에 적힌 한 반(없으면 undefined)
+        const named = item.reason === 'class' && item.grade && item.cls && !AND_MORE.test(f.name) ? { grade: item.grade, cls: item.cls } : undefined;
+        const analysis = await analyzeWorkbook(f.name, f.data, roster, named);
         src = { key: newId(), fileName: f.name, data: f.data, analysis };
       } catch (e) {
         console.warn('엑셀 열기 실패', f.name, e);
@@ -279,7 +282,6 @@ export async function buildPlan(files: File[], roster: IStudent[], onStatus?: (s
         }
       }
     }
-    const item = fromClassify(f, roster);
     // 학번 열을 고르면 이 원본을 반별 파일로 바꿀 수 있게
     if (whole) {
       item.excelKey = whole;

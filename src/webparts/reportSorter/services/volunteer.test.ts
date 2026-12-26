@@ -236,6 +236,18 @@ describe('봉사활동: 학번 붙여넣기', () => {
     const rows = readPaste('연번\t학년\t반\t번호\r\n1\t1\t4\t2\r\n2\t1\t4\t3\r\n', roster);
     expect(rows.map((r) => [r.kind, r.student && r.student.name, r.h])).toEqual([['ok', '고아람', undefined], ['ok', '남다솜', undefined]]);
   });
+  it('이름이 앞에 있는 표의 번호를 봉사 시간으로 읽지 않는다(R6E-1)', () => {
+    const read = (t: string): unknown[] => readPaste(t, roster).map((r) => [r.kind, r.student && r.student.name, r.h]);
+    expect(read('성명\t학년\t반\t번호\n강이루\t1\t4\t1\n고아람\t1\t4\t2')).toEqual([['ok', '강이루', undefined], ['ok', '고아람', undefined]]);
+    expect(readIdLine('강이루 1 4 1')).toEqual({ id: '10401', name: '강이루' });
+    expect(read('이름\t번호\n강이루\t1\n고아람\t2')).toEqual([['ok', '강이루', undefined], ['ok', '고아람', undefined]]);
+    expect(read('연번 이름 번호\n1 강이루 1\n2 고아람 2')).toEqual([['ok', '강이루', undefined], ['ok', '고아람', undefined]]);
+    // 시간 칸이 따로 있으면 그 칸을 읽고, 비었으면 번호를 시간으로 읽지 않는다
+    expect(read('이름\t학년\t반\t번호\t시간\n강이루\t1\t4\t1\t3\n고아람\t1\t4\t2\t')).toEqual([['ok', '강이루', 3], ['ok', '고아람', undefined]]);
+    expect(read('이름\t번호\t봉사 시간\n강이루\t1\t3\n고아람\t2\t')).toEqual([['ok', '강이루', 3], ['ok', '고아람', undefined]]);
+    // 제목이 없으면 예전처럼 끝 숫자는 시간
+    expect(read('강이루 3')).toEqual([['ok', '강이루', 3]]);
+  });
   it('한 줄에 학번이 여럿이어도 읽는다', () => {
     expect(readPaste('10401, 10402, 10403', roster).map((r) => r.student && r.student.name)).toEqual(['강이루', '고아람', '남다솜']);
   });
