@@ -3,7 +3,7 @@ jest.mock('uuid', () => ({ v4: () => `u${Math.random().toString(16).slice(2)}` }
 import { TextDecoder as TD, TextEncoder as TE } from 'util';
 import { loadExcelJS } from './excelSplit';
 import { IClassVol, IVol, blankVol, classView, hoursOf, sigOf, volsOfClass } from './volunteer';
-import { NeisPick, NeisVolError, applyNeis, dupPairs, likeness, mergeDup, neisBook, neisDay, neisGroups, parseNeisVol, planNeis, readNeisVol } from './volunteerNeis';
+import { NeisPick, NeisVolError, applyNeis, dupPairs, likeness, mergeDup, neisBook, neisDay, neisGroups, parseNeisVol, planNeis, readNeisVol, renumber } from './volunteerNeis';
 import { loadJSZip } from './zip';
 import { neisSheet, NeisSample } from './volunteerNeis.testkit';
 
@@ -609,5 +609,89 @@ describe('3회차 점검에서 고친 것', () => {
     expect(two.acts.map((a) => [a.kind, a.students.map((s) => s.id)])).toEqual([['학교', ['10402']], ['개인', ['10401']]]);
     const S = { ...O, own: undefined, id: 's1' };
     expect(classView(S, '1-4', roster, run(b.rows, [S], empty(), 'same').cv.put).changed[0].diff.map((d) => d.label)).toEqual(['학교/개인 구분']);
+  });
+});
+
+describe('4회차 점검에서 고친 것', () => {
+  const st = (n1: number): IVol['students'][0] => ({ id: `1040${n1}`, name: NAMES[n1 - 1] });
+  const line = (who: number, name: string, h: number = 4, place: string = SCHOOL, what: string = '헌혈'): NeisSample => [who, name, '2026.09.08.', '', '', what, place, h];
+  const again = (cv: IClassVol, lines: NeisSample[], list: typeof roster): { cv: IClassVol; gone: number } => {
+    const b = neisBook(parseNeisVol(neisSheet(lines))!, '1-4', 2026, list);
+    const base = renumber(cv, b.rows, list);
+    const ids: { [k: string]: string } = {};
+    b.rows.forEach((r) => (ids[r.key] = `r${++n}`));
+    const plan = planNeis(b.rows, base.acts, base, {}, b.spans, list);
+    return { cv: applyNeis(cv, { school: [], rows: b.rows, spans: b.spans, roster: list, picks: {}, skip: {}, ids, cls: '1-4', by, now: NOW }).cv, gone: plan.gone.length };
+  };
+
+  it('번호가 바뀐 학생은 새 번호로 옮긴다(서로 바뀐 것도). 두 번 들어가지 않고 지우라고 하지 않는다', () => {
+    const first = run(bookOf([line(1, '한가온'), line(5, '한마루'), line(6, '한바다')]).rows, [], empty()).cv;
+    // 한마루가 나가고 한바다가 5번이 됨
+    const left = roster.filter((r) => r.name !== '한마루').map((r) => (r.name === '한바다' ? { ...r, id: '10405' } : r));
+    const a = again(run(bookOf([line(1, '한가온'), line(6, '한바다')]).rows, [], empty()).cv, [line(1, '한가온'), line(5, '한바다')], left);
+    expect(a.gone).toBe(0);
+    expect(a.cv.acts.map((x) => x.students.map((s) => s.id))).toEqual([['10401', '10405']]);
+    expect(classView(a.cv.acts[0], '1-4', left, a.cv.put)).toMatchObject({ state: 'done', removed: [], gone: [] });
+    // 5번과 6번이 서로 바뀜
+    const swap = roster.map((r) => (r.name === '한바다' ? { ...r, id: '10405' } : r.name === '한마루' ? { ...r, id: '10406' } : r));
+    const b = again(first, [line(1, '한가온'), line(5, '한바다'), line(6, '한마루')], swap);
+    expect(b.cv.acts).toHaveLength(1);
+    expect(b.cv.acts[0].students.map((s) => [s.id, s.name])).toEqual([['10401', '한가온'], ['10405', '한바다'], ['10406', '한마루']]);
+    expect(classView(b.cv.acts[0], '1-4', swap, b.cv.put)).toMatchObject({ state: 'done', removed: [] });
+  });
+
+  it('이름이 같은 다른 학생의 기록이나 옮길 번호에 남아 있는 학생은 건드리지 않는다', () => {
+    const two = roster.concat([{ id: '10407', name: '한나래' }]);
+    const cv = run(bookOf([line(2, '한나래')]).rows, [], empty()).cv;
+    const rows = neisBook(parseNeisVol(neisSheet([line(7, '한나래')]))!, '1-4', 2026, two).rows;
+    expect(renumber(cv, rows, two)).toBe(cv);
+    // 5번 한마루는 전출했지만 활동에 남아 있음
+    const first = run(bookOf([line(5, '한마루'), line(6, '한바다')]).rows, [], empty()).cv;
+    const left = roster.filter((r) => r.name !== '한마루').map((r) => (r.name === '한바다' ? { ...r, id: '10405' } : r));
+    expect(renumber(first, neisBook(parseNeisVol(neisSheet([line(5, '한바다')]))!, '1-4', 2026, left).rows, left)).toBe(first);
+  });
+
+  it("전출해 명단에서 빠진 학생은 '이번 엑셀에 없는 봉사'로 세지 않는다", () => {
+    const cv = run(bookOf([line(1, '한가온'), line(2, '한나래')]).rows, [], empty()).cv;
+    const left = roster.filter((r) => r.name !== '한나래');
+    const b = neisBook(parseNeisVol(neisSheet([line(1, '한가온'), line(2, '한나래')]))!, '1-4', 2026, left);
+    expect(b.away).toHaveLength(1);
+    expect(planNeis(b.rows, cv.acts, cv, {}, b.spans, left).gone).toEqual([]);
+    expect(planNeis(b.rows, cv.acts, cv, {}, b.spans).gone).toHaveLength(1);
+  });
+
+  it('같은 날 두 번 받아 함께 압축한 엑셀은 나중에 받은 것을 쓴다', async () => {
+    const xl = async (h: number): Promise<ArrayBuffer> => {
+      const wb = new (await loadExcelJS()).Workbook();
+      const ws = wb.addWorksheet('sheet1');
+      neisSheet([line(1, '한가온', h)]).forEach((r, i) => r.forEach((c, k) => c && (ws.getCell(i + 1, k + 1).value = /^\d+$/.test(c) ? Number(c) : c)));
+      return (await wb.xlsx.writeBuffer()) as unknown as ArrayBuffer;
+    };
+    const zip = new (await loadJSZip())();
+    zip.file('누가기록 (1).xlsx', await xl(3), { date: new Date('2026-12-27T03:00:00Z') });
+    zip.file('누가기록.xlsx', await xl(4), { date: new Date('2026-12-27T01:00:00Z') });
+    const b = neisBook(await readNeisVol([{ name: 'a.zip', data: (await zip.generateAsync({ type: 'arraybuffer' })) as ArrayBuffer, at: 1 }]), '1-4', 2026, roster);
+    expect(b.rows.map((r) => r.h)).toEqual([3]);
+    expect(b.old).toEqual(['누가기록.xlsx']);
+  });
+
+  it("담당이 확정하기 전에 '같은 봉사'로 정했어도, 확정한 학교/개인 구분이 나이스와 다르면 알린다", () => {
+    const S = vol({ id: 's1', name: '책 나눔', what: '', from: '', to: '', hours: undefined, fixedAt: undefined, students: [st(1)] });
+    const { cv } = run(bookOf([line(1, '한가온', 4, '(개인)새솔도서관', '책 나눔')]).rows, [S], empty(), 'same');
+    const done = { ...S, what: '책 나눔', from: '2026-09-08', to: '2026-09-08', hours: 4, fixedAt: NOW, place: '(학교)새솔도서관' };
+    expect(classView(done, '1-4', roster, cv.put).changed[0].diff.map((d) => d.label)).toEqual(['학교/개인 구분']);
+  });
+
+  it('활동 이름에 학생 이름이 들어 있다고 비슷한 봉사로 묻지 않는다', () => {
+    const O = vol({ id: 'o1', own: '1-4', name: '한가온 개인 봉사', what: '도서관 책 정리', from: '2026-09-01', to: '2026-09-30', hours: 2, students: [st(1)] });
+    expect(planNeis(bookOf([line(1, '한가온')]).rows, [O], empty({ acts: [O] })).asks).toEqual([]);
+  });
+
+  it('학교 활동이 많아도 오래 걸리지 않는다', () => {
+    const many = Array.from({ length: 150 }, (_x, j) => vol({ id: `s${j}`, name: `교내 환경 정화 활동 ${j}`, what: `환경 정화 ${j}`, from: `2026-0${3 + (j % 6)}-15`, to: '', hours: 2, students: roster.concat(Array.from({ length: 230 }, (_y, q) => ({ id: `2${String(100 + (q % 9)).slice(1)}${String(101 + (q % 30)).slice(1)}`, name: '두둘' }))) }));
+    const rows = bookOf(Array.from({ length: 60 }, (_x, k) => line((k % 6) + 1, NAMES[k % 6], 1 + (k % 4), SCHOOL, `교내 환경 정화 ${k}`))).rows;
+    const t = Date.now();
+    planNeis(rows, many, empty(), {}, SPANS, roster);
+    expect(Date.now() - t).toBeLessThan(3000);
   });
 });

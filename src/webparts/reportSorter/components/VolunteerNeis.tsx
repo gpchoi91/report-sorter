@@ -4,10 +4,11 @@ import styles from './ReportSorter.module.scss';
 import { friendlyError } from '../services/graph';
 import { audit } from '../services/audit';
 import { IClassVol, IVol, IVolStudent, classView, clsLabel, endOf, neisDate, newVolId, numOf, okMap, spanText, volsOfClass } from '../services/volunteer';
-import { IDupPair, INeisAsk, INeisBook, INeisDone, INeisPicks, NEIS_VOL_PATH, NeisMovedError, NeisPick, NeisVolError, applyNeis, dupPairs, mergeDup, neisBook, neisGroups, planNeis, readNeisVol } from '../services/volunteerNeis';
+import { IDupPair, INeisAsk, INeisBook, INeisDone, INeisPicks, NEIS_VOL_PATH, NeisMovedError, NeisPick, NeisVolError, applyNeis, dupPairs, mergeDup, neisBook, neisGroups, planNeis, readNeisVol, renumber } from '../services/volunteerNeis';
 import { useLeaveGuard } from './useLeaveGuard';
 import { IVolCtx } from './useVolunteer';
 import { DropZone } from './AccountShared';
+import { useConfirm } from './Confirm';
 
 const whoText = (l: { id: string; name: string }[], max: number = 40): string => l.slice(0, max).map((s) => `${numOf(s.id)}번 ${s.name}`).join(', ') + (l.length > max ? ` 외 ${l.length - max}명` : '');
 const ownerText = (v: IVol): string => (v.own ? '우리 반 활동' : `${v.by.name || '담당'} 선생님이 올림`);
@@ -79,6 +80,7 @@ export function VolunteerNeis(p: IProps): React.ReactElement {
   const [err, setErr] = React.useState<string | undefined>();
   const ids = React.useRef<{ [key: string]: string }>({});
   const title = React.useRef<HTMLHeadingElement>(null);
+  const [ask, askEl] = useConfirm();
   const alive = React.useRef(true);
   React.useEffect(() => {
     alive.current = true;
@@ -86,9 +88,11 @@ export function VolunteerNeis(p: IProps): React.ReactElement {
       alive.current = false;
     };
   }, []);
-  // 읽은 뒤에는 엑셀 넣는 칸이 없어지니, 읽은 내용의 제목으로 옮겨 간다
+  // 읽거나 비운 뒤에는 누르던 칸이 없어지니, 새로 나온 내용의 제목으로 옮겨 간다
+  const opened = React.useRef(false);
   React.useEffect(() => {
-    if (book && title.current) title.current.focus();
+    if (opened.current && title.current) title.current.focus();
+    opened.current = true;
   }, [book]);
   const onBusy = p.onBusy;
   React.useEffect(() => {
@@ -96,7 +100,6 @@ export function VolunteerNeis(p: IProps): React.ReactElement {
     onBusy(true);
     return () => onBusy(false);
   }, [busy]);
-  useLeaveGuard(busy ? 'busy' : book ? 'dirty' : undefined, 'volNeis', '나이스 엑셀에서 읽은 내용을 아직 저장하지 않았습니다. 저장하지 않고 나갈까요?');
 
   const read = async (files: File[]): Promise<void> => {
     setErr(undefined);
@@ -117,9 +120,11 @@ export function VolunteerNeis(p: IProps): React.ReactElement {
     }
   };
 
-  const vols = React.useMemo(() => p.school.concat(p.cv.acts), [p.school, p.cv]);
+  // 번호가 바뀐 학생은 새 번호로 놓고 견준다(저장할 때도 같게)
+  const cv = React.useMemo(() => (book ? renumber(p.cv, book.b.rows, roster) : p.cv), [book, p.cv, roster]);
+  const vols = React.useMemo(() => p.school.concat(cv.acts), [p.school, cv]);
   const by = { name: v.me.name, email: v.me.emails[0] || '' };
-  const plan = React.useMemo(() => (book ? planNeis(book.b.rows, vols, p.cv, picks, book.b.spans) : undefined), [book, vols, p.cv, picks]);
+  const plan = React.useMemo(() => (book ? planNeis(book.b.rows, vols, cv, picks, book.b.spans, roster) : undefined), [book, vols, cv, picks, roster]);
   const groups = plan ? neisGroups(plan.fresh) : [];
   const left = plan ? plan.left : 0;
   const adding = groups.filter((g) => !skip[g.key]);
@@ -128,7 +133,7 @@ export function VolunteerNeis(p: IProps): React.ReactElement {
     // 새 활동 번호는 한 번만 정한다(응답이 끊겨 다시 눌러도 두 번 들어가지 않게)
     const base = Date.now();
     neisGroups(book!.b.rows).forEach((g, i) => (ids.current[g.key] = ids.current[g.key] || newVolId(new Date(base + i))));
-    return applyNeis(c, { school, rows: book!.b.rows, spans: book!.b.spans, picks, skip, ids: ids.current, cls, by, now });
+    return applyNeis(c, { school, rows: book!.b.rows, spans: book!.b.spans, roster, picks, skip, ids: ids.current, cls, by, now });
   };
   /** 저장하면 바뀌는 것이 있는지: 미리 한 번 얹어 본다 */
   const changes = React.useMemo((): boolean => {
@@ -139,6 +144,14 @@ export function VolunteerNeis(p: IProps): React.ReactElement {
       return true; // 누르면 다시 읽어 까닭을 말한다
     }
   }, [book, plan, skip]);
+  // 저장할 것이 없으면(모두 이미 있음 등) 그냥 나가게 한다
+  useLeaveGuard(busy ? 'busy' : left || changes ? 'dirty' : undefined, 'volNeis', '나이스 엑셀에서 읽은 내용을 아직 저장하지 않았습니다. 저장하지 않고 나갈까요?');
+  const clear = async (): Promise<void> => {
+    const chosen = Object.keys(picks).some((k) => !!picks[k]) || Object.keys(skip).some((k) => skip[k]);
+    if (chosen && !(await ask('엑셀에서 읽은 것과 고른 것을 비우고 다른 엑셀을 넣습니다. 아직 저장한 것은 없습니다.', '비우기', { safe: true }))) return;
+    setBook(undefined);
+    setErr(undefined);
+  };
   const foot = !book
     ? ''
     : left
@@ -182,6 +195,8 @@ export function VolunteerNeis(p: IProps): React.ReactElement {
       });
     } catch (e) {
       if (e instanceof NeisMovedError) {
+        // 새 활동 번호도 새로 정한다(먼저 들어간 것이 있으면 새로 읽은 기록에서 알아본다)
+        ids.current = {};
         // 새로 읽은 기록으로 다시 견줘, 새로 생긴 물음이 바로 보이게 한다
         try {
           const [school, cv] = await Promise.all([v.store.school(), v.store.cls(cls)]);
@@ -209,9 +224,12 @@ export function VolunteerNeis(p: IProps): React.ReactElement {
 
   return (
     <div className={styles.volForm}>
+      {askEl}
       {!book && (
         <div className={styles.section}>
-          <h4 className={styles.volStep}>나이스 봉사활동 엑셀 넣기</h4>
+          <h4 className={styles.volStep} ref={title} tabIndex={-1} style={{ outline: 'none' }}>
+            나이스 봉사활동 엑셀 넣기
+          </h4>
           <p className={styles.neisPath}>
             나이스에서 이 순서로 눌러 받으세요.
             <br />
@@ -251,17 +269,14 @@ export function VolunteerNeis(p: IProps): React.ReactElement {
               type="button"
               className={styles.linkBtn}
               disabled={busy}
-              onClick={() => {
-                setBook(undefined);
-                setErr(undefined);
-              }}
+              onClick={clear}
             >
               다른 엑셀 넣기
             </button>
           </div>
           <div className={styles.volStats}>
             <div>
-              <b>{book.b.rows.length}건</b>엑셀에서 읽음
+              <b>{book.b.rows.length + book.b.away.reduce((a, x) => a + x.count, 0)}건</b>엑셀에서 읽음
             </div>
             <div>
               <b>{adding.length}개</b>새로 넣을 활동
@@ -331,7 +346,7 @@ export function VolunteerNeis(p: IProps): React.ReactElement {
                         </button>
                       ))}
                     </div>
-                    <span className={styles.muted}>{picks[a.key] === 'same' ? same(a) : picks[a.key] === 'new' ? '따로 새 활동으로 넣습니다.' : '하나를 골라 주세요.'}</span>
+                    <span className={styles.muted}>{picks[a.key] === 'same' ? same(a) : picks[a.key] === 'new' ? (skip[a.row.key] ? '아래 표에서 체크를 꺼 두어 넣지 않습니다.' : '따로 새 활동으로 넣습니다.') : '하나를 골라 주세요.'}</span>
                   </div>
                 </div>
               ))}
@@ -419,12 +434,17 @@ function Hours({ list }: { list: IVolStudent[] }): React.ReactElement {
 }
 
 /** 활동별 목록 맨 위: 담당 선생님 활동과 우리 반 활동에 같은 학생이 같은 날짜로 들어 있을 때 */
-export function VolunteerDups({ v, cls, roster, vols, cv, askFirst, onChange }: { v: IVolCtx; cls: string; roster: { id: string; name: string; formalName?: string }[]; vols: IVol[]; cv: IClassVol; askFirst?: () => Promise<boolean>; onChange: (r: { cv: IClassVol; school: IVol[] }) => void }): React.ReactElement | null {
+export function VolunteerDups({ v, cls, roster, vols, cv, askFirst, onChange }: { v: IVolCtx; cls: string; roster: { id: string; name: string; formalName?: string }[]; vols: IVol[]; cv: IClassVol; askFirst?: () => Promise<boolean>; /** merged: ‘하나로 합치기’를 눌렀음(펼친 카드의 활동이 바뀌거나 없어졌을 수 있다) */ onChange: (r: { cv: IClassVol; school: IVol[] }, merged: boolean) => void }): React.ReactElement | null {
   const list = React.useMemo(() => dupPairs(vols, cv, roster), [vols, cv, roster]);
   const [busy, setBusy] = React.useState(false);
   const [err, setErr] = React.useState<string | undefined>();
   useLeaveGuard(busy, 'volActs');
-  if (!list.length) return null;
+  if (!list.length)
+    return err ? (
+      <MessageBar messageBarType={MessageBarType.warning} isMultiline onDismiss={() => setErr(undefined)}>
+        {err}
+      </MessageBar>
+    ) : null;
   const settle = async (d: IDupPair, same: boolean): Promise<void> => {
     // 펼친 카드에 적던 내용이 있으면 먼저 묻는다(합치면 그 카드가 없어질 수 있다)
     if (same && askFirst && !(await askFirst())) return;
@@ -446,8 +466,8 @@ export function VolunteerDups({ v, cls, roster, vols, cv, askFirst, onChange }: 
       });
       if (done) audit('volunteer', same ? '겹친 봉사활동 합침' : '겹친 봉사활동 아님', d.list.length, `${d.drop.name} (${cls})`);
       if (done) v.store.refreshBook(cls, v.data.homerooms, next);
-      onChange({ cv: next, school });
-      if (!done) setErr('그사이 기록이 바뀌어 합치지 않았습니다. 아래에 남아 있으면 다시 봐 주세요.');
+      onChange({ cv: next, school }, same);
+      if (!done) setErr('그사이 기록이 바뀌어 합치지 않았습니다. 겹친 봉사가 남아 있으면 다시 봐 주세요.');
     } catch (e) {
       setErr(`저장하지 못했습니다. ${friendlyError(e)}`);
     } finally {
@@ -473,7 +493,7 @@ export function VolunteerDups({ v, cls, roster, vols, cv, askFirst, onChange }: 
               다른 봉사예요
             </button>
             <span className={styles.muted}>
-              합치면 왼쪽 것만 남기고, 오른쪽 활동에서 이 학생을 뺍니다.{(d.drop.certs || []).length > 0 && ' 오른쪽에 올린 확인서 파일은 반 폴더에 그대로 있습니다.'}
+              합치면 ‘남길 것’에만 남기고, 다른 활동에서 이 학생을 뺍니다.{(d.drop.certs || []).length > 0 && ' 그 활동에 올린 확인서 파일은 반 폴더에 그대로 있습니다.'}
             </span>
           </div>
         </div>

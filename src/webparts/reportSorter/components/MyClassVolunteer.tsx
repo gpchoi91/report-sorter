@@ -44,7 +44,7 @@ import { IVolDone, VolDoneBar, VolunteerForm } from './VolunteerForm';
 import { VolunteerDups, VolunteerNeis } from './VolunteerNeis';
 import { ExternalLink } from './ExternalLink';
 import { copyText, useConfirm } from './Confirm';
-import { askStay, useLeaveGuard } from './useLeaveGuard';
+import { askStay, stayWhy, useLeaveGuard } from './useLeaveGuard';
 import { SealBox, useSeal } from './Seal';
 import { mySealFor } from '../services/sealStore';
 import { attendOpen } from '../services/attend';
@@ -76,6 +76,8 @@ export function MyClassVolunteer({ ctx }: { ctx: IMyClassCtx }): React.ReactElem
   const [form, setForm] = React.useState<'add' | 'neis' | 'single' | 'register' | undefined>();
   /** 나이스 엑셀을 넣은 결과 */
   const [said, setSaid] = React.useState<string | undefined>();
+  /** 활동 목록을 새로 여는 차례(합친 뒤 펼친 카드를 접는다) */
+  const [turn, setTurn] = React.useState(0);
   const [hold, setHold] = React.useState(false);
   const [done, setDone] = React.useState<IVolDone | undefined>();
   const [stay, stayEl] = useConfirm();
@@ -100,6 +102,11 @@ export function MyClassVolunteer({ ctx }: { ctx: IMyClassCtx }): React.ReactElem
   const roster = React.useMemo(() => ctx.students.map((s) => ({ id: s.id, name: s.name, formalName: s.formalName })).sort((a, b) => (a.id < b.id ? -1 : 1)), [ctx.students]);
   // 우리 반 활동에서 고를 학생: 학적변동(전입·전출)까지 본 우리 반 명단
   const people = React.useMemo((): IStudent[] => roster.map((s) => ({ grade: ctx.hr.grade, cls: ctx.hr.cls, num: numOf(s.id), name: s.name, formalName: s.formalName }) as IStudent), [roster, ctx.hr]);
+  /** 결과 줄은 마지막에 한 일 하나만(앞의 것이 남아 틀린 말이 되지 않게) */
+  const tell = (r: IVolDone | undefined): void => {
+    setSaid(undefined);
+    setDone(r);
+  };
   const reload = (): void => setN((x) => x + 1);
   /** 방금 저장한 활동을 화면에 얹는다(바로 다시 읽으면 옛 값이 나올 수 있음) */
   const keep = (x: IVol): void => setCv((c) => c && { ...c, acts: c.acts.filter((y) => y.id !== x.id).concat([x]) });
@@ -141,7 +148,7 @@ export function MyClassVolunteer({ ctx }: { ctx: IMyClassCtx }): React.ReactElem
               school={school}
               cv={cv}
               onCancel={go(() => setForm(undefined))}
-              beforeSave={() => askStay(stay, 'new')}
+              beforeSave={async () => !stayWhy('new') || stay('직접 적던 활동이 있습니다. 엑셀을 저장하면 적던 내용은 사라집니다. 엑셀만 저장할까요?', '엑셀만 저장', { cancelText: '계속 적기', safe: true })}
               onBusy={setHold}
               onFresh={(r) => {
                 setSchool(r.school);
@@ -157,12 +164,13 @@ export function MyClassVolunteer({ ctx }: { ctx: IMyClassCtx }): React.ReactElem
               }}
             />
           }
+          beforeSave={async () => !stayWhy('volNeis') || stay('읽어 둔 나이스 엑셀이 있습니다. 적은 활동을 저장하면 엑셀에서 읽은 내용은 사라집니다. 적은 활동만 저장할까요?', '적은 활동만 저장', { cancelText: '머무르기', safe: true })}
           onCancel={async () => {
             // 이 화면에 적던 것은 이미 물었으니, 읽어 둔 엑셀이 있을 때만 묻는다
             if (await askStay(stay, 'volNeis')) setForm(undefined);
           }}
           onDone={(r) => {
-            setDone(r);
+            tell(r);
             setForm(undefined);
             setWay('act');
             setOnly(undefined);
@@ -208,25 +216,28 @@ export function MyClassVolunteer({ ctx }: { ctx: IMyClassCtx }): React.ReactElem
         vols={vols}
         cv={cv}
         askFirst={() => askStay(stay)}
-        onChange={(r) => {
+        onChange={(r, merged) => {
           setSchool(r.school);
           setCv(r.cv);
+          setSaid(undefined);
+          // 합친 활동의 카드에 옛 내용이 남지 않게 펼친 카드를 접는다
+          if (merged) setTurn((x) => x + 1);
         }}
       />
       {way === 'act' ? (
         <>
           <div className={styles.volHead}>
-            <button type="button" className={styles.volGo} onClick={go(() => { setDone(undefined); setSaid(undefined); setForm('add'); })}>
+            <button type="button" className={styles.volGo} onClick={go(() => { tell(undefined); setForm('add'); })}>
               ＋ 우리 반 활동 추가
             </button>
             <span className={styles.muted}>우리 반만 하는 봉사활동을 담임 선생님이 직접 올립니다. 나이스에서 받은 엑셀로 한 번에 채울 수도 있습니다.</span>
           </div>
-          <Acts p={p} only={only} orphans={orphans} onDone={setDone} />
+          <Acts key={turn} p={p} only={only} orphans={orphans} onDone={tell} />
         </>
       ) : (
         <>
           <div className={styles.volHead}>
-            <button type="button" className={styles.folderBtn} onClick={() => { setDone(undefined); setForm('single'); }}>
+            <button type="button" className={styles.folderBtn} onClick={() => { tell(undefined); setForm('single'); }}>
               ＋ 학생 한 명 봉사 적기
             </button>
             <span className={styles.muted}>밖에서 따로 한 개인 봉사, 나이스에만 넣은 봉사</span>
@@ -243,12 +254,12 @@ export function MyClassVolunteer({ ctx }: { ctx: IMyClassCtx }): React.ReactElem
           p={p}
           onClose={() => setForm(undefined)}
           onDone={(r) => {
-            setDone(r);
+            tell(r);
             setForm(undefined);
           }}
         />
       )}
-      {form === 'register' && <RegisterSheet p={p} ctx={ctx} teacher={shortName(ctx.hr.teacherName)} onClose={() => setForm(undefined)} onSingle={() => setForm('single')} onNeis={go(() => { setDone(undefined); setSaid(undefined); setForm('neis'); })} />}
+      {form === 'register' && <RegisterSheet p={p} ctx={ctx} teacher={shortName(ctx.hr.teacherName)} onClose={() => setForm(undefined)} onSingle={() => { tell(undefined); setForm('single'); }} onNeis={go(() => { tell(undefined); setForm('neis'); })} />}
     </>
   );
 }

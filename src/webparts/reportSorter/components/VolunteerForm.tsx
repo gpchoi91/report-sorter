@@ -105,6 +105,8 @@ interface IProps {
   hold?: boolean;
   /** 처음부터 그 화면으로 */
   neisFirst?: boolean;
+  /** 저장하면 함께 사라질 것(읽어 둔 엑셀)이 있으면 먼저 묻는다. 저장해도 되면 true */
+  beforeSave?: () => Promise<boolean>;
   /** 저장·알리기가 시작되고 끝날 때(부른 화면이 다른 단추를 끈다) */
   onBusy?: (on: boolean) => void;
   onDone: (r: IVolDone) => void;
@@ -247,6 +249,7 @@ export function VolunteerForm(p: IProps): React.ReactElement {
     const stop = saveBlock(draft);
     if (stop) return setErr(stop);
     if (o.fix && left) return setErr(`확인할 학생 ${left}명을 먼저 정해 주세요.`);
+    if (p.beforeSave && !(await p.beforeSave())) return;
     // 앞 확인서에서 정하지 않은 학생에 이번 것을 더한다('모두 확인했습니다'를 눌러야 없어짐)
     const names = uniq((draft.look || []).concat(!cert ? [] : cert.matches.filter((m, i) => m.kind === 'ask' && cert.picks[i] === undefined).map((m) => `${m.p.g || '?'}-${m.p.cls || '?'} ${m.p.num || '?'}번 ${m.p.name || '(이름 못 읽음)'}${okHours(m.p.h) ? ` ${m.p.h}시간` : ''}`)));
     const vol = tidyHours({ ...draft, look: names.length ? names : undefined, name: draft.name.trim(), place: draft.place.trim(), what: draft.what.trim() });

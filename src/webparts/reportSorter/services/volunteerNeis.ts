@@ -198,14 +198,15 @@ export async function readNeisVol(files: { name: string; data: ArrayBuffer; at?:
       continue;
     }
     // 압축해서 넣은 것도 받는다
-    let inner: { name: string; data: ArrayBuffer }[];
+    let inner: { name: string; data: ArrayBuffer; at?: number }[];
     try {
       inner = (await expandZip(one.name, one.data)).filter((x) => /\.xls[xm]?$/i.test(x.name));
     } catch {
       throw new NeisVolError(`‘${one.name}’ 압축 파일을 열지 못했습니다. 압축을 풀어 엑셀을 넣어 주세요.`);
     }
     if (!inner.length) throw new NeisVolError(`‘${one.name}’ 압축 파일 안에 엑셀이 없습니다.`);
-    inner.forEach((x) => books.push({ name: x.name, data: x.data, at: one.at }));
+    // 같은 날 두 번 받아 함께 압축한 엑셀도 나중 것을 알아보게, 압축 안에 적힌 시각을 쓴다
+    inner.forEach((x) => books.push({ name: x.name, data: x.data, at: x.at || one.at }));
   }
   for (const one of books) {
     if (/\.xls$/i.test(one.name)) throw new NeisVolError(`‘${one.name}’은 예전 엑셀 형식(.xls)입니다. 엑셀에서 열어 .xlsx로 저장한 뒤 다시 넣어 주세요.`);
@@ -364,6 +365,9 @@ const SHORT = 7;
  * 날짜가 같으면 2 이상, 날짜가 겹치거나 아직 없고 내용이 비슷하면 1 이상 2 미만, 아니면 0
  */
 function nearness(v: IVol, r: { from: string; to: string; what: string; name?: string }): number {
+  const alike = !v.from || !r.from || (v.from <= r.to && endOf(v) >= r.from);
+  // 날짜가 겹치지 않으면 글을 견줄 것도 없다(학교 활동이 많아도 빠르게)
+  if (!alike && v.from !== r.from) return 0;
   const like = Math.max(likeness(v.name, r.what), likeness(v.what, r.what), r.name ? likeness(v.name, r.name) : 0, r.name ? likeness(v.what, r.name) : 0);
   const some = like >= LIKE ? 1 + like * 0.9 : 0;
   if (!v.from || !r.from) return some;
@@ -372,7 +376,7 @@ function nearness(v: IVol, r: { from: string; to: string; what: string; name?: s
     // 9. 8.과 9. 8. ~ 9. 9.처럼 짧은 활동은 끝난 날만 다르게 적었을 수 있다
     if (days(v.from, endOf(v)) <= SHORT && days(r.from, r.to) <= SHORT) return 1.9 + like * 0.05;
   }
-  return v.from <= r.to && endOf(v) >= r.from ? some : 0;
+  return alike ? some : 0;
 }
 
 export type NeisPick = 'same' | 'new';
@@ -418,16 +422,58 @@ const realMark = (cv: IClassVol, vol: string, s: { id: string; name: string }): 
   const m = (cv.put[vol] || {})[s.id];
   return m && (!m.n || cleanName(m.n) === cleanName(s.name)) ? m : undefined;
 };
-const inVol = (v: IVol, r: INeisRow): IVolStudent | undefined => v.students.filter((s) => sameVolStudent(s, r))[0];
 /** 날짜·시간·내용·장소·구분이 모두 같음(띄어쓰기·문장부호는 보지 않음) */
 const sameAll = (v: IVol, s: IVolStudent, r: INeisRow): boolean =>
   v.from === r.from && endOf(v) === r.to && hoursOf(v, s) === r.h && v.kind === r.kind && sameText(v.what) === sameText(r.what) && sameText(v.place) === sameText(r.place);
 
 /**
+ * 전에 엑셀로 넣은 뒤 번호가 바뀐 학생: 우리 반 활동의 학번과 표시를 새 번호로 옮긴다(옛 번호 것과 새 번호 것이 따로 남지 않게).
+ * 같은 줄(지문)이 새 번호로 이번 엑셀에 있고, 옛 번호에 그 이름의 학생이 이제 없을 때만
+ */
+export function renumber(cv: IClassVol, rows: INeisRow[], roster: IRosterName[]): IClassVol {
+  let out = cv;
+  cv.acts.forEach((act) => {
+    const put = cv.put[act.id] || {};
+    let to: { [old: string]: string } = {};
+    act.students.forEach((s) => {
+      const m = realMark(cv, act.id, s);
+      if (!m || !m.x || roster.some((r) => sameVolStudent(s, r))) return;
+      const row = rows.filter((r) => r.id !== s.id && lineHash(r) === m.x && sameStudentName({ name: r.name, formalName: r.formalName }, s.name))[0];
+      if (row) to[s.id] = row.id;
+    });
+    // 옮길 번호에 다른 학생이 남아 있으면 그 학생은 그대로 둔다
+    for (;;) {
+      const olds = Object.keys(to);
+      const stuck = olds.filter((k) => act.students.some((s) => s.id === to[k] && !to[s.id]) || olds.some((q) => q < k && to[q] === to[k]) || (!!put[to[k]] && !to[to[k]]));
+      if (!stuck.length) break;
+      to = olds.filter((k) => stuck.indexOf(k) < 0).reduce((a: typeof to, k) => ({ ...a, [k]: to[k] }), {});
+    }
+    if (!Object.keys(to).length) return;
+    const now: typeof put = {};
+    Object.keys(put).forEach((k) => (now[to[k] || k] = put[k]));
+    const students = addStudents([], act.students.map((s) => (to[s.id] ? { ...s, id: to[s.id] } : s)));
+    out = { ...out, acts: out.acts.map((x) => (x.id === act.id ? { ...x, students } : x)), put: { ...out.put, [act.id]: now } };
+  });
+  return out;
+}
+
+/**
  * 엑셀 줄마다 앱에 이미 있는지 본다. vols = 우리 반이 보는 활동(학교 활동 + 우리 반 활동).
+ * roster를 주면 지금 명단에 없는 학생(전출)은 '이번 엑셀에 없음'으로 세지 않는다.
  * 앱의 기록 하나(활동·학생)에는 엑셀 한 줄만 맞춘다. '다른 봉사'로 정한 짝은 빼고 다시 맞춰, 그다음으로 비슷한 기록이 있으면 이어서 묻는다
  */
-export function planNeis(rows: INeisRow[], vols: IVol[], cv: IClassVol, picks: INeisPicks = {}, spans: INeisBook['spans'] = []): INeisPlan {
+export function planNeis(rows: INeisRow[], vols: IVol[], cv: IClassVol, picks: INeisPicks = {}, spans: INeisBook['spans'] = [], roster?: IRosterName[]): INeisPlan {
+  // 엑셀에 있는 학생이 든 활동만 추려 둔다(학교 활동마다 모든 학생을 줄마다 다시 훑지 않게)
+  const ids: { [id: string]: boolean } = {};
+  rows.forEach((r) => (ids[r.id] = true));
+  const seats = new Map<IVol, { [id: string]: IVolStudent[] }>();
+  vols.forEach((v) => {
+    const at: { [id: string]: IVolStudent[] } = {};
+    v.students.forEach((s) => ids[s.id] && (at[s.id] = (at[s.id] || []).concat([s])));
+    if (Object.keys(at).length) seats.set(v, at);
+  });
+  const near = vols.filter((v) => seats.has(v));
+  const inVol = (v: IVol, r: INeisRow): IVolStudent | undefined => ((seats.get(v) || {})[r.id] || []).filter((s) => sameVolStudent(s, r))[0];
   const plan: INeisPlan = { same: [], asks: [], left: 0, fresh: [], hits: [], gone: [] };
   const taken: { [k: string]: boolean } = {};
   const settled: boolean[] = rows.map(() => false);
@@ -447,23 +493,31 @@ export function planNeis(rows: INeisRow[], vols: IVol[], cv: IClassVol, picks: I
     g.students.push(s);
   };
   // 똑같은 것 먼저, 그다음 전에 '같은 봉사'로 정해 둔 줄
-  const seen = (v: IVol, r: INeisRow): boolean => (markOf(v, r) || {}).x === lineHash(r);
+  const hash = new Map<INeisRow, string>();
+  rows.forEach((r) => hash.set(r, lineHash(r)));
+  const seen = (v: IVol, r: INeisRow): boolean => {
+    const m = markOf(v, r);
+    return !!m && !!m.x && m.x === hash.get(r);
+  };
   [(v: IVol, r: INeisRow) => seen(v, r) && sameAll(v, inVol(v, r)!, r), (v: IVol, r: INeisRow) => sameAll(v, inVol(v, r)!, r), seen].forEach((ok) =>
     rows.forEach((r, i) => {
-      const v = settled[i] ? undefined : vols.filter((x) => !!inVol(x, r) && !taken[slot(x, r)] && ok(x, r))[0];
+      const v = settled[i] ? undefined : near.filter((x) => !!inVol(x, r) && !taken[slot(x, r)] && ok(x, r))[0];
       if (v) hit(i, v);
     })
   );
   const spanned = (v: IVol): boolean => spans.some((x) => x.from <= v.from && v.from <= x.to);
   /** 전에 엑셀로 넣은 기록인데 이번 엑셀에 그 줄이 없음 */
   const lost = (v: IVol, r: { id: string }): boolean => !!v.from && !!((cv.put[v.id] || {})[r.id] || {}).x && !taken[slot(v, r)] && spanned(v);
+  const known: { [memo: string]: number } = {};
   const pairs: { i: number; v: IVol; n: number; key: string; lost: boolean }[] = [];
   rows.forEach((r, i) => {
     if (settled[i]) return;
-    vols.forEach((v) => {
+    near.forEach((v) => {
       const s = inVol(v, r);
       if (!s || taken[slot(v, r)]) return;
-      let n = nearness(v, r);
+      // 줄의 이름은 학생 이름이라 활동 이름과 견주지 않는다. 같은 줄이 학생마다 있어 한 번 견준 것은 다시 쓴다
+      const memo = `${v.id}|${r.from}|${r.to}|${r.what}`;
+      let n = known[memo] === undefined ? (known[memo] = nearness(v, { from: r.from, to: r.to, what: r.what })) : known[memo];
       const gone = lost(v, r);
       if (!n && gone && likeness(v.what, r.what) >= LIKE) n = 1;
       if (n) pairs.push({ i, v, n: n + (hoursOf(v, s) === r.h ? 0.04 : 0), key: `${v.id}|${r.key}`, lost: gone });
@@ -492,7 +546,7 @@ export function planNeis(rows: INeisRow[], vols: IVol[], cv: IClassVol, picks: I
   plan.asks.sort((a, b) => (a.row.from < b.row.from ? -1 : a.row.from > b.row.from ? 1 : a.key < b.key ? -1 : 1));
   plan.left = plan.asks.filter((a) => !picks[a.key]).length;
   plan.fresh = rows.filter((_r, i) => !settled[i]);
-  vols.forEach((v) => v.students.forEach((s) => realMark(cv, v.id, s) && lost(v, s) && plan.gone.push({ vol: v, s })));
+  vols.forEach((v) => v.students.forEach((s) => realMark(cv, v.id, s) && lost(v, s) && (!roster || roster.some((r) => sameVolStudent(s, r))) && plan.gone.push({ vol: v, s })));
   return plan;
 }
 
@@ -543,6 +597,8 @@ export interface INeisApply {
   school: IVol[];
   rows: INeisRow[];
   spans?: INeisBook['spans'];
+  /** 지금 우리 반 명단(번호가 바뀐 학생을 알아본다) */
+  roster?: IRosterName[];
   picks: INeisPicks;
   /** 넣지 않기로 한 묶음 */
   skip: { [key: string]: boolean };
@@ -565,8 +621,8 @@ export interface INeisDone {
 
 /** 지금 저장된 우리 반 기록(cv)에 엑셀 내용을 얹은 새 기록. 정하지 않은 물음이 있으면 멈춘다 */
 export function applyNeis(old: IClassVol, o: INeisApply): INeisDone {
-  const cv = copyOf(old);
-  const plan = planNeis(o.rows, o.school.concat(cv.acts), cv, o.picks, o.spans);
+  const cv = copyOf(o.roster ? renumber(old, o.rows, o.roster) : old);
+  const plan = planNeis(o.rows, o.school.concat(cv.acts), cv, o.picks, o.spans, o.roster);
   if (plan.left) throw new NeisMovedError();
   const actOf = (id: string): IVol | undefined => cv.acts.filter((x) => x.id === id)[0];
   const setAct = (a: IVol): void => {
@@ -622,8 +678,8 @@ export function applyNeis(old: IClassVol, o: INeisApply): INeisDone {
     const act = actOf(vol.id);
     if (!act) {
       // 담당 선생님 활동은 담임이 고치지 않는다. 날짜나 시간이 다르면 '나이스에서 고쳐 주세요'로 보인다(글씨만 다른 것은 같은 것으로 본다)
-      // 아직 확정하지 않은 활동은 적다 만 글이라 견줄 것이 아니다(빈칸으로 두면 나중에 채워도 바뀐 것으로 보지 않는다)
-      mark(vol, s, { ...sigOf(vol, s), f: row.from, t: row.to, h: row.h, ...(vol.fixedAt ? { k: row.kind } : { k: '' as VolKind, p: '', w: '', a: '' }) }, row);
+      // 아직 확정하지 않은 활동은 적다 만 글이라 견줄 것이 아니다(빈칸으로 두면 나중에 채워도 바뀐 것으로 보지 않는다. 학교/개인은 관리대장 합계가 갈리므로 나이스 것을 적어 둔다)
+      mark(vol, s, { ...sigOf(vol, s), f: row.from, t: row.to, h: row.h, k: row.kind, ...(vol.fixedAt ? {} : { p: '', w: '', a: '' }) }, row);
       return;
     }
     const mates = plan.hits.filter((h) => h.vol.id === act.id);
