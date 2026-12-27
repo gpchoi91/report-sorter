@@ -137,6 +137,8 @@ describe('학생과 성적', () => {
     expect(page()).toContain('8반(26명)은 어느 쪽에도 고르지 않은 반입니다');
     await pick('일반반 지금 반 끝 반', 8);
     expect(page()).not.toContain('아직 일반반도');
+    // 신입생은 모두 손으로 보내므로 학생마다 표시하지 않는다
+    expect(page()).not.toContain('따로 정함');
     expect(page()).toMatch(/지금 학번 10101부터 108\d\d까지/);
     expect(page()).toMatch(/지금 학번 10901부터 110\d\d까지/);
     expect(page()).toContain('✓ 앱에 있는 지금 1학년 262명과 모두 맞습니다');
@@ -202,7 +204,10 @@ describe('떼기와 함께 두기, AI로 채우기', () => {
     const [a, b, c, e] = sideOf(d, 'g');
     await press(/^\d?✓?떼기와 함께 두기$/);
     await press('＋ 학생 고르기');
+    // 고른 학생이 나올 자리는 처음부터 있다(누를 때 목록이 밀리지 않게)
+    expect(page()).toContain('고른 학생이 여기에 나옵니다.');
     await press(`${a.name}${a.id}`);
+    expect(page()).not.toContain('고른 학생이 여기에 나옵니다.');
     expect(buttons('넣기')[0].disabled).toBe(true);
     await press(`${b.name}${b.id}`);
     await press('넣기');

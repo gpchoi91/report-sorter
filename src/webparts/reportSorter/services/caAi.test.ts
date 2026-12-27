@@ -143,6 +143,10 @@ describe('AI에 보내기 전에 가리기', () => {
     expect(odd('류미르랑 류푸름은 같이 있으면 안정돼요\n떼기\n권솔길, 황가람')).toContain('1,2');
     for (const t of ['류미르랑 류푸름은 싸우거든요.\n떼 주세요\n\n권솔길이랑 황가람은 같은 반으로 해 주세요', '류미르랑 류푸름은 싸우거든요\n떼 주세요\n권솔길이랑 황가람은 친하거든요\n같은 반으로 해 주세요']) expect([t, odd(t)]).toEqual([t, '']);
   });
+  it('이름 앞에 반을 적고 까닭을 함께 적은 흔한 글은 그대로 체크해 둔다', () => {
+    for (const t of ['1반 류미르랑 3반 류푸름은 작년부터 자주 싸워서 꼭 떼어 주세요.', '1반 류미르, 2반 류푸름, 3반 권솔길은 친해서 같은 반으로 해 주세요']) expect([t, maskForAi(t, draft()).odd]).toEqual([t, {}]);
+    expect(Object.keys(maskForAi('1반 류미르는 2반 류푸름 때문에 힘들어하니까 3반 권솔길이랑 같은 반으로 해 주세요', draft()).odd).length).toBe(3);
+  });
   it('명단에 있는 이름이 보통 낱말과 같아도 나가지 않는다', () => {
     const d = putStudents(draft(), [{ name: '유모두', id: '10888', sc: {} }], [], undefined, true);
     expect(sent('모두 솔길이 떼어 주세요', d)).not.toContain('모두');
@@ -157,10 +161,13 @@ describe('AI에 보내기 전에 가리기', () => {
     expect(two.who.filter((w) => w.unsure).length).toBe(1);
   });
   it('결과를 물을 때: 점수 있는 학생이 몇 명뿐인 반의 평균은 곧 그 학생의 점수라 보내지 않는다', () => {
-    const row = (n: number, k: number): ICaReport => ({ rows: [{ side: 'g', c: 1, n, mean: 87.4, best: 87.4, worst: 87.4, bands: [k, 0, 0, 0, 0] }], gap: {}, kept: { 1: { n: 0, of: 0 }, 2: { n: 0, of: 0 }, 3: { n: 0, of: 0 } }, miss: [] });
+    const row = (n: number, k: number): ICaReport => ({ rows: [{ side: 'g', c: 1, n, mean: 87.4, best: 87.4, worst: 87.4, bands: [k, 0, 0, 0, 0] }], gap: { g: 3.21 }, kept: { 1: { n: 0, of: 0 }, 2: { n: 0, of: 0 }, 3: { n: 0, of: 0 } }, miss: [] });
     const all = (r: ICaReport): string => comparePrompt(draft(), { zig: r, band: r, auto: r });
     expect(all(row(20, 1))).not.toContain('87.4');
     expect(all(row(20, 5))).toContain('87.4');
+    // 화면에 나온 차이를 그대로 적어 준다(점수 있는 학생이 적으면 차이도 보내지 않는다)
+    expect(all(row(20, 5))).toContain('일반반 반 평균 차이 3.2\n');
+    expect(all(row(20, 1))).not.toContain('3.2');
   });
 });
 

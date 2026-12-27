@@ -391,7 +391,7 @@ function Table(p: IProps & { l: ICaStudent[]; side?: Side; all?: boolean }): Rea
   return (
     <>
       <div className={css.tall}>
-        <table className={css.list}>
+        <table className={css.list} style={classes ? undefined : { minWidth: 0 }}>
           <thead>
             <tr>
               {open && (
@@ -415,7 +415,7 @@ function Table(p: IProps & { l: ICaStudent[]; side?: Side; all?: boolean }): Rea
                 )}
                 <td>{s.id || s.exam || '없음'}</td>
                 <td>
-                  <b>{s.name}</b> {s.own && <span className={tt.muted}>따로 정함</span>}
+                  <b>{s.name}</b> {s.own && !!oldClass(s) && <span className={tt.muted}>따로 정함</span>}
                 </td>
                 {classes && <td>{oldClass(s) ? `${oldClass(s)}반` : ''}</td>}
                 <td>{score(scoreOf(draft, s)) || <span className={tt.warnText}>없음</span>}</td>
