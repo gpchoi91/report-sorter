@@ -8,7 +8,7 @@ let writes = 0;
 const saved: { deptSpaces?: { [id: string]: { opens?: string[] } } }[] = [];
 let failSettings = false;
 let dropOpens = false;
-let otherAt = '';
+let elsewhere: string[] | undefined;
 let failDoc = false;
 jest.mock('../services/store', () => ({
   ...jest.requireActual('../services/store'),
@@ -23,7 +23,7 @@ jest.mock('../services/store', () => ({
 }));
 jest.mock('../services/config', () => ({
   ...jest.requireActual('../services/config'),
-  peekSettings: jest.fn(async () => ({ changes: otherAt ? { 'deptOpens.d1': { by: '다른 분', at: otherAt } } : {} })),
+  deptOpensNow: jest.fn(async () => elsewhere),
   saveSettingsAs: jest.fn(async (_g: unknown, _d: unknown, s: { deptSpaces: { [id: string]: object } }) => {
     if (failSettings) throw new Error('못 씀');
     saved.push(JSON.parse(JSON.stringify(s)));
@@ -115,7 +115,7 @@ describe('부서의 자주 쓰는 기능과 담당자용 기능', () => {
     opened.length = 0;
     failSettings = false;
     dropOpens = false;
-    otherAt = '';
+    elsewhere = undefined;
     failDoc = false;
   });
   afterEach(() => {
@@ -168,12 +168,16 @@ describe('부서의 자주 쓰는 기능과 담당자용 기능', () => {
   });
   it('그사이 다른 관리자가 연 기능을 바꿨으면 알리고 저장하지 않는다', async () => {
     file = { links: ['ttMake'] };
-    otherAt = '2026-12-27T10:00:00Z';
+    elsewhere = ['ttMake'];
     await show('admin@x', base(), true);
     await click(/가상기획부 관리/);
+    await act(async () => new Promise<void>((resolve) => setTimeout(resolve, 1700)));
+    await rest();
     expect(text()).toContain('다른 관리자가 그사이');
     await toggle('시간표 짜기');
     await click(SAVE);
+    await act(async () => new Promise<void>((resolve) => setTimeout(resolve, 1700)));
+    await rest();
     expect([saved.length, writes]).toEqual([0, 0]);
     expect(text()).toContain('앱을 새로 고친 뒤');
   });

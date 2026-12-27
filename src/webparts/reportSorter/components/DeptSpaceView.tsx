@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { Checkbox, DefaultButton, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
-import { FeatureMode, IAppData, IAppSettings, peekSettings, saveSettingsAs } from '../services/config';
+import { FeatureMode, IAppData, IAppSettings, deptOpensNow, saveSettingsAs } from '../services/config';
 import { Graph, friendlyError } from '../services/graph';
 import { IJsonTag, StoreConflictError, readJsonTagged, readText, userGet, userSet, writeJson, writeJsonIf } from '../services/store';
 import { shortName } from '../services/classify';
@@ -161,9 +161,14 @@ export function DeptSpaceView(props: IProps): React.ReactElement {
   /** 이 화면을 연 뒤 다른 관리자가 이 부서에 연 기능을 바꿨으면 알리고 참(옛 화면에서 빼거나 넣은 것이 말없이 안 먹지 않게) */
   const opensStale = async (): Promise<boolean> => {
     if (!props.admin) return false;
-    const at = (s: IAppSettings | undefined): string => (s && s.changes && s.changes[`deptOpens.${dept.id}`] && s.changes[`deptOpens.${dept.id}`].at) || '';
-    const now = await peekSettings(graph, data.settingsLoc);
-    if (!now || at(now) === at(data.settings)) return false;
+    const differs = async (): Promise<boolean> => {
+      const now = await deptOpensNow(graph, data.settingsLoc, dept.id);
+      return !!now && JSON.stringify(now) !== JSON.stringify(opens);
+    };
+    if (!(await differs())) return false;
+    // 막 저장한 뒤에는 잠깐 옛 값이 읽힐 수 있어 한 번 더 본다
+    await wait(1500);
+    if (!(await differs())) return false;
     if (alive.current) setMsg({ ok: false, text: '다른 관리자가 그사이 이 부서에 연 기능을 바꿨습니다. 앱을 새로 고친 뒤 다시 정해 주세요.' });
     return true;
   };

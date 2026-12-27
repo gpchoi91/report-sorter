@@ -47,6 +47,7 @@ import { IAcademicSyncSettings } from './academicSync';
 import { TEST_MARK, envName, isTestEnv } from './env';
 import type { ITrainingSettings } from './training';
 import type { IWeeklyPlanSettings } from './weeklyPlan';
+import { deptOpens } from './deptSpace';
 import type { IDeptSpaceSetting } from './deptSpace';
 import type { INyHistory } from './newYearApply';
 
@@ -472,6 +473,21 @@ const mailsOf = (list: IPerson[] | undefined): string[] =>
   (Array.isArray(list) ? list : []).map((p) => String((p && p.email) || '').trim().toLowerCase()).filter((m) => !!m);
 const myMails = (me: Pick<IAppData['me'], 'mail' | 'userPrincipalName'>): string[] =>
   [me.mail, me.userPrincipalName].map((x) => String(x || '').trim().toLowerCase()).filter((x, i, a) => !!x && a.indexOf(x) === i);
+
+/**
+ * 지금 그 부서에 실제로 열려 있는 담당자용 기능: 설정 파일과 권한 명단 보호값을 모두 새로 읽는다
+ * (앱을 열 때 읽은 보호값은 다른 관리자가 그 뒤에 연 것을 모른다). 못 읽으면 undefined
+ */
+export async function deptOpensNow(graph: Graph, loc: IStoreLocation, id: string): Promise<string[] | undefined> {
+  try {
+    const raw = (await readJson<IAppSettings>(graph, loc, SETTINGS_FILE)) || {};
+    if (roleState.read.kind !== 'record') return deptOpens(raw, id);
+    const r = await readRoleRecord(graph, loc, { mails: mailsOf(roleOrigin) });
+    return r.kind === 'record' ? deptOpens(applyGuard(raw, r.rec.guard), id) : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 /** 앱 자료를 읽을 때 쓴 앱 구성(trustedSettingsNow의 기본 관리자) */
 let loadedCfg: IAppConfig | undefined;
