@@ -810,3 +810,79 @@ describe('6회차 점검에서 고친 것', () => {
     expect(plan.split).toHaveLength(1);
   });
 });
+
+describe('7회차 점검에서 고친 것', () => {
+  const who = (id: number): { id: string; name: string } => ({ id: `1040${id}`, name: NAMES[id - 1] });
+  const row = (id: number, from: string, to: string, what: string, h: number): NeisSample => [id, NAMES[id - 1], from, to, '', what, SCHOOL, h];
+  const book = (lines: NeisSample[]): ReturnType<typeof neisBook> => neisBook(parseNeisVol(neisSheet(lines))!, '1-4', 2026, roster);
+  const plan = (cv: IClassVol, lines: NeisSample[], school: IVol[] = [], picks: { [k: string]: NeisPick } = {}): ReturnType<typeof planNeis> => {
+    const b = book(lines);
+    return planNeis(b.rows, school.concat(cv.acts), cv, picks, b.spans, roster);
+  };
+  const put = (cv: IClassVol, lines: NeisSample[], school: IVol[] = [], picks: { [k: string]: NeisPick } = {}): IClassVol => {
+    const b = book(lines);
+    const ids: { [k: string]: string } = {};
+    b.rows.forEach((r) => (ids[r.key] = `y${++n}`));
+    return applyNeis(cv, { school, rows: b.rows, spans: b.spans, roster, picks, skip: {}, ids, cls: '1-4', by, now: NOW }).cv;
+  };
+  const hand = (v: IVol, ids: number[]): IClassVol['put'] => ({ [v.id]: ids.reduce((a: IClassVol['put'][string], i) => ({ ...a, [who(i).id]: { at: NOW, v: v.name, n: who(i).name, sig: sigOf(v, who(i)) } }), {}) });
+  const clean = (o: Partial<IVol> = {}): IVol => vol({ id: 's1', name: '교내 환경정화', what: '교내 환경 정화 활동', from: '2026-04-10', to: '2026-04-10', hours: 4, students: [who(1)], ...o });
+
+  it('1학기 엑셀에서 맞춘 1년 활동에 2학기 줄이 새로 생기면, 나눠 적은 것인지 알려 준다', () => {
+    const draft = vol({ id: 's1', name: '급식 질서 지도', what: '급식 질서 지도', from: '2026-03-09', to: '2026-12-18', hours: undefined, fixedAt: undefined, students: [who(1)] });
+    const one = row(1, '2026.03.09.', '2026.07.15.', '급식 질서 지도', 10);
+    const cv = put(empty(), [one], [draft], { [plan(empty(), [one], [draft]).asks[0].key]: 'same' });
+    const p = plan(cv, [one, row(1, '2026.08.17.', '2026.12.18.', '급식 질서 지도', 10)], [{ ...draft, hours: 20, fixedAt: NOW }]);
+    expect(p.fresh).toHaveLength(1);
+    expect(p.split.map((x) => x.row.from)).toEqual(['2026-08-17']);
+  });
+
+  it('같은 날의 전혀 다른 봉사는 나눠 적은 줄이라고 하지 않는다', () => {
+    const lines = [row(1, '2026.04.10.', '', '교내 환경 정화', 3), row(1, '2026.04.10.', '', '급식 배식 도우미', 1)];
+    const S = clean({ hours: 3 });
+    const a = plan(empty(), lines, [S]).asks.filter((x) => x.row.what === '교내 환경 정화')[0];
+    const p = plan(empty(), lines, [S], { [a.key]: 'same' });
+    expect(p.fresh.map((r) => r.what)).toEqual(['급식 배식 도우미']);
+    expect(p.split).toEqual([]);
+  });
+
+  it("손으로 '넣었어요'를 누른 뒤 뺀 학생: 같은 날 다른 봉사는 막지 않고, 표시 하나는 한 줄만 막는다", () => {
+    const cv = empty({ put: hand(clean(), [1, 2]) });
+    const p = plan(cv, [row(2, '2026.04.10.', '', '도서관 책 정리', 4)], [clean()]);
+    expect(p.cut).toEqual([]);
+    expect(p.fresh).toHaveLength(1);
+    const two = plan(cv, [row(2, '2026.04.10.', '', '교내 환경정화', 4), row(2, '2026.04.10.', '', '도서관 책 정리', 4)], [clean()]);
+    expect(two.cut.map((x) => x.row.what)).toEqual(['교내 환경정화']);
+    expect(two.fresh.map((x) => x.what)).toEqual(['도서관 책 정리']);
+  });
+
+  it('손으로 표시한 활동을 지우고 엑셀로 다시 채우면 지우라는 카드가 남지 않는다', () => {
+    const cv = put(empty({ put: hand(clean({ id: 'gone' }), [1, 2]) }), [row(1, '2026.04.10.', '', '교내 환경 정화 활동', 4)]);
+    expect(Object.keys(cv.put.gone)).toEqual(['10402']);
+  });
+
+  it('뺀 학생은 담당 활동과 합친 뒤에도 되살아나지 않는다', () => {
+    const lines = [1, 2, 3].map((i) => row(i, '2026.04.10.', '', '교내 환경 정화 활동', 4));
+    const cv = put(empty(), lines);
+    const less = { ...cv, acts: cv.acts.map((a) => ({ ...a, students: a.students.filter((s) => s.id !== '10403') })) };
+    const S = clean({ students: [who(1), who(2)] });
+    const m = mergeDup(less, dupPairs([S], less, roster)[0], '담일', NOW);
+    expect(m.acts).toEqual([]);
+    expect(classView(S, '1-4', roster, m.put).removed.map((x) => x.id)).toEqual(['10403']);
+    expect(plan(m, lines, [S]).cut.map((x) => x.row.id)).toEqual(['10403']);
+  });
+
+  it("뺀 줄에 '다른 봉사'라고 고른 것은 저장되어 다시 묻지 않는다", () => {
+    const lines = [row(2, '2026.04.10.', '', '교내 환경정화', 4)];
+    const S = clean({ students: [who(1), who(2)] });
+    const cv = put(empty(), lines, [{ ...S, what: '교내 환경정화' }]);
+    const B = vol({ id: 's2', name: '책 정리', what: '도서관 책 정리', from: '2026-04-10', to: '2026-04-10', hours: 4, students: [who(2)] });
+    const now = [clean({ what: '교내 환경정화' }), B];
+    const a = plan(cv, lines, now).asks;
+    expect(a.map((x) => x.vol.id)).toEqual(['s2']);
+    const next = put(cv, lines, now, { [a[0].key]: 'new' });
+    const p = plan(next, lines, now);
+    expect(p.asks).toEqual([]);
+    expect(p.cut).toHaveLength(1);
+  });
+});

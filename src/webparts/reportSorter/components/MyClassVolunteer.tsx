@@ -85,6 +85,10 @@ export function MyClassVolunteer({ ctx }: { ctx: IMyClassCtx }): React.ReactElem
   const go = (f: () => void) => async (): Promise<void> => {
     if (await askStay(stay)) f();
   };
+  /** 볼 활동만 바꾼다: 담당 선생님께 적던 말은 그대로 남으니 묻지 않는다 */
+  const look = (to: VolState | undefined) => async (): Promise<void> => {
+    if (await askStay(stay, undefined, ['volActs'])) setOnly(to);
+  };
   React.useEffect(() => {
     let alive = true;
     setErr(undefined);
@@ -192,11 +196,11 @@ export function MyClassVolunteer({ ctx }: { ctx: IMyClassCtx }): React.ReactElem
         </div>
         <span className={styles.spacer} />
         <div className={styles.segment} role="group" aria-label="볼 활동">
-          <button type="button" aria-pressed={!only} className={!only ? styles.segOn : ''} onClick={go(() => setOnly(undefined))}>
+          <button type="button" aria-pressed={!only} className={!only ? styles.segOn : ''} onClick={look(undefined)}>
             전체 {views.length + orphans.length}
           </button>
           {ORDER.map((s) => (
-            <button key={s} type="button" aria-pressed={only === s} className={only === s ? styles.segOn : ''} onClick={go(() => setOnly(only === s ? undefined : s))}>
+            <button key={s} type="button" aria-pressed={only === s} className={only === s ? styles.segOn : ''} onClick={look(only === s ? undefined : s)}>
               {s === 'todo' ? '넣을 차례' : s === 'doing' ? '활동 중' : '넣음'} {count(s)}
             </button>
           ))}
