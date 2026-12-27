@@ -5,7 +5,7 @@ import { demoCsv, demoDraft, demoRows } from './caDemo';
 import { readCaFile, readCaSheets } from './caRead';
 import { solveAll } from './caSolve';
 import { CaStore, ICaFile, emptyFile } from './caStore';
-import { ICaDraft, emptyDraft, numbered, putStudents, setSide, wipeDraft } from './classAssign';
+import { ICaDraft, emptyDraft, numbered, putStudents, setSide, wipeDraft, nextYear } from './classAssign';
 import { loadExcelJS, loadWorkbook, sheetToRows } from './excelSplit';
 import { Graph, GraphError } from './graph';
 import { checkGraphUrl } from './graphRule.testkit';
@@ -105,6 +105,23 @@ describe('성적 엑셀 읽기', () => {
     const H = ['번호', '성명', '점수'];
     expect(readCaSheets([sheet([['반', '1반', '2반', '3반'], ['평균', 70, 71, 72], H, [1, '가온별', 70]], '3반')], 1).rows.map((x) => x.id)).toEqual(['10301']);
     expect(readCaSheets([sheet([['1학년 1반'], H, [1, '가온별', 70], [2, '나래별', 60], ['1학년 2반'], [1, '다온별', 50], [2, '라온별', 40]])], 1).rows.map((x) => x.id)).toEqual(['10101', '10102', '10201', '10202']);
+  });
+  it('제목의 새 학년은 지금 학년으로 보지 않고, 연번과 옆 표, 학년을 붙인 학반을 알아본다', () => {
+    const H = ['반', '번호', '이름', '평균'];
+    for (const t of ['2031학년도 2학년 반편성 기초자료', '새 2학년 반배정용', `${nextYear()}학년도 2학년`]) expect(readCaSheets([sheet([[t], H, [1, 2, '가온별', 90]])], 1).rows.map((x) => x.id)).toEqual(['10102']);
+    expect(readCaSheets([sheet([H, [1, 2, '가온별', 90]], '2학년 반편성')], 1).rows.map((x) => x.id)).toEqual(['10102']);
+    const no = readCaSheets([sheet([['2학년 2학기 성적'], H, [1, 2, '가온별', 90]])], 1);
+    expect([no.rows, no.notes.join()]).toEqual([[], expect.stringContaining('제목이나 시트 이름')]);
+    const nm = (i: number): string => '가나다라마바사아자차카타'.charAt(i) + '온별';
+    // 석차순 명단의 연번
+    const n = readCaSheets([sheet([['번호', '반', '이름', '평균'], ...Array.from({ length: 12 }, (_, i) => [i + 1, (i * 5) % 3 + 1, nm(i), 90 - i])])], 1);
+    expect([n.rows.filter((x) => x.id).length, n.rows[1].cls, n.notes.join()]).toEqual([0, 3, expect.stringContaining('학번을 만들지 않았습니다')]);
+    // 과목별 평균을 옆에 붙인 표
+    const a = readCaSheets([sheet([['학번', '이름', '국어', '수학', '', '과목', '평균'], ...Array.from({ length: 6 }, (_, i) => [10101 + i, nm(i), 90 - i, 80 - i, '', ...(i < 2 ? [['국어', '수학'][i], 75 + i] : ['', ''])])])], 1);
+    expect([a.cols, a.rows[0].sc, a.notes.join()]).toEqual([['국어', '수학'], { 국어: 90, 수학: 80 }, expect.stringContaining('다른 표로 보고')]);
+    const J = ['학반', '번호', '이름', '점수'];
+    expect(readCaSheets([sheet([J, [11, 1, '가온별', 90], [13, 1, '나온별', 80], [110, 2, '다온별', 70]])], 1).rows.map((x) => x.id)).toEqual(['10101', '10301', '11002']);
+    expect(readCaSheets([sheet([J, [1, 1, '가온별', 90], [10, 1, '나온별', 80], [11, 2, '다온별', 70]])], 1).rows.map((x) => x.id)).toEqual(['10101', '11001', '11102']);
   });
   it('옆에 붙은 반별 평균 표, 구학번과 학번이 함께 있는 표, 반과 번호가 한 칸인 표', () => {
     const a = readCaSheets([sheet([['번호', '이름', '총점', '', '반', '평균'], [1, '가온별', 90, '', 1, 71], [2, '나래별', 80, '', 2, 72]], '1반')], 1);

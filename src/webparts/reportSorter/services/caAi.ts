@@ -177,7 +177,8 @@ export function maskForAi(input: string, d: ICaDraft): ICaMasked {
     .replace(/\r/g, '')
     .split('\n')
     .map((line) => {
-      const text = line.replace(/될\s*수\s*있으면/g, '되도록').replace(/될\s*수\s*있는\s*(?:대로|한)/g, '되도록');
+      // 줄 앞의 목록 번호는 뺀다('1. 가, 나 떼기')
+      const text = line.replace(/^\s*(?:\(?\d{1,2}[.)](?!\d)|[①-⑳•▶○●■□*-])\s*/, '').replace(/될\s*수\s*있으면/g, '되도록').replace(/될\s*수\s*있는\s*(?:대로|한)/g, '되도록');
       const out: ICaToken[] = [];
       let pos = 0;
       const plain = (t: string, after: boolean): void => {
@@ -212,43 +213,69 @@ export function maskForAi(input: string, d: ICaDraft): ICaMasked {
 }
 /** 떼라는지 붙이라는지를 정하는 말 */
 const WAY = /떼|떨어|분리|분반|갈라|붙|합반|따로|같은|다른|함께|한\s?반|묶|반이|반에|반으로|옆\s?반|나누|나눠|피해|피하|피했|만나|섞|금지|불가|제외|빼|옮|바꿔|바꾸|말고|말아|마세|못\s|안(?!\s*좋)(?:\s|돼|되|됩)/;
-/** 까닭 말고 다른 말을 뺀 문장의 학생을 적어 둔다 */
-/** 돌려주는 값: 학생이 없는 문장에서 까닭 말고 다른 말을 뺐는지(그러면 어느 학생의 일인지 알 수 없다) */
-function markOdd(l: ICaToken[], odd: ICaMasked['odd'], off: (i: number) => boolean = () => false): boolean {
-  let alone = false;
-  let part: ICaToken[] = [];
-  let gone = false;
-  const close = (): void => {
-    // 뺀 까닭에만 나오는 학생이 뒤의 부탁에 붙어 보일 수 있다('갑은 을 때문에 … 병이랑 같은 반')
-    const near = part.filter((t, i) => !!t.n && part.slice(i + 1).filter((x) => x.kind !== 'gap' && !(x.kind === 'ok' && PART.test(x.t)))[0]?.why);
-    const mixed = near.length > 0 && part.some((t) => !!t.n && part.indexOf(t) > part.indexOf(near[near.length - 1]) && near.every((x) => x.n !== t.n));
-    const only = part.some((t) => t.kind === 'cut') && !part.some((t) => !!t.n);
-    if (gone || mixed || only || part.some((t) => t.kind === 'cut' && !t.why)) {
-      if (part.some((t) => !!t.n)) part.forEach((t) => t.n && (odd[t.n] = true));
-      else alone = true;
-    }
-    part = [];
-    gone = false;
-  };
-  l.forEach((t, i) => {
-    part.push(t);
-    if (t.kind === 'ok' && off(i)) gone = true;
-    if (t.kind === 'gap' && /[.!?]/.test(t.t)) close();
-  });
-  close();
-  return alone;
+/** 인사와 자기소개는 빼도 뜻이 바뀌지 않는다 */
+const HELLO = /^\s*(?:안녕|감사|수고|고맙|고생|잘\s*부탁)|담임(?:교사)?(?:\s*[가-힣]{2,4})?\s*(?:입니다|이에요|예요|임)/;
+const AGAINST = /반대|곤란|싫|안\s*[되돼]|떼|같은|붙|다른|떨어/;
+interface ISentence {
+  l: ICaToken[];
+  /** 담당자가 더 지운 말이 있다 */
+  gone: boolean;
+  /** 떼라거나 붙이라는 말이 남아 있다 */
+  way: boolean;
 }
-/** 담당자가 더 지운 말까지 보고, 다시 확인할 학생 */
+function sentencesOf(m: ICaMasked, off: { [at: string]: boolean }): ISentence[] {
+  const out: ISentence[] = [];
+  m.lines.forEach((line, i) => {
+    let now: ISentence = { l: [], gone: false, way: false };
+    const close = (): void => {
+      if (now.l.some((t) => t.kind !== 'gap')) out.push(now);
+      now = { l: [], gone: false, way: false };
+    };
+    line.forEach((t, j) => {
+      now.l.push(t);
+      if (t.kind === 'ok' && off[`${i}-${j}`]) now.gone = true;
+      else if (t.kind === 'ok' && WAY.test(` ${t.t} `)) now.way = true;
+      if (t.kind === 'gap' && /[.!?]/.test(t.t)) close();
+    });
+    close();
+  });
+  return out;
+}
+/** 뺀 까닭을 사이에 두고 떼라거나 붙이라는 말 없이 다른 학생이 이어지면, 까닭이 누구의 일인지 AI는 알 수 없다('갑은 을 때문에 … 병이랑 같은 반') */
+function splitByCause(l: ICaToken[]): boolean {
+  const seen: { [n: number]: boolean } = {};
+  let cause = false;
+  return l.some((t) => {
+    if (t.why) cause = Object.keys(seen).length > 0;
+    else if (t.kind === 'ok' && WAY.test(` ${t.t} `)) cause = false;
+    if (!t.n) return false;
+    const other = cause && !seen[t.n];
+    seen[t.n] = true;
+    return other;
+  });
+}
+/** 뺀 말 때문에 뜻이 바뀌었을 수 있어 다시 확인할 학생(담당자가 더 지운 말까지 본다) */
 export function oddNow(m: ICaMasked, off: { [at: string]: boolean }): ICaMasked['odd'] {
   const odd = { ...m.odd };
-  // 제목이나 뒷말('… 학생들은 곤란합니다')에서 뺀 말은 모든 학생에게 걸릴 수 있다
-  const alone = m.lines.map((l, i) => markOdd(l, odd, (j) => !!off[`${i}-${j}`])).some((x) => x);
+  const all = sentencesOf(m, off);
+  const mark = (x: ISentence): void => x.l.forEach((t) => t.n && (odd[t.n] = true));
+  const some = (x: ISentence): boolean => x.l.some((t) => !!t.n);
+  let alone = false;
+  all.forEach((x, i) => {
+    if (!some(x)) {
+      // 제목이나 뒷말('… 학생들은 곤란합니다')에서 뺀 말은 모든 학생에게 걸릴 수 있다
+      const t = x.l.map((y) => y.t).join('');
+      if (x.gone || (x.l.some((y) => y.kind === 'cut') && !(HELLO.test(t) && !AGAINST.test(t)))) alone = true;
+      return;
+    }
+    if (x.gone || splitByCause(x.l) || x.l.some((t) => t.kind === 'cut' && !t.why)) mark(x);
+    // 까닭만 적은 문장 뒤에 다른 학생을 붙이거나 떼라는 문장이 오면 두 문장이 한 일로 읽힐 수 있다
+    const next = all[i + 1];
+    if (next && !x.way && next.way && x.l.some((t) => t.why) && next.l.some((t) => !!t.n && !x.l.some((y) => y.n === t.n))) [x, next].forEach(mark);
+  });
   if (alone) m.who.forEach((w) => (odd[w.n] = true));
-  // 이름만 적은 줄은 다른 줄의 말을 따르므로, 어디든 다시 볼 것이 있으면 함께 본다
-  else if (Object.keys(odd).length)
-    m.lines.forEach((l, i) => {
-      if (!l.some((t, j) => t.kind === 'ok' && !off[`${i}-${j}`] && WAY.test(` ${t.t} `))) l.forEach((t) => t.n && (odd[t.n] = true));
-    });
+  // 이름만 적은 문장은 다른 문장의 말을 따르므로, 어디든 다시 볼 것이 있으면 함께 본다
+  else if (Object.keys(odd).length) all.filter((x) => !x.way).forEach(mark);
   return odd;
 }
 /** 모르는 말이 든 까닭 절은 아는 말까지 함께 뺀다('같이 있으면 너무 떠들어서' 전체) */
@@ -262,7 +289,8 @@ function cutCauses(l: ICaToken[]): ICaToken[] {
   const word = (i: number): ICaToken | undefined => out.slice(i + 1).filter((t) => t.t.trim())[0];
   out.forEach((t, i) => {
     const n = word(i);
-    if (t.kind === 'ok' && t.t === '피해' && !(n && /^(?:주|줘)/.test(n.t))) t.kind = 'cut';
+    const was = out.slice(0, i).filter((x) => x.t.trim()).pop();
+    if (t.kind === 'ok' && t.t === '피해' && (!(n && /^(?:주세요|주시면|주시고|주시기|주십시오|주셨으면|줘|줘요|줬으면)$/.test(n.t)) || (was && /(?:에게|한테|께)$/.test(was.t)))) t.kind = 'cut';
     if (t.kind === 'ok' && t.t === '안' && n && n.kind === 'ok' && /^좋/.test(n.t)) t.kind = n.kind = 'cut';
   });
   let from = 0;

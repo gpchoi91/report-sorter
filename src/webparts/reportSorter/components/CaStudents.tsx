@@ -56,7 +56,8 @@ function brokenOff(a: ICaDraft, b: ICaDraft): string[] {
   const m = byKey(a);
   const has = byKey(b);
   const care = a.care.filter((k) => m[k] && !has[k]).map((k) => `따로 챙길 학생 ${shownName(a, m[k])}`);
-  return RANKS.reduce((l: string[], r) => l.concat(pairsOf(a.groups[r]).filter(([x, y]) => (!has[x] || !has[y]) && m[x] && m[y]).map(([x, y]) => `${r}순위 ${shownName(a, m[x])}, ${shownName(a, m[y])}`)), []).concat(care);
+  const own = a.list.filter((s) => s.own && !has[s.k]).map((s) => `${s.side ? SIDE_NAME[s.side] : '한쪽'}으로 따로 정한 학생 ${shownName(a, s)}`);
+  return RANKS.reduce((l: string[], r) => l.concat(pairsOf(a.groups[r]).filter(([x, y]) => (!has[x] || !has[y]) && m[x] && m[y]).map(([x, y]) => `${r}순위 ${shownName(a, m[x])}, ${shownName(a, m[y])}`)), []).concat(care, own);
 }
 /** 1. 학생과 성적: 성적 엑셀 하나를 넣고, 몇 반부터 몇 반까지가 일반반이고 과중반인지 고른다 */
 export function CaStudents(p: IProps): React.ReactElement {

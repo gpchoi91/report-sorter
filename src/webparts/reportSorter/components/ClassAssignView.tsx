@@ -166,7 +166,11 @@ export default function ClassAssignView(props: { data: IAppData; graph: Graph; c
       const wiped = wipeOn.current;
       const mine: Promise<void> = Promise.all([flushing, saveRef.current()])
         .then(() => {
-          if (dirty.current && !wiped && now.current) left = { file: now.current, base: base.current };
+          if (!dirty.current || wiped || !now.current) return;
+          // 아직 고르지 않은 앞의 것은 저장한 반 배정 하나로 남겨 둔다
+          const was = left && !taken.current && !isEmpty(left.file.now) && !same(left.file.now, now.current.now) ? left.file.now : undefined;
+          const f = now.current;
+          left = { file: was ? { ...f, saved: [{ id: `s${Date.now().toString(36)}`, name: '지난번에 저장하지 못한 것', at: new Date().toISOString(), draft: was }].concat(f.saved) } : f, base: base.current };
         })
         .finally(() => {
           if (flushing === mine) flushing = undefined;
