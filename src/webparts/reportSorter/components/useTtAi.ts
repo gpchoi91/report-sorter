@@ -216,7 +216,7 @@ export function useTtAi(o: { draft: ITtDraft | undefined; graph: Graph; config: 
       }
       if (!got) return;
       // AI가 물은 것은 그 부분만 다시 묻는다. 답을 받은 뒤에만 남겨 두 번 붙지 않게
-      const next = nextAsk(got.raw, wish, said.current, a.text, a.options[i]);
+      const next = nextAsk(got.raw, wish, said.current, a.text, a.options[i], base ? base.asks.filter((x) => !x.again && x.id.indexOf('room|') === 0 && answers[x.id] !== undefined).map((x) => ({ text: x.text, option: x.options[answers[x.id]] })) : []);
       void ask([], next.text, next.keep, next.over).then((ok) => {
         if (ok) said.current = next.said;
       });

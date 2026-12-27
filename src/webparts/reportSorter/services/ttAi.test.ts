@@ -729,41 +729,15 @@ describe('자료를 읽다가 나온 물음', () => {
     expect(parts.length).toBeGreaterThan(1);
     parts.slice(1).forEach((p) => expect((p.rows[0].n - 2) % 3).toBe(0));
   });
-  it('여러 줄을 건너뛰고 끝이라고 하면 그 줄만 한 번 더 묻고, 그것이 안 되어도 앞의 답은 쓴다', async () => {
-    const l = [['성명', '학년', '과목', '1반', '2반'], ...'가나다라마바사'.split('').map((x) => [`${x}온빛`, '1', `${x}과목`, '3', '3'])];
-    const line = (n: number): string => `시수|${l[n - 1][0]}|1|${l[n - 1][2]}|1,2|3|-|-|${n}`;
-    const asked: string[] = [];
-    const run = (second: () => Promise<string>): Promise<IAiRaw> =>
-      askTt({ by: 'claude', ask: async (t) => (asked.push(t), asked.length === 1 ? [line(2), line(3), '끝'].join('\n') : second()), draft: emptyDraft(), sheets: [sheet(l)], wish: '' });
-    const ok = await run(async () => [4, 5, 6, 7, 8].map(line).concat('끝').join('\n'));
-    expect(asked.length).toBe(2);
-    expect(asked[1].split('(여기부터 읽는다)')[1]).toContain('다온빛');
-    expect(asked[1].split('(여기부터 읽는다)')[1]).not.toContain('나온빛');
-    expect(buildAi(emptyDraft(), ok, [sheet(l)]).teachers.map((x) => [x.t, x.doubts.length])).toEqual('가나다라마바사'.split('').map((x) => [`${x}온빛`, 0]));
-    asked.length = 0;
-    // 코파일럿도 덤으로 묻는 것이 끊겨 앞의 답을 잃지 않는다
-    const cop = await askTt({ ask: async (t) => (asked.push(t), asked.length === 1 ? [line(2), line(3), '끝'].join('\n') : Promise.reject(new GraphError(0, 'x', 'network'))), draft: emptyDraft(), sheets: [sheet(l)], wish: '' });
-    expect([asked.length, cop.got.length, cop.why]).toEqual([2, 1, undefined]);
-    asked.length = 0;
-    const no = await run(async () => Promise.reject(new TtAiError('busy')));
-    expect([asked.length, no.failed, no.why]).toEqual([2, [], undefined]);
-    asked.length = 0;
-    // 다시 물은 답이 끊기면 온 데까지 쓰되 끊겼다고 남긴다
-    const half = await run(async () => [4, 5].map(line).join('\n'));
-    expect([asked.length, half.got.length, (half.cut || []).length]).toEqual([2, 2, 1]);
-    asked.length = 0;
-    // 아래에 다른 표가 있으면 그것은 다시 묻지 않는다
-    const under = l.slice(0, 3).concat([['학년', '담임', '부담임', '교실'], ['1', '가온빛', '나온빛', '101'], ['2', '다온빛', '라온빛', '201'], ['3', '마온빛', '바온빛', '301']]);
-    await askTt({ by: 'claude', ask: async (t) => (asked.push(t), [line(2), line(3), '끝'].join('\n')), draft: emptyDraft(), sheets: [sheet(under)], wish: '' });
-    expect(asked.length).toBe(1);
-    asked.length = 0;
-    // 줄 번호를 안 적은 답은 건너뛴 것으로 보지 않는다
-    await askTt({ by: 'claude', ask: async (t) => (asked.push(t), '시수|가온빛|1|가과목|1,2|3|-|-|-\n끝'), draft: emptyDraft(), sheets: [sheet(l)], wish: '' });
-    expect(asked.length).toBe(1);
-    const r = buildAi(emptyDraft(), no, [sheet(l)]);
-    expect([r.teachers.length, r.notes.join()]).toEqual([2, expect.stringContaining('쓰지 않은 줄')]);
+  it('적은 말의 다른 물음에 답할 때 앱이 바로 넣은 과목도 함께 보내고, 같은 곳을 두 번 묻지 않는다', () => {
+    const lines = ['함께|과학실|-|2|x', `질문|${Q}|통합과학; 물리학`, '질문|3시는 몇 교시부터인가요?|6교시부터; 7교시부터'];
+    const n = nextAsk(rawOf([], lines), '과학실은 2개 반까지', [], '3시는 몇 교시부터인가요?', '6교시부터', [{ text: Q, option: '모두' }, { text: '자료의 물음', option: '가' }]);
+    expect(n.said).toEqual([`(${Q} 모두)`, '(3시는 몇 교시부터인가요? 6교시부터)']);
+    const twice = build(rawOf(['함께|과학실|-|2|5', `질문|${Q}|통합과학; 물리학`], ['함께|과학실|-|3|x', '질문|과학실은 어느 과목이 쓰나요?|통합과학; 물리학']));
+    expect(twice.asks.length).toBe(1);
+    expect(nextAsk(rawOf(['함께|과학실|-|2|5', '질문|가?|나; 다'], ['함께|과학실|-|3|x']), '', [], '가?', '나').text).toContain('함께|과학실|-|3');
   });
-  it('이름 칸이 빈 줄만 띄엄띄엄 빠뜨렸으면 다른 분의 수업이 되지 않게 다시 묻지 않고 알리기만 한다', async () => {
+  it('AI가 줄을 빠뜨리고 끝내면 다시 묻지 않고 쓰지 않은 줄로 알린다', async () => {
     const l = [['성명', '학년', '과목', '1반', '2반'], ['가온누리', '1', '국어', '3', '3'], ['', '2', '문학', '3', '3'], ['나래솔', '1', '수학', '3', '3'], ['', '2', '기하', '3', '3'], ['다온빛', '1', '영어', '3', '3'], ['', '2', '독해', '3', '3']];
     let n = 0;
     const raw = await askTt({ by: 'claude', ask: async () => (n++, [2, 4, 6].map((k) => `시수|${l[k - 1][0]}|1|${l[k - 1][2]}|1,2|3|-|-|${k}`).concat('끝').join('\n')), draft: emptyDraft(), sheets: [sheet(l)], wish: '' });
