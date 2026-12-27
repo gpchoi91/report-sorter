@@ -219,9 +219,12 @@ export function MyClassVolunteer({ ctx }: { ctx: IMyClassCtx }): React.ReactElem
         onChange={(r, merged) => {
           setSchool(r.school);
           setCv(r.cv);
+          if (!merged) return;
+          // 앞의 결과 줄은 합친 뒤에는 틀린 말이 될 수 있다(저장하지 못한 것이 적혀 있으면 남긴다)
           setSaid(undefined);
+          setDone((x) => (x && x.bad.length ? x : undefined));
           // 합친 활동의 카드에 옛 내용이 남지 않게 펼친 카드를 접는다
-          if (merged) setTurn((x) => x + 1);
+          setTurn((x) => x + 1);
         }}
       />
       {way === 'act' ? (
@@ -232,7 +235,7 @@ export function MyClassVolunteer({ ctx }: { ctx: IMyClassCtx }): React.ReactElem
             </button>
             <span className={styles.muted}>우리 반만 하는 봉사활동을 담임 선생님이 직접 올립니다. 나이스에서 받은 엑셀로 한 번에 채울 수도 있습니다.</span>
           </div>
-          <Acts key={turn} p={p} only={only} orphans={orphans} onDone={tell} />
+          <Acts key={turn} p={p} only={only} orphans={orphans} onDone={tell} onMark={() => setSaid(undefined)} />
         </>
       ) : (
         <>
@@ -279,7 +282,7 @@ interface IPart {
 
 // ---------------------------------------------------------------- 활동별
 
-function Acts({ p, only, orphans, onDone }: { p: IPart; only?: VolState; orphans: ReturnType<typeof orphanPuts>; onDone: (r: IVolDone | undefined) => void }): React.ReactElement {
+function Acts({ p, only, orphans, onDone, onMark }: { p: IPart; only?: VolState; orphans: ReturnType<typeof orphanPuts>; onDone: (r: IVolDone | undefined) => void; /** 넣음 표시를 바꿈 */ onMark: () => void }): React.ReactElement {
   const [open, setOpen] = React.useState<string | undefined>();
   const [busy, setBusy] = React.useState(false);
   useLeaveGuard(busy, 'volActs');
@@ -300,6 +303,7 @@ function Acts({ p, only, orphans, onDone }: { p: IPart; only?: VolState; orphans
         return { ...c, put, ok: okMap(p.vols, cls, roster, put) };
       });
       p.setCv(now);
+      onMark();
       audit('volunteer', what, count, `${name} (${cls})`);
       v.store.refreshBook(cls, v.data.homerooms, now);
       return true;
@@ -649,7 +653,7 @@ function Differ({ vol, v, cls }: { vol: IVol; v: IVolCtx; cls: string }): React.
   const [open, setOpen] = React.useState(false);
   const [text, setText] = React.useState('');
   const [busy, setBusy] = React.useState(false);
-  useLeaveGuard(busy);
+  useLeaveGuard(busy ? 'busy' : open && text.trim() ? 'dirty' : undefined);
   const [msg, setMsg] = React.useState<{ ok: boolean; t: string } | undefined>();
   const send = async (): Promise<void> => {
     setBusy(true);

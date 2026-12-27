@@ -4,7 +4,7 @@ import styles from './ReportSorter.module.scss';
 import { friendlyError } from '../services/graph';
 import { audit } from '../services/audit';
 import { IClassVol, IVol, IVolStudent, classView, clsLabel, endOf, neisDate, newVolId, numOf, okMap, spanText, volsOfClass } from '../services/volunteer';
-import { IDupPair, INeisAsk, INeisBook, INeisDone, INeisPicks, NEIS_VOL_PATH, NeisMovedError, NeisPick, NeisVolError, applyNeis, dupPairs, mergeDup, neisBook, neisGroups, planNeis, readNeisVol, renumber } from '../services/volunteerNeis';
+import { IDupPair, INeisAsk, INeisBook, INeisDone, INeisFile, INeisPicks, NEIS_VOL_PATH, NeisMovedError, NeisPick, NeisVolError, applyNeis, dupPairs, mergeDup, neisBook, neisGroups, planNeis, readNeisVol, renumber } from '../services/volunteerNeis';
 import { useLeaveGuard } from './useLeaveGuard';
 import { IVolCtx } from './useVolunteer';
 import { DropZone } from './AccountShared';
@@ -72,7 +72,9 @@ interface IProps {
 /** 우리 반 활동 추가 › 나이스에서 받은 엑셀: 넣기 → 확인 → 저장 */
 export function VolunteerNeis(p: IProps): React.ReactElement {
   const { v, cls, roster } = p;
-  const [book, setBook] = React.useState<{ b: INeisBook; names: string[] } | undefined>();
+  const [read0, setRead] = React.useState<{ files: INeisFile[]; names: string[] } | undefined>();
+  // 명단(전입·전출)이 늦게 와도 다시 맞춘다
+  const book = React.useMemo((): { b: INeisBook; names: string[] } | undefined => read0 && { b: neisBook(read0.files, cls, v.year, roster), names: read0.names }, [read0, roster]);
   const [picks, setPicks] = React.useState<INeisPicks>({});
   const [skip, setSkip] = React.useState<{ [key: string]: boolean }>({});
   const [reading, setReading] = React.useState<string | undefined>();
@@ -93,7 +95,7 @@ export function VolunteerNeis(p: IProps): React.ReactElement {
   React.useEffect(() => {
     if (opened.current && title.current) title.current.focus();
     opened.current = true;
-  }, [book]);
+  }, [read0]);
   const onBusy = p.onBusy;
   React.useEffect(() => {
     if (!onBusy || !busy) return undefined;
@@ -106,13 +108,14 @@ export function VolunteerNeis(p: IProps): React.ReactElement {
     setReading('엑셀을 읽는 중...');
     try {
       const list = await Promise.all(files.map(async (f) => ({ name: f.name, data: await f.arrayBuffer(), at: f.lastModified })));
-      const b = neisBook(await readNeisVol(list), cls, v.year, roster);
+      const found = await readNeisVol(list);
+      const b = neisBook(found, cls, v.year, roster);
       if (!alive.current) return;
       if (!b.rows.length && !b.away.length && !b.bad.length) throw new NeisVolError('이 엑셀에는 봉사활동이 한 건도 없습니다. 조회 기간을 봐 주세요.');
       ids.current = {};
       setPicks({});
       setSkip({});
-      setBook({ b, names: files.map((f) => f.name) });
+      setRead({ files: found, names: files.map((f) => f.name) });
     } catch (e) {
       if (alive.current) setErr(e instanceof NeisVolError ? e.message : `엑셀을 읽지 못했습니다. ${friendlyError(e)}`);
     } finally {
@@ -121,7 +124,7 @@ export function VolunteerNeis(p: IProps): React.ReactElement {
   };
 
   // 번호가 바뀐 학생은 새 번호로 놓고 견준다(저장할 때도 같게)
-  const cv = React.useMemo(() => (book ? renumber(p.cv, book.b.rows, roster) : p.cv), [book, p.cv, roster]);
+  const cv = React.useMemo(() => (book ? renumber(p.cv, book.b.rows, roster, p.school) : p.cv), [book, p.cv, roster, p.school]);
   const vols = React.useMemo(() => p.school.concat(cv.acts), [p.school, cv]);
   const by = { name: v.me.name, email: v.me.emails[0] || '' };
   const plan = React.useMemo(() => (book ? planNeis(book.b.rows, vols, cv, picks, book.b.spans, roster) : undefined), [book, vols, cv, picks, roster]);
@@ -149,7 +152,7 @@ export function VolunteerNeis(p: IProps): React.ReactElement {
   const clear = async (): Promise<void> => {
     const chosen = Object.keys(picks).some((k) => !!picks[k]) || Object.keys(skip).some((k) => skip[k]);
     if (chosen && !(await ask('엑셀에서 읽은 것과 고른 것을 비우고 다른 엑셀을 넣습니다. 아직 저장한 것은 없습니다.', '비우기', { safe: true }))) return;
-    setBook(undefined);
+    setRead(undefined);
     setErr(undefined);
   };
   const foot = !book
@@ -211,6 +214,11 @@ export function VolunteerNeis(p: IProps): React.ReactElement {
     }
   };
 
+  /** '다른 봉사'로 고른 뒤 그 줄이 어떻게 되는지: 새로 넣음 / 다른 기록과 맞춤 / 체크를 끔 */
+  const apartText = (a: INeisAsk): string => {
+    const fresh = plan ? a.list.filter((x) => plan.fresh.some((r) => r.key === a.row.key && r.id === x.s.id)).length : 0;
+    return !fresh ? '이 기록과는 다른 봉사로 봅니다.' : skip[a.row.key] ? '아래 표에서 체크를 꺼 두어 넣지 않습니다.' : '따로 새 활동으로 넣습니다.';
+  };
   const same = (a: INeisAsk): string => {
     if (a.vol.own) {
       if (a.vol.fixedAt && a.sameDay && a.vol.kind === a.row.kind) return '새로 넣지 않고, 앱에 적힌 시간을 나이스와 같게 맞춥니다.';
@@ -346,7 +354,7 @@ export function VolunteerNeis(p: IProps): React.ReactElement {
                         </button>
                       ))}
                     </div>
-                    <span className={styles.muted}>{picks[a.key] === 'same' ? same(a) : picks[a.key] === 'new' ? (skip[a.row.key] ? '아래 표에서 체크를 꺼 두어 넣지 않습니다.' : '따로 새 활동으로 넣습니다.') : '하나를 골라 주세요.'}</span>
+                    <span className={styles.muted}>{picks[a.key] === 'same' ? same(a) : picks[a.key] === 'new' ? apartText(a) : '하나를 골라 주세요.'}</span>
                   </div>
                 </div>
               ))}
@@ -438,11 +446,18 @@ export function VolunteerDups({ v, cls, roster, vols, cv, askFirst, onChange }: 
   const list = React.useMemo(() => dupPairs(vols, cv, roster), [vols, cv, roster]);
   const [busy, setBusy] = React.useState(false);
   const [err, setErr] = React.useState<string | undefined>();
+  /** 합치지 못한 까닭(겹친 것이 없어져도 보인다) */
+  const [note, setNote] = React.useState<string | undefined>();
+  // 겹친 것이 없어졌으면 앞의 저장 오류는 끝난 일이다
+  const none = !list.length;
+  React.useEffect(() => {
+    if (none) setErr(undefined);
+  }, [none]);
   useLeaveGuard(busy, 'volActs');
   if (!list.length)
-    return err ? (
-      <MessageBar messageBarType={MessageBarType.warning} isMultiline onDismiss={() => setErr(undefined)}>
-        {err}
+    return note ? (
+      <MessageBar messageBarType={MessageBarType.warning} isMultiline onDismiss={() => setNote(undefined)}>
+        {note}
       </MessageBar>
     ) : null;
   const settle = async (d: IDupPair, same: boolean): Promise<void> => {
@@ -450,6 +465,7 @@ export function VolunteerDups({ v, cls, roster, vols, cv, askFirst, onChange }: 
     if (same && askFirst && !(await askFirst())) return;
     setBusy(true);
     setErr(undefined);
+    setNote(undefined);
     try {
       const now = new Date().toISOString();
       // 담당 선생님이 그사이 고치거나 지웠을 수 있어 새로 읽는다
@@ -467,7 +483,7 @@ export function VolunteerDups({ v, cls, roster, vols, cv, askFirst, onChange }: 
       if (done) audit('volunteer', same ? '겹친 봉사활동 합침' : '겹친 봉사활동 아님', d.list.length, `${d.drop.name} (${cls})`);
       if (done) v.store.refreshBook(cls, v.data.homerooms, next);
       onChange({ cv: next, school }, same);
-      if (!done) setErr('그사이 기록이 바뀌어 합치지 않았습니다. 겹친 봉사가 남아 있으면 다시 봐 주세요.');
+      if (!done) setNote('그사이 기록이 바뀌어 합치지 않았습니다. 겹친 봉사가 남아 있으면 다시 봐 주세요.');
     } catch (e) {
       setErr(`저장하지 못했습니다. ${friendlyError(e)}`);
     } finally {
@@ -477,7 +493,7 @@ export function VolunteerDups({ v, cls, roster, vols, cv, askFirst, onChange }: 
   return (
     <div className={styles.volAskBox}>
       <h4 className={styles.volStep}>⚠️ 같은 봉사가 두 번 적힌 것 같습니다 {list.length > 1 ? `(${list.length}개)` : ''}</h4>
-      {err && <p className={styles.badText}>{err}</p>}
+      {(err || note) && <p className={styles.badText}>{err || note}</p>}
       {list.map((d) => (
         <div key={d.key} className={styles.volChange}>
           <p>

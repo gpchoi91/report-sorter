@@ -645,10 +645,6 @@ describe('4회차 점검에서 고친 것', () => {
     const cv = run(bookOf([line(2, '한나래')]).rows, [], empty()).cv;
     const rows = neisBook(parseNeisVol(neisSheet([line(7, '한나래')]))!, '1-4', 2026, two).rows;
     expect(renumber(cv, rows, two)).toBe(cv);
-    // 5번 한마루는 전출했지만 활동에 남아 있음
-    const first = run(bookOf([line(5, '한마루'), line(6, '한바다')]).rows, [], empty()).cv;
-    const left = roster.filter((r) => r.name !== '한마루').map((r) => (r.name === '한바다' ? { ...r, id: '10405' } : r));
-    expect(renumber(first, neisBook(parseNeisVol(neisSheet([line(5, '한바다')]))!, '1-4', 2026, left).rows, left)).toBe(first);
   });
 
   it("전출해 명단에서 빠진 학생은 '이번 엑셀에 없는 봉사'로 세지 않는다", () => {
@@ -693,5 +689,59 @@ describe('4회차 점검에서 고친 것', () => {
     const t = Date.now();
     planNeis(rows, many, empty(), {}, SPANS, roster);
     expect(Date.now() - t).toBeLessThan(3000);
+  });
+});
+
+describe('5회차 점검에서 고친 것', () => {
+  const line = (who: number, name: string, h: number = 4, place: string = SCHOOL): NeisSample => [who, name, '2026.09.08.', '', '', '헌혈', place, h];
+  const moved = roster.filter((r) => r.name !== '한마루').map((r) => (r.name === '한바다' ? { ...r, id: '10405' } : r));
+  const put = (cv: IClassVol, lines: NeisSample[], list: typeof roster, school: IVol[] = []): IClassVol => {
+    const b = neisBook(parseNeisVol(neisSheet(lines))!, '1-4', 2026, list);
+    const ids: { [k: string]: string } = {};
+    b.rows.forEach((r) => (ids[r.key] = `q${++n}`));
+    return applyNeis(cv, { school, rows: b.rows, spans: b.spans, roster: list, picks: {}, skip: {}, ids, cls: '1-4', by, now: NOW }).cv;
+  };
+  const hours = (cv: IClassVol, id: string, school: IVol[] = []): number => sum(id, school, cv);
+
+  it('새 번호 자리에 전출한 학생이 남아 있어도, 나중에 그 학생을 빼고 다시 넣을 때 두 번 들어가지 않는다', () => {
+    const lines = [line(1, '한가온'), line(5, '한바다')];
+    let cv = put(put(empty(), [line(1, '한가온'), line(5, '한마루'), line(6, '한바다')], roster), lines, moved);
+    // 전출한 한마루의 옛 기록은 그대로, 한바다는 새 활동에만
+    expect(cv.acts.map((a) => a.students.map((s) => s.id + s.name))).toEqual([['10401한가온', '10405한마루'], ['10405한바다']]);
+    cv = { ...cv, acts: cv.acts.map((a) => ({ ...a, students: a.students.filter((s) => s.name !== '한마루') })) };
+    const next = put(cv, lines, moved);
+    expect(hours(next, '10405')).toBe(4);
+    expect(dupPairs([], next, moved)).toEqual([]);
+    expect(put(next, lines, moved)).toEqual(next);
+  });
+
+  it('활동의 번호를 먼저 바로잡았으면(담임이든 담당이든) 엑셀을 넣을 때 옛 번호 표시가 따라 옮겨져, 지우라고 하지 않는다', () => {
+    const lines = [line(1, '한가온'), line(5, '한바다')];
+    const own = put(empty(), [line(1, '한가온'), line(6, '한바다')], roster);
+    const fixed = { ...own, acts: own.acts.map((a) => ({ ...a, students: [{ id: '10401', name: '한가온' }, { id: '10405', name: '한바다' }] })) };
+    const a = put(fixed, lines, moved);
+    expect(classView(a.acts[0], '1-4', moved, a.put)).toMatchObject({ state: 'done', removed: [] });
+    const S = vol({ id: 's1', name: '헌혈', what: '헌혈', from: '2026-09-08', to: '2026-09-08', hours: 4, students: [{ id: '10401', name: '한가온' }, { id: '10406', name: '한바다' }] });
+    const S2 = { ...S, students: [{ id: '10401', name: '한가온' }, { id: '10405', name: '한바다' }] };
+    const b = put(put(empty(), [line(1, '한가온'), line(6, '한바다')], roster, [S]), lines, moved, [S2]);
+    expect(b.acts).toEqual([]);
+    expect(classView(S2, '1-4', moved, b.put)).toMatchObject({ state: 'done', removed: [] });
+  });
+
+  it('이름이 같은 학생이 전출해도 그 기록을 남은 학생 것으로 바꾸지 않는다', () => {
+    const two = roster.concat([{ id: '10407', name: '한나래' }]);
+    const S = vol({ id: 's1', name: '헌혈', what: '헌혈', from: '2026-09-08', to: '2026-09-08', hours: 4, students: [{ id: '10407', name: '한나래' }] });
+    const cv = put(empty(), [line(2, '한나래'), line(7, '한나래')], two, [S]);
+    const left = two.filter((r) => r.id !== '10402');
+    const next = put(cv, [line(7, '한나래')], left, [S]);
+    expect(hours(next, '10407', [S])).toBe(4);
+    expect(next.acts.map((a) => a.students.map((s) => s.id))).toEqual([['10402']]);
+  });
+
+  it('합칠 때 나이스의 학교/개인 구분이 다르면 알린다', () => {
+    const cv = put(empty(), [line(1, '한가온', 4, '(개인)새솔적십자')], roster);
+    const S = vol({ id: 's1', name: '헌혈', what: '헌혈', from: '2026-09-08', to: '2026-09-08', hours: 4, place: '(학교)새솔적십자', students: [{ id: '10401', name: '한가온' }] });
+    const m = mergeDup(cv, dupPairs([S], cv, roster)[0], '담일', NOW);
+    expect(classView(S, '1-4', roster, m.put).changed[0].diff.map((d) => d.label)).toEqual(['학교/개인 구분']);
   });
 });

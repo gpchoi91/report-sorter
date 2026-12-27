@@ -945,6 +945,44 @@ describe('우리 반 활동 추가 › 나이스에서 받은 엑셀', () => {
     expect(g.json(OWN).acts.map((a: IVol) => a.students.map((x) => x.id))).toEqual([['10102']]);
   });
 
+  it('다른 카드에 담당 선생님께 보낼 말을 적던 중이면 합치기 전에 묻는다', async () => {
+    const g = new FakeGraph();
+    g.seed(OWN, { acts: [vol({ id: 'o1', own: '1-1', fixedAt: 'x', students: [{ id: '10103', name: '한다솜' }] })], put: {} });
+    g.seed(SCHOOL, { vols: [dup()] });
+    await show(<MyClassVolunteer ctx={ctxOf(g)} />);
+    await until(() => text().indexOf('두 번 적힌 것 같습니다') >= 0, '겹침 안내');
+    for (const b of all('button').filter((x) => /^나이스에 넣기/.test(x.textContent || ''))) {
+      if (all('button').some((x) => x.textContent === '내용이 달라요')) break;
+      await act(async () => {
+        b.click();
+      });
+      await wait();
+    }
+    await click('내용이 달라요');
+    await type('김담당 선생님께 보낼 말', '시간이 다릅니다');
+    await click('하나로 합치기');
+    await confirmBtn('계속 적기');
+    expect(g.json(OWN).acts).toHaveLength(1);
+    expect((all('textarea')[0] as HTMLTextAreaElement).value).toBe('시간이 다릅니다');
+  });
+
+  it('한 기록과는 다른 봉사, 다른 기록과는 같은 봉사로 고르면 새로 넣는다고 말하지 않는다', async () => {
+    const g = new FakeGraph();
+    g.seed(SCHOOL, { vols: [dup(), dup({ id: 'v2', name: '나무 심기', what: '나무 심기' })] });
+    await open(g);
+    await put(await xlsx(ROWS.slice(2)));
+    await click('다른 봉사예요');
+    const asks = (): HTMLElement[] => all('[role=group]').filter((x) => /같은 봉사인지/.test(x.getAttribute('aria-label') || ''));
+    expect(asks()).toHaveLength(2);
+    expect(text()).toContain('이 기록과는 다른 봉사로 봅니다');
+    expect(text()).not.toContain('따로 새 활동으로 넣습니다');
+    for (const a of asks())
+      await act(async () => {
+        (a.querySelectorAll('button')[1] as HTMLButtonElement).click();
+      });
+    expect(text()).toContain('따로 새 활동으로 넣습니다');
+  });
+
   it('엑셀을 넣은 결과 줄은 그 활동을 지우면 사라진다', async () => {
     const g = new FakeGraph();
     await open(g);

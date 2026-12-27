@@ -427,32 +427,71 @@ const sameAll = (v: IVol, s: IVolStudent, r: INeisRow): boolean =>
   v.from === r.from && endOf(v) === r.to && hoursOf(v, s) === r.h && v.kind === r.kind && sameText(v.what) === sameText(r.what) && sameText(v.place) === sameText(r.place);
 
 /**
- * 전에 엑셀로 넣은 뒤 번호가 바뀐 학생: 우리 반 활동의 학번과 표시를 새 번호로 옮긴다(옛 번호 것과 새 번호 것이 따로 남지 않게).
- * 같은 줄(지문)이 새 번호로 이번 엑셀에 있고, 옛 번호에 그 이름의 학생이 이제 없을 때만
+ * 전에 엑셀로 넣은 뒤 번호가 바뀐 학생: 우리 반 활동의 학번과 '넣음' 표시를 새 번호로 옮긴다(옛 번호 것과 새 번호 것이 따로 남지 않게).
+ * 같은 줄(지문)이 새 번호로 이번 엑셀에 있고, 옛 번호에 그 이름의 학생이 이제 없을 때만.
+ * 새 번호 자리에 다른 학생(전출 등)이 남아 있어 옮길 수 없으면 옛 기록에서 빼 둔다(그 줄은 새 번호로 새로 들어간다).
+ * 담당 선생님 활동은 명단을 고치지 않고, 담당이 이미 번호를 바로잡았을 때 표시만 옮긴다
  */
-export function renumber(cv: IClassVol, rows: INeisRow[], roster: IRosterName[]): IClassVol {
+export function renumber(cv: IClassVol, rows: INeisRow[], roster: IRosterName[], school: IVol[] = []): IClassVol {
+  const lines: { [x: string]: INeisRow[] } = {};
+  rows.forEach((r) => {
+    const x = lineHash(r);
+    lines[x] = (lines[x] || []).concat([r]);
+  });
   let out = cv;
-  cv.acts.forEach((act) => {
-    const put = cv.put[act.id] || {};
-    let to: { [old: string]: string } = {};
-    act.students.forEach((s) => {
-      const m = realMark(cv, act.id, s);
-      if (!m || !m.x || roster.some((r) => sameVolStudent(s, r))) return;
-      const row = rows.filter((r) => r.id !== s.id && lineHash(r) === m.x && sameStudentName({ name: r.name, formalName: r.formalName }, s.name))[0];
-      if (row) to[s.id] = row.id;
+  const sameName = (x: string, y: string): boolean => cleanName(x) === cleanName(y);
+  Object.keys(cv.put).forEach((id) => {
+    const put = cv.put[id];
+    const act = cv.acts.filter((v) => v.id === id)[0];
+    const vol = act || school.filter((v) => v.id === id)[0];
+    const here = (k: string): boolean => !!vol && vol.students.some((s) => s.id === k && sameName(s.name, put[k].n || ''));
+    const to: { [old: string]: INeisRow } = {};
+    Object.keys(put).forEach((k) => {
+      const m = put[k];
+      if (!m.x || !m.n || !lines[m.x] || roster.some((r) => sameVolStudent({ id: k, name: m.n! }, r))) return;
+      const found = lines[m.x].filter((r) => r.id !== k && sameStudentName({ name: r.name, formalName: r.formalName }, m.n));
+      if (found.length !== 1) return;
+      if (here(k)) {
+        // 새 번호 학생에게 같은 줄이 이미 다른 활동에 있으면 이름만 같은 다른 학생(전출)의 옛 기록이다
+        const other = Object.keys(out.put).some((v) => {
+          const y = out.put[v][found[0].id];
+          return v !== id && !!y && y.x === m.x && sameStudentName({ name: found[0].name, formalName: found[0].formalName }, y.n);
+        });
+        if (!act || other) return;
+      }
+      to[k] = found[0];
     });
-    // 옮길 번호에 다른 학생이 남아 있으면 그 학생은 그대로 둔다
-    for (;;) {
-      const olds = Object.keys(to);
-      const stuck = olds.filter((k) => act.students.some((s) => s.id === to[k] && !to[s.id]) || olds.some((q) => q < k && to[q] === to[k]) || (!!put[to[k]] && !to[to[k]]));
-      if (!stuck.length) break;
-      to = olds.filter((k) => stuck.indexOf(k) < 0).reduce((a: typeof to, k) => ({ ...a, [k]: to[k] }), {});
-    }
-    if (!Object.keys(to).length) return;
+    const olds = Object.keys(to);
+    if (!olds.length) return;
     const now: typeof put = {};
-    Object.keys(put).forEach((k) => (now[to[k] || k] = put[k]));
-    const students = addStudents([], act.students.map((s) => (to[s.id] ? { ...s, id: to[s.id] } : s)));
-    out = { ...out, acts: out.acts.map((x) => (x.id === act.id ? { ...x, students } : x)), put: { ...out.put, [act.id]: now } };
+    Object.keys(put).forEach((k) => !to[k] && (now[k] = put[k]));
+    const seat: { [old: string]: string | undefined } = {};
+    olds.forEach((k) => {
+      const next = to[k].id;
+      // 자리에 다른 학생이 남아 있음(그 학생도 함께 옮겨 가면 비는 자리)
+      const full = here(k) && (vol!.students.some((s) => s.id === next && !(to[next] && here(next))) || olds.some((q) => seat[q] === next));
+      seat[k] = full ? undefined : next;
+      if (full || now[next]) return;
+      const s = !here(k) && vol && vol.students.filter((y) => y.id === next && sameStudentName({ name: to[k].name, formalName: to[k].formalName }, y.name))[0];
+      now[next] = s ? { ...put[k], n: s.name } : put[k];
+    });
+    const acts = !act
+      ? out.acts
+      : out.acts.map((x) =>
+          x.id !== id
+            ? x
+            : {
+                ...x,
+                students: addStudents(
+                  [],
+                  x.students.filter((s) => !(to[s.id] && here(s.id) && !seat[s.id])).map((s) => (to[s.id] && here(s.id) ? { ...s, id: seat[s.id]! } : s))
+                )
+              }
+        );
+    const rest = { ...out.put };
+    if (Object.keys(now).length) rest[id] = now;
+    else delete rest[id];
+    out = { ...out, acts, put: rest };
   });
   return out;
 }
@@ -581,7 +620,7 @@ const dropMark = (cv: IClassVol, vol: string, id: string): void => {
 };
 /** 나이스의 한 줄은 한 활동에만 표시한다(지워진 활동에 남은 옛 표시가 '나이스에서 지워 주세요'로 보이지 않게) */
 const putMark = (cv: IClassVol, vol: IVol, s: IVolStudent, sig: IVolSig, x: string, at: string): void => {
-  Object.keys(cv.put).forEach((v) => v !== vol.id && (cv.put[v][s.id] || {}).x === x && dropMark(cv, v, s.id));
+  Object.keys(cv.put).forEach((v) => v !== vol.id && cv.put[v][s.id] && cv.put[v][s.id].x === x && !!realMark(cv, v, s) && dropMark(cv, v, s.id));
   cv.put[vol.id] = { ...(cv.put[vol.id] || {}), [s.id]: { at, v: vol.name, n: s.name, sig, x } };
 };
 
@@ -621,7 +660,7 @@ export interface INeisDone {
 
 /** 지금 저장된 우리 반 기록(cv)에 엑셀 내용을 얹은 새 기록. 정하지 않은 물음이 있으면 멈춘다 */
 export function applyNeis(old: IClassVol, o: INeisApply): INeisDone {
-  const cv = copyOf(o.roster ? renumber(old, o.rows, o.roster) : old);
+  const cv = copyOf(o.roster ? renumber(old, o.rows, o.roster, o.school) : old);
   const plan = planNeis(o.rows, o.school.concat(cv.acts), cv, o.picks, o.spans, o.roster);
   if (plan.left) throw new NeisMovedError();
   const actOf = (id: string): IVol | undefined => cv.acts.filter((x) => x.id === id)[0];
@@ -852,8 +891,8 @@ export function mergeDup(old: IClassVol, d: IDupPair, by: string, now: string): 
     const put = (y: IPutMark): void => {
       cv.put[d.keep.id] = { ...(cv.put[d.keep.id] || {}), [x.id]: y };
     };
-    if (!k) put({ ...m, v: d.keep.name, n: t.name, sig: { ...sigOf(d.keep, t), f: m.sig.f, t: m.sig.t, h: m.sig.h } });
-    else if (m.x && (!k.x || (k.x !== m.x && m.at > k.at))) put({ ...k, x: m.x, sig: { ...k.sig, f: m.sig.f, t: m.sig.t, h: m.sig.h } });
+    if (!k) put({ ...m, v: d.keep.name, n: t.name, sig: { ...sigOf(d.keep, t), f: m.sig.f, t: m.sig.t, h: m.sig.h, k: m.sig.k } });
+    else if (m.x && (!k.x || (k.x !== m.x && m.at > k.at))) put({ ...k, x: m.x, sig: { ...k.sig, f: m.sig.f, t: m.sig.t, h: m.sig.h, k: m.sig.k } });
   });
   const left = act.students.filter((s) => !d.list.some((x) => x.id === s.id));
   cv.acts = left.length ? cv.acts.map((a) => (a.id === act.id ? tidyHours({ ...a, students: left, edited: { at: now, name: by } }) : a)) : cv.acts.filter((a) => a.id !== act.id);
