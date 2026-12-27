@@ -3,6 +3,7 @@ import { DefaultButton, Dialog, DialogFooter, DialogType, PrimaryButton, Spinner
 import css from './TtMake.module.scss';
 import { audit } from '../services/audit';
 import { IAppConfig, IAppData, effectiveAdmins } from '../services/config';
+import { featureLabel } from '../services/featureLabels';
 import { Graph } from '../services/graph';
 import { CHAT_CUT_MSG, failName, mayHaveArrived } from '../services/limits';
 import { textHtml } from '../services/myClass';
@@ -30,7 +31,9 @@ interface IWho {
   config: IAppConfig;
   data: IAppData;
 }
-type AskFn = (message: string, okText?: string) => Promise<boolean>;
+export type AskFn = (message: string, okText?: string) => Promise<boolean>;
+/** 반 배정도 함께 쓰는 AI 고르기·오류 칸이 보는 것 */
+export type IAiBase = Pick<ITtAi, 'who' | 'name' | 'err' | 'clearErr' | 'admin' | 'stop'> & { busy?: { done: number; total: number } };
 /** 키를 만드는 곳(공식 문서의 API keys 화면) */
 const KEY_PAGE = 'https://platform.claude.com/keys/api-keys';
 
@@ -178,7 +181,7 @@ function ClaudeSetup({ who, ask }: { who: IClaudeUse; ask: AskFn }): React.React
   );
 }
 /** 클로드를 쓰는 중: 고른 것 한 줄 */
-function ClaudeLine({ ai, off }: { ai: ITtAi; off: boolean }): React.ReactElement {
+function ClaudeLine({ ai, off }: { ai: IAiBase; off: boolean }): React.ReactElement {
   const { who } = ai;
   const { spent } = who;
   return (
@@ -210,7 +213,7 @@ function ClaudeLine({ ai, off }: { ai: ITtAi; off: boolean }): React.ReactElemen
 }
 
 /** 코파일럿과 클로드 중 고르기. short = 좁은 칸(말로 고치기)이라 설명을 뺀다 */
-function AiPick({ ai, off, ask, short }: { ai: ITtAi; off: boolean; ask: AskFn; short?: boolean }): React.ReactElement | null {
+export function AiPick({ ai, off, ask, short }: { ai: IAiBase; off: boolean; ask: AskFn; short?: boolean }): React.ReactElement | null {
   const { who } = ai;
   const id = React.useId();
   // 설정을 닫으면 '설정 바꾸기'(코파일럿으로 돌아갔으면 고른 AI)로 자판 위치를 옮긴다
@@ -255,7 +258,7 @@ function AiPick({ ai, off, ask, short }: { ai: ITtAi; off: boolean; ask: AskFn; 
 const setting = (ai: ITtAi): boolean => ai.who.by === 'claude' && ai.who.setup && !ai.busy && !ai.result;
 
 /** 관리자에게 라이선스 요청 채팅: 보낼 글을 먼저 보여 주고, 누를 때만 보낸다 */
-function AskAdmin(p: IWho & { denied: boolean; done: (text: string) => void }): React.ReactElement | null {
+function AskAdmin(p: IWho & { denied: boolean; done: (text: string) => void; feature: string }): React.ReactElement | null {
   const mine = [p.data.me.mail, p.data.me.userPrincipalName].map((x) => String(x || '').toLowerCase());
   const to = effectiveAdmins(p.config, p.data.settings).filter((x) => mine.indexOf(String(x.email || '').trim().toLowerCase()) < 0);
   const [text, setText] = React.useState<string | undefined>();
@@ -283,7 +286,7 @@ function AskAdmin(p: IWho & { denied: boolean; done: (text: string) => void }): 
       setErr(cut ? CHAT_CUT_MSG : '보내지 못했습니다. 잠시 뒤 다시 누르거나 관리자에게 직접 말씀해 주세요.');
       return;
     }
-    audit('ttMake', '코파일럿 라이선스 요청', to.length - lost.length);
+    audit(p.feature, '코파일럿 라이선스 요청', to.length - lost.length);
     setText(undefined);
     p.done(lost.length ? `요청을 보냈습니다. ${lost.join(', ')} 선생님께는 보내지 못했습니다.` : `${names} 선생님께 요청을 보냈습니다.`);
   };
@@ -292,8 +295,8 @@ function AskAdmin(p: IWho & { denied: boolean; done: (text: string) => void }): 
       <button type="button" className={`${css.btn} ${css.pri}`} onClick={() =>
           setText(
             p.denied
-              ? '안녕하세요. 편의 기능의 시간표 짜기에서 코파일럿을 쓰려는데 제 계정에 권한이 없다고 나옵니다. 코파일럿을 쓸 수 있는지 봐 주실 수 있을까요?'
-              : '안녕하세요. 편의 기능의 시간표 짜기에서 코파일럿을 쓰려는데 제 계정에 라이선스가 없다고 나옵니다. 코파일럿 라이선스를 넣어 주실 수 있을까요?'
+              ? `안녕하세요. 편의 기능의 ${featureLabel(p.feature)}에서 코파일럿을 쓰려는데 제 계정에 권한이 없다고 나옵니다. 코파일럿을 쓸 수 있는지 봐 주실 수 있을까요?`
+              : `안녕하세요. 편의 기능의 ${featureLabel(p.feature)}에서 코파일럿을 쓰려는데 제 계정에 라이선스가 없다고 나옵니다. 코파일럿 라이선스를 넣어 주실 수 있을까요?`
           )
         }>
         관리자에게 요청하기
@@ -315,7 +318,7 @@ function AskAdmin(p: IWho & { denied: boolean; done: (text: string) => void }): 
 const by = (ai: ITtAi, a: string, b: string): string => ai.name + josa(ai.name, a, b);
 
 /** 안 될 때는 늘 짧은 한 줄. 긴 원문은 관리자만 '자세히'에서 */
-function AiError(p: IWho & { ai: ITtAi; byHand?: () => void; keep: string }): React.ReactElement | null {
+export function AiError(p: IWho & { ai: IAiBase; byHand?: () => void; keep: string; feature?: string }): React.ReactElement | null {
   const { ai } = p;
   const [sent, setSent] = React.useState('');
   React.useEffect(() => setSent(''), [ai.err]);
@@ -325,7 +328,7 @@ function AiError(p: IWho & { ai: ITtAi; byHand?: () => void; keep: string }): Re
       <b>{ai.err.message}</b>
       {sent && <p>{sent}</p>}
       <div className={css.line} style={{ marginTop: 10 }}>
-        {ai.who.by === 'copilot' && (ai.err.kind === 'license' || ai.err.kind === 'denied') && !sent && <AskAdmin denied={ai.err.kind === 'denied'} graph={p.graph} config={p.config} data={p.data} done={setSent} />}
+        {ai.who.by === 'copilot' && (ai.err.kind === 'license' || ai.err.kind === 'denied') && !sent && <AskAdmin feature={p.feature || 'ttMake'} denied={ai.err.kind === 'denied'} graph={p.graph} config={p.config} data={p.data} done={setSent} />}
         {ai.who.by === 'claude' && ['key', 'blocked', 'model', 'denied'].indexOf(ai.err.kind) >= 0 && (
           <button type="button" className={`${css.btn} ${css.pri}`} onClick={() => (ai.clearErr(), ai.who.openSetup())}>
             클로드 설정 바꾸기
@@ -346,7 +349,7 @@ function AiError(p: IWho & { ai: ITtAi; byHand?: () => void; keep: string }): Re
   );
 }
 
-function Busy({ ai, what }: { ai: ITtAi; what: string }): React.ReactElement {
+export function Busy({ ai, what }: { ai: Pick<IAiBase, 'busy' | 'stop'>; what: string }): React.ReactElement {
   const b = ai.busy!;
   return (
     <div className={css.line} role="status" style={{ marginTop: 10 }}>

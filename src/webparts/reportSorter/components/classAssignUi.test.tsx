@@ -1,0 +1,325 @@
+/**
+ * @jest-environment jsdom
+ */
+/** 반 배정을 처음부터 끝까지 눌러 본다. 학생은 모두 지어낸 값, 원드라이브와 AI는 흉내 */
+import type { ICaFile } from '../services/caStore';
+
+const mockBox: { file?: ICaFile; wiped: number; books: unknown[][]; asks: string[] } = { wiped: 0, books: [], asks: [] };
+jest.setTimeout(60000);
+jest.mock('uuid', () => ({ v4: () => `u${Math.random().toString(16).slice(2)}` }));
+jest.mock('../services/caStore', () => ({
+  ...jest.requireActual('../services/caStore'),
+  CaStore: class {
+    load = async (): Promise<unknown> => mockBox.file;
+    save = async (f: ICaFile): Promise<void> => void (mockBox.file = JSON.parse(JSON.stringify(f)));
+    wipe = async (f: ICaFile): Promise<string> => ((mockBox.file = JSON.parse(JSON.stringify(f))), mockBox.wiped++, 'gone');
+  }
+}));
+jest.mock('../services/caBook', () => ({ ...jest.requireActual('../services/caBook'), buildCaBook: async (...a: unknown[]) => (mockBox.books.push(a), new ArrayBuffer(8)) }));
+jest.mock('../services/download', () => ({ ...jest.requireActual('../services/download'), saveBlob: jest.fn() }));
+jest.mock('../services/audit', () => ({ ...jest.requireActual('../services/audit'), audit: jest.fn() }));
+
+import { TextDecoder as TD, TextEncoder as TE } from 'util';
+import * as React from 'react';
+import { createRoot, Root } from 'react-dom/client';
+import { act } from 'react-dom/test-utils';
+import { audit } from '../services/audit';
+import { demoCsv, demoDraft, demoRows, fakeCaAi } from '../services/caDemo';
+import { ICaDraft, addGroup, broken, emptyDraft, putStudents, setFrom, sideOf } from '../services/classAssign';
+import { DEFAULT_CONFIG, IAppData } from '../services/config';
+import type { Graph } from '../services/graph';
+import ClassAssignView from './ClassAssignView';
+
+(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+Object.assign(globalThis, { TextEncoder: TE, TextDecoder: TD });
+let root: Root;
+const page = (): string => document.body.textContent || '';
+const wait = async (ms = 20): Promise<void> => act(async () => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+const until = async (ok: () => boolean, ms = 30000): Promise<void> => {
+  const end = Date.now() + ms;
+  while (!ok()) {
+    if (Date.now() > end) throw new Error('기다려도 나오지 않음');
+    await wait(50);
+  }
+};
+const buttons = (t: string | RegExp): HTMLButtonElement[] =>
+  Array.from(document.querySelectorAll('button')).filter((b) => {
+    const x = (b.textContent || '').replace(/\s+/g, ' ').trim();
+    return typeof t === 'string' ? x === t : t.test(x);
+  });
+const press = async (t: string | RegExp, i = 0): Promise<void> => {
+  const b = buttons(t)[i];
+  if (!b) throw new Error(`단추 없음: ${t}`);
+  if (b.disabled) throw new Error(`꺼진 단추: ${t}`);
+  await act(async () => b.click());
+  await wait();
+};
+const pick = async (label: string, value: string | number): Promise<void> => {
+  const el = document.querySelector(`select[aria-label="${label}"]`) as HTMLSelectElement;
+  if (!el) throw new Error(`고르는 칸 없음: ${label}`);
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!.call(el, String(value));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+};
+const type = async (el: HTMLInputElement | HTMLTextAreaElement, text: string): Promise<void> => {
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value')!.set!.call(el, text);
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+};
+const upload = async (text: string, name = '지어낸 성적.csv'): Promise<void> => {
+  const el = document.querySelector('input[type="file"]') as HTMLInputElement;
+  const f = { name, size: 1000, arrayBuffer: async () => new TextEncoder().encode(text).buffer };
+  Object.defineProperty(el, 'files', { value: [f], configurable: true });
+  await act(async () => void el.dispatchEvent(new Event('change', { bubbles: true })));
+  await wait(200);
+};
+const pupils = (rows = demoRows()): object[] => rows.map((r) => ({ grade: Number(r.id![0]), cls: Number(r.id!.slice(1, 3)), num: Number(r.id!.slice(3)), name: r.name }));
+const show = async (students: object[] = [], ask: (t: string) => Promise<string> = async (t) => (mockBox.asks.push(t), fakeCaAi(t) || '끝')): Promise<void> => {
+  const box = document.createElement('div');
+  document.body.appendChild(box);
+  root = createRoot(box);
+  const data = { me: { id: 'u', mail: 't@x.kr', userPrincipalName: 't@x.kr' }, settings: {}, students, homerooms: [] } as unknown as IAppData;
+  const graph = new Proxy({ askCopilot: ask, hasCopilotLicense: async () => true }, { get: (o, k) => (k === 'then' ? undefined : (o as Record<string | symbol, unknown>)[k] || (async () => Promise.reject(new Error('시험')))) }) as unknown as Graph;
+  act(() => root.render(<ClassAssignView data={data} graph={graph} config={DEFAULT_CONFIG} />));
+  await wait(50);
+};
+const file = (now: ICaDraft): ICaFile => ({ v: 1, now, saved: [] });
+const draft = (): ICaDraft => mockBox.file!.now;
+const ranges = async (): Promise<void> => {
+  await pick('일반반 지금 반 첫 반', 1);
+  await pick('일반반 지금 반 끝 반', 8);
+  await pick('과중반 지금 반 첫 반', 9);
+  await pick('과중반 지금 반 끝 반', 10);
+};
+const solve = async (): Promise<void> => {
+  await press(/^\d?✓?자동으로 나누기$/);
+  await press(/^(자동으로|다시) 나누기$/, buttons(/^(자동으로|다시) 나누기$/).length - 1);
+  await until(() => page().indexOf('세 가지 방법으로 나눠 봤습니다') >= 0);
+};
+
+beforeEach(() => {
+  mockBox.file = undefined;
+  mockBox.wiped = 0;
+  mockBox.books = [];
+  mockBox.asks = [];
+  (audit as jest.Mock).mockClear();
+});
+afterEach(() => {
+  act(() => root.unmount());
+  document.body.innerHTML = '';
+});
+
+describe('학생과 성적', () => {
+  it('일반반과 과중반이 함께 든 엑셀 하나를 넣고 반 범위를 고르면 학번으로 나뉘고, 안 고른 반은 그대로 보인다', async () => {
+    await show(pupils());
+    await press('새 2학년 (지금 1학년)');
+    await upload(demoCsv(demoRows()));
+    expect(page()).toContain('262명을 넣었습니다');
+    expect(page()).toContain('아직 일반반도 과중반도 아닌 학생 262명');
+    await pick('일반반 지금 반 첫 반', 1);
+    await pick('일반반 지금 반 끝 반', 7);
+    await pick('과중반 지금 반 첫 반', 9);
+    await pick('과중반 지금 반 끝 반', 10);
+    expect(page()).toContain('8반(26명)은 어느 쪽에도 고르지 않은 반입니다');
+    await pick('일반반 지금 반 끝 반', 8);
+    expect(page()).not.toContain('아직 일반반도');
+    expect(page()).toMatch(/지금 학번 10101부터 108\d\d까지/);
+    expect(page()).toMatch(/지금 학번 10901부터 110\d\d까지/);
+    expect(page()).toContain('✓ 앱에 있는 지금 1학년 262명과 모두 맞습니다');
+    // 학생 명단에서 고르는 단추는 뺐다(사용자 요청)
+    expect(page()).not.toContain('학생 명단에서 고르기');
+  });
+  it('빠진 학생, 더 들어온 학생, 이름이나 학번이 다른 학생을 따로 알려 준다', async () => {
+    const rows = demoRows();
+    const now = pupils(rows) as { name: string; num: number; cls: number }[];
+    now[0].name = '가온누리';
+    now[5].num = 88;
+    now.splice(10, 1);
+    now.push({ grade: 1, cls: 3, num: 77, name: '새별하늘' } as never, { grade: 2, cls: 3, num: 1, name: '윗학년' } as never);
+    mockBox.file = file(putStudents(emptyDraft(2027, 2), rows, ['평균', '국어']));
+    await show(now);
+    expect(page()).toContain('다른 점이 있습니다');
+    expect(page()).toContain('앱에는 있는데 엑셀에 없는 학생 1명');
+    expect(page()).toContain('엑셀에는 있는데 앱에 없는 학생 1명');
+    expect(page()).toContain('학번은 같은데 이름이 다른 학생 1명');
+    expect(page()).toContain('이름은 같은데 학번이 다른 학생 1명');
+    expect(page()).not.toContain('새별하늘');
+    await press('누구인지 보기');
+    expect(page()).toContain('10377 새별하늘');
+    expect(page()).not.toContain('윗학년');
+  });
+  it('앱에서 학생 정보를 못 읽었으면 맞다고 하지 않고, 새 1학년에는 견주는 칸이 없다', async () => {
+    mockBox.file = file(putStudents(emptyDraft(2027, 2), demoRows(), ['평균', '국어']));
+    await show([]);
+    expect(page()).toContain('앱의 학생 정보와 견주지 못했습니다');
+    expect(page()).not.toContain('모두 맞습니다');
+    act(() => root.unmount());
+    document.body.innerHTML = '';
+    mockBox.file = file(putStudents(emptyDraft(2027, 1), demoRows(60, 10, 0), ['평균', '국어']));
+    await show(pupils());
+    expect(page()).toContain('60명은 엑셀에 반 번호가 없습니다');
+    expect(page()).not.toMatch(/견주지|모두 맞습니다|다른 점이/);
+    // 반 번호가 없는 신입생은 짐작하지 않고 담당자가 골라 보낸다
+    await act(async () => (document.querySelector('input[aria-label="모두 고르기"]') as HTMLInputElement).click());
+    await press('일반반으로');
+    expect(page()).not.toContain('아직 일반반도');
+  });
+  it('이미 넣은 학생이 있으면 바꿀지 더할지 묻고, 그만두면 그대로다', async () => {
+    mockBox.file = file(putStudents(emptyDraft(2027, 2), demoRows(), ['평균', '국어']));
+    await show(pupils());
+    const more = demoCsv([{ id: '11099', name: '새별하늘', sc: { 평균: 71.5, 국어: 80 } }]);
+    await upload(more);
+    await press('더하기');
+    await wait(1700);
+    expect(draft().list.length).toBe(263);
+    await upload(more);
+    await press('새 엑셀로 바꾸기');
+    await wait(1700);
+    expect(draft().list.length).toBe(1);
+  });
+});
+
+describe('떼기와 함께 두기, AI로 채우기', () => {
+  it('이름을 눌러 넣고, AI에는 번호로 바꾼 글만 가고, 체크한 것만 들어간다', async () => {
+    let d = putStudents(emptyDraft(2027, 2), demoRows(), ['평균', '국어'], '지어낸 성적.csv');
+    d = setFrom(setFrom(d, 'g', { from: 1, to: 8 }), 's', { from: 9, to: 10 });
+    mockBox.file = file(d);
+    await show(pupils());
+    const [a, b, c, e] = sideOf(d, 'g');
+    await press(/^\d?✓?떼기와 함께 두기$/);
+    await press('＋ 학생 고르기');
+    await press(`${a.name}${a.id}`);
+    expect(buttons('넣기')[0].disabled).toBe(true);
+    await press(`${b.name}${b.id}`);
+    await press('넣기');
+    expect(page()).toContain('1묶음');
+    await press('코파일럿이나 클로드 쓰기');
+    await type(document.querySelector('textarea') as HTMLTextAreaElement, `${c.name}랑 ${e.name}는 작년에 크게 싸워서 꼭 떼어 주세요.`);
+    await press('✨ 확인했으니 보내기');
+    await until(() => page().indexOf('정리한 것입니다') >= 0);
+    expect(mockBox.asks.length).toBe(1);
+    for (const x of [c.name, e.name, c.name.slice(1), c.id!, '싸워', '작년']) expect(mockBox.asks[0].split('[글]')[1]).not.toContain(x);
+    expect(mockBox.asks[0]).toContain('학생1');
+    await press('체크한 1묶음 넣기');
+    await wait(1700);
+    expect(draft().groups[1]).toEqual([[a.k, b.k], [c.k, e.k]].map((g) => expect.arrayContaining(g)));
+    // 적은 글은 저장하지 않는다
+    expect(JSON.stringify(mockBox.file)).not.toContain('싸워');
+  });
+  it('AI가 멈추면 까닭을 알리고 적은 글이 남는다', async () => {
+    mockBox.file = file(demoDraft());
+    await show(pupils(), async () => Promise.reject(new Error('x')));
+    await press(/^\d?✓?떼기와 함께 두기$/);
+    await press('코파일럿이나 클로드 쓰기');
+    const [a, b] = sideOf(draft(), 'g');
+    await type(document.querySelector('textarea') as HTMLTextAreaElement, `${a.name} ${b.name} 떼기`);
+    await press('✨ 확인했으니 보내기');
+    expect(page()).toContain('적은 글은 그대로 있습니다');
+    expect((document.querySelector('textarea') as HTMLTextAreaElement).value).toContain(a.name);
+  });
+});
+
+describe('자동으로 나누기, 고치기, 저장, 엑셀', () => {
+  it('처음부터 끝까지: 셋을 견주고, 맞바꾸고, 저장하고, 다시 열고, 엑셀로 받고, 다 끝나면 지운다', async () => {
+    mockBox.file = file(demoDraft());
+    await show(pupils());
+    await solve();
+    expect(page()).toContain('✓ 모두 지킴');
+    expect(page()).not.toContain('못 지킴');
+    expect(buttons(/^✓ 이 결과로 하기$/).length).toBe(1);
+    await press('이 결과로 하기', 0);
+    await press('물어보기');
+    await press('코파일럿에게 물어보기');
+    await until(() => page().indexOf('평균 차이가 가장 작습니다') >= 0);
+    for (const s of draft().list) expect(mockBox.asks[0]).not.toContain(s.name);
+    await press('고른 결과 자세히 보기');
+    expect(page()).toContain('반마다 성적이 얼마나 고른가요?');
+    await press('다음: 고치고 받기 →');
+    await wait(1700);
+    // 학생을 고르고 옮길 수 있는 반의 머리를 누르면 바꾸기 좋은 학생을 찾아 준다
+    const d = draft();
+    const s = sideOf(d, 'g').filter((x) => d.groups[1].concat(d.groups[2], d.groups[3]).every((g) => g.indexOf(x.k) < 0))[0];
+    await act(async () => (Array.from(document.querySelectorAll('li button')).filter((x) => (x.textContent || '').indexOf(s.name) === 0)[0] as HTMLButtonElement).click());
+    await press(/옮길 수 있음$/);
+    expect(page()).toContain('서로 바꾸기');
+    await press('바꾸기');
+    await wait(1700);
+    expect(draft().at![s.k]).not.toBe(d.at![s.k]);
+    expect(draft().edited).toBe(1);
+    expect(broken(draft(), draft().at!)).toEqual([]);
+    await press('↩ 방금 고친 것 되돌리기');
+    await wait(1700);
+    expect(draft().at).toEqual(d.at);
+    await press('💾 저장하기');
+    expect(page()).toContain('저장했습니다');
+    expect(mockBox.file!.saved.length).toBe(1);
+    await press('엑셀 내려받기');
+    expect(mockBox.books.length).toBe(1);
+    expect(mockBox.books[0][1]).toEqual({ scores: false });
+    await press('확정');
+    await press('열어서 고치기');
+    expect(page()).toContain('옮길 학생을 누르세요');
+    await press(/^💾 저장한 반 배정/);
+    await press('🗑️ 다 끝났으면 성적과 떼기 목록 지우기');
+    await press('지우기', buttons('지우기').length - 1);
+    await until(() => mockBox.wiped === 1);
+    const left = JSON.stringify(mockBox.file);
+    expect(left).not.toContain('평균');
+    expect(mockBox.file!.saved[0].draft.groups).toEqual({ 1: [], 2: [], 3: [] });
+    expect(mockBox.file!.saved[0].draft.care).toEqual([]);
+    // 사용 기록에는 무엇을 했는지와 몇 명인지만
+    for (const c of (audit as jest.Mock).mock.calls) for (const x of d.list) expect(JSON.stringify(c)).not.toContain(x.name);
+  });
+  it('말로 고치기: 번호로 보내고 자동 계산이 정한 상대와 바꾼다', async () => {
+    mockBox.file = file(demoDraft());
+    await show(pupils());
+    await solve();
+    await press('다음: 고치고 받기 →');
+    await wait(1700);
+    const d = draft();
+    const s = sideOf(d, 'g').filter((x) => d.groups[1].concat(d.groups[2], d.groups[3]).every((g) => g.indexOf(x.k) < 0) && d.care.indexOf(x.k) < 0)[0];
+    await type(document.querySelector('textarea[aria-label="고치고 싶은 것"]') as HTMLTextAreaElement, `${s.name} 학생은 ${d.at![s.k]}반 말고 다른 반으로 옮겨 주세요`);
+    await press('✨ 확인했으니 보내기');
+    await until(() => page().indexOf('이렇게 바꿉니다') >= 0);
+    expect(mockBox.asks[0]).not.toContain(s.name);
+    await press('바꾸기');
+    await wait(1700);
+    expect(draft().at![s.k]).not.toBe(d.at![s.k]);
+    expect(broken(draft(), draft().at!)).toEqual([]);
+  });
+  it('1순위를 지킬 수 없으면 나누지 않고 누구 때문인지와 고치는 길을 보여 준다', async () => {
+    const d = demoDraft();
+    const s = sideOf(d, 's');
+    mockBox.file = file(addGroup(addGroup(d, 1, s.slice(0, 3).map((x) => x.k)), 3, [s[0].k, s[1].k]));
+    await show(pupils());
+    await press(/^\d?✓?자동으로 나누기$/);
+    await press(/^자동으로 나누기$/);
+    expect(page()).toContain('1순위를 모두 지킬 수 없어 나누지 않았습니다');
+    expect(page()).toContain(s[0].name);
+    await press('떼기만 남기기');
+    await press('이 묶음 고치기');
+    expect(page()).toContain('꼭 떼어 놓기');
+    expect(draft().at).toBeUndefined();
+  });
+  it('나눈 뒤 학생이나 떼기를 고치면 다시 나누라고 한다', async () => {
+    mockBox.file = file(demoDraft());
+    await show(pupils());
+    await solve();
+    await press(/^\d?✓?떼기와 함께 두기$/);
+    await act(async () => (document.querySelector('button[aria-label$="묶음 지우기"]') as HTMLButtonElement).click());
+    await press(/^\d?✓?자동으로 나누기$/);
+    expect(page()).toContain('다시 나눠 주세요');
+  });
+  it('학년을 바꾸면 하던 것을 저장할지 묻는다', async () => {
+    mockBox.file = file(demoDraft());
+    await show(pupils());
+    await press('새 3학년 (지금 2학년)');
+    await press('저장해 두고 계속');
+    await wait(1700);
+    expect(draft().grade).toBe(3);
+    expect(draft().list).toEqual([]);
+    expect(mockBox.file!.saved.length).toBe(1);
+  });
+});

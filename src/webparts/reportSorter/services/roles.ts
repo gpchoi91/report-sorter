@@ -1,4 +1,4 @@
-import { IAppConfig, IAppData, IAppSettings, IPerson, adminList, classChangeManagers, enrollManagers, m365Managers, roleLabel, ttManagers } from './config';
+import { IAppConfig, IAppData, IAppSettings, IPerson, adminList, classChangeManagers, enrollManagers, m365Managers, roleLabel, caManagers, notYetLive, ttManagers } from './config';
 import { DUTY_KINDS, dutyManagers } from './duty';
 import { deptList, deptManagers, withManagers } from './training';
 import { deptSpaces } from './deptSpace';
@@ -69,6 +69,21 @@ export function roleRows(config: IAppConfig, data: Pick<IAppData, 'settings'>): 
         return { ...s, ttMake: { ...(s.ttMake || {}), managers: l }, ...(l.length && f && f.mode !== 'managers' ? { features: { ...s.features, ttMake: { ...f, mode: 'managers' as const } } } : {}) };
       }
     },
+    ...(notYetLive('classAssign')
+      ? []
+      : [
+          {
+            key: 'classAssign.managers',
+            role: '반 배정 담당자',
+            desc: '🏫 반 배정 타일이 보이는 선생님입니다(관리자는 늘 씀). 학생 성적과 떼어 놓을 학생을 다루므로 꼭 필요한 분만 넣습니다. 부서 공간의 자주 쓰는 기능에 넣어도 담당자가 아니면 열리지 않습니다. 넣은 자료는 저마다 자기 원드라이브에 저장되어 서로 보이지 않습니다.',
+            list: caManagers(data.settings),
+            // '관리자만'으로 저장돼 있으면 담당자를 넣어도 안 보이므로 함께 연다
+            apply: (s: IAppSettings, l: IPerson[]): IAppSettings => {
+              const f = s.features && s.features.classAssign;
+              return { ...s, classAssign: { ...(s.classAssign || {}), managers: l }, ...(l.length && f && f.mode !== 'managers' ? { features: { ...s.features, classAssign: { ...f, mode: 'managers' as const } } } : {}) };
+            }
+          }
+        ]),
     // 연수증 제출: 부서별 연수 담당자(부서는 연수증 제출 › 부서·담당자에서 만듦)
     ...deptList(data.settings, true).map((d) => ({
       key: `training.managers.${d.id}`,

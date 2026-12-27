@@ -1,0 +1,207 @@
+jest.mock('uuid', () => ({ v4: () => `u${Math.random().toString(16).slice(2)}` }));
+import { TextDecoder as TD, TextEncoder as TE } from 'util';
+import { buildCaBook } from './caBook';
+import { demoCsv, demoDraft, demoRows } from './caDemo';
+import { readCaFile, readCaSheets } from './caRead';
+import { solveAll } from './caSolve';
+import { CaStore, ICaFile, emptyFile } from './caStore';
+import { ICaDraft, emptyDraft, numbered, putStudents, setSide, wipeDraft } from './classAssign';
+import { loadExcelJS, loadWorkbook, sheetToRows } from './excelSplit';
+import { Graph, GraphError } from './graph';
+import { checkGraphUrl } from './graphRule.testkit';
+import { detectKind, readStudents } from './newYear';
+import { StoreConflictError } from './store';
+import { ITtSheet } from './ttRead';
+
+Object.assign(globalThis, { TextEncoder: TE, TextDecoder: TD });
+
+const sheet = (rows: (string | number)[][], part = ''): ITtSheet => ({ file: 'a.xlsx', part, rows: rows.map((r, i) => ({ n: i + 1, cells: r.map((text, c) => ({ c, text: String(text) })).filter((x) => x.text !== '') })).filter((r) => r.cells.length) });
+const file = (name: string, data: ArrayBuffer | string): File => {
+  const buf = typeof data === 'string' ? Uint8Array.from(new TE().encode(data)).buffer : data;
+  return { name, size: 1000, arrayBuffer: async () => buf } as unknown as File;
+};
+
+describe('성적 엑셀 읽기', () => {
+  it('학번만 있어도 읽는다. 평균 줄은 학생이 아니다', () => {
+    const r = readCaSheets([sheet([['1학년 성적'], ['학번', '이름', '국어', '평균'], ['10101', '가온별', 90, 88.25], ['11026', '나래별', 70, '71.5점'], ['', '평균', 80, 80]])], 1);
+    expect(r).toEqual({ rows: [{ id: '10101', name: '가온별', sc: { 국어: 90, 평균: 88.25 } }, { id: '11026', name: '나래별', sc: { 국어: 70, 평균: 71.5 } }], cols: ['국어', '평균'], bad: [], notes: [] });
+  });
+  it('학년·반·번호로 나뉜 칸, 두 줄 머리글, 반마다 나뉜 시트', () => {
+    const r = readCaSheets(
+      [
+        sheet([['학년', '반', '번호', '성명', '국어', '국어', '석차'], ['학년', '반', '번호', '성명', '원점수', '등급', '석차'], [1, 1, 2, '가온별', 90, 1, '3/262']], '1반'),
+        sheet([['번호', '이름', '국어 원점수'], [7, '나래별', 55]], '2반')
+      ],
+      1
+    );
+    expect(r.rows).toEqual([
+      { id: '10102', name: '가온별', sc: { '국어 원점수': 90, '국어 등급': 1 } },
+      { id: '10207', name: '나래별', sc: { '국어 원점수': 55 } }
+    ]);
+    expect(r.cols).toEqual(['국어 원점수', '국어 등급']);
+  });
+  it('잘못된 학번, 겹친 번호, 다른 학년, 결시를 조용히 넘기지 않는다', () => {
+    const r = readCaSheets([sheet([['학번', '이름', '점수'], ['1011', '가온별', 1], ['10102', '나래별', '결시'], ['10102', '다온별', 2], ['20103', '라온별', 3], ['10102', '나래별', 5], ['10104', '', 9], ['10105', '마루별', 70], ['10106', '바다별', 71], ['10107', '사랑별', 72]])], 1);
+    expect(r.rows.map((x) => x.id)).toEqual(['10102', '10105', '10106', '10107']);
+    expect(r.bad.length).toBe(3);
+    expect(r.notes.join()).toMatch(/숫자가 아닌 점수 1칸.*1학년이 아닌 학생 1명.*두 번 이상/);
+  });
+  it('신입생 파일: 수험 번호를 글자 그대로, 반이 없으면 반도 없다', () => {
+    const r = readCaSheets([sheet([['수험 번호', '이름', '배치고사 점수'], ['0147', '가온별', 88], ['0032', '나래별', 91]])], 0);
+    expect(r.rows).toEqual([{ name: '가온별', exam: '0147', sc: { '배치고사 점수': 88 } }, { name: '나래별', exam: '0032', sc: { '배치고사 점수': 91 } }]);
+  });
+  it('머리글이나 학생이 없으면 까닭을 알린다', () => {
+    expect(readCaSheets([sheet([['가', '나'], ['1', '2']])], 1).bad[0]).toContain('머리글');
+    expect(readCaSheets([sheet([['학번', '이름', '점수'], ['20101', '가온별', 3]])], 1).bad[0]).toContain('지금 1학년 학생이 없습니다');
+  });
+  it('진짜 엑셀 파일과 csv를 읽는다', async () => {
+    const rows = demoRows(40);
+    expect((await readCaFile(file('a.csv', demoCsv(rows)), 1)).rows).toEqual(rows);
+    const ExcelJS = await loadExcelJS();
+    const wb = new ExcelJS.Workbook();
+    const s = wb.addWorksheet('성적');
+    s.addRow(['학번', '이름', '평균', '국어']);
+    rows.forEach((r) => s.addRow([Number(r.id), r.name, r.sc['평균'], r.sc['국어']]));
+    const got = await readCaFile(file('a.xlsx', (await wb.xlsx.writeBuffer()) as ArrayBuffer), 1);
+    expect(got.rows).toEqual(rows);
+    await expect(readCaFile(file('a.pdf', ''), 1)).rejects.toThrow('엑셀');
+  });
+});
+
+describe('새 반 엑셀', () => {
+  const done = async (d: ICaDraft): Promise<ICaDraft> => ({ ...d, at: (await solveAll(d, 3))!.at.auto });
+  it('새 학년도 바꾸기가 그대로 읽고, 신학번과 구학번이 한 명씩 이어진다', async () => {
+    const d = { ...(await done(demoDraft())), careHow: 'same' as const };
+    const wb = await loadWorkbook('a.xlsx', await buildCaBook([d]));
+    expect(wb.worksheets.map((w) => w.name)).toEqual(['학생'].concat([1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((c) => `${c}반`)));
+    const kinds = wb.worksheets.map((w) => detectKind(sheetToRows(w), w.name));
+    expect(kinds).toEqual(['student'].concat(Array(10).fill(undefined)));
+    const { list, issues } = readStudents(sheetToRows(wb.getWorksheet('학생')!));
+    expect(issues).toEqual([]);
+    const want = numbered(d, d.at!);
+    expect(list.map((x) => [x.id, x.name, x.raw['구학번']])).toEqual(want.map((x) => [x.id, x.s.name, x.s.id]));
+    // 점수, 떼기, 표시는 어디에도 없다
+    const text = wb.worksheets.map((w) => sheetToRows(w).map((r) => r.join('|')).join('\n')).join('\n');
+    expect(text).not.toMatch(/점수|평균|순위|떼|함께|챙길/);
+    expect(text).not.toMatch(/\d\.\d/);
+    // 반 시트의 학생을 모두 더하면 전체와 같다
+    const each = wb.worksheets.slice(1).reduce((l: string[], w) => l.concat(sheetToRows(w).slice(2).map((r) => r[2])), []);
+    expect(each.slice().sort()).toEqual(want.map((x) => x.id).sort());
+  });
+  it('켰을 때만 점수 칸이 생긴다', async () => {
+    const wb = await loadWorkbook('a.xlsx', await buildCaBook([await done(demoDraft(60))], { scores: true }));
+    expect(sheetToRows(wb.getWorksheet('학생')!)[0]).toEqual(['구학번', '이름', '신학번', '학년', '반', '번호', '점수']);
+  });
+  it('세 학년을 한 엑셀로 모으면 신입생은 구학번을 비우고 수험 번호를 글자로 둔다', async () => {
+    let f = putStudents(emptyDraft(2027, 1), demoRows(60, 10, 0, 30), ['평균']);
+    f = { ...setSide(setSide(f, f.list.slice(0, 40).map((s) => s.k), 'g'), f.list.slice(40).map((s) => s.k), 's'), range: { g: { from: 1, to: 2 }, s: { from: 3, to: 3 } } };
+    const second = await done(demoDraft(100, 8));
+    const wb = await loadWorkbook('a.xlsx', await buildCaBook([second, await done(f)]));
+    const rows = sheetToRows(wb.getWorksheet('학생')!);
+    expect(rows[0]).toEqual(['구학번', '이름', '신학번', '학년', '반', '번호', '수험 번호']);
+    expect(rows.slice(1, 61).every((r) => r[0] === '' && /^\d{4}$/.test(r[6]) && r[3] === '1')).toBe(true);
+    const r = readStudents(rows);
+    expect(r.issues).toEqual([]);
+    expect(r.list.length).toBe(160);
+    expect(wb.worksheets.filter((w) => detectKind(sheetToRows(w), w.name)).length).toBe(1);
+  });
+});
+
+/** 실제 Graph 클래스에 가짜 서버를 물린다 */
+function fake(opts: { noPurge?: boolean } = {}): { g: Graph; calls: string[]; files: { [path: string]: { id: string; eTag: string; text: string } }; old: string[] } {
+  const files: { [path: string]: { id: string; eTag: string; text: string } } = {};
+  const calls: string[] = [];
+  /** 지난 판(휴지통 포함)에 남은 글 */
+  const old: string[] = [];
+  let n = 0;
+  const g = new Graph({ getToken: async () => 'x' });
+  (g as unknown as { call: unknown }).call = async (m: string, u: string, body?: ArrayBuffer, headers?: { [k: string]: string }): Promise<unknown> => {
+    calls.push(`${m} ${decodeURIComponent(u)}`);
+    checkGraphUrl(u);
+    if (u.indexOf('/me/drive?') === 0) return { id: 'D' };
+    const path = /root:([^:?]+)/.exec(decodeURIComponent(u));
+    const id = /\/items\/([^/?]+)/.exec(u);
+    const at = path ? path[1] : Object.keys(files).filter((p) => !!id && files[p].id === id[1])[0];
+    const f = at ? files[at] : undefined;
+    if (/permanentDelete$/.test(u)) {
+      if (opts.noPurge) throw new GraphError(403, '막힘', 'accessDenied');
+      delete files[at];
+      old.length = 0;
+      return undefined;
+    }
+    if (m === 'DELETE') return void delete files[at];
+    if (m === 'GET') {
+      if (!f) throw new GraphError(404, '없음', 'itemNotFound');
+      return /\/content/.test(u) ? Uint8Array.from(new TE().encode(f.text)).buffer : { id: f.id, eTag: f.eTag, name: at.split('/').pop() };
+    }
+    if (f && /conflictBehavior=fail/.test(u)) throw new GraphError(409, '이미 있음', 'nameAlreadyExists');
+    if (f && headers && headers['If-Match'] && headers['If-Match'] !== f.eTag) throw new GraphError(412, '바뀜', 'preconditionFailed');
+    if (f) old.push(f.text);
+    files[at] = { id: f ? f.id : `I${++n}`, eTag: `"e${++n}"`, text: new TD().decode(new Uint8Array(body!)) };
+    return { id: files[at].id, eTag: files[at].eTag };
+  };
+  return { g, calls, files, old };
+}
+const PATH = '/앱 자료/대진고 편의 기능/반 배정.json';
+
+describe('반 배정 저장', () => {
+  const full = async (): Promise<ICaFile> => {
+    const d = demoDraft(60);
+    const draft = { ...d, at: (await solveAll(d, 3))!.at.auto };
+    return { v: 1, now: draft, from: 'a', saved: [{ id: 'a', name: '새 2학년', at: '2026-12-28T00:00:00Z', fixed: true, draft }] };
+  };
+  it('본인 원드라이브 한 파일에만 저장하고 그대로 다시 읽는다', async () => {
+    const f = fake();
+    const s = new CaStore(f.g);
+    expect(await s.load()).toBeUndefined();
+    const v = await full();
+    await s.save(v);
+    await s.save(v);
+    expect(Object.keys(f.files)).toEqual([PATH]);
+    expect(await new CaStore(f.g).load()).toEqual(v);
+  });
+  it('다른 창에서 먼저 저장했으면 덮어쓰지 않고, 읽을 수 없는 파일이면 멈춘다', async () => {
+    const f = fake();
+    const a = new CaStore(f.g);
+    const b = new CaStore(f.g);
+    await a.load();
+    await b.load();
+    await a.save({ ...emptyFile(), now: demoDraft(30) });
+    await expect(b.save(emptyFile())).rejects.toBeInstanceOf(StoreConflictError);
+    f.files[PATH].text = JSON.stringify({ v: 1, now: emptyDraft(2027), saved: [{ id: 'x', name: 'x', draft: { v: 9 } }] });
+    await expect(new CaStore(f.g).load()).rejects.toThrow('읽을 수 없습니다');
+  });
+  it('성적과 떼기를 지우면 지난 판에도 남지 않고, 이어서 저장할 수 있다', async () => {
+    const f = fake();
+    const s = new CaStore(f.g);
+    const v = await full();
+    await s.load();
+    await s.save(v);
+    const clean: ICaFile = { v: 1, now: wipeDraft(v.now), from: 'a', saved: v.saved.map((x) => ({ ...x, draft: wipeDraft(x.draft) })) };
+    expect(await s.wipe(clean)).toBe('gone');
+    expect(Object.keys(f.files)).toEqual([PATH]);
+    expect(f.files[PATH].text + f.old.join()).not.toContain('평균');
+    expect(await new CaStore(f.g).load()).toEqual(clean);
+    await s.save(clean);
+  });
+  it('완전히 지우는 길이 막히면 남을 수 있다고 알리고, 명단은 그대로다', async () => {
+    const f = fake({ noPurge: true });
+    const s = new CaStore(f.g);
+    const v = await full();
+    await s.load();
+    await s.save(v);
+    const clean: ICaFile = { v: 1, now: wipeDraft(v.now), saved: [] };
+    expect(await s.wipe(clean)).toBe('left');
+    expect(Object.keys(f.files)).toEqual([PATH]);
+    expect(await new CaStore(f.g).load()).toEqual(clean);
+  });
+  it('지우던 도중에 끊겨도 명단이 남아 있다', async () => {
+    const f = fake();
+    f.files[PATH.replace('반 배정', '반 배정 옮기는 중')] = { id: 'S', eTag: '"s"', text: JSON.stringify({ v: 1, now: wipeDraft(demoDraft(40)), saved: [] }) };
+    const s = new CaStore(f.g);
+    const got = await s.load();
+    expect(got!.now.list.length).toBe(40);
+    await s.save(got!);
+    expect(Object.keys(f.files)).toContain(PATH);
+  });
+});

@@ -21,6 +21,7 @@ export const FEATURE_NAME: { [k: string]: string } = {
   myclass: '우리 반',
   m365: 'M365 간편 관리센터',
   ttMake: '시간표 짜기',
+  classAssign: '반 배정',
   dept: '부서 공간',
   admin: '관리'
 };

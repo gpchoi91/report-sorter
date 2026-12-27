@@ -1,0 +1,126 @@
+import { applyFill, comparePrompt, fillPrompt, fixPrompt, maskForAi, plainAnswer, readFill, readFix, sentText } from './caAi';
+import { ICaDraft, byKey, emptyDraft, putStudents, report, setFrom } from './classAssign';
+import { demoDraft } from './caDemo';
+import { solveAll } from './caSolve';
+
+const NAMES = ['류미르', '류푸름', '권솔길', '황가람', '강바람', '권별님', '박한결', '정나래', '남궁하람', '이솔', '한별', '정나래'];
+const draft = (): ICaDraft => setFrom(putStudents(emptyDraft(2027, 2), NAMES.map((name, i) => ({ name, id: `1${`0${i + 1}`.slice(-2)}01`, sc: { 평균: 61.5 + i } })), ['평균']), 'g', { from: 1, to: 12 });
+const sent = (t: string, d = draft()): string => sentText(maskForAi(t, d));
+
+describe('AI에 보내기 전에 가리기', () => {
+  it('이름은 번호로, 까닭은 빼고, 시킨 말만 남긴다', () => {
+    expect(sent('류미르이랑 류푸름, 크게 다툰 적이 있어서 꼭 떼어 주세요.\n권솔길, 황가람, 강바람은 같이 있으면 너무 떠들어서 떼면 좋겠어요.\n권별님는 박한결랑 같은 반이면 좋겠어요.')).toBe(
+      '학생1이랑 학생2, 꼭 떼어 주세요.\n학생3, 학생4, 학생5은 떼면 좋겠어요.\n학생6는 학생7랑 같은 반이면 좋겠어요.'
+    );
+    expect(sent('류미르와 류푸름은 절대 같은 반이면 안 됩니다')).toBe('학생1와 학생2은 절대 같은 반이면 안 됩니다');
+    expect(sent('류미르 학생과 류푸름 학생은 같이 있으면 안 돼요')).toBe('학생1 학생과 학생2 학생은 같이 있으면 안 돼요');
+  });
+  it('학번, 점수, 붙여 쓴 이름, 띄어 쓴 이름, 성 없이 부른 이름도 나가지 않는다', () => {
+    expect(sent('10101 류미르(10101), 류 푸 름 떼어 주세요')).toBe('학생1, 학생2 떼어 주세요');
+    expect(sent('10301은 85.5점이고 황가람은 41점이라 10301이랑 황가람 분리')).toBe('학생1은 학생2은 학생1이랑 학생2 분리');
+    const m = maskForAi('솔길이랑 가람이 떼어 주세요', draft());
+    expect(sentText(m)).toBe('학생1이랑 학생2이 떼어 주세요');
+    expect(m.who.every((w) => w.unsure)).toBe(true);
+    // 남의 학번이나 긴 숫자는 통째로 뺀다
+    expect(sent('20315, 010-1234-5678, 류미르 떼어 주세요')).not.toMatch(/\d{3}/);
+  });
+  it('이름이 이어진 다른 이름(강바람빛)이나 명단에 없는 이름은 학생으로 잘못 바꾸지 않고 뺀다', () => {
+    expect(sent('강바람빛과 류미르 떼어 주세요')).toBe('학생1 떼어 주세요');
+    expect(sent('홍길동이랑 류미르는 같은 반')).toBe('학생1는 같은 반');
+  });
+  it('이름이 같은 학생은 학번을 함께 적으면 가려지고, 아니면 확인할 것으로 표시한다', () => {
+    const d = draft();
+    const same = d.list.filter((s) => s.name === '정나래').map((s) => s.k);
+    expect(maskForAi('정나래, 류미르 떼기', d).who[0]).toEqual({ n: 1, ks: same, unsure: true });
+    expect(maskForAi(`정나래(${byKey(d)[same[1]].id}), 류미르 떼기`, d).who[0]).toEqual({ n: 1, ks: [same[1]] });
+  });
+  it('민감한 말은 어떻게 적어도 나가지 않는다', () => {
+    const lines = [
+      '류미르는 학교폭력 피해라 가해 학생 류푸름과 반드시 분리',
+      '류미르 우울증 치료 중. 류푸름이 도와주니 같은 반',
+      '류미르(특수교육 대상)와 류푸름 함께',
+      '류미르가 류푸름을 때렸음. 꼭 떼어 주세요',
+      '류미르, 류푸름: 부모끼리 소송 중이라 떼기',
+      '이혼 가정인 류미르는 류푸름과 같은 반으로',
+      '류미르 기초생활수급자고 류푸름은 친한 친구, 붙여 주세요'
+    ];
+    lines.forEach((t) => {
+      const s = sent(t);
+      expect(s).not.toMatch(/폭력|피해|가해|우울|치료|특수|때렸|소송|부모|이혼|가정|기초|수급|친한|도와|류|미르|푸름/);
+      expect(s).toMatch(/학생1.*학생2|학생2.*학생1/);
+      expect(s).toMatch(/분리|같은 반|함께|떼|붙/);
+    });
+  });
+  it('흔한 이름 글자로 만든 말은 하나도 그대로 통과하지 않는다(명단에 없는 이름이 새지 않게)', () => {
+    const syl = '가강건경규근기나남다도동라람래려령로리린마명모미민바범별병보빈빛산상새서석선설섬성세소솔송수슬승시신아안애양언여연영예오온완요용우욱운웅원월유윤율은을이인일자재정제조종주준중지진찬창채천철초춘충태하한해향현형혜호홍화환효훈휘희'.split('');
+    const pass: string[] = [];
+    syl.forEach((a) => syl.forEach((b) => maskForAi(`${a}${b}`, emptyDraft(2027)).lines[0].some((t) => t.kind === 'ok') && pass.push(a + b)));
+    // 남은 것은 이름으로 쓰지 않는 말뿐
+    expect(pass.filter((x) => ['서로', '예요', '하기', '하지', '해서', '해요'].indexOf(x) < 0)).toEqual([]);
+  });
+  it('담당자가 더 지운 말도 뺀다', () => {
+    const m = maskForAi('류미르 류푸름 꼭 떼기', draft());
+    const at = m.lines[0].findIndex((t) => t.t === '꼭');
+    expect(sentText(m, { [`0-${at}`]: true })).toBe('학생1 학생2 떼기');
+  });
+});
+
+describe('AI 답 읽기', () => {
+  const d = draft();
+  const m = maskForAi('류미르 류푸름 권솔길 황가람 강바람', d);
+  it('정리한 줄만 읽고, 보낸 적 없는 번호와 한 명뿐인 줄은 버린다', () => {
+    const r = readFill('알겠습니다.\n꼭떼기|1,2\n- 되도록떼기|3, 4\n함께|학생4, 학생99\n꼭떼기|2,1\n모름|1,3\n끝', m);
+    expect(r.items.map((x) => [x.rank, x.who.map((w) => w.n), !!x.ask])).toEqual([
+      [1, [1, 2], false],
+      [2, [3, 4], false],
+      [2, [1, 3], true]
+    ]);
+    expect(r.lost.map((w) => w.n)).toEqual([5]);
+    expect(() => readFill('죄송합니다. 도와드릴 수 없습니다.', m)).toThrow();
+    expect(readFill('끝', m).items).toEqual([]);
+  });
+  it('확인한 것만 넣고, 다른 순위에 있던 같은 묶음은 옮긴다. 누구인지 안 고른 것은 넣지 않는다', () => {
+    const r = readFill('꼭떼기|1,2\n함께|3,4\n끝', m);
+    const one = applyFill(d, r.items, {}, {});
+    expect(one.n).toBe(2);
+    const k = d.list.map((s) => s.k);
+    expect(one.draft.groups).toEqual({ 1: [[k[0], k[1]]], 2: [], 3: [[k[2], k[3]]] });
+    const two = applyFill(one.draft, [r.items[0]], {}, { [r.items[0].id]: 2 });
+    expect(two.draft.groups[1]).toEqual([]);
+    expect(two.draft.groups[2]).toEqual([[k[0], k[1]]]);
+    const same = maskForAi('정나래 류미르', d);
+    const q = readFill('꼭떼기|1,2\n끝', same);
+    expect(applyFill(d, q.items, {}, {}).n).toBe(0);
+    expect(applyFill(d, q.items, { 1: same.who[0].ks[1] }, {}).draft.groups[1]).toEqual([[same.who[0].ks[1], k[0]]]);
+  });
+  it('말로 고치기', () => {
+    const r = readFix('옮기기|1|3\n빼기|2|5\n빼기|3|-\n맞바꾸기|4|5\n떼기|1,2\n옮기기|9|2\n안됨|담임 선생님은 정할 수 없습니다.\n끝', m);
+    expect(r.asks.map((x) => [x.kind, x.who.map((w) => w.n), x.c])).toEqual([
+      ['옮기기', [1], 3],
+      ['빼기', [2], 5],
+      ['빼기', [3], undefined],
+      ['맞바꾸기', [4, 5], undefined],
+      ['떼기', [1, 2], undefined]
+    ]);
+    expect(r.cant.length).toBe(1);
+  });
+  it('보내는 글 전체에 이름, 학번, 학생 점수가 없다', async () => {
+    const full = demoDraft();
+    const at = (await solveAll(full, 9))!.at;
+    const r = { zig: report(full, at.zig), band: report(full, at.band), auto: report(full, at.auto) };
+    const wish = full.list.slice(0, 30).map((s) => `${s.id} ${s.name} ${s.sc['평균']}점 떼어 주세요`).join('\n');
+    const masked = sentText(maskForAi(wish, full));
+    const all = [fillPrompt(masked), fixPrompt(masked, full), comparePrompt(full, r)].join('\n');
+    full.list.forEach((s) => {
+      expect(all).not.toContain(s.name);
+      expect(all).not.toContain(s.id!);
+    });
+    full.list.slice(0, 30).forEach((s) => expect(masked).not.toContain(String(s.sc['평균'])));
+    // 최고·최저 점수도 보내지 않는다
+    expect(comparePrompt(full, r)).not.toMatch(/최고|최저/);
+    expect(all).not.toMatch(/챙길/);
+  });
+  it('답의 꾸밈을 떼고 보인다', () => {
+    expect(plainAnswer('**자동 맞춤**이 가장 고릅니다.[^1^]\n\n- 이유')).toBe('자동 맞춤이 가장 고릅니다.\n이유');
+  });
+});

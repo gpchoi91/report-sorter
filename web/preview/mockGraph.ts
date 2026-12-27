@@ -1,6 +1,7 @@
 import { DEFAULT_CONFIG } from '../../src/webparts/reportSorter/services/config';
 import { buildPlanBook } from '../../src/webparts/reportSorter/services/ttBook';
 import { demoDouble } from '../../src/webparts/reportSorter/services/ttDemo';
+import { fakeCaAi } from '../../src/webparts/reportSorter/services/caDemo';
 import { fakeCopilot } from '../../src/webparts/reportSorter/services/ttAiDemo';
 import { TtSolver } from '../../src/webparts/reportSorter/services/ttSolve';
 import { createLogWorkbook, loadExcelJS, loadWorkbook, sheetToRows } from '../../src/webparts/reportSorter/services/excelSplit';
@@ -18,6 +19,8 @@ const ME = { id: 'u-me', displayName: '최가상(교육정보부)', mail: MY_MAI
 const SEAT_DEMO = typeof location !== 'undefined' && new URLSearchParams(location.search).get('seat') === '1';
 /** ?tt=1: 시간표 짜기 미리보기(지어낸 60명·30개 반의 시간표). */
 const TT_DEMO = typeof location !== 'undefined' && new URLSearchParams(location.search).get('tt') === '1';
+/** 반 배정 미리보기도 가짜 원드라이브에 저장한다 */
+const CA_DEMO = typeof location !== 'undefined' && new URLSearchParams(location.search).get('feature') === 'classAssign';
 let ttBook: Promise<ArrayBuffer> | undefined;
 const ttScheduleXlsx = async (): Promise<ArrayBuffer> => {
   let s = new TtSolver(demoDouble(), 6000, 2);
@@ -51,7 +54,7 @@ async function facePng(n: number): Promise<Response> {
   return new Response(await new Promise<Blob | null>((ok) => cv.toBlob(ok, 'image/jpeg')), { status: 200, headers: { 'Content-Type': 'application/octet-stream' } });
 }
 async function seatRoute(u: string, method: string, raw: unknown): Promise<Response | undefined> {
-  if (!SEAT_DEMO && !TT_DEMO) return undefined;
+  if (!SEAT_DEMO && !TT_DEMO && !CA_DEMO) return undefined;
   if (/^\/me\/drive/.test(u)) return json({ id: 'od1' });
   const item = (p: string): Response => json({ id: drive[p].id, name: p.split('/').pop(), eTag: drive[p].eTag, file: {}, parentReference: { driveId: 'od1' } });
   const put = async (p: string): Promise<Response> => {
@@ -519,7 +522,8 @@ async function copilotRoute(u: string, mode: string, raw: unknown): Promise<Resp
   if (/conversations$/.test(u)) return json({ id: 'conv' });
   await new Promise((r) => setTimeout(r, 700));
   const text = JSON.parse(String(raw)).message.text as string;
-  const answer =
+  const ban = mode === 'ok' ? fakeCaAi(text) : undefined;
+  const answer = ban !== undefined ? ban :
     mode === 'nolic'
       ? "Sorry, it looks like you don't have a valid license to use this feature. Please check with your administrator. {\"error\":{\"code\":\"Unauthorized\",\"innerError\":{\"request-id\":\"0000\"}}}"
       : mode === 'bad'
