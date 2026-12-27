@@ -209,8 +209,8 @@ export async function readNeisVol(files: { name: string; data: ArrayBuffer; at?:
     inner.forEach((x) => books.push({ name: x.name, data: x.data, at: x.at || one.at }));
   }
   for (const one of books) {
-    if (/\.xls$/i.test(one.name)) throw new NeisVolError(`‘${one.name}’은 예전 엑셀 형식(.xls)입니다. 엑셀에서 열어 .xlsx로 저장한 뒤 다시 넣어 주세요.`);
-    if (!/\.xls[xm]$/i.test(one.name)) throw new NeisVolError(`‘${one.name}’은 엑셀 파일이 아닙니다. 나이스에서 받은 엑셀(.xlsx)을 넣어 주세요.`);
+    if (/\.xls$/i.test(one.name)) throw new NeisVolError(`‘${one.name}’ 파일은 예전 엑셀 형식(.xls)입니다. 엑셀에서 열어 .xlsx로 저장한 뒤 다시 넣어 주세요.`);
+    if (!/\.xls[xm]$/i.test(one.name)) throw new NeisVolError(`‘${one.name}’ 파일은 엑셀이 아닙니다. 나이스에서 받은 엑셀(.xlsx)을 넣어 주세요.`);
     let sheets: Awaited<ReturnType<typeof readPlainXlsx>>;
     try {
       sheets = await readPlainXlsx(one.data);

@@ -838,7 +838,7 @@ describe('우리 반 활동 추가 › 나이스에서 받은 엑셀', () => {
       await act(async () => {
         c.click();
       });
-    expect(text()).toContain('넣을 활동을 하나 이상 체크해 주세요');
+    expect(text()).toContain('체크한 활동이 없어 저장할 것이 없습니다');
     expect(btn('저장하기').disabled).toBe(true);
     // 고른 것(체크)이 있으면 비우기 전에 묻고, 비운 뒤에는 넣는 칸 제목으로 옮겨 간다
     await click('다른 엑셀 넣기');
@@ -983,6 +983,13 @@ describe('우리 반 활동 추가 › 나이스에서 받은 엑셀', () => {
     await click('넣음 1');
     expect(all('[role=dialog] button,[role=alertdialog] button')).toHaveLength(0);
     expect((all('textarea')[0] as HTMLTextAreaElement).value).toBe('시간이 다릅니다');
+  });
+
+  it('반 전체가 같은 날 봉사를 두 건 했으면, 같은 말을 학생마다 되풀이하지 않고 한 번에 묶어 알린다', async () => {
+    const g = new FakeGraph();
+    await open(g);
+    await put(await xlsx([[1, '한가온'], [2, '한나래']].reduce((a: NeisSample[], [k, name]) => a.concat([[k as number, name as string, `${Y}.09.08.`, '', '', '헌혈', '(학교)새솔혈액원', 4], [0, '', `${Y}.09.08.`, '', '', '교실 청소', '(학교)새솔고등학교', 1]]), [])));
+    expect(text()).toContain('교실 청소 / 헌혈(1번 한가온, 2번 한나래)');
   });
 
   it('한 기록과는 다른 봉사, 다른 기록과는 같은 봉사로 고르면 새로 넣는다고 말하지 않는다', async () => {

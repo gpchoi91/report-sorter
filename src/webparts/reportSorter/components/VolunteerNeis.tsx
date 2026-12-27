@@ -11,6 +11,11 @@ import { DropZone } from './AccountShared';
 import { useConfirm } from './Confirm';
 
 const whoText = (l: { id: string; name: string }[], max: number = 40): string => l.slice(0, max).map((s) => `${numOf(s.id)}번 ${s.name}`).join(', ') + (l.length > max ? ` 외 ${l.length - max}명` : '');
+/** 같은 봉사끼리 묶어 '봉사(1번 누구, 2번 누구)'로(반 전체가 한 봉사를 했을 때 같은 말이 학생마다 되풀이되지 않게) */
+const byWhat = (l: { id: string; name: string; what: string }[]): string => {
+  const keys = l.map((x) => x.what).filter((x, i, a) => a.indexOf(x) === i);
+  return keys.map((k) => `${k}(${whoText(l.filter((x) => x.what === k))})`).join(', ');
+};
 const ownerText = (v: IVol): string => (v.own ? '우리 반 활동' : `${v.by.name || '담당'} 선생님이 올림`);
 const hoursOfList = (l: (number | undefined)[]): string => {
   const u = l.filter((h, i) => l.indexOf(h) === i).sort((a, b) => (a || 0) - (b || 0));
@@ -164,7 +169,7 @@ export function VolunteerNeis(p: IProps): React.ReactElement {
         : !book.b.rows.length
           ? '넣을 수 있는 우리 반 학생 기록이 없습니다.'
           : groups.length
-            ? '넣을 활동을 하나 이상 체크해 주세요.'
+            ? '체크한 활동이 없어 저장할 것이 없습니다. 넣지 않으려면 ‘닫기’를 누르세요.'
             : `새로 넣을 것이 없습니다.${plan && plan.cut.length ? '' : ' 앱에 모두 들어 있습니다.'}`;
 
   const save = async (): Promise<void> => {
@@ -309,24 +314,24 @@ export function VolunteerNeis(p: IProps): React.ReactElement {
           )}
           {book.b.twice.length > 0 && (
             <p className={styles.volNote}>
-              <b>나이스에 똑같은 봉사가 두 번 들어 있는 학생이 있습니다.</b> 앱에는 한 번만 넣으니 나이스를 확인해 주세요: {book.b.twice.map((x) => `${numOf(x.id)}번 ${x.name}(${neisDate(x.from)} ${x.what})`).join(', ')}
+              <b>나이스에 똑같은 봉사가 두 번 들어 있는 학생이 있습니다.</b> 앱에는 한 번만 넣으니 나이스를 확인해 주세요: {byWhat(book.b.twice.map((x) => ({ ...x, what: `${neisDate(x.from)} ${x.what}` })))}
             </p>
           )}
           {book.b.close.length > 0 && (
             <p className={styles.volNote}>
               <b>나이스에 날짜가 같은 봉사가 두 건 이상인 학생입니다.</b> 서로 다른 봉사이면 그대로 두고, 같은 봉사가 두 번 들어간 것이면 나이스에서 하나를 지워 주세요:{' '}
-              {book.b.close.map((x) => `${numOf(x.id)}번 ${x.name}(${spanText(x, v.year)} ${x.what.join(' / ')})`).join(', ')}
+              {byWhat(book.b.close.map((x) => ({ ...x, what: `${spanText(x, v.year)} ${x.what.slice().sort().join(' / ')}` })))}
             </p>
           )}
           {plan.gone.length > 0 && (
             <p className={styles.volNote}>
-              <b>전에 엑셀로 넣었는데 이번 엑셀에는 없는 봉사가 있습니다.</b> 나이스에서 지운 것이면 앱에서도 빼 주세요(담당 선생님 활동은 담당 선생님이): {plan.gone.map((x) => `${numOf(x.s.id)}번 ${x.s.name}(${x.vol.name})`).join(', ')}
+              <b>전에 엑셀로 넣었는데 이번 엑셀에는 없는 봉사가 있습니다.</b> 나이스에서 지운 것이면 앱에서도 빼 주세요(담당 선생님 활동은 담당 선생님이): {byWhat(plan.gone.map((x) => ({ ...x.s, what: x.vol.name })))}
             </p>
           )}
           {plan.cut.length > 0 && (
             <p className={styles.volNote}>
               <b>앱의 활동에서 뺀 학생인데 나이스에는 남아 있는 봉사입니다.</b> 다시 넣지 않습니다. 하지 않은 봉사이면 나이스에서 지우고, 잘못 뺀 것이면 그 활동에 학생을 다시 넣어 주세요(담당 선생님 활동은 담당 선생님이):{' '}
-              {plan.cut.map((x) => `${numOf(x.row.id)}번 ${x.row.name}(${x.vol.name})`).join(', ')}
+              {byWhat(plan.cut.map((x) => ({ ...x.row, what: x.vol.name })))}
             </p>
           )}
           {book.b.other.length > 0 && <p className={styles.volNote}>다른 반 엑셀은 쓰지 않았습니다: {book.b.other.map((x) => `${x.file}(${clsLabel(x.cls)})`).join(', ')}</p>}
@@ -372,14 +377,14 @@ export function VolunteerNeis(p: IProps): React.ReactElement {
               <h4 className={styles.volStep}>새로 넣을 활동</h4>
               {plan.split.length > 0 && (
                 <p className={styles.volNote}>
-                  <b>한 활동을 나이스에 나눠 적은 것이면 아래 표에서 체크를 꺼 주세요.</b> 위에서 ‘같은 봉사’로 고른 기록과 날짜가 겹치고 비슷한 줄입니다. 그대로 넣으면 시간이 더 많아질 수 있습니다. 체크를 끈 뒤 그 활동에 ‘나이스에서 고쳐 주세요’가 나와도, 나눠 적은 시간을 더해 앱과 같으면 나이스는 고치지 마세요:{' '}
-                  {plan.split.map((x) => `${numOf(x.row.id)}번 ${x.row.name}(${spanText(x.row, v.year)} ${x.row.what} ${x.row.h}시간)`).join(', ')}
+                  <b>한 활동을 나이스에 나눠 적은 것이면 아래 표에서 체크를 꺼 주세요.</b> ‘같은 봉사’로 맞춘 기록과 날짜가 겹치고 비슷한 줄입니다. 그대로 넣으면 시간이 더 많아질 수 있습니다. 체크를 끈 뒤 그 활동에 ‘나이스에서 고쳐 주세요’가 나와도, 나눠 적은 시간을 더해 앱과 같으면 나이스는 고치지 말고 그대로 두세요:{' '}
+                  {byWhat(plan.split.map((x) => ({ ...x.row, what: `${spanText(x.row, v.year)} ${x.row.what} ${x.row.h}시간` })))}
                 </p>
               )}
               {plan.perhaps.length > 0 && (
                 <p className={styles.volNote}>
                   <b>앱의 활동에서 뺀 학생과 날짜·시간이 같은 봉사가 있습니다.</b> 뺀 봉사를 나이스에 다르게 적은 것이면 체크를 끄고, 다른 봉사이면 그대로 두세요:{' '}
-                  {plan.perhaps.map((x) => `${numOf(x.row.id)}번 ${x.row.name}(앱 ${x.vol.name}, 나이스 ${x.row.what})`).join(', ')}
+                  {byWhat(plan.perhaps.map((x) => ({ ...x.row, what: `앱 ${x.vol.name}, 나이스 ${x.row.what}` })))}
                 </p>
               )}
               <div className={styles.tableWrap} tabIndex={0} role="region" aria-label="새로 넣을 활동 표(옆으로 밀어 보기)">
