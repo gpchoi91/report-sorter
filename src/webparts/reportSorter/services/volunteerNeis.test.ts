@@ -28,14 +28,17 @@ const SAMPLE: NeisSample[] = [
 const vol = (o: Partial<IVol>): IVol => ({ ...blankVol({ name: '김담당', email: 'k@school.kr' }), id: 'v1', name: '환경지킴이', at: '2026-03-02T00:00:00.000Z', from: '2026-03-09', to: '2026-12-18', hours: 10, place: SCHOOL, what: CLEAN, students: [{ id: '10404', name: '한라온' }], fixedAt: '2026-12-20T00:00:00.000Z', ...o });
 const empty = (o: Partial<IClassVol> = {}): IClassVol => ({ acts: [], put: {}, ...o });
 const bookOf = (rows: NeisSample[] = SAMPLE, wide: boolean = false): ReturnType<typeof neisBook> => neisBook(parseNeisVol(neisSheet(rows, { wide }), 'a.xlsx')!, '1-4', 2026, roster);
+const SPANS = [{ from: '2026-03-01', to: '2027-02-28' }];
 const NOW = '2026-12-27T00:00:00.000Z';
 let n = 0;
 const run = (rows: ReturnType<typeof bookOf>['rows'], school: IVol[], cv: IClassVol, picks: NeisPick | { [k: string]: NeisPick } = {}, skip: { [k: string]: boolean } = {}): ReturnType<typeof applyNeis> => {
   const ids: { [k: string]: string } = {};
   rows.forEach((r) => (ids[r.key] = ids[r.key] || `n${++n}`));
-  const plan = planNeis(rows, school.concat(cv.acts), cv);
-  const p = typeof picks === 'string' ? plan.asks.reduce((a: { [k: string]: NeisPick }, x) => ({ ...a, [x.key]: picks }), {}) : picks;
-  return applyNeis(cv, { school, rows, picks: p, skip, ids, cls: '1-4', by, now: NOW });
+  let p: { [k: string]: NeisPick } = typeof picks === 'string' ? {} : picks;
+  // 물음마다 같은 답을 고른다(고르면 다음 물음이 나올 수 있다)
+  for (let i = 0; typeof picks === 'string' && i < 20; i++)
+    planNeis(rows, school.concat(cv.acts), cv, p, SPANS).asks.forEach((x) => (p = { ...p, [x.key]: p[x.key] || picks }));
+  return applyNeis(cv, { school, rows, spans: SPANS, picks: p, skip, ids, cls: '1-4', by, now: NOW });
 };
 /** 우리 반 화면이 세는 확정 시간 합계 */
 const sum = (id: string, school: IVol[], cv: IClassVol): number =>
@@ -70,9 +73,9 @@ describe('나이스 봉사활동 엑셀 읽기', () => {
     const rows = neisSheet(SAMPLE.slice(0, 2)).concat(neisSheet([[0, '', '2026.09.08.(화)', '', '', '헌혈', SCHOOL, 4], [3, '한다솜', '2026.13.08.', '', '', '헌혈', SCHOOL, 4], [5, '한마루', '2026.09.08.', '', '', '헌혈', SCHOOL, 0]]));
     const f = parseNeisVol(rows)!;
     expect(f).toHaveLength(1);
-    // 쪽이 바뀐 뒤 번호 없는 줄은 누구인지 알 수 없어 넣지 않고 알린다
-    expect(f[0].lines).toHaveLength(2);
-    expect(f[0].bad).toHaveLength(3);
+    // 쪽이 바뀐 뒤 번호 없는 첫 줄은 앞쪽 마지막 학생의 것
+    expect(f[0].lines.map((l) => l.name)).toEqual(['한가온', '한나래', '한나래']);
+    expect(f[0].bad).toHaveLength(2);
   });
 
   it('쪽 아래 글·합계 줄·봉사 없는 학생 줄은 말없이 넘긴다', () => {
@@ -127,7 +130,7 @@ describe('나이스 엑셀을 우리 반 활동으로', () => {
     const b = bookOf();
     const plan = planNeis(b.rows, [], empty());
     expect(plan.asks).toEqual([]);
-    expect(neisGroups(plan, {}).map((g) => [g.row.from, g.students.length])).toEqual([['2026-03-09', 1], ['2026-03-09', 1], ['2026-06-16', 1], ['2026-09-08', 3], ['2026-09-12', 1]]);
+    expect(neisGroups(plan.fresh).map((g) => [g.row.from, g.students.length])).toEqual([['2026-03-09', 1], ['2026-03-09', 1], ['2026-06-16', 1], ['2026-09-08', 3], ['2026-09-12', 1]]);
     const { cv, made } = run(b.rows, [], empty());
     expect(made).toBe(5);
     const blood = cv.acts.filter((a) => a.from === '2026-09-08')[0];
@@ -211,7 +214,7 @@ describe('나이스 엑셀을 우리 반 활동으로', () => {
     const old = vol({ id: 'o2', own: '1-4', name: '우리 반 환경지킴이', what: CLEAN, to: '2026-07-22', students: [{ id: '10404', name: '한라온' }, { id: '10405', name: '한마루' }] });
     const start = empty({ acts: [draft, old], put: { o2: { '10404': { at: NOW, v: 'x', n: '한라온', sig: sigOf(old, old.students[0]) } } } });
     const b = bookOf(SAMPLE.slice(3, 5));
-    expect(planNeis(b.rows, start.acts, start).asks.map((a) => [a.vol.id, a.sameDay])).toEqual([['o1', false], ['o2', false]]);
+    expect(planNeis(b.rows, start.acts, start).asks.map((a) => [a.vol.id, a.sameDay])).toEqual([['o2', false], ['o1', false]]);
     const { cv } = run(b.rows, [], start, 'same');
     expect(cv.acts.filter((a) => a.id === 'o1')[0]).toMatchObject({ from: '2026-09-08', to: '2026-09-08', hours: 4, what: '헌혈', place: '(학교)새솔혈액원', fixedAt: NOW });
     expect(cv.acts.filter((a) => a.id === 'o2')[0].students.map((s) => s.id)).toEqual(['10405']);
@@ -232,7 +235,7 @@ describe('나이스 엑셀을 우리 반 활동으로', () => {
     const b = bookOf();
     const key = b.rows.filter((r) => r.what === CLEAN)[0].key;
     expect(run(b.rows, [], empty(), {}, { [key]: true }).cv.acts.some((a) => a.what === CLEAN)).toBe(false);
-    expect(() => run(b.rows, [vol({ what: '교내 꽃밭 가꾸기' })], empty(), {})).toThrow('기록이 바뀌었습니다');
+    expect(() => run(b.rows, [vol({ what: '교내 꽃밭 가꾸기' })], empty(), {})).toThrow('기록이 바뀌어');
   });
 
   it('원래 기록은 건드리지 않는다(다시 읽어 얹을 때 쓰므로)', () => {
@@ -274,5 +277,193 @@ describe('엑셀로 먼저 넣은 뒤 담당 선생님이 같은 봉사를 올�
 
   it('날짜가 같아도 겹치는 학생이 없으면 알리지 않는다', () => {
     expect(dupPairs([{ ...later, students: [{ id: '10405', name: '한마루' }] }], mine, roster)).toEqual([]);
+  });
+});
+
+describe('1회차 점검에서 고친 것', () => {
+  const sums = (school: IVol[], cv: IClassVol): number[] => roster.map((r) => sum(r.id, school, cv));
+  const own = (o: Partial<IVol>): IVol => vol({ own: '1-4', by, ...o });
+  const one = (who: number, from: string, what: string, h: number, place: string = SCHOOL, to: string = ''): NeisSample => [who, NAMES[who - 1], from, to, '', what, place, h];
+
+  it('내용에 다른 학년 반이 적혀 있어도 그 뒤 줄이 빠지지 않는다', () => {
+    const b = bookOf([one(1, '2026.05.01.', '청소', 2), one(2, '2026.05.01.', '2026학년도 1학년 7반 교실 환경 정화', 2), one(3, '2026.05.01.', '청소', 2)]);
+    expect(b.rows.map((r) => r.id)).toEqual(['10401', '10402', '10403']);
+  });
+
+  it('쪽마다 시트가 나뉜 엑셀도 모두 읽는다', async () => {
+    const wb = new (await loadExcelJS()).Workbook();
+    [one(1, '2026.05.01.', '청소', 2), one(2, '2026.05.01.', '청소', 2)].forEach((x, k) => {
+      const ws = wb.addWorksheet(`sheet${k}`);
+      neisSheet([x]).forEach((r, i) => r.forEach((c, j) => c && (ws.getCell(i + 1, j + 1).value = c)));
+    });
+    const b = neisBook(await readNeisVol([{ name: 'a.xlsx', data: (await wb.xlsx.writeBuffer()) as unknown as ArrayBuffer }]), '1-4', 2026, roster);
+    expect(b.rows).toHaveLength(2);
+    expect(b.old).toEqual([]);
+  });
+
+  it('엑셀 두 줄이 앱의 기록 하나와 함께 맞춰지지 않는다: 하나만 묻고 나머지는 새로 들어간다', () => {
+    const b = bookOf([one(1, '2026.09.08.', '청소', 2), one(1, '2026.09.08.', '헌혈', 3)]);
+    const a = own({ id: 'o1', name: '가꾸기', what: '가꾸기', from: '2026-09-08', to: '2026-09-08', hours: 5, students: [{ id: '10401', name: '한가온' }] });
+    const plan = planNeis(b.rows, [a], empty({ acts: [a] }));
+    expect(plan.asks).toHaveLength(1);
+    expect(plan.fresh).toHaveLength(1);
+    expect(sum('10401', [], run(b.rows, [], empty({ acts: [a] }), 'same').cv)).toBe(5);
+    // 담당 활동 둘과 엑셀 두 줄: 시간이 같은 것끼리 짝이 된다
+    const S = [2, 3].map((h) => vol({ id: `s${h}`, name: `일${h}`, what: `일${h}`, from: '2026-09-08', to: '2026-09-08', hours: h, students: [{ id: '10401', name: '한가온' }] }));
+    const r = run(b.rows, S, empty(), 'same').cv;
+    expect(S.map((v) => classView(v, '1-4', roster, r.put).state)).toEqual(['done', 'done']);
+    expect(r.acts).toEqual([]);
+  });
+
+  it('날짜가 같은 줄과 다른 줄이 한 활동을 두고 다퉈도 멈추거나 빠지지 않는다', () => {
+    const b = bookOf([one(1, '2026.03.09.', '급식 질서 지도', 6, SCHOOL, '2026.12.18.'), one(1, '2026.09.01.', '환경 보호 캠페인', 4)]);
+    const a = own({ id: 'o1', students: [{ id: '10401', name: '한가온' }] });
+    ['same', 'new'].forEach((k) => {
+      const { cv } = run(b.rows, [], empty({ acts: [a] }), k as NeisPick);
+      expect(sum('10401', [], cv)).toBe(k === 'same' ? 10 : 20);
+    });
+  });
+
+  it("비슷한 기록이 둘이면 '다른 봉사'로 고른 뒤 나머지도 이어서 묻는다", () => {
+    const b = bookOf([one(1, '2026.09.08.', '헌혈', 4)]);
+    const acts = ['a', 'b'].map((x) => own({ id: x, name: `헌혈 ${x}`, what: `헌혈 ${x}`, from: '2026-09-08', to: '2026-09-08', hours: 4, students: [{ id: '10401', name: '한가온' }] }));
+    const cv = empty({ acts });
+    const first = planNeis(b.rows, acts, cv).asks;
+    expect(first).toHaveLength(1);
+    const next = planNeis(b.rows, acts, cv, { [first[0].key]: 'new' });
+    expect(next.asks).toHaveLength(2);
+    expect(next.left).toBe(1);
+  });
+
+  it('엑셀에서 옛것이 된 기록이 남아 있으면 겹침을 알린다', () => {
+    const v1 = run(bookOf([one(1, '2026.09.08.', '헌혈', 4)]).rows, [], empty()).cv;
+    const S = vol({ id: 's1', name: '사랑의 헌혈', what: '헌혈 봉사 참여', from: '2026-09-08', to: '2026-09-08', hours: 3, students: [{ id: '10401', name: '한가온' }] });
+    const v2 = run(bookOf([one(1, '2026.09.08.', '헌혈 봉사 참여', 3)]).rows, [S], v1).cv;
+    const d = dupPairs([S], v2, roster);
+    expect(d).toHaveLength(1);
+    expect(sum('10401', [S], mergeDup(v2, d[0], '담일', NOW))).toBe(3);
+  });
+
+  it('나이스에서 날짜를 고친 뒤 다시 넣으면 바뀐 것인지 묻고, 지운 것은 알려 준다', () => {
+    const v1 = run(bookOf([one(1, '2026.09.08.', '헌혈', 4), one(2, '2026.05.01.', '청소', 2)]).rows, [], empty()).cv;
+    const b = bookOf([one(1, '2026.09.09.', '헌혈', 4)]);
+    const plan = planNeis(b.rows, v1.acts, v1, {}, SPANS);
+    expect(plan.asks).toMatchObject([{ moved: true, sameDay: false }]);
+    expect(plan.gone.map((x) => x.s.id)).toEqual(['10402']);
+    const { cv } = run(b.rows, [], v1, 'same');
+    expect(sums([], cv).slice(0, 2)).toEqual([4, 2]);
+    expect(cv.acts.map((a) => a.from).sort()).toEqual(['2026-05-01', '2026-09-09']);
+    // 조회 기간 밖의 기록은 사라진 것으로 보지 않는다
+    expect(planNeis([], v1.acts, v1, {}, [{ from: '2026-09-01', to: '2027-02-28' }]).gone.map((x) => x.s.id)).toEqual(['10401']);
+  });
+
+  it('이름만 같은 다른 학생(전출)의 봉사를 우리 반 학생에게 넣지 않는다. 번호 없이 다른 이름만 있는 줄도', () => {
+    const b = bookOf([[9, '한라온', '2026.05.01.', '', '', '청소', SCHOOL, 6], one(4, '2026.05.01.', '청소', 4), [0, '한나래', '2026.05.02.', '', '', '청소', SCHOOL, 2]]);
+    expect(b.rows.map((r) => [r.id, r.h])).toEqual([['10404', 4]]);
+    expect(b.away).toEqual([{ num: 9, name: '한라온', count: 1 }]);
+    expect(b.bad).toHaveLength(1);
+  });
+
+  it('적어 두기만 한 활동의 학생 가운데 일부만 엑셀에 있으면 그 학생만 떼어 확정한다', () => {
+    const draft = own({ id: 'o1', name: '꽃밭 가꾸기', what: '꽃밭 가꾸기', from: '2026-09-08', to: '2026-09-08', hours: undefined, fixedAt: undefined, certs: [{ name: 'c', url: 'https://x/c', at: '' }], students: [{ id: '10401', name: '한가온' }, { id: '10402', name: '한나래' }] });
+    const { cv } = run(bookOf([one(1, '2026.09.08.', '헌혈', 4)]).rows, [], empty({ acts: [draft] }), 'same');
+    expect(sum('10401', [], cv)).toBe(4);
+    expect(cv.acts.filter((a) => a.id === 'o1')[0]).toMatchObject({ what: '꽃밭 가꾸기', students: [{ id: '10402' }] });
+    // 모두 옮겨 가면 확인서도 따라간다(장소가 서로 달라 활동이 둘로 나뉨)
+    const all = run(bookOf([one(1, '2026.09.08.', '헌혈', 4, '(학교)갑'), one(2, '2026.09.08.', '헌혈', 4, '(학교)을')]).rows, [], empty({ acts: [draft] }), 'same').cv;
+    expect(all.acts.map((a) => a.place).sort()).toEqual(['(학교)갑', '(학교)을']);
+    expect(all.acts.some((a) => (a.certs || []).length === 1)).toBe(true);
+    all.acts.forEach((a) => expect(classView(a, '1-4', roster, all.put).state).toBe('done'));
+  });
+
+  it("지운 활동을 엑셀로 다시 넣으면 '나이스에서 지워 주세요'가 남지 않는다", () => {
+    const b = bookOf([one(1, '2026.09.08.', '헌혈', 4)]);
+    const v1 = run(b.rows, [], empty()).cv;
+    const { cv } = run(b.rows, [], { ...v1, acts: [] });
+    expect(Object.keys(cv.put)).toEqual([cv.acts[0].id]);
+  });
+
+  it('학교/개인이나 영역구분이 다르면 한 활동으로 묶지 않는다', () => {
+    const b = bookOf([one(1, '2026.05.01.', '책 정리', 2, '(학교)새솔도서관'), one(2, '2026.05.01.', '책 정리', 2, '(개인)새솔도서관'), [3, '한다솜', '2026.05.01.', '', '이웃돕기활동', '책 정리', '(개인)새솔도서관', 2]]);
+    const { cv } = run(b.rows, [], empty());
+    expect(cv.acts.map((a) => [a.kind, a.area, a.students.length])).toEqual([['학교', '', 1], ['개인', '', 1], ['개인', '이웃돕기활동', 1]]);
+  });
+
+  it("담당이 빈칸으로 둔 활동에 '같은 봉사'로 정한 뒤, 담당이 채워 확정해도 고치라고 하지 않는다", () => {
+    const S = vol({ id: 's1', name: '헌혈', from: '', to: '', hours: undefined, place: '', what: '', fixedAt: undefined, students: [{ id: '10401', name: '한가온' }] });
+    const { cv } = run(bookOf([one(1, '2026.09.08.', '헌혈', 4)]).rows, [S], empty(), 'same');
+    const done = { ...S, from: '2026-09-08', to: '2026-09-08', hours: 4, place: SCHOOL, what: '사랑의 헌혈', fixedAt: NOW };
+    expect(classView(done, '1-4', roster, cv.put).state).toBe('done');
+    expect(classView({ ...done, hours: 3 }, '1-4', roster, cv.put).changed).toHaveLength(1);
+  });
+
+  it('번호가 바뀐 학생이 두 엑셀에 다른 번호로 있어도 한 번만 넣고, 겹치는 기간은 나중 엑셀을 따른다', () => {
+    const f = (rows: NeisSample[], o: Parameters<typeof neisSheet>[1], name: string): NonNullable<ReturnType<typeof parseNeisVol>> => parseNeisVol(neisSheet(rows, o), name)!;
+    const b = neisBook(
+      f([[9, '한라온', '2026.05.01.', '', '', '청소', SCHOOL, 4], [9, '한라온', '2026.09.08.', '', '', '헌혈하기', SCHOOL, 4]], { to: '2026.09.30.' }, 'a').concat(f([one(4, '2026.09.08.', '헌혈', 4)], { from: '2026.09.01.' }, 'b')),
+      '1-4',
+      2026,
+      roster
+    );
+    expect(b.rows.map((r) => [r.id, r.what])).toEqual([['10404', '청소'], ['10404', '헌혈']]);
+  });
+
+  it('나이스 안에 같은 날짜 봉사가 두 건이면 둘 다 넣되 알려 준다', () => {
+    const b = bookOf([one(1, '2026.09.08.', '헌혈', 4), [0, '', '2026.09.08.', '', '', '사랑의 헌혈 참여', SCHOOL, 4]]);
+    expect(b.close).toMatchObject([{ id: '10401', what: ['헌혈', '사랑의 헌혈 참여'] }]);
+    const { cv } = run(b.rows, [], empty());
+    expect(sum('10401', [], cv)).toBe(8);
+    // 엑셀에 서로 다른 줄로 있으니 앱에서 다시 묻지 않는다
+    expect(dupPairs([], cv, roster)).toEqual([]);
+  });
+
+  it('엑셀로 넣은 뒤 담임이 손으로 같은 봉사를 또 적어도 알린다', () => {
+    const { cv } = run(bookOf([one(1, '2026.09.08.', '헌혈', 4)]).rows, [], empty());
+    const hand = own({ id: 'h1', name: '적십자', what: '헌혈 참여', from: '2026-09-08', to: '2026-09-08', hours: 4, students: [{ id: '10401', name: '한가온' }] });
+    const both = { ...cv, acts: cv.acts.concat([hand]) };
+    const d = dupPairs([], both, roster);
+    expect(d).toHaveLength(1);
+    expect(d[0].drop.id).toBe('h1');
+    expect(sum('10401', [], mergeDup(both, d[0], '담일', NOW))).toBe(4);
+  });
+
+  it('정식 이름으로 적힌 활동도 같은 학생으로 본다', () => {
+    const r2 = [{ id: '10401', name: '메이플', formalName: 'MAPLE TESTNAME' }];
+    const b = neisBook(parseNeisVol(neisSheet([[1, 'Maple Testname', '2026.09.08.', '', '', '헌혈', SCHOOL, 4]]))!, '1-4', 2026, r2);
+    expect(b.rows[0]).toMatchObject({ id: '10401', name: '메이플' });
+    const S = vol({ id: 's1', name: '헌혈', what: '헌혈', from: '2026-09-08', to: '2026-09-08', hours: 3, students: [{ id: '10401', name: 'MAPLE TESTNAME' }] });
+    const { cv } = run(b.rows, [S], empty(), 'same');
+    expect(classView(S, '1-4', r2, cv.put)).toMatchObject({ removed: [], groups: [], changed: [{ diff: [{ label: '시간' }] }] });
+  });
+
+  it('짧은 활동은 끝난 날만 달라도 묻는다', () => {
+    const S = vol({ id: 's1', name: '축제', what: '축제 운영', from: '2026-09-08', to: '2026-09-09', students: [{ id: '10401', name: '한가온' }] });
+    expect(planNeis(bookOf([one(1, '2026.09.08.', '행사 안내', 4)]).rows, [S], empty()).asks).toHaveLength(1);
+  });
+
+  it('무작위로 섞어도: 두 번 넣어도 그대로이고, 합계가 나이스와 같다', () => {
+    let seed = 7;
+    const rnd = (k: number): number => (seed = (seed * 1103515245 + 12345) % 2147483648) % k;
+    for (let t = 0; t < 150; t++) {
+      const rows: NeisSample[] = [];
+      NAMES.forEach((name, i) => {
+        for (let k = 0; k < rnd(4); k++) rows.push([i + 1, name, `2026.0${3 + rnd(3)}.0${1 + rnd(3)}.`, '', '', ['헌혈', '교실 청소', '책 정리', '헌혈 참여'][rnd(4)], rnd(5) ? SCHOOL : '(개인)도서관', 1 + rnd(3)]);
+      });
+      const b = bookOf(rows);
+      const want = roster.map((r) => b.rows.filter((x) => x.id === r.id).reduce((a, x) => a + x.h, 0));
+      const S = [0, 1].map((k) => vol({ id: `s${k}`, name: ['헌혈', '교실 청소'][k], what: ['헌혈', '교실 청소'][k], from: `2026-0${3 + rnd(3)}-0${1 + rnd(3)}`, to: '', hours: 1 + rnd(3), students: roster.filter(() => rnd(2) > 0).map((r) => ({ id: r.id, name: r.name })) }));
+      const mine = own({ id: 'o1', name: '책 정리', what: '책 정리', from: '2026-04-02', to: '2026-04-02', hours: 2, students: roster.filter(() => rnd(2) > 0).map((r) => ({ id: r.id, name: r.name })), fixedAt: rnd(2) ? NOW : undefined });
+      const start = empty({ acts: mine.students.length ? [mine] : [] });
+      const pick: NeisPick = rnd(2) ? 'same' : 'new';
+      const { cv } = run(b.rows, S, start, pick);
+      // 나이스에 넣은 표시의 시간 합계는 언제나 엑셀과 같다(빠지거나 두 번 들어간 줄 없음)
+      const got = roster.map((r) => Object.keys(cv.put).reduce((a, k) => a + ((cv.put[k][r.id] || { sig: { h: 0 } }).sig.h || 0), 0));
+      expect(got).toEqual(want);
+      const again = run(b.rows, S, cv);
+      expect(again).toMatchObject({ made: 0, grown: 0 });
+      expect(again.cv).toEqual(cv);
+      // 새로 만든 활동은 모두 '넣음'
+      cv.acts.filter((a) => a.id !== 'o1').forEach((a) => expect(classView(a, '1-4', roster, cv.put).state).toBe('done'));
+    }
   });
 });

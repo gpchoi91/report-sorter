@@ -9,6 +9,7 @@ import {
   IVolStudent,
   VolKind,
   addStudents,
+  cleanName,
   clsLabel,
   endOf,
   hoursOf,
@@ -74,6 +75,14 @@ export class NeisVolError extends Error {
 
 const flat = (t: string): string => String(t || '').normalize('NFKC').replace(/\s+/g, '');
 
+/** 견줄 때 쓰는 글자: 띄어쓰기·문장부호와 앞의 (학교)/(개인)을 뺀다 */
+export const sameText = (t: string): string =>
+  String(t || '')
+    .normalize('NFKC')
+    .replace(/^\s*\(\s*(학교|개인)\s*\)/, '')
+    .replace(/[\s,.·ㆍ・‧∙/()~'"‘’“”:;-]/g, '')
+    .toLowerCase();
+
 /** '2026.03.09.(월)' → 2026-03-09. 날짜가 아니면 '' */
 export function neisDay(t: string): string {
   const m = /^(\d{4})[.\-/](\d{1,2})[.\-/](\d{1,2})(?!\d)/.exec(flat(t));
@@ -125,15 +134,23 @@ export function parseNeisVol(rows: string[][], file: string = ''): INeisFile[] |
     const h = headOf(line);
     if (h) {
       head = h;
-      who = undefined;
       // 여러 쪽이면 제목이 되풀이된다. 같은 반이면 이어서, 다른 반이면 따로
       const old = out.filter((x) => x.cls === meta.cls && x.year === meta.year)[0];
-      cur = old || { name: file, ...meta, lines: [], bad: [] };
+      const next = old || { name: file, ...meta, lines: [], bad: [] };
+      // 쪽이 바뀌어도 같은 반이면 번호 없는 첫 줄은 앞쪽 마지막 학생의 것이다
+      if (next !== cur) who = undefined;
+      cur = next;
       if (!old) out.push(cur);
       return;
     }
-    const cls = /(\d{4})\s*학년도\s*([1-3])\s*학년\s*(\d{1,2})\s*반/.exec(text);
-    const span = /조회일자\s*:?\s*(\S+)\s*[-~]\s*(\S+)/.exec(text);
+    const get = (k: Col): string => {
+      const at = head && head[k];
+      return at ? line.slice(at[0], at[1]).filter((x) => x)[0] || '' : '';
+    };
+    // 봉사 줄이면 내용에 '2026학년도 1학년 4반 …'이 적혀 있어도 제목으로 보지 않는다
+    const data = !!cur && (!!neisDay(get('from')) || (!!get('what') && okHours(readHours(get('h')))));
+    const cls = !data && /(\d{4})\s*학년도\s*([1-3])\s*학년\s*(\d{1,2})\s*반/.exec(text);
+    const span = !data && /조회일자\s*:?\s*(\S+)\s*[-~]\s*(\S+)/.exec(text);
     if (cls || span) {
       if (cls) meta = { ...meta, year: Number(cls[1]), cls: `${cls[2]}-${Number(cls[3])}` };
       if (span && neisDay(span[1]) && neisDay(span[2])) meta = { ...meta, span: { from: neisDay(span[1]), to: neisDay(span[2]) } };
@@ -144,10 +161,6 @@ export function parseNeisVol(rows: string[][], file: string = ''): INeisFile[] |
       if (neisDay(text) && /^\S+$/.test(text)) meta = { ...meta, printed: neisDay(text) };
       return;
     }
-    const get = (k: Col): string => {
-      const r = head![k];
-      return r ? line.slice(r[0], r[1]).filter((x) => x)[0] || '' : '';
-    };
     const [num, name, from] = [flat(get('num')), get('name'), get('from')];
     // 같은 학생의 둘째 줄부터는 번호와 성명이 비어 있다
     if (/^\d{1,2}$/.test(num) && name) who = { num: Number(num), name };
@@ -160,8 +173,10 @@ export function parseNeisVol(rows: string[][], file: string = ''): INeisFile[] |
     }
     const end = get('to');
     const to = end ? neisDay(end) : day;
-    if ((num && !(/^\d{1,2}$/.test(num) && name)) || !who || !day || !to || to < day || !what || !okHours(hour)) {
-      if (num && !name) who = undefined;
+    // 번호 없이 다른 이름만 있는 줄은 누구인지 알 수 없다
+    const odd = num ? !(/^\d{1,2}$/.test(num) && name) : !!name && !!who && sameText(name) !== sameText(who.name);
+    if (odd || !who || !day || !to || to < day || !what || !okHours(hour)) {
+      if (odd) who = undefined;
       cur.bad.push(i + 1);
       return;
     }
@@ -184,14 +199,22 @@ export async function readNeisVol(files: { name: string; data: ArrayBuffer; at?:
     } catch {
       throw new NeisVolError(`‘${one.name}’ 파일을 열지 못했습니다. 암호가 걸려 있으면 풀어서, 아니면 나이스에서 다시 받아 넣어 주세요.`);
     }
-    let any = false;
+    // 쪽마다 시트가 나뉜 엑셀이면 같은 반끼리 하나로 잇는다
+    const got: INeisFile[] = [];
     sheets.forEach((s) =>
       (parseNeisVol(s.rows, one.name) || []).forEach((f) => {
-        any = true;
-        out.push({ f, at: one.at || 0 });
+        const same = got.filter((x) => x.cls === f.cls && x.year === f.year)[0];
+        if (!same) {
+          got.push(f);
+          return;
+        }
+        same.lines = same.lines.concat(f.lines);
+        same.bad = same.bad.concat(f.bad);
+        if (same.span && f.span) same.span = { from: same.span.from < f.span.from ? same.span.from : f.span.from, to: same.span.to > f.span.to ? same.span.to : f.span.to };
       })
     );
-    if (!any) throw new NeisVolError(`‘${one.name}’에서 봉사활동 누가기록 표를 찾지 못했습니다. ${NEIS_VOL_PATH.join(' › ')}에서 받은 엑셀인지 봐 주세요.`);
+    got.forEach((f) => out.push({ f, at: one.at || 0 }));
+    if (!got.length) throw new NeisVolError(`‘${one.name}’에서 봉사활동 누가기록 표를 찾지 못했습니다. ${NEIS_VOL_PATH.join(' › ')}에서 받은 엑셀인지 봐 주세요.`);
   }
   // 먼저 받은 것부터(뒤에 받은 것이 이긴다)
   return out
@@ -199,14 +222,6 @@ export async function readNeisVol(files: { name: string; data: ArrayBuffer; at?:
     .sort((a, b) => ((a.f.printed || '') < (b.f.printed || '') ? -1 : (a.f.printed || '') > (b.f.printed || '') ? 1 : a.at - b.at || a.i - b.i))
     .map((x) => x.f);
 }
-
-/** 견줄 때 쓰는 글자: 띄어쓰기·문장부호와 앞의 (학교)/(개인)을 뺀다 */
-export const sameText = (t: string): string =>
-  String(t || '')
-    .normalize('NFKC')
-    .replace(/^\s*\(\s*(학교|개인)\s*\)/, '')
-    .replace(/[\s,.·ㆍ・‧∙/()~'"‘’“”:;-]/g, '')
-    .toLowerCase();
 
 /** 두 글이 얼마나 비슷한지(0~1, 두 글자씩 견줌) */
 export function likeness(a: string, b: string): number {
@@ -233,7 +248,8 @@ const LIKE = 0.5;
 /** 우리 반 학생과 맞춘 한 줄 */
 export interface INeisRow extends Omit<INeisLine, 'num'> {
   id: string;
-  /** 활동으로 묶는 열쇠(날짜·내용·장소·영역) */
+  formalName?: string;
+  /** 활동으로 묶는 열쇠(날짜·내용·장소·구분·영역) */
   key: string;
 }
 
@@ -243,17 +259,22 @@ export interface INeisBook {
   away: { num: number; name: string; count: number }[];
   /** 나이스에 똑같은 봉사가 두 번 들어 있는 학생(한 번만 넣음) */
   twice: { id: string; name: string; what: string; from: string }[];
+  /** 나이스에 같은 날짜 봉사가 두 건 이상인 학생(모두 넣고 알려만 줌) */
+  close: { id: string; name: string; from: string; to: string; what: string[] }[];
   /** 읽지 못한 줄 */
   bad: { file: string; lines: number[] }[];
   /** 더 나중에 받은 파일과 기간이 같아 쓰지 않은 파일 */
   old: string[];
-  span?: { from: string; to: string };
+  /** 다른 반 엑셀이라 쓰지 않은 파일 */
+  other: { file: string; cls: string }[];
+  /** 엑셀에서 조회한 기간들 */
+  spans: { from: string; to: string }[];
 }
 
 const covers = (a: INeisFile, b: INeisFile): boolean => !!a.span && !!b.span && a.span.from <= b.span.from && a.span.to >= b.span.to;
-const lineKey = (l: Pick<INeisLine, 'from' | 'to' | 'what' | 'place' | 'area'>): string => [l.from, l.to, sameText(l.what), sameText(l.place), sameText(l.area)].join('|');
+const lineKey = (l: Pick<INeisLine, 'from' | 'to' | 'what' | 'place' | 'kind' | 'area'>): string => [l.from, l.to, sameText(l.what), l.kind, sameText(l.place), sameText(l.area)].join('|');
 /** 나이스에 든 내용의 지문. 같은 엑셀을 다시 넣었을 때 이미 정한 줄을 알아본다 */
-const lineHash = (l: Pick<INeisLine, 'from' | 'to' | 'what' | 'place' | 'area' | 'h'>): string => hashText(`${lineKey(l)}|${l.h}`);
+const lineHash = (l: Pick<INeisLine, 'from' | 'to' | 'what' | 'place' | 'kind' | 'area' | 'h'>): string => hashText(`${lineKey(l)}|${l.h}`);
 
 /** 읽은 파일들을 우리 반 명단과 맞춘다. 다른 반·다른 학년도 엑셀이면 오류 */
 export function neisBook(files: INeisFile[], cls: string, year: number, roster: IRosterName[]): INeisBook {
@@ -263,70 +284,84 @@ export function neisBook(files: INeisFile[], cls: string, year: number, roster: 
   const past = mine.filter((f) => f.year && f.year !== year)[0];
   if (past) throw new NeisVolError(`이 엑셀은 ${past.year}학년도 것입니다. ${year}학년도로 조회해 받은 엑셀을 넣어 주세요.`);
   const use = mine.filter((f, i) => !mine.some((g, k) => k > i && covers(g, f)));
-  const byLine: { [who: string]: { num: number; name: string; keys: { [key: string]: INeisLine[] } } } = {};
-  const twice: { who: string; l: INeisLine }[] = [];
-  use.forEach((f) => {
-    const seen: { [k: string]: boolean } = {};
-    f.lines.forEach((l) => {
-      const who = `${l.num}|${sameText(l.name)}`;
-      const p = (byLine[who] = byLine[who] || { num: l.num, name: l.name, keys: {} });
-      const key = lineKey(l);
-      // 기간이 겹치는 파일이 둘이면 나중에 받은 것으로 바꾼다
-      if (!seen[`${who}|${key}`]) p.keys[key] = [];
-      seen[`${who}|${key}`] = true;
-      if (p.keys[key].some((x) => x.h === l.h)) twice.push({ who, l });
-      else p.keys[key].push(l);
-    });
-  });
   const book: INeisBook = {
     rows: [],
     away: [],
     twice: [],
+    close: [],
     bad: use.filter((f) => f.bad.length).map((f) => ({ file: f.name, lines: f.bad })),
     old: mine.filter((f) => use.indexOf(f) < 0).map((f) => f.name),
-    span: use.length === 1 ? use[0].span : undefined
+    other: other.map((f) => ({ file: f.name, cls: f.cls! })),
+    spans: use.filter((f) => f.span).map((f) => f.span!)
   };
   const [g, c] = cls.split('-').map(Number);
-  const ids: { [who: string]: string } = {};
-  Object.keys(byLine)
-    .sort((a, b) => byLine[a].num - byLine[b].num)
-    .forEach((who) => {
-      const p = byLine[who];
-      const id = `${g}${pad2(c)}${pad2(p.num)}`;
-      let s: IRosterName | undefined = roster.filter((r) => sameVolStudent({ id, name: p.name }, r))[0];
+  const exact = (l: { num: number; name: string }): IRosterName | undefined => roster.filter((r) => sameVolStudent({ id: `${g}${pad2(c)}${pad2(l.num)}`, name: l.name }, r))[0];
+  const seen: { [k: string]: number } = {};
+  use.forEach((f, i) => {
+    const here = f.lines.map(exact);
+    f.lines.forEach((l, k) => {
+      // 기간이 겹치는 엑셀이 둘이면 그 기간은 나중에 받은 것만 본다
+      if (use.some((x, n) => n > i && !!x.span && x.span.from <= l.from && l.from <= x.span.to)) return;
+      let s = here[k];
       if (!s) {
-        // 번호만 바뀐 학생: 이름이 우리 반에 하나뿐이면 그 학생
-        const same = roster.filter((r) => sameStudentName({ name: r.name, formalName: r.formalName }, p.name));
-        s = same.length === 1 ? same[0] : undefined;
+        // 번호만 바뀐 학생: 이름이 우리 반에 하나뿐이면 그 학생. 그 학생이 이 엑셀에 제 번호로 따로 있으면 이름만 같은 다른 학생(전출 등)이다
+        const same = roster.filter((r) => sameStudentName({ name: r.name, formalName: r.formalName }, l.name));
+        if (same.length === 1 && here.indexOf(same[0]) < 0) s = same[0];
       }
-      const lines = Object.keys(p.keys).reduce((a: { key: string; l: INeisLine }[], k) => a.concat(p.keys[k].map((l, n) => ({ key: n ? `${k}#${n + 1}` : k, l }))), []);
       if (!s) {
-        book.away.push({ num: p.num, name: p.name, count: lines.length });
+        const a = book.away.filter((x) => x.num === l.num && x.name === l.name)[0];
+        if (a) a.count++;
+        else book.away.push({ num: l.num, name: l.name, count: 1 });
         return;
       }
-      ids[who] = s.id;
-      const { id: sid, name } = s;
-      lines.forEach(({ key, l }) => {
-        const { num: _n, ...rest } = l;
-        book.rows.push({ ...rest, id: sid, name, key });
-      });
+      const { num: _n, ...rest } = l;
+      const key = lineKey(l);
+      const row: INeisRow = { ...rest, id: s.id, name: s.name, ...(s.formalName ? { formalName: s.formalName } : {}), key };
+      const who = `${s.id}|${key}`;
+      if (seen[`${who}|${l.h}`] !== undefined) {
+        if (seen[`${who}|${l.h}`] === i) book.twice.push({ id: s.id, name: s.name, what: l.what, from: l.from });
+        return;
+      }
+      seen[`${who}|${l.h}`] = i;
+      // 시간만 다른 줄이 또 있으면 따로 묶는다(한 활동에 같은 학생이 두 번 들어갈 수 없음)
+      const n = book.rows.filter((x) => x.id === s!.id && x.key.split('#')[0] === key).length;
+      book.rows.push(n ? { ...row, key: `${key}#${n + 1}` } : row);
     });
-  twice.forEach((t) => {
-    const r = book.rows.filter((x) => x.id === ids[t.who])[0];
-    if (r) book.twice.push({ id: r.id, name: r.name, what: t.l.what, from: t.l.from });
   });
+  book.rows.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : a.from < b.from ? -1 : a.from > b.from ? 1 : 0));
+  book.away.sort((a, b) => a.num - b.num);
+  book.rows.forEach((r) => {
+    const o = book.close.filter((x) => x.id === r.id && x.from === r.from && x.to === r.to)[0];
+    if (o) o.what.push(r.what);
+    else book.close.push({ id: r.id, name: r.name, from: r.from, to: r.to, what: [r.what] });
+  });
+  book.close = book.close.filter((x) => x.what.length > 1);
   return book;
 }
 
-/** 두 기록이 같은 봉사일 수 있는지(같은 학생이라는 것은 부르는 쪽이 본다). 날짜가 같으면 2 넘게, 날짜가 겹치거나 아직 없고 내용이 비슷하면 1 넘게 */
+const days = (from: string, to: string): number => Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86400000) + 1;
+const SHORT = 7;
+
+/**
+ * 두 기록이 같은 봉사일 수 있는지(같은 학생이라는 것은 부르는 쪽이 본다).
+ * 날짜가 같으면 2 이상, 날짜가 겹치거나 아직 없고 내용이 비슷하면 1 이상 2 미만, 아니면 0
+ */
 function nearness(v: IVol, r: { from: string; to: string; what: string; name?: string }): number {
   const like = Math.max(likeness(v.name, r.what), likeness(v.what, r.what), r.name ? likeness(v.name, r.name) : 0);
-  if (!v.from) return like >= LIKE ? 1 + like * 0.9 : 0;
-  if (v.from === r.from && (endOf(v) === r.to || (!v.to && !v.fixedAt))) return 2 + like;
-  return like >= LIKE && v.from <= r.to && endOf(v) >= r.from ? 1 + like * 0.9 : 0;
+  const some = like >= LIKE ? 1 + like * 0.9 : 0;
+  if (!v.from) return some;
+  if (v.from === r.from) {
+    if (endOf(v) === r.to || (!v.to && !v.fixedAt)) return 2 + like;
+    // 9. 8.과 9. 8. ~ 9. 9.처럼 짧은 활동은 끝난 날만 다르게 적었을 수 있다
+    if (days(v.from, endOf(v)) <= SHORT && days(r.from, r.to) <= SHORT) return 1.9 + like * 0.05;
+  }
+  return v.from <= r.to && endOf(v) >= r.from ? some : 0;
 }
 
 export type NeisPick = 'same' | 'new';
+export interface INeisPicks {
+  [ask: string]: NeisPick | undefined;
+}
 
 /** 선생님이 정할 것: 앱의 기록과 엑셀 한 묶음이 같은 봉사인지 */
 export interface INeisAsk {
@@ -336,63 +371,110 @@ export interface INeisAsk {
   list: { s: IVolStudent; h: number; app?: number }[];
   /** 날짜까지 같음(아니면 날짜는 다르지만 내용이 비슷함) */
   sameDay: boolean;
+  /** 전에 엑셀로 넣은 기록인데 이번 엑셀에는 없음(나이스에서 날짜나 내용을 고친 것 같음) */
+  moved: boolean;
+}
+
+interface INeisHit {
+  row: INeisRow;
+  vol: IVol;
+  s: IVolStudent;
+  /** 물어서 '같은 봉사'로 정한 것이면 그 물음의 열쇠 */
+  ask?: string;
 }
 
 export interface INeisPlan {
   /** 이미 있는 것(넣지 않고 '나이스에 넣음'만 맞춤) */
   same: { vol: IVol; students: IVolStudent[] }[];
+  /** 정한 것도 남겨 두어 바꿀 수 있게 한다 */
   asks: INeisAsk[];
-  /** 묻지 않고 새로 넣을 줄 */
+  /** 아직 정하지 않은 물음 수 */
+  left: number;
+  /** 새로 넣을 줄 */
   fresh: INeisRow[];
-  hits: { row: INeisRow; vol: IVol; ask?: string }[];
+  hits: INeisHit[];
+  /** 전에 엑셀로 넣었는데 이번 엑셀에는 없고 비슷한 것도 없는 기록 */
+  gone: { vol: IVol; s: IVolStudent }[];
 }
 
 const realMark = (cv: IClassVol, vol: string, s: { id: string; name: string }): IPutMark | undefined => {
   const m = (cv.put[vol] || {})[s.id];
-  return m && (!m.n || sameText(m.n) === sameText(s.name)) ? m : undefined;
+  return m && (!m.n || cleanName(m.n) === cleanName(s.name)) ? m : undefined;
 };
+const inVol = (v: IVol, r: INeisRow): IVolStudent | undefined => v.students.filter((s) => sameVolStudent(s, r))[0];
+/** 날짜·시간·내용·장소·구분이 모두 같음(띄어쓰기·문장부호는 보지 않음) */
+const sameAll = (v: IVol, s: IVolStudent, r: INeisRow): boolean =>
+  v.from === r.from && endOf(v) === r.to && hoursOf(v, s) === r.h && v.kind === r.kind && sameText(v.what) === sameText(r.what) && sameText(v.place) === sameText(r.place);
 
-/** 엑셀 줄마다 앱에 이미 있는지 본다. vols = 우리 반이 보는 활동(학교 활동 + 우리 반 활동) */
-export function planNeis(rows: INeisRow[], vols: IVol[], cv: IClassVol): INeisPlan {
-  const plan: INeisPlan = { same: [], asks: [], fresh: [], hits: [] };
-  const used: { [k: string]: boolean } = {};
-  const inVol = (v: IVol, r: INeisRow): IVolStudent | undefined => v.students.filter((s) => s.id === r.id && sameText(s.name) === sameText(r.name))[0];
-  const rest: INeisRow[] = [];
-  rows.forEach((r) => {
-    const hit = vols.filter((v) => {
+/**
+ * 엑셀 줄마다 앱에 이미 있는지 본다. vols = 우리 반이 보는 활동(학교 활동 + 우리 반 활동).
+ * 앱의 기록 하나(활동·학생)에는 엑셀 한 줄만 맞춘다. '다른 봉사'로 정한 짝은 빼고 다시 맞춰, 그다음으로 비슷한 기록이 있으면 이어서 묻는다
+ */
+export function planNeis(rows: INeisRow[], vols: IVol[], cv: IClassVol, picks: INeisPicks = {}, spans: INeisBook['spans'] = []): INeisPlan {
+  const plan: INeisPlan = { same: [], asks: [], left: 0, fresh: [], hits: [], gone: [] };
+  const taken: { [k: string]: boolean } = {};
+  const settled: boolean[] = rows.map(() => false);
+  const slot = (v: IVol, r: { id: string }): string => `${v.id}|${r.id}`;
+  const markOf = (v: IVol, r: INeisRow): IPutMark | undefined => {
+    const s = inVol(v, r);
+    return s && realMark(cv, v.id, s);
+  };
+  const hit = (i: number, v: IVol, ask?: string): void => {
+    const s = inVol(v, rows[i])!;
+    taken[slot(v, rows[i])] = true;
+    settled[i] = true;
+    plan.hits.push({ row: rows[i], vol: v, s, ...(ask ? { ask } : {}) });
+    if (ask) return;
+    let g = plan.same.filter((x) => x.vol === v)[0];
+    if (!g) plan.same.push((g = { vol: v, students: [] }));
+    g.students.push(s);
+  };
+  // 똑같은 것 먼저, 그다음 전에 '같은 봉사'로 정해 둔 줄
+  [(v: IVol, r: INeisRow) => sameAll(v, inVol(v, r)!, r), (v: IVol, r: INeisRow) => (markOf(v, r) || {}).x === lineHash(r)].forEach((ok) =>
+    rows.forEach((r, i) => {
+      const v = settled[i] ? undefined : vols.filter((x) => !!inVol(x, r) && !taken[slot(x, r)] && ok(x, r))[0];
+      if (v) hit(i, v);
+    })
+  );
+  const spanned = (v: IVol): boolean => spans.some((x) => x.from <= v.from && v.from <= x.to);
+  /** 전에 엑셀로 넣은 기록인데 이번 엑셀에 그 줄이 없음 */
+  const lost = (v: IVol, r: { id: string }): boolean => !!v.from && !!((cv.put[v.id] || {})[r.id] || {}).x && !taken[slot(v, r)] && spanned(v);
+  const pairs: { i: number; v: IVol; n: number; key: string; lost: boolean }[] = [];
+  rows.forEach((r, i) => {
+    if (settled[i]) return;
+    vols.forEach((v) => {
       const s = inVol(v, r);
-      if (!s || used[`${v.id}|${r.id}`]) return false;
-      const m = realMark(cv, v.id, s);
-      if (m && m.x === lineHash(r)) return true;
-      return v.from === r.from && endOf(v) === r.to && hoursOf(v, s) === r.h && sameText(v.what) === sameText(r.what) && sameText(v.place) === sameText(r.place);
-    })[0];
-    if (!hit) {
-      rest.push(r);
-      return;
-    }
-    used[`${hit.id}|${r.id}`] = true;
-    plan.hits.push({ row: r, vol: hit });
-    let g = plan.same.filter((x) => x.vol === hit)[0];
-    if (!g) plan.same.push((g = { vol: hit, students: [] }));
-    g.students.push(inVol(hit, r)!);
+      if (!s || taken[slot(v, r)]) return;
+      let n = nearness(v, r);
+      const gone = lost(v, r);
+      if (!n && gone && likeness(v.what, r.what) >= LIKE) n = 1;
+      if (n) pairs.push({ i, v, n: n + (hoursOf(v, s) === r.h ? 0.04 : 0), key: `${v.id}|${r.key}`, lost: gone });
+    });
   });
-  rest.forEach((r) => {
-    const near = vols
-      .filter((v) => inVol(v, r) && !used[`${v.id}|${r.id}`])
-      .map((v) => ({ v, n: nearness(v, r) + (hoursOf(v, inVol(v, r)!) === r.h ? 0.05 : 0) }))
-      .filter((x) => x.n >= 1)
-      .sort((a, b) => b.n - a.n)[0];
-    if (!near) {
-      plan.fresh.push(r);
-      return;
-    }
-    const key = `${near.v.id}|${r.key}`;
-    plan.hits.push({ row: r, vol: near.v, ask: key });
-    let a = plan.asks.filter((x) => x.key === key)[0];
-    if (!a) plan.asks.push((a = { key, vol: near.v, row: r, list: [], sameDay: near.n >= 2 }));
-    const s = inVol(near.v, r)!;
-    a.list.push({ s, h: r.h, app: hoursOf(near.v, s) });
+  pairs.sort((a, b) => b.n - a.n || a.i - b.i);
+  const show = (p: (typeof pairs)[0]): void => {
+    let a = plan.asks.filter((x) => x.key === p.key)[0];
+    if (!a) plan.asks.push((a = { key: p.key, vol: p.v, row: rows[p.i], list: [], sameDay: p.n >= 2, moved: p.lost && p.n < 2 }));
+    const s = inVol(p.v, rows[p.i])!;
+    a.list.push({ s, h: rows[p.i].h, app: hoursOf(p.v, s) });
+  };
+  const free = (p: (typeof pairs)[0]): boolean => !settled[p.i] && !taken[slot(p.v, rows[p.i])];
+  pairs.forEach((p) => {
+    if (picks[p.key] !== 'same' || !free(p)) return;
+    show(p);
+    hit(p.i, p.v, p.key);
   });
+  pairs.forEach((p) => picks[p.key] === 'new' && show(p));
+  pairs.forEach((p) => {
+    if (picks[p.key] || !free(p)) return;
+    show(p);
+    settled[p.i] = true;
+    taken[slot(p.v, rows[p.i])] = true;
+  });
+  plan.asks.sort((a, b) => (a.row.from < b.row.from ? -1 : a.row.from > b.row.from ? 1 : a.key < b.key ? -1 : 1));
+  plan.left = plan.asks.filter((a) => !picks[a.key]).length;
+  plan.fresh = rows.filter((_r, i) => !settled[i]);
+  vols.forEach((v) => v.students.forEach((s) => realMark(cv, v.id, s) && lost(v, s) && plan.gone.push({ vol: v, s })));
   return plan;
 }
 
@@ -403,15 +485,13 @@ export interface INeisGroup {
   students: IVolStudent[];
 }
 
-/** 새로 넣을 줄을 활동으로 묶는다(날짜 순). picks에서 '다른 봉사'로 고른 것도 함께 */
-export function neisGroups(plan: INeisPlan, picks: { [ask: string]: NeisPick | undefined }): INeisGroup[] {
+/** 새로 넣을 줄을 활동으로 묶는다(날짜 순) */
+export function neisGroups(rows: INeisRow[]): INeisGroup[] {
   const by: { [key: string]: INeisGroup } = {};
-  const add = (r: INeisRow): void => {
+  rows.forEach((r) => {
     const g = (by[r.key] = by[r.key] || { key: r.key, row: r, students: [] });
     g.students = addStudents(g.students, [{ id: r.id, name: r.name, h: r.h }]);
-  };
-  plan.fresh.forEach(add);
-  plan.hits.forEach((x) => x.ask && picks[x.ask] === 'new' && add(x.row));
+  });
   return Object.keys(by)
     .map((k) => by[k])
     .sort((a, b) => (a.row.from < b.row.from ? -1 : a.row.from > b.row.from ? 1 : a.row.what < b.row.what ? -1 : a.row.what > b.row.what ? 1 : 0));
@@ -419,9 +499,7 @@ export function neisGroups(plan: INeisPlan, picks: { [ask: string]: NeisPick | u
 
 export const pairKey = (a: string, b: string): string => [a, b].sort().join('|');
 
-const putMark = (cv: IClassVol, vol: IVol, s: { id: string; name: string }, sig: IVolSig, x: string, at: string): void => {
-  cv.put[vol.id] = { ...(cv.put[vol.id] || {}), [s.id]: { at, v: vol.name, n: s.name, sig, x } };
-};
+const copyOf = (c: IClassVol): IClassVol => ({ ...c, acts: c.acts.slice(), put: { ...c.put } });
 const dropMark = (cv: IClassVol, vol: string, id: string): void => {
   if (!cv.put[vol]) return;
   const rest = { ...cv.put[vol] };
@@ -429,13 +507,25 @@ const dropMark = (cv: IClassVol, vol: string, id: string): void => {
   if (Object.keys(rest).length) cv.put[vol] = rest;
   else delete cv.put[vol];
 };
+/** 나이스의 한 줄은 한 활동에만 표시한다(지워진 활동에 남은 옛 표시가 '나이스에서 지워 주세요'로 보이지 않게) */
+const putMark = (cv: IClassVol, vol: IVol, s: IVolStudent, sig: IVolSig, x: string, at: string): void => {
+  Object.keys(cv.put).forEach((v) => v !== vol.id && (cv.put[v][s.id] || {}).x === x && dropMark(cv, v, s.id));
+  cv.put[vol.id] = { ...(cv.put[vol.id] || {}), [s.id]: { at, v: vol.name, n: s.name, sig, x } };
+};
 
-export const NEIS_MOVED = '그사이 우리 반 봉사활동 기록이 바뀌었습니다. 엑셀을 다시 넣어 주세요. 아직 아무것도 저장하지 않았습니다.';
+/** 미리 본 뒤 기록이 바뀌어 새로 정할 것이 생김 */
+export class NeisMovedError extends NeisVolError {
+  constructor() {
+    super('그사이 앱의 봉사활동 기록이 바뀌어 다시 견줬습니다. 위 내용을 확인하고 다시 눌러 주세요. 아직 아무것도 저장하지 않았습니다.');
+    Object.setPrototypeOf(this, NeisMovedError.prototype);
+  }
+}
 
 export interface INeisApply {
   school: IVol[];
   rows: INeisRow[];
-  picks: { [ask: string]: NeisPick | undefined };
+  spans?: INeisBook['spans'];
+  picks: INeisPicks;
   /** 넣지 않기로 한 묶음 */
   skip: { [key: string]: boolean };
   /** 묶음마다 새 활동 id(다시 보내도 두 번 들어가지 않게 화면이 정해 둔다) */
@@ -451,75 +541,107 @@ export interface INeisDone {
   made: number;
   /** 학생을 더한 활동 */
   grown: number;
+  /** 엑셀 줄이 들어간 활동(모두 '넣음'이 됐는지 화면이 본다) */
+  vols: string[];
 }
 
-/** 지금 저장된 우리 반 기록(cv)에 엑셀 내용을 얹은 새 기록. 미리 본 것과 달라졌으면 멈춘다 */
+/** 지금 저장된 우리 반 기록(cv)에 엑셀 내용을 얹은 새 기록. 정하지 않은 물음이 있으면 멈춘다 */
 export function applyNeis(old: IClassVol, o: INeisApply): INeisDone {
-  const cv: IClassVol = { ...old, acts: old.acts.slice(), put: { ...old.put } };
-  const mineOf = (): IVol[] => o.school.concat(cv.acts);
-  const plan = planNeis(o.rows, mineOf(), cv);
-  if (plan.asks.some((a) => !o.picks[a.key])) throw new NeisVolError(NEIS_MOVED);
+  const cv = copyOf(old);
+  const plan = planNeis(o.rows, o.school.concat(cv.acts), cv, o.picks, o.spans);
+  if (plan.left) throw new NeisMovedError();
+  const actOf = (id: string): IVol | undefined => cv.acts.filter((x) => x.id === id)[0];
   const setAct = (a: IVol): void => {
     cv.acts = cv.acts.map((x) => (x.id === a.id ? a : x));
   };
-  const actOf = (id: string): IVol | undefined => cv.acts.filter((x) => x.id === id)[0];
   const edited = { at: o.now, name: o.by.name };
-  const touched: { [id: string]: boolean } = {};
   const more: INeisRow[] = [];
+  const placed: { id: string; vol: string }[] = [];
+  /** 옛 활동 → 옮겨 간 줄(확인서 링크를 따라 옮긴다) */
+  const from: { [act: string]: string } = {};
+  const mark = (vol: IVol, s: IVolStudent, sig: IVolSig, row: INeisRow, at: string = o.now): void => {
+    putMark(cv, vol, s, sig, lineHash(row), at);
+    placed.push({ id: s.id, vol: vol.id });
+  };
 
-  plan.hits.forEach(({ row, vol, ask }) => {
-    const s = { id: row.id, name: row.name };
-    const x = lineHash(row);
-    if (!ask) {
-      const v = actOf(vol.id) || vol;
-      const me = v.students.filter((y) => y.id === row.id)[0];
-      const m = realMark(cv, v.id, me);
-      // 엑셀 줄이 앱 내용과 같으면 넣은 내용도 앱 내용. 전에 '같은 봉사'로 정한 줄이면 그때 적은 것을 그대로 둔다
-      if (m && m.x === x) return;
+  plan.hits
+    .filter((h) => !h.ask)
+    .forEach(({ row, vol, s }) => {
+      const m = realMark(cv, vol.id, s);
+      const same = m && m.x === lineHash(row);
+      const changed = !!m && sigDiff(m.sig, sigOf(vol, s), !!m.x).length > 0;
+      // 전에 '같은 봉사'로 정한 줄(시간이 다름)은 그때 적은 것을 둔다
+      if (same && (!changed || !sameAll(vol, s, row))) placed.push({ id: s.id, vol: vol.id });
       // 전에 손으로 '넣었어요'를 누른 것이면 그날을 남긴다
-      putMark(cv, v, me, sigOf(v, me), x, m && !sigDiff(m.sig, sigOf(v, me)).length ? m.at : o.now);
-      touched[v.id] = true;
-      return;
-    }
-    if (o.picks[ask] === 'new') return;
+      else mark(vol, s, sigOf(vol, s), row, m && !changed ? m.at : o.now);
+      const act = actOf(vol.id);
+      if (act && !act.fixedAt && !missingOf(act).length) setAct({ ...act, to: endOf(act), fixedAt: o.now });
+    });
+
+  const chosen = plan.hits.filter((h) => h.ask);
+  chosen.forEach(({ row, vol, s }) => {
     const act = actOf(vol.id);
     if (!act) {
       // 담당 선생님 활동은 담임이 고치지 않는다. 날짜나 시간이 다르면 '나이스에서 고쳐 주세요'로 보인다(글씨만 다른 것은 같은 것으로 본다)
-      const me = vol.students.filter((y) => y.id === row.id)[0];
-      putMark(cv, vol, s, { ...sigOf(vol, me), f: row.from, t: row.to, h: row.h }, x, o.now);
+      mark(vol, s, { ...sigOf(vol, s), f: row.from, t: row.to, h: row.h }, row);
       return;
     }
-    touched[act.id] = true;
-    if (act.from && (act.from !== row.from || (endOf(act) !== row.to && !(!act.to && !act.fixedAt)))) {
-      // 우리 반 활동인데 날짜가 다름: 옛 기록에서 빼고 나이스 내용으로 넣는다
-      setAct({ ...act, students: act.students.filter((y) => y.id !== row.id), edited });
-      dropMark(cv, act.id, row.id);
-      more.push(row);
+    const mates = chosen.filter((h) => h.vol.id === act.id);
+    if (act.fixedAt && act.from === row.from && endOf(act) === row.to) {
+      const wide = spreadHours(act);
+      const next = tidyHours({ ...wide, students: wide.students.map((y) => (y.id === s.id ? { ...y, h: row.h } : y)), edited });
+      setAct(next);
+      mark(next, next.students.filter((y) => y.id === s.id)[0], sigOf(next, next.students.filter((y) => y.id === s.id)[0]), row);
       return;
     }
-    const base = act.fixedAt ? act : { ...act, from: row.from, to: row.to, what: row.what, place: row.place, area: row.area, kind: row.kind };
-    const wide = spreadHours(base);
-    const next = tidyHours({ ...wide, students: wide.students.map((y) => (y.id === row.id ? { ...y, h: row.h } : y)), edited });
-    setAct(next);
-    putMark(cv, next, s, sigOf(next, next.students.filter((y) => y.id === row.id)[0]), x, o.now);
+    if (!act.fixedAt && !(vol.look || []).length && mates.length === vol.students.length && mates.every((h) => h.row.key === row.key)) {
+      // 적어 두기만 한 활동이고 모든 학생이 엑셀의 같은 활동에 있음: 그 자리에서 나이스 내용으로 채워 확정
+      const next = tidyHours({
+        ...act,
+        name: act.name,
+        from: row.from,
+        to: row.to,
+        what: row.what,
+        place: row.place,
+        kind: row.kind,
+        area: row.area || act.area,
+        hours: undefined,
+        students: act.students.map((y) => ({ ...y, h: mates.filter((h) => h.s.id === y.id)[0].row.h })),
+        edited,
+        fixedAt: o.now
+      });
+      setAct(next);
+      mark(next, next.students.filter((y) => y.id === s.id)[0], sigOf(next, next.students.filter((y) => y.id === s.id)[0]), row);
+      return;
+    }
+    // 날짜가 다르거나 이 학생만 나이스에 있음: 옛 기록에서 빼고 나이스 내용으로 넣는다
+    setAct({ ...act, students: act.students.filter((y) => y.id !== s.id), edited });
+    dropMark(cv, act.id, s.id);
+    from[act.id] = row.key;
+    more.push(row);
   });
 
   let made = 0;
   let grown = 0;
-  const groups = neisGroups({ ...plan, fresh: plan.fresh.concat(more) }, o.picks);
-  const moved = more.map((r) => `${r.key}|${r.id}`);
-  groups.forEach((g) => {
-    // 체크를 끈 묶음은 넣지 않는다. 옛 기록을 바꾸기로 한 학생은 빠지지 않게 넣는다
-    const list = o.skip[g.key] ? g.students.filter((s) => moved.indexOf(`${g.key}|${s.id}`) >= 0) : g.students;
-    if (!list.length) return;
+  const put = plan.fresh.filter((r) => !o.skip[r.key]).concat(more);
+  const landed: { [key: string]: string } = {};
+  neisGroups(put).forEach((g) => {
     const r = g.row;
     const twin = cv.acts.filter(
-      (a) => !!a.fixedAt && a.from === r.from && endOf(a) === r.to && sameText(a.what) === sameText(r.what) && sameText(a.place) === sameText(r.place) && !a.students.some((s) => list.some((y) => y.id === s.id))
+      (a) =>
+        !!a.fixedAt &&
+        a.from === r.from &&
+        endOf(a) === r.to &&
+        a.kind === r.kind &&
+        sameText(a.area) === sameText(r.area) &&
+        sameText(a.what) === sameText(r.what) &&
+        sameText(a.place) === sameText(r.place) &&
+        !a.students.some((s) => g.students.some((y) => y.id === s.id))
     )[0];
     let vol: IVol;
     if (twin) {
       const wide = spreadHours(twin);
-      const { single: _s, ...many } = tidyHours({ ...wide, students: addStudents(wide.students, list), edited });
+      const { single: _s, ...many } = tidyHours({ ...wide, students: addStudents(wide.students, g.students), edited });
       vol = many;
       setAct(vol);
       grown++;
@@ -530,46 +652,57 @@ export function applyNeis(old: IClassVol, o: INeisApply): INeisDone {
         at: o.now,
         by: o.by,
         own: o.cls,
-        ...(list.length === 1 ? { single: true } : {}),
+        ...(g.students.length === 1 ? { single: true } : {}),
         kind: r.kind,
         from: r.from,
         to: r.to,
         place: r.place,
         what: r.what,
         area: r.area,
-        students: list,
+        students: g.students,
         fixedAt: o.now
       });
-      if (!vol.id || cv.acts.some((a) => a.id === vol.id)) throw new NeisVolError(NEIS_MOVED);
+      if (!vol.id || cv.acts.some((a) => a.id === vol.id)) throw new NeisMovedError();
       cv.acts = cv.acts.concat([vol]);
       made++;
     }
-    list.forEach((s) => {
-      const row = o.rows.filter((y) => y.id === s.id && y.key === g.key)[0];
-      putMark(cv, vol, s, sigOf(vol, vol.students.filter((y) => y.id === s.id)[0]), lineHash(row), o.now);
-    });
-    // '다른 봉사'로 고른 짝은 다시 묻지 않는다
-    plan.hits.forEach((x) => {
-      if (x.ask && o.picks[x.ask] === 'new' && x.row.key === g.key && list.some((s) => s.id === x.row.id)) cv.apart = { ...(cv.apart || {}), [pairKey(x.vol.id, vol.id)]: true };
+    landed[g.key] = vol.id;
+    g.students.forEach((s) => {
+      const me = vol.students.filter((y) => y.id === s.id)[0];
+      mark(vol, me, sigOf(vol, me), put.filter((y) => y.id === s.id && y.key === g.key)[0]);
     });
   });
 
-  // 학생이 모두 옮겨 간 우리 반 활동은 지우고, 다 채워졌고 모두 나이스에 있는 활동은 확정한다
-  cv.acts = cv.acts
-    .filter((a) => a.students.length > 0 || !touched[a.id])
-    .map((a) => (touched[a.id] && !a.fixedAt && !missingOf(a).length && a.students.every((s) => !!realMark(cv, a.id, s)) ? { ...a, to: endOf(a), fixedAt: o.now } : a));
-  return { cv, made, grown };
+  // 학생이 모두 옮겨 간 활동은 지우고, 올려 둔 확인서는 옮겨 간 활동에 잇는다
+  Object.keys(from).forEach((id) => {
+    const a = actOf(id);
+    if (!a || a.students.length) return;
+    const to = actOf(landed[from[id]]);
+    if (to && (a.certs || []).length) setAct({ ...to, certs: (to.certs || []).concat(a.certs!.filter((c) => !(to.certs || []).some((y) => y.url === c.url))) });
+    cv.acts = cv.acts.filter((x) => x.id !== id);
+  });
+
+  // 다시 묻지 않을 짝: '다른 봉사'로 고른 것, 엑셀에 서로 다른 줄로 함께 있는 것
+  const now = o.school.concat(cv.acts);
+  const apart = (a: IVol, b: IVol): void => {
+    if (a.id === b.id || (a.own ? 0 : 1) + (b.own ? 0 : 1) > 1 || nearness(a, { from: b.from, to: endOf(b), what: b.what, name: b.name }) < 1) return;
+    if (!(cv.apart || {})[pairKey(a.id, b.id)]) cv.apart = { ...(cv.apart || {}), [pairKey(a.id, b.id)]: true };
+  };
+  const volOf = (id: string): IVol | undefined => now.filter((x) => x.id === id)[0];
+  placed.forEach((x, i) => placed.slice(i + 1).forEach((y) => x.id === y.id && volOf(x.vol) && volOf(y.vol) && apart(volOf(x.vol)!, volOf(y.vol)!)));
+  plan.asks.forEach((a) => o.picks[a.key] === 'new' && volOf(landed[a.row.key]) && volOf(a.vol.id) && apart(volOf(a.vol.id)!, volOf(landed[a.row.key])!));
+  return { cv, made, grown, vols: placed.map((x) => x.vol).filter((x, i, l) => l.indexOf(x) === i) };
 }
 
-// ---------------------------------------------------------------- 담당 선생님 활동과 겹침
+// ---------------------------------------------------------------- 두 번 적힌 봉사
 
-/** 담당 선생님 활동과 우리 반 활동에 같은 학생이 같은 날짜로 들어 있음 */
+/** 같은 학생이 같은 날짜로 두 활동에 들어 있음. 담당 선생님 활동과 우리 반 활동이면 담당 선생님 것을 남긴다 */
 export interface IDupPair {
   key: string;
-  school: IVol;
-  own: IVol;
+  keep: IVol;
+  drop: IVol;
   sameDay: boolean;
-  list: { id: string; name: string; school?: number; own?: number }[];
+  list: { id: string; name: string; keep?: number; drop?: number }[];
   /** 둘 다 나이스에 넣었다고 표시한 학생이 있음(나이스에도 두 번 들어 있을 수 있음) */
   both: boolean;
 }
@@ -577,43 +710,48 @@ export interface IDupPair {
 /** 같은 봉사가 두 번 적힌 것 같은 짝. 확정된 것끼리만 본다(확정 전에는 할 일도 합계도 없음) */
 export function dupPairs(vols: IVol[], cv: IClassVol, roster: IRosterName[]): IDupPair[] {
   const out: IDupPair[] = [];
-  const here = (s: IVolStudent): boolean => roster.some((r) => sameVolStudent(s, r));
-  vols
-    .filter((v) => !v.own && v.fixedAt)
-    .forEach((v) =>
-      cv.acts
-        .filter((a) => a.fixedAt && !(cv.apart || {})[pairKey(v.id, a.id)])
-        .forEach((a) => {
-          const n = nearness(v, { from: a.from, to: endOf(a), what: a.what, name: a.name });
-          if (n < 1) return;
-          const list: IDupPair['list'] = [];
-          let both = false;
-          a.students.filter(here).forEach((s) => {
-            const t = v.students.filter((y) => y.id === s.id && sameText(y.name) === sameText(s.name))[0];
-            if (!t) return;
-            const [m, k] = [realMark(cv, a.id, s), realMark(cv, v.id, t)];
-            // 엑셀에서 서로 다른 줄로 확인했으면 다른 봉사
-            if (m && k && m.x && k.x && m.x !== k.x) return;
-            if (m && k) both = true;
-            list.push({ id: s.id, name: s.name, school: hoursOf(v, t), own: hoursOf(a, s) });
-          });
-          if (list.length) out.push({ key: pairKey(v.id, a.id), school: v, own: a, sameDay: n >= 2, list, both });
-        })
-    );
+  const who = (s: IVolStudent): IRosterName | undefined => roster.filter((r) => sameVolStudent(s, r))[0];
+  const marks = (v: IVol): number => Object.keys(cv.put[v.id] || {}).length;
+  const all = vols.filter((v) => !v.own && v.fixedAt).concat(cv.acts.filter((a) => a.fixedAt));
+  all.forEach((a, i) =>
+    all.slice(i + 1).forEach((b) => {
+      if ((!a.own && !b.own) || (cv.apart || {})[pairKey(a.id, b.id)]) return;
+      const n = nearness(a, { from: b.from, to: endOf(b), what: b.what, name: b.name });
+      if (n < 1) return;
+      // 우리 반 활동끼리면 확인서가 있는 것, 나이스에 넣은 것을 남긴다
+      const worth = (v: IVol): number => (v.own ? 0 : 1000) + ((v.certs || []).length ? 100 : 0) + Math.min(marks(v), 50);
+      const [keep, drop] = worth(b) > worth(a) ? [b, a] : [a, b];
+      const list: IDupPair['list'] = [];
+      let both = false;
+      drop.students.forEach((s) => {
+        const r = who(s);
+        const t = r && keep.students.filter((y) => sameVolStudent(y, r))[0];
+        if (!t) return;
+        if (realMark(cv, drop.id, s) && realMark(cv, keep.id, t)) both = true;
+        list.push({ id: s.id, name: s.name, keep: hoursOf(keep, t), drop: hoursOf(drop, s) });
+      });
+      if (list.length) out.push({ key: pairKey(a.id, b.id), keep, drop, sameDay: n >= 2, list, both });
+    })
+  );
   return out;
 }
 
-/** 같은 봉사: 우리 반 활동에서 그 학생들을 빼고 담당 선생님 활동 하나로. 나이스에 넣은 표시는 옮긴다 */
+/** 같은 봉사: drop에서 그 학생들을 빼고 keep 하나로. 나이스에 넣은 표시는 옮긴다 */
 export function mergeDup(old: IClassVol, d: IDupPair, by: string, now: string): IClassVol {
-  const cv: IClassVol = { ...old, acts: old.acts.slice(), put: { ...old.put } };
-  const act = cv.acts.filter((a) => a.id === d.own.id)[0];
+  const cv = copyOf(old);
+  const act = cv.acts.filter((a) => a.id === d.drop.id)[0];
   if (!act) return old;
   d.list.forEach((x) => {
     const m = realMark(cv, act.id, x);
-    const t = d.school.students.filter((s) => s.id === x.id)[0];
-    if (m && t && !realMark(cv, d.school.id, t))
-      cv.put[d.school.id] = { ...(cv.put[d.school.id] || {}), [x.id]: { ...m, v: d.school.name, n: t.name, sig: { ...sigOf(d.school, t), f: m.sig.f, t: m.sig.t, h: m.sig.h } } };
+    const t = d.keep.students.filter((s) => s.id === x.id)[0];
+    const k = t && realMark(cv, d.keep.id, t);
     dropMark(cv, act.id, x.id);
+    if (!m || !t) return;
+    const put = (y: IPutMark): void => {
+      cv.put[d.keep.id] = { ...(cv.put[d.keep.id] || {}), [x.id]: y };
+    };
+    if (!k) put({ ...m, v: d.keep.name, n: t.name, sig: { ...sigOf(d.keep, t), f: m.sig.f, t: m.sig.t, h: m.sig.h } });
+    else if (m.x && !k.x) put({ ...k, x: m.x });
   });
   const left = act.students.filter((s) => !d.list.some((x) => x.id === s.id));
   cv.acts = left.length ? cv.acts.map((a) => (a.id === act.id ? tidyHours({ ...a, students: left, edited: { at: now, name: by } }) : a)) : cv.acts.filter((a) => a.id !== act.id);

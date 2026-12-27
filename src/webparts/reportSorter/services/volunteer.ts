@@ -219,10 +219,10 @@ export function sigOf(v: IVol, s: IVolStudent): IVolSig {
 const SIG_LABEL: { [k in keyof IVolSig]: string } = { f: '시작일자', t: '종료일자', h: '시간', k: '학교/개인 구분', p: '장소', w: '봉사활동내용', a: '영역구분' };
 const sigText = (k: keyof IVolSig, v: string | number): string => (k === 'f' || k === 't' ? neisDate(String(v)) : k === 'h' ? `${v}시간` : String(v) || '빈칸');
 
-/** 넣은 내용과 지금 내용이 다른 칸(옛 값 → 새 값) */
-export function sigDiff(old: IVolSig, now: IVolSig): { label: string; old: string; now: string }[] {
+/** 넣은 내용과 지금 내용이 다른 칸(옛 값 → 새 값). xl: 엑셀로 확인한 것이면 그때 앱에서 비어 있던 칸은 견주지 않는다(나이스에는 있었다) */
+export function sigDiff(old: IVolSig, now: IVolSig, xl: boolean = false): { label: string; old: string; now: string }[] {
   return (Object.keys(SIG_LABEL) as (keyof IVolSig)[])
-    .filter((k) => String(old[k] === undefined ? '' : old[k]) !== String(now[k]))
+    .filter((k) => String(old[k] === undefined ? '' : old[k]) !== String(now[k]) && !(xl && !old[k]))
     .map((k) => ({ label: SIG_LABEL[k], old: sigText(k, old[k]), now: sigText(k, now[k]) }));
 }
 
@@ -313,7 +313,7 @@ export function classView(vol: IVol, cls: string, roster: IRosterName[], put: IP
       left.push(s);
       return;
     }
-    const diff = sigDiff(m.sig, sigOf(vol, s));
+    const diff = sigDiff(m.sig, sigOf(vol, s), !!m.x);
     if (diff.length) changed.push({ s, diff });
     else done++;
   });

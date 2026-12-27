@@ -76,6 +76,7 @@ export function MyClassVolunteer({ ctx }: { ctx: IMyClassCtx }): React.ReactElem
   const [form, setForm] = React.useState<'add' | 'neis' | 'single' | 'register' | undefined>();
   /** 나이스 엑셀을 넣은 결과 */
   const [said, setSaid] = React.useState<string | undefined>();
+  const [hold, setHold] = React.useState(false);
   const [done, setDone] = React.useState<IVolDone | undefined>();
   const [stay, stayEl] = useConfirm();
   /** 펼친 카드에 적던 내용이 있으면 묻고 옮긴다 */
@@ -131,6 +132,7 @@ export function MyClassVolunteer({ ctx }: { ctx: IMyClassCtx }): React.ReactElem
           people={people}
           vols={cv.acts.concat(school.filter((x) => v.me.emails.indexOf(x.by.email) >= 0))}
           neisFirst={form === 'neis'}
+          hold={hold}
           neis={
             <VolunteerNeis
               v={v}
@@ -139,6 +141,12 @@ export function MyClassVolunteer({ ctx }: { ctx: IMyClassCtx }): React.ReactElem
               school={school}
               cv={cv}
               onCancel={go(() => setForm(undefined))}
+              beforeSave={() => askStay(stay, 'new')}
+              onBusy={setHold}
+              onFresh={(r) => {
+                setSchool(r.school);
+                setCv(r.cv);
+              }}
               onDone={(r) => {
                 setSchool(r.school);
                 setCv(r.cv);
@@ -149,7 +157,10 @@ export function MyClassVolunteer({ ctx }: { ctx: IMyClassCtx }): React.ReactElem
               }}
             />
           }
-          onCancel={() => setForm(undefined)}
+          onCancel={async () => {
+            // 이 화면에 적던 것은 이미 물었으니, 읽어 둔 엑셀이 있을 때만 묻는다
+            if (await askStay(stay, 'volNeis')) setForm(undefined);
+          }}
           onDone={(r) => {
             setDone(r);
             setForm(undefined);
@@ -190,7 +201,18 @@ export function MyClassVolunteer({ ctx }: { ctx: IMyClassCtx }): React.ReactElem
           {said}
         </MessageBar>
       )}
-      <VolunteerDups v={v} cls={cls} roster={roster} vols={vols} cv={cv} onChange={setCv} />
+      <VolunteerDups
+        v={v}
+        cls={cls}
+        roster={roster}
+        vols={vols}
+        cv={cv}
+        askFirst={() => askStay(stay)}
+        onChange={(r) => {
+          setSchool(r.school);
+          setCv(r.cv);
+        }}
+      />
       {way === 'act' ? (
         <>
           <div className={styles.volHead}>

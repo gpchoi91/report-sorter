@@ -101,6 +101,8 @@ interface IProps {
   people?: IStudent[];
   /** 우리 반 활동 추가: '나이스에서 받은 엑셀이 있어요'를 고르면 보일 화면 */
   neis?: React.ReactElement;
+  /** 그 화면이 저장하는 중(이 화면의 단추를 끈다) */
+  hold?: boolean;
   /** 처음부터 그 화면으로 */
   neisFirst?: boolean;
   /** 저장·알리기가 시작되고 끝날 때(부른 화면이 다른 단추를 끈다) */
@@ -142,7 +144,7 @@ export function VolunteerForm(p: IProps): React.ReactElement {
     onBusy(true);
     return () => onBusy(false);
   }, [!!busy]);
-  const off = !!busy || !!reading;
+  const off = !!busy || !!reading || !!p.hold;
   const set = (o: Partial<IVol>): void => {
     setErr(undefined);
     setDraft((d) => ({ ...d, ...o }));
@@ -370,7 +372,12 @@ export function VolunteerForm(p: IProps): React.ReactElement {
           <p className={styles.volAskLine}>지금 어디까지 정해졌나요?</p>
           <div className={`${styles.volModes} ${p.neis ? styles.volModes4 : ''}`} role="radiogroup" aria-label="지금 어디까지 정해졌나요?">
             {(p.neis ? MODES.concat([NEIS_MODE]) : MODES).map((m) => (
-              <button key={m.key} type="button" role="radio" aria-checked={mode === m.key} className={mode === m.key ? styles.volModeOn : ''} disabled={off} onClick={() => setMode(m.key)}>
+              <button key={m.key} type="button" role="radio" aria-checked={mode === m.key} className={mode === m.key ? styles.volModeOn : ''} disabled={off}
+                onClick={() => {
+                  setErr(undefined);
+                  setMode(m.key);
+                }}
+              >
                 <b>{m.title}</b>
                 <span className={styles.muted}>{m.sub}</span>
               </button>
