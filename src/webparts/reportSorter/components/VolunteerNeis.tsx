@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { MessageBar, MessageBarType } from '@fluentui/react';
+import { MessageBar, MessageBarType, Spinner, SpinnerSize } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { friendlyError } from '../services/graph';
 import { audit } from '../services/audit';
@@ -7,7 +7,7 @@ import { IClassVol, IVol, IVolStudent, classView, clsLabel, endOf, neisDate, new
 import { IDupPair, INeisAsk, INeisBook, INeisDone, INeisPicks, NEIS_VOL_PATH, NeisMovedError, NeisPick, NeisVolError, applyNeis, dupPairs, mergeDup, neisBook, neisGroups, planNeis, readNeisVol } from '../services/volunteerNeis';
 import { useLeaveGuard } from './useLeaveGuard';
 import { IVolCtx } from './useVolunteer';
-import { CertDrop } from './VolunteerCertPanel';
+import { DropZone } from './AccountShared';
 
 const whoText = (l: { id: string; name: string }[], max: number = 40): string => l.slice(0, max).map((s) => `${numOf(s.id)}번 ${s.name}`).join(', ') + (l.length > max ? ` 외 ${l.length - max}명` : '');
 const ownerText = (v: IVol): string => (v.own ? '우리 반 활동' : `${v.by.name || '담당'} 선생님이 올림`);
@@ -211,18 +211,27 @@ export function VolunteerNeis(p: IProps): React.ReactElement {
     <div className={styles.volForm}>
       {!book && (
         <div className={styles.section}>
-          <h4 className={styles.volStep}>📊 나이스 엑셀 넣기</h4>
-          <p style={{ marginTop: 0 }}>
-            <b>나이스에서 받는 곳</b> {NEIS_VOL_PATH.join(' › ')}
+          <h4 className={styles.volStep}>나이스 봉사활동 엑셀 넣기</h4>
+          <p className={styles.neisPath}>
+            나이스에서 이 순서로 눌러 받으세요.
+            <br />
+            {NEIS_VOL_PATH.map((x, i) => (
+              <React.Fragment key={x}>
+                {i > 0 && ' › '}
+                <b>{x}</b>
+              </React.Fragment>
+            ))}
           </p>
-          <CertDrop
-            busy={reading}
+          <DropZone
+            icon="📥"
+            title="받은 엑셀을 여기에 놓거나 눌러서 고르세요"
+            hint="압축하지 않고 그대로 넣습니다. 여러 개를 한 번에 넣어도 됩니다."
+            label="나이스 봉사활동 엑셀 넣기"
+            accept=".xlsx,.xlsm,.xls,.zip"
+            disabled={!!reading}
             onFiles={read}
-            accept=".xlsx,.xlsm,.xls"
-            icon="📊"
-            title="나이스에서 받은 봉사활동 엑셀을 여기로 끌어 놓으세요"
-            hint="또는 눌러서 고르기 · 받은 그대로 넣으면 됩니다(압축하지 않기) · 여러 개도 한 번에"
           />
+          {reading && <Spinner size={SpinnerSize.small} label={reading} labelPosition="right" styles={{ root: { justifyContent: 'flex-start', marginTop: 8 } }} />}
           <p className={styles.muted}>엑셀은 이 화면 안에서만 읽고 보관하지 않습니다. 저장하기 전에 무엇이 들어가는지 먼저 보여 드립니다.</p>
         </div>
       )}

@@ -4,6 +4,7 @@ import { TextDecoder as TD, TextEncoder as TE } from 'util';
 import { loadExcelJS } from './excelSplit';
 import { IClassVol, IVol, blankVol, classView, hoursOf, sigOf, volsOfClass } from './volunteer';
 import { NeisPick, NeisVolError, applyNeis, dupPairs, likeness, mergeDup, neisBook, neisDay, neisGroups, parseNeisVol, planNeis, readNeisVol } from './volunteerNeis';
+import { loadJSZip } from './zip';
 import { neisSheet, NeisSample } from './volunteerNeis.testkit';
 
 const g0 = globalThis as unknown as { TextEncoder?: unknown; TextDecoder?: unknown };
@@ -89,6 +90,25 @@ describe('나이스 봉사활동 엑셀 읽기', () => {
     expect(f.bad).toEqual([]);
   });
 
+
+  it('압축해서 넣어도 안의 엑셀을 읽고, 엑셀이 없거나 깨진 압축은 까닭을 알린다', async () => {
+    const wb = new (await loadExcelJS()).Workbook();
+    const ws = wb.addWorksheet('sheet1');
+    neisSheet(SAMPLE).forEach((r, i) => r.forEach((c, k) => c && (ws.getCell(i + 1, k + 1).value = /^\d+$/.test(c) ? Number(c) : c)));
+    const JSZip = await loadJSZip();
+    const x = (await wb.xlsx.writeBuffer()) as unknown as ArrayBuffer;
+    const zip = new JSZip();
+    zip.file('봉사/1학년 4반.xlsx', x);
+    zip.file('설명.txt', '안내');
+    const data = (await zip.generateAsync({ type: 'arraybuffer' })) as ArrayBuffer;
+    const [a, b] = [await readNeisVol([{ name: '봉사활동 내역.zip', data }]), await readNeisVol([{ name: 'a.xlsx', data: x }])];
+    expect(a.length).toBe(1);
+    expect(a[0].lines).toEqual(b[0].lines);
+    const none = new JSZip();
+    none.file('설명.txt', '안내');
+    await expect(readNeisVol([{ name: 'b.zip', data: (await none.generateAsync({ type: 'arraybuffer' })) as ArrayBuffer }])).rejects.toThrow('엑셀이 없습니다');
+    await expect(readNeisVol([{ name: 'c.zip', data: new ArrayBuffer(4) }])).rejects.toThrow('열지 못했습니다');
+  });
   it('다른 반·다른 학년도·다른 엑셀이면 넣지 않고 까닭을 말한다', async () => {
     const f = parseNeisVol(neisSheet(SAMPLE))!;
     expect(() => neisBook(f, '1-5', 2026, roster)).toThrow('1학년 4반 것입니다');

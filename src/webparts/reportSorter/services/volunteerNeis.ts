@@ -1,3 +1,4 @@
+import { expandZip } from './zip';
 import { pad2 } from './classify';
 import { readPlainXlsx } from './plainXlsx';
 import {
@@ -190,7 +191,23 @@ export function parseNeisVol(rows: string[][], file: string = ''): INeisFile[] |
 /** 엑셀 파일들을 읽는다 */
 export async function readNeisVol(files: { name: string; data: ArrayBuffer; at?: number }[]): Promise<INeisFile[]> {
   const out: { f: INeisFile; at: number }[] = [];
+  const books: { name: string; data: ArrayBuffer; at?: number }[] = [];
   for (const one of files) {
+    if (!/\.zip$/i.test(one.name)) {
+      books.push(one);
+      continue;
+    }
+    // 압축해서 넣은 것도 받는다
+    let inner: { name: string; data: ArrayBuffer }[];
+    try {
+      inner = (await expandZip(one.name, one.data)).filter((x) => /\.xls[xm]?$/i.test(x.name));
+    } catch {
+      throw new NeisVolError(`‘${one.name}’ 압축 파일을 열지 못했습니다. 압축을 풀어 엑셀을 넣어 주세요.`);
+    }
+    if (!inner.length) throw new NeisVolError(`‘${one.name}’ 압축 파일 안에 엑셀이 없습니다.`);
+    inner.forEach((x) => books.push({ name: x.name, data: x.data, at: one.at }));
+  }
+  for (const one of books) {
     if (/\.xls$/i.test(one.name)) throw new NeisVolError(`‘${one.name}’은 예전 엑셀 형식(.xls)입니다. 엑셀에서 열어 .xlsx로 저장한 뒤 다시 넣어 주세요.`);
     if (!/\.xls[xm]$/i.test(one.name)) throw new NeisVolError(`‘${one.name}’은 엑셀 파일이 아닙니다. 나이스에서 받은 엑셀(.xlsx)을 넣어 주세요.`);
     let sheets: Awaited<ReturnType<typeof readPlainXlsx>>;
