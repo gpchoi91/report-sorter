@@ -171,7 +171,7 @@ export function CaFixStep(p: IFixStep): React.ReactElement {
               ↩ 방금 고친 것 되돌리기
             </button>
           )}
-          <Say {...p} at={at} name={name} />
+          <Say {...p} hide={hide} at={at} name={name} />
           <div className={tt.card}>
             <h3>다 고쳤으면</h3>
             <button type="button" className={`${tt.btn} ${tt.pri} ${tt.wide}`} disabled={bad.length > 0} onClick={p.save}>
@@ -273,7 +273,7 @@ const ASK: { [k in CaFixKind]: (c?: number) => string } = {
   함께: () => '같은 반으로 함께 두기'
 };
 /** 말로 고치기: AI는 부탁을 정리만 하고, 누구와 바꿀지는 자동 계산이 정한다 */
-function Say(p: IFixStep & { at: CaAt; name: (k: string) => string }): React.ReactElement {
+function Say(p: IFixStep & { hide: boolean; at: CaAt; name: (k: string) => string }): React.ReactElement {
   const { draft, ai, at, wish } = p;
   const mask = React.useMemo(() => maskForAi(wish, draft), [wish, draft]);
   const [off, setOff] = React.useState<{ [x: string]: boolean }>({});
@@ -282,7 +282,7 @@ function Say(p: IFixStep & { at: CaAt; name: (k: string) => string }): React.Rea
   const text = sentText(mask, off);
   const some = /학생\d/.test(text);
   const live = got && got.at === at ? got : undefined;
-  const plan = React.useMemo(() => (live ? planFix(draft, at, live.fix.asks, pick) : undefined), [live, draft, at, pick]);
+  const plan = React.useMemo(() => (live ? planFix(draft, at, live.fix.asks, pick, p.hide) : undefined), [live, draft, at, pick, p.hide]);
   const twins = live ? live.fix.asks.reduce((l: ICaMasked['who'], x) => l.concat(x.who.filter((w) => w.ks.length > 1 && l.indexOf(w) < 0)), []) : [];
   /** AI가 되돌려 준 글의 번호를 이 화면에서만 이름으로 */
   const real = (t: string, mk: ICaMasked): string =>

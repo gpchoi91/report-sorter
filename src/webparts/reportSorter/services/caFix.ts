@@ -18,7 +18,7 @@ export interface ICaFixPlan {
   /** 못 한 것과 까닭 */
   fails: string[];
 }
-export function planFix(d: ICaDraft, start: CaAt, asks: ICaFixAsk[], pick: { [n: number]: string } = {}): ICaFixPlan {
+export function planFix(d: ICaDraft, start: CaAt, asks: ICaFixAsk[], pick: { [n: number]: string } = {}, hide = false): ICaFixPlan {
   const m = byKey(d);
   let at = start;
   const steps: ICaStep[] = [];
@@ -69,7 +69,7 @@ export function planFix(d: ICaDraft, start: CaAt, asks: ICaFixAsk[], pick: { [n:
       if (send(a, to, (x) => goal(x) && keepAll(x))) done.push(goal);
       else {
         const bad = moveTargets(d, at, a).filter((x) => to.indexOf(x.c) >= 0 && x.state === 'no');
-        fails.push(bad.length === to.length && to.length === 1 ? `${name(a)} 학생은 ${to[0]}반으로 옮길 수 없습니다. 1순위로 떼어야 하는 ${names(bad[0].ks)} 학생이 있습니다.` : `${name(a)} 학생을 1순위를 지키며 옮길 자리가 없습니다.`);
+        fails.push(bad.length === to.length && to.length === 1 ? `${name(a)} 학생은 ${to[0]}반으로 옮길 수 없습니다. 1순위로 떼어야 하는 ${hide ? '' : `${names(bad[0].ks)} `}학생이 있습니다.` : `${name(a)} 학생을 1순위를 지키며 옮길 자리가 없습니다.`);
       }
       return;
     }
@@ -85,7 +85,7 @@ export function planFix(d: ICaDraft, start: CaAt, asks: ICaFixAsk[], pick: { [n:
       else {
         const next = swapped(at, a, b);
         const bad = clashes(d, next, 1, [a, b]);
-        if (bad.length) fails.push(`${names([a, b])} 학생을 바꾸면 1순위인 ${names(bad[0])} 학생이 같은 반이 됩니다.`);
+        if (bad.length) fails.push(`${names([a, b])} 학생을 바꾸면 1순위인 ${hide ? '' : `${names(bad[0])} `}학생이 같은 반이 됩니다.`);
         else if (!keepAll(next)) fails.push(`${names([a, b])} 학생을 바꾸면 앞에서 부탁하신 것과 어긋납니다.`);
         else {
           swap(a, b);

@@ -54,7 +54,7 @@ const WORDS = W(`
 되면 되게 되고 되지 되도록이면 되어야 돼 돼야 돼요 됩니다 되는 되는데 안되고 안되게 안되면 안돼 안돼요 안됩니다 않게 않도록 않으면 않아야 않았으면 말아 말아야 말아주세요 말아줘 마세요
 주세요 주시면 주면 줘 줘요 주시기 주십시오 주셨으면 줬으면 좋겠습니다 좋겠어요 좋겠어 좋겠다 좋겠네요 좋아요 좋습니다 좋을 것 거 같아요 같습니다 같아 싶어요 싶습니다 바랍니다 바라요 부탁 부탁해요 부탁드려요 부탁드립니다 부탁합니다 부탁해 원해요 원합니다 예요 이에요 입니다 요 네 외
 금지 금지해 금지해주세요 금지로 불가 불가능 안됨 안됨요 됨 제외 제외해 제외하고 제외해주세요 피해 피해서 피하고 피하게 피하기 피하면 피하도록 피해야 피해주세요 피해줘 따로 따로따로 따로요
-떨어지지 떼지 떼지말고 떼지마세요 붙이지 붙이지말고 붙지 섞이지 만나지 아니면 아니라 아니고 아니게 아니어도 아니어야 아니도록 아닌데 않아도 않고 안되게 안되도록 안되니 안되면 하니까 하니 되니까 되니 안되니까
+떨어지지 떼지 떼지말고 떼지마세요 붙이지 붙이지말고 붙지 섞이지 만나지 아니면 아니라 아니고 아니게 아니어도 아니어야 아니도록 아닌데 않아도 않고 안되게 안되도록 안되니 안되면 하니까 되니까 안되니까
 같은반 같은반이 같은반에 같은반은 같은반으로 같은반이면 같은반이어야 다른반 다른반이 다른반에 다른반으로 다른반이면 다른반이어야 합반 옆반 X x
 `);
 const OK: { [w: string]: boolean } = Object.create(null);
@@ -161,7 +161,7 @@ function findStudents(text: string, d: ICaDraft): IHit[] {
 /** 담당자가 적은 글을 AI에 보낼 수 있는 글로 바꾼다 */
 export function maskForAi(input: string, d: ICaDraft): ICaMasked {
   const who: ICaWho[] = [];
-  const odd: ICaMasked['odd'] = {};
+  const { given } = indexOf(d);
   const numberOf = (h: IHit): number => {
     const key = h.ks.slice().sort().join();
     const old = who.filter((w) => w.ks.slice().sort().join() === key)[0];
@@ -192,7 +192,7 @@ export function maskForAi(input: string, d: ICaDraft): ICaMasked {
         }
         (rest.match(/\d+(?:[.,:]\d+)*[^\s.,!?~:;()[\]{}·/&+\-↔→'"‘’“”…]*|[\s.,!?~:;()[\]{}·/&+\-↔→'"‘’“”…]+|[^\s.,!?~:;()[\]{}·/&+\-↔→'"‘’“”…]+/g) || []).forEach((x) => {
           if (/^[\s.,!?~:;()[\]{}·/&+\-↔→'"‘’“”…]+$/.test(x)) out.push({ t: x, kind: 'gap' });
-          else out.push({ t: x, kind: OK[x] || COUNT.test(x) ? 'ok' : 'cut' });
+          else out.push({ t: x, kind: (OK[x] && !given[x]) || COUNT.test(x) ? 'ok' : 'cut' });
         });
       };
       findStudents(text, d).forEach((h, i, l) => {
@@ -206,19 +206,23 @@ export function maskForAi(input: string, d: ICaDraft): ICaMasked {
       });
       if (pos < text.length) plain(text.slice(pos), false);
       const done = cutCauses(out);
-      markOdd(done, odd);
       return done;
     });
-  return { lines, who, odd };
+  return { lines, who, odd: oddNow({ lines, who, odd: {} }, {}) };
 }
 /** 떼라는지 붙이라는지를 정하는 말 */
-const WAY = /^(?:떼|떨어|분리|분반|갈라|붙|합반|따로|같은|다른|함께|한반|묶|반이|반에|반으로)/;
+const WAY = /떼|떨어|분리|분반|갈라|붙|합반|따로|같은|다른|함께|한\s?반|묶|반이|반에|반으로|옆\s?반|나누|나눠|피해|피하|피했|만나|섞|금지|불가|제외|빼|옮|바꿔|바꾸|말고|말아|마세|못\s|안(?!\s*좋)(?:\s|돼|되|됩)/;
 /** 까닭 말고 다른 말을 뺀 문장의 학생을 적어 둔다 */
-function markOdd(l: ICaToken[], odd: ICaMasked['odd'], off: (i: number) => boolean = () => false): void {
+/** 돌려주는 값: 학생이 없는 문장에서 까닭 말고 다른 말을 뺐는지(그러면 어느 학생의 일인지 알 수 없다) */
+function markOdd(l: ICaToken[], odd: ICaMasked['odd'], off: (i: number) => boolean = () => false): boolean {
+  let alone = false;
   let part: ICaToken[] = [];
   let gone = false;
   const close = (): void => {
-    if (gone || part.some((t) => t.kind === 'cut' && !t.why)) part.forEach((t) => t.n && (odd[t.n] = true));
+    if (gone || part.some((t) => t.kind === 'cut' && !t.why)) {
+      if (part.some((t) => !!t.n)) part.forEach((t) => t.n && (odd[t.n] = true));
+      else alone = true;
+    }
     part = [];
     gone = false;
   };
@@ -228,11 +232,13 @@ function markOdd(l: ICaToken[], odd: ICaMasked['odd'], off: (i: number) => boole
     if (t.kind === 'gap' && /[.!?]/.test(t.t)) close();
   });
   close();
+  return alone;
 }
 /** 담당자가 더 지운 말까지 보고, 다시 확인할 학생 */
 export function oddNow(m: ICaMasked, off: { [at: string]: boolean }): ICaMasked['odd'] {
   const odd = { ...m.odd };
-  m.lines.forEach((l, i) => markOdd(l, odd, (j) => !!off[`${i}-${j}`]));
+  // 제목이나 뒷말('… 학생들은 곤란합니다')에서 뺀 말은 모든 학생에게 걸릴 수 있다
+  if (m.lines.map((l, i) => markOdd(l, odd, (j) => !!off[`${i}-${j}`])).some((x) => x)) m.who.forEach((w) => (odd[w.n] = true));
   return odd;
 }
 /** 모르는 말이 든 까닭 절은 아는 말까지 함께 뺀다('같이 있으면 너무 떠들어서' 전체) */
@@ -247,11 +253,13 @@ function cutCauses(l: ICaToken[]): ICaToken[] {
     const part = out.slice(from, to);
     const odd = part.some((t) => t.kind === 'cut');
     const loose = part.some((t) => t.kind === 'ok' && /^있(?:으면|어|게|지)/.test(t.t));
+    // 뺀 절에 떼기나 반, '안'을 뜻하는 말이 있었으면 까닭으로만 보지 않는다
+    const way = WAY.test(part.map((t) => t.t).join(''));
     if (odd && (cause || loose))
       part.forEach((t, i) => {
         // 학생에 바로 붙은 토씨는 남긴다
         if (t.kind === 'ok' && !(i > 0 && part[i - 1].kind === 'stu' && PART.test(t.t))) t.kind = 'cut';
-        if (t.kind === 'cut' && (cause || loose) && !WAY.test(t.t)) t.why = true;
+        if (t.kind === 'cut' && (cause || loose) && !way) t.why = true;
       });
     from = to;
   };
@@ -281,7 +289,7 @@ export function sentText(m: ICaMasked, off: { [at: string]: boolean } = {}): str
         .replace(/\(\s*\)/g, '')
         .trim();
     })
-    .filter((l) => /학생\d|[가-힣]/.test(l.split(GONE).join('')))
+    .filter((l) => /학생\d|[가-힣]/.test(l))
     .join('\n');
 }
 // ---------------------------------------------------------------- 묻기

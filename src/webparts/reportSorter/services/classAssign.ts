@@ -252,7 +252,7 @@ function matcher(old: ICaStudent[], rows: ICaIn[]): (r: ICaIn) => ICaStudent | u
 }
 const colsWith = (cols: string[], more: string[]): string[] => cols.concat(more.filter((c) => cols.indexOf(c) < 0));
 /** 반이나 과목 전체의 평균 칸은 학생마다 같은 값이라 나눌 때 볼 점수가 아니다 */
-const COMMON = /(?:과목|학급|반|전체|학년|집단|응시자)\s*평균/;
+const COMMON = /(?:(?<!전\s?)과목|학급|반|전체|학년|집단|응시자)\s*평균/;
 const guessCol = (all: string[], cols: string[] = all.filter((c) => !COMMON.test(c))): string => [/평균/, /총점|합계|총합/, /환산|점수|성적/].map((re) => cols.filter((c) => re.test(c))[0]).filter((x) => !!x)[0] || cols[0] || all[0] || '';
 const guessLow = (col: string): boolean => /등급|석차|순위|등수/.test(col);
 /** 점수 칸 목록을 지금 학생에게 있는 것으로 맞추고, 고른 칸이 없어졌으면 다시 고른다 */

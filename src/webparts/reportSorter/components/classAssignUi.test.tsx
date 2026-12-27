@@ -40,6 +40,9 @@ import ClassAssignView from './ClassAssignView';
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 Object.assign(globalThis, { TextEncoder: TE, TextDecoder: TD });
 let root: Root;
+const setDown = (v: boolean): void => {
+  mockBox.down = v;
+};
 const page = (): string => document.body.textContent || '';
 const wait = async (ms = 20): Promise<void> => act(async () => new Promise<void>((resolve) => setTimeout(resolve, ms)));
 const until = async (ok: () => boolean, ms = 30000): Promise<void> => {
@@ -376,7 +379,7 @@ describe('자동으로 나누기, 고치기, 저장, 엑셀', () => {
   it('저장이 안 된 채 나갔다 오면 그때 것으로 이어서 할지 묻고, 다시 저장되면 알림이 사라진다', async () => {
     mockBox.file = file(demoDraft());
     await show(pupils());
-    mockBox.down = true;
+    setDown(true);
     await pick('일반반 새 반 끝 반', 7);
     act(() => root.unmount());
     document.body.innerHTML = '';
@@ -392,7 +395,7 @@ describe('자동으로 나누기, 고치기, 저장, 엑셀', () => {
     await press('그때 것으로 이어서 하기');
     await press('저장하지 않고 계속');
     await until(() => page().indexOf('저장하지 못했습니다') >= 0);
-    mockBox.down = false;
+    setDown(false);
     await press('다시 저장');
     expect(page()).not.toContain('저장하지 못했습니다');
     expect(draft().range.g).toEqual({ from: 1, to: 7 });
@@ -429,11 +432,11 @@ describe('자동으로 나누기, 고치기, 저장, 엑셀', () => {
   it('저장하지 못한 것이 있어도 지우면 성적이 되살아나지 않는다', async () => {
     mockBox.file = file(demoDraft());
     await show(pupils());
-    mockBox.down = true;
+    setDown(true);
     await pick('일반반 새 반 끝 반', 7);
     act(() => root.unmount());
     document.body.innerHTML = '';
-    mockBox.down = false;
+    setDown(false);
     await show(pupils());
     await solve();
     await press('다음: 고치고 받기 →');
@@ -462,7 +465,26 @@ describe('자동으로 나누기, 고치기, 저장, 엑셀', () => {
     expect(box()).toBeNull();
     await upload(demoCsv([{ id: '10101', name: '가온벌', sc: { 평균: 55, 국어: 80 } }, { id: '10102', name: '나래별', sc: { 평균: 60, 국어: 70 } }]));
     await press('새 엑셀로 바꾸기');
-    expect(page()).toContain('빠진 쌍입니다');
+    expect(page()).toContain('다음이 빠졌습니다');
     expect(page()).toContain('1순위 가온별, 나래별');
+  });
+  it('저장하지 못한 확정도 이어서 하면 돌아오고, 그 사이 다른 창에서 고친 것은 지킨다', async () => {
+    const one = { id: 'a', name: '하나', at: '', draft: demoDraft(80) };
+    const two = { id: 'b', name: '둘', at: '', draft: { ...demoDraft(80), grade: 3 as const } };
+    mockBox.file = { ...file(emptyDraft(2027, 2)), saved: [one, two].map((x) => ({ ...x, fixed: true })) };
+    await show(pupils());
+    await press(/^💾 저장한 반 배정/);
+    setDown(true);
+    await press('확정 풀기', 1);
+    await press('확정 풀기', 0);
+    act(() => root.unmount());
+    document.body.innerHTML = '';
+    setDown(false);
+    mockBox.file = { ...mockBox.file!, saved: mockBox.file!.saved.map((x) => (x.id === 'a' ? { ...x, name: '다른 창에서 바꾼 이름' } : x)) };
+    await show(pupils());
+    await until(() => buttons('그때 것으로 이어서 하기').length > 0);
+    await press('그때 것으로 이어서 하기');
+    await wait(1700);
+    expect(mockBox.file!.saved.map((x) => [x.name, !!x.fixed])).toEqual([['다른 창에서 바꾼 이름', true], ['둘', false]]);
   });
 });

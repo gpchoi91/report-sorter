@@ -23,11 +23,15 @@ const NAME = /^(이름|성명|학생명|학생이름|학생성명|성명\(한글
 const ID = /^(학번|현학번|지금학번|현재학번|구학번|이전학번|학번\(.*\))$/;
 const EXAM = /^(수험번호|수험번|접수번호|응시번호|반배치고사번호|배치고사번호|수험번호\(.*\))$/;
 const GRADE = /^(학년|현학년|지금학년)$/;
-const CLS = /^(반|학급|현반|지금반|현재반|이전반|구반)$/;
+const CLS = /^(반|학급|현반|지금반|현재반|이전반|구반|학반|학년[/\-·]?반)$/;
+/** 반과 번호가 한 칸에(1/12) */
+const PAIR = /^반[/\-·]번호$/;
+/** 같은 종류의 칸이 둘이면 옛것은 뒤로(구학번보다 학번) */
+const OLD = /^(구|이전)/;
 const NUM = /^(번호|번|현번호|지금번호|반번호|출석번호|구번호)$/;
 /** 점수가 아닌 칸 */
 const SKIP = /^(순|순번|연번|no\.?|번호|구분|비고|메모|성별|생년월일|주민번호|주민등록번호|전화|전화번호|연락처|휴대폰|휴대전화|보호자.*|주소|계정|메일|이메일|ms계정|센스쿨계정|동아리|담임|출신중|출신중학교|중학교|계열|과정|신학번|새학번|새반|인원|응시인원|수강자수|이수자수)$/i;
-const SUMMARY = /^(평균|합계|총계|소계|계|최고|최저|최고점|최저점|표준편차|인원|응시자|비고|전체|반평균)$/;
+const SUMMARY = /^(만점|배점|중앙값|평균|합계|총계|소계|계|최고|최저|최고점|최저점|표준편차|인원|응시자|비고|전체|반평균)$/;
 /** 학번이나 번호가 없는 줄에서만 보는 넓은 요약 줄('학급 평균', '응시자 수') */
 const TOTAL = /^담임|(평균|합계|총계|소계|총점|최고|최저|편차|응시자|응시생|결시자|학생|대상자|(?:응시|재적|총|수강|학급)인원)(점수|점|수)?$/;
 /** 점수가 없다는 뜻의 글 */
@@ -51,20 +55,23 @@ interface IHead {
   grade: number;
   cls: number;
   num: number;
+  pair: number;
   /** 이 표의 첫 열 */
   start: number;
-  /** 이 표가 몇 반인지(제목이나 시트 이름에서, 모르면 0) */
+  /** 이 표가 몇 학년 몇 반인지(제목이나 시트 이름에서, 모르면 0) */
+  g: number;
   titled: number;
   /** 그 밖의 칸: 열 → 머리글 */
   rest: { c: number; t: string }[];
 }
-const KEYS: ['name' | 'id' | 'exam' | 'grade' | 'cls' | 'num', RegExp][] = [
+const KEYS: ['name' | 'id' | 'exam' | 'grade' | 'cls' | 'num' | 'pair', RegExp][] = [
   ['name', NAME],
   ['id', ID],
   ['exam', EXAM],
   ['grade', GRADE],
   ['cls', CLS],
-  ['num', NUM]
+  ['num', NUM],
+  ['pair', PAIR]
 ];
 /** 머리글 줄을 읽는다. 한 시트에 표가 옆으로 나란히 있으면(학번 이름 점수 | 학번 이름 점수) 표마다 하나씩 */
 function headsOf(a: ITtRow, b?: ITtRow, above?: ITtRow): IHead[] {
@@ -93,10 +100,17 @@ function headsOf(a: ITtRow, b?: ITtRow, above?: ITtRow): IHead[] {
     if (!last || apart) real.push(l);
     else last.push(...l);
   });
-  return real.map((l): IHead => {
-    const h = { name: -1, id: -1, exam: -1, grade: -1, cls: -1, num: -1, rest: [], start: l[0], titled: 0 } as IHead;
+  // 이름과 점수 뒤로 빈 열을 두고 다시 '반'이 나오면 옆에 붙인 반별 평균 같은 다른 표다
+  const trim = (l: number[]): number[] => {
+    const cut = l.filter((c, i) => i > 0 && c - l[i - 1] > 1 && !!kindOf(c) && l.slice(0, i).some((x) => kindOf(x) === 'name') && l.slice(0, i).some((x) => !kindOf(x)))[0];
+    return cut === undefined ? l : l.filter((c) => c < cut);
+  };
+  return real.map((all): IHead => {
+    const l = trim(all);
+    const h = { name: -1, id: -1, exam: -1, grade: -1, cls: -1, num: -1, pair: -1, rest: [], start: l[0], g: 0, titled: 0 } as IHead;
     KEYS.forEach(([k]) => {
-      const hit = l.filter((c) => kindOf(c) === k)[0];
+      const same = l.filter((c) => kindOf(c) === k);
+      const hit = same.concat().sort((x, y) => Number(OLD.test(tight(top[x]))) - Number(OLD.test(tight(top[y]))) || x - y)[0];
       if (hit !== undefined) h[k] = hit;
     });
     // 학번, 반 같은 칸이 또 있어도(구학번 등) 점수로 보지 않는다
@@ -121,6 +135,38 @@ function idIn(t: string): string | undefined {
   return m ? make(Number(m[1]), Number(m[2]), Number(m[3])) : undefined;
 }
 
+/** 반 칸의 글: '3', '3반', '1-3', '1학년 3반', '103' */
+function clsOf(t: string): { g: number; c: number } {
+  const x = tight(t).replace(/\.0+$/, '');
+  const m = /^([1-3])(?:학년|[-/])(\d{1,2})반?$/.exec(x) || /^([1-3])(\d{2})$/.exec(x);
+  return m ? { g: Number(m[1]), c: Number(m[2]) } : { g: 0, c: Number((/^(\d{1,2})반?$/.exec(x) || [])[1]) || 0 };
+}
+/** '3/12' → 3반 12번 */
+const clsNum = (t: string): { c: number; n: number } | undefined => {
+  const m = /^(\d{1,2})[/\-](\d{1,2})$/.exec(tight(t));
+  return m ? { c: Number(m[1]), n: Number(m[2]) } : undefined;
+};
+interface ITitle {
+  c: number;
+  g: number;
+  n: number;
+}
+/** 제목이나 시트 이름의 반. '2026학년도 1학년 3반 성적'처럼 글 가운데 있어도 읽고, '1반~10반'이나 두 반이 함께 있으면 읽지 않는다 */
+function titleOf(t: string, part = false): Omit<ITitle, 'c'> | undefined {
+  const x = t.trim();
+  const l: { g: number; n: number }[] = [];
+  const re = /(?<!\d)([1-3])\s*학년\s*(\d{1,2})\s*반/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(x))) l.push({ g: Number(m[1]), n: Number(m[2]) });
+  if (/\d\s*반?\s*[~∼〜]\s*\d|\d\s*반\s*[-,·]\s*\d/.test(x) || l.length > 1) return undefined;
+  if (l.length) return l[0];
+  const one = /^(\d{1,2})\s*반(?![가-힣])/.exec(x);
+  if (one) return { g: 0, n: Number(one[1]) };
+  // '1-3'은 시트 이름일 때만(칸에서는 날짜일 수 있다)
+  const dash = part ? /^([1-3])\s*-\s*(\d{1,2})$/.exec(x) : null;
+  return dash ? { g: Number(dash[1]), n: Number(dash[2]) } : undefined;
+}
+
 /** 글자 표에서 학생과 점수를 읽는다. grade = 이 학생들의 지금 학년(신입생이면 0) */
 export function readCaSheets(input: ITtSheet[], grade: number): ICaRead {
   // 맥에서 만든 파일처럼 자모가 풀린 이름도 같은 이름으로 읽는다
@@ -136,20 +182,17 @@ export function readCaSheets(input: ITtSheet[], grade: number): ICaRead {
   let twice = 0;
   /** 요약 줄로 보고 넣지 않았지만 이름일 수도 있는 글 */
   const maybe: string[] = [];
-  // '1반', '1학년 3반' 같은 시트 이름이나 제목 줄에서 반을 안다(반 칸도 학번도 없을 때만 쓴다). '1반~10반'은 한 반이 아니다
-  const classIn = (t: string): number => Number((/^(?:[1-3]\s*학년\s*)?(\d{1,2})\s*반(?![가-힣])(?!\s*[~\-,·∼〜])/.exec(t.trim()) || /^[1-3]\s*-\s*(\d{1,2})$/.exec(t.trim()) || [])[1]) || 0;
   sheets.forEach((s) => {
     let hs: IHead[] = [];
-    /** 가장 가까운 제목 줄에서 읽은 반(열마다) */
-    let titles: { c: number; n: number }[] = [];
-    const base = classIn(s.part);
-    /** 앞 표 다음에 무슨 반인지 모르는 글 줄이 있었는지. 번호가 이어지면 쪽이 나뉜 같은 반, 다시 시작하면 다른 반이라 모르는 것으로 둔다 */
-    let lost: 0 | 1 | 2 = 0;
-    let unsure = false;
+    /** 이 머리글 위에 있는 제목 줄들에서 읽은 반(반 칸도 학번도 없을 때만 쓴다) */
+    let titles: ITitle[] = [];
+    const base = titleOf(s.part, true);
+    /** 지금까지 읽은 마지막 번호 */
     let last = 0;
     const placed = (r: ITtRow): string => `${s.part ? `${s.part} ` : ''}${r.n}번째 줄`;
     /** 학번, 수험 번호, 번호 칸에 쓸 수 있는 값이 있는지 */
     const keyed = (r: ITtRow, at: IHead): boolean =>
+      clsNum(cellAt(r, at.pair)) !== undefined ||
       !!idIn(cellAt(r, at.id)) || /^[\dA-Za-z-]*\d[\dA-Za-z-]*$/.test(tight(cellAt(r, at.id))) || /^[\dA-Za-z-]*\d[\dA-Za-z-]*$/.test(tight(cellAt(r, at.exam))) || /^\d+(\.0+)?번?$/.test(tight(cellAt(r, at.num)));
     const student = (r: ITtRow, at: IHead): void => {
       const name = cellAt(r, at.name).replace(/\s+/g, ' ');
@@ -157,11 +200,11 @@ export function readCaSheets(input: ITtSheet[], grade: number): ICaRead {
       const has = keyed(r, at);
       const sum = SUMMARY.test(tight(name)) || TOTAL.test(tight(name));
       if (!name) {
-        if (has && (cellAt(r, at.id) || cellAt(r, at.exam))) bad.push(`${where}: 이름이 비었습니다.`);
+        if (has && (cellAt(r, at.id) || cellAt(r, at.exam) || at.rest.some((x) => !!cellAt(r, x.c)))) bad.push(`${where}: 이름이 비었습니다.`);
         return;
       }
       if (!has) {
-        const cols = at.id >= 0 || at.exam >= 0 || at.num >= 0;
+        const cols = at.id >= 0 || at.exam >= 0 || at.num >= 0 || at.pair >= 0;
         if (sum) {
           if (!cols && /^[가-힣]{2,4}$/.test(tight(name)) && !SUMMARY.test(tight(name))) maybe.push(name);
           return;
@@ -175,16 +218,13 @@ export function readCaSheets(input: ITtSheet[], grade: number): ICaRead {
         bad.push(`${where}: 이름 칸에 숫자가 있습니다.`);
         return;
       }
-      const clsText = tight(cellAt(r, at.cls));
-      // 반 칸이 '2-3'이나 '2학년3반'이면 그 학년도 본다
-      const g = Number(tight(cellAt(r, at.grade)).replace(/학년$/, '')) || Number((/^([1-3])(?:학년|-)\d/.exec(clsText) || [])[1]) || grade;
-      const cls = Number(clsText.replace(/^[1-3]학년/, '').replace(/^[1-3]-/, '').replace(/반$/, '')) || 0;
-      const num = Number(tight(cellAt(r, at.num)).replace(/번$/, '')) || 0;
-      if (num) {
-        if (unsure && num <= last) hs.forEach((h) => (h.titled = 0));
-        unsure = false;
-        last = num;
-      }
+      const pair = clsNum(cellAt(r, at.pair));
+      const q = clsOf(cellAt(r, at.cls));
+      const cls = q.c || (pair ? pair.c : 0);
+      const num = Number(tight(cellAt(r, at.num)).replace(/\.0+$/, '').replace(/번$/, '')) || (pair ? pair.n : 0);
+      // 학년은 학년 칸, 반 칸('2-3'), 제목('2학년 3반') 차례로 본다
+      const g = Number(tight(cellAt(r, at.grade)).replace(/학년$/, '')) || q.g || (cls ? 0 : at.g) || grade;
+      if (num) last = num;
       const idText = cellAt(r, at.id);
       let id = idText ? idIn(idText) : undefined;
       if (idText && !id && grade) {
@@ -220,13 +260,30 @@ export function readCaSheets(input: ITtSheet[], grade: number): ICaRead {
         if (t) texts.push({ row: row!, col: x.t, text: t, part: s.part });
       });
     };
-    /** 표마다 자기 열 위에 있는 제목의 반. 다른 표에만 제목이 있으면 모르는 것으로 둔다 */
-    const name = (): void =>
-      hs.forEach((h, i) => {
-        const to = hs[i + 1] ? hs[i + 1].start : Infinity;
-        const mine = titles.filter((t) => (i === 0 || t.c >= h.start) && t.c < to)[0];
-        h.titled = mine ? mine.n : titles.length ? 0 : base;
+    /** i번째 줄 아래에서 이 표의 첫 번호 */
+    const firstNum = (h: IHead, i: number): number => {
+      for (let j = i; j < s.rows.length && !isHead(s.rows[j]); j++) {
+        const t = tight(cellAt(s.rows[j], h.num)).replace(/번$/, '');
+        if (/^\d+$/.test(t) && cellAt(s.rows[j], h.name)) return Number(t);
+      }
+      return 0;
+    };
+    /**
+     * 표마다 몇 반인지: 자기 열 위의 제목 → 시트 이름 → 번호가 앞 표에서 이어지면(쪽이 나뉘었거나 두 단으로 적은 표) 앞 표의 반.
+     * 어느 것도 아니면 모르는 것으로 둔다(짐작하지 않음)
+     */
+    const settle = (was: IHead[], i: number): void => {
+      hs.forEach((h, k) => {
+        const to = hs[k + 1] ? hs[k + 1].start : Infinity;
+        const mine = titles.filter((t) => (k === 0 || t.c >= h.start) && t.c < to)[0];
+        const first = firstNum(h, i);
+        const prev = k > 0 ? hs[k - 1] : was[0];
+        const goes = !!prev && first > (k > 0 ? firstNum(prev, i) : last);
+        const from = mine ? { g: mine.g, titled: mine.n } : base ? { g: base.g, titled: base.n } : goes ? { g: prev.g, titled: prev.titled } : { g: 0, titled: 0 };
+        Object.assign(h, from);
       });
+      titles = [];
+    };
     for (let i = 0; i < s.rows.length; i++) {
       const r = s.rows[i];
       const next = s.rows[i + 1];
@@ -237,41 +294,32 @@ export function readCaSheets(input: ITtSheet[], grade: number): ICaRead {
         const above = s.rows[i - 1];
         const was = hs;
         hs = headsOf(r, second ? next : undefined, above && above.cells.length > 1 && above.cells.every((x) => !digit(x.text)) ? above : undefined);
-        name();
-        // 새 표의 제목에서 반을 못 읽었으면 앞 표의 반으로 짐작하지 않는다
-        if (was.length && lost === 2) hs.forEach((h) => (h.titled = 0));
-        unsure = was.length > 0 && lost === 1;
-        lost = 0;
         heads++;
         if (second) i++;
-        continue;
-      }
-      const keyAt = (c: number): boolean => hs.some((h) => c === h.cls || c === h.grade);
-      const found = r.cells.filter((c) => !keyAt(c.c) || r.cells.length === 1).map((c) => ({ c: c.c, n: classIn(c.text) })).filter((x) => !!x.n);
-      const plain = r.cells.every((c) => !digit(c.text) || !!classIn(c.text));
-      const toHead = !!next && isHead(next);
-      if (!hs.length) {
-        if (found.length && (r.cells.length <= 2 || plain || toHead)) titles = found;
+        settle(was, i + 1);
         continue;
       }
       if (hs.some((h) => keyed(r, h) && !!cellAt(r, h.name))) {
         hs.forEach((h) => student(r, h));
         continue;
       }
-      // 표 사이의 제목 줄('2반', '담임 …')
-      if (found.length && (plain || toHead)) {
+      // 제목 줄('1반', '2026학년도 1학년 3반 성적', '2반 | 담임 …')
+      const keyAt = (c: number): boolean => hs.some((h) => c === h.cls || c === h.grade || c === h.pair);
+      const found = r.cells
+        .filter((c) => !keyAt(c.c) || r.cells.length === 1)
+        .map((c) => ({ c: c.c, t: titleOf(c.text) }))
+        .filter((x) => !!x.t)
+        .map((x): ITitle => ({ c: x.c, ...x.t! }));
+      const plain = r.cells.every((c) => !digit(c.text) || !!titleOf(c.text));
+      if (found.length && (!hs.length || plain || r.cells.length === 1 || (!!next && isHead(next)))) {
         titles = found;
-        lost = 0;
-        name();
         continue;
       }
+      if (!hs.length) continue;
       if (r.cells.length === 1) {
         const c = r.cells[0];
         if (hs.some((h) => h.name === c.c) && /^[가-힣]{2,4}$/.test(tight(c.text)) && !SUMMARY.test(tight(c.text)) && !TOTAL.test(tight(c.text))) bad.push(`${placed(r)}(${c.text.trim()}): 이름만 있고 학번이나 점수가 없습니다.`);
-      } else if (!toHead || hs.every((h) => h.id < 0 && h.exam < 0 && h.num < 0)) hs.forEach((h) => student(r, h));
-      const words = hs.map((h) => tight(cellAt(r, h.name))).filter((x) => !!x);
-      const summed = r.cells.some((x) => SUMMARY.test(tight(x.text)) || TOTAL.test(tight(x.text))) || words.some((x) => SUMMARY.test(x) || TOTAL.test(x));
-      if (!summed) lost = toHead && r.cells.some((x) => digit(x.text)) ? 2 : lost || 1;
+      } else if (!next || !isHead(next) || hs.some((h) => h.rest.some((x) => number(cellAt(r, x.c)) !== undefined))) hs.forEach((h) => student(r, h));
     }
   });
   if (!heads) return { rows: [], cols: [], notes, bad: ["머리글 줄(학번, 이름, 점수)을 찾지 못했습니다. 첫 줄에 '학번', '이름'과 점수 이름을 적어 주세요."] };

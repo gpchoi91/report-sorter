@@ -90,6 +90,19 @@ describe('AI에 보내기 전에 가리기', () => {
     expect(oddNow(m, { [`0-${at}`]: true })).toEqual({ 1: true, 2: true });
     expect(sent('1반 솔길이랑 3반 가람이 떼어 주세요')).toBe('1반 학생1이랑 3반 학생2이 떼어 주세요');
   });
+  it('떼라는 뜻이 까닭 절이나 제목, 뒷말에 있어도 다시 보게 한다', () => {
+    const odd = (t: string): string => Object.keys(maskForAi(t, draft()).odd).join();
+    for (const t of ['같이 있으면 안 되는 사이라서', '반을 나눠야 하는 사이라서', '서로 안 만나야 해서', '옆반도 안 되는 사이라서', '꼭 피해야 하는 상황이라서']) expect([t, odd(`류미르랑 류푸름은 ${t} 권솔길이랑 같은 반으로 해 주세요`)]).toEqual([t, '1,2,3']);
+    expect(odd('류미르랑 류푸름은 사이가 안 좋아서 떼어 주세요')).toBe('');
+    expect(odd('같은 반이 되면 곤란한 학생들\n류미르, 류푸름')).toBe('1,2');
+    expect(odd('류미르, 류푸름\n같은 반은 곤란합니다')).toBe('1,2');
+    expect(sent('류미르랑 류푸름 같은 반\n반대합니다')).toBe('학생1랑 학생2 같은 반\n(뺌)');
+  });
+  it('명단에 있는 이름이 보통 낱말과 같아도 나가지 않는다', () => {
+    const d = putStudents(draft(), [{ name: '유모두', id: '10888', sc: {} }], [], undefined, true);
+    expect(sent('모두 솔길이 떼어 주세요', d)).not.toContain('모두');
+    expect(sent('하니 솔길이 떼어 주세요')).not.toContain('하니');
+  });
   it('띄어 쓴 성, 두 글자 이름, 이름 뒤의 숫자', () => {
     expect(sent('류미르은 안 지훈이랑 같은 반')).toBe('학생1은 (뺌) 같은 반');
     // '박 솔길'은 권솔길이 아닐 수 있어 번호로 바꾸지 않는다

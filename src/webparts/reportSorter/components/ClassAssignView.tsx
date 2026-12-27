@@ -28,7 +28,7 @@ const STEPS = ['학생과 성적', '떼기와 함께 두기', '자동으로 나�
 /** 화면을 떠날 때 보낸 저장. 바로 다시 열면 이것이 끝난 뒤에 읽는다 */
 let flushing: Promise<void> | undefined;
 /** 떠난 뒤 저장이 안 된 것. 다시 열었을 때 이어서 할지 묻고, 고르시거나 지울 때까지 남겨 둔다 */
-let left: ICaFile | undefined;
+let left: { file: ICaFile; /** 그때 마지막으로 읽거나 저장한 것 */ base?: ICaFile } | undefined;
 const flag = (r: React.MutableRefObject<boolean>, v: boolean): void => {
   r.current = v;
 };
@@ -41,7 +41,7 @@ export default function ClassAssignView(props: { data: IAppData; graph: Graph; c
   const [failed, setFailed] = React.useState<string | undefined>();
   const [step, setStep] = React.useState(0);
   const [msg, setMsg] = React.useState<{ text: string; type: MessageBarType; save?: boolean } | undefined>();
-  const [lost, setLost] = React.useState<ICaFile | undefined>();
+  const [lost, setLost] = React.useState<typeof left>();
   const [saving, setSaving] = React.useState<'saved' | 'wait' | 'busy' | 'bad' | 'conflict'>('saved');
   const [running, setRunning] = React.useState<number | undefined>();
   const [bad, setBad] = React.useState<ICaBad[] | undefined>();
@@ -58,6 +58,8 @@ export default function ClassAssignView(props: { data: IAppData; graph: Graph; c
   const top = React.useRef<HTMLDivElement>(null);
   const live = React.useRef(true);
   const now = React.useRef<ICaFile | undefined>();
+  /** 마지막으로 읽거나 저장한 것 */
+  const base = React.useRef<ICaFile | undefined>();
   const turn = React.useRef(0);
 
   // ---- 저장: 고친 뒤 잠깐 쉬면 저절로. 저장하는 동안 더 고치면 끝난 뒤 한 번 더
@@ -67,6 +69,9 @@ export default function ClassAssignView(props: { data: IAppData; graph: Graph; c
   const timer = React.useRef<ReturnType<typeof setTimeout> | undefined>();
   /** 성적과 떼기 목록을 지우는 동안은 고치지도 저장하지도 않는다(지운 것이 다시 저장되지 않게) */
   const wipeOn = React.useRef(false);
+  const based = (f: ICaFile): void => {
+    base.current = f;
+  };
   const save = async (): Promise<void> => {
     if (saveBusy.current) return saveBusy.current;
     if (wipeOn.current || stuck.current || !dirty.current || !now.current) return undefined;
@@ -74,8 +79,10 @@ export default function ClassAssignView(props: { data: IAppData; graph: Graph; c
       while (dirty.current && !stuck.current && now.current) {
         dirty.current = false;
         if (live.current) setSaving('busy');
+        const f = now.current;
         try {
-          await store.save(now.current);
+          await store.save(f);
+          based(f);
         } catch (e) {
           flag(dirty, true);
           if (isStoreConflict(e)) {
@@ -128,6 +135,7 @@ export default function ClassAssignView(props: { data: IAppData; graph: Graph; c
       stuck.current = false;
       dirty.current = false;
       now.current = f;
+      base.current = f;
       setFile(f);
       setUndo([]);
       setSaving('saved');
@@ -150,7 +158,7 @@ export default function ClassAssignView(props: { data: IAppData; graph: Graph; c
       const wiped = wipeOn.current;
       const mine: Promise<void> = Promise.all([flushing, saveRef.current()])
         .then(() => {
-          if (dirty.current && !wiped) left = now.current;
+          if (dirty.current && !wiped && now.current) left = { file: now.current, base: base.current };
         })
         .finally(() => {
           if (flushing === mine) flushing = undefined;
@@ -311,14 +319,26 @@ export default function ClassAssignView(props: { data: IAppData; graph: Graph; c
     setLost(undefined);
   };
   /** 저장하지 못한 채 나갔던 것을 이어서: 지금 파일에 저장해 둔 것은 지키고 하던 것만 가져온다 */
-  const takeLost = async (l: ICaFile): Promise<void> => {
-    if (!(await settle())) return;
+  const takeLost = async (was: NonNullable<typeof left>): Promise<void> => {
+    if (running !== undefined || wiping || !(await settle()) || left !== was) return;
+    const l = was.file;
+    const old = was.base ? was.base.saved : [];
+    const by = (x: ICaSaved[], id: string): ICaSaved | undefined => x.filter((s) => s.id === id)[0];
     changeFile((f) => {
-      const saved = f.saved.concat(l.saved.filter((s) => !f.saved.some((x) => x.id === s.id))).slice(0, SAVED_MAX);
+      // 그 사이 다른 창에서 바꾸지 않은 것은 그때 고친 대로(이름, 확정, 지움까지), 바뀐 것은 지금 저장된 대로
+      const rest = f.saved.reduce((x: ICaSaved[], s) => {
+        const calm = by(old, s.id) && same(by(old, s.id), s);
+        const mine = calm ? by(l.saved, s.id) : s;
+        return mine ? x.concat(mine) : x;
+      }, []);
+      const saved = l.saved.filter((s) => !by(f.saved, s.id) && !by(old, s.id)).concat(rest).slice(0, SAVED_MAX);
       return { v: 1, now: l.now, saved, ...(l.from && saved.some((s) => s.id === l.from) ? { from: l.from } : {}) };
     });
     setUndo([]);
+    setWish('');
+    setFixWish('');
     forget();
+    go(l.now.at ? 3 : 0);
   };
   const start = async (grade: 1 | 2 | 3): Promise<void> => {
     if (!(await settle())) return;
@@ -383,6 +403,7 @@ export default function ClassAssignView(props: { data: IAppData; graph: Graph; c
       flag(wipeOn, true);
       const how = await store.wipe(next);
       put(next);
+      based(next);
       left = undefined;
       if (live.current) setLost(undefined);
       flag(dirty, how === 'again');
@@ -461,9 +482,10 @@ export default function ClassAssignView(props: { data: IAppData; graph: Graph; c
             <div>
               <DefaultButton
                 text="그때 것으로 이어서 하기"
+                disabled={wiping || running !== undefined}
                 onClick={() => void takeLost(lost)}
               />{' '}
-              <DefaultButton text="버리기" onClick={forget} />
+              <DefaultButton text="버리기" disabled={wiping} onClick={forget} />
             </div>
           }
         >

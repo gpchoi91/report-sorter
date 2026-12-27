@@ -55,7 +55,8 @@ const GRADES: { g: 1 | 2 | 3; text: string }[] = [
 function brokenOff(a: ICaDraft, b: ICaDraft): string[] {
   const m = byKey(a);
   const has = byKey(b);
-  return RANKS.reduce((l: string[], r) => l.concat(pairsOf(a.groups[r]).filter(([x, y]) => (!has[x] || !has[y]) && m[x] && m[y]).map(([x, y]) => `${r}순위 ${shownName(a, m[x])}, ${shownName(a, m[y])}`)), []);
+  const care = a.care.filter((k) => m[k] && !has[k]).map((k) => `따로 챙길 학생 ${shownName(a, m[k])}`);
+  return RANKS.reduce((l: string[], r) => l.concat(pairsOf(a.groups[r]).filter(([x, y]) => (!has[x] || !has[y]) && m[x] && m[y]).map(([x, y]) => `${r}순위 ${shownName(a, m[x])}, ${shownName(a, m[y])}`)), []).concat(care);
 }
 /** 1. 학생과 성적: 성적 엑셀 하나를 넣고, 몇 반부터 몇 반까지가 일반반이고 과중반인지 고른다 */
 export function CaStudents(p: IProps): React.ReactElement {
@@ -65,6 +66,8 @@ export function CaStudents(p: IProps): React.ReactElement {
   const [busy, setBusy] = React.useState(false);
   /** 이 화면에서 점수를 적어 넣은 학생(잘못 적었으면 고칠 수 있게 표에 남긴다) */
   const [typed, setTyped] = React.useState<string[]>([]);
+  /** 엑셀을 넣은 횟수(적던 점수 칸을 새로 그리게) */
+  const [round, setRound] = React.useState(0);
   const [over, setOver] = React.useState(false);
   const pick = React.useRef<HTMLInputElement>(null);
   const live = React.useRef(true);
@@ -103,6 +106,8 @@ export function CaStudents(p: IProps): React.ReactElement {
         change((d) => putStudents(d, r.rows, r.cols, f.name, keep));
       }
       setRead({ r, gone });
+      setTyped([]);
+      setRound((x) => x + 1);
     } catch (e) {
       // 오류 글에 파일 내용이 섞이지 않게, 아는 오류만 그대로 보인다
       if (live.current) setErr(e instanceof CertReadError ? e.message : '엑셀을 읽지 못했습니다. 파일을 다시 저장해 올려 주세요.');
@@ -176,12 +181,12 @@ export function CaStudents(p: IProps): React.ReactElement {
             {read.r.rows.length > 0 && <p className={tt.noteOk}>{read.r.rows.length}명을 넣었습니다.</p>}
             {read.gone.length > 0 && (
               <div className={tt.noteWarn} role="alert">
-                새 엑셀에 없거나 이름, 학번이 달라진 학생이 있어 떼기와 함께 두기에서 빠진 쌍입니다. 같은 학생이면 다시 넣어 주세요.
+                새 엑셀에 없거나 이름, 학번이 달라진 학생이 있어 다음이 빠졌습니다. 같은 학생이면 다시 넣어 주세요.
                 <ul className={tt.list}>
                   {read.gone.slice(0, 30).map((x) => (
                     <li key={x}>{x}</li>
                   ))}
-                  {read.gone.length > 30 && <li>그 밖에 {read.gone.length - 30}쌍</li>}
+                  {read.gone.length > 30 && <li>그 밖에 {read.gone.length - 30}가지</li>}
                 </ul>
               </div>
             )}
@@ -258,7 +263,7 @@ export function CaStudents(p: IProps): React.ReactElement {
                 </div>
               </div>
               {!scored && <p className={tt.warnText}>점수가 없어 성적은 보지 않고 인원과 떼기, 함께 두기만 맞춥니다.</p>}
-              {scored && (blank.length > 0 || typed.some((x) => x.indexOf(`${draft.col}|`) === 0)) && <Blank key={draft.col} draft={draft} change={change} l={draft.list.filter((s) => scoreOf(draft, s) === undefined || typed.indexOf(`${draft.col}|${s.k}`) >= 0)} n={blank.length} done={(k) => setTyped((x) => x.concat(`${draft.col}|${k}`))} />}
+              {scored && (blank.length > 0 || typed.some((x) => x.indexOf(`${draft.col}|`) === 0)) && <Blank key={`${round}|${draft.col}`} draft={draft} change={change} l={draft.list.filter((s) => scoreOf(draft, s) === undefined || typed.indexOf(`${draft.col}|${s.k}`) >= 0)} n={blank.length} done={(k) => setTyped((x) => x.concat(`${draft.col}|${k}`))} />}
             </div>
             <div className={`${tt.card} ${css.slot}`}>
               <b>📚 선택 과목</b>
