@@ -742,7 +742,7 @@ function ManagePage(p: {
       '부서 처음 화면 설정을 저장했습니다.'
     );
     if (opened === 'stale') setHalf('다른 관리자가 그사이 이 부서에 연 기능을 바꿔서 담당자용 기능은 열지 않았습니다. 앱을 새로 고친 뒤 다시 저장해 주세요.');
-    else if (!ok && opened === 'saved') setHalf('담당자용 기능을 부서에 열고 닫은 것은 이미 저장됐습니다. 소개 글 같은 나머지만 다시 저장해 주세요.');
+    else if (!ok && opened === 'saved') setHalf('담당자용 기능을 부서에 열고 닫은 것은 이미 저장됐습니다. 소개 글 같은 나머지는 저장하지 못했습니다.');
   };
   const saveRows = async (): Promise<void> => {
     if (rows.some((r) => !r.name.trim())) {
@@ -800,7 +800,7 @@ function ManagePage(p: {
           {half}
         </p>
       )}
-      {pending.length > 0 && (
+      {pending.length > 0 && !half && (
         <p className={styles.muted} style={{ ...KW, margin: '6px 0 0' }}>
           {pending.map((f) => f.title).join(', ')}: 체크만 돼 있고 아직 부서 선생님께 열리지 않았습니다. 아래 저장을 누르면 열립니다.
         </p>

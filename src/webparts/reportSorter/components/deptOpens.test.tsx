@@ -187,6 +187,7 @@ describe('부서의 자주 쓰는 기능과 담당자용 기능', () => {
     expect(text()).toContain('저장했습니다');
     // 아직 안 열린 체크가 있으면 열지 않았다고 함께 알린다
     expect(text()).toContain('담당자용 기능은 열지 않았습니다');
+    expect(text()).not.toContain('아래 저장을 누르면 열립니다');
   });
   it('여는 것은 저장되고 부서 파일만 못 쓰면 그렇게 알린다', async () => {
     await show('admin@x', base(), true);
