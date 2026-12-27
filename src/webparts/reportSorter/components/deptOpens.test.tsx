@@ -8,11 +8,14 @@ let writes = 0;
 const saved: { deptSpaces?: { [id: string]: { opens?: string[] } } }[] = [];
 let failSettings = false;
 let dropOpens = false;
+let otherAt = '';
+let failDoc = false;
 jest.mock('../services/store', () => ({
   ...jest.requireActual('../services/store'),
   readText: jest.fn(async () => JSON.stringify(file)),
   readJsonTagged: jest.fn(async () => ({ value: JSON.parse(JSON.stringify(file)), tag: { itemId: 'i', eTag: 'e' } })),
   writeJsonIf: jest.fn(async (_g: unknown, _l: unknown, _r: string, v: { [k: string]: unknown }) => {
+    if (failDoc) throw new Error('부서 파일 못 씀');
     writes++;
     file = JSON.parse(JSON.stringify(v));
     return { itemId: 'i', eTag: 'e' };
@@ -20,6 +23,7 @@ jest.mock('../services/store', () => ({
 }));
 jest.mock('../services/config', () => ({
   ...jest.requireActual('../services/config'),
+  peekSettings: jest.fn(async () => ({ changes: otherAt ? { 'deptOpens.d1': { by: '다른 분', at: otherAt } } : {} })),
   saveSettingsAs: jest.fn(async (_g: unknown, _d: unknown, s: { deptSpaces: { [id: string]: object } }) => {
     if (failSettings) throw new Error('못 씀');
     saved.push(JSON.parse(JSON.stringify(s)));
@@ -111,6 +115,8 @@ describe('부서의 자주 쓰는 기능과 담당자용 기능', () => {
     opened.length = 0;
     failSettings = false;
     dropOpens = false;
+    otherAt = '';
+    failDoc = false;
   });
   afterEach(() => {
     act(() => root!.unmount());
@@ -159,6 +165,27 @@ describe('부서의 자주 쓰는 기능과 담당자용 기능', () => {
     await click(SAVE);
     expect([saved.length, writes]).toEqual([0, 1]);
     expect(now.deptSpaces!.d1.opens).toEqual(['ttMake']);
+  });
+  it('그사이 다른 관리자가 연 기능을 바꿨으면 알리고 저장하지 않는다', async () => {
+    file = { links: ['ttMake'] };
+    otherAt = '2026-12-27T10:00:00Z';
+    await show('admin@x', base(), true);
+    await click(/가상기획부 관리/);
+    expect(text()).toContain('다른 관리자가 그사이');
+    await toggle('시간표 짜기');
+    await click(SAVE);
+    expect([saved.length, writes]).toEqual([0, 0]);
+    expect(text()).toContain('앱을 새로 고친 뒤');
+  });
+  it('여는 것은 저장되고 부서 파일만 못 쓰면 그렇게 알린다', async () => {
+    await show('admin@x', base(), true);
+    await click(/가상기획부 관리/);
+    await toggle('시간표 짜기');
+    failDoc = true;
+    await click(SAVE);
+    expect(now.deptSpaces!.d1.opens).toEqual(['ttMake']);
+    expect(text()).toContain('저장하지 못했습니다');
+    expect(text()).toContain('열고 닫은 것은 이미 저장됐습니다');
   });
   it('연 기능이 나중에 모두 사용이 돼도 부서 관리자에게는 잠겨 있다(빼도 안 빠지는 체크를 보이지 않게)', async () => {
     await show('head@x', base(['ttMake', 'training']), false);

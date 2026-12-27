@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { Checkbox, DefaultButton, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
-import { FeatureMode, IAppData, IAppSettings, saveSettingsAs } from '../services/config';
+import { FeatureMode, IAppData, IAppSettings, peekSettings, saveSettingsAs } from '../services/config';
 import { Graph, friendlyError } from '../services/graph';
 import { IJsonTag, StoreConflictError, readJsonTagged, readText, userGet, userSet, writeJson, writeJsonIf } from '../services/store';
 import { shortName } from '../services/classify';
@@ -157,12 +157,24 @@ export function DeptSpaceView(props: IProps): React.ReactElement {
   }, [graph, data.settingsLoc, dept.id]);
   React.useEffect(load, [load]);
 
+  const opens = deptOpens(data.settings, dept.id);
+  /** 이 화면을 연 뒤 다른 관리자가 이 부서에 연 기능을 바꿨으면 알리고 참(옛 화면에서 빼거나 넣은 것이 말없이 안 먹지 않게) */
+  const opensStale = async (): Promise<boolean> => {
+    if (!props.admin) return false;
+    const at = (s: IAppSettings | undefined): string => (s && s.changes && s.changes[`deptOpens.${dept.id}`] && s.changes[`deptOpens.${dept.id}`].at) || '';
+    const now = await peekSettings(graph, data.settingsLoc);
+    if (!now || at(now) === at(data.settings)) return false;
+    if (alive.current) setMsg({ ok: false, text: '다른 관리자가 그사이 이 부서에 연 기능을 바꿨습니다. 앱을 새로 고친 뒤 다시 정해 주세요.' });
+    return true;
+  };
+
   const go = async (p: Page): Promise<void> => {
     if (!(await askStay(ask, 'dept'))) return;
     if (dirtyRef.current && !(await ask('저장하지 않은 변경이 있습니다. 저장하지 않고 나갈까요?', '나가기'))) return;
     clearDirty();
     setMsg(undefined);
     setPage(p);
+    if (p === 'manage') opensStale().catch(() => undefined);
     if (p === 'notice') {
       // 공지를 본 때(처음 화면 '새 공지' 표시를 지움)
       const seen = { ...(userGet('deptSeen') || {}) };
@@ -224,7 +236,6 @@ export function DeptSpaceView(props: IProps): React.ReactElement {
     }
   };
 
-  const opens = deptOpens(data.settings, dept.id);
   /**
    * 담당자용 기능을 이 부서 선생님께 열거나 닫는다(학교 관리자만). 부서 파일은 부서 관리자도 고칠 수 있어
    * 여는 것은 학교 설정에 따로 적는다
@@ -234,6 +245,8 @@ export function DeptSpaceView(props: IProps): React.ReactElement {
     setBusy(true);
     setMsg(undefined);
     try {
+      if (await opensStale()) return false;
+      if (JSON.stringify(next) === JSON.stringify(opens)) return true;
       const sp = data.settings.deptSpaces || {};
       const r = await saveSettingsAs(graph, data, { ...data.settings, deptSpaces: { ...sp, [dept.id]: { ...(sp[dept.id] || {}), opens: next } } }, `deptOpens.${dept.id}`, myName);
       if (props.onSettings) props.onSettings(r);
@@ -670,6 +683,8 @@ function ManagePage(p: {
   const rowsDirty = rowSig(rows) !== rowSig(startRows.current);
   const setDirty =
     intro.trim() !== (doc.intro || '') || JSON.stringify(shownKeys(hidden)) !== JSON.stringify(shownKeys(doc.hidden)) || JSON.stringify(links) !== JSON.stringify(nowLinks);
+  /** 담당자용 기능을 열고 닫은 것은 저장됐는데 부서 파일은 저장하지 못함 */
+  const [half, setHalf] = React.useState(false);
   /** 체크는 돼 있지만 아직 부서 선생님께 열리지 않은 담당자용 기능(부서 관리자가 예전에 체크한 것 등) */
   const pending = p.admin ? p.features.filter((f) => opensHere(f) && links.indexOf(f.key) >= 0 && nowLinks.indexOf(f.key) >= 0 && p.opens.indexOf(f.key) < 0) : [];
   useCloseGuard(rowsDirty || setDirty);
@@ -692,12 +707,15 @@ function ManagePage(p: {
 
   const saveScreen = async (): Promise<void> => {
     const text = intro.trim().slice(0, 1000);
+    let opened = false;
     if (p.admin) {
       // 지금 닫아 둔 기능('관리자만')을 열어 둔 것은 체크를 빼지 않았으면 그대로 둔다
       const next = DEPT_OPENABLE.filter((k) => links.indexOf(k) >= 0 && (p.opens.indexOf(k) >= 0 || p.features.some((f) => f.key === k && opensHere(f))));
-      if (JSON.stringify(next) !== JSON.stringify(p.opens) && !(await p.saveOpens(next))) return;
+      const touched = DEPT_OPENABLE.some((k) => (links.indexOf(k) >= 0) !== (nowLinks.indexOf(k) >= 0)) || JSON.stringify(next) !== JSON.stringify(p.opens);
+      if (touched && !(await p.saveOpens(next))) return;
+      opened = JSON.stringify(next) !== JSON.stringify(p.opens);
     }
-    await p.save(
+    const ok = await p.save(
       (d) => {
         // 내가 바꾼 칸만 최신 파일에 얹는다(다른 부서 관리자가 그사이 바꾼 칸을 되돌리지 않게, R4F-1)
         const n: IDeptData = { ...d, links: followLinks(links, screen.links, d.links || []) };
@@ -712,6 +730,7 @@ function ManagePage(p: {
       },
       '부서 처음 화면 설정을 저장했습니다.'
     );
+    setHalf(!ok && opened);
   };
   const saveRows = async (): Promise<void> => {
     if (rows.some((r) => !r.name.trim())) {
@@ -764,6 +783,11 @@ function ManagePage(p: {
           </label>
         ))}
       </div>
+      {half && (
+        <p className={styles.muted} style={{ ...KW, margin: '6px 0 0' }}>
+          담당자용 기능을 부서에 열고 닫은 것은 이미 저장됐습니다. 소개 글 같은 나머지만 다시 저장해 주세요.
+        </p>
+      )}
       {pending.length > 0 && (
         <p className={styles.muted} style={{ ...KW, margin: '6px 0 0' }}>
           {pending.map((f) => f.title).join(', ')}: 체크만 돼 있고 아직 부서 선생님께 열리지 않았습니다. 아래 저장을 누르면 열립니다.
