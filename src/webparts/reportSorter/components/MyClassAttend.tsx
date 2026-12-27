@@ -60,7 +60,14 @@ const SPAN: (keyof IAttend)[] = ['what', 'from', 'to', 'days', 'p', 'periods'];
 type Own = { wrote?: boolean | 'old'; seen?: boolean };
 type Msg = { type: MessageBarType; text: string };
 /** was: 학생을 바꿔 받았는데 저장하지 못했을 때, 그 앞 학생의 남긴 기록(그 학생으로 되돌아오면 이어 쓴다) */
-type Base = { list: IAttend[]; saved: boolean; edit?: boolean; was?: Base };
+type Base = {
+  list: IAttend[];
+  saved: boolean;
+  edit?: boolean;
+  was?: Base;
+  /** 나이스 엑셀에서 온 기록이면 그 학생과 날들(이어서 또 고쳐도 엑셀 화면이 알게) */
+  neis?: { id: string; days: string[] };
+};
 
 /** 알리기 화면에는 다시 누를 단추가 없어 ATTEND_NOT_READ의 앞 문장만 쓴다 */
 const NOT_READ = '우리 반 학생 정보 파일을 아직 읽지 못했습니다.';
@@ -265,10 +272,12 @@ export function MyClassAttend({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
   };
 
   /** 엑셀에서 가져온 것을 다 고쳤음을 엑셀 화면에 알린다. 다른 학생으로 바꿔 받았거나 기록이 엑셀과 같으면 표시할 것이 없다 */
-  const close = (g: 'fixed' | 'none', x: IAttend[]): void => {
-    if (!opened) return;
-    if (opened.id === x[0].id) {
-      const days = neis.match.days.filter((d) => opened.days.indexOf(d.key) >= 0);
+  const close = (g: 'fixed' | 'none', x: IAttend[], fresh: boolean = false): void => {
+    const src = opened || (!fresh && base && base.neis);
+    if (!src) return;
+    // 미인정과 기타는 받은 서류가 없어 '받음'으로 두지 않는다
+    if (src.id === x[0].id && (g === 'fixed' || docOf(x[0].code))) {
+      const days = neis.match.days.filter((d) => src.days.indexOf(d.key) >= 0);
       neis.set((s) => {
         const got = { ...s.got };
         const picks = { ...s.picks };
@@ -323,19 +332,19 @@ export function MyClassAttend({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
       // 엑셀에서 가져온 것은 그사이 엑셀 화면에서 이미 남겼을 수 있어, 같은 건이면 그 기록번호로 고친다
       await saveLog((old) => putAttendAll(old, (x = opened ? reuseKeys(old, x) : x)));
       done.push('출결 기록에 남겼습니다.');
-      close('fixed', x);
+      close('fixed', x, fresh);
     } catch (e) {
       warn = true;
       const t = friendlyError(e);
       failed = t !== ATTEND_NO_FILE;
-      if (!failed) close('none', x);
+      if (!failed) close('none', x, fresh);
       if (!failed) done.push(t);
       else if (next) done.push(`기록은 아직 저장하지 못했습니다(알림을 보낼 때 다시 저장합니다). ${t === ATTEND_NOT_READ ? NOT_READ : t}`);
       else done.push(`기록은 저장하지 못했습니다. ${t}`);
     }
     // 같은 내용을 다시 받아도 기록이 두 줄이 되지 않게 기록번호를 이어 쓴다
     setL(x);
-    setBase((cur) => (warn && !fresh && cur ? cur : { list: x, saved: !warn, was: warn && other && cur ? (cur.saved ? cur : cur.was) : undefined }));
+    setBase((cur) => (warn && !fresh && cur ? cur : { list: x, saved: !warn, neis: opened || (!fresh && cur ? cur.neis : undefined), was: warn && other && cur ? (cur.saved ? cur : cur.was) : undefined }));
     // 저장하지 못했으면 적은 것이 아직 이 화면에만 있다
     setDirty(failed);
     setBusy(undefined);
@@ -503,7 +512,7 @@ export function MyClassAttend({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
             setL(x);
             setAt(i);
             setOpened(undefined);
-            setBase({ list: x, saved: true, edit: true });
+            setBase({ list: x, saved: true, edit: true, neis: { id: x[0].id, days: neis.match.days.filter((d) => neisState(d, x).state === 'have').map((d) => d.key) } });
             setOwn({ wrote: x[0].wrote >= lastDayOf(x) ? 'old' : !!x[0].wrote, seen: !!x[0].seen || x[0].hows.length > 0 });
             setDirty(false);
             setMsg(undefined);

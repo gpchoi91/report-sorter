@@ -990,3 +990,35 @@ it('나이스 엑셀: 저장하지 못한 것을 알림과 함께 저장해도 �
   expect(card('3번 노을찬').textContent).toContain('고쳐서 받음');
   expect(ticked('3번 노을찬')).toBe(false);
 });
+
+it('나이스 엑셀: 받은 뒤 이어서 날짜를 고쳐도 원래 날이 새것으로 돌아오지 않는다', async () => {
+  await press('나이스 엑셀로 입력');
+  await drop(await neisFile([NO3('02')]));
+  await inCard('3번 노을찬', '자세히 고치기');
+  await press('서류만 받기');
+  await until('출결 기록에 남겼습니다');
+  await type(field('날짜'), '2026-12-03');
+  await press('서류만 받기');
+  await yes('앞 기록 고치기');
+  await until('출결 기록에 남겼습니다');
+  await wait(20);
+  expect(log().map((a) => a.from)).toEqual(['2026-12-03']);
+  await press('나이스 엑셀로 입력');
+  expect(card('3번 노을찬').textContent).toContain('고쳐서 받음');
+  expect(ticked('3번 노을찬')).toBe(false);
+});
+
+it('나이스 엑셀: 엑셀 화면에서 받은 기록을 출결 기록에서 다른 날로 고쳐도 원래 날은 꺼진 채 남는다', async () => {
+  await press('나이스 엑셀로 입력');
+  await drop(await neisFile([NO3('02')]));
+  await press('질병 신고서 1장 받기');
+  await until('출결 기록에도 남겼습니다');
+  await press('출결 기록');
+  await press('고치기');
+  await type(field('날짜'), '2026-12-03');
+  await press('서류만 받기');
+  await until('출결 기록에 남겼습니다');
+  expect(log().map((a) => a.from)).toEqual(['2026-12-03']);
+  await press('나이스 엑셀로 입력');
+  expect(ticked('3번 노을찬')).toBe(false);
+});
