@@ -29,8 +29,23 @@ export function Sheet(props: {
   children: React.ReactNode;
 }): React.ReactElement {
   const { onClose, busy } = props;
+  const id = React.useId();
+  const box = React.useRef<HTMLDivElement>(null);
   React.useEffect(() => {
     const key = (e: KeyboardEvent): void => {
+      if (e.key === 'Tab' && box.current && !document.querySelector('.ms-Layer .ms-Dialog-main')) {
+        // 마지막 칸에서 Tab을 누르면 뒤 화면이 아니라 창의 처음으로
+        const l = Array.from(box.current.querySelectorAll<HTMLElement>('a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex="0"]')).filter((x) => x.offsetParent !== null);
+        const at = document.activeElement;
+        // 펼친 목록·달력은 앱 바깥 층에 있다. 그 안의 Tab은 그대로 둔다
+        if (at && at.closest('.ms-Layer')) return;
+        const end = l.length && (e.shiftKey ? l[0] : l[l.length - 1]);
+        if (end && (at === end || !box.current.contains(at))) {
+          e.preventDefault();
+          (e.shiftKey ? l[l.length - 1] : l[0]).focus();
+        }
+        return;
+      }
       if (e.key !== 'Escape' || busy) return;
       // 창 안에서 띄운 확인창(Fluent 대화상자, 앱 바깥 층)이 열려 있으면 Esc는 그 확인창만 닫는다
       if (document.querySelector('.ms-Layer .ms-Dialog-main')) return;
@@ -47,9 +62,9 @@ export function Sheet(props: {
         if (e.target === e.currentTarget && !busy) onClose();
       }}
     >
-      <div className={styles.sheet} role="dialog" aria-modal="true" style={props.width ? { maxWidth: props.width } : undefined}>
+      <div ref={box} className={styles.sheet} role="dialog" aria-modal="true" aria-labelledby={id} style={props.width ? { maxWidth: props.width } : undefined}>
         <div className={styles.sheetHead}>
-          <b>{props.title}</b>
+          <b id={id}>{props.title}</b>
           <span className={styles.spacer} />
           <button type="button" className={styles.ceBtn} aria-label="닫기" title="닫기" disabled={busy} onClick={onClose}>
             ✕

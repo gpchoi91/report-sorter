@@ -2,7 +2,7 @@ import type * as ExcelJSType from 'exceljs';
 import { loadExcelJS, loadWorkbook, sheetToRows, visibleFirst } from './excelSplit';
 import { toArrayBuffer } from './graph';
 import { DAYS } from './schedule';
-import { ITtDraft, ITtJob, ITtPlan, allSlots, blockAt, blockSlots, clsKey, clsName, fixedAt, gradesOf, isBlk, isJoin, jobMap, missName, newJobId, pairsOf, parseRange, rangeText, roomNo, seatRoom, sortJobs, teacherSeats, teachersOf, whyMissed } from './ttMake';
+import { ITtDraft, ITtJob, ITtPlan, allSlots, idleOf, staffOf, blockAt, blockSlots, clsKey, clsName, fixedAt, gradesOf, isBlk, isJoin, jobMap, missName, newJobId, pairsOf, parseRange, rangeText, roomNo, seatRoom, sortJobs, teacherSeats, teachersOf, whyMissed } from './ttMake';
 
 /**
  * 시간표 짜기의 엑셀: 시수 양식(받기·올리기)과 다 짠 시간표 받기.
@@ -29,6 +29,8 @@ export async function buildHoursBook(d: ITtDraft): Promise<ArrayBuffer> {
   s.addRow(HEAD);
   [14, 8, 14, 18, 12, 24, 18, 8].forEach((w, i) => (s.getColumn(i + 1).width = w));
   d.jobs.forEach((j) => s.addRow([j.t, j.g, j.sub, isBlk(j) ? j.blk.join(', ') : rangeText(j.cls), j.h, roomsText(j), pairsOf(j) || '', isJoin(j) ? 'O' : '']));
+  // 이름만 골라 둔 분은 이름을 적어 준다(나머지 칸을 채우면 됨)
+  idleOf(d).forEach((t) => s.addRow([t].concat(HEAD.slice(1).map(() => ''))));
   // '1~3'이 날짜로 바뀌지 않게 글자 칸으로
   for (const c of [4, 6]) s.getColumn(c).numFmt = '@';
   s.eachRow((r, i) =>
@@ -56,10 +58,16 @@ export async function buildHoursBook(d: ITtDraft): Promise<ArrayBuffer> {
   return toArrayBuffer((await wb.xlsx.writeBuffer()) as ArrayBuffer);
 }
 
+interface IHoursBook {
+  jobs: ITtJob[];
+  bad: string[];
+  /** 이름만 적힌 분(양식에 미리 적어 준 이름을 아직 안 채운 것) */
+  names: string[];
+}
 /** 글자 표에서 시수를 읽는다. 못 읽은 줄은 까닭과 함께(하나라도 있으면 바꾸지 않게 화면이 막는다) */
-export function readHoursRows(rows: string[][], old?: ITtDraft): { jobs: ITtJob[]; bad: string[] } {
+export function readHoursRows(rows: string[][], old?: ITtDraft): IHoursBook {
   const at = rows.findIndex((r) => r.some((c) => /선생님|교사|성명/.test(c)) && r.some((c) => /과목/.test(c)));
-  if (at < 0) return { jobs: [], bad: ["머리글 줄(선생님, 학년, 과목, 반 또는 묶음, 한 주 시간)을 찾지 못했습니다. '엑셀 양식 받기'로 받은 파일에 적어 주세요."] };
+  if (at < 0) return { jobs: [], names: [], bad: ["머리글 줄(선생님, 학년, 과목, 반 또는 묶음, 한 주 시간)을 찾지 못했습니다. '엑셀 양식 받기'로 받은 파일에 적어 주세요."] };
   const col = (re: RegExp): number => rows[at].findIndex((c) => re.test(c.replace(/\s/g, '')));
   const ct = col(/^(선생님|교사|성명)/);
   const cg = col(/^학년/);
@@ -70,9 +78,12 @@ export function readHoursRows(rows: string[][], old?: ITtDraft): { jobs: ITtJob[
   const cp = col(/^이어서|^연강/);
   const cj = col(/^합반/);
   const lost = [[ct, '선생님'], [cg, '학년'], [cs, '과목'], [cc, '반 또는 묶음'], [ch, '한 주 시간']].filter((x) => (x[0] as number) < 0).map((x) => x[1]);
-  if (lost.length) return { jobs: [], bad: [`'${lost.join("', '")}' 칸이 없습니다.`] };
+  if (lost.length) return { jobs: [], names: [], bad: [`'${lost.join("', '")}' 칸이 없습니다.`] };
   const jobs: ITtJob[] = [];
   const bad: string[] = [];
+  const names: string[] = [];
+  // 맨 아래에 적은 '합계'나 안내 글을 선생님으로 넣지 않게
+  const isName = (t: string): boolean => (!!old && staffOf(old).indexOf(t) >= 0) || (/^[가-힣A-Za-z]{2,12}(\([^()]{1,10}\))?$/.test(t) && !/^(합계|소계|총계|총합|누계|평균|비고|참고|안내)$/.test(t));
   rows.slice(at + 1).forEach((r, i) => {
     const v = (c: number): string => (c < 0 ? '' : String(r[c] || '').trim());
     if (![ct, cg, cs, cc, ch].some((c) => v(c))) return;
@@ -87,7 +98,8 @@ export function readHoursRows(rows: string[][], old?: ITtDraft): { jobs: ITtJob[
     const pt = v(cp).replace(/번$/, '');
     const pair = !pt || /^[xX-]$/.test(pt) ? 0 : /^[oO○ㅇ]$/.test(pt) ? Math.floor(h / 2) : Number(pt);
     const join = /^([oO○ㅇ]|예|합반)$/.test(v(cj));
-    if (!t || !sub) bad.push(`${line}: 선생님이나 과목이 비었습니다.`);
+    if (isName(t) && ![cg, cs, cc, ch, cr, cp, cj].some((c) => v(c))) names.push(t);
+    else if (!t || !sub) bad.push(`${line}: 선생님이나 과목이 비었습니다.`);
     else if (!g) bad.push(`${line}(${t}): 학년은 1, 2, 3 가운데 하나로 적어 주세요.`);
     else if (!cls || (!cls.length && !blk.length) || cls.some((c) => c > 20)) bad.push(`${line}(${t}): 반은 1~3, 5처럼, 묶음은 A, C처럼 적어 주세요.`);
     else if (!(h >= 1 && h <= 15 && Math.floor(h) === h)) bad.push(`${line}(${t}): 한 주 시간은 1~15 사이 숫자로 적어 주세요.`);
@@ -109,19 +121,19 @@ export function readHoursRows(rows: string[][], old?: ITtDraft): { jobs: ITtJob[
     }
   });
   if (!jobs.length && !bad.length) bad.push('적힌 시수가 없습니다.');
-  return { jobs, bad };
+  return { jobs, bad, names };
 }
-export async function readHoursBook(name: string, data: ArrayBuffer, old?: ITtDraft): Promise<{ jobs: ITtJob[]; bad: string[] }> {
+export async function readHoursBook(name: string, data: ArrayBuffer, old?: ITtDraft): Promise<IHoursBook> {
   const wb = await loadWorkbook(name, data);
   const ws = wb.getWorksheet('시수') || visibleFirst(wb.worksheets)[0];
-  if (!ws) return { jobs: [], bad: ['엑셀에 시트가 없습니다.'] };
+  if (!ws) return { jobs: [], names: [], bad: ['엑셀에 시트가 없습니다.'] };
   return readHoursRows(sheetToRows(ws), old);
 }
-/** 읽은 시수로 바꾼 초안(조건은 그대로, 반이 더 많으면 반 수를 늘림) */
-export function withJobs(d: ITtDraft, jobs: ITtJob[]): ITtDraft {
+/** 읽은 시수로 바꾼 초안(조건은 그대로, 반이 더 많으면 반 수를 늘림). 이름만 골라 둔 분은 엑셀에 없어도 남긴다 */
+export function withJobs(d: ITtDraft, jobs: ITtJob[], names: string[] = []): ITtDraft {
   const classes = { ...d.classes };
   jobs.forEach((j) => j.cls.forEach((c) => (classes[j.g] = Math.max(classes[j.g] || 0, c))));
-  const next: ITtDraft = { ...d, classes, jobs, plan: undefined };
+  const next: ITtDraft = { ...d, classes, jobs, names: idleOf(d).concat(names), plan: undefined };
   sortJobs(next);
   return next;
 }

@@ -22,11 +22,11 @@ let fail: string[] = [];
 const graph = { call: async (_m: string, u: string) => ({ id: decodeURIComponent(u.split('/')[2].split('?')[0]) }), sendOneOnOne: async (a: string, b: string, h: string) => (fail.indexOf(b) >= 0 ? Promise.reject(new Error('x')) : sent(a, b, h)) } as unknown as Graph;
 const data = (admins: object[]): IAppData => ({ me: { id: 'me', mail: 'bom@x', userPrincipalName: 'bom@x', displayName: '봄가람' }, settings: { admins } }) as unknown as IAppData;
 const show = (err: unknown, admins: object[], admin: boolean = false): void => {
-  const ai = { files: [], hidden: [], wish: '', on: {}, answers: {}, admin, err: ttAiError(err), clearErr: () => undefined } as unknown as ITtAi;
+  const ai = { files: [], hidden: [], wish: '', on: {}, answers: {}, admin, who: { can: false, by: 'copilot', ready: true }, name: '코파일럿', err: ttAiError(err), clearErr: () => undefined } as unknown as ITtAi;
   const box = document.createElement('div');
   document.body.appendChild(box);
   root = createRoot(box);
-  act(() => root.render(React.createElement(TtAiFill, { ai, graph, config: DEFAULT_CONFIG, data: data(admins), empty: true, byHand: () => undefined })));
+  act(() => root.render(React.createElement(TtAiFill, { ai, graph, config: DEFAULT_CONFIG, data: data(admins), empty: true, byHand: () => undefined, ask: async () => true })));
 };
 const btn = (t: string): HTMLButtonElement | undefined => Array.from(document.querySelectorAll('button')).find((b) => (b.textContent || '').trim() === t) as HTMLButtonElement | undefined;
 const press = async (t: string): Promise<void> => {

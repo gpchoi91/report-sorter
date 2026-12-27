@@ -17,6 +17,7 @@ import { setHostLinkOpener } from '../src/webparts/reportSorter/services/externa
 import { ExternalButton, ExternalLinkCatcher } from '../src/webparts/reportSorter/components/ExternalLink';
 import { copyText } from '../src/webparts/reportSorter/components/Confirm';
 import { setCertReaders } from '../src/webparts/reportSorter/services/volunteerCert';
+import { setClaude } from '../src/webparts/reportSorter/services/claudeEngine';
 import { setTtWorker } from '../src/webparts/reportSorter/services/ttRun';
 
 // 테스트 주소(…/staging/)는 VITE_APP_ENV=test 로 빌드한다(.github/workflows/pages.yml)
@@ -28,6 +29,9 @@ setCertReaders(() => import('./certReaders').then((m) => m.readers));
 
 // 시간표 짜기 계산은 화면 뒤에서 따로 돈다(짤 때만 받음)
 setTtWorker(() => new Worker(new URL('./ttWorker.ts', import.meta.url), { type: 'module' }));
+
+// 시간표 짜기에서 클로드를 고른 분만 클로드에 묻는 도구를 받는다
+setClaude(() => import('../src/webparts/reportSorter/services/claudeApi').then((m) => m.engine));
 
 /** 기능 하나만 여는 전용 Teams 앱(?app=chat = 「선생님께 채팅」 앱, teams/chat-app/manifest.json) */
 const ONLY = singleAppOf(window.location.search);

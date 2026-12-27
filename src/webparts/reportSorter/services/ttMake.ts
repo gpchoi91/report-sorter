@@ -72,6 +72,8 @@ export interface ITtDraft {
   /** 점심이 몇 교시 뒤인지(이어서 하는 수업은 점심을 사이에 두지 않는다) */
   lunch: number;
   jobs: ITtJob[];
+  /** 명단에서 고르거나 적어 둔 선생님(아직 수업이 없어도 표에 남는다) */
+  names?: string[];
   /** 선생님 → 수업을 못 하는 칸('요일-교시') */
   no: { [t: string]: string[] };
   fixed: ITtFixed[];
@@ -125,6 +127,12 @@ export const DEFAULT_RULES: ITtRules = { once: true, maxDay: 5, maxRun: 3, even:
 export function emptyDraft(): ITtDraft {
   return { v: 1, classes: { 1: 10, 2: 10, 3: 10 }, periods: [7, 7, 6, 7, 5], lunch: 4, jobs: [], no: {}, fixed: [], rooms: [], rules: { ...DEFAULT_RULES } };
 }
+/** 아무것도 안 넣은 처음 모습인가(비울 것이 없음) */
+export function isBlank(d: ITtDraft): boolean {
+  const e = emptyDraft();
+  const set = (x: ITtDraft): string => JSON.stringify([x.classes, x.periods, x.lunch, x.rules.once, x.rules.maxDay, x.rules.maxRun, x.rules.even]);
+  return !staffOf(d).length && !d.plan && !d.fixed.length && !d.rooms.length && !(d.avoid || []).length && !Object.keys(d.no).some((t) => d.no[t].length > 0) && set(d) === set(e);
+}
 
 let seq = 0;
 export const newJobId = (): string => `j${Date.now().toString(36)}${(seq++).toString(36)}`;
@@ -165,6 +173,14 @@ export function teachersOf(d: ITtDraft): string[] {
   const seen: { [t: string]: boolean } = {};
   d.jobs.forEach((j) => (seen[j.t] = true));
   return Object.keys(seen).sort((a, b) => a.localeCompare(b, 'ko'));
+}
+/** 이름만 넣어 두고 아직 수업이 없는 분 */
+export const idleOf = (d: ITtDraft): string[] => (d.names || []).filter((t, i, l) => l.indexOf(t) === i && !d.jobs.some((j) => j.t === t));
+/** 수업이 있는 분에 아직 수업을 안 넣은 분까지 */
+export function staffOf(d: ITtDraft): string[] {
+  const have = teachersOf(d);
+  const more = idleOf(d);
+  return more.length ? have.concat(more).sort((a, b) => a.localeCompare(b, 'ko')) : have;
 }
 export const jobsOf = (d: ITtDraft, t: string): ITtJob[] => d.jobs.filter((j) => j.t === t);
 export const teacherHours = (d: ITtDraft, t: string): number => jobsOf(d, t).reduce((a, j) => a + hoursOfJob(j), 0);
@@ -822,7 +838,7 @@ function isFixedCell(d: ITtDraft, at: string, text: string): boolean {
 }
 
 /** 지금 쓰는 시간표를 세어 시수·정해진 수업·묶음을 채운다. keep은 지금 초안에서 이어 쓸 조건(jobs는 다시 채우는 것인지 볼 때만). notes는 사람이 볼 것 */
-export function draftFromSchedule(s: ISchedule, keep?: Pick<ITtDraft, 'no' | 'rules'> & Partial<Pick<ITtDraft, 'rooms' | 'lunch' | 'jobs' | 'avoid'>>): { draft: ITtDraft; notes: string[] } {
+export function draftFromSchedule(s: ISchedule, keep?: Pick<ITtDraft, 'no' | 'rules'> & Partial<Pick<ITtDraft, 'rooms' | 'lunch' | 'jobs' | 'avoid' | 'names'>>): { draft: ITtDraft; notes: string[] } {
   if (!s.cls) throw new Error('선생님 통합 자료에 학급 시간표가 없어 채울 수 없습니다.');
   const notes: string[] = [];
   const d = emptyDraft();
@@ -1033,7 +1049,12 @@ export function draftFromSchedule(s: ISchedule, keep?: Pick<ITtDraft, 'no' | 'ru
   }
   d.rules = { ...DEFAULT_RULES, ...(keep ? keep.rules : {}) };
   if (keep) {
-    const ts = teachersOf(d);
+    // 직접 골라 넣은 분(새로 오는 분)은 지금 시간표에 없어도 이름을 그대로 둔다
+    if (keep.names && keep.names.length) d.names = keep.names.slice();
+    const plain = (t: string): string => t.replace(/\(.*\)$/, '');
+    const twin = idleOf(d).filter((t) => d.jobs.some((j) => plain(j.t) === plain(t)));
+    if (twin.length) notes.push(`골라 둔 ${twin.slice(0, 5).join(', ')} 선생님과 이름이 같은 분이 지금 시간표에 있습니다. 같은 분이면 시수가 빈 쪽을 빼 주세요.`);
+    const ts = staffOf(d);
     Object.keys(keep.no).forEach((t) => ts.indexOf(t) >= 0 && (d.no[t] = keep.no[t].slice()));
     if (keep.avoid) d.avoid = keep.avoid.filter((x) => d.jobs.some((j) => j.g === x.g && j.sub === x.sub));
   }
@@ -1050,7 +1071,7 @@ export function withClasses(d: ITtDraft, g: number, n: number): ITtDraft {
 }
 /** 교시 수·반 수를 줄여 함께 지워지는 것(다시 늘려도 돌아오지 않으므로 화면이 먼저 묻는다). 없으면 undefined */
 export function shrinkLoss(d: ITtDraft, next: ITtDraft): string | undefined {
-  const ts = teachersOf(d);
+  const ts = staffOf(d);
   const jobs = d.jobs.filter((j, i) => j.cls.length > next.jobs[i].cls.length).length;
   const no = ts.filter((t) => (d.no[t] || []).length > (next.no[t] || []).length).length;
   const fixed = d.fixed.filter((f) => next.fixed.indexOf(f) < 0).map((f) => `'${f.name}'`);
@@ -1066,7 +1087,7 @@ export function readDraft(x: unknown): ITtDraft | undefined {
   if (!d || typeof d !== 'object' || !Array.isArray(d.jobs) || !Array.isArray(d.periods) || !d.classes) return undefined;
   const e = emptyDraft();
   const jobs = d.jobs.filter((j) => j && typeof j.t === 'string' && Array.isArray(j.cls) && Array.isArray(j.blk) && j.h > 0);
-  return { ...e, ...d, v: 1, lunch: d.lunch > 0 ? d.lunch : e.lunch, jobs, no: d.no || {}, fixed: Array.isArray(d.fixed) ? d.fixed : [], rooms: Array.isArray(d.rooms) ? d.rooms : [], avoid: Array.isArray(d.avoid) ? d.avoid.filter((x) => x && Array.isArray(x.slots)) : [], rules: { ...e.rules, ...(d.rules || {}) } };
+  return { ...e, ...d, v: 1, lunch: d.lunch > 0 ? d.lunch : e.lunch, jobs, names: Array.isArray(d.names) ? d.names.filter((t) => typeof t === 'string' && !!t) : [], no: d.no || {}, fixed: Array.isArray(d.fixed) ? d.fixed : [], rooms: Array.isArray(d.rooms) ? d.rooms : [], avoid: Array.isArray(d.avoid) ? d.avoid.filter((x) => x && Array.isArray(x.slots)) : [], rules: { ...e.rules, ...(d.rules || {}) } };
 }
 
 /** 요일의 교시 수를 바꾼다(줄이면 없어진 칸의 못 하는 시간·피하는 시간·정해진 수업도 뺀다). grow = 그날이나 그날 오후를 통째로 비우던 분은 늘어난 교시도 비운다(말로 한 번에 바꿀 때만. 단추로 하나씩 오르내릴 때는 켜지 않는다) */

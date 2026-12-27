@@ -1,13 +1,13 @@
 import * as React from 'react';
 import css from './TtMake.module.scss';
 import { DAYS } from '../services/schedule';
-import { ITtDraft, ITtFixed, blocksOf, fixedAt, gradesOf, rangeText, shrinkLoss, slotKey, slotName, slotOf, slotsText, teachersOf, withClasses, withPeriods } from '../services/ttMake';
+import { ITtDraft, ITtFixed, blocksOf, fixedAt, gradesOf, rangeText, shrinkLoss, slotKey, slotName, slotOf, slotsText, staffOf, withClasses, withPeriods } from '../services/ttMake';
 import { BlockBadge } from './LookupView';
 import { Num, Pick, Switch, TtChange, Week } from './TtParts';
 
 export function TtRules(props: { draft: ITtDraft; change: TtChange; ask: (message: string, okText?: string) => Promise<boolean> }): React.ReactElement {
   const { draft, change } = props;
-  const teachers = React.useMemo(() => teachersOf(draft), [draft]);
+  const teachers = React.useMemo(() => staffOf(draft), [draft]);
   const [t, setT] = React.useState(Object.keys(draft.no).filter((x) => draft.no[x].length && teachers.indexOf(x) >= 0)[0] || teachers[0] || '');
   const who = teachers.indexOf(t) >= 0 ? t : teachers[0] || '';
   const no = draft.no[who] || [];

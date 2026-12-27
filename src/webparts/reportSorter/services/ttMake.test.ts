@@ -7,7 +7,7 @@ import { sheetToRows, loadWorkbook } from './excelSplit';
 import { ISchedule, parseSchedule } from './schedule';
 import { buildHoursBook, buildPlanBook, readHoursBook, readHoursRows, withJobs } from './ttBook';
 import { demoDouble, demoDraft } from './ttDemo';
-import { ITtDraft, ITtJob, ITtPlan, allSlots, auditPlan, blockAt, checkMove, classLoads, clsKey, draftFromSchedule, draftSum, emptyDraft, isJoin, movePlan, pairsOf, parseRange, precheck, rangeText, readDraft, shrinkLoss, slotsText, teacherHours, teacherSeats, teachersOf, whyMissed, withClasses, withPeriods } from './ttMake';
+import { ITtDraft, ITtJob, ITtPlan, allSlots, auditPlan, blockAt, checkMove, classLoads, clsKey, draftFromSchedule, draftSum, emptyDraft, idleOf, isBlank, isJoin, movePlan, pairsOf, parseRange, precheck, rangeText, readDraft, shrinkLoss, slotsText, staffOf, teacherHours, teacherSeats, teachersOf, whyMissed, withClasses, withPeriods } from './ttMake';
 import { runInline, runTt } from './ttRun';
 import { TtSolver } from './ttSolve';
 
@@ -468,5 +468,33 @@ describe('시간표 짜기: 관리자와 담당자만', () => {
     expect(featureState(next, 'ttMake').mode).toBe('managers');
     expect(next.features!.duty).toEqual({ mode: 'all' });
     expect(pickRoles(next).ttMake).toEqual({ managers: l });
+  });
+});
+
+describe('시간표 짜기: 빈 상태와 명단에서 고른 선생님', () => {
+  const picked = (): ITtDraft => ({ ...emptyDraft(), names: ['가온누리', '다솜빛'], jobs: [{ id: 'a', t: '가온누리', sub: '국어', g: 1, cls: [1], blk: [], h: 3 }] });
+  it('아무것도 안 넣은 초안만 빈 것으로 본다', () => {
+    expect(isBlank(emptyDraft())).toBe(true);
+    expect(isBlank(readDraft(JSON.parse(JSON.stringify(emptyDraft())))!)).toBe(true);
+    [{ names: ['가온누리'] }, { jobs: picked().jobs }, { no: { 가온누리: ['0-1'] } }, { lunch: 3 }, { fixed: [{ name: '자율', day: 0, period: 1, grades: [1] }] }, { rules: { ...emptyDraft().rules, maxDay: 4 } }].forEach((x) => expect(isBlank({ ...emptyDraft(), ...x })).toBe(false));
+  });
+  it('수업이 아직 없는 분도 한 번씩 표에 있고, 짜는 것과 지문에는 영향이 없다', () => {
+    const d = picked();
+    expect([staffOf(d), idleOf(d), teachersOf(d)]).toEqual([['가온누리', '다솜빛'], ['다솜빛'], ['가온누리']]);
+    expect(draftSum(d)).toBe(draftSum({ ...d, names: undefined }));
+    expect(readDraft(JSON.parse(JSON.stringify(d)))!.names).toEqual(d.names);
+    expect(readDraft({ ...d, names: 'x' })!.names).toEqual([]);
+  });
+  it('엑셀 양식에 고른 이름을 적어 주고, 이름만 있는 줄은 오류가 아니라 그대로 남긴다', async () => {
+    const d = picked();
+    const r = await readHoursBook('a.xlsx', await buildHoursBook(d), d);
+    expect([r.bad, r.jobs.length, r.names]).toEqual([[], 1, ['다솜빛']]);
+    expect(staffOf(withJobs(d, r.jobs, r.names))).toEqual(['가온누리', '다솜빛']);
+    // 엑셀에서 뺀 분은 빠지고, 이름만 골라 둔 분은 남는다
+    expect(staffOf(withJobs(d, [{ ...d.jobs[0], t: '새로미' }]))).toEqual(['다솜빛', '새로미']);
+    expect(readHoursRows([['선생님', '학년', '과목', '반 또는 묶음', '한 주 시간'], ['가온누리', '', '', '', '']]).bad).toEqual(['적힌 시수가 없습니다.']);
+    // 맨 아래 합계나 안내 글은 선생님이 아니다
+    ['합계', '※ 6월 1일까지 내 주세요'].forEach((x) => expect(readHoursRows([['선생님', '학년', '과목', '반 또는 묶음', '한 주 시간'], [x, '', '', '', '']])).toMatchObject({ names: [], bad: [expect.stringContaining('비었습니다')] }));
+    expect(readHoursRows([['선생님', '학년', '과목', '반 또는 묶음', '한 주 시간'], ['가온누리', '1', '', '', '']]).bad.length).toBe(1);
   });
 });

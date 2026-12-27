@@ -1,5 +1,5 @@
 import { DAYS } from './schedule';
-import { ITtDraft, ITtJob, allSlots, gradesOf, hoursOfJob, isBlk, isJoin, jobsOf, newJobId, pairsOf, parseRange, rangeText, slotKey, slotOf, slotsText, sortJobs, teachersOf, withPeriods } from './ttMake';
+import { ITtDraft, ITtJob, allSlots, gradesOf, hoursOfJob, isBlk, isJoin, jobsOf, newJobId, pairsOf, parseRange, rangeText, slotKey, slotOf, slotsText, sortJobs, staffOf, teachersOf, withPeriods } from './ttMake';
 import { ITtRow, ITtSheet, sheetName, shortFile } from './ttRead';
 import { rowsPrompt, wishPrompt } from './ttAiGuide';
 import { josa } from './roleGuard';
@@ -13,7 +13,7 @@ import { josa } from './roleGuard';
 
 // ---------------------------------------------------------------- 오류 글
 
-export type TtAiKind = 'license' | 'consent' | 'popup' | 'login' | 'denied' | 'busy' | 'long' | 'slow' | 'offline' | 'unread' | 'empty' | 'other';
+export type TtAiKind = 'license' | 'consent' | 'popup' | 'login' | 'denied' | 'busy' | 'long' | 'slow' | 'offline' | 'unread' | 'empty' | 'other' | 'key' | 'blocked' | 'credit' | 'model' | 'refused' | 'roster';
 const ERR: { [k in TtAiKind]: string } = {
   license: '코파일럿 라이선스가 없어 쓸 수 없습니다. 관리자에게 라이선스를 요청해 주세요.',
   consent: '코파일럿을 쓰려면 권한 허락이 필요합니다. 다시 누르고 뜨는 창에서 허락해 주세요.',
@@ -26,14 +26,30 @@ const ERR: { [k in TtAiKind]: string } = {
   offline: '인터넷이 끊겼습니다. 연결을 확인하고 다시 눌러 주세요.',
   unread: '코파일럿 답을 읽지 못했습니다. 다시 한 번 눌러 주세요.',
   empty: '자료를 올리거나 원하는 내용을 적어 주세요.',
-  other: '코파일럿이 답하지 못했습니다. 잠시 뒤 다시 눌러 주세요.'
+  other: '코파일럿이 답하지 못했습니다. 잠시 뒤 다시 눌러 주세요.',
+  key: '클로드 API 키가 맞지 않거나 끝났습니다. 키를 다시 넣어 주세요.',
+  blocked: '이 키는 브라우저에서 바로 쓰는 것이 막혀 있습니다. 다른 키를 넣거나 코파일럿을 골라 주세요.',
+  credit: '클로드 API에 남은 금액이 없거나 정해 둔 한도에 닿았습니다. 클로드 콘솔에서 확인한 뒤 다시 눌러 주세요.',
+  model: '이 키로는 고른 모델을 쓸 수 없습니다. 다른 모델을 골라 주세요.',
+  refused: '클로드가 이 내용에는 답하지 않았습니다. 다르게 적거나 다른 모델을 골라 주세요.',
+  roster: '학생 명단을 읽지 못해 학생 이름을 가릴 수 없어서 클로드에 보내지 않았습니다. 앱을 새로 고친 뒤 다시 해 주세요.'
+};
+/** 클로드를 골랐을 때 달라지는 글 */
+const ERR_CLAUDE: { [k in TtAiKind]?: string } = {
+  denied: '이 키는 클로드를 쓸 권한이 없습니다. 클로드 콘솔에서 키를 확인해 주세요.',
+  busy: '지금 클로드가 바쁩니다. 1~2분 뒤 다시 눌러 주세요.',
+  long: '클로드 답이 길어 끝까지 오지 않았습니다. 노력을 낮추거나 나눠서 다시 해 주세요.',
+  slow: '클로드 답이 너무 늦어 멈췄습니다. 노력을 낮추거나 잠시 뒤 다시 눌러 주세요.',
+  offline: '클로드에 연결하지 못했습니다. 인터넷 연결을 확인하고 다시 눌러 주세요.',
+  unread: '클로드 답을 읽지 못했습니다. 다시 한 번 눌러 주세요.',
+  other: '클로드가 답하지 못했습니다. 잠시 뒤 다시 눌러 주세요.'
 };
 /** 화면에는 늘 짧은 한 줄(message)만. raw는 관리자가 '자세히'를 열 때만 */
 export class TtAiError extends Error {
   public kind: TtAiKind;
   public raw?: string;
-  constructor(kind: TtAiKind, raw?: string) {
-    super(ERR[kind]);
+  constructor(kind: TtAiKind, raw?: string, by?: 'copilot' | 'claude') {
+    super((by === 'claude' && ERR_CLAUDE[kind]) || ERR[kind]);
     Object.setPrototypeOf(this, TtAiError.prototype);
     this.name = 'TtAiError';
     this.kind = kind;
@@ -232,6 +248,7 @@ function gradesIn(s: string | undefined): number[] | undefined {
 }
 const nameOf = (s: string): string => s.replace(/\s+/g, '').replace(/(?:선생님|교사|쌤|(?<=[가-힣])[Tt])$/, '');
 const base = (t: string): string => t.replace(/\(.*\)$/, '');
+const tagOf = (t: string): string => (/\((.*)\)$/.exec(t) || ['', ''])[1];
 const subOf = (s: string | undefined): string => (none(s) ? '' : String(s).replace(/[_\s]/g, '').slice(0, 12));
 const split = (s: string | undefined): string[] => String(s || '').split(/[,·/;]/).map((x) => x.trim()).filter((x) => !!x);
 const isO = (s: string | undefined): boolean => /^(o|ㅇ|○|〇|◯|v|✓|✔|예|합반|yes|y)$/i.test(tidy(s));
@@ -292,6 +309,8 @@ export interface IAiRaw {
   failed: string[];
   /** 읽기는 했지만 답이 끝까지 오지 않은 부분 */
   cut?: string[];
+  /** 도중에 멈춘 까닭(온 데까지는 보여 준다) */
+  why?: string;
 }
 export const WISH = '적은 내용';
 interface IPart {
@@ -395,7 +414,9 @@ function lineNos(s: string | undefined): number[] {
 }
 
 export interface IAskTt {
-  /** 코파일럿에 한 번 묻기 */
+  /** 누구에게 묻는지(없으면 코파일럿). 클로드면 ask가 던지는 오류는 이미 TtAiError */
+  by?: 'copilot' | 'claude';
+  /** 한 번 묻기 */
   ask: (text: string) => Promise<string>;
   /** 내 계정에 코파일럿 라이선스가 있는지(모르면 undefined). 거절됐을 때만 본다 */
   licensed?: () => Promise<boolean | undefined>;
@@ -405,7 +426,7 @@ export interface IAskTt {
   on?: (done: number, total: number) => void;
   stopped?: () => boolean;
 }
-const FATAL: TtAiKind[] = ['license', 'consent', 'popup', 'login', 'denied', 'offline'];
+const FATAL: TtAiKind[] = ['license', 'consent', 'popup', 'login', 'denied', 'offline', 'key', 'blocked', 'credit', 'model'];
 
 /** 자료와 말을 나눠 묻고 답을 모은다. 일부만 못 읽었으면 failed에 적고, 하나도 못 읽었으면 까닭을 던진다 */
 export async function askTt(o: IAskTt): Promise<IAiRaw> {
@@ -418,6 +439,7 @@ export async function askTt(o: IAskTt): Promise<IAiRaw> {
   const failed: string[] = [];
   const cut: string[] = [];
   let last: TtAiError | undefined;
+  let why: string | undefined;
   let done = 0;
   /** 막히는 까닭이 나와 모두 그만둠 */
   let dead = false;
@@ -425,7 +447,10 @@ export async function askTt(o: IAskTt): Promise<IAiRaw> {
   const label = (p: IPart): string => `${sheetName(o.sheets[p.sheet])} ${p.rows[0].n}~${p.rows[p.rows.length - 1].n}번째 줄`;
   const known = (): ITtDraft => (got.length ? putTeachers(o.draft, buildAi(o.draft, { got, failed: [] }, o.sheets).teachers) : o.draft);
   const one = async (p: IPart | undefined, depth: number): Promise<void> => {
-    if (stopped()) return;
+    if (stopped()) {
+      if (why) failed.push(p ? label(p) : WISH);
+      return;
+    }
     let err: TtAiError;
     let some: IAiLine[] = [];
     try {
@@ -444,19 +469,26 @@ export async function askTt(o: IAskTt): Promise<IAiRaw> {
         cut.push(WISH);
         return;
       }
-      if (!r.lines.length && /licen[sc]e|라이선스|라이센스/i.test(answer)) throw new TtAiError('license', answer);
+      if (o.by !== 'claude' && !r.lines.length && /licen[sc]e|라이선스|라이센스/i.test(answer)) throw new TtAiError('license', answer);
       // 답이 중간에 끊겼거나 모양이 다르다
-      err = new TtAiError('unread', answer);
+      err = new TtAiError('unread', answer, o.by);
     } catch (e) {
       err = ttAiError(e);
       if (err.kind === 'denied' && o.licensed && (await o.licensed().catch(() => undefined)) === false) err = new TtAiError('license', err.raw);
       if (FATAL.indexOf(err.kind) >= 0) {
         dead = true;
+        // 클로드는 이미 요금을 낸 답이라 버리지 않고 온 데까지 보여 준다
+        if (o.by === 'claude' && got.length) {
+          why = why || err.message;
+          failed.push(p ? label(p) : WISH);
+          return;
+        }
         throw err;
       }
     }
     last = err;
-    if (err.kind !== 'busy' && depth < 2) {
+    // 거절은 나눠 물어도 같고, 클로드는 물을 때마다 요금이 나와 한 번만 나눈다
+    if (err.kind !== 'busy' && err.kind !== 'refused' && depth < (o.by === 'claude' ? 1 : 2)) {
       if (p && p.rows.length > 1) {
         const rows = o.sheets[p.sheet].rows;
         const name = nameCol(rows).c;
@@ -490,9 +522,13 @@ export async function askTt(o: IAskTt): Promise<IAiRaw> {
     while (rest.length && !stopped()) await step(rest.shift());
   };
   await Promise.all([lane(), lane()]);
-  if (parts.length > 1 && !parts[parts.length - 1]) await step(undefined);
+  if (why) rest.forEach((p) => p && failed.push(label(p)));
+  if (parts.length > 1 && !parts[parts.length - 1]) {
+    if (why && failed.indexOf(WISH) < 0) failed.push(WISH);
+    else await step(undefined);
+  }
   if (!got.length && last) throw last;
-  return { got, failed, cut };
+  return { got, failed, cut, ...(why ? { why } : {}) };
 }
 
 // ---------------------------------------------------------------- 답 → 채울 것
@@ -586,20 +622,32 @@ export function buildAi(d: ITtDraft, raw: IAiRaw, sheets: ITtSheet[], answers: A
   const cant: IAiResult['cant'] = [];
   const notes: string[] = [];
   const conds: IAiCond[] = [];
-  const have = teachersOf(d);
+  const have = staffOf(d);
   /** 이름이 같은 분을 과목으로 가릴 때 볼 수업 */
   let pool = d.jobs;
   const addAsk = (a: IAiAsk): void => {
     if (!asks.some((x) => x.id === a.id)) asks.push(a);
+  };
+  /** '이바다(국)'은 '이바다(국어)'와 같은 분 */
+  const nearOf = (list: string[], n: string): string | undefined => {
+    // 번호로 가른 이름('이바다(1)'·'이바다(10)')은 비슷해도 다른 분
+    const word = (x: string): boolean => /[^\d]/.test(tagOf(x));
+    if (!word(n)) return undefined;
+    const l = list.filter((x) => word(x) && base(x) === base(n) && (tagOf(x).indexOf(tagOf(n)) === 0 || tagOf(n).indexOf(tagOf(x)) === 0));
+    return l.length === 1 ? l[0] : undefined;
   };
   /** 이름 → 시수에 있는 이름. 같은 이름이 둘이면 과목으로 가리고, 안 되면 묻는다 */
   const known = (list: string[], name: string, sub?: string, g?: number): { t?: string; wait?: boolean } => {
     const n = nameOf(name);
     if (list.indexOf(n) >= 0) return { t: n };
     const same = list.filter((x) => base(x) === base(n));
+    const near = nearOf(list, n);
+    if (near) return { t: near };
     if (same.length === 1 && (base(n) === n || same[0] === base(n))) return { t: same[0] };
     if (same.length > 1 && base(n) === n) {
-      const by = sub ? same.filter((x) => pool.some((j) => j.t === x && j.sub === sub && (!g || j.g === g))) : [];
+      const own = sub ? same.filter((x) => pool.some((j) => j.t === x && j.sub === sub && (!g || j.g === g))) : [];
+      // 아직 수업이 없는 분은 괄호에 적힌 과목으로
+      const by = own.length || !sub ? own : same.filter((x) => x === `${base(x)}(${sub})`);
       if (by.length === 1) return { t: by[0] };
       const id = `name|${n}`;
       addAsk({ id, text: `‘${n}’ 선생님이 ${same.length === 2 ? '두' : same.length} 분입니다. 어느 분인가요?`, options: same });
@@ -626,7 +674,11 @@ export function buildAi(d: ITtDraft, raw: IAiRaw, sheets: ITtSheet[], answers: A
   }));
   const inFile = (name: string, sub?: string, g?: number): { t?: string; wait?: boolean } => {
     const n = nameOf(name);
-    return (twins[base(n)] || []).length > 1 && base(n) !== n && have.indexOf(n) < 0 && have.filter((x) => base(x) === base(n)).length < 2 ? { t: n } : known(have, name, sub, g);
+    const all = twins[base(n)] || [];
+    const near = have.indexOf(n) < 0 ? nearOf(have, n) : undefined;
+    // 자료에 그 이름도 따로 있거나, 자료의 두 이름이 한 분으로 이어지면 다른 분이다
+    if (near) return { t: all.indexOf(near) >= 0 || all.filter((x) => nearOf(have, x) === near).length > 1 ? n : near };
+    return all.length > 1 && base(n) !== n && have.indexOf(n) < 0 && have.filter((x) => base(x) === base(n)).length < 2 ? { t: n } : known(have, name, sub, g);
   };
   raw.got.forEach(({ sheet, lines }) => {
     if (sheet < 0) return;
@@ -693,6 +745,8 @@ export function buildAi(d: ITtDraft, raw: IAiRaw, sheets: ITtSheet[], answers: A
       if (doubts.indexOf(s) < 0) doubts.push(s);
     };
     if (mine.some((x) => textOf[x.sheet].indexOf(base(t)) < 0)) doubt('자료에서 이 이름을 찾지 못함');
+    const alike = have.indexOf(t) < 0 ? have.filter((x) => base(x) === base(t)) : [];
+    if (alike.length) doubt(`이미 있는 ${alike.slice(0, 3).join(', ')} 선생님과 다른 분인지`);
     if (mine.some((x) => sheets[x.sheet].ocr)) doubt('사진에서 읽은 글자');
     if (broken[t]) doubt(`못 읽은 줄이 ${broken[t].length}개 있음`);
     if (mine.some((x) => x.every)) doubt('반이 ‘전체’로만 적혀 있음');
@@ -813,7 +867,7 @@ export function buildAi(d: ITtDraft, raw: IAiRaw, sheets: ITtSheet[], answers: A
       src: `${src[0]}${src.length > 1 ? ` 외 ${src.length - 1}곳` : ''}`
     });
   });
-  const miss = have.filter((t) => names.indexOf(t) < 0);
+  const miss = teachersOf(d).filter((t) => names.indexOf(t) < 0);
   if (names.length && miss.length) notes.push(`자료에 없는 선생님 ${miss.length}명은 지금 시수 그대로 둡니다: ${miss.slice(0, 6).join(', ')}${miss.length > 6 ? ` 외 ${miss.length - 6}명` : ''}`);
   // 숫자가 있는데 쓰지 않은 줄(코파일럿이 빠뜨린 선생님이 있는지)
   sheets.forEach((s, i) => {
@@ -843,10 +897,10 @@ export function buildAi(d: ITtDraft, raw: IAiRaw, sheets: ITtSheet[], answers: A
   pool = full.jobs;
   // 적은 말로 새로 넣는 선생님
   const fresh = uniq(linesOf('시수').filter((x) => x.sheet < 0 && !none(x.f[0])).filter((x) => {
-    const w = known(teachersOf(full), x.f[0], subOf(x.f[2]), gradeOf(x.f[1]));
+    const w = known(staffOf(full), x.f[0], subOf(x.f[2]), gradeOf(x.f[1]));
     return !w.t && !w.wait;
   }).map((x) => nameOf(x.f[0])));
-  const all = teachersOf(full).concat(fresh);
+  const all = staffOf(full).concat(fresh);
   const subs = uniq(full.jobs.map((j) => j.sub).concat(linesOf('시수').filter((x) => x.sheet < 0).map((x) => subOf(x.f[2])))).filter((x) => !!x);
   const subLike = (s: string): string[] => (subs.indexOf(s) >= 0 ? [s] : subs.filter((x) => x.indexOf(s) === 0 || (s.length > 1 && s.indexOf(x) === 0 && x.length > 1)));
   const cond = (c: Omit<IAiCond, 'id'>): void => {
@@ -1271,7 +1325,7 @@ export function buildAi(d: ITtDraft, raw: IAiRaw, sheets: ITtSheet[], answers: A
     JSON.stringify([x.classes, x.periods, x.rules, x.rooms, teachersOf(x).map((t) => [t, sigOf(jobsOf(x, t))]), Object.keys(x.no).sort().map((t) => [t, x.no[t].slice().sort()]), (x.avoid || []).map((v) => `${v.g}${v.sub}${v.slots.slice().sort().join()}`).sort(), x.fixed.reduce((l: string[], v) => l.concat(v.grades.map((k) => `${v.name}|${v.day}|${v.period}|${k}`)), []).sort()]);
   conds.forEach((x) => {
     const [next, wide] = [x.apply(now), x.apply(every)];
-    const there = teachersOf(now);
+    const there = staffOf(now);
     const lone = Object.keys(next.no).some((t) => next.no[t] !== now.no[t] && there.indexOf(t) < 0);
     if (!x.doubt) {
       if (still(wide) === still(every)) x.doubt = '지금도 그렇게 되어 있습니다';
@@ -1281,6 +1335,7 @@ export function buildAi(d: ITtDraft, raw: IAiRaw, sheets: ITtSheet[], answers: A
     every = wide;
   });
   (raw.cut || []).forEach((x) => notes.push(`${x}은 답이 끝까지 오지 않았을 수 있습니다. 빠진 것이 없는지 봐 주세요.`));
+  if (raw.why) notes.unshift(`도중에 멈춰 온 데까지만 보여 드립니다. ${raw.why}`);
   raw.failed.forEach((x) => notes.push(`${x}은 읽지 못했습니다. 그 부분만 다시 올리거나 직접 넣어 주세요.`));
   return { teachers, conds, asks, cant, notes };
 }

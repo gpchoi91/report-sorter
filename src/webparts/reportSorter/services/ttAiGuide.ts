@@ -1,5 +1,5 @@
 import { DAYS } from './schedule';
-import { ITtDraft, ITtJob, blocksOf, gradesOf, isBlk, isJoin, jobsOf, pairsOf, rangeText, slotsText, teachersOf } from './ttMake';
+import { ITtDraft, ITtJob, blocksOf, gradesOf, idleOf, isBlk, isJoin, jobsOf, pairsOf, rangeText, slotsText, teachersOf } from './ttMake';
 
 /**
  * 시간표 짜기에서 코파일럿에 늘 함께 보내는 설명(사용자 요청 2026-12-27: "이게 어떤 기능이고 무엇을 우리가 하려고 하는지" 미리 알게).
@@ -88,11 +88,13 @@ export function ttNow(d: ITtDraft, full: boolean): string {
   ];
   const blocks = gradesOf(d).map((g) => ({ g, l: blocksOf(d, g).map((x) => x.b) })).filter((x) => x.l.length);
   if (blocks.length) out.push(`선택과목 묶음: ${blocks.map((x) => `${x.g}학년 ${x.l.join(',')}`).join(' / ')}`);
-  if (!ts.length) out.push('선생님과 시수는 아직 비어 있다.');
+  if (!ts.length) out.push('시수는 아직 비어 있다.');
   else if (full) out.push('선생님별 시수:', ...ts.map((t) => `${t}: ${jobsOf(d, t).map(jobText).join('; ')}`));
   else out.push(`선생님: ${ts.join(', ')}`, `과목 이름(같은 과목이면 이 이름으로 적는다): ${subsOf(d).join(', ')}`);
+  const idle = idleOf(d);
+  if (idle.length) out.push(`시수를 아직 안 적은 선생님(이름은 이대로 적는다): ${idle.join(', ')}`);
   if (full) {
-    const no = Object.keys(d.no).filter((t) => d.no[t].length && ts.indexOf(t) >= 0);
+    const no = Object.keys(d.no).filter((t) => d.no[t].length && ts.concat(idle).indexOf(t) >= 0);
     if (no.length) out.push(`못 하는 시간: ${no.map((t) => `${t} ${slotsText(d, d.no[t])}`).join(' / ')}`);
     if (d.fixed.length) out.push(`정해진 수업: ${d.fixed.map((f) => `${f.name} ${DAYS[f.day]} ${f.period}교시(${f.grades.length >= gradesOf(d).length ? '모든 학년' : `${f.grades.join(',')}학년`})`).join(', ')}`);
     if (d.rooms.length) out.push(`함께 쓰는 곳: ${d.rooms.map((r) => `${r.name}(${r.subs.join(',')}) ${r.max}개 반까지`).join(', ')}`);
