@@ -3,7 +3,7 @@ import { IAppConfig, IAppData, isAdmin } from '../services/config';
 import { Graph } from '../services/graph';
 import { loadSchedule } from '../services/scheduleSource';
 import { ITtDraft, staffOf } from '../services/ttMake';
-import { WISH, AiAnswers, IAiAsk, IAiRaw, IAiResult, TtAiError, aiDefaults, askTt, buildAi, putTeachers, ttAiError } from '../services/ttAi';
+import { WISH, AiAnswers, IAiAsk, IAiRaw, IAiResult, IAiSaid, TtAiError, aiDefaults, askTt, buildAi, nextAsk, putTeachers, ttAiError } from '../services/ttAi';
 import { IClaudeUse } from './useClaude';
 import { ITtSheet, maskSheets, maskText, readTtFile, sheetText, studentNamesIn } from '../services/ttRead';
 
@@ -70,7 +70,7 @@ export function useTtAi(o: { draft: ITtDraft | undefined; graph: Graph; config: 
   const ids = React.useRef(0);
   const asked = React.useRef<Promise<string[]> | undefined>();
   /** 물음에 고른 답(적은 말에는 보이지 않게 따로 두고 함께 보낸다) */
-  const said = React.useRef<string[]>([]);
+  const said = React.useRef<IAiSaid>({ wish: [], sheet: [] });
   /** 그만두면 클로드에 보낸 것도 끊는다(값이 드니까) */
   const cut = React.useRef<AbortController | undefined>();
   const halt = (): void => {
@@ -125,7 +125,7 @@ export function useTtAi(o: { draft: ITtDraft | undefined; graph: Graph; config: 
   const base = React.useMemo(() => (draft && got ? buildAi(draft, got.raw, got.sheets, answers) : undefined), [draft, got, answers]);
   const on = React.useMemo(() => (base ? { ...aiDefaults(base), ...picked } : {}), [base, picked]);
 
-  const ask = async (use: ITtSheet[], text: string, keep?: IAiRaw): Promise<boolean> => {
+  const ask = async (use: ITtSheet[], text: string, keep?: IAiRaw, over?: boolean): Promise<boolean> => {
     if (!draft || busy) return false;
     // 다시 물을 때는 앞의 답을 준 AI에 묻는다(그 사이 다른 단계에서 AI를 바꿨어도)
     const by = keep && got ? got.by : who.by;
@@ -159,7 +159,7 @@ export function useTtAi(o: { draft: ITtDraft | undefined; graph: Graph; config: 
         stopped: () => !mine()
       });
       if (!mine()) return false;
-      if (keep) setGot((g) => g && { ...g, raw: { got: keep.got.concat(raw.got), failed: keep.failed.concat(raw.failed), cut: (keep.cut || []).concat(raw.cut || []), ...(raw.why || (keep.failed.length && keep.why) ? { why: raw.why || keep.why } : {}) } });
+      if (keep) setGot((g) => g && { ...g, raw: { got: keep.got.concat(over ? raw.got.map((x) => ({ ...x, over })) : raw.got), failed: keep.failed.concat(raw.failed), cut: (keep.cut || []).concat(raw.cut || []), ...(raw.why || (keep.failed.length && keep.why) ? { why: raw.why || keep.why } : {}) } });
       else {
         setGot({ raw, sheets: cleaned, by });
         setAnswers({});
@@ -192,7 +192,7 @@ export function useTtAi(o: { draft: ITtDraft | undefined; graph: Graph; config: 
     err,
     clearErr: () => setErr(undefined),
     run: () => {
-      said.current = [];
+      said.current = { wish: [], sheet: [] };
       void ask(sheets, wish);
     },
     stop: () => {
@@ -215,12 +215,10 @@ export function useTtAi(o: { draft: ITtDraft | undefined; graph: Graph; config: 
         return;
       }
       if (!got) return;
-      // 코파일럿이 물은 것: 고른 답을 적은 말에 붙여 그 부분만 다시 묻는다. 답을 받은 뒤에만 남겨 두 번 붙지 않게
-      const more = said.current.concat(`(${a.text} ${a.options[i]})`);
-      const text = [wish.trim(), ...more].join('\n').trim();
-      const left = got.raw.got.filter((x) => x.sheet >= 0).map((x) => ({ ...x, lines: x.lines.filter((l) => !(l.kind === '질문' && l.f[0] === a.text)) }));
-      void ask([], text, { got: left, failed: got.raw.failed.filter((x) => x !== WISH), cut: (got.raw.cut || []).filter((x) => x !== WISH), why: got.raw.why }).then((ok) => {
-        if (ok) said.current = more;
+      // AI가 물은 것은 그 부분만 다시 묻는다. 답을 받은 뒤에만 남겨 두 번 붙지 않게
+      const next = nextAsk(got.raw, wish, said.current, a.text, a.options[i], base ? base.asks.filter((x) => !x.again && x.id.indexOf('room|') === 0 && answers[x.id] !== undefined).map((x) => ({ text: x.text, option: (x.says || x.options)[answers[x.id]] })) : []);
+      void ask([], next.text, next.keep, next.over).then((ok) => {
+        if (ok) said.current = next.said;
       });
     },
     close: (clear) => {
