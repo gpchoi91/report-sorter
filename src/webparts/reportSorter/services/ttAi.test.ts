@@ -685,6 +685,26 @@ describe('자료를 읽다가 나온 물음', () => {
     expect(texts('정해진|동아리|금 5|-|5', '정해진|동아리|목 7|-|목요일에도').join()).toMatch(/목 7교시.*금 5교시/);
     expect(texts('나옴|나래솔|월·수|3', '나옴|나래솔|금|금요일에도')).toEqual(['나래솔 선생님, 월·수·금 하루 종일에만 나옴']);
   });
+  it('적은 말로 반 수를 바꾸면 자료의 과목에 그 반 수를 쓰고, 자료의 물음에 답해도 적은 말로 더한 것은 남는다', () => {
+    const three = build(rawOf(['함께|과학실|통합과학, 물리학|2|5'], ['함께|과학실|-|3|3개 반까지', `질문|${Q}|통합과학; 물리학`]));
+    expect([three.conds.map((c) => c.text), three.asks, three.cant]).toEqual([['과학실(통합과학, 물리학), 같은 시간에 3개 반까지'], [], []]);
+    const both = (from: string, said: string, over: string): string => build(rawOf([from], [said], [over])).conds.map((c) => c.text).join();
+    expect(both('나옴|나래솔|월, 수|3', '나옴|나래솔|금|금요일에도', '나옴|나래솔|월 종일, 수 오전|x')).toMatch(/금/);
+    expect(both('정해진|동아리|금 5|-|5', '정해진|동아리|목 6|-|x', '정해진|동아리|금 4|-|x')).toBe('동아리, 목 6교시, 금 4교시(모든 반)');
+    // 적은 말이 한 과목만 더해도 자료의 물음은 남는다
+    const raw = rawOf(['함께|과학실|-|2|5', `질문|${Q}|통합과학; 국어`], ['함께|과학실|물리학|-|물리학도']);
+    const r = build(raw);
+    expect([r.conds.map((c) => c.text), r.asks.length]).toEqual([['과학실(물리학), 같은 시간에 2개 반까지'], 1]);
+    expect(build(raw, { [r.asks[0].id]: 0 }).conds.map((c) => c.text)).toEqual(['과학실(통합과학, 물리학), 같은 시간에 2개 반까지']);
+  });
+  it('고를 과목이 많아도 모두를 고르면 빠지지 않는다', () => {
+    const many = '가나다라마바사아자차카'.split('').map((x) => `${x}과학`);
+    const l = [['성명', '학년', '과목', '1반'], ...many.map((x) => ['가온누리', '1', x, '1'])];
+    const raw = { got: [{ sheet: 0, lines: readAnswer(many.map((x, i) => `시수|가온누리|1|${x}|1|1|-|-|${i + 2}`).concat('함께|과학실|-|2|1', `질문|${Q}|${many.join('; ')}`).join('\n')).lines }], failed: [] };
+    const a = buildAi(emptyDraft(), raw, [sheet(l)]).asks[0];
+    expect(a.options).toEqual(many.concat('모두'));
+    many.forEach((x) => expect(buildAi(emptyDraft(), raw, [sheet(l)], { [a.id]: 11 }).conds[0].text).toContain(x));
+  });
   it('이미 있는 함께 쓰는 곳은 과목을 안 적어도 반 수만 바꾼다', () => {
     const d = { ...emptyDraft(), rooms: [{ name: '과학실', subs: ['통합과학', '물리학'], max: 2 }] };
     const x = buildAi(d, rawOf([], ['함께|과학실|-|3|3개 반']), [sheet(rows)]);
@@ -731,6 +751,11 @@ describe('자료를 읽다가 나온 물음', () => {
     // 다시 물은 답이 끊기면 온 데까지 쓰되 끊겼다고 남긴다
     const half = await run(async () => [4, 5].map(line).join('\n'));
     expect([asked.length, half.got.length, (half.cut || []).length]).toEqual([2, 2, 1]);
+    asked.length = 0;
+    // 아래에 다른 표가 있으면 그것은 다시 묻지 않는다
+    const under = l.slice(0, 3).concat([['학년', '담임', '부담임', '교실'], ['1', '가온빛', '나온빛', '101'], ['2', '다온빛', '라온빛', '201'], ['3', '마온빛', '바온빛', '301']]);
+    await askTt({ by: 'claude', ask: async (t) => (asked.push(t), [line(2), line(3), '끝'].join('\n')), draft: emptyDraft(), sheets: [sheet(under)], wish: '' });
+    expect(asked.length).toBe(1);
     asked.length = 0;
     // 줄 번호를 안 적은 답은 건너뛴 것으로 보지 않는다
     await askTt({ by: 'claude', ask: async (t) => (asked.push(t), '시수|가온빛|1|가과목|1,2|3|-|-|-\n끝'), draft: emptyDraft(), sheets: [sheet(l)], wish: '' });
