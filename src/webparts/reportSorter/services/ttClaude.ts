@@ -65,7 +65,7 @@ export const EFFORTS: { [k: string]: string } = { low: '낮음', medium: '중간
 const LINES: { [k: string]: { name: string; hint: string } } = {
   fable: { name: '페이블', hint: '가장 똑똑하고 가장 비쌈' },
   opus: { name: '오퍼스', hint: '어려운 일에 맞음' },
-  sonnet: { name: '소네트', hint: '빠르고 값이 덜 듦' },
+  sonnet: { name: '소넷', hint: '빠르고 값이 덜 듦' },
   haiku: { name: '하이쿠', hint: '가장 빠르고 쌈' }
 };
 /** 'Claude Opus 5.6' → '오퍼스 5.6' */

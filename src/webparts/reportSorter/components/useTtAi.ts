@@ -2,7 +2,7 @@ import * as React from 'react';
 import { IAppConfig, IAppData, isAdmin } from '../services/config';
 import { Graph } from '../services/graph';
 import { loadSchedule } from '../services/scheduleSource';
-import { ITtDraft, teachersOf } from '../services/ttMake';
+import { ITtDraft, staffOf } from '../services/ttMake';
 import { WISH, AiAnswers, IAiAsk, IAiRaw, IAiResult, TtAiError, aiDefaults, askTt, buildAi, putTeachers, ttAiError } from '../services/ttAi';
 import { IClaudeUse } from './useClaude';
 import { ITtSheet, maskSheets, maskText, readTtFile, sheetText, studentNamesIn } from '../services/ttRead';
@@ -85,8 +85,8 @@ export function useTtAi(o: { draft: ITtDraft | undefined; graph: Graph; config: 
       if (cut.current) cut.current.abort();
     };
   }, []);
-  // 다른 AI를 고르면 앞의 안내는 지운다
-  React.useEffect(() => setErr(undefined), [who.by]);
+  // 다른 AI를 고르거나 클로드 설정을 열면 앞의 안내는 지운다
+  React.useEffect(() => setErr(undefined), [who.by, who.setup]);
 
   /** 선생님 이름(학생과 이름이 같아도 가리지 않게)은 지금 시간표에서 한 번만 읽는다 */
   const learnNames = (): Promise<string[]> => {
@@ -117,7 +117,7 @@ export function useTtAi(o: { draft: ITtDraft | undefined; graph: Graph; config: 
   };
   const sheets = React.useMemo(() => files.reduce((a: ITtSheet[], f) => a.concat(f.sheets || []), []), [files]);
   const staff = React.useMemo(
-    () => names.concat(draft ? teachersOf(draft) : [], (data.homerooms || []).map((h) => h.teacherName), shown),
+    () => names.concat(draft ? staffOf(draft) : [], (data.homerooms || []).map((h) => h.teacherName), shown),
     [names, draft, data.homerooms, shown]
   );
   const hidden = React.useMemo(() => studentNamesIn(`${sheetText(sheets)}\n${wish}`, data.students || [], staff), [sheets, wish, data.students, staff]);

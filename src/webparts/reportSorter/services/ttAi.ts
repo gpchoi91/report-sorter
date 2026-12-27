@@ -1,5 +1,5 @@
 import { DAYS } from './schedule';
-import { ITtDraft, ITtJob, allSlots, gradesOf, hoursOfJob, isBlk, isJoin, jobsOf, newJobId, pairsOf, parseRange, rangeText, slotKey, slotOf, slotsText, sortJobs, teachersOf, withPeriods } from './ttMake';
+import { ITtDraft, ITtJob, allSlots, gradesOf, hoursOfJob, isBlk, isJoin, jobsOf, newJobId, pairsOf, parseRange, rangeText, slotKey, slotOf, slotsText, sortJobs, staffOf, teachersOf, withPeriods } from './ttMake';
 import { ITtRow, ITtSheet, sheetName, shortFile } from './ttRead';
 import { rowsPrompt, wishPrompt } from './ttAiGuide';
 import { josa } from './roleGuard';
@@ -473,7 +473,8 @@ export async function askTt(o: IAskTt): Promise<IAiRaw> {
       }
     }
     last = err;
-    if (err.kind !== 'busy' && depth < 2) {
+    // 거절은 나눠 물어도 같고, 클로드는 물을 때마다 요금이 나와 한 번만 나눈다
+    if (err.kind !== 'busy' && err.kind !== 'refused' && depth < (o.by === 'claude' ? 1 : 2)) {
       if (p && p.rows.length > 1) {
         const rows = o.sheets[p.sheet].rows;
         const name = nameCol(rows).c;
@@ -603,7 +604,7 @@ export function buildAi(d: ITtDraft, raw: IAiRaw, sheets: ITtSheet[], answers: A
   const cant: IAiResult['cant'] = [];
   const notes: string[] = [];
   const conds: IAiCond[] = [];
-  const have = teachersOf(d);
+  const have = staffOf(d);
   /** 이름이 같은 분을 과목으로 가릴 때 볼 수업 */
   let pool = d.jobs;
   const addAsk = (a: IAiAsk): void => {
@@ -616,7 +617,9 @@ export function buildAi(d: ITtDraft, raw: IAiRaw, sheets: ITtSheet[], answers: A
     const same = list.filter((x) => base(x) === base(n));
     if (same.length === 1 && (base(n) === n || same[0] === base(n))) return { t: same[0] };
     if (same.length > 1 && base(n) === n) {
-      const by = sub ? same.filter((x) => pool.some((j) => j.t === x && j.sub === sub && (!g || j.g === g))) : [];
+      const own = sub ? same.filter((x) => pool.some((j) => j.t === x && j.sub === sub && (!g || j.g === g))) : [];
+      // 아직 수업이 없는 분은 괄호에 적힌 과목으로
+      const by = own.length || !sub ? own : same.filter((x) => x === `${base(x)}(${sub})`);
       if (by.length === 1) return { t: by[0] };
       const id = `name|${n}`;
       addAsk({ id, text: `‘${n}’ 선생님이 ${same.length === 2 ? '두' : same.length} 분입니다. 어느 분인가요?`, options: same });
@@ -830,7 +833,7 @@ export function buildAi(d: ITtDraft, raw: IAiRaw, sheets: ITtSheet[], answers: A
       src: `${src[0]}${src.length > 1 ? ` 외 ${src.length - 1}곳` : ''}`
     });
   });
-  const miss = have.filter((t) => names.indexOf(t) < 0);
+  const miss = teachersOf(d).filter((t) => names.indexOf(t) < 0);
   if (names.length && miss.length) notes.push(`자료에 없는 선생님 ${miss.length}명은 지금 시수 그대로 둡니다: ${miss.slice(0, 6).join(', ')}${miss.length > 6 ? ` 외 ${miss.length - 6}명` : ''}`);
   // 숫자가 있는데 쓰지 않은 줄(코파일럿이 빠뜨린 선생님이 있는지)
   sheets.forEach((s, i) => {
@@ -860,10 +863,10 @@ export function buildAi(d: ITtDraft, raw: IAiRaw, sheets: ITtSheet[], answers: A
   pool = full.jobs;
   // 적은 말로 새로 넣는 선생님
   const fresh = uniq(linesOf('시수').filter((x) => x.sheet < 0 && !none(x.f[0])).filter((x) => {
-    const w = known(teachersOf(full), x.f[0], subOf(x.f[2]), gradeOf(x.f[1]));
+    const w = known(staffOf(full), x.f[0], subOf(x.f[2]), gradeOf(x.f[1]));
     return !w.t && !w.wait;
   }).map((x) => nameOf(x.f[0])));
-  const all = teachersOf(full).concat(fresh);
+  const all = staffOf(full).concat(fresh);
   const subs = uniq(full.jobs.map((j) => j.sub).concat(linesOf('시수').filter((x) => x.sheet < 0).map((x) => subOf(x.f[2])))).filter((x) => !!x);
   const subLike = (s: string): string[] => (subs.indexOf(s) >= 0 ? [s] : subs.filter((x) => x.indexOf(s) === 0 || (s.length > 1 && s.indexOf(x) === 0 && x.length > 1)));
   const cond = (c: Omit<IAiCond, 'id'>): void => {
@@ -1288,7 +1291,7 @@ export function buildAi(d: ITtDraft, raw: IAiRaw, sheets: ITtSheet[], answers: A
     JSON.stringify([x.classes, x.periods, x.rules, x.rooms, teachersOf(x).map((t) => [t, sigOf(jobsOf(x, t))]), Object.keys(x.no).sort().map((t) => [t, x.no[t].slice().sort()]), (x.avoid || []).map((v) => `${v.g}${v.sub}${v.slots.slice().sort().join()}`).sort(), x.fixed.reduce((l: string[], v) => l.concat(v.grades.map((k) => `${v.name}|${v.day}|${v.period}|${k}`)), []).sort()]);
   conds.forEach((x) => {
     const [next, wide] = [x.apply(now), x.apply(every)];
-    const there = teachersOf(now);
+    const there = staffOf(now);
     const lone = Object.keys(next.no).some((t) => next.no[t] !== now.no[t] && there.indexOf(t) < 0);
     if (!x.doubt) {
       if (still(wide) === still(every)) x.doubt = '지금도 그렇게 되어 있습니다';

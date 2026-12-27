@@ -4,7 +4,7 @@ import css from './TtMake.module.scss';
 import { IAppConfig, IAppData } from '../services/config';
 import { Graph, friendlyError } from '../services/graph';
 import { isStoreConflict } from '../services/store';
-import { ITtDraft, ITtPlan, draftSum, emptyDraft, isBlank, movedCells, precheck } from '../services/ttMake';
+import { ITtDraft, ITtPlan, draftSum, emptyDraft, isBlank, movedCells, precheck, staffOf } from '../services/ttMake';
 import { ITtRun, runTt } from '../services/ttRun';
 import { TtStore, ttWhere } from '../services/ttStore';
 import { applyAi } from '../services/ttAi';
@@ -237,8 +237,8 @@ export default function TtMakeView(props: { data: IAppData; graph: Graph; config
   /** 시수·조건·짠 시간표·올린 자료·적은 말을 모두 비운다(누를 때만. 짜다 만 초안을 저절로 비우지는 않는다) */
   const wipe = async (): Promise<void> => {
     if (!draft || running) return;
-    const xlsx = draft.plan ? "\n짠 시간표를 남기려면 먼저 '4. 고치고 받기'에서 엑셀로 받아 두세요." : '';
-    if (!(await ask(`모두 비우고 새로 시작할까요?\n• 적은 시수와 조건, 짠 시간표\n• 올린 자료와 적은 말\n학교에서 지금 쓰는 시간표는 바뀌지 않습니다. 비운 바로 뒤에는 되돌릴 수 있습니다.${xlsx}`, '모두 비우기', { safe: true }))) return;
+    const n = staffOf(draft).length;
+    if (!(await ask(`${n ? `선생님 ${n}명의 시수와 ` : ''}조건, 짠 시간표, 올린 자료와 적은 내용이 모두 비워집니다.\n지금 학교에서 쓰는 시간표는 바뀌지 않습니다.`, '모두 비우기', { title: '모두 비우고 새로 시작할까요?', danger: true }))) return;
     if (!live.current || !now.current) return;
     const was = now.current;
     const next = emptyDraft();
@@ -300,9 +300,13 @@ export default function TtMakeView(props: { data: IAppData; graph: Graph; config
       {askEl}
       <Guide id="ttMake" />
       <div className={css.top}>
+        <span className={css.icon} aria-hidden="true">
+          🧩
+        </span>
+        <h2>시간표 짜기</h2>
         <span className={css.lock}>🔒 정해진 선생님께만 보임</span>
         <span className={`${css.saved} ${saving === 'bad' || saving === 'conflict' ? css.savedBad : ''}`} role="status" title={ttWhere()}>
-          {saving === 'saved' ? (draft.jobs.length ? '저장됨' : '') : saving === 'bad' ? '저장 못 함' : saving === 'conflict' ? '저장 멈춤' : '저장하는 중…'}
+          {saving === 'saved' ? (isBlank(draft) ? '' : '저장됨') : saving === 'bad' ? '저장 못 함' : saving === 'conflict' ? '저장 멈춤' : '저장하는 중…'}
         </span>
         {saving === 'bad' && (
           <button type="button" className={css.btn} onClick={() => void save()}>
@@ -315,8 +319,8 @@ export default function TtMakeView(props: { data: IAppData; graph: Graph; config
           </button>
         )}
         {(!isBlank(draft) || typed) && !running && saving !== 'conflict' && (
-          <button type="button" className={css.btn} onClick={() => void wipe()}>
-            🧹 모두 비우고 새로 시작하기
+          <button type="button" className={`${css.btn} ${css.wipe}`} onClick={() => void wipe()}>
+            🗑️ 모두 비우고 새로 시작하기
           </button>
         )}
       </div>

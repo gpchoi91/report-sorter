@@ -11,6 +11,7 @@ import type { Graph } from '../services/graph';
 import { ITtDraft, emptyDraft } from '../services/ttMake';
 import { TtHours } from './TtHours';
 import { TtRules } from './TtRules';
+import { useClaude } from './useClaude';
 import { useTtAi } from './useTtAi';
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -24,7 +25,7 @@ const base = (): ITtDraft => ({ ...emptyDraft(), jobs: [{ id: 'a', t: '나노을
 function Host(p: { screen: 'hours' | 'rules' }): React.ReactElement {
   const [d, setD] = React.useState(now);
   now = d;
-  const ai = useTtAi({ draft: d, graph: {} as Graph, config: DEFAULT_CONFIG, data });
+  const ai = useTtAi({ draft: d, graph: {} as Graph, config: DEFAULT_CONFIG, data, who: useClaude({} as Graph) });
   return p.screen === 'rules' ? <TtRules draft={d} change={setD} ask={ask} /> : <TtHours draft={d} change={setD} ask={ask} tell={() => undefined} graph={{} as Graph} config={DEFAULT_CONFIG} data={data} ai={ai} applyAi={() => undefined} />;
 }
 const show = (screen: 'hours' | 'rules'): void => {
@@ -76,6 +77,12 @@ describe('시간표 짜기 화면', () => {
     expect(names()).toEqual(['김하나']);
     type('선생님 이름이나 과목 찾기', '');
     expect(names().sort()).toEqual(['김하나', '나노을']);
+    // 수업이 없어도 초안에 남아 나갔다 와도 있다
+    expect(now.names).toEqual(['김하나']);
+    await press('김하나 선생님 시수 접기');
+    await press('김하나 선생님 시수 고치기');
+    await press('이 선생님 빼기');
+    expect(now.names).toEqual([]);
   });
   it('반 수를 줄여 배정이 지워지면 먼저 묻고, 아니라고 하면 그대로 둔다', async () => {
     show('rules');

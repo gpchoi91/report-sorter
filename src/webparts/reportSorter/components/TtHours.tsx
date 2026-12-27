@@ -6,10 +6,11 @@ import { IAppConfig, IAppData } from '../services/config';
 import { saveBlob } from '../services/download';
 import { loadSchedule } from '../services/scheduleSource';
 import { buildHoursBook, readHoursBook, withJobs } from '../services/ttBook';
-import { ITtDraft, ITtJob, classLoads, clsKey, clsName, draftFromSchedule, gradesOf, isBlk, isJoin, jobsOf, newJobId, pairsOf, rangeText, teacherHours, teachersOf } from '../services/ttMake';
+import { ITtDraft, ITtJob, classLoads, clsKey, clsName, draftFromSchedule, gradesOf, idleOf, isBlk, isJoin, jobsOf, newJobId, pairsOf, rangeText, staffOf, teacherHours, teachersOf } from '../services/ttMake';
 import { BlockBadge } from './LookupView';
 import { JobChip, Num, Pick, Seg, Switch, TtChange } from './TtParts';
 import { TtAiFill, TtAiReview } from './TtAi';
+import { TtRoster } from './TtRoster';
 import { ITtAi } from './useTtAi';
 
 const BLOCKS = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'].map((b) => ({ key: b, text: b }));
@@ -107,8 +108,7 @@ export function TtHours(props: IProps): React.ReactElement {
   const [busy, setBusy] = React.useState<string | undefined>();
   const [name, setName] = React.useState<{ was?: string; text: string } | undefined>();
   const file = React.useRef<HTMLInputElement>(null);
-  /** 새로 더한 선생님은 수업을 고를 때까지 표에 이름만 둔다 */
-  const [fresh, setFresh] = React.useState<string[]>([]);
+  const [roster, setRoster] = React.useState(false);
   /** 코파일럿 칸은 시수가 비었을 때 펼쳐 두고, 채워져 있으면 한 줄로 접어 둔다 */
   const ai = props.ai;
   const [aiOpen, setAiOpen] = React.useState(!draft.jobs.length || ai.files.length > 0 || !!ai.wish || !!ai.busy || !!ai.err);
@@ -127,12 +127,11 @@ export function TtHours(props: IProps): React.ReactElement {
     });
   };
 
-  const have = React.useMemo(() => teachersOf(draft), [draft]);
-  const teachers = fresh.filter((t) => have.indexOf(t) < 0).concat(have);
-  const total = have.reduce((a, t) => a + teacherHours(draft, t), 0);
+  const teachers = React.useMemo(() => staffOf(draft), [draft]);
+  const total = teachers.reduce((a, t) => a + teacherHours(draft, t), 0);
   const grades = gradesOf(draft);
   const loads = React.useMemo(() => classLoads(draft), [draft]);
-  const top = Math.max(20, ...have.map((t) => teacherHours(draft, t)));
+  const top = Math.max(20, ...teachers.map((t) => teacherHours(draft, t)));
   const q = find.trim();
   const shown = teachers.filter((t) => !q || t.indexOf(q) >= 0 || t === open || jobsOf(draft, t).some((j) => j.sub.indexOf(q) >= 0));
 
@@ -150,15 +149,14 @@ export function TtHours(props: IProps): React.ReactElement {
     }
   };
   const fill = async (): Promise<void> => {
-    if (draft.jobs.length && !(await props.ask('지금 적힌 시수와 짠 시간표를 지우고, 지금 쓰는 시간표에서 다시 채울까요?\n못 하는 시간, 과목이 피할 시간, 지킬 것(함께 쓰는 곳), 점심은 그대로 둡니다. 정해진 수업과 교시 수, 반 수는 지금 시간표대로 바뀝니다.', '다시 채우기'))) return;
-    await run('지금 시간표에서 채우기', async () => {
+    if (draft.jobs.length && !(await props.ask('지금 적힌 시수와 짠 시간표를 지우고, 지금 쓰는 시간표에서 다시 가져올까요?\n못 하는 시간, 과목이 피할 시간, 지킬 것(함께 쓰는 곳), 점심은 그대로 둡니다. 정해진 수업과 교시 수, 반 수는 지금 시간표대로 바뀝니다.', '다시 가져오기'))) return;
+    await run('지금 시간표 가져오기', async () => {
       const s = await loadSchedule(props.graph, props.config, props.data);
       const r = draftFromSchedule(s, draft);
       change(() => r.draft);
-      setFresh([]);
       setOpen(undefined);
       setFind('');
-      tell(`지금 시간표에서 선생님 ${teachersOf(r.draft).length}명의 시수를 채웠습니다. 새 학기에 달라진 것만 고치세요.`, MessageBarType.success, r.notes);
+      tell(`지금 시간표에서 선생님 ${teachersOf(r.draft).length}명의 시수를 가져왔습니다. 새 학기에 달라진 것만 고치세요.`, MessageBarType.success, r.notes);
     });
   };
   const upload = async (f: File): Promise<void> => {
@@ -169,9 +167,10 @@ export function TtHours(props: IProps): React.ReactElement {
         return;
       }
       if (draft.jobs.length && !(await props.ask(`지금 적힌 시수를 지우고 엑셀의 ${r.jobs.length}줄로 바꿀까요?\n짠 시간표도 지워집니다.`, '바꾸기'))) return;
-      change((d) => withJobs(d, r.jobs));
-      setFresh([]);
-      tell(`엑셀에서 ${r.jobs.length}줄을 넣었습니다.`, MessageBarType.success);
+      change((d) => withJobs(d, r.jobs, r.names));
+      const next = withJobs(draft, r.jobs, r.names);
+      const idle = idleOf(next).length;
+      tell(`엑셀에서 ${r.jobs.length}줄을 넣었습니다.${idle ? ` 시수가 빈 선생님이 ${idle}명 있습니다.` : ''}`, MessageBarType.success);
     });
   };
   const saveName = (): void => {
@@ -189,16 +188,15 @@ export function TtHours(props: IProps): React.ReactElement {
     }
     const was = name.was;
     if (was) {
-      setFresh(fresh.map((t) => (t === was ? to : t)));
       change((d) => {
         const no = { ...d.no };
         if (no[was]) {
           no[to] = no[was];
           delete no[was];
         }
-        return { ...d, no, jobs: d.jobs.map((j) => (j.t === was ? { ...j, t: to } : j)) };
+        return { ...d, no, names: (d.names || []).map((t) => (t === was ? to : t)), jobs: d.jobs.map((j) => (j.t === was ? { ...j, t: to } : j)) };
       });
-    } else setFresh(fresh.concat(to));
+    } else change((d) => ({ ...d, names: (d.names || []).concat(to) }));
     // 바꾼 이름의 줄이 바로 보이게
     setFind(to);
     setOpen(to);
@@ -217,9 +215,30 @@ export function TtHours(props: IProps): React.ReactElement {
     </span>
   );
 
+  const pickBtn = (
+    <button type="button" className={`${css.btn} ${css.pri} ${css.wide}`} disabled={!!busy || !!ai.busy} onClick={() => setRoster(true)}>
+      👥 명단에서 선생님 고르기
+    </button>
+  );
+  const rosterEl = roster && (
+    <TtRoster
+      graph={props.graph}
+      config={props.config}
+      data={props.data}
+      have={teachers}
+      close={() => setRoster(false)}
+      add={(l) => {
+        change((d) => ({ ...d, names: (d.names || []).concat(l) }));
+        setRoster(false);
+        setBy('t');
+        setFind('');
+        tell(`선생님 ${l.length}명을 넣었습니다. 표에서 '고치기'를 눌러 맡은 수업을 넣거나, 이름이 적힌 '엑셀 양식 받기'로 시수를 채워 올리세요.`, MessageBarType.success);
+      }}
+    />
+  );
   const fromNow = (
     <button type="button" className={`${css.btn} ${css.wide}`} disabled={!!busy || !!ai.busy} onClick={() => void fill()}>
-      {busy === '지금 시간표에서 채우기' ? '채우는 중…' : '🗓️ 지금 시간표에서 채우기'}
+      {busy === '지금 시간표 가져오기' ? '가져오는 중…' : '🗓️ 지금 시간표 가져오기'}
     </button>
   );
 
@@ -231,7 +250,6 @@ export function TtHours(props: IProps): React.ReactElement {
         apply={() => {
           props.applyAi();
           setAiOpen(false);
-          setFresh([]);
           setOpen(undefined);
           setFind('');
         }}
@@ -245,7 +263,7 @@ export function TtHours(props: IProps): React.ReactElement {
           <TtAiFill graph={props.graph} config={props.config} data={props.data} ai={ai} empty={!draft.jobs.length} ask={props.ask} byHand={() => hand.current && hand.current.scrollIntoView({ block: 'nearest' })} />
         ) : (
           <div className={`${css.ai} ${css.line}`}>
-            <h3>✨ {ai.name}{ai.who.by === 'claude' ? '로' : '으로'} 채우기</h3>
+            <h3>✨ AI로 채우기</h3>
             <span className={css.muted}>자료를 올리거나 원하는 것을 말로 적으면 시수와 조건으로 정리해 줍니다.</span>
             <button type="button" className={`${css.btn} ${css.aiBtn} ${css.push}`} onClick={() => setAiOpen(true)}>
               열기
@@ -255,7 +273,11 @@ export function TtHours(props: IProps): React.ReactElement {
         <div className={css.side} ref={hand}>
           <div className={`${css.card} ${aiOpen ? '' : css.handRow}`}>
             <h3>직접 넣기</h3>
-            <p className={css.muted}>{aiOpen ? 'AI 없이 쓰는 방법입니다. 엑셀 양식에 시수를 적어 올리거나, 아래에서 선생님을 한 분씩 더하세요.' : 'AI 없이 쓰는 방법입니다.'}</p>
+            <p className={css.muted}>AI 없이 쓰는 방법입니다.</p>
+            {aiOpen && pickBtn}
+            <button type="button" className={`${css.btn} ${css.wide}`} disabled={!!busy || !!ai.busy} onClick={() => file.current && file.current.click()}>
+              {busy === '엑셀 읽기' ? '읽는 중…' : '📊 엑셀로 올리기'}
+            </button>
             <button
               type="button"
               className={`${css.btn} ${css.wide}`}
@@ -265,9 +287,6 @@ export function TtHours(props: IProps): React.ReactElement {
               })}
             >
               엑셀 양식 받기
-            </button>
-            <button type="button" className={`${css.btn} ${css.wide}`} disabled={!!busy || !!ai.busy} onClick={() => file.current && file.current.click()}>
-              {busy === '엑셀 읽기' ? '읽는 중…' : '📊 엑셀로 올리기'}
             </button>
             {!aiOpen && fromNow}
             <input
@@ -284,30 +303,31 @@ export function TtHours(props: IProps): React.ReactElement {
           </div>
           {aiOpen && (
             <div className={css.card}>
-              <b>올해와 비슷하게 짜려면</b>
+              <h3>지난 시간표에서 시작하고 싶다면</h3>
               <p className={css.muted} style={{ marginBottom: 0 }}>
-                지금 쓰는 시간표의 시수를 가져와 달라진 것만 고칠 수도 있습니다.
+                지금 쓰는 시간표의 선생님과 시수를 불러옵니다.
               </p>
               {fromNow}
             </div>
           )}
         </div>
       </div>
-      <div className={css.stats}>
-        {[
-          [`${have.length}명`, '선생님'],
-          [`${grades.reduce((a, g) => a + draft.classes[g], 0)}개 반`, grades.map((g) => `${g}학년 ${draft.classes[g]}반`).join(', ')],
-          [`${total}시간`, '한 주 수업'],
-          [`${have.length ? Math.round((total / have.length) * 10) / 10 : 0}시간`, '한 분 평균']
-        ].map(([a, b]) => (
-          <div key={b} className={css.stat}>
-            <b>{a}</b>
-            <span>{b}</span>
-          </div>
-        ))}
-      </div>
-      <div className={css.cols}>
+      {rosterEl}
+      {!teachers.length ? (
+        <div className={`${css.card} ${css.none}`}>
+          <h3>아직 넣은 시수가 없습니다</h3>
+          <p className={css.muted}>새 시간표는 빈 상태에서 시작합니다. 위에서 자료를 올리거나 명단에서 선생님을 골라 주세요.</p>
+        </div>
+      ) : (
+      <div className={draft.jobs.length ? css.cols : undefined}>
         <div className={css.card}>
+          <div className={css.line} style={{ marginBottom: 12 }}>
+            <h3>{by === 't' ? '선생님별 시수' : '반별 시수'}</h3>
+            <span className={css.muted}>
+              {teachers.length}명, {total.toLocaleString()}시간
+            </span>
+            <span className={css.push}>{pickBtn}</span>
+          </div>
           <div className={css.line} style={{ marginBottom: 12 }}>
             {by === 't' && <input type="text" aria-label="선생님 이름이나 과목 찾기" placeholder="🔎 선생님 이름이나 과목" value={find} style={{ width: 230, maxWidth: '100%' }} onChange={(e) => setFind(e.target.value)} />}
             <span className={css.push}>
@@ -321,9 +341,7 @@ export function TtHours(props: IProps): React.ReactElement {
               />
             </span>
           </div>
-          {!draft.jobs.length && !fresh.length ? (
-            <p className={css.muted}>아직 시수가 없습니다. 위에서 시수표를 올리거나 ‘+ 선생님 더하기’로 한 분씩 넣으세요.</p>
-          ) : by === 't' ? (
+          {by === 't' ? (
             <div className={css.scroll}>
               <table className={css.hours}>
                 <thead>
@@ -344,6 +362,7 @@ export function TtHours(props: IProps): React.ReactElement {
                             {jobsOf(draft, t).map((j) => (
                               <JobChip key={j.id} j={j} />
                             ))}
+                            {!jobsOf(draft, t).length && <span className={css.muted}>아직 수업이 없습니다</span>}
                           </span>
                         </td>
                         <td>
@@ -383,8 +402,7 @@ export function TtHours(props: IProps): React.ReactElement {
                                       className={css.text}
                                       onClick={async () => {
                                         if (jobsOf(draft, t).length && !(await props.ask(`${t} 선생님과 맡은 수업 ${teacherHours(draft, t)}시간을 뺄까요?`, '빼기'))) return;
-                                        change((d) => ({ ...d, jobs: d.jobs.filter((j) => j.t !== t) }));
-                                        setFresh(fresh.filter((x) => x !== t));
+                                        change((d) => ({ ...d, names: (d.names || []).filter((x) => x !== t), jobs: d.jobs.filter((j) => j.t !== t) }));
                                         setOpen(undefined);
                                       }}
                                     >
@@ -453,6 +471,7 @@ export function TtHours(props: IProps): React.ReactElement {
             </div>
           )}
         </div>
+        {draft.jobs.length > 0 && (
         <div className={css.side}>
           <div className={css.card}>
             <h3 style={{ marginBottom: 8 }}>반마다 시간이 맞는지</h3>
@@ -482,7 +501,9 @@ export function TtHours(props: IProps): React.ReactElement {
             </p>
           </div>
         </div>
+        )}
       </div>
+      )}
     </>
   );
 }

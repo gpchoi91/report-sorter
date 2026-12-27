@@ -20,10 +20,16 @@ export interface IClaudeAsk {
   text: string;
   signal?: AbortSignal;
 }
+/** 답과 쓴 양(토큰) */
+export interface IClaudeAnswer {
+  text: string;
+  sent: number;
+  got: number;
+}
 export interface IClaudeEngine {
   /** 이 키로 쓸 수 있는 모델(새것부터). 키가 맞는지도 이것으로 본다 */
   models: (key: string) => Promise<IClaudeModel[]>;
-  ask: (o: IClaudeAsk) => Promise<string>;
+  ask: (o: IClaudeAsk) => Promise<IClaudeAnswer>;
 }
 /** web/claude.ts가 던지는 오류: 화면 글은 ttClaude의 claudeError가 정한다 */
 export interface IClaudeFail {

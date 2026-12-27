@@ -62,7 +62,8 @@ export const engine: IClaudeEngine = {
       if (r.stop_reason === 'refusal') throw { claude: true, message: `refusal ${r.stop_details?.category || ''}`.trim(), why: 'refusal' } as IClaudeFail;
       // 길어서 끊겼어도 온 데까지는 돌려준다(부르는 쪽이 '끝'이 없는 것을 보고 나눠 다시 묻는다)
       if (!text.trim() && r.stop_reason === 'max_tokens') throw { claude: true, message: 'max_tokens', why: 'cut' } as IClaudeFail;
-      return text;
+      const u = r.usage;
+      return { text, sent: u.input_tokens + (u.cache_creation_input_tokens || 0) + (u.cache_read_input_tokens || 0), got: u.output_tokens };
     } catch (e) {
       throw fail(e);
     }
