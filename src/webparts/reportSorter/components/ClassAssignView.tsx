@@ -27,7 +27,7 @@ const UNDO_MAX = 30;
 const STEPS = ['학생과 성적', '떼기와 함께 두기', '자동으로 나누기', '고치고 받기'];
 /** 화면을 떠날 때 보낸 저장. 바로 다시 열면 이것이 끝난 뒤에 읽는다 */
 let flushing: Promise<void> | undefined;
-/** 떠난 뒤 저장이 안 된 것. 다시 열었을 때 이어서 할지 묻는다 */
+/** 떠난 뒤 저장이 안 된 것. 다시 열었을 때 이어서 할지 묻고, 고르시거나 지울 때까지 남겨 둔다 */
 let left: ICaFile | undefined;
 const flag = (r: React.MutableRefObject<boolean>, v: boolean): void => {
   r.current = v;
@@ -125,7 +125,6 @@ export default function ClassAssignView(props: { data: IAppData; graph: Graph; c
       const f = (await store.load()) || emptyFile();
       if (!live.current) return;
       setLost(left);
-      left = undefined;
       stuck.current = false;
       dirty.current = false;
       now.current = f;
@@ -148,10 +147,10 @@ export default function ClassAssignView(props: { data: IAppData; graph: Graph; c
       turn.current++;
       if (timer.current) clearTimeout(timer.current);
       // 기다리던 저장은 화면을 떠날 때 바로 보낸다
-      const mine: Promise<void> = saveRef
-        .current()
+      const wiped = wipeOn.current;
+      const mine: Promise<void> = Promise.all([flushing, saveRef.current()])
         .then(() => {
-          left = dirty.current ? now.current : undefined;
+          if (dirty.current && !wiped) left = now.current;
         })
         .finally(() => {
           if (flushing === mine) flushing = undefined;
@@ -307,6 +306,20 @@ export default function ClassAssignView(props: { data: IAppData; graph: Graph; c
     changeFile(() => next);
     return true;
   };
+  const forget = (): void => {
+    left = undefined;
+    setLost(undefined);
+  };
+  /** 저장하지 못한 채 나갔던 것을 이어서: 지금 파일에 저장해 둔 것은 지키고 하던 것만 가져온다 */
+  const takeLost = async (l: ICaFile): Promise<void> => {
+    if (!(await settle())) return;
+    changeFile((f) => {
+      const saved = f.saved.concat(l.saved.filter((s) => !f.saved.some((x) => x.id === s.id))).slice(0, SAVED_MAX);
+      return { v: 1, now: l.now, saved, ...(l.from && saved.some((s) => s.id === l.from) ? { from: l.from } : {}) };
+    });
+    setUndo([]);
+    forget();
+  };
   const start = async (grade: 1 | 2 | 3): Promise<void> => {
     if (!(await settle())) return;
     changeFile((f) => ({ v: 1, now: emptyDraft(nextYear(), grade), saved: f.saved }));
@@ -370,6 +383,8 @@ export default function ClassAssignView(props: { data: IAppData; graph: Graph; c
       flag(wipeOn, true);
       const how = await store.wipe(next);
       put(next);
+      left = undefined;
+      if (live.current) setLost(undefined);
       flag(dirty, how === 'again');
       if (!live.current) return;
       setFile(next);
@@ -446,17 +461,13 @@ export default function ClassAssignView(props: { data: IAppData; graph: Graph; c
             <div>
               <DefaultButton
                 text="그때 것으로 이어서 하기"
-                onClick={() => {
-                  changeFile(() => lost);
-                  setUndo([]);
-                  setLost(undefined);
-                }}
+                onClick={() => void takeLost(lost)}
               />{' '}
-              <DefaultButton text="버리기" onClick={() => setLost(undefined)} />
+              <DefaultButton text="버리기" onClick={forget} />
             </div>
           }
         >
-          지난번에 나가면서 저장하지 못한 것이 있습니다. 아래는 그 전에 저장된 것입니다.
+          지난번에 나가면서 저장하지 못한 것이 있습니다. 아래는 지금 원드라이브에 저장되어 있는 것입니다.
         </MessageBar>
       )}
       {msg && (

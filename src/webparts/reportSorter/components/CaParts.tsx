@@ -10,6 +10,10 @@ export type CaAsk = (message: string, okText?: string, opts?: { cancelText?: str
 
 export const SideTag = ({ s }: { s: Side }): React.ReactElement => <span className={`${css.tag} ${s === 'g' ? css.tagG : css.tagS}`}>{SIDE_NAME[s]}</span>;
 export const point = (x: number | undefined, n = 1): string => (x === undefined ? '-' : x.toFixed(n));
+/** 등급이나 석차는 차이가 작아 두 자리까지, 점수는 한 자리까지 보인다 */
+export const fine = (d: ICaDraft): number => (d.low ? 2 : 1);
+export const gapText = (d: ICaDraft, x: number | undefined): string => (x === undefined ? '점수 없음' : `${point(x, fine(d))}${d.low ? '' : '점'}`);
+export const edge = (d: ICaDraft, x: number | undefined): string => (x === undefined ? '-' : d.low ? point(x) : String(Math.round(x)));
 /** 엑셀에 적힌 그대로의 점수 */
 export const score = (x: number | undefined): string => (x === undefined ? '' : String(x));
 

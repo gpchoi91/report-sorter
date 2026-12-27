@@ -383,12 +383,20 @@ describe('자동으로 나누기, 고치기, 저장, 엑셀', () => {
     await show(pupils());
     // 알림 글은 조금 뒤에 그려진다
     await until(() => page().indexOf('지난번에 나가면서 저장하지 못한 것이 있습니다') >= 0);
+    // 아무것도 안 누르고 나갔다 와도 남아 있다. 그 사이 다른 창에서 저장한 것은 지킨다
+    act(() => root.unmount());
+    document.body.innerHTML = '';
+    mockBox.file = { ...mockBox.file!, saved: [{ id: 'other', name: '다른 창', at: '', draft: mockBox.file!.now }] };
+    await show(pupils());
+    await until(() => page().indexOf('지난번에 나가면서 저장하지 못한 것이 있습니다') >= 0);
     await press('그때 것으로 이어서 하기');
+    await press('저장하지 않고 계속');
     await until(() => page().indexOf('저장하지 못했습니다') >= 0);
     mockBox.down = false;
     await press('다시 저장');
     expect(page()).not.toContain('저장하지 못했습니다');
     expect(draft().range.g).toEqual({ from: 1, to: 7 });
+    expect(mockBox.file!.saved.map((x) => x.id)).toEqual(['other']);
   });
   it('AI에 묻다가 다른 단계로 가면 묻던 것이 멈추고, 오류도 다른 화면에 남지 않는다', async () => {
     mockBox.file = file(demoDraft());
@@ -417,5 +425,44 @@ describe('자동으로 나누기, 고치기, 저장, 엑셀', () => {
     await press('✨ 확인했으니 보내기');
     await until(() => page().indexOf('보내지 않은 말이 있는 문장입니다') >= 0);
     expect(buttons('체크한 0묶음 넣기')[0].disabled).toBe(true);
+  });
+  it('저장하지 못한 것이 있어도 지우면 성적이 되살아나지 않는다', async () => {
+    mockBox.file = file(demoDraft());
+    await show(pupils());
+    mockBox.down = true;
+    await pick('일반반 새 반 끝 반', 7);
+    act(() => root.unmount());
+    document.body.innerHTML = '';
+    mockBox.down = false;
+    await show(pupils());
+    await solve();
+    await press('다음: 고치고 받기 →');
+    await press('💾 저장하기');
+    await press('🗑️ 다 끝났으면 성적과 떼기 목록 지우기');
+    await press('지우기', buttons('지우기').length - 1);
+    await until(() => mockBox.wiped === 1);
+    expect(buttons('그때 것으로 이어서 하기').length).toBe(0);
+  });
+  it('점수 칸을 바꾸면 앞 칸에 적은 점수가 새 칸을 덮지 않고, 엑셀을 바꾸다 빠진 쌍을 알려 준다', async () => {
+    let d = putStudents(emptyDraft(2027, 2), [{ id: '10101', name: '가온별', sc: { 수학: 55 } }, { id: '10102', name: '나래별', sc: { 국어: 70, 수학: 60 } }], ['국어', '수학']);
+    d = addGroup({ ...setFrom(d, 'g', { from: 1, to: 2 }), col: '국어' }, 1, d.list.map((x) => x.k));
+    mockBox.file = file(d);
+    await show(pupils());
+    await press('점수 적어 넣기');
+    const box = (): HTMLInputElement => document.querySelector('input[aria-label^="가온별"]') as HTMLInputElement;
+    await type(box(), '80');
+    await act(async () => void box().dispatchEvent(new FocusEvent('focusout', { bubbles: true })));
+    await wait(1700);
+    expect(draft().list[0].sc).toEqual({ 국어: 80, 수학: 55 });
+    const col = Array.from(document.querySelectorAll('select')).filter((x) => x.value === '국어')[0];
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!.call(col, '수학');
+      col.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(box()).toBeNull();
+    await upload(demoCsv([{ id: '10101', name: '가온벌', sc: { 평균: 55, 국어: 80 } }, { id: '10102', name: '나래별', sc: { 평균: 60, 국어: 70 } }]));
+    await press('새 엑셀로 바꾸기');
+    expect(page()).toContain('빠진 쌍입니다');
+    expect(page()).toContain('1순위 가온별, 나래별');
   });
 });

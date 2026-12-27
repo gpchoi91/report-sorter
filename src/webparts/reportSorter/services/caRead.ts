@@ -30,6 +30,8 @@ const SKIP = /^(순|순번|연번|no\.?|번호|구분|비고|메모|성별|생�
 const SUMMARY = /^(평균|합계|총계|소계|계|최고|최저|최고점|최저점|표준편차|인원|응시자|비고|전체|반평균)$/;
 /** 학번이나 번호가 없는 줄에서만 보는 넓은 요약 줄('학급 평균', '응시자 수') */
 const TOTAL = /^담임|(평균|합계|총계|소계|총점|최고|최저|편차|응시자|응시생|결시자|학생|대상자|(?:응시|재적|총|수강|학급)인원)(점수|점|수)?$/;
+/** 점수가 없다는 뜻의 글 */
+const NONE = /^(-|–|—|결시|미응시|미이수|결석|불참|면제|이수|없음)$/;
 const number = (t: string): number | undefined => {
   const x = t.replace(/,/g, '').replace(/\s*(점|등급|등|위)$/, '').trim();
   return /^-?\d+(\.\d+)?$/.test(x) ? round4(Number(x)) : undefined;
@@ -39,6 +41,7 @@ const isHead = (r: ITtRow): boolean => {
   return w.length > 1 && w.some((x) => NAME.test(x)) && (w.some((x) => ID.test(x) || EXAM.test(x) || CLS.test(x) || NUM.test(x)) || w.length > 1);
 };
 const digit = (t: string): boolean => /\d/.test(t);
+const HANGUL = /[가-힣]/;
 const cellAt = (r: ITtRow, c: number): string => (c < 0 ? '' : (r.cells.filter((x) => x.c === c)[0] || { text: '' }).text.trim());
 
 interface IHead {
@@ -48,10 +51,14 @@ interface IHead {
   grade: number;
   cls: number;
   num: number;
+  /** 이 표의 첫 열 */
+  start: number;
+  /** 이 표가 몇 반인지(제목이나 시트 이름에서, 모르면 0) */
+  titled: number;
   /** 그 밖의 칸: 열 → 머리글 */
   rest: { c: number; t: string }[];
 }
-const KEYS: [keyof Omit<IHead, 'rest'>, RegExp][] = [
+const KEYS: ['name' | 'id' | 'exam' | 'grade' | 'cls' | 'num', RegExp][] = [
   ['name', NAME],
   ['id', ID],
   ['exam', EXAM],
@@ -63,8 +70,10 @@ const KEYS: [keyof Omit<IHead, 'rest'>, RegExp][] = [
 function headsOf(a: ITtRow, b?: ITtRow, above?: ITtRow): IHead[] {
   const top: { [c: number]: string } = {};
   a.cells.forEach((x) => (top[x.c] = x.text));
-  // 두 줄 머리글(국어 / 원점수, 등급). 세로로 합친 칸은 같은 글이 두 번 온다
-  if (b) b.cells.forEach((x) => (top[x.c] = top[x.c] && tight(top[x.c]) !== tight(x.text) ? `${top[x.c]} ${x.text}` : x.text));
+  // 두 줄 머리글(국어 / 원점수, 등급). 세로로 합친 칸은 같은 글이 두 번 오고, '학번' 아래 학년·반·번호처럼 아랫줄이 열쇠 칸이면 아랫줄만 본다
+  if (b) b.cells.forEach((x) => (top[x.c] = top[x.c] && tight(top[x.c]) !== tight(x.text) && !KEYS.some((k) => k[1].test(tight(x.text))) ? `${top[x.c]} ${x.text}` : x.text));
+  // 과목 이름이 윗줄에만 있는 칸
+  if (above) above.cells.forEach((x) => !top[x.c] && x.c > Math.min(...Object.keys(top).map(Number)) && (top[x.c] = x.text));
   const cs = Object.keys(top).map(Number).sort((x, y) => x - y);
   const kindOf = (c: number): string => (KEYS.filter((k) => k[1].test(tight(top[c])))[0] || [''])[0];
   // 같은 종류의 칸이 다시 나오면 새 표로 본다. 이름이 없거나 합친 칸처럼 붙어 있으면 앞 표의 일부
@@ -85,7 +94,7 @@ function headsOf(a: ITtRow, b?: ITtRow, above?: ITtRow): IHead[] {
     else last.push(...l);
   });
   return real.map((l): IHead => {
-    const h = { name: -1, id: -1, exam: -1, grade: -1, cls: -1, num: -1, rest: [] } as IHead;
+    const h = { name: -1, id: -1, exam: -1, grade: -1, cls: -1, num: -1, rest: [], start: l[0], titled: 0 } as IHead;
     KEYS.forEach(([k]) => {
       const hit = l.filter((c) => kindOf(c) === k)[0];
       if (hit !== undefined) h[k] = hit;
@@ -125,39 +134,64 @@ export function readCaSheets(input: ITtSheet[], grade: number): ICaRead {
   let heads = 0;
   let wrongGrade = 0;
   let twice = 0;
+  /** 요약 줄로 보고 넣지 않았지만 이름일 수도 있는 글 */
+  const maybe: string[] = [];
   // '1반', '1학년 3반' 같은 시트 이름이나 제목 줄에서 반을 안다(반 칸도 학번도 없을 때만 쓴다). '1반~10반'은 한 반이 아니다
-  const classIn = (t: string): number => Number((/^(?:[1-3]\s*학년\s*)?(\d{1,2})\s*반(?![가-힣])(?!\s*[~\-,·∼〜])/.exec(t.trim()) || [])[1]) || 0;
+  const classIn = (t: string): number => Number((/^(?:[1-3]\s*학년\s*)?(\d{1,2})\s*반(?![가-힣])(?!\s*[~\-,·∼〜])/.exec(t.trim()) || /^[1-3]\s*-\s*(\d{1,2})$/.exec(t.trim()) || [])[1]) || 0;
   sheets.forEach((s) => {
     let hs: IHead[] = [];
-    let titled = classIn(s.part);
-    /** 마지막 학생 줄 뒤에 무슨 반인지 모르는 글 줄이 있었는지 */
-    let lost = false;
+    /** 가장 가까운 제목 줄에서 읽은 반(열마다) */
+    let titles: { c: number; n: number }[] = [];
+    const base = classIn(s.part);
+    /** 앞 표 다음에 무슨 반인지 모르는 글 줄이 있었는지. 번호가 이어지면 쪽이 나뉜 같은 반, 다시 시작하면 다른 반이라 모르는 것으로 둔다 */
+    let lost: 0 | 1 | 2 = 0;
+    let unsure = false;
+    let last = 0;
+    const placed = (r: ITtRow): string => `${s.part ? `${s.part} ` : ''}${r.n}번째 줄`;
+    /** 학번, 수험 번호, 번호 칸에 쓸 수 있는 값이 있는지 */
+    const keyed = (r: ITtRow, at: IHead): boolean =>
+      !!idIn(cellAt(r, at.id)) || /^[\dA-Za-z-]*\d[\dA-Za-z-]*$/.test(tight(cellAt(r, at.id))) || /^[\dA-Za-z-]*\d[\dA-Za-z-]*$/.test(tight(cellAt(r, at.exam))) || /^\d+(\.0+)?번?$/.test(tight(cellAt(r, at.num)));
     const student = (r: ITtRow, at: IHead): void => {
       const name = cellAt(r, at.name).replace(/\s+/g, ' ');
-      const where = `${s.part ? `${s.part} ` : ''}${r.n}번째 줄`;
-      const keys = [at.id, at.exam, at.num].map((c) => cellAt(r, c));
-      const keyed = keys.some(digit);
-      if (!name || SUMMARY.test(tight(name)) || (!keyed && TOTAL.test(tight(name)))) {
-        if (!name && [cellAt(r, at.id), cellAt(r, at.exam)].some(digit)) bad.push(`${where}: 이름이 비었습니다.`);
+      const where = placed(r);
+      const has = keyed(r, at);
+      const sum = SUMMARY.test(tight(name)) || TOTAL.test(tight(name));
+      if (!name) {
+        if (has && (cellAt(r, at.id) || cellAt(r, at.exam))) bad.push(`${where}: 이름이 비었습니다.`);
         return;
       }
-      if (number(name) !== undefined) {
+      if (!has) {
+        const cols = at.id >= 0 || at.exam >= 0 || at.num >= 0;
+        if (sum) {
+          if (!cols && /^[가-힣]{2,4}$/.test(tight(name)) && !SUMMARY.test(tight(name))) maybe.push(name);
+          return;
+        }
+        if (cols) {
+          if (!digit(name) && HANGUL.test(name)) bad.push(`${where}(${name}): 번호가 없어 넣지 않았습니다.`);
+          return;
+        }
+      }
+      if (digit(name)) {
         bad.push(`${where}: 이름 칸에 숫자가 있습니다.`);
         return;
       }
-      lost = false;
       const clsText = tight(cellAt(r, at.cls));
       // 반 칸이 '2-3'이나 '2학년3반'이면 그 학년도 본다
       const g = Number(tight(cellAt(r, at.grade)).replace(/학년$/, '')) || Number((/^([1-3])(?:학년|-)\d/.exec(clsText) || [])[1]) || grade;
       const cls = Number(clsText.replace(/^[1-3]학년/, '').replace(/^[1-3]-/, '').replace(/반$/, '')) || 0;
       const num = Number(tight(cellAt(r, at.num)).replace(/번$/, '')) || 0;
+      if (num) {
+        if (unsure && num <= last) hs.forEach((h) => (h.titled = 0));
+        unsure = false;
+        last = num;
+      }
       const idText = cellAt(r, at.id);
       let id = idText ? idIn(idText) : undefined;
       if (idText && !id && grade) {
         bad.push(`${where}(${name}): 학번은 10102처럼 다섯 자리여야 합니다.`);
         return;
       }
-      const c = cls >= 1 && cls <= MAX_CLS ? cls : titled <= MAX_CLS ? titled : 0;
+      const c = cls >= 1 && cls <= MAX_CLS ? cls : at.titled <= MAX_CLS ? at.titled : 0;
       if (!id && grade && c && num) id = make(g, c, num);
       if (grade && (id ? Number(id.charAt(0)) : g) !== grade) {
         wrongGrade++;
@@ -186,63 +220,88 @@ export function readCaSheets(input: ITtSheet[], grade: number): ICaRead {
         if (t) texts.push({ row: row!, col: x.t, text: t, part: s.part });
       });
     };
+    /** 표마다 자기 열 위에 있는 제목의 반. 다른 표에만 제목이 있으면 모르는 것으로 둔다 */
+    const name = (): void =>
+      hs.forEach((h, i) => {
+        const to = hs[i + 1] ? hs[i + 1].start : Infinity;
+        const mine = titles.filter((t) => (i === 0 || t.c >= h.start) && t.c < to)[0];
+        h.titled = mine ? mine.n : titles.length ? 0 : base;
+      });
     for (let i = 0; i < s.rows.length; i++) {
       const r = s.rows[i];
+      const next = s.rows[i + 1];
       if (isHead(r)) {
-        const next = s.rows[i + 1];
         const nameCol = headsOf(r)[0].name;
         // 바로 아랫줄이 머리글의 둘째 줄인가: 이름 칸이 비었거나 또 '이름'이고 숫자가 없다
         const second = next && (isHead(next) || (!cellAt(next, nameCol) && next.cells.length > 1 && next.cells.every((x) => number(x.text) === undefined)));
         const above = s.rows[i - 1];
+        const was = hs;
         hs = headsOf(r, second ? next : undefined, above && above.cells.length > 1 && above.cells.every((x) => !digit(x.text)) ? above : undefined);
+        name();
+        // 새 표의 제목에서 반을 못 읽었으면 앞 표의 반으로 짐작하지 않는다
+        if (was.length && lost === 2) hs.forEach((h) => (h.titled = 0));
+        unsure = was.length > 0 && lost === 1;
+        lost = 0;
         heads++;
-        // 새 표의 제목에서 반을 못 읽었으면 앞 표의 반을 이어 쓰지 않는다(짐작하지 않음)
-        if (lost) titled = classIn(s.part);
-        lost = false;
         if (second) i++;
         continue;
       }
       const keyAt = (c: number): boolean => hs.some((h) => c === h.cls || c === h.grade);
-      const title = r.cells.filter((c) => !keyAt(c.c) || r.cells.length === 1).map((c) => classIn(c.text)).filter((x) => !!x)[0] || 0;
+      const found = r.cells.filter((c) => !keyAt(c.c) || r.cells.length === 1).map((c) => ({ c: c.c, n: classIn(c.text) })).filter((x) => !!x.n);
       const plain = r.cells.every((c) => !digit(c.text) || !!classIn(c.text));
+      const toHead = !!next && isHead(next);
       if (!hs.length) {
-        if (r.cells.length <= 2 || plain) titled = title || titled;
+        if (found.length && (r.cells.length <= 2 || plain || toHead)) titles = found;
+        continue;
+      }
+      if (hs.some((h) => keyed(r, h) && !!cellAt(r, h.name))) {
+        hs.forEach((h) => student(r, h));
         continue;
       }
       // 표 사이의 제목 줄('2반', '담임 …')
-      if (title && plain) {
-        titled = title;
-        lost = false;
+      if (found.length && (plain || toHead)) {
+        titles = found;
+        lost = 0;
+        name();
         continue;
       }
       if (r.cells.length === 1) {
         const c = r.cells[0];
-        if (hs.some((h) => h.name === c.c) && /^[가-힣]{2,4}$/.test(tight(c.text)) && !SUMMARY.test(tight(c.text)) && !TOTAL.test(tight(c.text))) bad.push(`${s.part ? `${s.part} ` : ''}${r.n}번째 줄(${c.text.trim()}): 이름만 있고 학번이나 점수가 없습니다.`);
-        else lost = true;
-        continue;
-      }
-      hs.forEach((h) => student(r, h));
+        if (hs.some((h) => h.name === c.c) && /^[가-힣]{2,4}$/.test(tight(c.text)) && !SUMMARY.test(tight(c.text)) && !TOTAL.test(tight(c.text))) bad.push(`${placed(r)}(${c.text.trim()}): 이름만 있고 학번이나 점수가 없습니다.`);
+      } else if (!toHead || hs.every((h) => h.id < 0 && h.exam < 0 && h.num < 0)) hs.forEach((h) => student(r, h));
+      const words = hs.map((h) => tight(cellAt(r, h.name))).filter((x) => !!x);
+      const summed = r.cells.some((x) => SUMMARY.test(tight(x.text)) || TOTAL.test(tight(x.text))) || words.some((x) => SUMMARY.test(x) || TOTAL.test(x));
+      if (!summed) lost = toHead && r.cells.some((x) => digit(x.text)) ? 2 : lost || 1;
     }
   });
   if (!heads) return { rows: [], cols: [], notes, bad: ["머리글 줄(학번, 이름, 점수)을 찾지 못했습니다. 첫 줄에 '학번', '이름'과 점수 이름을 적어 주세요."] };
-  // 시트가 과목이나 학기마다 나뉘어 같은 학생의 같은 이름 칸에 다른 점수가 있으면 시트 이름을 붙여 따로 둔다
+  // 시트가 과목이나 학기마다 나뉘어 같은 학생의 같은 이름 칸에 다른 점수가 있으면 시트 이름을 붙여 따로 둔다.
+  // 몇 명만 다르면 잘못 적힌 것이므로 나누지 않는다
   const apart: { [col: string]: boolean } = Object.create(null);
-  const at: { [col: string]: Map<ICaIn, { text: string; part: string }> } = Object.create(null);
+  const at: { [col: string]: { m: Map<ICaIn, { text: string; part: string }>; both: number; not: number } } = Object.create(null);
+  const alike = (a: string, b: string): boolean => a === b || (number(a) !== undefined && number(a) === number(b));
   texts.forEach((x) => {
-    const m = (at[x.col] = at[x.col] || new Map());
-    const was = m.get(x.row);
-    if (!was) m.set(x.row, x);
-    else if (was.part !== x.part && was.text !== x.text) apart[x.col] = true;
+    const q = (at[x.col] = at[x.col] || { m: new Map(), both: 0, not: 0 });
+    const was = q.m.get(x.row);
+    if (!was) q.m.set(x.row, x);
+    else if (was.part !== x.part) {
+      q.both++;
+      if (!alike(was.text, x.text)) q.not++;
+    }
   });
+  Object.keys(at).forEach((c) => (apart[c] = at[c].not * 2 > at[c].both));
   texts.forEach((x) => apart[x.col] && (x.col = `${x.part} ${x.col}`.trim().slice(0, 40)));
   const raw: { [col: string]: { n: number; all: number } } = Object.create(null);
   texts.forEach((x) => {
     const q = (raw[x.col] = raw[x.col] || { n: 0, all: 0 });
-    q.all++;
     if (number(x.text) !== undefined) q.n++;
+    if (!NONE.test(tight(x.text))) q.all++;
   });
   // 숫자가 대부분인 칸만 점수로 본다
-  Object.keys(raw).forEach((c) => raw[c].n > 0 && raw[c].n >= raw[c].all * 0.7 && cols.push(c));
+  const drop: string[] = [];
+  Object.keys(raw).forEach((c) => (raw[c].n > 0 && raw[c].n >= raw[c].all * 0.7 ? cols.push(c) : raw[c].n > 0 && drop.push(c)));
+  if (drop.length) notes.push(`숫자가 아닌 글이 많아 점수로 보지 않은 칸: ${drop.join(', ')}`);
+  if (maybe.length) notes.push(`요약 줄로 보고 넣지 않은 줄: ${maybe.slice(0, 10).join(', ')}. 학생 이름이면 엑셀에 수험 번호를 적어 다시 넣어 주세요.`);
   let odd = 0;
   let clash = 0;
   texts.forEach((x) => {

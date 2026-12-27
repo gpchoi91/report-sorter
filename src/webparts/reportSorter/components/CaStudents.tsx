@@ -6,9 +6,11 @@ import {
   ICaRange,
   ICaStudent,
   MAX_CLS,
+  RANKS,
   SIDES,
   SIDE_NAME,
   Side,
+  byKey,
   checkRoster,
   classesOf,
   dropStudents,
@@ -17,6 +19,7 @@ import {
   loose,
   looseClasses,
   oldClass,
+  pairsOf,
   pickCol,
   putStudents,
   scoreOf,
@@ -24,6 +27,7 @@ import {
   setRange,
   setScore,
   setSide,
+  shownName,
   sideOf,
   twins
 } from '../services/classAssign';
@@ -47,10 +51,16 @@ const GRADES: { g: 1 | 2 | 3; text: string }[] = [
   { g: 3, text: '새 3학년 (지금 2학년)' }
 ];
 
+/** 학생을 바꿔 넣으면서 사라진 쌍 */
+function brokenOff(a: ICaDraft, b: ICaDraft): string[] {
+  const m = byKey(a);
+  const has = byKey(b);
+  return RANKS.reduce((l: string[], r) => l.concat(pairsOf(a.groups[r]).filter(([x, y]) => (!has[x] || !has[y]) && m[x] && m[y]).map(([x, y]) => `${r}순위 ${shownName(a, m[x])}, ${shownName(a, m[y])}`)), []);
+}
 /** 1. 학생과 성적: 성적 엑셀 하나를 넣고, 몇 반부터 몇 반까지가 일반반이고 과중반인지 고른다 */
 export function CaStudents(p: IProps): React.ReactElement {
   const { draft, change } = p;
-  const [read, setRead] = React.useState<{ file: string; r: ICaRead } | undefined>();
+  const [read, setRead] = React.useState<{ r: ICaRead; gone: string[] } | undefined>();
   const [err, setErr] = React.useState('');
   const [busy, setBusy] = React.useState(false);
   /** 이 화면에서 점수를 적어 넣은 학생(잘못 적었으면 고칠 수 있게 표에 남긴다) */
@@ -87,8 +97,12 @@ export function CaStudents(p: IProps): React.ReactElement {
         if (stop || !live.current || now.current.grade !== grade) return;
         keep = !fresh;
       }
-      if (r.rows.length) change((d) => putStudents(d, r.rows, r.cols, f.name, keep));
-      setRead({ file: f.name, r });
+      let gone: string[] = [];
+      if (r.rows.length) {
+        gone = brokenOff(now.current, putStudents(now.current, r.rows, r.cols, f.name, keep));
+        change((d) => putStudents(d, r.rows, r.cols, f.name, keep));
+      }
+      setRead({ r, gone });
     } catch (e) {
       // 오류 글에 파일 내용이 섞이지 않게, 아는 오류만 그대로 보인다
       if (live.current) setErr(e instanceof CertReadError ? e.message : '엑셀을 읽지 못했습니다. 파일을 다시 저장해 올려 주세요.');
@@ -160,6 +174,17 @@ export function CaStudents(p: IProps): React.ReactElement {
         {read && (
           <div role="status">
             {read.r.rows.length > 0 && <p className={tt.noteOk}>{read.r.rows.length}명을 넣었습니다.</p>}
+            {read.gone.length > 0 && (
+              <div className={tt.noteWarn} role="alert">
+                새 엑셀에 없거나 이름, 학번이 달라진 학생이 있어 떼기와 함께 두기에서 빠진 쌍입니다. 같은 학생이면 다시 넣어 주세요.
+                <ul className={tt.list}>
+                  {read.gone.slice(0, 30).map((x) => (
+                    <li key={x}>{x}</li>
+                  ))}
+                  {read.gone.length > 30 && <li>그 밖에 {read.gone.length - 30}쌍</li>}
+                </ul>
+              </div>
+            )}
             {read.r.notes.map((x) => (
               <p key={x} className={tt.warnText}>
                 {x}
@@ -233,7 +258,7 @@ export function CaStudents(p: IProps): React.ReactElement {
                 </div>
               </div>
               {!scored && <p className={tt.warnText}>점수가 없어 성적은 보지 않고 인원과 떼기, 함께 두기만 맞춥니다.</p>}
-              {scored && (blank.length > 0 || typed.length > 0) && <Blank draft={draft} change={change} l={draft.list.filter((s) => scoreOf(draft, s) === undefined || typed.indexOf(s.k) >= 0)} n={blank.length} done={(k) => setTyped((x) => (x.indexOf(k) >= 0 ? x : x.concat(k)))} />}
+              {scored && (blank.length > 0 || typed.some((x) => x.indexOf(`${draft.col}|`) === 0)) && <Blank key={draft.col} draft={draft} change={change} l={draft.list.filter((s) => scoreOf(draft, s) === undefined || typed.indexOf(`${draft.col}|${s.k}`) >= 0)} n={blank.length} done={(k) => setTyped((x) => x.concat(`${draft.col}|${k}`))} />}
             </div>
             <div className={`${tt.card} ${css.slot}`}>
               <b>📚 선택 과목</b>
@@ -456,8 +481,8 @@ function Blank({ draft, change, l, n, done }: { draft: ICaDraft; change: CaChang
   const [text, setText] = React.useState<{ [k: string]: string }>({});
   const [bad, setBad] = React.useState('');
   const put = (k: string): void => {
-    const t = (text[k] || '').trim();
-    if (!t) return;
+    if (text[k] === undefined) return;
+    const t = text[k].trim();
     if (!setScore(draft, k, t)) {
       setBad(k);
       return;
@@ -490,7 +515,7 @@ function Blank({ draft, change, l, n, done }: { draft: ICaDraft; change: CaChang
                       inputMode="decimal"
                       aria-label={`${s.name} ${draft.col}`}
                       aria-invalid={bad === s.k}
-                      value={text[s.k] || ''}
+                      value={text[s.k] === undefined ? score(scoreOf(draft, s)) : text[s.k]}
                       onChange={(e) => setText({ ...text, [s.k]: e.target.value })}
                       onBlur={() => put(s.k)}
                       onKeyDown={(e) => e.key === 'Enter' && put(s.k)}

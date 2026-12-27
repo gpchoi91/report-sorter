@@ -2,10 +2,10 @@ import * as React from 'react';
 import css from './ClassAssign.module.scss';
 import tt from './TtMake.module.scss';
 import { CaAt, ICaDraft, RANKS, Rank, SIDES, SIDE_NAME, Side, bestPartner, broken, byKey, clashes, classesOf, moveTargets, moved, numbered, rangeText, report, scoreOf, shownName, sideOf, swapped } from '../services/classAssign';
-import { ICaAiFix, ICaMasked, fixPrompt, maskForAi, readFix, sentText } from '../services/caAi';
+import { CaFixKind, ICaAiFix, ICaMasked, fixPrompt, maskForAi, oddNow, readFix, sentText } from '../services/caAi';
 import { planFix, softChange } from '../services/caFix';
 import { ICaAiAll, MaskView, Who, settingUp } from './CaAiFill';
-import { point } from './CaParts';
+import { edge, fine, gapText, point } from './CaParts';
 import { RANK_CSS } from './CaPairs';
 import { AiError, AiPick, Busy } from './TtAi';
 
@@ -124,10 +124,10 @@ export function CaFixStep(p: IFixStep): React.ReactElement {
                   <Head {...(Head === 'button' ? { type: 'button' as const, onClick: () => head(c), title: '이 반에서 바꾸기 좋은 학생 찾기' } : {})}>
                     <b>{c}반</b> {row ? row.n : 0}명
                     <br />
-                    평균 {point(row && row.mean)}
+                    평균 {point(row && row.mean, fine(draft))}
                     <br />
                     <span className={tt.muted}>
-                      최고 {point(row && row.best, 0)}, 최저 {point(row && row.worst, 0)}
+                      최고 {edge(draft, row && row.best)}, 최저 {edge(draft, row && row.worst)}
                     </span>
                     {say && <em>{say}</em>}
                   </Head>
@@ -144,7 +144,7 @@ export function CaFixStep(p: IFixStep): React.ReactElement {
                                 ●
                               </span>
                             )}
-                            <u>{point(scoreOf(draft, m[k]), 0)}</u>
+                            <u>{edge(draft, scoreOf(draft, m[k]))}</u>
                           </button>
                         </li>
                       );
@@ -237,7 +237,7 @@ function Swap(p: { draft: ICaDraft; at: CaAt; a: string; b: { k?: string; c: num
         </tbody>
       </table>
       <p style={{ margin: 0, fontSize: 14 }}>
-        {was.gap[side] !== undefined && `${SIDE_NAME[side]} 평균 차이는 ${point(was.gap[side])}점에서 ${point(now.gap[side])}점이 됩니다. `}
+        {was.gap[side] !== undefined && `${SIDE_NAME[side]} 평균 차이: 지금 ${gapText(draft, was.gap[side])}, 바꾸면 ${gapText(draft, now.gap[side])}. `}
         {!bad.length && '1순위는 그대로 지킵니다.'}
       </p>
       {bad.length > 0 && (
@@ -265,12 +265,19 @@ function Swap(p: { draft: ICaDraft; at: CaAt; a: string; b: { k?: string; c: num
   );
 }
 
+const ASK: { [k in CaFixKind]: (c?: number) => string } = {
+  옮기기: (c) => `${c}반으로 옮기기`,
+  빼기: (c) => (c ? `${c}반이 아닌 반으로` : '다른 반으로'),
+  맞바꾸기: () => '서로 바꾸기',
+  떼기: () => '서로 다른 반으로 떼기',
+  함께: () => '같은 반으로 함께 두기'
+};
 /** 말로 고치기: AI는 부탁을 정리만 하고, 누구와 바꿀지는 자동 계산이 정한다 */
 function Say(p: IFixStep & { at: CaAt; name: (k: string) => string }): React.ReactElement {
   const { draft, ai, at, wish } = p;
   const mask = React.useMemo(() => maskForAi(wish, draft), [wish, draft]);
   const [off, setOff] = React.useState<{ [x: string]: boolean }>({});
-  const [got, setGot] = React.useState<{ fix: ICaAiFix; m: ICaMasked; at: CaAt } | undefined>();
+  const [got, setGot] = React.useState<{ fix: ICaAiFix; m: ICaMasked; at: CaAt; odd: ICaMasked['odd'] } | undefined>();
   const [pick, setPick] = React.useState<{ [n: number]: string }>({});
   const text = sentText(mask, off);
   const some = /학생\d/.test(text);
@@ -287,7 +294,7 @@ function Say(p: IFixStep & { at: CaAt; name: (k: string) => string }): React.Rea
     const r = await ai.ask(fixPrompt(text, draft), (a, by) => readFix(a, mask, by));
     if (!r) return;
     setPick({});
-    setGot({ fix: r, m: mask, at });
+    setGot({ fix: r, m: mask, at, odd: oddNow(mask, off) });
   };
   const close = (): void => {
     setGot(undefined);
@@ -319,7 +326,7 @@ function Say(p: IFixStep & { at: CaAt; name: (k: string) => string }): React.Rea
             <>
               <span className={tt.muted}>AI에 실제로 보내는 글</span>
               <div style={{ marginBottom: 8 }}>
-                <MaskView m={mask} off={off} set={(x, v) => (setOff({ ...off, [x]: v }), setGot(undefined))} />
+                <MaskView busy={!!ai.busy} m={mask} off={off} set={(x, v) => (setOff({ ...off, [x]: v }), setGot(undefined))} />
               </div>
             </>
           )}
@@ -340,6 +347,19 @@ function Say(p: IFixStep & { at: CaAt; name: (k: string) => string }): React.Rea
                   <Who draft={draft} w={w} pick={pick} set={(n, k) => setPick({ ...pick, [n]: k })} />
                 </p>
               ))}
+              {live.fix.asks.length > 0 && (
+                <>
+                  <b>이렇게 알아들었습니다</b>
+                  <ul className={tt.list}>
+                    {live.fix.asks.map((x, i) => (
+                      <li key={i}>
+                        {x.who.map((w) => (w.ks.length === 1 ? p.name(w.ks[0]) : pick[w.n] ? p.name(pick[w.n]) : '고를 학생')).join(', ')}: {ASK[x.kind](x.c)}
+                      </li>
+                    ))}
+                  </ul>
+                  {live.fix.asks.some((x) => x.who.some((w) => live.odd[w.n] || (w.unsure && w.ks.length === 1))) && <p className={tt.warnText}>보내지 않은 말이 있거나 성 없이 적은 이름이 있습니다. 적은 말과 맞는지 봐 주세요.</p>}
+                </>
+              )}
               {plan.steps.length > 0 && (
                 <>
                   <b>이렇게 바꿉니다</b>

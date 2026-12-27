@@ -1,4 +1,4 @@
-import { applyFill, comparePrompt, fillPrompt, fixPrompt, maskForAi, plainAnswer, readFill, readFix, sentText } from './caAi';
+import { applyFill, comparePrompt, fillPrompt, fixPrompt, maskForAi, oddNow, plainAnswer, readFill, readFix, sentText } from './caAi';
 import { ICaDraft, ICaReport, byKey, emptyDraft, putStudents, report, setFrom } from './classAssign';
 import { demoDraft } from './caDemo';
 import { solveAll } from './caSolve';
@@ -80,6 +80,15 @@ describe('AI에 보내기 전에 가리기', () => {
     expect(maskForAi('류미르이랑 류푸름은 자꾸 싸워서 떼어 주세요', draft()).odd).toEqual({});
     expect(maskForAi('류미르이랑 류푸름은 같은 반 곤란. 권솔길이랑 황가람 떼기', draft()).odd).toEqual({ 1: true, 2: true });
     expect(maskForAi('류미르이랑 류푸름은 꼭 떼 달라는데, 권솔길이랑은 같은 반', draft()).odd).toEqual({ 1: true, 2: true, 3: true });
+  });
+  it('까닭 절에 떼기나 반을 가리키는 말이 있었거나 담당자가 더 지웠으면 다시 보게 하고, 반 번호 뒤의 성 없는 이름을 찾는다', () => {
+    expect(sent('류미르이랑 류푸름은 서로 다른 반이어야 하니까 권솔길이랑 같은 반으로 해 주세요')).toContain('서로 다른 반이어야 하니까');
+    expect(maskForAi('류미르이랑 류푸름은 같은 반이면 큰일 나니까 권솔길이랑 같은 반으로 해 주세요', draft()).odd).toEqual({ 1: true, 2: true, 3: true });
+    const m = maskForAi('류미르이랑 류푸름은 같은 반 금지', draft());
+    expect(m.odd).toEqual({});
+    const at = m.lines[0].findIndex((t) => t.t === '금지');
+    expect(oddNow(m, { [`0-${at}`]: true })).toEqual({ 1: true, 2: true });
+    expect(sent('1반 솔길이랑 3반 가람이 떼어 주세요')).toBe('1반 학생1이랑 3반 학생2이 떼어 주세요');
   });
   it('띄어 쓴 성, 두 글자 이름, 이름 뒤의 숫자', () => {
     expect(sent('류미르은 안 지훈이랑 같은 반')).toBe('학생1은 (뺌) 같은 반');

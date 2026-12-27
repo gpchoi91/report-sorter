@@ -442,7 +442,7 @@ export function stops(d: ICaDraft): ICaBad[] {
     const both = overlap(d);
     if (both.length) out.push({ kind: 'range', text: `새 ${both.map((c) => `${c}반`).join(', ')}이 일반반과 과중반에 모두 들어 있습니다.` });
   }
-  dupes(d).forEach(({ a, b }) => out.push({ kind: 'dup', ks: [a.k, b.k], text: a.name === b.name ? `${a.name}(${a.id || a.exam}) 학생이 두 번 들어 있습니다.` : `${a.name}, ${b.name} 학생의 번호가 ${a.id && a.id === b.id ? a.id : a.exam}로 같습니다.` }));
+  dupes(d).forEach(({ a, b }) => out.push({ kind: 'dup', ks: [a.k, b.k], text: a.name === b.name ? `${a.name}(${a.id || a.exam}) 학생이 두 번 들어 있습니다.` : `${a.name}, ${b.name} 학생의 번호가 같습니다(${a.id && a.id === b.id ? a.id : a.exam}).` }));
   if (out.length) return out;
   used.forEach((s) => {
     const k = classesOf(d, s).length;

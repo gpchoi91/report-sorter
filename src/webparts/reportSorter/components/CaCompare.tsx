@@ -3,7 +3,7 @@ import css from './ClassAssign.module.scss';
 import tt from './TtMake.module.scss';
 import { ICaBad, ICaDraft, ICaReport, METHODS, METHOD_NAME, Method, SIDES, Side, byKey, crossTogether, dropPair, rangeText, report, shownName, sideOf } from '../services/classAssign';
 import { comparePrompt, plainAnswer } from '../services/caAi';
-import { CaChange, SideTag, Win, point } from './CaParts';
+import { CaChange, SideTag, Win, edge, fine, gapText, point } from './CaParts';
 import { ICaAiAll, settingUp } from './CaAiFill';
 import { RANK_CSS } from './CaPairs';
 import { AiError, AiPick, Busy } from './TtAi';
@@ -16,11 +16,6 @@ const ABOUT: { [m in Method]: string } = {
 const BANDS = ['상위 20%', '20~40%', '40~60%', '60~80%', '하위 20%'];
 const usedSides = (d: ICaDraft): Side[] => SIDES.filter((s) => sideOf(d, s).length > 0);
 const pairs = (x: { n: number; of: number }): string => (x.of ? `${x.of}쌍 중 ${x.n}쌍` : '없음');
-
-/** 등급이나 석차는 차이가 작아 두 자리까지, 점수는 한 자리까지 보인다 */
-const fine = (d: ICaDraft): number => (d.low ? 2 : 1);
-const gapText = (d: ICaDraft, x: number | undefined): string => (x === undefined ? '점수 없음' : `${point(x, fine(d))}${d.low ? '' : '점'}`);
-const edge = (d: ICaDraft, x: number | undefined): string => (x === undefined ? '-' : d.low ? point(x) : String(Math.round(x)));
 
 export interface ICompare extends ICaAiAll {
   draft: ICaDraft;

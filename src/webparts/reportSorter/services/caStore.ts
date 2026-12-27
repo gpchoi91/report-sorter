@@ -91,6 +91,16 @@ export class CaStore {
       how = 'gone';
     } catch (e) {
       if (isStatus(e, 404)) how = 'gone';
+      // 답만 못 받았고 실은 지워졌을 수 있다. 정말 없으면 새로 써야 명단이 남는다
+      else {
+        const still = await readJsonTagged<unknown>(this.graph, loc, caFileName()).then(
+          (r) => r.value !== undefined,
+          () => undefined
+        );
+        // 있는지조차 모르면 옮기던 파일을 남겨 둔다
+        if (still === undefined) return 'left';
+        if (!still) how = 'gone';
+      }
     }
     if (how === 'gone') {
       this.tag = undefined;

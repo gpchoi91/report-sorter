@@ -2,7 +2,7 @@ import * as React from 'react';
 import css from './ClassAssign.module.scss';
 import tt from './TtMake.module.scss';
 import { ICaDraft, RANKS, RANK_NAME, Rank, byKey, shownName } from '../services/classAssign';
-import { ICaAiFill, ICaMasked, ICaWho, applyFill, fillPrompt, maskForAi, readFill, sentText } from '../services/caAi';
+import { ICaAiFill, ICaMasked, ICaWho, applyFill, fillPrompt, maskForAi, oddNow, readFill, sentText } from '../services/caAi';
 import { IAppConfig, IAppData } from '../services/config';
 import { Graph } from '../services/graph';
 import { CaAsk, CaChange } from './CaParts';
@@ -34,7 +34,7 @@ export function Who(p: { draft: ICaDraft; w: ICaWho; pick: { [n: number]: string
   );
 }
 /** AI에 실제로 가는 글. 낱말을 눌러 더 지울 수 있고, 뺀 말을 되살릴 수는 없다(까닭이나 이름이 나가지 않게) */
-export function MaskView(p: { m: ICaMasked; off: { [at: string]: boolean }; set: (at: string, off: boolean) => void }): React.ReactElement {
+export function MaskView(p: { m: ICaMasked; busy?: boolean; off: { [at: string]: boolean }; set: (at: string, off: boolean) => void }): React.ReactElement {
   return (
     <div className={css.mask}>
       {p.m.lines.map((l, i) => (
@@ -50,7 +50,7 @@ export function MaskView(p: { m: ICaMasked; off: { [at: string]: boolean }; set:
               );
             const off = !!p.off[at];
             return (
-              <button key={at} type="button" aria-pressed={off} title={off ? '다시 보내기' : '눌러서 지우기'} className={off ? css.cut : t.kind === 'stu' ? css.stu : ''} onClick={() => p.set(at, !off)}>
+              <button key={at} type="button" disabled={p.busy} aria-pressed={off} title={off ? '다시 보내기' : '눌러서 지우기'} className={off ? css.cut : t.kind === 'stu' ? css.stu : ''} onClick={() => p.set(at, !off)}>
                 {t.kind === 'stu' ? `학생${t.n}` : t.t}
               </button>
             );
@@ -76,6 +76,7 @@ export function CaAiFill(p: ICaAiAll & { draft: ICaDraft; change: CaChange; wish
   const [rank, setRank] = React.useState<{ [id: string]: Rank }>({});
   const [pick, setPick] = React.useState<{ [n: number]: string }>({});
   const text = sentText(m, off);
+  const unclear = oddNow(m, off);
   const some = /학생\d/.test(text);
   const map = byKey(draft);
   const names = (w: ICaWho): string => w.ks.map((k) => (map[k] ? shownName(draft, map[k]) : '')).join(' 또는 ');
@@ -87,7 +88,7 @@ export function CaAiFill(p: ICaAiAll & { draft: ICaDraft; change: CaChange; wish
     setPick({});
     // 확실하지 않은 것은 체크를 꺼 둔다
     const start: { [id: string]: boolean } = {};
-    r.items.forEach((x) => (start[x.id] = !x.ask && x.who.every((w) => w.ks.length === 1 && !w.unsure && !m.odd[w.n])));
+    r.items.forEach((x) => (start[x.id] = !x.ask && x.who.every((w) => w.ks.length === 1 && !w.unsure && !unclear[w.n])));
     setOn(start);
   };
   /** 체크했는데 누구인지나 순위를 아직 안 고른 것 */
@@ -132,6 +133,7 @@ export function CaAiFill(p: ICaAiAll & { draft: ICaDraft; change: CaChange; wish
               <div>
                 <b>2. AI에 실제로 보내는 글</b> <span className={tt.muted}>눌러서 더 지울 수 있음</span>
                 <MaskView
+                  busy={!!ai.busy}
                   m={m}
                   off={off}
                   set={(at, v) => {
@@ -173,7 +175,7 @@ export function CaAiFill(p: ICaAiAll & { draft: ICaDraft; change: CaChange; wish
                       ))}
                       {x.ask && <span className={tt.warnText}> 떼는 것인지 함께 두는 것인지 정해 주세요.</span>}
                       {!x.ask && odd.length > 0 && <span className={tt.warnText}> 이 학생이 맞는지 봐 주세요.</span>}
-                      {!x.ask && !odd.length && x.who.some((w) => m.odd[w.n]) && <span className={tt.warnText}> 보내지 않은 말이 있는 문장입니다. 적은 글과 맞는지 봐 주세요.</span>}
+                      {!x.ask && !odd.length && x.who.some((w) => unclear[w.n]) && <span className={tt.warnText}> 보내지 않은 말이 있는 문장입니다. 적은 글과 맞는지 봐 주세요.</span>}
                     </span>
                     <select aria-label="순위" value={rank[x.id] || (x.ask ? '' : x.rank)} onChange={(e) => (setRank({ ...rank, [x.id]: Number(e.target.value) as Rank }), setOn({ ...on, [x.id]: true }))}>
                       {x.ask && !rank[x.id] && <option value="">고르기</option>}

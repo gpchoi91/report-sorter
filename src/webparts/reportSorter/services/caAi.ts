@@ -54,7 +54,7 @@ const WORDS = W(`
 되면 되게 되고 되지 되도록이면 되어야 돼 돼야 돼요 됩니다 되는 되는데 안되고 안되게 안되면 안돼 안돼요 안됩니다 않게 않도록 않으면 않아야 않았으면 말아 말아야 말아주세요 말아줘 마세요
 주세요 주시면 주면 줘 줘요 주시기 주십시오 주셨으면 줬으면 좋겠습니다 좋겠어요 좋겠어 좋겠다 좋겠네요 좋아요 좋습니다 좋을 것 거 같아요 같습니다 같아 싶어요 싶습니다 바랍니다 바라요 부탁 부탁해요 부탁드려요 부탁드립니다 부탁합니다 부탁해 원해요 원합니다 예요 이에요 입니다 요 네 외
 금지 금지해 금지해주세요 금지로 불가 불가능 안됨 안됨요 됨 제외 제외해 제외하고 제외해주세요 피해 피해서 피하고 피하게 피하기 피하면 피하도록 피해야 피해주세요 피해줘 따로 따로따로 따로요
-떨어지지 떼지 떼지말고 떼지마세요 붙이지 붙이지말고 붙지 섞이지 만나지 아니면 아니라 아니고 아니게 아니어도 아니어야 아니도록 아닌데 않아도 않고 안되게 안되도록 안되니 안되면
+떨어지지 떼지 떼지말고 떼지마세요 붙이지 붙이지말고 붙지 섞이지 만나지 아니면 아니라 아니고 아니게 아니어도 아니어야 아니도록 아닌데 않아도 않고 안되게 안되도록 안되니 안되면 하니까 하니 되니까 되니 안되니까
 같은반 같은반이 같은반에 같은반은 같은반으로 같은반이면 같은반이어야 다른반 다른반이 다른반에 다른반으로 다른반이면 다른반이어야 합반 옆반 X x
 `);
 const OK: { [w: string]: boolean } = Object.create(null);
@@ -87,7 +87,7 @@ interface IIndex {
 /** 학생 명단에서 한 번만 만든다(글자를 적을 때마다 다시 만들지 않게) */
 const indexes = new WeakMap<ICaStudent[], IIndex>();
 /** 따로 띄어 쓴 성인지(박 하늘) */
-const SURNAME = /(?:^|[^가-힣])(?:[김이박최정강조윤장임한오서신권황안송류유홍전고문양손배백허남심노하곽성차주우구민진지엄채원천방공현함변염여추도소석선설마길연위표명기반왕금옥육인맹제모탁국어은편용예경봉사부가복태목형피두감음빈동온호범좌팽승간상시갈단견당]|남궁|황보|제갈|사공|선우|서문|독고)\s{1,2}$/;
+const SURNAME = /(?:^|[^가-힣\d])(?:[김이박최정강조윤장임한오서신권황안송류유홍전고문양손배백허남심노하곽성차주우구민진지엄채원천방공현함변염여추도소석선설마길연위표명기반왕금옥육인맹제모탁국어은편용예경봉사부가복태목형피두감음빈동온호범좌팽승간상시갈단견당]|남궁|황보|제갈|사공|선우|서문|독고)\s{1,2}$/;
 function indexOf(d: ICaDraft): IIndex {
   const was = indexes.get(d.list);
   if (was) return was;
@@ -212,19 +212,28 @@ export function maskForAi(input: string, d: ICaDraft): ICaMasked {
   return { lines, who, odd };
 }
 /** 떼라는지 붙이라는지를 정하는 말 */
-const WAY = /^(?:떼|떨어|분리|분반|갈라|붙|합반)/;
+const WAY = /^(?:떼|떨어|분리|분반|갈라|붙|합반|따로|같은|다른|함께|한반|묶|반이|반에|반으로)/;
 /** 까닭 말고 다른 말을 뺀 문장의 학생을 적어 둔다 */
-function markOdd(l: ICaToken[], odd: ICaMasked['odd']): void {
+function markOdd(l: ICaToken[], odd: ICaMasked['odd'], off: (i: number) => boolean = () => false): void {
   let part: ICaToken[] = [];
+  let gone = false;
   const close = (): void => {
-    if (part.some((t) => t.kind === 'cut' && !t.why)) part.forEach((t) => t.n && (odd[t.n] = true));
+    if (gone || part.some((t) => t.kind === 'cut' && !t.why)) part.forEach((t) => t.n && (odd[t.n] = true));
     part = [];
+    gone = false;
   };
-  l.forEach((t) => {
+  l.forEach((t, i) => {
     part.push(t);
+    if (t.kind === 'ok' && off(i)) gone = true;
     if (t.kind === 'gap' && /[.!?]/.test(t.t)) close();
   });
   close();
+}
+/** 담당자가 더 지운 말까지 보고, 다시 확인할 학생 */
+export function oddNow(m: ICaMasked, off: { [at: string]: boolean }): ICaMasked['odd'] {
+  const odd = { ...m.odd };
+  m.lines.forEach((l, i) => markOdd(l, odd, (j) => !!off[`${i}-${j}`]));
+  return odd;
 }
 /** 모르는 말이 든 까닭 절은 아는 말까지 함께 뺀다('같이 있으면 너무 떠들어서' 전체) */
 function cutCauses(l: ICaToken[]): ICaToken[] {
@@ -421,7 +430,7 @@ export function comparePrompt(d: ICaDraft, r: { [m in Method]: ICaReport }): str
     const rows = x.rows.map((q) => {
       // 점수 있는 학생이 몇 명뿐이면 평균이 곧 한 학생의 점수라 보내지 않는다
       const many = q.bands.reduce((a, n) => a + n, 0) >= FEW;
-      return `${q.c}반(${SIDE_NAME[q.side]}) 학생 ${q.n}명, ${many && q.mean !== undefined ? `평균 ${q.mean.toFixed(1)}, 상위 20% ${q.bands[0]}명, 하위 20% ${q.bands[4]}명` : '점수 있는 학생이 적어 평균은 알 수 없음'}`;
+      return `${q.c}반(${SIDE_NAME[q.side]}) 학생 ${q.n}명, ${many && q.mean !== undefined ? `평균 ${q.mean.toFixed(d.low ? 2 : 1)}, 상위 20% ${q.bands[0]}명, 하위 20% ${q.bands[4]}명` : '점수 있는 학생이 적어 평균은 알 수 없음'}`;
     });
     return `[${METHOD_NAME[m]}]\n${rows.join('\n')}\n2순위(되도록 떼기) ${x.kept[2].of}쌍 가운데 ${x.kept[2].n}쌍 지킴, 3순위(함께 두기) ${x.kept[3].of}쌍 가운데 ${x.kept[3].n}쌍 지킴`;
   };

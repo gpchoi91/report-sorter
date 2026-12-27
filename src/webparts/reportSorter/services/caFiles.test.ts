@@ -51,6 +51,43 @@ describe('성적 엑셀 읽기', () => {
     const t = readCaSheets([sheet([['', '', '국어', '국어', '수학', '수학'], ['학번', '이름', '원점수', '등급', '원점수', '등급'], [10101, '가온별', 90, 2, 80, 3]])], 1);
     expect(t.cols).toEqual(['국어 원점수', '국어 등급', '수학 원점수', '수학 등급']);
   });
+  it('번호 칸이 있는 표에서 번호 없는 줄은 학생이 아니다. 요약 말이 아니면 넣지 않았다고 알린다', () => {
+    const r = readCaSheets([sheet([['1학년 1반'], ['번호', '성명', '점수'], [1, '가온별', 90], ['담임', '김담임', '(인)'], ['', '만점', 100], ['재적', '26명', ''], ['출력일시', '2026-12-28 10:00', ''], ['', '반 평균', 70]])], 1);
+    expect(r.rows.map((x) => x.id)).toEqual(['10101']);
+    expect(r.bad.join()).toContain('만점');
+    const f = readCaSheets([sheet([['수험번호', '이름', '점수'], ['0101', '가온별', 90], ['응시자 120명', '전체 평균', 70]])], 0);
+    expect(f.rows.length).toBe(1);
+    // 요약 말과 같은 이름이라도 학번이 있으면 학생이다
+    expect(readCaSheets([sheet([['학번', '이름', '점수'], [10101, '최고', 90], [10102, '인원', 80]])], 1).rows.length).toBe(2);
+    expect(readCaSheets([sheet([['이름', '점수'], ['가온별', 90], ['김최고', 80]])], 0).notes.join()).toContain('김최고');
+  });
+  it('여러 칸짜리 제목 줄에서도 반을 읽고, 못 읽으면 모르는 것으로 둔다. 쪽마다 되풀이된 머리글은 같은 반이다', () => {
+    const two = (t: string[], from = 1): (string | undefined)[] =>
+      readCaSheets([sheet([['1반'], ['번호', '성명', '점수'], [1, '가온별', 90], [2, '나래별', 80], t, ['번호', '성명', '점수'], [from, '다온별', 70], [from + 1, '라온별', 60]])], 1).rows.map((x) => x.id);
+    expect(two(['1학년', '2반', '담임', '김담임'])).toEqual(['10101', '10102', '10201', '10202']);
+    expect(two(['2반', '2026-12-28', '담임 김담임'])).toEqual(['10101', '10102', '10201', '10202']);
+    expect(two(['', '2반', '재적 3명'])).toEqual(['10101', '10102', '10201', '10202']);
+    expect(two(['1-2', '', '담임 박'])).toEqual(['10101', '10102', '10201', '10202']);
+    expect(two(['학급', '2'])).toEqual(['10101', '10102', undefined, undefined]);
+    expect(two(['담임', '김담임', '(인)'], 3)).toEqual(['10101', '10102', '10103', '10104']);
+    expect(two(['담임', '김담임', '(인)'], 1)).toEqual(['10101', '10102', undefined, undefined]);
+  });
+  it('나란한 표는 저마다 자기 제목의 반을 쓰고, 합친 학번 아래의 학년·반·번호를 읽는다', () => {
+    const r = readCaSheets([sheet([['1학년 1반', '', '', '', '1학년 2반'], ['번호', '성명', '점수', '', '번호', '성명', '점수'], [1, '가온별', 90, '', 1, '다온별', 70], [2, '나래별', 80, '', 2, '라온별', 60]])], 1);
+    expect(r.rows.map((x) => x.id).sort()).toEqual(['10101', '10102', '10201', '10202']);
+    const h = readCaSheets([sheet([['학번', '학번', '학번', '성명', '국어'], ['학년', '반', '번호', '성명', '원점수'], [1, 3, 2, '가온별', 90]])], 1);
+    expect([h.rows[0].id, h.cols]).toEqual(['10302', ['국어 원점수']]);
+  });
+  it('한 학생만 시트마다 점수가 다르면 칸을 나누지 않고 알리며, 글이 많아 뺀 칸도 알린다', () => {
+    const l = ['가온별', '나래별', '다온별', '라온별'];
+    const one = (x: number): (string | number)[][] => [['학번', '이름', '점수'], ...l.map((n, i) => [10101 + i, n, i ? 80 : x])];
+    const r = readCaSheets([sheet(one(72), '1반'), sheet(one(99), '전체')], 1);
+    expect(r.cols).toEqual(['점수']);
+    expect(r.notes.join()).toContain('두 번 다르게');
+    const t = readCaSheets([sheet([['학번', '이름', '점수', '세특'], [10101, '가온별', 90, '3'], [10102, '나래별', 80, '성실함'], [10103, '다온별', '결시', '우수함']])], 1);
+    expect(t.cols).toEqual(['점수']);
+    expect(t.notes.join()).toContain('세특');
+  });
   it('학년·반·번호로 나뉜 칸, 두 줄 머리글, 반마다 나뉜 시트', () => {
     const r = readCaSheets(
       [
@@ -240,6 +277,21 @@ describe('반 배정 저장', () => {
     down = false;
     if (how === 'again') await s.save(clean);
     expect(f.files[PATH].text).not.toContain('평균');
+    expect(await new CaStore(f.g).load()).toEqual(clean);
+  });
+  it('영구 삭제의 답만 끊겨도 명단이 사라지지 않는다', async () => {
+    const f = fake();
+    const s = new CaStore(f.g);
+    await s.load();
+    await s.save(await full());
+    const clean: ICaFile = { v: 1, now: wipeDraft((await full()).now), saved: [] };
+    const call = f.g.call.bind(f.g) as (...a: unknown[]) => Promise<unknown>;
+    f.g.call = (async (m: string, u: string, ...r: unknown[]) => {
+      const got = await call(m, u, ...r);
+      if (/permanentDelete/.test(u)) throw new GraphError(504, '시간 초과', '');
+      return got;
+    }) as typeof f.g.call;
+    expect(await s.wipe(clean)).toBe('gone');
     expect(await new CaStore(f.g).load()).toEqual(clean);
   });
   it('지우던 도중에 끊겨도 명단이 남아 있다', async () => {
