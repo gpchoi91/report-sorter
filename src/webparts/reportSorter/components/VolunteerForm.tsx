@@ -59,12 +59,13 @@ const certAgain = (fixed: boolean, own?: string): string =>
 /** 채팅은 갔는데 보낸 기록을 못 적은 반 */
 export const unsavedText = (l: string[]): string => `${l.map(clsLabel).join(', ')} 담임 선생님께는 채팅이 갔지만 보낸 기록을 적지 못했습니다. 나중에 ‘알리지 않은 반’으로 보여도 다시 보내지 않으셔도 됩니다.`;
 
-type Mode = 'all' | 'names' | 'cert';
+type Mode = 'all' | 'names' | 'cert' | 'neis';
 const MODES: { key: Mode; title: string; sub: string }[] = [
   { key: 'all', title: '다 정해졌어요', sub: '기간·시간·내용까지 지금 모두 적습니다.' },
   { key: 'names', title: '이름과 학생만 정해졌어요', sub: '나머지는 비워 두고, 나중에 확인서로 채웁니다.' },
   { key: 'cert', title: '활동이 끝나 확인서가 있어요', sub: '확인서를 올려 한 번에 채웁니다.' }
 ];
+const NEIS_MODE: (typeof MODES)[0] = { key: 'neis', title: '나이스에서 받은 엑셀이 있어요', sub: '나이스에 이미 넣은 봉사를 활동과 학생까지 한 번에 채웁니다.' };
 
 interface ICertState {
   files: File[];
@@ -98,6 +99,10 @@ interface IProps {
   vols: IVol[];
   /** 고를 수 있는 학생(없으면 학생 통합 자료). 우리 반 활동은 전입생까지 든 우리 반 명단 */
   people?: IStudent[];
+  /** 우리 반 활동 추가: '나이스에서 받은 엑셀이 있어요'를 고르면 보일 화면 */
+  neis?: React.ReactElement;
+  /** 처음부터 그 화면으로 */
+  neisFirst?: boolean;
   /** 저장·알리기가 시작되고 끝날 때(부른 화면이 다른 단추를 끈다) */
   onBusy?: (on: boolean) => void;
   onDone: (r: IVolDone) => void;
@@ -113,7 +118,7 @@ export function VolunteerForm(p: IProps): React.ReactElement {
   const by = { name: v.me.name, email: v.me.emails[0] || '' };
   const [draft, setDraft] = React.useState<IVol>(() => base || { ...blankVol(by, own), id: newVolId() });
   const [hText, setHText] = React.useState(base && base.hours !== undefined ? String(base.hours) : '');
-  const [mode, setMode] = React.useState<Mode>(p.cert ? 'cert' : 'all');
+  const [mode, setMode] = React.useState<Mode>(p.cert ? 'cert' : p.neis && p.neisFirst ? 'neis' : 'all');
   const [cert, setCert] = React.useState<ICertState | undefined>();
   const [reading, setReading] = React.useState<string | undefined>();
   const [busy, setBusy] = React.useState<string | undefined>();
@@ -349,8 +354,13 @@ export function VolunteerForm(p: IProps): React.ReactElement {
   };
   const image = cert && cert.doc && cert.doc.pages.filter((x) => x.image).length > 0;
   const later = mode === 'names' && !base ? '아직 모름' : '';
-  const showRest = mode !== 'cert' || !!base || !!cert;
-  const showCert = mode === 'cert' || !!p.cert || !!cert;
+  // 엑셀 화면은 제 단추로 따로 저장한다(적던 내용은 그대로 남아 있다)
+  const xl = mode === 'neis' && !!p.neis;
+  // 한 번 열면 다른 것을 골라도 읽어 둔 엑셀이 남는다
+  const [xlSeen, setXlSeen] = React.useState(xl);
+  if (xl && !xlSeen) setXlSeen(true);
+  const showRest = !xl && (mode !== 'cert' || !!base || !!cert);
+  const showCert = !xl && (mode === 'cert' || !!p.cert || !!cert);
 
   return (
     <div className={styles.volForm}>
@@ -358,14 +368,15 @@ export function VolunteerForm(p: IProps): React.ReactElement {
       {!base && (
         <>
           <p className={styles.volAskLine}>지금 어디까지 정해졌나요?</p>
-          <div className={styles.volModes} role="radiogroup" aria-label="지금 어디까지 정해졌나요?">
-            {MODES.map((m) => (
+          <div className={`${styles.volModes} ${p.neis ? styles.volModes4 : ''}`} role="radiogroup" aria-label="지금 어디까지 정해졌나요?">
+            {(p.neis ? MODES.concat([NEIS_MODE]) : MODES).map((m) => (
               <button key={m.key} type="button" role="radio" aria-checked={mode === m.key} className={mode === m.key ? styles.volModeOn : ''} disabled={off} onClick={() => setMode(m.key)}>
                 <b>{m.title}</b>
                 <span className={styles.muted}>{m.sub}</span>
               </button>
             ))}
           </div>
+          {p.neis && xlSeen && <div hidden={!xl}>{p.neis}</div>}
         </>
       )}
 
@@ -376,12 +387,12 @@ export function VolunteerForm(p: IProps): React.ReactElement {
           <p className={styles.muted}>파일은 이 화면 안에서만 읽고 밖으로 보내지 않습니다. 저장하면 원본이 학교 폴더에 보관됩니다.</p>
         </div>
       )}
-      {cert && cert.err && (
+      {showCert && cert && cert.err && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline>
           <b>{fileNames(cert.files)}</b>: {cert.err} 파일은 저장할 때 함께 보관합니다.
         </MessageBar>
       )}
-      {cert && !cert.err && (
+      {showCert && cert && !cert.err && (
         <div className={styles.section}>
           <div className={styles.volHead}>
             <h4 className={styles.volStep}>📄 확인서에서 읽은 내용</h4>

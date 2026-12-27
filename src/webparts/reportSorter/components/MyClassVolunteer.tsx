@@ -41,6 +41,7 @@ import { askFix, canEditVol } from '../services/volunteerStore';
 import { featureLink } from '../services/enrollment';
 import { useVolunteer, IVolCtx } from './useVolunteer';
 import { IVolDone, VolDoneBar, VolunteerForm } from './VolunteerForm';
+import { VolunteerDups, VolunteerNeis } from './VolunteerNeis';
 import { ExternalLink } from './ExternalLink';
 import { copyText, useConfirm } from './Confirm';
 import { askStay, useLeaveGuard } from './useLeaveGuard';
@@ -72,7 +73,9 @@ export function MyClassVolunteer({ ctx }: { ctx: IMyClassCtx }): React.ReactElem
   const [n, setN] = React.useState(0);
   const [way, setWay] = React.useState<'act' | 'student'>('act');
   const [only, setOnly] = React.useState<VolState | undefined>();
-  const [form, setForm] = React.useState<'add' | 'single' | 'register' | undefined>();
+  const [form, setForm] = React.useState<'add' | 'neis' | 'single' | 'register' | undefined>();
+  /** 나이스 엑셀을 넣은 결과 */
+  const [said, setSaid] = React.useState<string | undefined>();
   const [done, setDone] = React.useState<IVolDone | undefined>();
   const [stay, stayEl] = useConfirm();
   /** 펼친 카드에 적던 내용이 있으면 묻고 옮긴다 */
@@ -114,18 +117,38 @@ export function MyClassVolunteer({ ctx }: { ctx: IMyClassCtx }): React.ReactElem
   const count = (s: VolState): number => views.filter((x) => x.state === s).length + (s === 'todo' ? orphans.length : 0);
   const p: IPart = { v, cls, roster, vols, views, cv, setCv, people, keep, cut };
 
-  if (form === 'add')
+  if (form === 'add' || form === 'neis')
     return (
       <>
         <div className={styles.volHead}>
           <h3 className={styles.h3}>🤝 우리 반 활동 추가</h3>
           <span className={styles.muted}>{clsLabel(cls)} · 우리 반만 한 봉사활동</span>
         </div>
+        {stayEl}
         <VolunteerForm
           v={v}
           own={cls}
           people={people}
           vols={cv.acts.concat(school.filter((x) => v.me.emails.indexOf(x.by.email) >= 0))}
+          neisFirst={form === 'neis'}
+          neis={
+            <VolunteerNeis
+              v={v}
+              cls={cls}
+              roster={roster}
+              school={school}
+              cv={cv}
+              onCancel={go(() => setForm(undefined))}
+              onDone={(r) => {
+                setSchool(r.school);
+                setCv(r.cv);
+                setSaid(r.text);
+                setForm(undefined);
+                setWay('act');
+                setOnly(undefined);
+              }}
+            />
+          }
           onCancel={() => setForm(undefined)}
           onDone={(r) => {
             setDone(r);
@@ -162,13 +185,19 @@ export function MyClassVolunteer({ ctx }: { ctx: IMyClassCtx }): React.ReactElem
       </div>
       {stayEl}
       {done && <VolDoneBar r={done} onClose={() => setDone(undefined)} />}
+      {said && (
+        <MessageBar messageBarType={MessageBarType.success} isMultiline onDismiss={() => setSaid(undefined)}>
+          {said}
+        </MessageBar>
+      )}
+      <VolunteerDups v={v} cls={cls} roster={roster} vols={vols} cv={cv} onChange={setCv} />
       {way === 'act' ? (
         <>
           <div className={styles.volHead}>
-            <button type="button" className={styles.volGo} onClick={go(() => { setDone(undefined); setForm('add'); })}>
+            <button type="button" className={styles.volGo} onClick={go(() => { setDone(undefined); setSaid(undefined); setForm('add'); })}>
               ＋ 우리 반 활동 추가
             </button>
-            <span className={styles.muted}>우리 반만 하는 봉사활동을 담임 선생님이 직접 올립니다.</span>
+            <span className={styles.muted}>우리 반만 하는 봉사활동을 담임 선생님이 직접 올립니다. 나이스에서 받은 엑셀로 한 번에 채울 수도 있습니다.</span>
           </div>
           <Acts p={p} only={only} orphans={orphans} onDone={setDone} />
         </>
@@ -197,7 +226,7 @@ export function MyClassVolunteer({ ctx }: { ctx: IMyClassCtx }): React.ReactElem
           }}
         />
       )}
-      {form === 'register' && <RegisterSheet p={p} ctx={ctx} teacher={shortName(ctx.hr.teacherName)} onClose={() => setForm(undefined)} onSingle={() => setForm('single')} />}
+      {form === 'register' && <RegisterSheet p={p} ctx={ctx} teacher={shortName(ctx.hr.teacherName)} onClose={() => setForm(undefined)} onSingle={() => setForm('single')} onNeis={go(() => { setDone(undefined); setSaid(undefined); setForm('neis'); })} />}
     </>
   );
 }
@@ -347,7 +376,7 @@ function ActCard({ c, p, open, busy, onOpen, change, onDone, size }: { c: IClass
           )}
           {c.state === 'done' && (
             <>
-              <span className={c.empty ? styles.volTag : styles.volTagOk}>{c.empty ? '우리 반에 남은 학생 없음' : `✅ ${dayOf(c.putAt)}에 넣음`}</span>
+              <span className={c.empty ? styles.volTag : styles.volTagOk}>{c.empty ? '우리 반에 남은 학생 없음' : c.xl ? '✅ 나이스 엑셀로 확인' : `✅ ${dayOf(c.putAt)}에 넣음`}</span>
               <button type="button" className={styles.linkBtn} aria-expanded={open} onClick={onOpen}>
                 {open ? '접기' : '자세히'}
               </button>
@@ -502,7 +531,7 @@ function Neis({ c, p, busy, change }: { c: IClassVolView; p: IPart; busy: boolea
       {!g && c.put > 0 && (
         <>
           <p className={styles.muted}>
-            {c.put}명 모두 나이스에 넣었다고 표시했습니다({dayOf(c.putAt)}).{' '}
+            {c.put}명 모두 {c.xl ? '나이스 엑셀에 있는 것을 확인했습니다' : '나이스에 넣었다고 표시했습니다'}({dayOf(c.putAt)}).{' '}
             <button type="button" className={styles.linkBtn} disabled={busy} onClick={() => change((put) => unmarkPut(put, vol.id, c.students.map((s) => s.id).filter((id) => !c.changed.some((x) => x.s.id === id))), '봉사활동 넣음 표시 되돌림', c.put, vol.name)}>
               표시 되돌리기
             </button>
@@ -829,7 +858,7 @@ const REG_FORMS: { key: RegForm; name: string; note: string }[] = [
 ];
 
 /** 봉사활동 관리대장(한글 파일) 받기: 양식 두 가지 가운데 고른다 */
-function RegisterSheet({ p, ctx, teacher, onClose, onSingle }: { p: IPart; ctx: IMyClassCtx; teacher: string; onClose: () => void; onSingle: () => void }): React.ReactElement {
+function RegisterSheet({ p, ctx, teacher, onClose, onSingle, onNeis }: { p: IPart; ctx: IMyClassCtx; teacher: string; onClose: () => void; onSingle: () => void; onNeis: () => void }): React.ReactElement {
   const { v, cls, roster, vols } = p;
   const r = React.useMemo(() => registerStudents(vols, cls, roster), [vols, cls, roster]);
   const has = r.students.filter((s) => s.acts.length);
@@ -955,7 +984,10 @@ function RegisterSheet({ p, ctx, teacher, onClose, onSingle }: { p: IPart; ctx: 
       <div className={styles.volNote}>
         <b>나이스에만 넣은 봉사는 들어 있지 않습니다</b>
         <br />
-        빠진 것이 있으면 먼저 적어 주세요.{' '}
+        빠진 것이 있으면 나이스에서 받은 엑셀로 한 번에 채우거나, 한 명씩 적어 주세요.{' '}
+        <button type="button" className={styles.linkBtn} disabled={busy} onClick={onNeis}>
+          📊 나이스 엑셀로 채우기
+        </button>{' '}
         <button type="button" className={styles.linkBtn} disabled={busy} onClick={onSingle}>
           ＋ 학생 한 명 봉사 적기
         </button>

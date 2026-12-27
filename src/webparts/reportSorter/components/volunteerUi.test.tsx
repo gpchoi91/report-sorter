@@ -22,6 +22,8 @@ import { VolunteerBox, staleVols } from './VolunteerBox';
 import { MyClassVolunteer } from './MyClassVolunteer';
 import { setAppEnv } from '../services/env';
 import { saveSeal } from '../services/sealStore';
+import { loadExcelJS } from '../services/excelSplit';
+import { NeisSample, neisSheet } from '../services/volunteerNeis.testkit';
 import type { IMyClassCtx } from './MyClassView';
 
 const g0 = globalThis as unknown as { TextEncoder?: unknown; TextDecoder?: unknown; IS_REACT_ACT_ENVIRONMENT?: boolean };
@@ -672,6 +674,109 @@ describe('우리 반 › 봉사활동', () => {
     await until(() => g.chats.length === 1, '보냄');
     expect(g.chats[0].to).toBe('me@school.kr');
     expect(g.chats[0].html).toContain('&lt;다릅니다&gt;');
+  });
+});
+
+describe('우리 반 활동 추가 › 나이스에서 받은 엑셀', () => {
+  const OWN = CLS('1-1');
+  const xlsx = async (rows: NeisSample[], o: Parameters<typeof neisSheet>[1] = {}): Promise<File> => {
+    const wb = new (await loadExcelJS()).Workbook();
+    const ws = wb.addWorksheet('sheet1');
+    neisSheet(rows, { cls: '1-1', year: Y, from: `${Y}.03.01.`, to: `${Y + 1}.02.28.`, ...o }).forEach((r, i) => r.forEach((c, k) => c && (ws.getCell(i + 1, k + 1).value = /^\d+$/.test(c) ? Number(c) : c)));
+    const data = (await wb.xlsx.writeBuffer()) as unknown as ArrayBuffer;
+    return { name: '봉사활동.xlsx', lastModified: 1, arrayBuffer: async () => data } as unknown as File;
+  };
+  const put = async (f: File): Promise<void> => {
+    const input = all('input[type=file]')[0] as HTMLInputElement;
+    Object.defineProperty(input, 'files', { value: [f], configurable: true });
+    await act(async () => {
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await until(() => text().indexOf('엑셀에서 읽은 봉사활동') >= 0 || text().indexOf('것입니다.') >= 0, '엑셀 읽기');
+  };
+  const open = async (g: FakeGraph): Promise<void> => {
+    await show(<MyClassVolunteer ctx={ctxOf(g)} />);
+    await until(() => text().indexOf('우리 반 활동 추가') >= 0, '봉사활동');
+    await click('우리 반 활동 추가');
+    await click('나이스에서 받은 엑셀이 있어요');
+  };
+  const ROWS: NeisSample[] = [
+    [1, '한가온', `${Y}.09.08.(화)`, '', '', '헌혈', '(학교)새솔혈액원', 4],
+    [2, '한나래', `${Y}.09.08.(화)`, '', '', '헌혈', '(학교)새솔혈액원', 4],
+    [3, '한다솜', `${Y}.05.02.`, `${Y}.05.03.`, '', '교내 환경 보호', '(학교)새솔고등학교', 4]
+  ];
+
+  it('넣기 → 확인 → 저장: 활동으로 묶이고 나이스에 넣음으로, 채팅은 가지 않는다. 다시 넣으면 새로 넣을 것이 없다', async () => {
+    const g = new FakeGraph();
+    await open(g);
+    expect(text()).toContain('나이스 › 학급담임 › 학생생활 › 창의적체험활동 › 봉사활동실적관리 › 출력');
+    // 엑셀 화면에서는 직접 적는 칸이 보이지 않는다
+    expect(text()).not.toContain('저장만');
+    await put(await xlsx(ROWS));
+    expect(text()).toContain('1번 한가온, 2번 한나래');
+    await click('활동 2개 넣기');
+    await until(() => text().indexOf('새 활동 2개를 넣었습니다') >= 0, '저장');
+    expect(text()).toContain('나이스 엑셀로 확인');
+    const f = g.json(OWN);
+    expect(f.acts.map((a: IVol) => [a.name, a.students.length])).toEqual([['교내 환경 보호', 1], ['헌혈', 2]]);
+    expect(g.chats).toEqual([]);
+    await until(() => Object.keys(g.files).some((p) => /봉사활동 기록\.xlsx$/.test(p)), '반 엑셀');
+    await click('우리 반 활동 추가');
+    await click('나이스에서 받은 엑셀이 있어요');
+    await put(await xlsx(ROWS));
+    expect(text()).toContain('새로 넣을 것이 없습니다');
+    expect(btn('저장하기').disabled).toBe(true);
+  });
+
+  it('담당 선생님이 올린 같은 날짜 봉사가 있으면 나란히 보여 주고, 고를 때까지 저장할 수 없다', async () => {
+    const g = new FakeGraph();
+    g.seed(SCHOOL, { vols: [vol({ fixedAt: 'x', what: '꽃밭 가꾸기', students: [{ id: '10103', name: '한다솜' }] })] });
+    await open(g);
+    await put(await xlsx(ROWS));
+    expect(text()).toContain('두 번 들어가는 것이 아닌지 확인해 주세요');
+    expect(text()).toContain('3번 한다솜 학생은 같은 날짜의 봉사가 이미 적혀 있습니다');
+    expect(btn('활동 1개 넣기').disabled).toBe(true);
+    await click('같은 봉사예요');
+    await click('활동 1개 넣기');
+    await until(() => text().indexOf('새 활동 1개를 넣었습니다') >= 0, '저장');
+    const f = g.json(OWN);
+    expect(f.acts.map((a: IVol) => a.name)).toEqual(['헌혈']);
+    expect(Object.keys(f.put.v1)).toEqual(['10103']);
+    expect(text()).not.toContain('두 번 적힌 것 같습니다');
+  });
+
+  it('다른 반 엑셀이면 까닭을 말하고 아무것도 저장하지 않는다. 저장이 실패하면 읽은 내용이 남는다', async () => {
+    const g = new FakeGraph();
+    await open(g);
+    await put(await xlsx(ROWS, { cls: '1-2' }));
+    await until(() => text().indexOf('1학년 2반 것입니다') >= 0, '다른 반');
+    await put(await xlsx(ROWS));
+    await until(() => text().indexOf('엑셀에서 읽은 봉사활동') >= 0, '읽기');
+    g.fail('failWrite', '1-1.json');
+    await click('활동 2개 넣기');
+    await until(() => text().indexOf('저장하지 못했습니다') >= 0, '실패');
+    expect(text()).toContain('1번 한가온, 2번 한나래');
+    g.fail('failWrite', '');
+    await click('활동 2개 넣기');
+    await until(() => text().indexOf('새 활동 2개를 넣었습니다') >= 0, '다시 저장');
+    expect(g.json(OWN).acts).toHaveLength(2);
+  });
+
+  it('엑셀로 넣은 뒤 담당 선생님이 같은 봉사를 확정하면 알려 주고, 하나로 합친다', async () => {
+    const g = new FakeGraph();
+    await open(g);
+    await put(await xlsx(ROWS));
+    await click('활동 2개 넣기');
+    await until(() => text().indexOf('새 활동 2개를 넣었습니다') >= 0, '저장');
+    g.seed(SCHOOL, { vols: [vol({ name: '사랑의 헌혈', fixedAt: 'x', from: `${Y}-09-08`, to: `${Y}-09-08`, what: '헌혈 참여', students: [{ id: '10101', name: '한가온' }, { id: '10102', name: '한나래' }] })] });
+    await show(<div />);
+    await show(<MyClassVolunteer ctx={ctxOf(g)} />);
+    await until(() => text().indexOf('같은 봉사가 두 번 적힌 것 같습니다') >= 0, '겹침 안내');
+    await click('하나로 합치기');
+    await until(() => text().indexOf('두 번 적힌 것 같습니다') < 0, '합침');
+    const f = g.json(OWN);
+    expect(f.acts.map((a: IVol) => a.name)).toEqual(['교내 환경 보호']);
+    expect(Object.keys(f.put.v1).sort()).toEqual(['10101', '10102']);
   });
 });
 

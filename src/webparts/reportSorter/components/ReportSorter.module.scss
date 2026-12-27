@@ -2805,6 +2805,12 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
   }
   button.volModeOn { border-color: var(--rs-accent); box-shadow: 0 0 0 1px var(--rs-accent); background: var(--rs-accent-soft); }
 }
+/* 고를 것이 넷(우리 반 활동 추가: 나이스 엑셀까지) */
+.volModes.volModes4 {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  @media (max-width: 1100px) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  @media (max-width: 760px) { grid-template-columns: minmax(0, 1fr); }
+}
 .volStep {
   display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 10px; font-size: 15px;
   > span {
@@ -2942,6 +2948,20 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
   .volNarrow { max-width: none; }
   .volBtns { justify-content: flex-start; width: 100%; }
 }
+/* 나이스 엑셀: 두 번 들어가는지 묻는 칸, 나란히 견주기, 새로 넣을 활동 표(칸 폭은 고정하고 옆으로 민다) */
+.volAskBox { border: 1px solid var(--rs-warn); border-radius: 12px; background: var(--rs-warn-soft); padding: 12px 14px; margin: 10px 0 14px; .volChange { background: var(--rs-card); word-break: keep-all; overflow-wrap: anywhere; } .volChange:last-child { margin-bottom: 0; } }
+.volCompare { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-bottom: 10px; }
+.volSide { border: 1px solid var(--rs-line); border-radius: 10px; background: var(--rs-sub); padding: 8px 12px; font-size: 14px; line-height: 1.7; min-width: 0; }
+.volSideHead { font-weight: 700; }
+.table.volNeisTable {
+  table-layout: fixed; width: 100%; min-width: 900px;
+  th, td { word-break: keep-all; overflow-wrap: anywhere; vertical-align: top; }
+  th:nth-child(1) { width: 48px; } th:nth-child(2) { width: 26%; } th:nth-child(3) { width: 128px; } th:nth-child(4) { width: 84px; } th:nth-child(5) { width: 20%; }
+  input { width: 18px; height: 18px; margin: 0; accent-color: var(--rs-accent); }
+}
+.volSkip td:not(:first-child) { opacity: .5; }
+.volSame { margin: 0 0 8px; padding-left: 20px; line-height: 1.7; font-size: 14px; word-break: keep-all; overflow-wrap: anywhere; }
+@media (max-width: 600px) { .volCompare { grid-template-columns: minmax(0, 1fr); } }
 /* 휴대폰: 16px 글씨로 칸을 누를 때 화면이 커지지 않게 */
 @media (max-width: 600px) {
   .volField input, .volField select, .volField textarea, .volHour { font-size: 16px; }

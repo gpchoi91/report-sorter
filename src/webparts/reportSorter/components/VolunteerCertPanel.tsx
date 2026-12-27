@@ -5,8 +5,8 @@ import { IStudent, toStudentId } from '../services/classify';
 import { CERT_ACCEPT, CertPicks, ICertMatch, undecided } from '../services/volunteerCert';
 import { AppComboBox } from './Combo';
 
-/** 확인서 올리는 칸(끌어 놓기·고르기) */
-export function CertDrop({ busy, disabled, onFiles }: { busy?: string; disabled?: boolean; onFiles: (f: File[]) => void }): React.ReactElement {
+/** 파일 올리는 칸(끌어 놓기·고르기). 글을 주지 않으면 확인서 */
+export function CertDrop({ busy, disabled, onFiles, accept, icon, title, hint }: { busy?: string; disabled?: boolean; onFiles: (f: File[]) => void; accept?: string; icon?: string; title?: string; hint?: string }): React.ReactElement {
   const ref = React.useRef<HTMLInputElement>(null);
   const [over, setOver] = React.useState(false);
   const off = disabled || !!busy;
@@ -39,18 +39,18 @@ export function CertDrop({ busy, disabled, onFiles }: { busy?: string; disabled?
           <Spinner size={SpinnerSize.medium} label={busy} />
         ) : (
           <>
-            <div className={styles.dropIcon}>📄</div>
+            <div className={styles.dropIcon}>{icon || '📄'}</div>
             <div>
-              <b>봉사활동 확인서를 여기로 끌어 놓으세요</b>
+              <b>{title || '봉사활동 확인서를 여기로 끌어 놓으세요'}</b>
             </div>
-            <div className={styles.muted}>또는 눌러서 고르기 · hwp, hwpx, PDF(스캔도 됨), 사진 · 확인서 하나가 여러 장이면 함께 골라 주세요</div>
+            <div className={styles.muted}>{hint || '또는 눌러서 고르기 · hwp, hwpx, PDF(스캔도 됨), 사진 · 확인서 하나가 여러 장이면 함께 골라 주세요'}</div>
           </>
         )}
       </div>
       <input
         ref={ref}
         type="file"
-        accept={CERT_ACCEPT}
+        accept={accept || CERT_ACCEPT}
         multiple
         style={{ display: 'none' }}
         onChange={(e) => {
