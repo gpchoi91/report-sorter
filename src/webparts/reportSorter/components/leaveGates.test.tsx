@@ -289,6 +289,7 @@ const NO_GATE: { [part: string]: string } = {
   'TrainingManage.DeptMatrix': READS,
   'TtFix.TtFix': READS,
   'TtHours.TtHours': READS,
+  'useTtAi.useTtAi': '이 값을 쓰는 TtMakeView가 dirty(읽는 중 포함)로 문을 검',
   'AdminMyClass.AdminMyClass': CHILD,
   'M365Create.NewUserTab': CHILD,
   'M365GroupDelete.GroupMakeDeleteTab': CHILD,

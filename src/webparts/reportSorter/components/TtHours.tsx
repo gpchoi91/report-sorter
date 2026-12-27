@@ -150,7 +150,7 @@ export function TtHours(props: IProps): React.ReactElement {
     }
   };
   const fill = async (): Promise<void> => {
-    if (draft.jobs.length && !(await props.ask('지금 적힌 시수와 짠 시간표를 지우고, 지금 쓰는 시간표에서 다시 채울까요?\n못 하는 시간, 지킬 것(함께 쓰는 곳), 점심은 그대로 둡니다. 정해진 수업과 교시 수, 반 수는 지금 시간표대로 바뀝니다.', '다시 채우기'))) return;
+    if (draft.jobs.length && !(await props.ask('지금 적힌 시수와 짠 시간표를 지우고, 지금 쓰는 시간표에서 다시 채울까요?\n못 하는 시간, 과목이 피할 시간, 지킬 것(함께 쓰는 곳), 점심은 그대로 둡니다. 정해진 수업과 교시 수, 반 수는 지금 시간표대로 바뀝니다.', '다시 채우기'))) return;
     await run('지금 시간표에서 채우기', async () => {
       const s = await loadSchedule(props.graph, props.config, props.data);
       const r = draftFromSchedule(s, draft);

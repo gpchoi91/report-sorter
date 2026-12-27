@@ -19,12 +19,13 @@ let root: Root;
 let box: HTMLElement;
 let now: ITtDraft;
 const ask = jest.fn();
+const data = { me: { id: 'u', mail: 't@x.kr', userPrincipalName: 't@x.kr' }, settings: {}, students: [], homerooms: [] } as unknown as IAppData;
 const base = (): ITtDraft => ({ ...emptyDraft(), jobs: [{ id: 'a', t: '나노을', sub: '국어', g: 1, cls: [9, 10], blk: [], h: 3 }], no: { 나노을: ['0-1'] } });
 function Host(p: { screen: 'hours' | 'rules' }): React.ReactElement {
   const [d, setD] = React.useState(now);
   now = d;
-  const ai = useTtAi({ draft: d, graph: {} as Graph, config: DEFAULT_CONFIG, data: {} as IAppData });
-  return p.screen === 'rules' ? <TtRules draft={d} change={setD} ask={ask} /> : <TtHours draft={d} change={setD} ask={ask} tell={() => undefined} graph={{} as Graph} config={DEFAULT_CONFIG} data={{} as IAppData} ai={ai} applyAi={() => undefined} />;
+  const ai = useTtAi({ draft: d, graph: {} as Graph, config: DEFAULT_CONFIG, data });
+  return p.screen === 'rules' ? <TtRules draft={d} change={setD} ask={ask} /> : <TtHours draft={d} change={setD} ask={ask} tell={() => undefined} graph={{} as Graph} config={DEFAULT_CONFIG} data={data} ai={ai} applyAi={() => undefined} />;
 }
 const show = (screen: 'hours' | 'rules'): void => {
   now = base();

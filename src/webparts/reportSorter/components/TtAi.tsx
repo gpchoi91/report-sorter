@@ -4,6 +4,7 @@ import css from './TtMake.module.scss';
 import { audit } from '../services/audit';
 import { IAppConfig, IAppData, effectiveAdmins } from '../services/config';
 import { Graph } from '../services/graph';
+import { CHAT_CUT_MSG, failName, mayHaveArrived } from '../services/limits';
 import { textHtml } from '../services/myClass';
 import { IAiAsk, IAiCond } from '../services/ttAi';
 import { TT_ACCEPT } from '../services/ttRead';
@@ -11,6 +12,7 @@ import { JobChip } from './TtParts';
 import { ITtAi } from './useTtAi';
 import { DetailFold } from './ViewBoundary';
 import { dialogFooterStyles } from './dialogStyles';
+import { useLeaveGuard } from './useLeaveGuard';
 
 const EXAMPLES: { t: string; add: string }[] = [
   { t: '못 하는 시간', add: '○○○ 선생님은 화요일 오후에 수업을 빼 줘.' },
@@ -32,22 +34,26 @@ function AskAdmin(p: IWho & { denied: boolean; done: (text: string) => void }): 
   const [text, setText] = React.useState<string | undefined>();
   const [busy, setBusy] = React.useState(false);
   const [err, setErr] = React.useState('');
+  useLeaveGuard(busy, 'ttAsk');
   if (!to.length) return null;
   const names = to.map((x) => x.name).join(', ');
   const send = async (): Promise<void> => {
     setBusy(true);
     setErr('');
     const lost: string[] = [];
+    // 응답이 끊기면 이미 갔을 수 있어, 못 보냈다고 하지 않는다
+    let cut = false;
     for (const a of to)
       try {
         const u = await p.graph.call<{ id: string }>('GET', `/users/${encodeURIComponent(a.email!.trim())}?$select=id`);
         await p.graph.sendOneOnOne(p.data.me.id, u.id, textHtml(text || ''));
-      } catch {
-        lost.push(a.name);
+      } catch (e) {
+        lost.push(failName(a.name, e));
+        cut = cut || mayHaveArrived(e);
       }
     setBusy(false);
     if (lost.length === to.length) {
-      setErr('보내지 못했습니다. 잠시 뒤 다시 누르거나 관리자에게 직접 말씀해 주세요.');
+      setErr(cut ? CHAT_CUT_MSG : '보내지 못했습니다. 잠시 뒤 다시 누르거나 관리자에게 직접 말씀해 주세요.');
       return;
     }
     audit('ttMake', '코파일럿 라이선스 요청', to.length - lost.length);

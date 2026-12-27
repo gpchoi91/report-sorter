@@ -1056,7 +1056,7 @@ export function shrinkLoss(d: ITtDraft, next: ITtDraft): string | undefined {
   const fixed = d.fixed.filter((f) => next.fixed.indexOf(f) < 0).map((f) => `'${f.name}'`);
   const slots = (l: ITtDraft['avoid']): number => (l || []).reduce((k, v) => k + v.slots.length, 0);
   const avoid = slots(d.avoid) > slots(next.avoid);
-  const l = [jobs ? `그 반에 적은 수업 ${jobs}개` : '', no ? `선생님 ${no}명의 못 하는 시간` : '', avoid ? '과목이 피하는 시간' : '', fixed.length ? `정해진 수업 ${fixed.join(', ')}` : ''].filter((x) => !!x);
+  const l = [jobs ? `그 반에 적은 수업 ${jobs}개` : '', no ? `선생님 ${no}명의 못 하는 시간` : '', avoid ? '과목이 피할 시간' : '', fixed.length ? `정해진 수업 ${fixed.join(', ')}` : ''].filter((x) => !!x);
   return l.length ? l.join(', ') : undefined;
 }
 
