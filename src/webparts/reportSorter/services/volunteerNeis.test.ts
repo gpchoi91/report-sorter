@@ -538,3 +538,56 @@ describe('2회차 점검에서 고친 것', () => {
     expect(dupPairs([S], cv, roster)).toEqual([]);
   });
 });
+
+describe('3회차 점검에서 고친 것', () => {
+  const st = (n1: number): IVol['students'][0] => ({ id: `1040${n1}`, name: NAMES[n1 - 1] });
+  const line = (who: number, name: string, from: string, to: string, what: string, h: number, place: string = SCHOOL): NeisSample => [who, name, from, to, '', what, place, h];
+
+  it('한 물음에 답해도 다른 학생의 정하지 않은 물음은 그대로 남는다', () => {
+    const S = vol({ id: 's1', name: '교내 환경 정화', what: '교내 환경 정화', from: '2026-09-08', to: '2026-09-09', hours: 6, students: [st(1), st(2)] });
+    const b = bookOf([line(1, '한가온', '2026.09.08.', '', '교내 환경 정화', 3), line(2, '한나래', '2026.09.08.', '', '교내 환경 정화', 3), line(0, '', '2026.09.08.', '2026.09.09.', '환경 정화 봉사', 6)]);
+    const first = planNeis(b.rows, [S], empty());
+    expect(first.asks.map((a) => a.list.map((x) => x.s.id))).toEqual([['10401'], ['10402']]);
+    const next = planNeis(b.rows, [S], empty(), { [first.asks[0].key]: 'same' });
+    expect(next.left).toBe(1);
+    const { cv } = run(b.rows, [S], empty(), 'same');
+    expect(sum('10402', [S], cv)).toBe(9);
+  });
+
+  it('담당이 이름만 적어 둔 활동을 나이스와 똑같이 채워 확정하면 고치라고 하지 않는다(개인 봉사 포함)', () => {
+    const S = vol({ id: 's1', name: '사랑의 헌혈', from: '', to: '', hours: undefined, what: '', fixedAt: undefined, students: [st(1)] });
+    const { cv } = run(bookOf([line(1, '한가온', '2026.09.08.', '', '사랑의 헌혈 참여', 4, '(개인)새솔적십자')]).rows, [S], empty(), 'same');
+    const done = { ...S, kind: '개인' as const, from: '2026-09-08', to: '2026-09-08', hours: 4, place: '(개인)새솔적십자', what: '사랑의 헌혈 참여', fixedAt: NOW };
+    expect(classView(done, '1-4', roster, cv.put).state).toBe('done');
+  });
+
+  it('둘 다 엑셀로 표시된 것을 합치면 나중 엑셀의 시간을 따른다', () => {
+    const S = vol({ id: 's1', name: '헌혈', what: '헌혈', from: '2026-09-08', to: '2026-09-08', hours: 4, students: [st(1)] });
+    const O = vol({ id: 'o1', own: '1-4', name: '적십자', what: '적십자 봉사', from: '2026-09-08', to: '2026-09-08', hours: 3, students: [st(1)] });
+    const m = (v: IVol, at: string, x: string): IClassVol['put'][string] => ({ '10401': { at, v: v.name, n: '한가온', sig: sigOf(v, v.students[0]), x } });
+    const cv = empty({ acts: [O], put: { s1: m(S, '2026-10-01T00:00:00.000Z', 'x1'), o1: m(O, NOW, 'x2') } });
+    const out = mergeDup(cv, dupPairs([S], cv, roster)[0], '담일', NOW);
+    expect(classView(S, '1-4', roster, out.put).changed[0].diff).toEqual([{ label: '시간', old: '3시간', now: '4시간' }]);
+  });
+
+  it('엑셀의 서로 다른 두 줄이 날짜 없는 담당 활동과 우리 반 활동에 맞춰지면, 담당이 확정해도 겹침으로 묻지 않는다', () => {
+    const S = vol({ id: 's1', name: '교실 청소', from: '', to: '', hours: undefined, what: '', fixedAt: undefined, students: [st(1)] });
+    const O = vol({ id: 'o1', own: '1-4', name: '교실 청소 당번', what: '교실 청소 당번', from: '2026-09-01', to: '2026-09-30', hours: 5, students: [st(1)] });
+    const b = bookOf([line(1, '한가온', '2026.09.01.', '2026.09.30.', '교실 청소 당번', 5), line(0, '', '2026.09.08.', '', '교실 청소', 2)]);
+    const { cv } = run(b.rows, [S], empty({ acts: [O] }), 'same');
+    const done = { ...S, from: '2026-09-08', to: '2026-09-08', hours: 2, what: '교실 청소', fixedAt: NOW };
+    expect(dupPairs([done], cv, roster)).toEqual([]);
+    expect(run(b.rows, [S], cv).cv).toEqual(cv);
+  });
+
+  it("학교/개인 구분이 다른데 '같은 봉사'면: 우리 반 활동은 나이스대로 바꾸고, 담당 활동은 다르다고 알린다", () => {
+    const O = vol({ id: 'o1', own: '1-4', name: '헌혈', what: '헌혈', from: '2026-09-08', to: '2026-09-08', hours: 4, students: [st(1)] });
+    const b = bookOf([line(1, '한가온', '2026.09.08.', '', '헌혈', 4, '(개인)새솔적십자')]);
+    const mine = run(b.rows, [], empty({ acts: [O] }), 'same').cv;
+    expect(mine.acts).toMatchObject([{ id: 'o1', kind: '개인', place: '(개인)새솔적십자' }]);
+    const two = run(b.rows, [], empty({ acts: [{ ...O, students: [st(1), st(2)] }] }), 'same').cv;
+    expect(two.acts.map((a) => [a.kind, a.students.map((s) => s.id)])).toEqual([['학교', ['10402']], ['개인', ['10401']]]);
+    const S = { ...O, own: undefined, id: 's1' };
+    expect(classView(S, '1-4', roster, run(b.rows, [S], empty(), 'same').cv.put).changed[0].diff.map((d) => d.label)).toEqual(['학교/개인 구분']);
+  });
+});

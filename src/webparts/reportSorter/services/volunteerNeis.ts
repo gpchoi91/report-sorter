@@ -349,7 +349,7 @@ const SHORT = 7;
 function nearness(v: IVol, r: { from: string; to: string; what: string; name?: string }): number {
   const like = Math.max(likeness(v.name, r.what), likeness(v.what, r.what), r.name ? likeness(v.name, r.name) : 0, r.name ? likeness(v.what, r.name) : 0);
   const some = like >= LIKE ? 1 + like * 0.9 : 0;
-  if (!v.from) return some;
+  if (!v.from || !r.from) return some;
   if (v.from === r.from) {
     if (endOf(v) === r.to || (!v.to && !v.fixedAt)) return 2 + like;
     // 9. 8.과 9. 8. ~ 9. 9.처럼 짧은 활동은 끝난 날만 다르게 적었을 수 있다
@@ -460,15 +460,15 @@ export function planNeis(rows: INeisRow[], vols: IVol[], cv: IClassVol, picks: I
     a.list.push({ s, h: rows[p.i].h, app: hoursOf(p.v, s) });
   };
   const free = (p: (typeof pairs)[0]): boolean => !settled[p.i] && !taken[slot(p.v, rows[p.i])];
-  pairs.forEach((p) => {
-    if (picks[p.key] !== 'same' || !free(p)) return;
-    show(p);
-    hit(p.i, p.v, p.key);
-  });
   pairs.forEach((p) => picks[p.key] === 'new' && show(p));
+  // 가까운 짝부터 한 번에: 정한 물음이 다른 학생의 아직 정하지 않은 물음을 가져가지 않게
   pairs.forEach((p) => {
-    if (picks[p.key] || !free(p)) return;
+    if (picks[p.key] === 'new' || !free(p)) return;
     show(p);
+    if (picks[p.key] === 'same') {
+      hit(p.i, p.v, p.key);
+      return;
+    }
     settled[p.i] = true;
     taken[slot(p.v, rows[p.i])] = true;
   });
@@ -605,12 +605,15 @@ export function applyNeis(old: IClassVol, o: INeisApply): INeisDone {
     const act = actOf(vol.id);
     if (!act) {
       // 담당 선생님 활동은 담임이 고치지 않는다. 날짜나 시간이 다르면 '나이스에서 고쳐 주세요'로 보인다(글씨만 다른 것은 같은 것으로 본다)
-      mark(vol, s, { ...sigOf(vol, s), f: row.from, t: row.to, h: row.h }, row);
+      // 아직 확정하지 않은 활동은 적다 만 글이라 견줄 것이 아니다(빈칸으로 두면 나중에 채워도 바뀐 것으로 보지 않는다)
+      mark(vol, s, { ...sigOf(vol, s), f: row.from, t: row.to, h: row.h, ...(vol.fixedAt ? { k: row.kind } : { k: '' as VolKind, p: '', w: '', a: '' }) }, row);
       return;
     }
     const mates = plan.hits.filter((h) => h.vol.id === act.id);
-    if (act.fixedAt && act.from === row.from && endOf(act) === row.to) {
-      const wide = spreadHours(act);
+    const alone = mates.length === vol.students.length && mates.every((h) => h.row.key === row.key);
+    if (act.fixedAt && act.from === row.from && endOf(act) === row.to && (act.kind === row.kind || alone)) {
+      // 학교/개인 구분은 관리대장 합계가 갈리므로 나이스대로(그때는 장소도)
+      const wide = spreadHours(act.kind === row.kind ? act : { ...act, kind: row.kind, place: row.place });
       const next = tidyHours({ ...wide, students: wide.students.map((y) => (y.id === s.id ? { ...y, h: row.h } : y)), edited });
       setAct(next);
       mark(next, next.students.filter((y) => y.id === s.id)[0], sigOf(next, next.students.filter((y) => y.id === s.id)[0]), row);
@@ -777,7 +780,7 @@ export function mergeDup(old: IClassVol, d: IDupPair, by: string, now: string): 
       cv.put[d.keep.id] = { ...(cv.put[d.keep.id] || {}), [x.id]: y };
     };
     if (!k) put({ ...m, v: d.keep.name, n: t.name, sig: { ...sigOf(d.keep, t), f: m.sig.f, t: m.sig.t, h: m.sig.h } });
-    else if (m.x && !k.x) put({ ...k, x: m.x, sig: { ...k.sig, f: m.sig.f, t: m.sig.t, h: m.sig.h } });
+    else if (m.x && (!k.x || (k.x !== m.x && m.at > k.at))) put({ ...k, x: m.x, sig: { ...k.sig, f: m.sig.f, t: m.sig.t, h: m.sig.h } });
   });
   const left = act.students.filter((s) => !d.list.some((x) => x.id === s.id));
   cv.acts = left.length ? cv.acts.map((a) => (a.id === act.id ? tidyHours({ ...a, students: left, edited: { at: now, name: by } }) : a)) : cv.acts.filter((a) => a.id !== act.id);

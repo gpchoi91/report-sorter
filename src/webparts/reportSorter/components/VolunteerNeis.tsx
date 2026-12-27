@@ -198,11 +198,11 @@ export function VolunteerNeis(p: IProps): React.ReactElement {
 
   const same = (a: INeisAsk): string => {
     if (a.vol.own) {
-      if (a.vol.fixedAt && a.sameDay) return '새로 넣지 않고, 앱에 적힌 시간을 나이스와 같게 맞춥니다.';
+      if (a.vol.fixedAt && a.sameDay && a.vol.kind === a.row.kind) return '새로 넣지 않고, 앱에 적힌 시간을 나이스와 같게 맞춥니다.';
       return a.vol.students.length > a.list.length ? '앱의 기록에서 이 학생을 빼고, 나이스에 있는 내용으로 넣습니다.' : '앱에 적어 둔 내용을 나이스에 있는 내용으로 바꿉니다.';
     }
-    const odd = !a.sameDay || a.list.some((x) => x.app !== undefined && x.app !== x.h);
-    return `새로 넣지 않고, ${a.vol.by.name || '담당'} 선생님 기록에 ‘나이스에 넣음’으로 표시합니다.${odd ? ' 날짜나 시간이 다른 학생은 ‘나이스에서 고쳐 주세요’에 나옵니다.' : ''}${a.vol.fixedAt ? '' : ' 담당 선생님이 확정하면 합계에 들어갑니다.'}`;
+    const odd = !a.sameDay || (!!a.vol.fixedAt && a.vol.kind !== a.row.kind) || a.list.some((x) => x.app !== undefined && x.app !== x.h);
+    return `새로 넣지 않고, ${a.vol.by.name || '담당'} 선생님 기록에 ‘나이스에 넣음’으로 표시합니다.${odd ? ' 날짜, 시간, 학교/개인 구분이 다르면 ‘나이스에서 고쳐 주세요’에 나옵니다.' : ''}${a.vol.fixedAt ? '' : ' 담당 선생님이 확정하면 합계에 들어갑니다.'}`;
   };
   const askText = (a: INeisAsk): string =>
     a.moved ? '학생은 전에 엑셀로 넣은 기록이 이번 엑셀에는 없고, 비슷한 봉사가 있습니다. 나이스에서 고친 것인가요?' : a.sameDay ? '학생은 같은 날짜의 봉사가 이미 적혀 있습니다.' : '학생은 비슷한 봉사가 이미 적혀 있습니다.';
