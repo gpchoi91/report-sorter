@@ -630,8 +630,10 @@ export function buildAi(d: ITtDraft, raw: IAiRaw, sheets: ITtSheet[], answers: A
   };
   /** '이바다(국)'은 '이바다(국어)'와 같은 분 */
   const nearOf = (list: string[], n: string): string | undefined => {
-    if (!tagOf(n)) return undefined;
-    const l = list.filter((x) => !!tagOf(x) && base(x) === base(n) && (tagOf(x).indexOf(tagOf(n)) === 0 || tagOf(n).indexOf(tagOf(x)) === 0));
+    // 번호로 가른 이름('이바다(1)'·'이바다(10)')은 비슷해도 다른 분
+    const word = (x: string): boolean => /[^\d]/.test(tagOf(x));
+    if (!word(n)) return undefined;
+    const l = list.filter((x) => word(x) && base(x) === base(n) && (tagOf(x).indexOf(tagOf(n)) === 0 || tagOf(n).indexOf(tagOf(x)) === 0));
     return l.length === 1 ? l[0] : undefined;
   };
   /** 이름 → 시수에 있는 이름. 같은 이름이 둘이면 과목으로 가리고, 안 되면 묻는다 */
@@ -672,7 +674,11 @@ export function buildAi(d: ITtDraft, raw: IAiRaw, sheets: ITtSheet[], answers: A
   }));
   const inFile = (name: string, sub?: string, g?: number): { t?: string; wait?: boolean } => {
     const n = nameOf(name);
-    return (twins[base(n)] || []).length > 1 && base(n) !== n && have.indexOf(n) < 0 && !nearOf(have, n) && have.filter((x) => base(x) === base(n)).length < 2 ? { t: n } : known(have, name, sub, g);
+    const all = twins[base(n)] || [];
+    const near = have.indexOf(n) < 0 ? nearOf(have, n) : undefined;
+    // 자료에 그 이름도 따로 있거나, 자료의 두 이름이 한 분으로 이어지면 다른 분이다
+    if (near) return { t: all.indexOf(near) >= 0 || all.filter((x) => nearOf(have, x) === near).length > 1 ? n : near };
+    return all.length > 1 && base(n) !== n && have.indexOf(n) < 0 && have.filter((x) => base(x) === base(n)).length < 2 ? { t: n } : known(have, name, sub, g);
   };
   raw.got.forEach(({ sheet, lines }) => {
     if (sheet < 0) return;

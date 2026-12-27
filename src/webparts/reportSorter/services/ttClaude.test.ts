@@ -58,14 +58,16 @@ describe('클로드 설정 저장', () => {
 });
 
 describe('클로드 모델과 노력', () => {
-  it('갈래마다 새 모델 하나씩과 전에 고른 모델을 보여 준다', () => {
+  it('갈래마다 새 모델 하나씩 보여 주고, 고른 갈래의 새 모델이 나오면 그것을 쓴다', () => {
     expect(pickModels(LIST).map((x) => x.id)).toEqual(['9', '8', '6']);
-    expect(pickModels(LIST, '7').map((x) => x.id)).toEqual(['9', '8', '7', '6']);
+    expect(pickModels(LIST, '7').map((x) => x.id)).toEqual(['9', '8', '6']);
+    expect(pickModels(LIST, '5').map((x) => x.id)).toEqual(['9', '8', '6', '5']);
+    expect([modelOf(LIST, '7', 'opus')!.id, modelOf(LIST, '3', 'sonnet')!.id, modelOf(LIST, '8', 'fable')!.id]).toEqual(['9', '8', '8']);
     expect([modelOf(LIST)!.id, modelOf(LIST, '8')!.id, modelOf(LIST, '없음')!.id, modelOf([])]).toEqual(['9', '8', '9', undefined]);
     expect(modelName(m('5.6', 'sonnet'))).toBe('소넷 5.6');
   });
   it('모델에 없는 노력은 고르지 않는다', () => {
-    expect([effortOf(LIST[0]), effortOf(LIST[0], 'high'), effortOf(LIST[0], 'max'), effortOf(LIST[3], 'high'), effortOf(undefined)]).toEqual(['medium', 'high', 'medium', undefined, undefined]);
+    expect([effortOf(LIST[0]), effortOf(LIST[0], 'high'), effortOf(LIST[0], 'max'), effortOf(m('1', 'opus', ['medium', 'max']), 'low'), effortOf(m('1', 'opus', ['low', 'max']), 'high'), effortOf(LIST[3], 'high'), effortOf(undefined)]).toEqual(['medium', 'high', 'high', 'medium', 'low', undefined, undefined]);
   });
 });
 

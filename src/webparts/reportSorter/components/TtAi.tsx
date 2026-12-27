@@ -58,7 +58,7 @@ function ClaudeSetup({ who, ask }: { who: IClaudeUse; ask: AskFn }): React.React
   const check = async (): Promise<void> => {
     const r = await who.check(other ? text : undefined);
     if (r) setFound(r);
-    move(r ? 'm' : 'k');
+    move(r ? 'm' : other ? 'k' : 'c');
   };
   const drop = async (): Promise<void> => {
     if (await ask('이 앱에 저장한 클로드 API 키를 지울까요?\n원드라이브의 지난 버전에는 남을 수 있습니다. 키를 완전히 못 쓰게 하려면 클로드 콘솔에서도 지워 주세요.', '키 지우기')) await who.dropKey();
@@ -102,7 +102,7 @@ function ClaudeSetup({ who, ask }: { who: IClaudeUse; ask: AskFn }): React.React
           <>
             <span>{keyTail(who.key || '')}</span>
             {!found && (
-              <button type="button" className={css.btn} disabled={busy} onClick={() => void check()}>
+              <button id={`${id}c`} type="button" className={css.btn} disabled={busy} onClick={() => void check()}>
                 {who.busy === 'check' ? '확인하는 중...' : '키 확인하기'}
               </button>
             )}
@@ -143,7 +143,7 @@ function ClaudeSetup({ who, ask }: { who: IClaudeUse; ask: AskFn }): React.React
               </option>
             ))}
           </select>
-          <p className={css.muted}>이 키로 쓸 수 있는 모델을 보여 줍니다.</p>
+          <p className={css.muted}>이 키로 쓸 수 있는 모델입니다. 같은 종류의 새 모델이 나오면 저절로 바뀝니다.</p>
         </div>
         <div>
           <b className={css.aiLab}>노력</b>
@@ -216,9 +216,15 @@ function AiPick({ ai, off, ask, short }: { ai: ITtAi; off: boolean; ask: AskFn; 
   const was = React.useRef(false);
   const open = who.by === 'claude' && who.setup;
   React.useEffect(() => {
-    if (was.current && !open && box.current && document.activeElement === document.body) {
+    const back = (): void => {
+      if (!box.current || document.activeElement !== document.body) return;
       const el = box.current.querySelector<HTMLElement>('[data-claude-set]') || box.current.querySelector<HTMLElement>('input:checked');
       if (el) el.focus();
+    };
+    if (was.current && !open) {
+      back();
+      // 키 지우기는 확인창이 사라진 뒤에
+      setTimeout(back, 600);
     }
     was.current = open;
   }, [open]);

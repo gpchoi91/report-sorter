@@ -16,6 +16,8 @@ export interface IClaudeSet {
   by: AiBy;
   key?: string;
   model?: string;
+  /** 고른 모델의 갈래(opus 등). 같은 갈래의 새 모델이 나오면 그것을 쓴다(사용자 결정 2026-12-28 "저절로 바꿔주게 하고") */
+  line?: string;
   effort?: string;
 }
 export const claudeFileName = (): string => `${envName('시간표 짜기 클로드 설정')}.json`;
@@ -35,8 +37,9 @@ function readSet(x: unknown): IClaudeSet {
   const str = (v: unknown): string | undefined => (typeof v === 'string' && v ? v : undefined);
   const key = str(o.key) && cleanKey(o.key!);
   const model = str(o.model);
+  const line = str(o.line);
   const effort = str(o.effort);
-  return { v: 1, by: o.by === 'claude' ? 'claude' : 'copilot', ...(key ? { key } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}) };
+  return { v: 1, by: o.by === 'claude' ? 'claude' : 'copilot', ...(key ? { key } : {}), ...(model ? { model } : {}), ...(line ? { line } : {}), ...(effort ? { effort } : {}) };
 }
 
 export class ClaudeStore {
@@ -76,22 +79,24 @@ export const modelName = (m: IClaudeModel): string => {
 };
 export const modelHint = (m: IClaudeModel): string => (m.line && LINES[m.line] ? LINES[m.line].hint : '');
 
-/** 고를 모델: 갈래마다 가장 새것 하나씩(목록은 새것부터 온다). 전에 고른 것은 새것이 아니어도 남긴다 */
+/** 고를 모델: 갈래마다 가장 새것 하나씩(목록은 새것부터 온다). 갈래를 모르는 것은 전에 고른 것만 */
 export function pickModels(l: IClaudeModel[], saved?: string): IClaudeModel[] {
   const seen: { [line: string]: boolean } = {};
   return l.filter((m) => {
     if (!m.line || !LINES[m.line]) return m.id === saved;
     const first = !seen[m.line];
     seen[m.line] = true;
-    return first || m.id === saved;
+    return first;
   });
 }
-/** 처음 모델: 전에 고른 것 → 오퍼스 → 맨 앞 */
-export const modelOf = (l: IClaudeModel[], saved?: string): IClaudeModel | undefined => l.filter((m) => m.id === saved)[0] || l.filter((m) => m.line === 'opus')[0] || l[0];
-/** 처음 노력: 전에 고른 것 → 중간 → 되는 것 가운데 맨 앞. 노력이 없는 모델이면 undefined */
+/** 쓸 모델: 전에 고른 갈래의 가장 새것 → 전에 고른 것 → 오퍼스 → 맨 앞 */
+export const modelOf = (l: IClaudeModel[], saved?: string, line?: string): IClaudeModel | undefined => (line && l.filter((m) => m.line === line)[0]) || l.filter((m) => m.id === saved)[0] || l.filter((m) => m.line === 'opus')[0] || l[0];
+/** 쓸 노력: 전에 고른 것 → 그 모델에 없으면 바로 아래 단계(요금이 저절로 늘지 않게) → 중간 → 되는 것 가운데 맨 앞. 노력이 없는 모델이면 undefined */
 export const effortOf = (m: IClaudeModel | undefined, saved?: string): string | undefined => {
   const l = m ? m.efforts : [];
-  return l.filter((x) => x === saved)[0] || l.filter((x) => x === 'medium')[0] || l[0];
+  const all = Object.keys(EFFORTS);
+  const under = all.slice(0, all.indexOf(saved || '') + 1).filter((x) => l.indexOf(x) >= 0);
+  return l.filter((x) => x === saved)[0] || under[under.length - 1] || l.filter((x) => x === 'medium')[0] || l[0];
 };
 
 // ---------------------------------------------------------------- 오류 글

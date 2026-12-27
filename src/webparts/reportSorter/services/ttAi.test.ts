@@ -336,6 +336,11 @@ describe('자료 → 시수', () => {
     const rows = [['성명', '학년', '과목', '1반'], ['이바다(국)', '1', '국어', '3'], ['이바다(음)', '1', '음악', '2']];
     const raw = { got: [{ sheet: 0, lines: readAnswer('시수|이바다(국)|1|국어|1|3|||2\n시수|이바다(음)|1|음악|1|2|||3\n끝').lines }], failed: [] };
     expect(buildAi({ ...emptyDraft(), names }, raw, [sheet(rows)]).teachers.map((x) => x.t).sort()).toEqual(names);
+    // 자료에 따로 적힌 두 분은 합치지 않는다
+    const two = { got: [{ sheet: 0, lines: readAnswer('시수|이바다(사회)|1|사회|1|3|||2\n시수|이바다(사회문화)|1|사회문화|1|2|||3\n끝').lines }], failed: [] };
+    const both = [['성명', '학년', '과목', '1반'], ['이바다(사회)', '1', '사회', '3'], ['이바다(사회문화)', '1', '사회문화', '2']];
+    const r2 = buildAi({ ...emptyDraft(), names: ['이바다(사회)'] }, two, [sheet(both)]).teachers;
+    expect(r2.map((x) => [x.t, x.doubts.length > 0])).toEqual([['이바다(사회)', false], ['이바다(사회문화)', true]]);
     const one = buildAi({ ...emptyDraft(), names: ['이바다'] }, raw, [sheet(rows)]).teachers;
     expect(one.length).toBe(2);
     one.forEach((x) => expect(x.doubts.join()).toContain('이미 있는 이바다 선생님과 다른 분인지'));

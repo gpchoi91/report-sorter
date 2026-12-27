@@ -159,7 +159,7 @@ export function useTtAi(o: { draft: ITtDraft | undefined; graph: Graph; config: 
         stopped: () => !mine()
       });
       if (!mine()) return false;
-      if (keep) setGot((g) => g && { ...g, raw: { got: keep.got.concat(raw.got), failed: keep.failed.concat(raw.failed), cut: (keep.cut || []).concat(raw.cut || []), ...(keep.why || raw.why ? { why: keep.why || raw.why } : {}) } });
+      if (keep) setGot((g) => g && { ...g, raw: { got: keep.got.concat(raw.got), failed: keep.failed.concat(raw.failed), cut: (keep.cut || []).concat(raw.cut || []), ...(raw.why || (keep.failed.length && keep.why) ? { why: raw.why || keep.why } : {}) } });
       else {
         setGot({ raw, sheets: cleaned, by });
         setAnswers({});

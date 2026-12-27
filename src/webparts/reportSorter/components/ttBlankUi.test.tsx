@@ -4,7 +4,7 @@
 /** 시간표 짜기: 빈 상태로 시작, 명단에서 고르기, 모두 비우기, 클로드 고르기. 이름과 키는 지어낸 값, 클로드는 흉내 */
 import type { ITtDraft } from '../services/ttMake';
 
-const mockFile: { draft?: ITtDraft; down?: boolean; set: { by: string; key?: string; model?: string; effort?: string } } = { set: { by: 'copilot' } };
+const mockFile: { draft?: ITtDraft; down?: boolean; set: { by: string; key?: string; model?: string; line?: string; effort?: string } } = { set: { by: 'copilot' } };
 jest.mock('uuid', () => ({ v4: () => `u${Math.random().toString(16).slice(2)}` }));
 jest.mock('../services/teachers', () => ({ ...jest.requireActual('../services/teachers'), loadTeacherList: jest.fn() }));
 jest.mock('../services/scheduleSource', () => ({ loadSchedule: jest.fn() }));
@@ -115,6 +115,8 @@ describe('빈 상태로 시작', () => {
   });
 });
 
+/** 읽어 온 시간표(선생님 한 분) */
+const YEAR = { cls: { days: 5, periods: 7, rows: [{ name: '1-1', slots: [{ day: 0, period: 1, text: '국어 김하늘' }] }] }, teacher: { rows: [{ name: '김하늘', slots: [{ day: 0, period: 1, text: '101 국어' }] }] } };
 describe('비운 뒤', () => {
   it('지금 시간표를 읽는 동안 비우면, 늦게 온 시수를 넣지 않는다', async () => {
     let done: (v: unknown) => void = () => undefined;
@@ -124,10 +126,31 @@ describe('비운 뒤', () => {
     await press('🗓️ 지금 시간표 가져오기');
     await press('🗑️ 모두 비우고 새로 시작하기');
     await press('모두 비우기');
-    await act(async () => done({ teacher: { rows: [{ name: '김하늘', slots: [{ day: 0, period: 1, text: '101 국어' }] }] }, class: { rows: [] } }));
+    await act(async () => done(YEAR));
     await wait(100);
     expect(page()).toContain('아직 넣은 시수가 없습니다');
     expect(page()).not.toContain('시수를 가져왔습니다');
+  });
+  it('비운 뒤 읽던 것이 되돌린 뒤에 와도, 되살린 초안을 덮지 않는다', async () => {
+    let done: (v: unknown) => void = () => undefined;
+    (loadSchedule as jest.Mock).mockReturnValue(new Promise((resolve) => (done = resolve)));
+    mockFile.draft = { ...emptyDraft(), names: ['새로미'] };
+    await show();
+    await press('🗑️ 모두 비우고 새로 시작하기');
+    await press('모두 비우기');
+    await wait(400);
+    await press('🗓️ 지금 시간표 가져오기');
+    await press('바로 앞으로 되돌리기');
+    await act(async () => done(YEAR));
+    await wait(100);
+    expect(page()).toContain('새로미');
+    expect(page()).not.toContain('시수를 가져왔습니다');
+  });
+  it('막히지 않으면 가져온 시수를 넣는다', async () => {
+    (loadSchedule as jest.Mock).mockResolvedValue(YEAR);
+    await show();
+    await press('🗓️ 지금 시간표 가져오기');
+    expect(page()).toContain('선생님 1명의 시수를 가져왔습니다');
   });
   it('비운 뒤 새로 적은 것이 있어도, 한 번 묻고 비우기 전의 글까지 되돌린다', async () => {
     mockFile.draft = { ...emptyDraft(), names: ['새로미'] };
@@ -166,7 +189,7 @@ describe('클로드 고르기', () => {
     await press('키 확인하기');
     await press('높음');
     await press('저장하고 쓰기');
-    expect(mockFile.set).toEqual({ by: 'claude', key: KEY, model: 'o', effort: 'high' });
+    expect(mockFile.set).toEqual({ by: 'claude', key: KEY, model: 'o', line: 'opus', effort: 'high' });
     expect(page()).toContain('내 키 저장됨');
     expect(page()).not.toContain('made-up');
     await type(document.getElementById('tt-ai-wish') as HTMLTextAreaElement, '김하늘 선생님은 화요일 오후를 빼 줘.');
@@ -200,11 +223,26 @@ describe('클로드 고르기', () => {
     await press('저장하고 쓰기');
     expect(page()).toContain('이 화면에서만');
     expect(page()).not.toContain('내 키 저장됨');
+    // 지우기도 안 되면 앞의 안내를 그대로 둔다
+    await press('설정 바꾸기');
+    await press('키 지우기');
+    await act(async () => buttons('키 지우기').slice(-1)[0].click());
+    await wait();
+    expect(page()).toContain('키를 지우지 못했습니다');
+    await press('취소');
+    expect(page()).not.toContain('내 키 저장됨');
     mockFile.down = false;
     await radio(0);
     await radio(1);
     expect(mockFile.set).toMatchObject({ by: 'claude', key: KEY, model: 'o' });
     expect(page()).toContain('내 키 저장됨');
+  });
+  it('고른 갈래의 새 모델이 나오면 저절로 바꿔 쓰고 저장한다. 노력이 없으면 바로 아래 단계', async () => {
+    mockFile.set = { by: 'claude', key: KEY, model: 'old', line: 'sonnet', effort: 'high' };
+    await show();
+    expect(page()).toContain('소넷 5');
+    expect(page()).toContain('노력 중간');
+    expect(mockFile.set).toMatchObject({ model: 's', line: 'sonnet', effort: 'high' });
   });
   it('모델 목록이 오지 않아도 코파일럿으로 바꿀 수 있다', async () => {
     mockFile.set = { by: 'claude', key: KEY, model: 's', effort: 'low' };

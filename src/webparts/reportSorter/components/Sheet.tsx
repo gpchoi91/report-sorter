@@ -37,6 +37,8 @@ export function Sheet(props: {
         // 마지막 칸에서 Tab을 누르면 뒤 화면이 아니라 창의 처음으로
         const l = Array.from(box.current.querySelectorAll<HTMLElement>('a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex="0"]')).filter((x) => x.offsetParent !== null);
         const at = document.activeElement;
+        // 펼친 목록·달력은 앱 바깥 층에 있다. 그 안의 Tab은 그대로 둔다
+        if (at && at.closest('.ms-Layer')) return;
         const end = l.length && (e.shiftKey ? l[0] : l[l.length - 1]);
         if (end && (at === end || !box.current.contains(at))) {
           e.preventDefault();

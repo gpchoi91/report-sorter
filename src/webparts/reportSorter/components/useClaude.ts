@@ -3,6 +3,7 @@ import { Graph } from '../services/graph';
 import { IClaudeFail, IClaudeModel, claudeEngine, hasClaude } from '../services/claudeEngine';
 import { TtAiError } from '../services/ttAi';
 import { AiBy, ClaudeStore, IClaudeSet, claudeError, cleanKey, effortOf, modelOf, pickModels } from '../services/ttClaude';
+import { useLeaveGuard } from './useLeaveGuard';
 
 export interface IClaudeUse {
   /** 클로드를 고를 수 있는 화면인지(웹 버전) */
@@ -62,6 +63,18 @@ export function useClaude(graph: Graph): IClaudeUse {
   const looking = React.useRef<AbortController | undefined>();
 
   /** 이 화면의 값만 바꾼다(저장하지 않음) */
+  /** 모델 목록 받기를 끝내거나 그만둔다 */
+  const halt = (): void => {
+    if (!looking.current) return;
+    looking.current.abort();
+    looking.current = undefined;
+    setBusy(undefined);
+  };
+  /** 저장해 둔 키로 모델을 다시 확인하기(아래에서 넣는다) */
+  const relook = React.useRef<() => void>(() => undefined);
+  const keepOwed = (x: typeof owed.current): void => {
+    owed.current = x;
+  };
   const show = (s: IClaudeSet): void => {
     now.current = s;
     setSet(s);
@@ -78,8 +91,10 @@ export function useClaude(graph: Graph): IClaudeUse {
         setNote(undefined);
         // 다른 창에서 키를 바꾸거나 지웠으면 그대로 따른다
         if (line.current === p && saved.key !== now.current.key) {
+          halt();
           show({ ...now.current, key: saved.key });
           setModels([]);
+          if (saved.key && now.current.by === 'claude') relook.current();
         }
         return true;
       } catch {
@@ -90,13 +105,6 @@ export function useClaude(graph: Graph): IClaudeUse {
     });
     line.current = p;
     return p;
-  };
-  /** 모델 목록 받기를 끝내거나 그만둔다 */
-  const halt = (): void => {
-    if (!looking.current) return;
-    looking.current.abort();
-    looking.current = undefined;
-    setBusy(undefined);
   };
   /** 이 키로 쓸 수 있는 모델을 받는다. 맞지 않는 키면 까닭을 적고 undefined */
   const learn = async (key: string, how: 'look' | 'check'): Promise<IClaudeModel[] | undefined> => {
@@ -126,8 +134,12 @@ export function useClaude(graph: Graph): IClaudeUse {
     const l = key && (await learn(key, how));
     if (!l || !live.current || now.current.key !== key) return undefined;
     setModels(l);
+    // 같은 갈래의 새 모델이 나왔으면 저장해 둔 것도 바꾼다
+    const m = modelOf(l, now.current.model, now.current.line);
+    if (m && now.current.model && m.id !== now.current.model) void put({ model: m.id, line: m.line });
     return l;
   };
+  relook.current = () => void known('look');
 
   React.useEffect(() => {
     live.current = true;
@@ -151,7 +163,9 @@ export function useClaude(graph: Graph): IClaudeUse {
     };
   }, [store, can]);
 
-  const model = modelOf(models, set.model) || (set.model ? { id: set.model, name: set.model, efforts: set.effort ? [set.effort] : [] } : undefined);
+  // 키를 저장하거나 지우는 동안 떠나면 묻는다
+  useLeaveGuard(busy === 'save' || busy === 'drop', 'ttClaude');
+  const model = modelOf(models, set.model, set.line) || (set.model ? { id: set.model, name: set.model, line: set.line, efforts: set.effort ? [set.effort] : [] } : undefined);
   const effort = effortOf(model, set.effort);
   const ready = set.by === 'copilot' || (!!set.key && !!model && (!busy || busy === 'look') && !open);
   return {
@@ -206,13 +220,14 @@ export function useClaude(graph: Graph): IClaudeUse {
       setBusy('save');
       setModels(l);
       // 키는 늘 함께 넣는다(앞에 못 저장했거나 다른 창에서 지웠어도 다시 저장되게)
-      await put({ by: 'claude', key, model: m && m.id, effort: effortOf(m, e) });
+      await put({ by: 'claude', key, model: m && m.id, line: m && m.line, effort: effortOf(m, e) });
       if (!live.current) return;
       setBusy(undefined);
       setOpen(false);
     },
     dropKey: async () => {
       const was = now.current;
+      const before = { owed: owed.current, note };
       setBusy('drop');
       setErr(undefined);
       const ok = await put({ by: 'copilot', key: undefined });
@@ -223,9 +238,9 @@ export function useClaude(graph: Graph): IClaudeUse {
         setOpen(false);
       } else {
         // 파일에 남아 있는데 지운 것처럼 보이지 않게. 나중에 저절로 지워지지도 않게
-        owed.current = {};
+        keepOwed(before.owed);
         show(was);
-        setNote(undefined);
+        setNote(before.note);
         setErr('키를 지우지 못했습니다. 인터넷 연결을 확인하고 다시 눌러 주세요.');
       }
     },

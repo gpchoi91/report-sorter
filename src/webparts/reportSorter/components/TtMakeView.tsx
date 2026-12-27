@@ -130,6 +130,7 @@ export default function TtMakeView(props: { data: IAppData; graph: Graph; config
 
   const load = React.useCallback(async (): Promise<void> => {
     turn.current++;
+    era.current++;
     if (run.current) run.current.stop();
     setFailed(undefined);
     try {
@@ -220,6 +221,8 @@ export default function TtMakeView(props: { data: IAppData; graph: Graph; config
     if (!back || !draft) return;
     if ((!same(back.after, draft) || (back.wipe && typed)) && !(await ask('그 뒤에 고친 것도 함께 사라집니다. 되돌릴까요?', '되돌리기'))) return;
     const was = back.was;
+    // 읽고 있던 것이 되돌린 뒤에 들어오지 않게
+    era.current++;
     change(() => was);
     setUndo(back.undo);
     setBacks((l) => l.slice(1));
