@@ -47,7 +47,7 @@ import { AttendPreview } from './AttendPreview';
 import { useConfirm } from './Confirm';
 import { Segment } from './LookupView';
 import { MyClassNotify } from './MyClassNotify';
-import { reuseKeys } from '../services/attendNeis';
+import { neisState, reuseKeys } from '../services/attendNeis';
 import { AttendNeis, useNeis } from './AttendNeis';
 import { SealBox, useSeal } from './Seal';
 import { useLeaveGuard } from './useLeaveGuard';
@@ -264,6 +264,25 @@ export function MyClassAttend({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
     return `'${file}' 파일 내려받기를 시작했습니다.${hint ? ` ${hint}` : ''}`;
   };
 
+  /** 엑셀에서 가져온 것을 다 고쳤음을 엑셀 화면에 알린다. 다른 학생으로 바꿔 받았거나 기록이 엑셀과 같으면 표시할 것이 없다 */
+  const close = (g: 'fixed' | 'none', x: IAttend[]): void => {
+    if (!opened) return;
+    if (opened.id === x[0].id) {
+      const days = neis.match.days.filter((d) => opened.days.indexOf(d.key) >= 0);
+      neis.set((s) => {
+        const got = { ...s.got };
+        const picks = { ...s.picks };
+        days.forEach((d) => {
+          delete got[d.key];
+          if (g === 'none' || neisState(d, x).state !== 'have') got[d.key] = { g, code: d.code };
+          picks[d.key] = { ...picks[d.key], on: undefined };
+        });
+        return { ...s, got, picks };
+      });
+    }
+    setOpened(undefined);
+  };
+
   /** 서류를 받고 기록을 남긴다. next면 이어서 선생님께 알리기 화면으로 */
   const finish = async (next: boolean): Promise<void> => {
     if (problem) {
@@ -290,12 +309,6 @@ export function MyClassAttend({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
     setMsg(undefined);
     const done: string[] = [];
     let warn = false;
-    /** 엑셀에서 가져온 것을 다 고쳤음을 엑셀 화면에 알린다 */
-    const close = (g: 'fixed' | 'none'): void => {
-      if (!opened) return;
-      neis.set((s) => ({ ...s, got: opened.days.reduce((all, d) => ({ ...all, [d]: g }), s.got) }));
-      setOpened(undefined);
-    };
     /** 다시 하면 남길 수 있는 실패(반 파일이 없는 것은 다시 해도 안 됨) */
     let failed = false;
     try {
@@ -310,12 +323,12 @@ export function MyClassAttend({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
       // 엑셀에서 가져온 것은 그사이 엑셀 화면에서 이미 남겼을 수 있어, 같은 건이면 그 기록번호로 고친다
       await saveLog((old) => putAttendAll(old, (x = opened ? reuseKeys(old, x) : x)));
       done.push('출결 기록에 남겼습니다.');
-      close('fixed');
+      close('fixed', x);
     } catch (e) {
       warn = true;
       const t = friendlyError(e);
       failed = t !== ATTEND_NO_FILE;
-      if (!failed) close('none');
+      if (!failed) close('none', x);
       if (!failed) done.push(t);
       else if (next) done.push(`기록은 아직 저장하지 못했습니다(알림을 보낼 때 다시 저장합니다). ${t === ATTEND_NOT_READ ? NOT_READ : t}`);
       else done.push(`기록은 저장하지 못했습니다. ${t}`);
@@ -379,6 +392,7 @@ export function MyClassAttend({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
                 () => {
                   if (!late) return;
                   unsaved.current = false;
+                  close('fixed', tell);
                   setDirty(false);
                   setMsg({ type: MessageBarType.success, text: '앞에서 저장하지 못한 것까지 출결 기록에 남겼습니다.' });
                 },

@@ -45,6 +45,8 @@ type Pick1 = Partial<Pick<IAttend, 'reason' | 'proofs' | 'proofText' | 'hows' | 
 type Msg = { type: MessageBarType; text: string; at?: Kind };
 
 type Got = 'retry' | 'none' | 'fixed';
+/** 그 날에 남아 있는 고른 것. 엑셀을 다시 받아 구분이 바뀌었으면 고른 때와 신고서가 달라져 켬과 신고서 날짜만 남긴다 */
+const live = (c: Pick1 | undefined, d: INeisDay): Pick1 => (!c ? {} : c.code && c.code !== d.code ? { on: c.on, wrote: c.wrote } : c);
 export interface INeisState {
   files: INeisFile[];
   books: number;
@@ -56,7 +58,7 @@ export interface INeisState {
    * 신고서 파일은 받았는데 출결 기록에 그대로는 없는 날.
    * retry: 다시 하면 기록을 남길 수 있음, none: 반 파일이 없어 남길 수 없음, fixed: '출결 입력'에서 고쳐서 받음(날짜나 종류를 바꿔 기록과 다름)
    */
-  got: { [day: string]: Got };
+  got: { [day: string]: { g: Got; code: string } };
   /** 방금 받은 파일(인쇄하다 놓쳤을 때 다시 받게) */
   last?: { blob: Blob; name: string };
 }
@@ -97,20 +99,23 @@ export function useNeis(ctx: IMyClassCtx) {
   const [v, set] = React.useState<INeisState>(EMPTY);
   const match = React.useMemo(() => matchNeis(v.files, ctx.students, { grade: hr.grade, cls: hr.cls, year: ctx.year }), [v.files, ctx.students, hr.grade, hr.cls, ctx.year]);
   const log = React.useMemo(() => attendLogOf(ctx.detail).list, [ctx.detail]);
+  const gotDay = (d: INeisDay): Got | undefined => {
+    const g = v.got[d.key];
+    return g && g.code === d.code ? g.g : undefined;
+  };
   const { papers, have, differ } = React.useMemo(() => {
     const all = match.days.map((d) => ({ d, ...neisState(d, log) }));
-    return { papers: neisPapers(all.filter((x) => x.state === 'new').map((x) => x.d), v.join), have: all.filter((x) => x.state === 'have'), differ: all.filter((x) => x.state === 'differ') };
-  }, [match, log, v.join]);
+    const fresh = all.filter((x) => x.state === 'new').map((x) => x.d);
+    // 이미 받은 날과 아직 받지 않은 날은 한 장에 묶지 않는다(받은 날이 다시 들어가거나 새 날이 빠지지 않게)
+    const part = (g?: Got): INeisPaper[] => neisPapers(fresh.filter((d) => (gotDay(d) === 'retry' ? undefined : gotDay(d)) === g), v.join);
+    const at = (x: INeisPaper): number => fresh.indexOf(x.days[0]);
+    return { papers: part().concat(part('fixed'), part('none')).sort((x, y) => at(x) - at(y)), have: all.filter((x) => x.state === 'have'), differ: all.filter((x) => x.state === 'differ') };
+  }, [match, log, v.join, v.got]);
   /** 이미 있는 기록과 견주기 전에는 받지 못하게 한다(같은 출결이 두 줄이 되지 않게) */
   const waiting = !ctx.detail && !ctx.detailErr;
   /** 그 신고서에 든 날들에서 고른 것을 모은다: 서류와 방법은 합치고, 글과 날짜는 처음 적은 것 */
   const pickOf = (x: INeisPaper): Pick1 => {
-    const l = x.days
-      .filter((d) => !!v.picks[d.key])
-      .map((d) => {
-        const c = v.picks[d.key];
-        return c.code && c.code !== d.code ? { ...c, proofs: undefined, proofText: undefined, hows: undefined, howText: undefined, seen: undefined } : c;
-      });
+    const l = x.days.map((d) => live(v.picks[d.key], d));
     const first = <K extends keyof Pick1>(k: K): Pick1[K] => (l.filter((c) => c[k] !== undefined)[0] || ({} as Pick1))[k];
     const both = (k: 'proofs' | 'hows'): string[] => l.reduce((all, c) => all.concat((c[k] || []).filter((t) => all.indexOf(t) < 0)), [] as string[]);
     return { on: first('on'), reason: first('reason'), proofs: both('proofs'), proofText: first('proofText'), hows: both('hows'), howText: first('howText'), seen: first('seen'), wrote: first('wrote') };
@@ -118,11 +123,11 @@ export function useNeis(ctx: IMyClassCtx) {
   const setPick = (l: INeisPaper[], c: Pick1): void => {
     set((s) => {
       const picks = { ...s.picks };
-      l.forEach((x) => x.days.forEach((d) => (picks[d.key] = { ...picks[d.key], ...c, code: d.code })));
+      l.forEach((x) => x.days.forEach((d) => (picks[d.key] = { ...live(picks[d.key], d), ...c, code: d.code })));
       return { ...s, picks };
     });
   };
-  const gotOf = (x: INeisPaper): Got | undefined => v.got[x.days[0].key];
+  const gotOf = (x: INeisPaper): Got | undefined => x.days.map(gotDay).filter((g) => !!g)[0];
   /** 고른 것을 넣은 건들 */
   const listOf = (x: INeisPaper): IAttend[] => {
     const c = pickOf(x);
@@ -255,7 +260,7 @@ export function AttendNeis(p: {
       const t = friendlyError(e);
       warn = true;
       const none = t === ATTEND_NO_FILE;
-      if (kind !== 'none') sets.forEach((s) => s.days.forEach((d) => (got[d.key] = none ? 'none' : 'retry')));
+      if (kind !== 'none') sets.forEach((s) => s.days.forEach((d) => (got[d.key] = { g: none ? 'none' : 'retry', code: d.code })));
       done.push(none ? t : `기록은 저장하지 못했습니다. ${t === ATTEND_NOT_READ ? '우리 반 학생 정보 파일을 아직 읽지 못했습니다.' : t} 잠시 뒤 다시 누르면 기록도 다시 저장합니다.`);
     }
     set((s) => {
@@ -294,7 +299,7 @@ export function AttendNeis(p: {
         const picks = { ...s.picks };
         can.forEach((x) => {
           const now = (pickOf(x)[k] || []).filter((t) => cut.indexOf(t) < 0 && add.indexOf(t) < 0).concat(add);
-          x.days.forEach((d) => (picks[d.key] = { ...picks[d.key], [k]: now, code: d.code }));
+          x.days.forEach((d) => (picks[d.key] = { ...live(picks[d.key], d), [k]: now, code: d.code }));
         });
         return { ...s, picks };
       });
