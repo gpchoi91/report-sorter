@@ -111,6 +111,9 @@ function tidy(p: ISeatPlan): ISeatPlan {
   return { ...p, seats, pins: p.pins.filter((id) => ids.indexOf(id) >= 0) };
 }
 
+/** 되돌리기: 자리·미리 정함·교실 모양만 앞의 것으로. 그사이 고친 제목·날짜·보기와 저장한 때는 그대로 둔다 */
+export const undoSeats = (cur: ISeatPlan, last: ISeatPlan): ISeatPlan => ({ ...last, title: cur.title, date: cur.date, view: cur.view, savedAt: cur.savedAt });
+
 /** 줄·칸 수 바꾸기(줄어든 곳의 통로·비움·학생은 사라짐) */
 export function resizePlan(p: ISeatPlan, rows: number, cols: number): ISeatPlan {
   const R = clampSize(rows);

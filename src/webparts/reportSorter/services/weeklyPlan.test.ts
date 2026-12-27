@@ -24,6 +24,7 @@ import {
   wpEventLine,
   wpEventName,
   withWp,
+  weekWordNotes,
   IWpEntry
 } from './weeklyPlan';
 import { htmlToText, htmlEmpty, parseHtml } from './weeklyHtml';
@@ -287,4 +288,30 @@ describe('Word 다시 만들기(여러 부서 동시 저장)', () => {
     expect(weekStamp({ ...a, js: mk('js', '2', '') })).not.toBe(weekStamp(a));
     expect(weekStamp({ ...a, yg: mk('yg', '1', '') })).not.toBe(weekStamp(a));
   });
+});
+
+describe('주간 계획 Word 점검(DUT-5·10)', () => {
+  const conv = { ctx: { link: (): string => 'rId9', image: (): { id: string; n: number } => ({ id: 'rId9', n: 1 }) } as never, width: 7000 };
+  const TAG = '<w:r><w:t>TAG</w:t></w:r>';
+  /** 문단·표마다 글자만 */
+  const texts = (html: string, tag?: string): string[] => htmlToBlocks(html, conv, tag).map((x) => (x.indexOf('<w:tbl>') === 0 ? '[표]' : '') + x.replace(/<[^>]+>/g, ''));
+  it('DUT-5 표·구분선으로 시작하면 부서 이름표가 그 위에 온다(글로 시작하면 글 앞에)', () => {
+    const t = '<table><tr><td>a</td></tr></table>';
+    expect(texts(`${t}<p>표 아래 글</p>`, TAG)).toEqual(['TAG', '[표]a', '표 아래 글']);
+    expect(texts(`<div>${t}</div><p>글</p>`, TAG)).toEqual(['TAG', '[표]a', '글']);
+    expect(texts('<hr><p>글</p>', TAG)).toEqual(['TAG', '', '글']);
+    expect(texts('<p>글</p>', TAG)).toEqual(['TAG글']);
+    expect(texts(t, TAG)).toEqual(['TAG', '[표]a']);
+  });
+  it('DUT-10 붙여 넣은 목록(<li><p>글</p></li>)은 점과 글이 한 줄', () => {
+    expect(texts('<ul><li><p>하나</p></li><li> <div><p><b>둘</b></p></div></li><li>셋</li></ul>')).toEqual(['• 하나', '• 둘', '• 셋']);
+    expect(texts('<ol><li><p>하나</p><p>이어서</p></li><li><p>둘</p><ul><li><p>안</p></li></ul></li></ol>')).toEqual(['1. 하나', '이어서', '2. 둘', '• 안']);
+    expect(htmlToBlocks('<ul><li><p style="text-align:center">가운데</p></li></ul>', conv).join('')).toContain('<w:jc w:val="center"/>');
+  });
+});
+
+it('Word만 바뀌고 PDF를 못 만들면 전에 만든 PDF가 고치기 전 내용이라고 알린다(R8C-1)', () => {
+  expect(weekWordNotes({ stale: false, pdf: true, events: true })).toEqual([]);
+  expect(weekWordNotes({ stale: false, pdf: false, events: true })).toEqual([expect.stringContaining('PDF가 있으면 고치기 전 내용')]);
+  expect(weekWordNotes({ stale: true, pdf: false, events: false })).toHaveLength(3);
 });

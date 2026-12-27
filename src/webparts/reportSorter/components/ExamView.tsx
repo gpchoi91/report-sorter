@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { Checkbox, ChoiceGroup, DefaultButton, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
+import { useLeaveGuard } from './useLeaveGuard';
 import { DEFAULT_CONFIG, IAppConfig, IAppData, IAppSettings, isAdmin, saveSettingsAs } from '../services/config';
 import { Graph, clockSkewOf, friendlyError, serverNowOf } from '../services/graph';
 import { offDayNote } from '../services/classChange';
@@ -23,7 +24,7 @@ import {
   parseExamSheets
 } from '../services/examProctor';
 import { EXAM_CHANNEL_KEY, ExamSender, IExamItem, dueSoon, examBusy, examChannelStopText, examRowWho, examTargets } from '../services/examSend';
-import { IExamChannelRun, IExamSelfSkip, IExamSentSkip, NAME_MAX, runExamSend, selfSkipText, sentSkipText } from '../services/examRun';
+import { IExamChannelRun, IExamSelfSkip, IExamSentSkip, NAME_MAX, examSideOn, runExamSend, selfSkipText, sentSkipText } from '../services/examRun';
 import { dataImageTag, fitDataUrl } from '../services/chatImage';
 import { IBannerImage, announcementBody, askChannelConsent, prepareBannerImage } from '../services/enrollment';
 import { attachmentId } from '../services/teachers';
@@ -87,12 +88,32 @@ export function ExamView(props: IProps): React.ReactElement {
   const [dragOver, setDragOver] = React.useState(false);
   const inputRef = React.useRef<HTMLInputElement>(null);
   const [subject, setSubject] = React.useState('');
+  const autoSubject = (d: string, name: string): string => `${d ? `${examDayLabel(d)} ` : ''}${name} 감독배정표 (${myName} 선생님)`;
+  /** 시험 날·시험 이름 고치기: 알림 제목을 직접 고친 적이 없으면 제목도 함께 바꾼다(R2I-4) */
+  const changeExam = (d: string, name: string): void => {
+    if (subject === autoSubject(date, examName)) setSubject(autoSubject(d, name));
+    setDate(d);
+    setExamName(name);
+  };
   const [image, setImage] = React.useState<(IBannerImage & { dataUrl: string; name: string }) | undefined>();
   const [imgErr, setImgErr] = React.useState<string | undefined>();
   const [imgOver, setImgOver] = React.useState(false);
   const [preview, setPreview] = React.useState<string | undefined>();
   const [busy, setBusy] = React.useState(false);
+  // 감독 선생님께 보내는 중에 옮기면 누구에게 못 갔는지 볼 수 없다
+  useLeaveGuard(busy);
   const [result, setResult] = React.useState<{ ok: boolean; text: string } | undefined>();
+  /** 다 보낸(건) 글·그림: 지금 것이 이것과 같으면 떠날 때 묻지 않는다(결과 막대를 닫거나 다른 파일로 바꿔도, R4B-4) */
+  const [sent, setSent] = React.useState<{ extra: string; chExtra: string; subject: string; image?: typeof image }>({ extra: '', chExtra: '', subject: '' });
+  const unsent = (now: string, was: string): boolean => !!now.trim() && now !== was;
+  // 보내기 전에 적은 말이나 넣은 그림이 있으면 떠날 때 묻는다. 파일을 뺐거나 '보내지 않기'로 둔 곳의 칸은 화면에 없으니 묻지 않는다
+  useLeaveGuard(
+    !!file &&
+      ((personal !== 'none' && unsent(extra, sent.extra)) ||
+        (chWhen !== 'none' &&
+          (unsent(chExtra, sent.chExtra) || (!!image && image !== sent.image) || (subject !== autoSubject(date, examName) && unsent(subject, sent.subject))))) &&
+      'dirty'
+  );
   const today = isoDate();
   // 화면을 오래 열어 두어도 고를 수 있는 시각이 지금에 맞게(1분마다 다시 그림, R11F-9). 시험 날이 오늘일 때만
   const [, setTick] = React.useState(0);
@@ -146,6 +167,12 @@ export function ExamView(props: IProps): React.ReactElement {
     return sh.emails.filter((m) => (teachers || []).some((x) => x.email.toLowerCase() === m)).length;
   };
 
+  /** 다른 파일로 바꿀 때: 앞 시험에 이미 보낸 덧붙일 말은 비운다(다음 시험 감독 선생님께 따라가지 않게, R5E-2와 같음) */
+  const dropSent = (): void => {
+    setExtra((x) => (x === sent.extra ? '' : x));
+    setChExtra((x) => (x === sent.chExtra ? '' : x));
+  };
+
   const pick = async (f: File): Promise<void> => {
     setParseErr(undefined);
     setPlan(undefined);
@@ -165,10 +192,11 @@ export function ExamView(props: IProps): React.ReactElement {
       });
       if (!p.people.length) throw new Error('감독 배정을 하나도 찾지 못했습니다. 양식이 맞는지 확인해 주세요.');
       setFile({ name: f.name, data: buf });
+      dropSent();
       setPlan(p);
       setDate(p.date);
       setExamName(p.examName);
-      setSubject(`${p.date ? `${examDayLabel(p.date)} ` : ''}${p.examName} 감독배정표 (${myName} 선생님)`);
+      setSubject(autoSubject(p.date, p.examName));
       setPreview(p.people[0].name);
     } catch (e) {
       setParseErr(friendlyError(e));
@@ -176,6 +204,7 @@ export function ExamView(props: IProps): React.ReactElement {
   };
 
   const clearFile = (): void => {
+    dropSent();
     setFile(undefined);
     setPlan(undefined);
     setParseErr(undefined);
@@ -321,19 +350,24 @@ export function ExamView(props: IProps): React.ReactElement {
     const skew = clockSkewOf(graph);
     // 옛 예약 가운데 이번에 잡아 바꿀 줄(R12C-5): 바꿔 걸기면 받는 분·채널의 보내기 전 줄 모두, 아니면 지금 보내기가 대신할 곧 갈 줄만
     const nowMails = targets.filter((x) => !!x.t).map((x) => x.t!.email.toLowerCase());
-    const oldOf = (mail?: string): IExamItem[] => old.filter((x) => (mail ? !x.channel && x.to.toLowerCase() === mail : x.channel));
+    /** 이번에 건너뛰는 분·채널(다른 화면이 바꾸는 중, 결과 모름, 이미 보냄)의 옛 예약: 건드리지 않는다 */
+    const skipOld = (x: IExamItem): boolean =>
+      unsureTo(x) || busyAll.some((y) => y.channel === x.channel && (x.channel || y.to.toLowerCase() === x.to.toLowerCase()));
+    /** 이번에 하는 쪽(개인·채널)의 옛 예약. 하지 않는 쪽은 그대로 둔다(R5D-1: runExamSend와 같은 조건) */
+    const swapOld = old.filter((x) => examSideOn(x, personal, chWhen) && !skipOld(x));
+    const restOld = old.filter((x) => !examSideOn(x, personal, chWhen));
     const dueN = replaceOld
       ? 0
-      : (personal === 'now' ? old.filter((x) => !x.channel && nowMails.indexOf(x.to.toLowerCase()) >= 0 && dueSoon(x, serverNowOf(graph))).length : 0) +
-        (chWhen === 'now' ? oldOf().filter((x) => dueSoon(x, serverNowOf(graph))).length : 0);
+      : (personal === 'now' ? swapOld.filter((x) => !x.channel && nowMails.indexOf(x.to.toLowerCase()) >= 0 && dueSoon(x, serverNowOf(graph))).length : 0) +
+        (chWhen === 'now' ? swapOld.filter((x) => x.channel && dueSoon(x, serverNowOf(graph))).length : 0);
     /** 바꿔 잡을 이전 예약 가운데 예약 시각이 다 된 줄(자동 보내기가 막 보내는 중일 수 있음, R13F-10) */
-    const nearN = replaceOld ? old.filter((x) => dueSoon(x, serverNowOf(graph))).length : dueN;
+    const nearN = replaceOld ? swapOld.filter((x) => dueSoon(x, serverNowOf(graph))).length : dueN;
     const meT = targets.find((x) => !!x.t && x.t.id === data.me.id);
     const myMail = meT && meT.t ? meT.t.email.toLowerCase() : '';
     /** 지금 보내는 분·채널의 바꿔 잡을 옛 예약: 지우지 않고 '보냄'으로 바꾼다(R16F-1: 다른 화면이 같은 옛 예약으로 또 보내지 않게) */
     const nowOldN = replaceOld
-      ? (personal === 'now' ? old.filter((x) => !x.channel && nowMails.indexOf(x.to.toLowerCase()) >= 0 && x.to.toLowerCase() !== myMail).length : 0) +
-        (chWhen === 'now' ? oldOf().length : 0)
+      ? (personal === 'now' ? swapOld.filter((x) => !x.channel && nowMails.indexOf(x.to.toLowerCase()) >= 0 && x.to.toLowerCase() !== myMail).length : 0) +
+        (chWhen === 'now' ? swapOld.filter((x) => x.channel).length : 0)
       : 0;
     const ok = await ask(
       `${examDayLabel(date)} ${examName} 감독 안내를 보냅니다: ${what}.` +
@@ -354,8 +388,13 @@ export function ExamView(props: IProps): React.ReactElement {
           .join('') +
         (old.length
           ? replaceOld
-            ? `\n• 이 날 이미 걸어 둔 감독 예약 ${old.length}건(보내기 전)은 새로 건 뒤에 지웁니다.` +
-              (nowOldN ? ` 그 가운데 지금 보내는 분·채널의 ${nowOldN}건은 지우지 않고 '보냄'으로 바꿉니다(두 번 가지 않게).` : '')
+            ? (swapOld.length
+                ? `\n• 이 날 이미 걸어 둔 감독 예약 ${swapOld.length}건(보내기 전)은 새로 건 뒤에 지웁니다.` +
+                  (nowOldN ? ` 그 가운데 지금 보내는 분·채널의 ${nowOldN}건은 지우지 않고 '보냄'으로 바꿉니다(두 번 가지 않게).` : '')
+                : '') +
+              (restOld.length
+                ? `\n• 이미 걸어 둔 ${restOld[0].channel ? '채널 게시 예약' : '개인 안내 예약'} ${restOld.length}건은 이번에 ${restOld[0].channel ? '올리지' : '보내지'} 않으니 그대로 둡니다.`
+                : '')
             : `\n• 이 날 이미 걸어 둔 감독 예약 ${old.length}건(보내기 전)은 그대로 두고 새로 더 겁니다.`
           : '') +
         (dueN ? `\n• 그 가운데 지금 보내는 분·채널의, 예약 시각이 다 된 ${dueN}건은 두 번 가지 않게 '보냄'으로 바꿉니다.` : '') +
@@ -497,6 +536,12 @@ export function ExamView(props: IProps): React.ReactElement {
       );
       setResult({ ok: res.ok, text: res.text });
       if (res.stopped) return;
+      // 못 간 분·채널이 남았으면 다시 보낼 때 쓸 글이라 그대로 묻는다
+      if (!res.left)
+        setSent((s) => ({
+          extra: personal !== 'none' ? extra : s.extra,
+          ...(chWhen !== 'none' ? { chExtra, subject, image } : { chExtra: s.chExtra, subject: s.subject, image: s.image })
+        }));
       audit('exam', personal === 'morning' ? '감독 안내 예약' : '감독 안내 보냄', res.n, `${date} ${examName}`);
       setListDate(date);
       setListVer((v) => v + 1);
@@ -609,8 +654,8 @@ export function ExamView(props: IProps): React.ReactElement {
             2. 확인하기 · {file.name}
           </h3>
           <div className={styles.ccSummary} style={{ alignItems: 'flex-end' }}>
-            <TextField label="시험 날" type="date" value={date} onChange={(_, v) => setDate(v || '')} styles={{ root: { width: 170 } }} />
-            <TextField label="시험 이름" value={examName} onChange={(_, v) => setExamName(v || '')} styles={{ root: { width: 200 } }} />
+            <TextField label="시험 날" type="date" value={date} onChange={(_, v) => changeExam(v || '', examName)} styles={{ root: { width: 170 } }} />
+            <TextField label="시험 이름" value={examName} onChange={(_, v) => changeExam(date, v || '')} styles={{ root: { width: 200 } }} />
             <span className={styles.muted} style={{ paddingBottom: 8 }}>
               {plan.kind === 'mock' ? '모의고사 양식' : '중간·기말고사 양식'}으로 읽음 · 감독 {plan.people.length}명
               {(

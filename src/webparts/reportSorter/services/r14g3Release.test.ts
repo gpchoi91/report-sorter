@@ -164,9 +164,12 @@ describe('R14F-3 실행기 v26: ‘이미 v25로 준비했다면’ 글을 모�
     expect(RUNNER_NO_STUDENT_NOTE.startsWith(`실행기 v${GRAPH_RUNBOOK_VERSION}:`)).toBe(true);
     // 15회차 R15C-6: 보호값을 못 읽어도 같음, 팀이 아닌 메일 그룹은 그대로
     expect(RUNNER_NO_STUDENT_NOTE).toContain('권한 명단 보호값을 잠시 읽지 못하면 그동안 학생 계정은 팀(팀인지 알 수 없는 그룹 포함)에 넣지 않고');
-    expect(RUNNER_REPREPARE_NOTE).toContain(`v24에서 v${GRAPH_RUNBOOK_VERSION}`);
+    // 2.4.2 때의 일(v24에서 v27)은 그대로 두고, 지금 버전은 따로 적음
+    expect(RUNNER_REPREPARE_NOTE).toContain('v24에서 v27');
+    expect(RUNNER_REPREPARE_NOTE).toContain(`이 버전은 v${GRAPH_RUNBOOK_VERSION}`);
     expect(readRoot('README.md')).toContain(`**실행기 v${GRAPH_RUNBOOK_VERSION}**`);
-    expect(YML).toContain(`실행기 v${GRAPH_RUNBOOK_VERSION}:`);
+    // release.yml 주석은 v27에 들어간 일(학생을 넣을 수 없는 팀)을 적은 것. 지금 버전 숫자는 코드에서 읽어 찍음(r15g3Release)
+    expect(YML).toContain('실행기 v27:');
   });
 });
 

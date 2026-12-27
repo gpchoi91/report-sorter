@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { DefaultButton } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
+import { useLeaveGuard } from './useLeaveGuard';
 import { Graph, friendlyError } from '../services/graph';
 import { IAppData } from '../services/config';
 import { USER_SETTINGS_DIR, deleteOldVersionsIn } from '../services/store';
@@ -18,6 +19,7 @@ const LEVEL_CLASS: Record<VersionsLevel, string> = { ok: styles.okText, warn: st
 export function UserVersionsClean(props: { graph: Graph; data: IAppData }): React.ReactElement {
   const [ask, askEl] = useConfirm();
   const [busy, setBusy] = React.useState<string | undefined>();
+  useLeaveGuard(!!busy);
   const [res, setRes] = React.useState<{ level: VersionsLevel; text: string } | undefined>();
   const run = async (): Promise<void> => {
     if (busy || !(await ask(userVersionsAsk(props.graph.canAskScopes), '지난 버전 지우기'))) return;

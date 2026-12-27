@@ -202,6 +202,77 @@ describe('지도 당번: 쓴 뒤 늦게 보이는 엑셀(1.90.2)', () => {
     expect(r.row).toBe(2);
     expect(fileReqs(files).filter((x) => x[0] === 'R1').length).toBe(1);
   });
+  it('쓴 뒤 확인 읽기가 한 번 실패해도 요청은 한 줄로 끝난다(R10B-3)', async () => {
+    const { graph, files } = make();
+    const s = await open(graph);
+    const g = graph as unknown as { call: (m: string, p: string, b?: object) => Promise<unknown> };
+    const real = g.call;
+    let wrote = false;
+    let failed = 0;
+    g.call = async (m, p, b) => {
+      if (m === 'PATCH') wrote = true;
+      if (m === 'GET' && wrote && !failed && p.indexOf(encodeURIComponent('변경 요청')) >= 0) {
+        failed++;
+        throw Object.assign(new Error('서버 오류'), { status: 500 });
+      }
+      return real(m, p, b);
+    };
+    await expect(s.addRequest(base({ id: 'R1', to: '이나' }))).resolves.toMatchObject({ id: 'R1', row: 2 });
+    expect(failed).toBe(1);
+    expect(fileReqs(files).filter((x) => x[0] === 'R1')).toHaveLength(1);
+  });
+  it('쓴 뒤 읽기가 실패해도 요청은 보낸 것으로, 거절은 거절된 것으로 끝나고 처리 중 잡기는 멈춘다(R11A-3·R11B-2)', async () => {
+    const { graph, files } = make();
+    const s = await open(graph);
+    const g = graph as unknown as { call: (m: string, p: string, b?: object) => Promise<unknown> };
+    const real = g.call;
+    const sheet = encodeURIComponent('변경 요청');
+    const down = Object.assign(new Error('서버 오류'), { status: 500 });
+    let wrote = false;
+    let on = '/usedRange';
+    g.call = async (m, p, b) => {
+      if (m === 'PATCH' && p.indexOf(sheet) >= 0) wrote = true;
+      if (m === 'GET' && wrote && p.indexOf(sheet) >= 0 && p.indexOf(on) >= 0) throw down;
+      return real(m, p, b);
+    };
+    const sent = await s.addRequest(base({ id: 'R1', to: '이나' }));
+    expect(sent).toMatchObject({ id: 'R1', row: 2 });
+    wrote = false;
+    on = '/range(';
+    const f = new DutyFile(graph, { driveId: 'd', folderId: 'f' } as never, dutyFileOf(chapel));
+    wrote = false;
+    await f.load();
+    const u = f as unknown as { updateRequest: (r: IDutyRequest, p: Partial<IDutyRequest>, by: string) => Promise<IDutyRequest> };
+    await expect(u.updateRequest(sent, { status: '처리 중', by: '담당' }, '담당')).rejects.toThrow('확인하지 못했습니다');
+    wrote = false;
+    await expect(u.updateRequest(sent, { status: '거절', by: '담당' }, '담당')).resolves.toMatchObject({ status: '거절' });
+    expect(fileReqs(files).filter((x) => x[0] === 'R1')).toHaveLength(1);
+  });
+  it('자리 이름을 바꿀 때 변경 요청을 못 읽으면 없음으로 보지 않고 멈춘다(R11B-3)', async () => {
+    const { graph } = make();
+    const s = new DutyFile(graph, { driveId: 'd', folderId: 'f' } as never, dutyFileOf(chapel));
+    await s.load();
+    const x = s as unknown as { used: (n: string) => Promise<unknown>; renameSlot: (...a: unknown[]) => Promise<unknown> };
+    const real = x.used.bind(s);
+    x.used = (n) => (n === '변경 요청' ? Promise.reject(Object.assign(new Error('서버 오류'), { status: 500 })) : real(n));
+    await expect(x.renameSlot(base().kind, base().slot, '새 자리')).rejects.toThrow('서버 오류');
+  });
+  it("'선생님'·'변경 요청' 시트 읽기 실패는 '없음'이 아니라 읽지 못함이고, 시트가 정말 없으면 없음이다(R10B-2)", async () => {
+    for (const name of ['선생님', '변경 요청']) {
+      const { graph } = make();
+      const g = graph as unknown as { call: (m: string, p: string, b?: object) => Promise<unknown> };
+      const real = g.call;
+      g.call = async (m, p, b) => {
+        if (m === 'GET' && p.indexOf(`${encodeURIComponent(name)}/usedRange`) >= 0) throw Object.assign(new Error('서버 오류'), { status: 500 });
+        return real(m, p, b);
+      };
+      const f = new DutyFile(graph, { driveId: 'd', folderId: 'f' } as never, dutyFileOf(chapel));
+      await expect(f.load()).rejects.toThrow('서버 오류');
+      const none = make();
+      delete none.files[dutyFileOf(chapel)][name];
+      await expect(new DutyFile(none.graph, { driveId: 'd', folderId: 'f' } as never, dutyFileOf(chapel)).load()).resolves.toBeDefined();
+    }
+  });
   it('요청 취소·거절도 늦게 보이는 동안 다른 분이 처리했다고 하지 않는다', async () => {
     const { graph, files } = make();
     const s = await open(graph);

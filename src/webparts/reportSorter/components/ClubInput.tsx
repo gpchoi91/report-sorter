@@ -1,18 +1,25 @@
 import * as React from 'react';
 import { ChoiceGroup, DefaultButton, Dropdown, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
+import { useLeaveGuard } from './useLeaveGuard';
 import { Graph, friendlyError } from '../services/graph';
 import { FILE_LABEL, IAppData } from '../services/config';
 import { currentSchoolYear } from '../services/classify';
 import { IClubData, IClubSave, clubSaveCountText, clubSaveCounts, clubSaveText, clubSaveTone, editClubs, readClubs } from '../services/myClassStore';
-import { clubRosterOf, rosterYearFor } from '../services/clubRoster';
+import { IRosterYearData, clubRosterOf, rosterYearFor } from '../services/clubRoster';
+import { rosterRecordYearOf } from '../services/myClass';
 import { CLUB_MODE_TEXT, ClubMode, IClubDirEntry, IClubEdit, IClubEditChange, canonicalClub, cleanClubs, clubChangeText, clubDirectory } from '../services/clubEdit';
 import { audit } from '../services/audit';
 import { ConfirmRun } from './M365Parts';
 
-/** 동아리를 적는 학년도(우리 반 화면과 같은 학년도: 새 학년도 바꾸기 전 3월이면 지난 학년도) */
-export function clubYearOf(app: IAppData): number {
-  return rosterYearFor(app).year;
+/**
+ * 동아리를 적는 학년도(우리 반 화면과 같은 학년도: 새 학년도 바꾸기 전 3월이면 지난 학년도).
+ * prefixes: 동아리를 적을 계정의 주소 앞자리. 모두 명단 다음 학년도 것(예: 명단은 2026인데 '27_새학번')이면 다음 학년도 편성에 둔다:
+ * 새 학번으로 지난 명단에 적으면 다른 학생 칸이 되고, 다음 학년도 편성은 명단을 바꿀 때 '학생' 시트에 채워진다
+ */
+export function clubYearOf(app: IRosterYearData, prefixes: string[] = []): number {
+  const year = rosterRecordYearOf(rosterYearFor(app));
+  return prefixes.length && prefixes.every((p) => p !== '' && Number(p) === (year + 1) % 100) ? year + 1 : year;
 }
 
 export interface IClubDir {
@@ -34,8 +41,8 @@ export function clubPlaceText(c: Pick<IClubDir, 'year' | 'data'>): string {
 }
 
 /** 동아리 목록·학생 편성 읽기(계정 화면의 동아리 칸에서 함께 씀) */
-export function useClubDir(graph: Graph | undefined, app: IAppData | undefined): IClubDir {
-  const year = app ? clubYearOf(app) : currentSchoolYear();
+export function useClubDir(graph: Graph | undefined, app: IAppData | undefined, prefixes?: string[]): IClubDir {
+  const year = app ? clubYearOf(app, prefixes) : currentSchoolYear();
   const [data, setData] = React.useState<IClubData | undefined>();
   const [err, setErr] = React.useState<string | undefined>();
   const [loading, setLoading] = React.useState(false);
@@ -120,12 +127,13 @@ export function plainStudentName(display: string): string {
  * 계정 바꾸기 › 🎨 동아리: 고른 학생 계정의 동아리를 넣기·빼기·이것으로 바꾸기.
  * 동아리 칸(또는 대기)만 바꾸고(계정 자체는 그대로), 담당 교사는 동아리 목록에서 저절로 맞춰진다.
  */
-export function ClubEditBox(p: { graph: Graph; app: IAppData; students: { id: string; name: string }[]; disabled?: boolean; onBusy?: (b: boolean) => void }): React.ReactElement {
-  const clubs = useClubDir(p.graph, p.app);
+export function ClubEditBox(p: { graph: Graph; app: IAppData; students: { id: string; name: string; yy?: string }[]; disabled?: boolean; onBusy?: (b: boolean) => void }): React.ReactElement {
+  const clubs = useClubDir(p.graph, p.app, p.students.map((s) => s.yy || ''));
   const [mode, setMode] = React.useState<ClubMode>('add');
   const [value, setValue] = React.useState('');
   const [preview, setPreview] = React.useState<({ sig: string; changes: IClubEditChange[]; newClubs: string[] } & IClubSave) | undefined>();
   const [busy, setBusy] = React.useState(false);
+  useLeaveGuard(busy);
   const [ask, setAsk] = React.useState(false);
   const [bar, setBar] = React.useState<{ tone: 'success' | 'warning' | 'error'; text: string } | undefined>();
   const want = cleanClubs([value]);

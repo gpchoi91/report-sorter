@@ -89,6 +89,12 @@ export function myDutiesView(days: IDutyDay[], who: IMyName, from?: string, homo
   return out;
 }
 
+/** 학사일정에서 그날이 휴업일(재량휴업일·방학)이면 그 일정 이름. 아니면 undefined */
+export function offEventName(events: { date: string; name: string; off: boolean }[], date: string): string | undefined {
+  const e = events.find((x) => x.date === date && x.off);
+  return e ? e.name || '휴업일' : undefined;
+}
+
 export function slotsOn(row: IScheduleRow | undefined, day: number): ISlot[] {
   if (!row) return [];
   return row.slots.filter((s) => s.day === day && s.text).sort((a, b) => a.period - b.period);
@@ -125,6 +131,9 @@ export function noticeLines(text: string): string[] {
   return dots.length ? dots : lines.filter((l) => l.charAt(0) !== '※' && l.indexOf('⏰') !== 0);
 }
 
+/** 알림 목록 제목이 수업 변경 알림인지(당번·감독·연수증 독촉·오늘 한눈에 글이 아님). 화면과 아침 채팅이 함께 쓴다 */
+export const isChangeTitle = (title: string | undefined): boolean => !/^(당번|감독|연수\||한눈에\|)/.test(title || '');
+
 /** 그날 나에게 가는 수업 변경 알림 줄(당번 알림은 뺌, 같은 줄은 한 번). 목록이 없으면 [] */
 export async function myChangeNotices(graph: Graph, cfg: IAppConfig, date: string, emails: string[]): Promise<string[]> {
   const siteId = await graph.getSiteId(cfg.siteUrl);
@@ -138,7 +147,7 @@ export async function myChangeNotices(graph: Graph, cfg: IAppConfig, date: strin
   const me = emails.filter(Boolean).map((e) => e.toLowerCase());
   const out: string[] = [];
   r.value
-    .filter((x) => me.indexOf((x.fields.ToEmail || '').toLowerCase()) >= 0 && (x.fields.Title || '').indexOf('당번') !== 0 && (x.fields.Title || '').indexOf('한눈에|') !== 0 && (x.fields.Title || '').indexOf('연수|') !== 0 && (x.fields.Title || '').indexOf('감독') !== 0)
+    .filter((x) => me.indexOf((x.fields.ToEmail || '').toLowerCase()) >= 0 && isChangeTitle(x.fields.Title))
     .forEach((x) => noticeLines(htmlToText(x.fields.Message || '')).forEach((l) => out.indexOf(l) < 0 && out.push(l)));
   return out;
 }

@@ -14,7 +14,7 @@ import { TextDecoder as TD, TextEncoder as TE } from 'util';
 import { Graph, GraphError } from '../services/graph';
 import { DEFAULT_CONFIG, IAppConfig, IAppData } from '../services/config';
 import { IStudent } from '../services/classify';
-import { IVol } from '../services/volunteer';
+import { IVol, sigOf } from '../services/volunteer';
 import { currentSchoolYear } from '../services/classify';
 import { setCertReaders } from '../services/volunteerCert';
 import { VolunteerView } from './VolunteerView';
@@ -36,6 +36,8 @@ class FakeGraph {
   public failRead = '';
   public failWrite = '';
   public failChat = '';
+  /** 이 분께는 채팅이 간 뒤 답만 끊긴다 */
+  public cutChat = '';
   private n = 0;
   private put(path: string, data: ArrayBuffer): { id: string; eTag: string; webUrl: string; name: string; size: number } {
     if (this.failWrite && path.indexOf(this.failWrite) >= 0) throw new GraphError(503, 'x', '서버 오류');
@@ -85,6 +87,7 @@ class FakeGraph {
       sendOneOnOne: async (_me: string, to: string, html: string) => {
         if (self.failChat && to === self.failChat) throw new GraphError(403, 'x', '막힘');
         self.chats.push({ to, html });
+        if (self.cutChat && to === self.cutChat) throw new GraphError(504, 'x', 'Gateway Timeout');
       }
     };
     return g as unknown as Graph;
@@ -274,6 +277,53 @@ describe('봉사활동 기록하기', () => {
     await confirmBtn('알리기');
     await until(() => g.chats.length === 2, '다시 알림');
     await until(() => text().indexOf('알리지 않은 반') < 0, '다 알림');
+  });
+
+  it('응답이 끊겨 담임이 이미 받았을 수 있는 반은 다시 알리기 전에 묻는다(R3G-1)', async () => {
+    const g = new FakeGraph();
+    g.seed(SCHOOL, { vols: [vol({})] });
+    g.cutChat = 't2@school.kr';
+    await show(<VolunteerView data={dataOf('me@school.kr', '김담당')} graph={g.asGraph()} config={config} mine />);
+    await until(() => text().indexOf('환경지킴이') >= 0, '목록');
+    await click('확정하고 담임께 알리기');
+    await confirmBtn('확정하고 알리기');
+    await until(() => text().indexOf('알리지 못한 반: 1학년 2반(응답이 끊겼습니다. 이미 갔을 수 있습니다)') >= 0, '실패 반');
+    g.cutChat = '';
+    await until(() => text().indexOf('알리지 않은 반이 1개') >= 0, '남은 반');
+    await wait(500);
+    await click('지금 알리기');
+    await until(() => text().indexOf('1학년 2반 담임 선생님은 지난번에 응답이 끊겨 이미 받았을 수 있습니다') >= 0, '물음');
+    expect(g.chats.length).toBe(2);
+    await confirmBtn('그래도 알리기');
+    await until(() => text().indexOf('알리지 않은 반') < 0, '다 알림');
+    expect(g.chats.length).toBe(3);
+  });
+
+  it('확인서 파일만 보관하지 못하면 실제로 있는 단추로 다시 올리라고 한다(R3I-8)', async () => {
+    const pick = async (): Promise<void> => {
+      setCertReaders(async () => ({ hwp: async () => { throw new Error('깨짐'); }, pdf: async () => { throw new Error('깨짐'); }, image: async () => { throw new Error('깨짐'); } }) as never);
+      const f = new File([new Uint8Array([1])], '확인서.pdf', { type: 'application/pdf' });
+      (f as unknown as { arrayBuffer: () => Promise<ArrayBuffer> }).arrayBuffer = async () => new Uint8Array([1]).buffer;
+      const input = all('input[type=file]').filter((x) => !x.closest('[hidden]'))[0] as HTMLInputElement;
+      Object.defineProperty(input, 'files', { value: [f] });
+      await act(async () => {
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      await until(() => text().indexOf('파일은 저장할 때 함께 보관합니다') >= 0, '못 읽음');
+    };
+    const g = new FakeGraph();
+    g.seed(SCHOOL, { vols: [vol({})] });
+    g.fail('failWrite', '확인서 원본');
+    await show(<VolunteerView data={dataOf('me@school.kr', '김담당')} graph={g.asGraph()} config={config} mine />);
+    await until(() => text().indexOf('환경지킴이') >= 0, '목록');
+    await click('확인서 올려 채우기');
+    // 확정하지 않고 저장만: '확인서 올려 채우기'가 카드에 있다
+    await pick();
+    await click('저장하고 담임께 첫 안내 보내기');
+    await confirmBtn('저장하기');
+    await until(() => text().indexOf('확인서 파일을 보관하지 못했습니다') >= 0, '보관 실패');
+    expect(text()).toContain("'확인서 올려 채우기'로 다시 올려 주세요");
+    expect(btn('확인서 올려 채우기')).toBeTruthy();
   });
 
   it('다른 창에서 먼저 고친 활동은 덮어쓰지 않는다', async () => {
@@ -499,6 +549,28 @@ describe('우리 반 › 봉사활동', () => {
     expect(text()).toContain('우리 반 모두 체크');
   });
 
+  it("저장해 둔 우리 반 활동의 '고치기·확인서 올리기'에 확인서 올리는 칸이 있고, 올리면 빈칸이 채워진다(R4E-1)", async () => {
+    const g = new FakeGraph();
+    g.seed(CLS('1-1'), { acts: [vol({ id: 'a1', name: '교실 가꾸기', own: '1-1', by: { name: '담일', email: 't1@school.kr' }, from: '', to: '', hours: undefined, what: '', students: [{ id: '10101', name: '한가온' }] })], put: {}, notes: [] });
+    const rows = [[{ c: 0, text: '활동 일시' }, { c: 1, text: `${Y}. 5. 2. ~ ${Y}. 5. 3. 총 4시간` }]];
+    setCertReaders(async () => ({ readPdf: async () => ({ pages: [{ rows }], ocr: false }) }) as never);
+    await show(<MyClassVolunteer ctx={ctxOf(g)} />);
+    await until(() => text().indexOf('이어서 적기') >= 0, '적는 중 활동');
+    await click('이어서 적기');
+    await click('고치기·확인서 올리기');
+    expect(text()).toContain('확인서를 여기로');
+    const f = new File([new Uint8Array([1])], '확인서.pdf', { type: 'application/pdf' });
+    (f as unknown as { arrayBuffer: () => Promise<ArrayBuffer> }).arrayBuffer = async () => new Uint8Array([1]).buffer;
+    const input = all('input[type=file]')[0] as HTMLInputElement;
+    Object.defineProperty(input, 'files', { value: [f] });
+    await act(async () => {
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    const val = (label: string): string => (all('label').filter((x) => (x.textContent || '').indexOf(label) === 0)[0].querySelector('input') as HTMLInputElement).value;
+    await until(() => val('종료일자') === `${Y}-05-03`, '채움');
+    expect(val('시작일자')).toBe(`${Y}-05-02`);
+  });
+
   it('학생 한 명 봉사(이미 넣음)와 학생별 표, 관리대장 창', async () => {
     const g = new FakeGraph();
     g.seed(SCHOOL, { vols: [vol(fixed), vol({ id: 'v2', name: '도서관', hours: undefined })] });
@@ -616,5 +688,83 @@ describe('처음 화면 봉사활동 칸', () => {
     expect(staleVols([vol({ what: '' })], ['me@school.kr'], now).length).toBe(1);
     expect(staleVols([vol({ what: '', to: `${Y}-12-20`, at: `${Y}-06-10T00:00:00.000Z` })], ['me@school.kr'], now).length).toBe(0);
     expect(staleVols([vol({ what: '' })], ['x@school.kr'], now).length).toBe(0);
+  });
+});
+
+describe('봉사활동 1회차 점검에서 고친 것', () => {
+  const F = { fixedAt: `${Y}-05-04T00:00:00.000Z` };
+
+  it('VOL-2 명단이 아직 지난 학년도 것이면 지난 학년도 활동이 그대로 보이고, 새 활동도 그 학년도에 저장한다', async () => {
+    const g = new FakeGraph();
+    const past = SCHOOL.replace(String(Y), String(Y - 1));
+    g.seed(past, { vols: [vol(F)] });
+    const data = { ...dataOf('me@school.kr', '김담당'), rosterYear: Y - 1 };
+    const c = ctxOf(g);
+    await show(<MyClassVolunteer ctx={{ ...c, data: { ...c.data, rosterYear: Y - 1 } }} />);
+    await until(() => text().indexOf('환경지킴이') >= 0, '지난 학년도 활동');
+    await show(<VolunteerView key="b" data={data} graph={g.asGraph()} config={config} />);
+    await until(() => text().indexOf('지금 어디까지') >= 0, '새로 기록');
+    await type('활동 이름', '도서관 봉사');
+    await click('학번 붙여넣기');
+    await type('붙여 넣는 칸', '10102');
+    await click('명 넣기');
+    await click('저장하고 담임께 첫 안내 보내기');
+    await confirmBtn('저장하기');
+    await until(() => text().indexOf('저장했습니다') >= 0, '저장');
+    expect(g.json(past).vols.length).toBe(2);
+    expect(g.json(SCHOOL)).toBeUndefined();
+  });
+
+  it('VOL-3 학생별 ‘확정된 시간’은 거르기와 상관없이 모두 더하고, 거르기에 걸리는 활동이 없으면 그렇게 말한다', async () => {
+    const g = new FakeGraph();
+    const done = vol({ ...F, hours: 10 });
+    g.seed(SCHOOL, { vols: [done, vol({ ...F, id: 'v2', name: '급식 도우미', hours: 4 })] });
+    g.seed(CLS('1-1'), { acts: [], put: { v1: { '10101': { at: F.fixedAt, n: '한가온', sig: sigOf(done, done.students[0]) } } }, ok: {} });
+    await show(<MyClassVolunteer ctx={ctxOf(g)} />);
+    await until(() => text().indexOf('급식 도우미') >= 0, '목록');
+    await click('학생별');
+    const sum = (): string => (all('tbody tr')[0].lastElementChild as HTMLElement).textContent || '';
+    expect(sum()).toBe('14시간');
+    await click('넣을 차례');
+    expect(all('thead th').map((x) => x.textContent)).toEqual(['번호 이름', '급식 도우미', '확정된 시간']);
+    expect(sum()).toBe('14시간');
+    await click('활동 중');
+    expect(text()).toContain('여기에 해당하는 활동이 없습니다.');
+    expect(text()).not.toContain('아직 기록된 봉사활동이 없습니다');
+  });
+
+  it('VOL-4 관리대장 받기 창이 이름이 달라 빠지는 학생을 알려 준다', async () => {
+    const g = new FakeGraph();
+    g.seed(SCHOOL, { vols: [vol({ ...F, students: [{ id: '10101', name: '한옛날' }, { id: '10102', name: '한나래' }] })] });
+    await show(<MyClassVolunteer ctx={ctxOf(g)} />);
+    await until(() => text().indexOf('환경지킴이') >= 0, '목록');
+    await click('학생별');
+    await click('봉사활동 관리대장 받기');
+    expect(text()).toContain('지금 명단과 번호나 이름이 맞지 않는 학생 1명은 빠집니다');
+    expect(text()).toContain('1번 한옛날(환경지킴이 4시간)');
+  });
+
+  it('VOL-5 확인서에서 읽지 못한 쪽을 알려 준다', async () => {
+    const g = new FakeGraph();
+    const row = (...t: string[]): { c: number; text: string }[] => t.map((x, c) => ({ c, text: x }));
+    const pages = [{ rows: [row('학번', '성명', '활동시간'), row('10101', '한가온', '3')] }, { rows: [] }];
+    setCertReaders(async () => ({ readPdf: async () => ({ pages, ocr: true, noTable: [2], total: 12 }) }) as never);
+    try {
+      await show(<VolunteerView data={dataOf('me@school.kr', '김담당')} graph={g.asGraph()} config={config} />);
+      await until(() => text().indexOf('지금 어디까지') >= 0, '새로 기록');
+      await click('활동이 끝나 확인서가 있어요');
+      const f = new File([new Uint8Array([1])], '확인서.pdf', { type: 'application/pdf' });
+      (f as unknown as { arrayBuffer: () => Promise<ArrayBuffer> }).arrayBuffer = async () => new Uint8Array([1]).buffer;
+      const input = all('input[type=file]')[0] as HTMLInputElement;
+      Object.defineProperty(input, 'files', { value: [f] });
+      await act(async () => {
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      await until(() => text().indexOf('확인서에서 읽은 내용') >= 0, '읽음');
+      await until(() => text().indexOf('읽지 못한 쪽이') >= 0, '읽지 못한 쪽');
+      expect(text()).toContain('읽지 못한 쪽이 있습니다. 2쪽에서는 표를 찾지 못했습니다. 2쪽까지만 읽었습니다(모두 12쪽).');
+    } finally {
+      setCertReaders(undefined);
+    }
   });
 });

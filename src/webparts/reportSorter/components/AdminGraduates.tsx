@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { Checkbox, DefaultButton, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
+import { useLeaveGuard } from './useLeaveGuard';
 import { IAppData } from '../services/config';
 import { Graph, friendlyError } from '../services/graph';
 import { audit } from '../services/audit';
@@ -46,6 +47,8 @@ const schoolYear = (now: Date): number => (now.getMonth() < 2 ? now.getFullYear(
  * ③ 졸업생 계정 정리: 후보 찾기 → 관리자가 명단을 하나씩 확인해 승인 → 실행기가 막는 날 막고, 지우는 날 지움.
  * 승인·명단 빼기·취소는 관리자만(실행기는 마지막으로 고친 분이 관리자인 명단만 믿음).
  */
+const SAVING = '저장하는 중…';
+
 export function AdminGraduates(p: { graph: Graph; data: IAppData; iAmAdmin: boolean; featureOn: boolean; onChanged?: () => void }): React.ReactElement {
   const { graph, data } = p;
   const [file, setFile] = React.useState<IGradFile>({ v: 1, batches: [] });
@@ -57,6 +60,7 @@ export function AdminGraduates(p: { graph: Graph; data: IAppData; iAmAdmin: bool
   const [deleteOn, setDeleteOn] = React.useState(kstDay(Date.now(), 7 + GRAD_DELETE_AFTER));
   const [ask, askEl] = useConfirm();
   const [busy, setBusy] = React.useState<string | undefined>();
+  useLeaveGuard(busy === SAVING);
   const [note, setNote] = React.useState<{ ok: boolean; text: string } | undefined>();
   const [confirm, setConfirm] = React.useState(false);
   const [checked, setChecked] = React.useState(false);
@@ -108,7 +112,7 @@ export function AdminGraduates(p: { graph: Graph; data: IAppData; iAmAdmin: bool
 
   /** 최신 파일을 다시 읽어 바꾸고 저장(다른 분이 그사이 바꾼 것 덮지 않게) */
   const change = async (fn: (f: IGradFile) => IGradFile, what: string): Promise<boolean> => {
-    setBusy('저장하는 중…');
+    setBusy(SAVING);
     setNote(undefined);
     try {
       const cur = cleanGradFile(await readJson<unknown>(graph, data.settingsLoc, GRAD_PATH));
@@ -215,7 +219,7 @@ export function AdminGraduates(p: { graph: Graph; data: IAppData; iAmAdmin: bool
                       <Checkbox ariaLabel={x.user.displayName} checked={!!pick[x.user.id] && canPick(x)} disabled={!canPick(x)} onChange={(_, c) => setPick({ ...pick, [x.user.id]: !!c })} />
                     </td>
                     <td style={{ wordBreak: 'keep-all', whiteSpace: 'nowrap' }}>{x.user.displayName}</td>
-                    <td style={{ wordBreak: 'break-all' }}>{x.user.userPrincipalName}</td>
+                    <td style={{ wordBreak: 'break-all', minWidth: 150 }}>{x.user.userPrincipalName}</td>
                     <td>{x.user.accountEnabled === false ? '막힘' : '가능'}</td>
                     <td className={x.inRoster || x.nameInRoster ? styles.badText : styles.muted} style={{ wordBreak: 'keep-all', minWidth: 160 }}>
                       {candNote(x)}
@@ -316,7 +320,7 @@ function Batch(p: {
               return (
                 <tr key={u.id}>
                   <td style={{ wordBreak: 'keep-all', whiteSpace: 'nowrap' }}>{u.name}</td>
-                  <td style={{ wordBreak: 'break-all' }}>{u.upn}</td>
+                  <td style={{ wordBreak: 'break-all', minWidth: 150 }}>{u.upn}</td>
                   <td style={{ wordBreak: 'keep-all' }}>{gradStateText(b, s, p.today)}</td>
                   <td>
                     <DefaultButton

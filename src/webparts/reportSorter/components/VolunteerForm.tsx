@@ -2,6 +2,7 @@ import * as React from 'react';
 import { MessageBar, MessageBarType, Spinner, SpinnerSize } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { friendlyError } from '../services/graph';
+import { maybeAskText } from '../services/limits';
 import { audit } from '../services/audit';
 import { IStudent, toStudentId } from '../services/classify';
 import { isoDate } from '../services/dates';
@@ -28,12 +29,12 @@ import {
   uniq,
   warnsOf
 } from '../services/volunteer';
-import { CertPicks, CertReadError, ICertFile, ICertMatch, ICertRead, certStudents, interpretCert, isCertFile, matchPeople, mergeCert, readCertFile, undecided } from '../services/volunteerCert';
+import { CertPicks, CertReadError, ICertFile, ICertMatch, ICertRead, certSkips, certStudents, interpretCert, isCertFile, matchPeople, mergeCert, readCertFile, undecided } from '../services/volunteerCert';
 import { ITellResult } from '../services/volunteerStore';
 import { VolunteerStudents } from './VolunteerStudents';
 import { CertDrop, CertMatches } from './VolunteerCertPanel';
 import { useConfirm } from './Confirm';
-import { useLeaveGuard, useStayGate } from './useLeaveGuard';
+import { useLeaveGuard } from './useLeaveGuard';
 import { IVolCtx } from './useVolunteer';
 
 /** 저장한 결과(부른 화면이 알려 준다) */
@@ -48,6 +49,13 @@ export interface IVolDone {
 }
 
 const fileNames = (l: File[]): string => l[0].name + (l.length > 1 ? ` 외 ${l.length - 1}개` : '');
+/** 확인서 파일만 보관하지 못했을 때 다시 올리는 곳(활동 상태마다 단추 이름이 다름, R3I-8) */
+const certAgain = (fixed: boolean, own?: string): string =>
+  own
+    ? "우리 반 › 봉사활동에서 그 활동의 '고치기·확인서 올리기'를 눌러 다시 올려 주세요."
+    : fixed
+      ? "'내가 기록한 활동'에서 그 활동의 '반별로 보기'를 누르면 나오는 '고친 확인서 다시 올리기'로 다시 올려 주세요."
+      : "'내가 기록한 활동'에서 그 활동의 '확인서 올려 채우기'로 다시 올려 주세요.";
 /** 채팅은 갔는데 보낸 기록을 못 적은 반 */
 export const unsavedText = (l: string[]): string => `${l.map(clsLabel).join(', ')} 담임 선생님께는 채팅이 갔지만 보낸 기록을 적지 못했습니다. 나중에 ‘알리지 않은 반’으로 보여도 다시 보내지 않으셔도 됩니다.`;
 
@@ -72,6 +80,8 @@ interface ICertState {
   beforeH: string;
   /** 우리 반 활동: 확인서에 있던 다른 반 학생 수 */
   other: number;
+  /** 읽지 못한 쪽(그 쪽 학생은 명단에 없음) */
+  skips?: string[];
   /** 읽지 못한 까닭(파일은 보관함) */
   err?: string;
 }
@@ -120,8 +130,7 @@ export function VolunteerForm(p: IProps): React.ReactElement {
   }, []);
   const start = React.useRef(JSON.stringify(draft));
   const dirty = JSON.stringify(draft) !== start.current || !!cert;
-  useLeaveGuard(!!busy || dirty);
-  useStayGate(base ? base.id : 'new', busy ? 'busy' : dirty ? 'dirty' : undefined);
+  useLeaveGuard(busy ? 'busy' : dirty && 'dirty', base ? base.id : 'new');
   const onBusy = p.onBusy;
   React.useEffect(() => {
     if (!onBusy || !busy) return undefined;
@@ -154,11 +163,13 @@ export function VolunteerForm(p: IProps): React.ReactElement {
     try {
       const doc: ICertFile = { pages: [] } as unknown as ICertFile;
       // 사진 여러 장은 이름 순서대로 이어 읽는다
+      const skips: string[] = [];
       const order = files.slice().sort((a, b) => a.name.localeCompare(b.name, 'ko', { numeric: true }));
       for (let i = 0; i < order.length; i++) {
         const one = await readCertFile(order[i], (s) => alive.current && setReading(order.length > 1 ? `${i + 1}/${order.length}장 · ${s}` : s));
         doc.pages = doc.pages.concat(one.pages);
         doc.ocr = doc.ocr || one.ocr;
+        certSkips(one, order.length > 1 ? order[i].name : undefined).forEach((t) => skips.push(t));
       }
       if (!alive.current) return;
       const read = interpretCert(doc.pages);
@@ -179,7 +190,7 @@ export function VolunteerForm(p: IProps): React.ReactElement {
       const vol = m.vol.place ? m.vol : { ...m.vol, place: draft.place };
       setDraft({ ...vol, name: vol.name || read.title || '' });
       setHText(vol.hours !== undefined ? String(vol.hours) : '');
-      setCert({ files, read, doc, matches, picks: {}, filled: m.filled, differ: m.differ, note: m.note, before, beforeH: hText, other: found.length - matches.length });
+      setCert({ files, read, doc, matches, picks: {}, filled: m.filled, differ: m.differ, note: m.note, before, beforeH: hText, other: found.length - matches.length, skips });
     } catch (e) {
       if (!alive.current) return;
       setCert({ ...none, err: e instanceof CertReadError ? e.message : `확인서를 읽지 못했습니다. ${friendlyError(e)}` });
@@ -253,6 +264,8 @@ export function VolunteerForm(p: IProps): React.ReactElement {
     if (o.fix && !vol.to) lines.push(`• 종료일자가 비어 있어 하루 활동(${shortDate(vol.from)})으로 적습니다.`);
     warns.forEach((w) => lines.push(`• ${w}`));
     if (targets.length) lines.push(`• 담임 선생님 ${targets.length}개 반에 Teams 채팅을 한 통씩 보냅니다${v.me.classes.length ? '(내가 담임인 반은 빼고)' : ''}.`);
+    const cut = v.store.maybeTold(next.id, targets);
+    if (cut.length) lines.push(`• ⚠ ${maybeAskText(cut.map(clsLabel), ' 담임 선생님')}`);
     if (firm && !own && !o.tell) lines.push('• 담임 선생님께는 알리지 않습니다.');
     if (lines.length && !(await ask(lines.join('\n'), o.fix && !vol.fixedAt ? '확정하기' : '저장하기'))) return;
     const bad: string[] = [];
@@ -269,7 +282,7 @@ export function VolunteerForm(p: IProps): React.ReactElement {
           }
         } catch (e) {
           // 원본을 못 올려도 적은 내용은 저장한다
-          bad.push(`확인서 파일을 보관하지 못했습니다(${friendlyError(e)}). '확인서 올리기'로 다시 올려 주세요.`);
+          bad.push(`확인서 파일을 보관하지 못했습니다(${friendlyError(e)}). ${certAgain(!!next.fixedAt, own)}`);
         }
       }
       setBusy('저장하는 중...');
@@ -403,6 +416,11 @@ export function VolunteerForm(p: IProps): React.ReactElement {
               </div>
             )}
             <div>
+              {(cert.skips || []).length > 0 && (
+                <MessageBar messageBarType={MessageBarType.severeWarning} isMultiline styles={{ root: { marginBottom: 8 } }}>
+                  <b>읽지 못한 쪽이 있습니다.</b> {cert.skips!.join(' ')} 그 쪽에 학생이 있으면 아래 명단에 직접 넣어 주세요.
+                </MessageBar>
+              )}
               <CertMatches list={cert.matches} picks={cert.picks} roster={pickRoster} onPick={pick} disabled={off} />
               {cert.note && <p className={styles.volNote}>{cert.note}</p>}
               {cert.other > 0 && <p className={styles.muted}>다른 반 학생 {cert.other}명은 넣지 않았습니다(우리 반 활동).</p>}

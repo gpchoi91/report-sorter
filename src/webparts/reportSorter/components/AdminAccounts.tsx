@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { Checkbox, DefaultButton, Dialog, DialogFooter, DialogType, Link, MessageBar, MessageBarType, PrimaryButton, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
+import { PagedRows, pageFirst } from './Pager';
 import { IAppData } from '../services/config';
 import { Graph, friendlyError, silentScopes } from '../services/graph';
 import { shortName } from '../services/classify';
@@ -254,7 +255,7 @@ export function AdminAccounts(props: IProps): React.ReactElement {
   const [mailOps, setMailOps] = React.useState<{ key: string; ops: IMailOp[] } | undefined>();
   const [mailDone, setMailDone] = React.useState(false);
   // 메일 그룹을 아직 바꾸지 않았는데 화면을 떠나면 상자가 사라진다
-  useLeaveGuard(!!mailOps && !mailDone);
+  useLeaveGuard(!!mailOps && !mailDone && 'dirty', 'mailOps', '메일 그룹을 아직 바꾸지 않았습니다. 나가면 바꿀 목록이 사라집니다. 그래도 나갈까요?');
   const loc = data.settingsLoc;
 
   const loadUsers = React.useCallback(async (): Promise<IAcctUser[]> => {
@@ -710,64 +711,68 @@ export function AdminAccounts(props: IProps): React.ReactElement {
                 </MessageBar>
               )}
               {plan.changes.length > 0 && (
-                <div className={styles.tableWrap} style={{ marginTop: 8 }}>
-                  <table className={styles.table}>
-                    <thead>
-                      <tr>
-                        <th style={{ width: 36 }}>
-                          <Checkbox
-                            ariaLabel="모두 고르기"
-                            checked={allOn}
-                            indeterminate={!allOn && picked.length > 0}
-                            disabled={!!busy}
-                            onChange={(_, v) => {
-                              const next: { [k: string]: boolean } = {};
-                              if (!v) plan.changes.forEach((c) => (next[c.userId] = true));
-                              setOff(next);
-                            }}
-                          />
-                        </th>
-                        <th style={{ width: '40%' }}>선생님</th>
-                        <th>바뀌는 내용(지금 → 바꿀 값)</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {plan.changes.map((c: IAcctChange) => (
-                        <tr key={c.userId} style={off[c.userId] ? { opacity: 0.6 } : undefined}>
-                          <td>
-                            <Checkbox
-                              ariaLabel={`${c.displayName} 바꾸기`}
-                              checked={!off[c.userId]}
-                              disabled={!!busy}
-                              onChange={(_, v) => setOff({ ...off, [c.userId]: !v })}
-                            />
-                          </td>
-                          <td style={{ wordBreak: 'keep-all', overflowWrap: 'anywhere' }}>
-                            <div>
-                              {c.displayName}
-                              {off[c.userId] && <span className={styles.muted}> · 안 바꿈</span>}
-                            </div>
-                            <div className={styles.muted} style={{ fontSize: 12, overflowWrap: 'anywhere' }}>
-                              {c.mail}
-                            </div>
-                            <div className={styles.muted} style={{ fontSize: 12 }}>
-                              엑셀 {c.row}줄
-                            </div>
-                            {c.warnings.map((w, i) => (
-                              <div key={i} style={{ fontSize: 12, color: 'var(--rs-warn)', wordBreak: 'keep-all' }}>
-                                ⚠ {w}
-                              </div>
-                            ))}
-                          </td>
-                          <td>
-                            <ChangeLines before={c.before} after={c.after} />
-                            <AccessLines access={c.access} />
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                <PagedRows rows={pageFirst(plan.changes, (c) => c.warnings.length > 0)} label="바꿀 선생님 쪽 번호" picked={(c) => !off[c.userId]}>
+                  {(rows) => (
+                    <div className={styles.tableWrap} style={{ marginTop: 8 }}>
+                      <table className={styles.table}>
+                        <thead>
+                          <tr>
+                            <th style={{ width: 36 }}>
+                              <Checkbox
+                                ariaLabel="모두 고르기"
+                                checked={allOn}
+                                indeterminate={!allOn && picked.length > 0}
+                                disabled={!!busy}
+                                onChange={(_, v) => {
+                                  const next: { [k: string]: boolean } = {};
+                                  if (!v) plan.changes.forEach((c) => (next[c.userId] = true));
+                                  setOff(next);
+                                }}
+                              />
+                            </th>
+                            <th style={{ width: '40%' }}>선생님</th>
+                            <th>바뀌는 내용(지금 → 바꿀 값)</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {rows.map((c: IAcctChange) => (
+                            <tr key={c.userId} style={off[c.userId] ? { opacity: 0.6 } : undefined}>
+                              <td>
+                                <Checkbox
+                                  ariaLabel={`${c.displayName} 바꾸기`}
+                                  checked={!off[c.userId]}
+                                  disabled={!!busy}
+                                  onChange={(_, v) => setOff({ ...off, [c.userId]: !v })}
+                                />
+                              </td>
+                              <td style={{ wordBreak: 'keep-all' }}>
+                                <div>
+                                  {c.displayName}
+                                  {off[c.userId] && <span className={styles.muted}> · 안 바꿈</span>}
+                                </div>
+                                <div className={styles.muted} style={{ fontSize: 12, overflowWrap: 'anywhere' }}>
+                                  {c.mail}
+                                </div>
+                                <div className={styles.muted} style={{ fontSize: 12 }}>
+                                  엑셀 {c.row}줄
+                                </div>
+                                {c.warnings.map((w, i) => (
+                                  <div key={i} style={{ fontSize: 12, color: 'var(--rs-warn)', wordBreak: 'keep-all' }}>
+                                    ⚠ {w}
+                                  </div>
+                                ))}
+                              </td>
+                              <td>
+                                <ChangeLines before={c.before} after={c.after} />
+                                <AccessLines access={c.access} />
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </PagedRows>
               )}
               {plan.changes.length === 0 && !hasAcctErrors(plan) && (
                 <MessageBar messageBarType={MessageBarType.success} styles={{ root: { marginTop: 8 }, text: { wordBreak: 'keep-all' } }}>
@@ -1050,38 +1055,42 @@ const UNDO_TEXT: { [k: string]: string } = {
 
 function RunDetail({ run }: { run: IAcctRun }): React.ReactElement {
   return (
-    <div className={styles.tableWrap}>
-      <table className={styles.table}>
-        <thead>
-          <tr>
-            <th>선생님</th>
-            <th>바꾼 내용(전 → 후)</th>
-            <th>결과</th>
-          </tr>
-        </thead>
-        <tbody>
-          {run.items.map((i) => (
-            <tr key={i.userId}>
-              <td style={{ wordBreak: 'keep-all', overflowWrap: 'anywhere' }}>
-                <div>{i.name}</div>
-                <div className={styles.muted} style={{ fontSize: 12 }}>
-                  {i.mail}
-                </div>
-              </td>
-              <td>
-                <ChangeLines before={i.before} after={i.after} />
-                <AccessLines access={i.access} />
-              </td>
-              <td style={{ wordBreak: 'keep-all' }}>
-                <div>{i.result ? RESULT_TEXT[i.result] : '❔ 모름(끝나지 않음)'}</div>
-                {i.error && <div className={styles.muted} style={{ fontSize: 12 }}>{i.error}</div>}
-                {i.undo && <div>{UNDO_TEXT[i.undo]}</div>}
-                {i.undoNote && <div className={styles.muted} style={{ fontSize: 12 }}>{i.undoNote}</div>}
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+    <PagedRows rows={pageFirst(run.items, (i) => i.result !== 'ok')} label="바꾼 내용 쪽 번호">
+      {(rows) => (
+        <div className={styles.tableWrap}>
+          <table className={styles.table}>
+            <thead>
+              <tr>
+                <th>선생님</th>
+                <th>바꾼 내용(전 → 후)</th>
+                <th>결과</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((i) => (
+                <tr key={i.userId}>
+                  <td style={{ wordBreak: 'keep-all' }}>
+                    <div>{i.name}</div>
+                    <div className={styles.muted} style={{ fontSize: 12 }}>
+                      {i.mail}
+                    </div>
+                  </td>
+                  <td>
+                    <ChangeLines before={i.before} after={i.after} />
+                    <AccessLines access={i.access} />
+                  </td>
+                  <td style={{ wordBreak: 'keep-all' }}>
+                    <div>{i.result ? RESULT_TEXT[i.result] : '❔ 모름(끝나지 않음)'}</div>
+                    {i.error && <div className={styles.muted} style={{ fontSize: 12 }}>{i.error}</div>}
+                    {i.undo && <div>{UNDO_TEXT[i.undo]}</div>}
+                    {i.undoNote && <div className={styles.muted} style={{ fontSize: 12 }}>{i.undoNote}</div>}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </PagedRows>
   );
 }

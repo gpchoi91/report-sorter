@@ -21,28 +21,34 @@ export interface IConfirmOptions {
    * Enter 한 번에 되돌릴 수 없는 일(지우기 등)이 일어나지 않게 할 때 쓴다
    */
   safe?: boolean;
+  /** 두 단추가 모두 '하기'일 때: '취소' 단추를 하나 더 두고, 취소·Esc로 닫으면 답을 돌려주기 전에 부른다(R3I-6) */
+  onDismiss?: () => void;
 }
 
 /** Teams 안(iframe)에서는 window.confirm/prompt가 막혀 있어 앱 안 대화상자를 쓴다.
  *  문구의 줄바꿈(\n)은 그대로 보이고, '• '로 시작하는 줄은 글머리 목록으로 내어쓴다. */
 export function useConfirm(): [(message: string, okText?: string, opts?: IConfirmOptions) => Promise<boolean>, React.ReactElement] {
   const [state, setState] = React.useState<
-    { message: string; okText: string; cancelText: string; safe?: boolean; resolve: (b: boolean) => void } | undefined
+    { message: string; okText: string; cancelText: string; safe?: boolean; onDismiss?: () => void; resolve: (b: boolean) => void } | undefined
   >();
   const ask = React.useCallback(
     (message: string, okText = '확인', opts?: IConfirmOptions) =>
-      new Promise<boolean>((resolve) => setState({ message, okText, cancelText: opts?.cancelText || '취소', safe: !!opts?.safe, resolve })),
+      new Promise<boolean>((resolve) => setState({ message, okText, cancelText: opts?.cancelText || '취소', safe: !!opts?.safe, onDismiss: opts?.onDismiss, resolve })),
     []
   );
   const close = (v: boolean): void => {
     if (state) state.resolve(v);
     setState(undefined);
   };
+  const dismiss = (): void => {
+    if (state && state.onDismiss) state.onDismiss();
+    close(false);
+  };
   const lines = confirmLines(state?.message || '');
   const el = (
     <Dialog
       hidden={!state}
-      onDismiss={() => close(false)}
+      onDismiss={dismiss}
       dialogContentProps={{ type: DialogType.normal, title: '확인' }}
       modalProps={{ isBlocking: true, focusTrapZoneProps: state?.safe ? { firstFocusableSelector: 'rsConfirmSafe' } : undefined }}
     >
@@ -65,6 +71,7 @@ export function useConfirm(): [(message: string, okText?: string, opts?: IConfir
         {state?.safe && <DefaultButton key="safe-ok" text={state.okText} onClick={() => close(true)} />}
         {!state?.safe && <PrimaryButton key="ok" text={state?.okText || '확인'} onClick={() => close(true)} />}
         {!state?.safe && <DefaultButton key="close" text={state?.cancelText || '취소'} onClick={() => close(false)} />}
+        {state?.onDismiss && <DefaultButton key="dismiss" text="취소" onClick={dismiss} />}
       </DialogFooter>
     </Dialog>
   );

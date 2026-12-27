@@ -17,11 +17,11 @@
  *   학번·이름을 콘솔에 찍지 않는다.
  */
 import { Graph, IDriveItem, getAllPages, isStatus } from './graph';
-import { APP_ROOT_FOLDER, IAppData } from './config';
+import { APP_ROOT_FOLDER } from './config';
 import { envName } from './env';
-import { rosterYearFor, rosterYearMarksFor } from './clubRoster';
+import { IRosterYearData, rosterFactsFor } from './clubRoster';
 import { rosterSheetYearOf } from './myClass';
-import { msAccountYear } from './midYear';
+import { msAccountMatchesRows, msAccountYear } from './midYear';
 import { IStudentRef, toStudentId } from './classify';
 import { INamedStudent, studentNameKey, studentNameKeys } from './studentName';
 
@@ -317,59 +317,23 @@ export function loadPhotoIndex(graph: Pick<Graph, 'call' | 'getItemByPath'>, dri
  * (바꾸기 기록·수강 시트 학년도 칸 어느 것도 그 학년도를 말하지 않을 때. 3·4월 짐작, 5월 뒤 짐작 모두)
  */
 export function photoYearOf(
-  data: Pick<IAppData, 'settings'> & { rosterYear?: number; students?: IAccountRow[] },
+  data: IRosterYearData,
   now: Date = new Date()
 ): number | undefined {
-  const r = rosterYearFor(data, now);
+  const { r, marks: k, account } = rosterFactsFor(data, now);
   const year = rosterSheetYearOf(r);
-  const k = rosterYearMarksFor(data);
+  // 사진 5회차 T1: 계정 속 학번이 줄 학번과 맞으면 시트 학번은 앞자리 학년도의 학번이라 그 학년도 폴더를 읽는다(앱 전체가 같은 답을 씀).
+  // 계정 주소만 아직 지난 학년도인 경우(R3)는 계정 속 학번이 지난 학번이라 아래 믿지 못하는 쪽에서 기록을 따른다
+  if (account !== undefined) return account;
+  // 앞자리는 이 학년도라는데 계정 속 학번이 줄 학번과 맞지 않으면(사진 3회차 R2) 명단을 손으로 다른 학년도 것으로 바꾼 것일 수 있어 쓰지 않는다
   const rows = data.students || [];
-  // '학생' 시트 MS 계정 앞자리(학년도 뒤 두 자리)가 말하는 학년도. 계정 속 학번이 그 줄 학번과 맞을 때만 믿는다(사진 3회차 R2)
-  const ms = msAccountYear(rows.map((s) => [String((s && s.email) || '')]));
-  if (ms !== undefined) {
-    if (msAccountMatchesRows(rows, ms)) {
-      // 사진 5회차 T1: 계정 속 학번이 줄 학번과 맞으면 시트 학번은 앞자리 학년도의 학번이라 그 학년도 폴더를 읽는다.
-      // 앱 바꾸기 기록·달로 정한 학년도와 달라도 따르지 않는다(예: 버전 기록으로 지난 명단을 되살림, 앱 밖에서 명단을 바꿈).
-      // 계정 주소만 아직 지난 학년도인 경우(R3)는 계정 속 학번이 지난 학번이라 아래 믿지 못하는 쪽에서 기록을 따른다
-      return ms;
-    }
-    // 앞자리는 이 학년도라는데 계정 속 학번이 줄 학번과 맞지 않으면 명단을 손으로 다른 학년도 것으로 바꾼 것일 수 있어 쓰지 않는다
-    if (ms === year) return undefined;
-  }
+  if (msAccountYear(rows.map((s) => [String((s && s.email) || '')])) === year && !msAccountMatchesRows(rows, year)) return undefined;
   if (r.guess) return undefined;
   // 바꾸기 기록도 수강 시트 학년도 칸도 그 학년도를 말하지 않으면(5월 뒤 '올해 명단이겠지'처럼 달로만 짐작) 쓰지 않는다
   return k.histLast === year || k.fileYear === year ? year : undefined;
 }
 
-/** 학생 시트 한 줄의 MS 계정과 학번 */
-export type IAccountRow = { email?: string } & Partial<IStudentRef>;
-
-/**
- * MS 계정 앞자리를 믿어도 되는가(사진 3회차 R2): 계정이 있는 줄 가운데 절반 넘게 계정 속 학번('yy_학번@')이 그 줄 학번과 같을 때만.
- * 명단은 새 학년도로 바꿨는데 계정은 지난해 그대로인 시트(계정 속 학번이 지난해 학번)는 앞자리가 명단 학년도를 말하지 않는다.
- * 사진 6회차 U1: 맞는 줄은 가장 많은 앞자리(ms, 주지 않으면 msAccountYear로 구함)의 줄만 센다.
- * 다른 앞자리 줄이 맞아도 그 앞자리 학년도를 말해 주지 않는다
- */
-export function msAccountMatchesRows(rows: IAccountRow[] | undefined, ms?: number): boolean {
-  const list = rows || [];
-  const year = ms !== undefined ? ms : msAccountYear(list.map((s) => [String((s && s.email) || '')]));
-  if (year === undefined) return false;
-  const yy = String(year % 100).padStart(2, '0');
-  let has = 0;
-  let same = 0;
-  list.forEach((s) => {
-    const e = String((s && s.email) || '').trim();
-    if (!/^\d{2}_\d{4,6}@/.test(e)) return;
-    has++;
-    const m = /^(\d{2})_(\d{5})@/.exec(e);
-    if (!m || m[1] !== yy) return;
-    const g = Number(s.grade);
-    const c = Number(s.cls);
-    const n = Number(s.num);
-    if ([g, c, n].every((v) => Number.isInteger(v) && v > 0) && m[2] === toStudentId({ grade: g, cls: c, num: n })) same++;
-  });
-  return same * 2 > has;
-}
+export { msAccountMatchesRows };
 
 export type ThumbSize = 'small' | 'medium';
 

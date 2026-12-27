@@ -35,6 +35,8 @@ let root: Root;
 let box: HTMLDivElement;
 let graph: Graph;
 let redraw: () => void;
+/** 있으면 저장이 이 오류로 실패한다 */
+let saveFail: string | undefined;
 const ctxOf = (over: object = {}): IMyClassCtx =>
   ({
     graph,
@@ -58,6 +60,7 @@ const ctxOf = (over: object = {}): IMyClassCtx =>
     retry: () => undefined,
     detail,
     saveStudents: async (_s: unknown, _c: unknown, latest: DetailOk) => {
+      if (saveFail) throw new Error(saveFail);
       detail = latest;
       redraw();
     },
@@ -106,6 +109,7 @@ beforeEach(async () => {
   chats = [];
   files = [];
   over = {};
+  saveFail = undefined;
   redraw = draw;
   detail = { state: 'ok', item: { id: 'i' }, students: [], counsels: [], warnings: [], raw: { name: '학생', rows: [['학번', '이름'], ['10303', '노을찬']] } } as unknown as DetailOk;
   graph = {
@@ -314,4 +318,383 @@ it('겹치게 넣으면 받기 전에 알려 준다', async () => {
   await press('서류만 받기');
   await until('두 번 들어 있습니다');
   expect(files).toHaveLength(0);
+});
+
+/** 기록 한 줄 */
+const rec = (o: Partial<IAttend>): IAttend => ({ key: 'k1', id: '10303', name: '노을찬', code: '질병', what: '결석', from: DAY, to: DAY, days: 1, p: 1, periods: [], reason: '몸살', proofs: [], proofText: '', hows: [], howText: '', seen: '', wrote: DAY, got: false, told: 0, at: DAY, ...o });
+const put = (l: IAttend[]): void => {
+  detail = { ...detail, others: [{ name: '출결', rows: attendRows({ list: l, rest: [] }) }] };
+  act(draw);
+};
+/** 닫히는 확인창이 사라질 때까지 */
+const closed = async (): Promise<void> => {
+  for (let i = 0; i < 200 && document.querySelector('.ms-Dialog-main'); i++) await wait(5);
+};
+const got = async (): Promise<void> => {
+  await press('서류만 받기');
+  await until('출결 기록에 남겼습니다');
+};
+const notice = (): string => box.querySelector('.attTip')!.textContent!;
+
+describe('출결 1회차 점검(2026-12-26)', () => {
+  it('ATT-1 이어서 다른 학생을 고르면 새 기록: 앞 학생 기록은 그대로', async () => {
+    await press('3 노을찬');
+    await type(field('첫날'), DAY);
+    await type(field('사유'), '감기');
+    await got();
+    expect(notice()).toContain('노을찬 학생의 12/28(월) 1일 결석 기록을 고치고 있습니다');
+    await press('1 강이루');
+    expect(notice()).toContain('강이루 학생의 새 기록');
+    expect(notice()).toContain('노을찬 학생 기록은 그대로');
+    await type(field('사유'), '몸살');
+    await got();
+    expect(log().map((a) => [a.name, a.reason]).sort()).toEqual([['강이루', '몸살'], ['노을찬', '감기']]);
+    // 이어서 같은 학생을 고치면 그 줄만 바뀐다
+    await type(field('사유'), '독감');
+    await got();
+    expect(log().map((a) => [a.name, a.reason]).sort()).toEqual([['강이루', '독감'], ['노을찬', '감기']]);
+  });
+
+  it('ATT-1 두 건 묶음 뒤 다른 학생, 잘못 눌렀다 되돌아온 학생', async () => {
+    await press('3 노을찬');
+    await press('지각');
+    await type(field('날짜'), DAY);
+    await press('한 건 더 넣기');
+    await got();
+    await press('1 강이루');
+    await press('3 노을찬');
+    await got();
+    expect(log()).toHaveLength(2);
+    await press('1 강이루');
+    await got();
+    expect(log().map((a) => `${a.name} ${a.what}`).sort()).toEqual(['강이루 조퇴', '강이루 지각', '노을찬 조퇴', '노을찬 지각']);
+    expect(new Set(log().map((a) => a.group)).size).toBe(2);
+  });
+
+  it("ATT-1 기록에서 '고치기'로 열고 학생을 바꿔도 앞 기록이 사라지지 않는다", async () => {
+    put([rec({ got: true, told: 3 })]);
+    await press('출결 기록');
+    await press('고치기');
+    await press('1 강이루');
+    expect(notice()).toContain('학생을 잘못 고른 것이면');
+    await got();
+    const l = log();
+    expect(l).toHaveLength(2);
+    expect(l.filter((a) => a.name === '노을찬')[0]).toMatchObject({ key: 'k1', got: true, told: 3 });
+    expect(l.filter((a) => a.name === '강이루')[0]).toMatchObject({ got: false, told: 0 });
+  });
+
+  it('ATT-1 같은 학생을 받은 뒤 날짜가 아예 달라지면 고치는 것인지 묻는다', async () => {
+    await press('3 노을찬');
+    await type(field('첫날'), '2026-12-21');
+    await type(field('마지막 날'), '2026-12-21');
+    await got();
+    await type(field('첫날'), DAY);
+    await press('서류만 받기');
+    await until('지금 날짜는 그 기록과 다릅니다');
+    await yes('새 기록으로 남기기');
+    await until('출결 기록에 남겼습니다');
+    expect(log().map((a) => a.from).sort()).toEqual(['2026-12-21', DAY]);
+    await closed();
+    await type(field('첫날'), '2026-12-29');
+    await press('서류만 받기');
+    await until('지금 날짜는 그 기록과 다릅니다');
+    await yes('앞 기록 고치기');
+    await until('출결 기록에 남겼습니다');
+    expect(log().map((a) => a.from).sort()).toEqual(['2026-12-21', '2026-12-29']);
+  });
+
+  it("R3E-1 '다 받음'인 기록에 한 건을 더하면 새 날은 '다 받음'이 아니다", async () => {
+    put([rec({ got: true, told: 3 })]);
+    await press('출결 기록');
+    await press('고치기');
+    await press('한 건 더 넣기');
+    await got();
+    const l = log();
+    expect(l).toHaveLength(2);
+    expect(l.filter((a) => a.key === 'k1')[0].got).toBe(true);
+    expect(l.filter((a) => a.key !== 'k1')[0]).toMatchObject({ got: false, told: 0 });
+  });
+
+  it("R3I-6 '앞 기록 고치기' 물음에서 취소를 누르거나 Esc로 닫으면 저장도 내려받기도 하지 않는다", async () => {
+    await press('3 노을찬');
+    await type(field('첫날'), '2026-12-21');
+    await type(field('마지막 날'), '2026-12-21');
+    await got();
+    const n = files.length;
+    await type(field('첫날'), DAY);
+    await press('서류만 받기');
+    await until('지금 날짜는 그 기록과 다릅니다');
+    await yes('취소');
+    await closed();
+    await press('서류만 받기');
+    await until('지금 날짜는 그 기록과 다릅니다');
+    act(() => {
+      const e = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true });
+      Object.defineProperty(e, 'which', { value: 27 });
+      Object.defineProperty(e, 'keyCode', { value: 27 });
+      document.querySelector('.ms-Dialog-main button')!.dispatchEvent(e);
+    });
+    await closed();
+    expect(document.querySelector('.ms-Dialog-main')).toBeNull();
+    expect(files).toHaveLength(n);
+    expect(log().map((a) => a.from)).toEqual(['2026-12-21']);
+    // 적던 내용은 그대로 있다
+    expect(field('첫날').value).toBe(DAY);
+  });
+
+  it("ATT-3 '다 받음'으로 바꾼 뒤 남아 있던 칸에서 다시 받아도 받음 표시가 남는다", async () => {
+    await press('3 노을찬');
+    await type(field('첫날'), DAY);
+    await got();
+    await press('📋 출결 기록');
+    await press('받을 서류 있음');
+    await until('다 받음');
+    await press('출결 입력');
+    await got();
+    expect(log()).toHaveLength(1);
+    expect(log()[0].got).toBe(true);
+  });
+
+  it('ATT-4·5 알린 뒤 같은 선생님께 다른 교시를 더하면 다시 보낼 수 있고, 안내 수는 한 분으로 센다', async () => {
+    await press('3 노을찬');
+    await press('결과');
+    await type(field('날짜'), DAY);
+    await press('1교시');
+    await press('3교시');
+    await press('서류 받고 선생님께 알리기');
+    await until('2분께 알림 보내기');
+    await press('2분께 알림 보내기');
+    await yes('알림 보내기');
+    await until('2분께 1:1 채팅으로 보냈습니다');
+    await closed();
+    // 3교시가 한아을 선생님으로 바뀐 것을 알고 더함
+    await press('선생님 더하기');
+    await type(field('교시'), '3');
+    await type(field('선생님 이름'), '한아');
+    await press('＋ 한아을');
+    await press('1분께 알림 보내기');
+    await yes('알림 보내기');
+    await until('1분께 1:1 채팅으로 보냈습니다');
+    expect(chats.map((c) => c.to).slice(0, 2).sort()).toEqual(['t1', 't3']);
+    expect(chats[2].to).toBe('t1');
+    expect(chats).toHaveLength(3);
+    expect(chats[2].html).toContain('3교시');
+    await until('0분께 알림 보내기');
+    for (let i = 0; i < 100 && !log()[0].told; i++) await wait(5);
+    await wait(5);
+    expect(log()[0].told).toBe(2);
+  });
+
+  it('ATT-5 고쳐서 다시 알리면 이번에 보낸 수, 바뀐 뒤 아직 안 알렸으면 다시 알리기', async () => {
+    put([rec({ what: '조퇴', p: 5, told: 2 })]);
+    await press('출결 기록');
+    await press('고치기');
+    await type(field('사유'), '감기');
+    await got();
+    expect(log()[0].told).toBe(2); // 알린 내용은 그대로
+    await press('📋 출결 기록');
+    await press('고치기');
+    await press('4교시');
+    await got();
+    expect(log()[0].told).toBe(0);
+    await press('📋 출결 기록');
+    await press('알리기');
+    await until('3분께 알림 보내기'); // 4·5(·6)·7교시: 마한별, 한아을, 남가온
+    await press('3분께 알림 보내기');
+    await yes('알림 보내기');
+    await until('3분께 1:1 채팅으로 보냈습니다');
+    for (let i = 0; i < 100 && !log()[0].told; i++) await wait(5);
+    expect(log()[0].told).toBe(3);
+  });
+
+  it('ATT-6 고치기로 결석을 늘리면 신고서 날짜도 마지막 날로, 확인 방법을 처음 고르면 확인한 날도 채운다', async () => {
+    put([rec({})]);
+    await press('출결 기록');
+    await press('고치기');
+    await type(field('사유'), '독감');
+    expect(field('신고서 날짜').value).toBe(DAY);
+    await type(field('마지막 날'), '2026-12-30');
+    expect(field('신고서 날짜').value).toBe('2026-12-30');
+    act(() => field('전화').click());
+    await wait();
+    expect(field('확인한 날').value).not.toBe('');
+  });
+
+  it("ATT-7 '알림만 보내기'의 결석도 공휴일(성탄절)은 뺀다", async () => {
+    await press('알림만 보내기');
+    await press('3 노을찬');
+    const d = Array.from(box.querySelectorAll('input[type="date"]'));
+    await type(d[0], '2026-12-24');
+    await type(d[1], '2026-12-28');
+    expect(box.textContent).toContain('알릴 날: 12/24(목), 12/28(월)');
+    await type(d[0], '2026-12-25');
+    await type(d[1], '2026-12-25');
+    expect(box.textContent).toContain('주말이나 공휴일이라 수업이 없습니다');
+  });
+
+  it('ATT-8 반 파일을 아직 못 읽었으면 파일이 없다고 하지 않는다', async () => {
+    over = { detail: undefined, detailErr: '연결이 끊겼습니다' };
+    act(draw);
+    await press('3 노을찬');
+    await type(field('첫날'), DAY);
+    await press('서류만 받기');
+    await until('아직 읽지 못했습니다');
+    expect(box.textContent).not.toContain('관리자가 우리 반 학생 정보를 올리면');
+    await press('📋 출결 기록');
+    expect(box.textContent).toContain('읽지 못해 기록을 보여 드리지 못합니다');
+    // 읽힌 뒤 다시 받으면 기록에 남는다
+    over = {};
+    act(draw);
+    await press('출결 입력');
+    await got();
+    expect(log()).toHaveLength(1);
+  });
+
+  it("ATT-9 채팅은 갔는데 '보냄' 표시를 남기지 못하면 알려 준다", async () => {
+    await press('3 노을찬');
+    await press('조퇴');
+    await type(field('날짜'), DAY);
+    await press('서류 받고 선생님께 알리기');
+    await until('2분께 알림 보내기');
+    saveFail = '파일이 열려 있어 저장하지 못했습니다.';
+    await press('2분께 알림 보내기');
+    await yes('알림 보내기');
+    await until("'보냄' 표시를 남기지 못했습니다");
+    expect(chats).toHaveLength(2);
+  });
+
+  it('ATT-10 마지막 날을 치는 중에는 첫날로 튕기지 않고, 칸을 떠날 때 맞춘다', async () => {
+    await press('3 노을찬');
+    await type(field('첫날'), DAY);
+    await type(field('마지막 날'), '2026-01-28');
+    expect(field('마지막 날').value).toBe('2026-01-28');
+    expect(field('날수').value).toBe('1');
+    expect(document.querySelector('[role="img"]')!.textContent).toContain('12월 28일');
+    act(() => {
+      field('마지막 날').dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+    });
+    await wait();
+    expect(field('마지막 날').value).toBe(DAY);
+  });
+
+  it("ATT-11 적다가 '출결 기록'을 보러 가도 떠나기 전에 묻고, 고치기·새로 입력 앞에도 묻는다", async () => {
+    put([rec({})]);
+    await press('1 강이루');
+    await type(field('사유'), '두통');
+    await press('📋 출결 기록');
+    expect(stayWhy('attend')).toBe('dirty');
+    await press('고치기');
+    await until('적던 내용이 있습니다');
+    await yes('계속 적기');
+    await closed();
+    expect(field('사유').value).toBe('두통');
+    await press('📋 출결 기록');
+    await press('새로 입력');
+    await until('적던 내용이 있습니다');
+    await yes('지우고 계속');
+    await closed();
+    expect(field('사유').value).toBe('');
+    expect(stayWhy('attend')).toBeUndefined();
+  });
+
+  it('ATT-11 적다가 기록에서 바로 알리고 마쳐도 적던 내용은 남는다', async () => {
+    put([rec({ what: '조퇴', p: 5 })]);
+    await press('1 강이루');
+    await type(field('사유'), '두통');
+    await press('📋 출결 기록');
+    await press('알리기');
+    await until('이 선생님들께 알릴까요?');
+    expect(stayWhy('attend')).toBe('dirty');
+    await press('알리지 않고 마치기');
+    await press('출결 입력');
+    expect(field('사유').value).toBe('두통');
+  });
+});
+
+describe('출결 2회차 점검(2026-12-26)', () => {
+  const FAIL = '파일이 열려 있어 저장하지 못했습니다.';
+  const start = async (): Promise<void> => {
+    await press('3 노을찬');
+    await press('조퇴');
+    await type(field('날짜'), DAY);
+    await type(field('사유'), '감기');
+    saveFail = FAIL;
+    await press('서류 받고 선생님께 알리기');
+    await until('2분께 알림 보내기');
+    expect(box.textContent).toContain('기록은 아직 저장하지 못했습니다');
+    // 적은 것이 기록에 없으니 떠날 때 묻는다
+    expect(stayWhy('attend')).toBe('dirty');
+  };
+  const send = async (): Promise<void> => {
+    await press('2분께 알림 보내기');
+    await yes('알림 보내기');
+    await until('2분께 1:1 채팅으로 보냈습니다');
+    await closed();
+  };
+  const end = async (): Promise<void> => {
+    act(() => Array.from(document.querySelectorAll('button')).filter((b) => b.textContent === '마치기')[0].click());
+    await wait();
+  };
+
+  it('R2A-1 기록을 저장하지 못한 채 알려도, 보낼 때 저장되면 기록이 남는다', async () => {
+    await start();
+    saveFail = undefined;
+    await send();
+    await until('앞에서 저장하지 못한 것까지');
+    expect(log()).toHaveLength(1);
+    expect(log()[0]).toMatchObject({ name: '노을찬', reason: '감기', told: 2 });
+    expect(stayWhy('attend')).toBeUndefined();
+    await end();
+    await until('우리 반 출결 기록');
+    expect(box.textContent).toContain('2분 보냄');
+    // 입력 화면은 새로 시작한다
+    await press('출결 입력');
+    expect(field('사유').value).toBe('');
+  });
+
+  it('R2A-1 끝까지 저장하지 못했으면 마쳐도 적은 것이 남고, 다시 받으면 한 줄로 남는다', async () => {
+    await start();
+    await send();
+    await until('채팅은 보냈지만 출결 기록은 아직 저장하지 못했습니다');
+    await end();
+    await until('아직 출결 기록에 남기지 못했습니다');
+    expect(box.textContent).toContain('다시 보내지 않으셔도 됩니다');
+    expect(field('사유').value).toBe('감기');
+    expect(stayWhy('attend')).toBe('dirty');
+    expect(log()).toHaveLength(0);
+    saveFail = undefined;
+    await got();
+    expect(log().map((a) => [a.name, a.reason])).toEqual([['노을찬', '감기']]);
+    expect(stayWhy('attend')).toBeUndefined();
+  });
+
+  it('R2A-1 알리지 않고 마쳐도 저장하지 못한 입력은 남는다', async () => {
+    await start();
+    await press('알리지 않고 마치기');
+    expect(box.textContent).toContain('아직 출결 기록에 남기지 못했습니다');
+    expect(box.textContent).not.toContain('다시 보내지 않으셔도');
+    expect(field('사유').value).toBe('감기');
+  });
+
+  it('학생을 바꿔 저장하지 못한 뒤 앞 학생으로 되돌아와 받아도 앞 학생 기록은 한 줄', async () => {
+    await press('3 노을찬');
+    await type(field('첫날'), DAY);
+    await type(field('사유'), '감기');
+    await got();
+    const key = log()[0].key;
+    await press('1 강이루');
+    saveFail = FAIL;
+    await press('서류만 받기');
+    await until('기록은 저장하지 못했습니다');
+    saveFail = undefined;
+    await press('3 노을찬');
+    await type(field('사유'), '독감');
+    await got();
+    expect(log().map((a) => [a.key, a.name, a.reason])).toEqual([[key, '노을찬', '독감']]);
+    // 이어서 다른 학생은 새 줄
+    await press('1 강이루');
+    await got();
+    expect(log().map((a) => a.name).sort()).toEqual(['강이루', '노을찬']);
+  });
 });

@@ -72,12 +72,13 @@ export class TrainingReminders {
     });
   }
 
-  /** 아직 보내지 않은 독촉 지우기. 지운 수 */
+  /** 아직 보내지 않은 독촉 지우기. 지운 수. 끝까지 지워 본 뒤 못 지운 줄이 하나라도 있으면 오류를 낸다(부른 화면이 독촉이 갈 수 있다고 알리게, R3G-2) */
   public async clear(trainingId: string, dates: string[], email?: string): Promise<number> {
     if (!dates.length) return 0;
     const items = (await this.itemsOn(trainingId, dates, email)).filter((x) => !x.sent);
     const { siteId, listId } = await this.list();
     let n = 0;
+    let bad: unknown;
     for (const it of items) {
       try {
         await this.graph.call('DELETE', `/sites/${siteId}/lists/${listId}/items/${it.id}`);
@@ -85,8 +86,10 @@ export class TrainingReminders {
       } catch (e) {
         // 그사이 흐름이 보냈거나 다른 화면에서 지움 → 지운 것으로 친다
         if (isStatus(e, 404)) n++;
+        else bad = bad || e;
       }
     }
+    if (bad) throw bad;
     return n;
   }
 }

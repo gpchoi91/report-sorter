@@ -5,7 +5,7 @@ import { ITeacher, loadTeacherList, teacherSource } from '../services/teachers';
 import { Graph, friendlyError } from '../services/graph';
 import { loadSchedule } from '../services/scheduleSource';
 import { ISlot } from '../services/schedule';
-import { dayName, isCancelledLine, myChangeNotices, myDutiesView, myRowView, slotsOn, targetDay, uncancelled } from '../services/today';
+import { dayName, isCancelledLine, myChangeNotices, myDutiesView, myRowView, offEventName, slotsOn, targetDay, uncancelled } from '../services/today';
 import { DutyStore, IMyDuty, dayLabel, rosterNames, slotDesc } from '../services/duty';
 import { HOMONYM_ME_MSG, HOMONYM_SHARED_MSG, HOMONYM_TAG, myTeacherName } from '../services/names';
 import { cardHomonym } from '../services/access';
@@ -114,7 +114,8 @@ export function TodayCard(props: ITodayCardProps): React.ReactElement {
         .then((v) => put(setMeals)({ st: 'ok', v: v.filter((m) => m.kind !== '조식') }))
         .catch((e) => alive && setMeals({ st: 'error', msg: friendlyError(e) }));
     }
-    if (showWeek && shows('week')) {
+    // 휴업일이면 내 수업을 접으므로 '이번 주 학사일정' 칸을 닫아 두었어도 읽는다
+    if (showWeek && (shows('week') || shows('classes'))) {
       const w = weekOf(target.date);
       loadCalendarEvents(neis, data.settings.schoolCal, w.from, w.to, storedCalLoader((rel) => readJson<IStoredCal>(graph, data.settingsLoc, rel), data.settings.schoolCal && data.settings.schoolCal.file))
         .then((r) => {
@@ -172,6 +173,8 @@ export function TodayCard(props: ITodayCardProps): React.ReactElement {
   };
 
   const dn = dayName(target);
+  /** 학사일정에 쉬는 날(재량휴업일·방학)로 든 날이면 그 이름: 학기 시간표를 그날 수업으로 보이지 않는다 */
+  const schoolOff = week.st === 'ok' ? offEventName(week.v, target.date) : undefined;
   const title = target.ahead ? `🗓️ ${dn} 미리 보기` : '📌 오늘 한눈에';
   if (folded) {
     return (
@@ -208,11 +211,13 @@ export function TodayCard(props: ITodayCardProps): React.ReactElement {
         {shows('classes') && (
         <div className={styles.todayBox}>
           <h4>📚 {target.ahead ? dn : '오늘'} 내 수업</h4>
-          {classes.st === 'loading' && wait}
-          {classes.st === 'error' && failed}
-          {classes.st === 'none' && <span className={styles.muted}>교사 시간표에서 선생님 이름을 찾지 못했습니다.</span>}
-          {classes.st === 'who' && <span className={styles.muted} title={HOMONYM_ME_MSG}>{HOMONYM_TAG}: 위 안내를 확인해 주세요.</span>}
-          {classes.st === 'ok' &&
+          {schoolOff && <span className={styles.muted}>학사일정에 쉬는 날({schoolOff})이라 수업을 보이지 않습니다.</span>}
+          {!schoolOff && classes.st === 'loading' && wait}
+          {!schoolOff && classes.st === 'error' && failed}
+          {!schoolOff && classes.st === 'none' && <span className={styles.muted}>교사 시간표에서 선생님 이름을 찾지 못했습니다.</span>}
+          {!schoolOff && classes.st === 'who' && <span className={styles.muted} title={HOMONYM_ME_MSG}>{HOMONYM_TAG}: 위 안내를 확인해 주세요.</span>}
+          {!schoolOff &&
+            classes.st === 'ok' &&
             (classes.v.slots.length ? (
               <ul className={styles.todayList}>
                 {classes.v.slots.map((s) => (
@@ -225,7 +230,7 @@ export function TodayCard(props: ITodayCardProps): React.ReactElement {
             ) : (
               <span className={styles.muted}>수업이 없습니다.</span>
             ))}
-          {classes.st === 'ok' && classes.v.slots.length > 0 && (
+          {!schoolOff && classes.st === 'ok' && classes.v.slots.length > 0 && (
             <div className={styles.todayFoot}>
               수업 {classes.v.slots.length}시간 {more('schedule', '주간 시간표')}
             </div>

@@ -2,13 +2,13 @@
  * '오늘 한눈에' 아침 채팅: 신청한 선생님께 평일 아침(예약 알림 흐름, 07:30) 오늘 수업·바뀐 수업·급식·당번·학사일정을 보낸다.
  *  - 신청: 앱 설정 폴더 '오늘 한눈에 채팅/{이메일}.json' = { email, name, parts, at }
  *  - 보낼 글: '예약 알림' 목록에 Title '한눈에|이메일|날짜'로 미리 적어 둔다(앞으로 평일 5일치).
- *    하루 처음 앱을 연 사람이 모두의 것을 새로 맞추고, 수업 변경 안내·당번 저장 때 그날 것을 다시 맞춘다.
+ *    하루 처음 앱을 연 사람이 모두의 것을 새로 맞추고, 수업 변경 안내, 당번 저장·바꾸기 수락(되돌림) 때 그날 것을 다시 맞춘다.
  */
 import { IAppConfig, IAppData } from './config';
 import { Graph, IDriveItem, getAllPages } from './graph';
 import { IStoreLocation, readJson, writeJson } from './store';
 import { openRemindList } from './remindList';
-import { htmlToText, myDutiesView, myRowView, noticeLines, slotsOn } from './today';
+import { htmlToText, isChangeTitle, myDutiesView, myRowView, noticeLines, slotsOn } from './today';
 import { loadSchedule } from './scheduleSource';
 import { DutyStore, dayLabel, rosterNames, slotDesc } from './duty';
 import { HOMONYM_ME_MSG, HOMONYM_SHARED_MSG, HOMONYM_TAG, appTeacherNames, homonymLinks, resolveMyName } from './names';
@@ -137,7 +137,7 @@ export function digestHtml(date: string, parts: DigestPart[], v: IDigestDay, lin
   if (has('events')) out.push(block('events', '🏫 학사일정', v.events, '학사일정이 없습니다.'));
   if (has('meal')) out.push(block('meal', '🍚 급식', v.meal, '급식 정보가 없습니다.'));
   if (link) out.push(`<br>👉 <a href="${esc(link)}">편의 기능에서 오늘 한눈에 보기</a><br>`);
-  out.push('<br><i style="color:#888">※ 신청하신 오늘 한눈에 아침 채팅입니다. 그만 받거나 받을 내용을 바꾸려면 편의 기능 처음 화면의 ‘오늘 한눈에 채팅’ 단추를 눌러 주세요.</i>');
+  out.push('<br><i style="color:#888">※ 신청하신 오늘 한눈에 아침 채팅입니다. 그만 받거나 받을 내용을 바꾸려면 편의 기능 처음 화면 ‘⚙️ 내 설정’의 ‘오늘 한눈에 아침 채팅’에서 바꿔 주세요.</i>');
   return out.join('');
 }
 
@@ -265,7 +265,7 @@ async function refreshNow(env: IDigestEnv, opt: { emails?: string[]; dates?: str
     const changesFor = (email: string): string[] => {
       const out: string[] = [];
       items
-        .filter((x) => (x.fields.ToEmail || '').toLowerCase() === email && !isDigestTitle(x.fields.Title) && (x.fields.Title || '').indexOf('당번') !== 0 && (x.fields.Title || '').indexOf('감독') !== 0)
+        .filter((x) => (x.fields.ToEmail || '').toLowerCase() === email && isChangeTitle(x.fields.Title))
         .forEach((x) => noticeLines(htmlToText(x.fields.Message || '')).forEach((l) => out.indexOf(l) < 0 && out.push(l)));
       return out;
     };

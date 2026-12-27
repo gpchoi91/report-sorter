@@ -2,7 +2,7 @@ import * as React from 'react';
 import styles from './ReportSorter.module.scss';
 import { SlideTabs } from './SlideTabs';
 import { imageToDataUrl, sanitizeWp } from './wpHtml';
-import { columnEdges, ensureCols, fixTableWidth } from './wpTable';
+import { cellsBetween, columnEdges, ensureCols, fixTableWidth } from './wpTable';
 import { lostImages } from '../services/weeklyHtml';
 import { friendlyError } from '../services/graph';
 import { WP_SYMBOLS_FREQ, WP_SYMBOL_GROUPS, recentSymbols, rememberSymbol } from './wpSymbols';
@@ -212,6 +212,8 @@ export const WpEditor = React.forwardRef<IWpEditorHandle, IWpEditorProps>(functi
   const insertHtml = (h: string): void => {
     restore();
     document.execCommand('insertHTML', false, h);
+    // 넣은 뒤 자리를 적어 둔다: 그림 여러 장이 고른 차례대로 이어 들어간다(R2I-6)
+    keep();
     setPop(undefined);
     changed();
   };
@@ -254,7 +256,7 @@ export const WpEditor = React.forwardRef<IWpEditorHandle, IWpEditorProps>(functi
     setErr(undefined);
     const el = box.current;
     const r = range.current;
-    const cells = el && r ? (Array.prototype.slice.call(el.querySelectorAll('td, th')) as HTMLTableCellElement[]).filter((c) => r.intersectsNode(c)) : [];
+    let cells = el && r ? (Array.prototype.slice.call(el.querySelectorAll('td, th')) as HTMLTableCellElement[]).filter((c) => r.intersectsNode(c)) : [];
     if (cells.length < 2) {
       setErr('합칠 칸을 두 개 이상 끌어서 고른 뒤 눌러 주세요.');
       return;
@@ -264,6 +266,9 @@ export const WpEditor = React.forwardRef<IWpEditorHandle, IWpEditorProps>(functi
       setErr('같은 표 안의 칸만 합칠 수 있어요.');
       return;
     }
+    // 끌어서 고르면 위 칸과 아래 칸 사이의 옆 칸까지 잡힌다: 시작 칸과 끝 칸이 같은 열이면 그 열의 칸만 본다(R2I-3)
+    const column = cellsBetween(table, cells[0], cells[cells.length - 1]);
+    if (column) cells = column;
     const rows: Element[] = [];
     cells.forEach((c) => {
       if (c.parentElement && rows.indexOf(c.parentElement) < 0) rows.push(c.parentElement);
@@ -280,7 +285,7 @@ export const WpEditor = React.forwardRef<IWpEditorHandle, IWpEditorProps>(functi
     if (rows.length === 1) {
       first.colSpan = cells.reduce((n, c) => n + (c.colSpan || 1), 0);
       cells.slice(1).forEach(moveIn);
-    } else if (rows.length === cells.length && cells.every((c) => c.cellIndex === first.cellIndex && (c.colSpan || 1) === (first.colSpan || 1))) {
+    } else if (column) {
       first.rowSpan = cells.reduce((n, c) => n + (c.rowSpan || 1), 0);
       cells.slice(1).forEach(moveIn);
     } else {

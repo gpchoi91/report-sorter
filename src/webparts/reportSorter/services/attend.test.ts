@@ -3,7 +3,7 @@ import * as util from 'util';
 import JSZip from 'jszip';
 import { ATTEND_LIVE, ATTEND_SHEET, IAttend, attendExport, attendOpen, attendProblem, attendProblems, attendRows, doctorNote, doctorNoteOf, groupOf, missedPeriods, proofState, putAttend, putAttendAll, readAttendRows, schoolDays, spanText } from './attend';
 import { attendFileName, attendPages, blankForm, fillAttendDoc, periodTexts, schoolYearOf } from './attendDocs';
-import { attendLogOf, saveAttendLog } from './attendStore';
+import { ATTEND_NOT_READ, attendLogOf, saveAttendLog } from './attendStore';
 import { SEAL_FILE } from './hwpxSeal';
 import { DetailOk, detailBook, readDetailBook } from './myClassStore';
 import { setAppEnv } from './env';
@@ -113,21 +113,98 @@ describe('질병 신고서·출석인정 신고서 채우기', () => {
   });
 });
 
+/** 직인이 든 표 칸: 칸 가운데·(인) 가운데와 직인 가운데가 어긋난 만큼(HWPUNIT), 칸 밖으로 나가는지 */
+async function sealCells(zip: JSZip): Promise<{ text: string; off: number; inside: boolean; right: number; align: string; paras: number }[]> {
+  const xml = await zip.file('Contents/section0.xml')!.async('string');
+  const head = await zip.file('Contents/header.xml')!.async('string');
+  const chars = head.match(/<hh:charPr id="\d+"/g) || [];
+  // 글자 모양 번호는 0부터 차례대로이고 개수가 맞아야 한글이 연다
+  expect(chars.map((c) => Number(/\d+/.exec(c)![0]))).toEqual(chars.map((_, i) => i));
+  expect(head).toContain(`<hh:charProperties itemCnt="${chars.length}">`);
+  (xml.match(/charPrIDRef="[^"]*"/g) || []).forEach((c) => expect(Number(/"(.*)"/.exec(c)![1])).toBeLessThan(chars.length));
+  const size = (id: string): number => Number(new RegExp(`<hh:charPr id="${id}" height="(\\d+)"`).exec(head)![1]);
+  const gap = (id: string): number => Number(/<hh:lineSpacing type="PERCENT" value="(\d+)"/.exec(new RegExp(`<hh:paraPr id="${id}"[\\s\\S]*?</hh:paraPr>`).exec(head)![0])![1]) / 100;
+  return (xml.match(/<hp:tc [\s\S]*?<\/hp:tc>/g) || []).filter((tc) => tc.indexOf('<hp:pic ') >= 0).map((tc) => {
+    const num = (re: RegExp): number => Number(re.exec(tc)![1]);
+    expect(tc).toMatch(/<hp:subList [^>]*vertAlign="TOP"/);
+    expect(tc).toContain('treatAsChar="0" affectLSpacing="0" flowWithText="1"');
+    const [first, second] = tc.match(/<hp:p [\s\S]*?<\/hp:p>/g)!;
+    const line = size(/<hp:run charPrIDRef="(\d+)"/.exec(first)![1]) * gap(/paraPrIDRef="(\d+)"/.exec(first)![1]);
+    const text = size(/<hp:run charPrIDRef="(\d+)"/.exec(second)![1]);
+    const top = num(/<hp:cellMargin [^>]*top="(\d+)"/);
+    const h = num(/<hp:cellSz [^>]*height="(\d+)"/);
+    const y = num(/vertOffset="(\d+)"/);
+    const pic = num(/<hp:sz width="\d+" widthRelTo="ABSOLUTE" height="(\d+)"/);
+    const mid = top + line + text / 2;
+    expect(Math.abs(mid - h / 2)).toBeLessThan(30);
+    return {
+      text: second.replace(/<[^>]*>/g, ''),
+      off: top + y + pic / 2 - mid,
+      inside: top + y >= 0 && top + y + pic <= h,
+      right: num(/horzOffset="(\d+)"/),
+      align: /horzAlign="(\w+)"/.exec(tc)![1],
+      paras: tc.match(/<hp:p [\s\S]*?<\/hp:p>/g)!.length
+    };
+  });
+}
+// 한글은 칸 안에 떠 있는 그림을 칸이 아니라 표 바깥 문단에서 잰다. 칸 안에 붙잡아 두는 방식은 사용자가 한글에서 확인함(2026-12-26)
+describe('직인이 (인) 위에 온다', () => {
+  const round: ISavedSeal = { ...seal, w: 200, h: 200 };
+  const names = ['봄가람', '한별', '남궁가온누리'];
+  it('질병 신고서: 이름 길이·긴 사유·여러 줄·둘째 장에서도 칸 가운데', async () => {
+    for (const teacher of names)
+      for (const l of [[base], [{ ...base, reason: '몸살과 고열이 이어져 병원 진료를 받고 집에서 쉬었습니다. '.repeat(6) }], ['14', '15', '16', '17', '18'].map((d) => ({ ...base, key: d, from: `2026-12-${d}`, to: `2026-12-${d}` }))]) {
+        const cells = await sealCells((await open(await fillAttendDoc(l, { ...who, teacher, seal: round }))).zip);
+        expect(cells).toHaveLength(attendPages(l).length);
+        cells.forEach((c) => {
+          expect(c.text).toBe(`위와 같이 확인하였습니다.  담임교사   ${teacher}   (인)`);
+          expect(Math.abs(c.off)).toBeLessThan(30);
+          expect(c).toMatchObject({ inside: true, align: 'CENTER', paras: 2 });
+        });
+      }
+  });
+  it('출석인정 신고서: 표 밖 문단이라 그 문단에서 잰다', async () => {
+    const { xml, zip } = await open(await fillAttendDoc([{ ...base, code: '출석인정' }], { ...who, seal: round }));
+    expect(await sealCells(zip)).toEqual([]);
+    expect(xml).toContain('flowWithText="0"');
+    // 글자(12pt) 가운데에서 직인(3118) 반만큼 위
+    expect(xml).toContain(`vertOffset="${4294967296 + 600 - 1559}"`);
+  });
+  it('관리대장 두 양식: 여러 쪽·여러 줄에서도', async () => {
+    const act = { name: '환경지킴이', from: '2026-04-03', to: '2026-04-03', place: '교내', kind: '학교', what: '정리', h: 2 };
+    const many = Array.from({ length: 20 }, (_, i) => ({ ...act, name: `도서관 정리 ${i}`, what: '책을 제자리에 꽂고 서가를 닦음 '.repeat(4) }));
+    for (const teacher of names) {
+      const reg = { year: 2026, grade: 1, cls: 3, teacher, seal: round, students: [{ num: 1, name: '강이루', acts: many }, { num: 2, name: '고아람', acts: [act] }] };
+      const page = await fillRegister(reg, 'page');
+      const a = await sealCells((await open(page.data)).zip);
+      expect(a).toHaveLength(page.pages!);
+      expect(a.length).toBeGreaterThan(2);
+      const b = await sealCells((await open((await fillRegister(reg, 'class')).data)).zip);
+      expect(b).toHaveLength(1);
+      a.concat(b).forEach((c) => {
+        expect(c.text).toMatch(/^지도교사 (서명|성명).*\(인\)$/);
+        expect(Math.abs(c.off)).toBeLessThan(30);
+        expect(c).toMatchObject({ inside: true, paras: 2 });
+      });
+    }
+  });
+});
+
 describe('봉사활동 관리대장에도 같은 직인', () => {
   const act = { name: '환경지킴이', from: '2026-04-03', to: '2026-04-03', place: '교내', kind: '학교', what: '정리', h: 2 };
   const reg = { year: 2026, grade: 1, cls: 3, teacher: '봄가람', students: [{ num: 1, name: '강이루', acts: [act] }, { num: 2, name: '고아람', acts: [act] }] };
   it('학생마다 한 쪽: 쪽마다 지도교사 자리에만, 그림 파일은 하나', async () => {
     const { zip, xml, hpf } = await open((await fillRegister({ ...reg, seal }, 'page')).data);
-    const pics = xml.match(/<\/hp:pic><hp:t>[^<]*/g) || [];
+    const pics = await sealCells(zip);
     expect(pics).toHaveLength(2);
-    pics.forEach((p) => expect(p).toContain('지도교사 서명'));
+    pics.forEach((p) => expect(p.text).toContain('지도교사 서명'));
     expect(Array.from(new Set(xml.match(/<hp:pic id="\d+"/g)))).toHaveLength(2);
     expect(Object.keys(zip.files).filter((f) => f.indexOf('BinData') === 0 && !zip.files[f].dir)).toEqual([SEAL_FILE]);
     expect(hpf.split(SEAL_FILE).length - 1).toBe(1);
   });
   it('반 전체 한 표, 직인이 없으면 전과 같음', async () => {
     const on = await open((await fillRegister({ ...reg, seal }, 'class')).data);
-    expect(on.xml).toMatch(/<\/hp:pic><hp:t>지도교사 성명/);
+    expect((await sealCells(on.zip)).map((c) => c.text.slice(0, 7))).toEqual(['지도교사 성명']);
     const off = await open((await fillRegister(reg, 'class')).data);
     expect(off.xml).not.toContain('<hp:pic ');
     expect(off.hpf).not.toContain('seal1');
@@ -192,6 +269,7 @@ describe("기록: 반 파일의 '출결' 시트", () => {
     expect((saves[0].others || []).map((x) => x.name)).toEqual(['담임 메모', ATTEND_SHEET]);
     expect(saves[0].counsels).toEqual(d.counsels);
     await expect(saveAttendLog({ ...c, detail: { state: 'none' } }, (l) => l)).rejects.toThrow('기록은 남기지 못했습니다');
+    await expect(saveAttendLog({ ...c, detail: undefined }, (l) => l)).rejects.toThrow(ATTEND_NOT_READ);
     const bad = await book([{ name: ATTEND_SHEET, rows: [['아무', '표'], ['1', '2']] }]);
     const bbuf = await detailBook(bad.students, bad.counsels, { others: bad.others, raw: bad.raw });
     await expect(saveAttendLog({ ...c, graph: { ...graph, getItemByPath: async () => ({ id: 'i', name: 'a.xlsx', eTag: 'e1' }), downloadItem: async () => bbuf } as unknown as Graph }, (l) => l)).rejects.toThrow('덮어쓰지 않았습니다');
@@ -422,5 +500,22 @@ describe('한 번에 여러 건(사용자 요청 2026-12-25)', () => {
     expect(groupOf(log, log.filter((a) => a.key === 'k1')[0]).map((a) => a.key)).toEqual(['l', 'k1']);
     expect(groupOf(log, log.filter((a) => a.key === 'z')[0])).toHaveLength(1);
     expect(putAttendAll(log, [set[1]]).map((a) => a.key).sort()).toEqual(['k1', 'z']);
+  });
+});
+
+describe('출결 1회차 점검(2026-12-26)', () => {
+  it('ATT-2 노동절과 대체공휴일은 날수에서 뺀다', () => {
+    expect(schoolDays('2027-04-30', '2027-05-04')).toEqual(['2027-04-30', '2027-05-04']);
+    expect(schoolDays('2028-05-01', '2028-05-03')).toEqual(['2028-05-03']);
+    expect(schoolDays('2026-05-01', '2026-05-01')).toEqual([]);
+  });
+  it('ATT-3·5 고쳐 저장: 받음·적은 날은 파일 값, 안내 수는 날짜·종류·교시가 그대로일 때만', () => {
+    const file = [{ ...base, got: true, told: 2, at: '2026-12-20' }];
+    expect(putAttendAll(file, [{ ...base, reason: '고침' }])[0]).toMatchObject({ reason: '고침', got: true, told: 2, at: '2026-12-20' });
+    expect(putAttendAll(file, [{ ...base, p: 4 }])[0]).toMatchObject({ got: true, told: 0 });
+    expect(putAttendAll(file, [{ ...base, from: '2026-12-29', to: '2026-12-29' }])[0].told).toBe(0);
+    // 결석 날수만 고친 것은 알린 내용이 그대로
+    const off = { ...base, what: '결석' as const, days: 1 };
+    expect(putAttendAll([{ ...off, told: 4 }], [{ ...off, days: 2 }])[0].told).toBe(4);
   });
 });

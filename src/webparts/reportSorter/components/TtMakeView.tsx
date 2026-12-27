@@ -15,7 +15,7 @@ import { TtFix } from './TtFix';
 import { TtHours } from './TtHours';
 import { ITtRunning, TtPlanStep } from './TtPlan';
 import { TtRules } from './TtRules';
-import { useLeaveGuard, useStayGate } from './useLeaveGuard';
+import { useCloseGuard, useLeaveGuard } from './useLeaveGuard';
 import { IAiFile, useTtAi } from './useTtAi';
 
 /** 짜는 시간(다 맞으면 일찍 끝남) */
@@ -150,8 +150,10 @@ export default function TtMakeView(props: { data: IAppData; graph: Graph; config
     };
   }, [load]);
   const typed = fill.dirty || fix.dirty;
-  useLeaveGuard(saving !== 'saved' || !!running || typed);
-  useStayGate('ttMake', running ? 'run' : saving === 'conflict' || saving === 'bad' || typed ? 'dirty' : undefined);
+  // 저절로 저장하는 중(wait·busy)에는 떠나도 바로 보내므로 창을 닫을 때만 묻는다
+  useCloseGuard(saving !== 'saved');
+  // 떠나면 짜던 시간표와 적던 글이 사라진다
+  useLeaveGuard((!!running || saving === 'conflict' || saving === 'bad' || typed) && 'dirty', 'ttMake', running ? '시간표를 짜는 중입니다. 나가면 짜던 것과 적던 내용은 사라집니다. 나갈까요?' : undefined);
 
   const tell = (text: string, type: MessageBarType = MessageBarType.info, more?: string[]): void => setMsg({ text, type, more });
   // 아래쪽에서 눌러도 알림 글과 새 화면의 처음부터 보이게(다 그려진 뒤에)
@@ -307,7 +309,7 @@ export default function TtMakeView(props: { data: IAppData; graph: Graph; config
         ))}
       </div>
       {step === 0 && <TtHours key={open ? open.n : 0} open={open && open.t} draft={draft} change={change} graph={props.graph} config={props.config} data={props.data} ask={ask} tell={tell} ai={fill} applyAi={applyFill} />}
-      {step === 1 && <TtRules draft={draft} change={change} />}
+      {step === 1 && <TtRules draft={draft} change={change} ask={ask} />}
       {step === 2 && (
         <TtPlanStep
           draft={draft}

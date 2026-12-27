@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { Checkbox, DefaultButton, PrimaryButton } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
+import { useLeaveGuard } from './useLeaveGuard';
 import { Sheet } from './Sheet';
 import { Graph, friendlyError } from '../services/graph';
 import { IAppConfig, IAppData } from '../services/config';
@@ -17,6 +18,7 @@ export function DigestButton(props: { graph: Graph; config: IAppConfig; data: IA
   const [open, setOpen] = React.useState(false);
   const [parts, setParts] = React.useState<DigestPart[]>([]);
   const [busy, setBusy] = React.useState(false);
+  useLeaveGuard(busy);
   const [msg, setMsg] = React.useState<{ ok: boolean; text: string } | undefined>();
   const neis = hasNeis(data.settings.neis);
   const cal = hasCalendar(data.settings.neis, data.settings.schoolCal);

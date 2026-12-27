@@ -1,13 +1,14 @@
 import * as React from 'react';
 import { DefaultButton } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
-import { IDutyCount, IDutyKind, IDutySlot, dutyCounts, planFromRows, schoolYearRange, sk } from '../services/duty';
+import { useLeaveGuard } from './useLeaveGuard';
+import { IDutyCount, IDutyKind, IDutySlot, dutyCounts, monthRange, planFromRows, schoolYearRange, shiftMonth, sk } from '../services/duty';
 import { friendlyError } from '../services/graph';
 import { buildPlanSheet, readPlanRows } from '../services/dutyBook';
 import { saveBlob, XLSX_TYPE } from '../services/download';
 import { audit } from '../services/audit';
 import { Segment } from './LookupView';
-import { INeisEvent, INeisSettings } from '../services/neis';
+import { INeisEvent, INeisSettings, hasNeis, loadSchoolEvents } from '../services/neis';
 import { ICalEvent, ISchoolCalSettings, directCalendarKey, hasCalendar, loadCalendarEvents } from '../services/schoolCal';
 import { OffKind, WORK_DAY } from '../services/holidays';
 
@@ -36,6 +37,37 @@ export function useNeisEvents(
     };
   }, [key, from, to]);
   return st;
+}
+
+/** NEIS가 답하지 않아도 예약이 멈추지 않게 기다리는 시간(밀리초) */
+const NEIS_WAIT_MS = 8000;
+
+/**
+ * 예약 알림에서 쉬는 날로 볼 NEIS 휴업일(재량휴업일·방학). 이번 달부터 반년치를 달 단위로 읽는다(하루 동안 이 기기에 캐시).
+ * ready()를 부를 때 처음 읽고, 읽지 못하면 msg로 알리고 다음에 다시 읽는다(그동안은 공휴일·담당자가 정한 날로만)
+ */
+export function useNeisOff(neis: INeisSettings | undefined, today: string): { events: () => { [date: string]: INeisEvent }; ready: () => Promise<void>; msg?: string } {
+  const events = React.useRef<{ [date: string]: INeisEvent }>({});
+  const job = React.useRef<Promise<void> | undefined>();
+  const [msg, setMsg] = React.useState<string | undefined>();
+  const ready = (): Promise<void> => {
+    if (!neis || !hasNeis(neis)) return Promise.resolve();
+    if (!job.current) {
+      const m = today.slice(0, 7);
+      job.current = loadSchoolEvents(neis, monthRange(m).from, monthRange(shiftMonth(m, 6)).to).then(
+        (ev) => {
+          events.current = ev;
+          setMsg(undefined);
+        },
+        (e) => {
+          job.current = undefined;
+          setMsg(`NEIS 휴업일을 읽지 못해 공휴일과 '당번 없는 날'로 정한 날만 쉬는 날로 봅니다(${friendlyError(e)}).`);
+        }
+      );
+    }
+    return Promise.race([job.current, new Promise<void>((resolve) => setTimeout(resolve, NEIS_WAIT_MS))]);
+  };
+  return { events: () => events.current, ready, msg };
 }
 
 /** 날짜 → '지도/자리' → 이름('' = 비움) */
@@ -221,6 +253,7 @@ export function OffDayCell(p: {
 }): React.ReactElement {
   const [edit, setEdit] = React.useState<string | undefined>();
   const [saving, setSaving] = React.useState(false);
+  useLeaveGuard(saving, 'dutyPlan');
   const save = async (note: string | undefined): Promise<void> => {
     setSaving(true);
     try {
@@ -233,7 +266,7 @@ export function OffDayCell(p: {
   if (edit !== undefined)
     return (
       <span className={styles.offEdit}>
-        <input className={styles.dutyInput} value={edit} placeholder="예: 개교기념일" autoFocus onChange={(e) => setEdit(e.target.value)} />
+        <input className={styles.dutyInput} value={edit} placeholder="예: 개교기념일" autoFocus disabled={saving} onChange={(e) => setEdit(e.target.value)} />
         <button type="button" className={styles.dutyBtn} disabled={saving} onClick={() => save(edit.trim() || '당번 없음')}>
           {saving ? '저장 중' : '없음으로'}
         </button>
@@ -273,6 +306,11 @@ export function OffDayCell(p: {
   );
 }
 
+/** 옛 목록(was)에서 내가 더하고 뺀 이름만 지금 목록(now)에 얹는다 */
+export function mergeNames(mine: string[], was: string[], now: string[]): string[] {
+  return now.filter((n) => was.indexOf(n) < 0 || mine.indexOf(n) >= 0).concat(mine.filter((n) => was.indexOf(n) < 0 && now.indexOf(n) < 0));
+}
+
 /**
  * 당번 정하기 › 이 지도 선생님: 지도마다 들어가는 선생님이 다르므로 그 지도 당번표 엑셀의 '선생님' 시트를 고친다.
  * 고르기 목록·횟수·순번 채우기·엑셀 양식이 이 명단을 쓴다.
@@ -283,11 +321,20 @@ export function KindTeachersButton(p: {
   current: { name: string; email: string }[] | undefined;
   /** true = pool(지도 당번 선생님 명단)에 있는 분만 고르기 목록에 보임(뺀 분은 안 보임) */
   poolOnly?: boolean;
-  onSave: (list: { name: string; email: string }[]) => Promise<void>;
+  /** 관리 › 지도 당번 선생님에 이 지도 명단이 정해져 있음: 자동 맞추기 때 그 명단으로 돌아간다고 알린다(R7A-1) */
+  fixed?: boolean;
+  admin?: boolean;
+  /** list = 고른 분, before = 창을 열 때(또는 저장한 때) 있던 이름. 엑셀에 실제로 넣은 명단을 돌려준다 */
+  onSave: (list: { name: string; email: string }[], before: string[]) => Promise<{ name: string; email: string }[]>;
 }): React.ReactElement {
   const [open, setOpen] = React.useState(false);
   const [picked, setPicked] = React.useState<string[]>([]);
+  /** 창을 열 때(또는 저장한 때) 고른 것: 지금 고른 것과 다르면 떠날 때 묻는다 */
+  const [was, setWas] = React.useState<string[]>([]);
+  /** 그때 시트에 있던 이름 모두(고르기 목록에 안 보이는 분도): 저장할 때 내가 더하고 뺀 분을 가린다 */
+  const [before, setBefore] = React.useState<string[]>([]);
   const [busy, setBusy] = React.useState(false);
+  useLeaveGuard(busy ? 'busy' : open && picked.slice().sort().join('|') !== was.slice().sort().join('|') && 'dirty', 'dutyPlan');
   const [msg, setMsg] = React.useState<{ ok: boolean; text: string } | undefined>();
   const [q, setQ] = React.useState('');
   // 앱 명단 + 지금 시트(명단에 없는 분도 남김)
@@ -295,18 +342,27 @@ export function KindTeachersButton(p: {
   p.pool.concat(p.poolOnly ? [] : p.current || []).forEach((t) => !all.some((x) => x.name === t.name) && all.push(t));
   all.sort((a, b) => a.name.localeCompare(b.name, 'ko'));
   const show = (): void => {
-    setPicked((p.current && p.current.length ? p.current : p.pool).map((t) => t.name).filter((n) => !p.poolOnly || p.pool.some((t) => t.name === n)));
+    const now = (p.current && p.current.length ? p.current : p.pool).map((t) => t.name).filter((n) => !p.poolOnly || p.pool.some((t) => t.name === n));
+    setPicked(now);
+    setWas(now);
+    setBefore((p.current && p.current.length ? p.current : p.pool).map((t) => t.name));
     setMsg(undefined);
     setOpen(!open);
   };
   const toggle = (n: string): void => setPicked((x) => (x.indexOf(n) >= 0 ? x.filter((y) => y !== n) : x.concat(n)));
+  const backNote = `자동 맞추기가 켜져 있으면 관리에서 정한 명단으로 돌아갑니다. 계속 빼거나 넣으려면 ${p.admin ? '관리 › 지도 당번 선생님에서 바꿔 주세요' : "관리자에게 '관리 › 지도 당번 선생님'에서 바꿔 달라고 해 주세요"}.`;
   const save = async (): Promise<void> => {
     setBusy(true);
     setMsg(undefined);
     try {
       const list = all.filter((t) => picked.indexOf(t.name) >= 0);
-      await p.onSave(list);
-      setMsg({ ok: true, text: `${p.kind.short} 선생님 ${list.length}명을 저장했습니다(${p.kind.short} 당번표 엑셀 '선생님' 시트).` });
+      const names = (await p.onSave(list, before)).map((t) => t.name);
+      const now = names.filter((n) => !p.poolOnly || p.pool.some((t) => t.name === n));
+      // 저장하는 사이 더 고른 것은 남기고, 다른 분이 더하고 뺀 분은 따라간다
+      setPicked((x) => mergeNames(x, picked, now));
+      setWas(now);
+      setBefore(names);
+      setMsg({ ok: true, text: `${p.kind.short} 선생님 ${names.length}명을 저장했습니다(${p.kind.short} 당번표 엑셀 '선생님' 시트).${p.fixed ? ` ${backNote}` : ''}` });
     } catch (e) {
       setMsg({ ok: false, text: friendlyError(e) });
     } finally {
@@ -337,6 +393,7 @@ export function KindTeachersButton(p: {
             </button>
           </div>
           {n === undefined && <div className={styles.muted}>아직 이 지도 선생님 명단이 비어 있어 모든 선생님이 들어가 있습니다. 저장하면 {p.kind.short} 당번표 엑셀 &lsquo;선생님&rsquo; 시트에 적힙니다.</div>}
+          {p.fixed && <div className={styles.muted}>여기서 바꾼 것은 {backNote}</div>}
           <div className={styles.kindTeachersGrid}>
             {shown.map((t) => (
               <label key={t.name} className={styles.todayPickItem}>

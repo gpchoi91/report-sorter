@@ -25,10 +25,12 @@ import {
   pollCard,
   pollCsv,
   pollHtml,
+  pollRemindTargets,
   tally
 } from '../services/poll';
 import { useConfirm } from './Confirm';
 import { useLeaveWarning } from './useLeaveWarning';
+import { useStay } from './useStay';
 import { IBarMsg, barType } from './barMsg';
 import { BUSY_STOP_MSG, sendInTurn } from '../services/sendLoop';
 
@@ -67,7 +69,12 @@ export function PollView(props: IProps): React.ReactElement {
   const [err, setErr] = React.useState<string>();
   const [filter, setFilter] = React.useState<Filter>();
   const [openId, setOpenId] = React.useState<string | undefined>(props.openId);
+  /** 저절로 열린 투표와 그 목록. 투표해 차례가 바뀌어도 그 투표를 그대로 열어 두어 '투표했습니다'가 보이게(R3G-4) */
+  const [auto, setAuto] = React.useState<{ id: string; tab: Filter }>();
   const today = isoDate();
+  // 다시 알리는 중에 다른 투표·목록·새로 고침을 누르면 못 보낸 분 안내가 사라진다
+  // (여러 선생님께 보내기에 적던 글은 이 목록을 옮겨도 남는다)
+  const [stay, stayEl] = useStay(['chatBulk']);
 
   const load = React.useCallback(() => {
     setErr(undefined);
@@ -104,22 +111,27 @@ export function PollView(props: IProps): React.ReactElement {
   const cur: Filter = props.allMode
     ? 'all'
     : filter ||
-    (linked ? (isVoter(linked.p, myEmail) ? 'inbox' : isOwner(linked.p, myEmail) ? 'mine' : 'inbox') : inbox.some(todo) || !mine.length ? 'inbox' : 'mine');
+    (linked ? (isVoter(linked.p, myEmail) ? 'inbox' : isOwner(linked.p, myEmail) ? 'mine' : 'inbox') : auto ? auto.tab : inbox.some(todo) || !mine.length ? 'inbox' : 'mine');
   const shown = (cur === 'inbox' ? inbox : cur === 'mine' ? mine : list).slice().sort((a, b) => {
     if (cur === 'inbox' && todo(a) !== todo(b)) return todo(a) ? -1 : 1;
     return a.p.id < b.p.id ? 1 : -1;
   });
-  const open = shown.find((s) => s.p.id === openId) || shown[0];
-  const update = (s: IPollState): void => setList((l) => (l ? l.map((x) => (x.p.id === s.p.id ? s : x)) : l));
+  const open = shown.find((s) => s.p.id === openId) || shown.find((s) => !!auto && s.p.id === auto.id) || shown[0];
+  const update = (s: IPollState): void => {
+    setList((l) => (l ? l.map((x) => (x.p.id === s.p.id ? s : x)) : l));
+    setAuto({ id: s.p.id, tab: cur });
+  };
   const remove = (id: string): void => {
     setList((l) => (l ? l.filter((x) => x.p.id !== id) : l));
     setOpenId(undefined);
+    setAuto(undefined);
   };
   const waiting = inbox.filter(todo).length;
   const missing = openId && !linked;
 
   return (
     <div>
+      {stayEl}
       <div className={styles.pollTop}>
         {props.allMode ? (
           <span className={styles.muted}>모든 선생님이 만든 투표 {list.length}개{more ? '(최근 것부터)' : ''} · 결과를 보고 마감하거나 지울 수 있습니다.</span>
@@ -131,20 +143,20 @@ export function PollView(props: IProps): React.ReactElement {
                 ['mine', `내가 만든 투표${mine.length ? ` (${mine.length})` : ''}`]
               ] as [Filter, string][]
             ).map(([k, t]) => (
-              <button key={k} type="button" aria-pressed={cur === k} className={cur === k ? styles.segOn : ''} onClick={() => setFilter(k)}>
+              <button key={k} type="button" aria-pressed={cur === k} className={cur === k ? styles.segOn : ''} onClick={() => stay(() => setFilter(k))}>
                 {t}
               </button>
             ))}
           </SlideTabs>
         )}
         <span className={styles.spacer} />
-        <button type="button" className={styles.pillBtn} onClick={load}>
+        <button type="button" className={styles.pillBtn} onClick={() => stay(load)}>
           🔄 새로 고침
         </button>
       </div>
       {failed > 0 && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginBottom: 10 } }}>
-          투표 {failed}개를 읽지 못해 목록에서 뺐습니다. <Link onClick={load}>다시 시도</Link>
+          투표 {failed}개를 읽지 못해 목록에서 뺐습니다. <Link onClick={() => stay(load)}>다시 시도</Link>
         </MessageBar>
       )}
       {missing && (
@@ -169,7 +181,7 @@ export function PollView(props: IProps): React.ReactElement {
                   key={s.p.id}
                   type="button"
                   className={`${styles.courseItem} ${open && s.p.id === open.p.id ? styles.courseOn : ''}`}
-                  onClick={() => setOpenId(s.p.id)}
+                  onClick={() => stay(() => setOpenId(s.p.id))}
                 >
                   {t ? <span className={styles.circNew} aria-label="투표 전" /> : <span style={{ width: 8 }} />}
                   <span className={styles.courseMain}>
@@ -190,7 +202,7 @@ export function PollView(props: IProps): React.ReactElement {
       )}
       {more && (
         <p className={styles.muted}>
-          최근 투표 {limit}개만 보입니다. <Link onClick={() => setLimit(limit + PAGE)}>더 오래된 투표 보기</Link>
+          최근 투표 {limit}개만 보입니다. <Link onClick={() => stay(() => setLimit(limit + PAGE))}>더 오래된 투표 보기</Link>
         </p>
       )}
     </div>
@@ -219,7 +231,7 @@ function PollDetail(
     voting.current = v;
   };
   const [ask, askEl] = useConfirm();
-  useLeaveWarning(sending);
+  useLeaveWarning(sending || !!busy);
   const today = isoDate();
   const myName = shortName(data.me.displayName);
 
@@ -304,9 +316,36 @@ function PollDetail(
   };
 
   const remind = async (): Promise<void> => {
-    const targets = t.waiting.filter((w) => w.email.toLowerCase() !== myEmail && w.id);
-    if (!targets.length) return;
-    if (!(await ask(`아직 투표하지 않은 ${targets.length}명께 1:1 채팅으로 다시 알립니다.`, '보내기'))) return;
+    const shownTargets = pollRemindTargets(s, myEmail);
+    if (!shownTargets.length) return;
+    if (!(await ask(`아직 투표하지 않은 ${shownTargets.length}명께 1:1 채팅으로 다시 알립니다.`, '보내기'))) return;
+    // 보내기 직전 응답을 다시 읽어, 화면을 연 뒤 투표한 분·그사이 마감되거나 지워진 투표에는 보내지 않는다(회람과 같게)
+    setBusy('응답을 다시 읽는 중...');
+    setMsg(undefined);
+    let cur: IPollState | undefined;
+    try {
+      cur = await store.reload(s.p.id);
+    } catch (e) {
+      setBusy('');
+      setMsg({ ok: false, text: `응답을 다시 읽지 못해 알리지 않았습니다: ${friendlyError(e)}` });
+      return;
+    }
+    if (!cur) {
+      setBusy('');
+      setGone(true);
+      setMsg({ ok: false, warn: true, text: POLL_GONE_MSG });
+      return;
+    }
+    setS(cur);
+    props.onUpdate(cur);
+    const p = cur.p;
+    const targets = pollRemindTargets(cur, myEmail);
+    const closed = !isOpen(p, isoDate());
+    if (closed || !targets.length) {
+      setBusy('');
+      setMsg({ ok: false, warn: true, text: closed ? '그사이 마감된 투표라 다시 알리지 않았습니다.' : '그사이 모두 투표해 다시 알릴 분이 없습니다.' });
+      return;
+    }
     const link = featureLink(props.appLink, `chat:poll:${p.id}`);
     const card = pollCard(p, link, true);
     const html = pollHtml(p, link, true);
@@ -323,10 +362,13 @@ function PollDetail(
     setS((x) => ({ ...x, p: np }));
     audit('chat', '투표 다시 알림', sent, p.question.slice(0, 40));
     setBusy('');
+    // 응답 파일을 읽지 못한 분(이미 투표했을 수 있음)은 보내지 않았다고 알린다
+    const unread = tally(cur).waiting.filter((w) => !!w.id && w.email.toLowerCase() !== myEmail).length - targets.length;
+    const unreadNote = unread ? ` 응답을 읽지 못한 ${unread}명께는 보내지 않았습니다(이미 투표했을 수 있음).` : '';
     const skipped = r.skipped.length ? ` ${BUSY_STOP_MSG} (보내지 않은 분: ${r.skipped.map((x) => x.name).join(', ')})` : '';
     setMsg(
-      fail.length || skipped
-        ? { ok: false, warn: true, text: `${sent}명께 알렸습니다.${fail.length ? ` 못 보낸 분: ${fail.join(', ')}` : ''}${skipped}` }
+      fail.length || skipped || unreadNote
+        ? { ok: false, warn: true, text: `${sent}명께 알렸습니다.${fail.length ? ` 못 보낸 분: ${fail.join(', ')}` : ''}${skipped}${unreadNote}` }
         : { ok: true, text: `${sent}명께 다시 알렸습니다.` }
     );
   };
@@ -463,7 +505,7 @@ function PollDetail(
       {manage && !gone && (
         <div className={styles.actBtns} style={{ marginTop: 12 }}>
           <DefaultButton text="🔄 새로 고침" disabled={!!busy || loading} onClick={() => reload()} />
-          {opened && t.waiting.some((w) => w.email.toLowerCase() !== myEmail) && (
+          {opened && pollRemindTargets(s, myEmail).length > 0 && (
             <DefaultButton text={`⏰ 안 한 분께 다시 알리기`} disabled={!!busy || loading} onClick={() => remind()} />
           )}
           <DefaultButton text={!opened ? '🔓 다시 열기' : '🔒 마감하기'} disabled={!!busy} onClick={() => setClosed(opened)} />

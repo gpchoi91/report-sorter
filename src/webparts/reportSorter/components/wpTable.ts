@@ -31,6 +31,16 @@ export function tableGrid(t: HTMLTableElement): { cols: number; cells: IGridCell
   return { cols, cells };
 }
 
+/** 두 칸이 같은 열(너비도 같음)의 다른 줄이면 그 열에서 두 칸 사이의 칸 모두(위에서 아래로). 아니면 undefined */
+export function cellsBetween(t: HTMLTableElement, a: HTMLTableCellElement, b: HTMLTableCellElement): HTMLTableCellElement[] | undefined {
+  const cells = tableGrid(t).cells;
+  const from = cells.filter((x) => x.el === a)[0];
+  const to = cells.filter((x) => x.el === b)[0];
+  if (!from || !to || from.r === to.r || from.c !== to.c) return undefined;
+  const mid = cells.filter((x) => x.r >= from.r && x.r <= to.r && x.c < from.c + from.span && x.c + x.span > from.c);
+  return mid.every((x) => x.c === from.c && x.span === from.span) ? mid.map((x) => x.el) : undefined;
+}
+
 /** 격자 칸마다 오른쪽 끝(화면 x). 그 자리에서 끝나는 칸이 없으면 앞뒤 사이를 나눈다 */
 export function columnEdges(t: HTMLTableElement): number[] {
   const g = tableGrid(t);

@@ -197,6 +197,13 @@ export function tally(s: IPollState): ITally {
   };
 }
 
+/** 다시 알릴 분: 아직 안 한 분에서 나와, 응답 파일은 있는데 읽지 못한 분(이미 투표했을 수 있음)을 뺀다 */
+export function pollRemindTargets(s: IPollState, myEmail: string): ICircularPerson[] {
+  const unread: { [email: string]: boolean } = {};
+  s.votes.forEach((v) => v.unread && (unread[v.email] = true));
+  return tally(s).waiting.filter((w) => !!w.id && lower(w.email) !== lower(myEmail) && !unread[safeName(lower(w.email))]);
+}
+
 /** 보기 번호로 쓸 수 있는 값인가(0부터, 보기 수보다 작은 정수) */
 export function isChoiceIndex(c: unknown, optionCount: number): c is number {
   return typeof c === 'number' && Number.isInteger(c) && c >= 0 && c < optionCount;

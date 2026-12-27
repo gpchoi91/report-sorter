@@ -2,7 +2,11 @@ import * as React from 'react';
 import { Checkbox, DefaultButton, MessageBar, MessageBarType, PrimaryButton, ProgressIndicator, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import { safeUrl } from '../services/safeUrl';
 import styles from './ReportSorter.module.scss';
+import { useStay } from './useStay';
+import { useLeaveGuard } from './useLeaveGuard';
+import { PagedRows } from './Pager';
 import { friendlyError } from '../services/graph';
+import { chatFailText, mayHaveArrived, maybeAskText } from '../services/limits';
 import { IRoleStatus, roleStatus } from '../services/config';
 import { isoDate } from '../services/dates';
 import { audit } from '../services/audit';
@@ -11,10 +15,10 @@ import { loadExcelJS } from '../services/dutyBook';
 import { buildZip } from '../services/zip';
 import { dueLabel, pool } from '../services/circular';
 import { CertStatus, ITrainDept, ITrainState, ITraining, ReviewFlag as TrainFlag, STATUS_LABEL, nameOnlyManagers, dday, deptManagers, isDeptManager, isExempt, isGone, isLate, isOverdue, isTarget, myDepts, needsAction, remindTargets, statusOf, submittedAt, trainingHtml, withManagers } from '../services/training';
-import { Sheet } from './Sheet';
+import { Sheet, useSheetClose } from './Sheet';
 import { useConfirm } from './Confirm';
 import { ManagerPicker } from './ManagerPicker';
-import { ICtx, IRow, lower, when, fmtSize, period, STATUS_ICON, StatusChip, registerable, Tag, userIdOf, rowsFor, HOLD_ICON, counts, ReasonSheet, showName, deptNameOf, writable, manageable, armReminders, todoRows } from './TrainingParts';
+import { ICtx, IRow, lower, when, fmtSize, period, STATUS_ICON, StatusChip, registerable, Tag, userIdOf, rowsFor, HOLD_ICON, counts, ReasonSheet, showName, deptNameOf, writable, manageable, armReminders, rearmNote, todoRows } from './TrainingParts';
 import { TrainingEditor } from './TrainingEditor';
 import { RemindLog } from './RemindLog';
 import { logStartDate, trainingRowMatch } from '../services/remindLog';
@@ -88,6 +92,8 @@ export function ManageTab({ ctx }: { ctx: ICtx }): React.ReactElement {
     return (own || used || depts[0] || { id: '' }).id;
   });
   const [sel, setSel] = React.useState<string | undefined>();
+  // 확인·마감·지우기를 하는 중에 다른 연수를 열면 결과 글이 사라진다
+  const [stay, stayEl] = useStay();
   const [edit, setEdit] = React.useState<ITraining | 'new' | undefined>();
   const [view, setView] = React.useState<'list' | 'matrix'>('list');
   const [handover, setHandover] = React.useState<ITrainDept | undefined>();
@@ -124,6 +130,7 @@ export function ManageTab({ ctx }: { ctx: ICtx }): React.ReactElement {
 
   return (
     <div>
+      {stayEl}
       <div className={styles.trDeptRow}>
         <div className={styles.trChoice} role="tablist" aria-label="부서">
           {depts.map((x) => (
@@ -133,10 +140,12 @@ export function ManageTab({ ctx }: { ctx: ICtx }): React.ReactElement {
               role="tab"
               aria-selected={x.id === d.id}
               className={`${styles.trChoiceBtn} ${x.id === d.id ? styles.trChoiceOn : ''}`}
-              onClick={() => {
-                setDept(x.id);
-                setSel(undefined);
-              }}
+              onClick={() =>
+                stay(() => {
+                  setDept(x.id);
+                  setSel(undefined);
+                })
+              }
             >
               {x.name}
               {x.hidden ? ' (숨김)' : ''}
@@ -164,10 +173,10 @@ export function ManageTab({ ctx }: { ctx: ICtx }): React.ReactElement {
       )}
       <div className={styles.trToolbar}>
         <div className={`${styles.trChoice} ${styles.trViewSwitch}`} role="radiogroup" aria-label="보기">
-          <button type="button" role="radio" aria-checked={view === 'list'} className={`${styles.trChoiceBtn} ${view === 'list' ? styles.trChoiceOn : ''}`} onClick={() => setView('list')}>
+          <button type="button" role="radio" aria-checked={view === 'list'} className={`${styles.trChoiceBtn} ${view === 'list' ? styles.trChoiceOn : ''}`} onClick={() => stay(() => setView('list'))}>
             📋 연수별
           </button>
-          <button type="button" role="radio" aria-checked={view === 'matrix'} className={`${styles.trChoiceBtn} ${view === 'matrix' ? styles.trChoiceOn : ''}`} onClick={() => setView('matrix')}>
+          <button type="button" role="radio" aria-checked={view === 'matrix'} className={`${styles.trChoiceBtn} ${view === 'matrix' ? styles.trChoiceOn : ''}`} onClick={() => stay(() => setView('matrix'))}>
             📊 선생님×연수 현황표
           </button>
         </div>
@@ -192,7 +201,7 @@ export function ManageTab({ ctx }: { ctx: ICtx }): React.ReactElement {
               const c = countOf[s.t.id] || counts(ctx, s);
               const over = !s.t.closed && isOverdue(s.t, ctx.today);
               return (
-                <button key={s.t.id} type="button" className={`${styles.courseItem} ${cur && cur.t.id === s.t.id ? styles.courseOn : ''}`} onClick={() => setSel(s.t.id)}>
+                <button key={s.t.id} type="button" className={`${styles.courseItem} ${cur && cur.t.id === s.t.id ? styles.courseOn : ''}`} onClick={() => stay(() => setSel(s.t.id))}>
                   <span className={styles.courseMain}>
                     <b>
                       {s.t.no}. {s.t.title}
@@ -321,6 +330,7 @@ function TrainingDetail({ ctx, s, onEdit, onRemoved }: { ctx: ICtx; s: ITrainSta
   const t = s.t;
   const [only, setOnly] = React.useState<'all' | 'todo' | 'check'>('all');
   const [busy, setBusy] = React.useState(false);
+  useLeaveGuard(busy);
   const [step, setStep] = React.useState<{ text: string; pct?: number } | undefined>();
   const [msg, setMsg] = React.useState<{ ok: boolean; text: string } | undefined>();
   const [chat, setChat] = React.useState<'notice' | 'remind' | undefined>();
@@ -399,15 +409,19 @@ function TrainingDetail({ ctx, s, onEdit, onRemoved }: { ctx: ICtx; s: ITrainSta
       const next = await ctx.store.review(t, r.email, state, ctx.myName, reason, state ? seen : undefined, { email: ctx.myEmail, role: ctx.admin ? 'admin' : 'manager' });
       ctx.update(next);
       // 다시 내 달라고 했으면 예약 독촉을 다시 건다(낼 때까지 마감 전 알림을 받게)
-      if (state === 'redo') armReminders(ctx, next.t, [r]).catch(() => undefined);
+      const rearm = state === 'redo' ? rearmNote(ctx, next.t, r) : Promise.resolve('');
       audit('training', state === 'ok' ? '연수증 확인' : state === 'redo' ? '연수증 다시 요청' : '연수증 확인 지움', 1, `${t.title.slice(0, 30)} ${r.name}`);
       if (state === 'redo' && r.id) {
         try {
           await ctx.graph.sendOneOnOne(ctx.data.me.id, r.id, trainingHtml({ t, kind: 'redo', name: r.name, from: ctx.myName, appName: ctx.appName, link: ctx.link(t.id), reason }));
-          setMsg({ ok: true, text: `${r.name} 선생님께 다시 내 달라고 채팅으로 알렸습니다.` });
-        } catch {
-          setMsg({ ok: false, text: `다시 제출 요청은 저장했지만 ${r.name} 선생님께 채팅을 보내지 못했습니다.` });
+          const note = await rearm;
+          setMsg({ ok: !note, text: `${r.name} 선생님께 다시 내 달라고 채팅으로 알렸습니다.${note}` });
+        } catch (e) {
+          setMsg({ ok: false, text: `다시 제출 요청은 저장했지만 ${r.name} 선생님께 채팅을 보내지 못했습니다(${chatFailText(e)}).${await rearm}` });
         }
+      } else {
+        const note = await rearm;
+        if (note) setMsg({ ok: false, text: `${r.name} 선생님께 다시 제출 요청을 저장했습니다.${note}` });
       }
     } catch (e) {
       const ch = e as { changed?: boolean; state?: ITrainState };
@@ -431,9 +445,12 @@ function TrainingDetail({ ctx, s, onEdit, onRemoved }: { ctx: ICtx; s: ITrainSta
         return { ...l, exempt: on ? ex.concat({ email: r.email, name: r.name, reason: reason || '', by: ctx.myName, at: new Date().toISOString() }) : ex };
       });
       ctx.update(next);
-      if (on && next.t.remindDates) ctx.reminders.clear(t.id, next.t.remindDates.filter((d) => d >= ctx.today), r.email).catch(() => undefined);
+      if (on && next.t.remindDates) ctx.reminders.clear(t.id, next.t.remindDates.filter((d) => d >= ctx.today), r.email).catch(() => setMsg({ ok: false, text: `'해당 없음'으로 표시했지만 ${r.name} 선생님께 걸어 둔 예약 독촉을 다 지우지 못했습니다. 마감 전 알림이 갈 수 있습니다.` }));
       // 다시 대상으로 돌렸고 아직 안 냈으면 예약 독촉을 다시 건다
-      if (!on && needsAction(statusOf(next, r.email))) armReminders(ctx, next.t, [r]).catch(() => undefined);
+      if (!on && needsAction(statusOf(next, r.email))) {
+        const note = await rearmNote(ctx, next.t, r);
+        if (note) setMsg({ ok: false, text: `${r.name} 선생님을 다시 대상으로 돌렸습니다.${note}` });
+      }
     } catch (e) {
       fail(e);
     } finally {
@@ -670,80 +687,84 @@ function TrainingDetail({ ctx, s, onEdit, onRemoved }: { ctx: ICtx; s: ITrainSta
         ))}
       </div>
       {!ctx.teachers && <Spinner size={SpinnerSize.small} label="선생님 목록을 불러오는 중..." />}
-      <div className={styles.tableWrap}>
-        <table className={`${styles.table} ${styles.trTable} ${styles.trDetailTable}`}>
-          <thead>
-            <tr>
-              <th>선생님</th>
-              <th>상태</th>
-              <th>낸 때</th>
-              <th>확인</th>
-            </tr>
-          </thead>
-          <tbody>
-            {shown.map((r) => {
-              const st = statusOf(s, r.email);
-              const at = submittedAt(s, r.email);
-              const ex = isExempt(t, r.email);
-              const target = isTarget(t, r.email, t.target === 'all' ? (ctx.teachers || []).map((x) => x.email) : undefined);
-              return (
-                <tr key={r.email}>
-                  <td>
-                    <span className={styles.trNowrap}>{label(r)}</span>
-                    {r.dept && <div className={`${styles.muted} ${styles.trNowrap}`}>{r.dept}</div>}
-                    {!target && <div className={styles.muted}>대상 아님(스스로 냄)</div>}
-                  </td>
-                  <td>
-                    <StatusChip st={st} required={t.required} late={isLate(t, at)} />
-                    {ex && ex.reason && <div className={styles.muted}>{ex.reason}</div>}
-                    <ReviewFlagNote flag={s.reviewFlags && s.reviewFlags[r.email]} st={st} />
-                  </td>
-                  <td>
-                    {at ? (
-                      <button type="button" className={styles.linkBtn} onClick={() => openCert(r)} title="연수증 열기">
-                        📄 {when(at)}
-                      </button>
-                    ) : (
-                      <span className={styles.muted}>—</span>
-                    )}
-                  </td>
-                  <td>
-                    <div className={styles.trBtnRow}>
-                      {canEdit && at && st !== 'ok' && lower(r.email) !== ctx.myEmail && (
-                        <button type="button" className={styles.pillBtn} disabled={busy} onClick={() => review(r, 'ok')}>
-                          ✅ 확인
-                        </button>
-                      )}
-                      {canEdit && at && st !== 'ok' && lower(r.email) === ctx.myEmail && <span className={styles.muted}>{SELF_REVIEW_NOTE}</span>}
-                      {canEdit && at && st !== 'redo' && (
-                        <button type="button" className={styles.pillBtn} disabled={busy || !r.id} onClick={() => setReasonFor({ row: r, kind: 'redo' })} title={r.id ? undefined : '선생님 계정을 찾지 못해 채팅을 보낼 수 없습니다'}>
-                          ↩️ 다시 제출 요청
-                        </button>
-                      )}
-                      {canEdit && (st === 'ok' || st === 'redo') && (
-                        <button type="button" className={styles.linkBtn} disabled={busy} onClick={() => review(r, undefined)}>
-                          확인 지우기
-                        </button>
-                      )}
-                      {canEdit && !at && !ex && (
-                        <button type="button" className={styles.linkBtn} disabled={busy} onClick={() => setReasonFor({ row: r, kind: 'exempt' })} title="휴직·이미 이수 등으로 내지 않아도 되는 분">
-                          해당 없음으로 표시
-                        </button>
-                      )}
-                      {canEdit && ex && (
-                        <button type="button" className={styles.linkBtn} disabled={busy} onClick={() => setExempt(r, false)}>
-                          다시 대상으로
-                        </button>
-                      )}
-                      {!canEdit && <span className={styles.muted}>—</span>}
-                    </div>
-                  </td>
+      <PagedRows rows={shown} label="제출 현황 쪽 번호" reset={`${t.id}|${only}`}>
+        {(rows) => (
+          <div className={styles.tableWrap}>
+            <table className={`${styles.table} ${styles.trTable} ${styles.trDetailTable}`}>
+              <thead>
+                <tr>
+                  <th>선생님</th>
+                  <th>상태</th>
+                  <th>낸 때</th>
+                  <th>확인</th>
                 </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </div>
+              </thead>
+              <tbody>
+                {rows.map((r) => {
+                  const st = statusOf(s, r.email);
+                  const at = submittedAt(s, r.email);
+                  const ex = isExempt(t, r.email);
+                  const target = isTarget(t, r.email, t.target === 'all' ? (ctx.teachers || []).map((x) => x.email) : undefined);
+                  return (
+                    <tr key={r.email}>
+                      <td>
+                        <span className={styles.trNowrap}>{label(r)}</span>
+                        {r.dept && <div className={`${styles.muted} ${styles.trNowrap}`}>{r.dept}</div>}
+                        {!target && <div className={styles.muted}>대상 아님(스스로 냄)</div>}
+                      </td>
+                      <td>
+                        <StatusChip st={st} required={t.required} late={isLate(t, at)} />
+                        {ex && ex.reason && <div className={styles.muted}>{ex.reason}</div>}
+                        <ReviewFlagNote flag={s.reviewFlags && s.reviewFlags[r.email]} st={st} />
+                      </td>
+                      <td>
+                        {at ? (
+                          <button type="button" className={styles.linkBtn} onClick={() => openCert(r)} title="연수증 열기">
+                            📄 {when(at)}
+                          </button>
+                        ) : (
+                          <span className={styles.muted}>—</span>
+                        )}
+                      </td>
+                      <td>
+                        <div className={styles.trBtnRow}>
+                          {canEdit && at && st !== 'ok' && lower(r.email) !== ctx.myEmail && (
+                            <button type="button" className={styles.pillBtn} disabled={busy} onClick={() => review(r, 'ok')}>
+                              ✅ 확인
+                            </button>
+                          )}
+                          {canEdit && at && st !== 'ok' && lower(r.email) === ctx.myEmail && <span className={styles.muted}>{SELF_REVIEW_NOTE}</span>}
+                          {canEdit && at && st !== 'redo' && (
+                            <button type="button" className={styles.pillBtn} disabled={busy || !r.id} onClick={() => setReasonFor({ row: r, kind: 'redo' })} title={r.id ? undefined : '선생님 계정을 찾지 못해 채팅을 보낼 수 없습니다'}>
+                              ↩️ 다시 제출 요청
+                            </button>
+                          )}
+                          {canEdit && (st === 'ok' || st === 'redo') && (
+                            <button type="button" className={styles.linkBtn} disabled={busy} onClick={() => review(r, undefined)}>
+                              확인 지우기
+                            </button>
+                          )}
+                          {canEdit && !at && !ex && (
+                            <button type="button" className={styles.linkBtn} disabled={busy} onClick={() => setReasonFor({ row: r, kind: 'exempt' })} title="휴직·이미 이수 등으로 내지 않아도 되는 분">
+                              해당 없음으로 표시
+                            </button>
+                          )}
+                          {canEdit && ex && (
+                            <button type="button" className={styles.linkBtn} disabled={busy} onClick={() => setExempt(r, false)}>
+                              다시 대상으로
+                            </button>
+                          )}
+                          {!canEdit && <span className={styles.muted}>—</span>}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </PagedRows>
       {shown.length === 0 && <p className={styles.muted}>보일 선생님이 없습니다.</p>}
       {(t.remindDates || []).length > 0 && (
         // 10회차: 이 연수의 예약 독촉 확인·보낸 기록(처음 날짜 = 가장 최근에 간 독촉 날, 없으면 다음 독촉 날)
@@ -799,15 +820,25 @@ function ChatSheet(p: { ctx: ICtx; s: ITrainState; kind: 'notice' | 'remind'; ro
   React.useEffect(() => setPicked(rows.map((r) => r.email)), [scope]);
   const [note, setNote] = React.useState('');
   const [busy, setBusy] = React.useState(false);
+  useLeaveGuard(busy);
   const [step, setStep] = React.useState<{ text: string; pct?: number } | undefined>();
-  const [result, setResult] = React.useState<{ ok: number; failed: IRow[] } | undefined>();
+  /** maybe = 못 보낸 분 가운데 응답이 끊겨 이미 받았을 수 있는 분(이메일), why = 못 보낸 까닭 */
+  const [result, setResult] = React.useState<{ ok: number; failed: IRow[]; maybe: string[]; why: { [email: string]: string } } | undefined>();
   const [ask, askEl] = useConfirm();
+  const [close, closeEl] = useSheetClose(!!note.trim() && !result, onClose);
   const targets = rows.filter((r) => picked.indexOf(r.email) >= 0);
   const preview = targets[0];
+  const isMaybe = (r: IRow): boolean => !!result && result.maybe.indexOf(r.email) >= 0;
+  /** 확실히 못 받은 분 / 이미 받았을 수 있어 확인이 필요한 분 */
+  const sureFailed = result ? result.failed.filter((r) => !isMaybe(r)) : [];
+  const maybeFailed = result ? result.failed.filter(isMaybe) : [];
 
   const send = async (list: IRow[]): Promise<void> => {
     if (!list.length) return;
     if (!result && list.length > 30 && !(await ask(`${list.length}명께 1:1 채팅을 보냅니다.\n• 1분에 20명쯤 보내니 이 창을 닫지 말고 기다려 주세요.`, `${list.length}명께 보내기`))) return;
+    // 지난번에 이미 갔을 수 있는 분께는 한 번 묻고 보낸다(R3G-1)
+    const unsure = list.filter(isMaybe);
+    if (unsure.length && !(await ask(maybeAskText(unsure.map((r) => r.name)), '그래도 보내기'))) return;
     setBusy(true);
     // 독촉은 보내기 직전 최신 제출 상태로(그사이 낸 분은 뺀다)
     let send = list;
@@ -825,6 +856,8 @@ function ChatSheet(p: { ctx: ICtx; s: ITrainState; kind: 'notice' | 'remind'; ro
       }
     }
     const failed: IRow[] = [];
+    const maybe: string[] = [];
+    const why: { [email: string]: string } = {};
     for (let i = 0; i < send.length; i++) {
       const r = send[i];
       setStep({ text: `채팅 보내는 중 (${i + 1}/${send.length}) ${r.name} 선생님`, pct: (i + 1) / send.length });
@@ -832,19 +865,29 @@ function ChatSheet(p: { ctx: ICtx; s: ITrainState; kind: 'notice' | 'remind'; ro
         const id = r.id || (await userIdOf(ctx, r));
         if (!id) throw new Error('계정 없음');
         await ctx.graph.sendOneOnOne(ctx.data.me.id, id, trainingHtml({ t: { ...fresh.t, deptName: deptNameOf(ctx, fresh.t) }, kind, name: r.name, from: ctx.myName, appName: ctx.appName, link: ctx.link(fresh.t.id), note }));
-      } catch {
+      } catch (e) {
         failed.push(r);
+        why[r.email] = chatFailText(e);
+        if (isMaybe(r) || mayHaveArrived(e)) maybe.push(r.email);
       }
     }
     audit('training', kind === 'notice' ? '연수 안내 보냄' : '연수증 독촉 보냄', send.length - failed.length, s.t.title.slice(0, 40));
-    setResult({ ok: (result ? result.ok : 0) + send.length - failed.length, failed });
+    // 이번에 다시 보내지 않은 분(확인이 필요한 분 등)은 그대로 남긴다
+    const rest = result ? result.failed.filter((r) => list.indexOf(r) < 0) : [];
+    setResult({
+      ok: (result ? result.ok : 0) + send.length - failed.length,
+      failed: rest.concat(failed),
+      maybe: rest.filter(isMaybe).map((r) => r.email).concat(maybe),
+      why: { ...(result ? result.why : {}), ...why }
+    });
     setStep(undefined);
     setBusy(false);
   };
 
   return (
-    <Sheet title={kind === 'notice' ? `📣 '${s.t.title}' 안내 채팅` : `⏰ '${s.t.title}' 미제출 독촉`} onClose={onClose} busy={busy} width={640}>
+    <Sheet title={kind === 'notice' ? `📣 '${s.t.title}' 안내 채팅` : `⏰ '${s.t.title}' 미제출 독촉`} onClose={close} busy={busy} width={640}>
       {askEl}
+      {closeEl}
       <p className={styles.muted} style={{ marginTop: 0 }}>
         {kind === 'notice' ? '연수 안내를 1:1 채팅으로 보냅니다(해당 없음인 분은 뺐습니다).' : '아직 내지 않았거나 다시 내 달라고 한 선생님께 보냅니다. 보내기 직전에 그사이 낸 분은 뺍니다.'}
       </p>
@@ -895,13 +938,19 @@ function ChatSheet(p: { ctx: ICtx; s: ITrainState; kind: 'notice' | 'remind'; ro
       {step && <ProgressIndicator label={step.text} percentComplete={step.pct} />}
       {result && (
         <MessageBar messageBarType={result.failed.length ? MessageBarType.warning : MessageBarType.success} isMultiline styles={{ root: { marginTop: 10 } }}>
-          {result.ok}명께 보냈습니다.{result.failed.length ? ` 못 보낸 분: ${result.failed.map((r) => r.name).join(', ')}` : ''}
+          {result.ok}명께 보냈습니다.{sureFailed.length ? ` 못 보낸 분: ${sureFailed.map((r) => `${r.name}(${result.why[r.email]})`).join(', ')}` : ''}
+          {maybeFailed.length > 0 && (
+            <>
+              <br />⚠ {maybeFailed.map((r) => r.name).join(', ')} 선생님은 응답이 끊겨 이미 받았을 수 있습니다. Teams 채팅에서 확인한 뒤 보내 주세요.
+            </>
+          )}
         </MessageBar>
       )}
       <div className={styles.composeSend}>
         {!result && <PrimaryButton text={`${targets.length}명께 보내기`} disabled={busy || !targets.length} onClick={() => send(targets)} />}
-        {result && result.failed.length > 0 && <PrimaryButton text={`못 보낸 ${result.failed.length}명께 다시`} disabled={busy} onClick={() => send(result.failed)} />}
-        <DefaultButton text="닫기" disabled={busy} onClick={onClose} />
+        {sureFailed.length > 0 && <PrimaryButton text={`못 보낸 ${sureFailed.length}명께 다시`} disabled={busy} onClick={() => send(sureFailed)} />}
+        {maybeFailed.length > 0 && <DefaultButton text={`확인이 필요한 ${maybeFailed.length}명께 보내기`} disabled={busy} onClick={() => send(maybeFailed)} />}
+        <DefaultButton text="닫기" disabled={busy} onClick={close} />
       </div>
     </Sheet>
   );

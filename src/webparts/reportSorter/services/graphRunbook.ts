@@ -38,8 +38,12 @@ export const GRAPH_RUNBOOK_NAME = 'rs-graph-tasks';
  * 27(15회차 g3, R15C-7·R15C-6·R15F-8): 보안 그룹 넣기(Member-Rule)·담임 비밀번호(Plan-Au)·졸업생 정리·학생 명단 맞추기 계정 찾기도
  *     같은 학생 판정(Is-Student-Upn: 앱 모양은 늘 학생, studentPattern은 더하기만)을 씀. 권한 명단(보호값)을 읽지 못하면
  *     실패를 기억하지 않고(한 실행에 3번까지 다시 읽음) 그동안 학생 계정은 팀(또는 팀인지 모르는 그룹)에 넣지 않음(메일 그룹은 그대로)
+ * 28(6회차 전체 점검 R6D-2·3·4): PowerShell에서 @(return ,$목록 하는 함수)는 목록을 한 겹 더 싸므로 @((함수))로 고침.
+ *     전에는 권한 명단 버전 기록을 못 읽어 기본 관리자만 믿었고(다른 관리자가 저장한 일을 거절, 보호값도 안 씀), 지도 당번 선생님 명단은 어느 지도도
+ *     맞추지 않았고, 학생 명단 맞추기의 지난 기록이 기다릴 때마다 한 겹씩 싸였음. M365 담당자가 고친 M365 담당자 명단은 앱처럼 받지 않음(관리자만).
+ *     사용 중지된 계정은 '더한 분'에 남아 있어도 지도 당번 명단에 넣지 않음(앱과 같음, R7A-2)
  */
-export const GRAPH_RUNBOOK_VERSION = 27;
+export const GRAPH_RUNBOOK_VERSION = 28;
 
 const SCRIPT = String.raw`<#
   __NAME__  RS_RUNBOOK_VERSION=__VERSION__
@@ -71,7 +75,9 @@ $FILE_ROLES = (K '__K_FILEROLES__')
 $DEF_ADMIN = (K '__K_DEFADMIN__').Trim().ToLower()
 $K_TEACHER = (K '__K_TEACHER__')
 $K_NAMEHEAD = (K '__K_NAMEHEAD__')
-$DUTY_KINDS = @(ConvertFrom-Json -InputObject (K '__K_DUTYKINDS__'))
+# @((command)): the extra parentheses unwrap a list that a command hands over as one object. ConvertFrom-Json (5.1) does that
+# with a JSON array, and so do the functions below that 'return ,list'. @(command) alone would keep it as a list in a list (v28)
+$DUTY_KINDS = @((ConvertFrom-Json -InputObject (K '__K_DUTYKINDS__')))
 $DUTY_ROWS = __DUTY_ROWS__
 $MAX_CENTER_OPS = 400
 $MAX_GRAD = 600
@@ -240,7 +246,7 @@ function Same-Person([string]$mail, $mails) {
   if (-not $m) { return $false }
   $list = @($mails)
   if ($list -contains $m) { return $true }
-  $one = @(Ids-Of @($m))
+  $one = @((Ids-Of @($m)))
   if ($one.Count -eq 0) { return $false }
   return ((Ids-Of $list) -contains $one[0])
 }
@@ -249,8 +255,8 @@ function Same-Person([string]$mail, $mails) {
 # The role record (the app's role list file in the settings folder) keeps a version history. Trust starts at the newest
 # version saved by the default admin (runner config defAdmin, written by the app from its deployed config; the baked-in
 # value only when an old config has none). Later versions saved by an admin of the list at that point are taken whole;
-# versions by anyone else may only change the M365 manager list they are on (never the admins). A version whose content
-# names a different writer than the version history is skipped (forged). A missing file (not moved yet, or deleted) trusts
+# versions by anyone else change nothing (v28: like the app, an M365 manager cannot change the manager list either). A version
+# whose content names a different writer than the version history is skipped (forged). A missing file (not moved yet, or deleted) trusts
 # only the default admin, like the app (v21: the runner config lists are not trusted, so a deleted file cannot bring back
 # someone removed). No default admin version (trimmed by a version limit) or a read error falls back to the runner config
 # lists narrowed to the people still on the current role list (v20): an admin removed from the role list is not trusted
@@ -307,7 +313,7 @@ function Role-Chain([string]$def) {
   if ($m.s -ge 400 -or $m.s -eq 0) { throw ('read role list: ' + $m.s + ' ' + $m.e) }
   $id = [string]$m.b.id
   $script:roleItemId = $id
-  $vers = @(G-All ('/drives/' + $script:cfg.driveId + '/items/' + $id + '/versions?$select=id,lastModifiedBy,lastModifiedDateTime'))
+  $vers = @((G-All ('/drives/' + $script:cfg.driveId + '/items/' + $id + '/versions?$select=id,lastModifiedBy,lastModifiedDateTime')))
   if ($vers.Count -eq 0) { $vers = @(@{ id = ''; lastModifiedBy = $m.b.lastModifiedBy }) }
   $load = {
     param([int]$i)
@@ -333,27 +339,21 @@ function Role-Chain([string]$def) {
     try { $lat = & $load 0 } catch { }
     return @{ why = 'no version saved by the default admin'; latest = $lat }
   }
-  $admins = @(Role-Mails $cur.roles.admins)
-  $mgrs = @(Role-Managers $cur)
+  $admins = @((Role-Mails $cur.roles.admins))
+  $mgrs = @((Role-Managers $cur))
   $loaded = 0
   for ($i = $start - 1; $i -ge 0; $i--) {
     $w = Ver-Who $vers[$i]
     $isDef = Ver-By $w @($def) $cur
     $isAdmin = (-not $isDef) -and (Ver-By $w $admins $cur)
-    $isMgr = (-not $isDef) -and (-not $isAdmin) -and (Ver-By $w $mgrs $cur)
-    if (-not ($isDef -or $isAdmin -or $isMgr)) { continue }
+    if (-not ($isDef -or $isAdmin)) { continue }
     $loaded++
     if ($loaded -gt 150) { throw 'role list has too many versions to check' }
     $r = & $load $i
     if (-not $r -or (Ver-Forged $r $w)) { continue }
-    if ($isDef -or $isAdmin) {
-      $cur = $r
-      $admins = @(Role-Mails $r.roles.admins)
-      $mgrs = @(Role-Managers $r)
-    } else {
-      # a manager may change only the manager list they are on
-      $mgrs = @(Role-Managers $r)
-    }
+    $cur = $r
+    $admins = @((Role-Mails $r.roles.admins))
+    $mgrs = @((Role-Managers $r))
   }
   if ($admins.Count -eq 0) { $admins = @($def) }
   $gd = $null
@@ -375,8 +375,8 @@ function Role-Latest() {
 # Narrowing only removes people, so an unverified role list can never add anyone.
 function Narrow-To($t, $rec, [string]$def) {
   if (-not $rec -or -not $rec.roles) { return $t }
-  $ra = @(Role-Mails $rec.roles.admins)
-  $rm = @(Role-Managers $rec)
+  $ra = @((Role-Mails $rec.roles.admins))
+  $rm = @((Role-Managers $rec))
   $a = @(@($t.admins) | Where-Object { ($ra -contains (Low ([string]$_))) -or ((Low ([string]$_)) -eq $def) })
   if ($def -and -not ($a -contains $def)) { $a += $def }
   $g = @(@($t.managers) | Where-Object { $rm -contains (Low ([string]$_)) })
@@ -384,7 +384,7 @@ function Narrow-To($t, $rec, [string]$def) {
 }
 function Trusted-People() {
   if ($null -ne $script:trusted) { return $script:trusted }
-  $t = @{ admins = @(People 'admins'); managers = @(People 'managers'); source = 'config' }
+  $t = @{ admins = @((People 'admins')); managers = @((People 'managers')); source = 'config' }
   $def = ''
   try {
     $def = Def-Admin
@@ -1101,9 +1101,8 @@ function Duty-Members($p) {
       if ($gs.Count -eq 0) { throw ('group not found: ' + $mail) }
       foreach ($u in (G-All ('/groups/' + $gs[0].id + '/transitiveMembers/microsoft.graph.user?' + $USER_SEL + '&$top=999'))) { [void]$users.Add($u) }
     }
-  } else {
-    foreach ($u in (G-All ('/users?' + $USER_SEL + '&$top=999'))) { [void]$users.Add($u) }
   }
+  # no group: only the people added one by one below (never 'every account in the school')
   $seen = @{}
   $uniq = New-Object System.Collections.ArrayList
   foreach ($u in $users) { $id = [string]$u.id; if ($id -and -not $seen.ContainsKey($id)) { $seen[$id] = $true; [void]$uniq.Add($u) } }
@@ -1126,8 +1125,9 @@ function Duty-Members($p) {
     $mail = U-Mail $u
     $lm = Low $mail
     $upn = Low ([string]$u.userPrincipalName)
+    # a disabled account is left out even when added one by one (same as the app)
+    if ($u.accountEnabled -eq $false) { continue }
     if ($inc -notcontains $lm) {
-      if ($u.accountEnabled -eq $false) { continue }
       if ($upn.IndexOf('@') -lt 0 -or $upn.IndexOf('#ext#') -ge 0 -or $upn -match '^\d') { continue }
     }
     if ($ex -contains $lm) { continue }
@@ -1573,7 +1573,7 @@ function Task-Roster($inp) {
     $prevH = @()
     try {
       $prev = Read-JsonFile $script:cfg.adminFolderId ($RESULT_PREFIX + 'roster.json')
-      if (-not $prev.missing -and $prev.appOnly -and $prev.body.history) { $prevH = @(Prev-History $prev.body) }
+      if (-not $prev.missing -and $prev.appOnly -and $prev.body.history) { $prevH = @((Prev-History $prev.body)) }
     } catch { $prevH = @() }
     # one line per streak, not one per run
     if ($prevH.Count -eq 0 -or [string]$prevH[0].note -ne $note) { [void]$hist.Add(@{ at = (IsoNow); note = $note; added = @(); removed = @() }) }
@@ -1585,7 +1585,7 @@ function Task-Roster($inp) {
     $prevH = @()
     try {
       $prev = Read-JsonFile $script:cfg.adminFolderId ($RESULT_PREFIX + 'roster.json')
-      if (-not $prev.missing -and $prev.appOnly -and $prev.body.history) { $prevH = @(Prev-History $prev.body) }
+      if (-not $prev.missing -and $prev.appOnly -and $prev.body.history) { $prevH = @((Prev-History $prev.body)) }
     } catch { $prevH = @() }
     # one line per wait, not one per day
     if ($prevH.Count -eq 0 -or [string]$prevH[0].note -ne 'newYearRoster' -or [int]$prevH[0].rosterYear -ne $ry) { [void]$hist.Add(@{ at = (IsoNow); note = 'newYearRoster'; rosterYear = $ry; added = @(); removed = @() }) }
@@ -1599,7 +1599,7 @@ function Task-Roster($inp) {
     $prevH = @()
     try {
       $prev = Read-JsonFile $script:cfg.adminFolderId ($RESULT_PREFIX + 'roster.json')
-      if (-not $prev.missing -and $prev.appOnly -and $prev.body.history) { $prevH = @(Prev-History $prev.body) }
+      if (-not $prev.missing -and $prev.appOnly -and $prev.body.history) { $prevH = @((Prev-History $prev.body)) }
     } catch { $prevH = @() }
     # one line per wait, not one per day
     if ($prevH.Count -eq 0 -or [string]$prevH[0].note -ne 'oldYearRoster' -or [int]$prevH[0].rosterYear -ne $ry) { [void]$hist.Add(@{ at = (IsoNow); note = 'oldYearRoster'; rosterYear = $ry; added = @(); removed = @() }) }

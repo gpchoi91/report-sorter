@@ -414,10 +414,11 @@ describe('schedule: 교사 이름·빈 시간', () => {
     ];
     const t = subjectTree(g, teachers);
     expect(t.missing).toEqual(['김영수']); // '박 철수'·'김마상(국어)'는 맞춤
-    // 같은 이름 계정 둘이면 첫 계정만 받는 사람이 됨(결정 필요)
+    // 같은 이름 계정이 둘이면 누구인지 몰라 고르지 않고 찾지 못한 이름에 넣는다(CHT-5)
     const two: ITeacher[] = teachers.concat({ id: '3', name: '김마상', displayName: '김마상', email: 'c@x', dept: '', title: '' });
     const ids = subjectTree(g, two).groups.reduce((a, x) => a.concat(x.ids), [] as string[]);
     expect(ids).not.toContain('3');
+    expect(ids).not.toContain('1');
   });
 });
 

@@ -1,13 +1,14 @@
 import * as React from 'react';
 import { MessageBar, MessageBarType, PrimaryButton } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
+import { useStay } from './useStay';
 import { DEFAULT_CONFIG, IAppConfig, IAppData, IAppSettings, trustedSettingsNow } from '../services/config';
 import { appGrantStore, classLockNote, classViewers, lockAllClassFiles, rolesNotReady } from '../services/classFileLock';
 import { loadTeacherList, mailLabeler, teacherSource } from '../services/teachers';
 import { Graph, friendlyError } from '../services/graph';
 import { currentSchoolYear } from '../services/classify';
-import { rosterSwitchedFor, rosterYearFor } from '../services/clubRoster';
-import { rosterSheetYearOf } from '../services/myClass';
+import { rosterFileYearFor, rosterSwitchedFor, rosterYearFor } from '../services/clubRoster';
+import { rosterRecordYearOf, rosterSheetYearOf } from '../services/myClass';
 import { Segment } from './LookupView';
 import { loadSchedule } from '../services/scheduleSource';
 import { AdminPasswordAu } from './AdminPasswordAu';
@@ -41,6 +42,8 @@ export function classLockViewers(
  */
 function useClassFileLock(p: { data: IAppData; graph: Graph; config: IAppConfig }, year: number, rosterStale: boolean, again: number): { ok: boolean; text: string; detail?: string } | undefined {
   const [note, setNote] = React.useState<{ ok: boolean; text: string; detail?: string } | undefined>();
+  /** 지난 학년도 명단인 것을 확실히 앎(sure) / 그럴 수도 있음(maybe, 짐작) */
+  const old = !rosterStale ? undefined : rosterYearFor(p.data).guess ? 'maybe' : 'sure';
   React.useEffect(() => {
     const now = trustedSettingsNow();
     if (!p.graph.canAskScopes || !now) return undefined;
@@ -65,8 +68,11 @@ function useClassFileLock(p: { data: IAppData; graph: Graph; config: IAppConfig 
         now.admins,
         classLockViewers(p.data, rosterStale, teachers),
         appGrantStore(p.graph, p.data.settingsLoc),
-        currentSchoolYear()
+        // 2월에 명단을 미리 바꿨을 때만 아직 끝나지 않은 지금 학년도 파일을 건드리지 않는다. 명단이 지난 학년도인 3월의 새 학년도 파일은
+        // 담임이 아직 읽지 않으므로 관리자만 열게 잠근다(R2F-2: 새 학년도 학생 정보를 미리 올리면 잠기지 않았음)
+        old === 'sure' ? undefined : currentSchoolYear()
       );
+      if (old) r.oldRoster = old;
       if (!r.ok) delete classLockAt[year];
       // '반별로 남은 분'은 메일만 적혀 있어 선생님 목록으로 이름을 찾는다(R8U-5: 담임과 함께 확인하기 쉽게, 모르면 메일)
       const left = !!(r.keptBy && Object.keys(r.keptBy).length) || !!(r.heldBy && Object.keys(r.heldBy).length);
@@ -102,14 +108,19 @@ export function AdminMyClass(props: { data: IAppData; graph: Graph; config: IApp
   const nowYear = currentSchoolYear();
 
   // 기본값은 담임 화면과 같은 '명단 학년도'(2월에 새 학년도로 미리 바꿨으면 새 학년도)
-  const [year, setYear] = React.useState(() => rosterYearFor(data).year);
+  const [year, setYear] = React.useState(() => rosterFileYearFor(data).year);
   const past = year < nowYear;
+  const [stay, stayEl] = useStay();
   /** 학생 몇 명만 올리기가 저장하는 중(학년도를 바꾸지 못하게) */
   const [midBusy, setMidBusy] = React.useState(false);
+  // 앱을 열 때 읽은 명단의 학년도(담임 화면과 같음)
   const ry = rosterYearFor(data);
-  const rosterYear = ry.year;
-  // 학년도는 바뀌었는데 '학생' 시트가 아직 지난 학년도 명단이면(3월에 명단을 바꾸기 전) 센스쿨 계정 올리기를 막거나 확인받는다(검토 8회차 I1)
   const rosterStale = rosterSheetYearOf(ry) !== ry.year ? rosterSheetYearOf(ry) : undefined;
+  // 올리기는 지금 파일에 넣으므로 이 창에서 방금 바꾼 것까지 본 학년도로
+  const fileRy = rosterFileYearFor(data);
+  const rosterYear = fileRy.year;
+  // 학년도는 바뀌었는데 '학생' 시트가 아직 지난 학년도 명단이면(3월에 명단을 바꾸기 전) 센스쿨 계정 올리기를 막거나 확인받는다(검토 8회차 I1)
+  const fileStale = rosterSheetYearOf(fileRy) !== fileRy.year ? rosterSheetYearOf(fileRy) : undefined;
   // 학생 몇 명만 올리기를 마치면(새 반 파일이 생겼을 수 있음) 파일 권한을 다시 맞춘다(R2F-5)
   const [uploads, setUploads] = React.useState(0);
   const wasBusy = React.useRef(false);
@@ -118,7 +129,8 @@ export function AdminMyClass(props: { data: IAppData; graph: Graph; config: IApp
     if (wasBusy.current && !b) setUploads((n) => n + 1);
     wasBusy.current = b;
   }, []);
-  const lockNote = useClassFileLock(props, rosterYear, rosterStale !== undefined, uploads);
+  // 담임 화면이 읽는 학년도와 같게: 명단이 아직 지난 학년도 것이면 그 학년도 파일을 관리자만 열게 잠그지 않는다(담임이 아직 씀)
+  const lockNote = useClassFileLock(props, rosterRecordYearOf(ry), rosterStale !== undefined, uploads);
   const [lockHidden, setLockHidden] = React.useState(false);
 
   // ---- 우리 반이 쓰는 자료 한눈에(1.73.0 사용자: 학생 정보 말고 선택 과목 수강 등 필요한 자료도 학기 중에 다시 올릴 수 있게)
@@ -190,6 +202,7 @@ export function AdminMyClass(props: { data: IAppData; graph: Graph; config: IApp
           )}
         </MessageBar>
       )}
+      {stayEl}
       <fieldset disabled={midBusy} className={styles.filterRow} style={{ alignItems: 'center', border: 0, padding: 0, margin: 0 }}>
         <span className={styles.muted}>학년도:</span>
         <Segment
@@ -199,7 +212,7 @@ export function AdminMyClass(props: { data: IAppData; graph: Graph; config: IApp
             { key: nowYear - 1, text: `${nowYear - 1}학년도(지난 학년도)` }
           ]}
           value={year}
-          onChange={(v) => setYear(v)}
+          onChange={(v) => v !== year && stay(() => setYear(v))}
         />
       </fieldset>
       <h3 className={styles.sectionTitle}>👤 학생 몇 명만 올리기(학생 정보·수강·동아리)</h3>
@@ -209,7 +222,7 @@ export function AdminMyClass(props: { data: IAppData; graph: Graph; config: IApp
           <p className={styles.muted}>🔒 {PAST_CLASS_FILES_NOTE}</p>
         </>
       ) : (
-        <AdminMidYear data={data} graph={graph} config={props.config} year={year} rosterYear={rosterYear} rosterStale={rosterStale} rosterGuess={!!ry.guess} rosterSwitched={rosterSwitchedFor(data, rosterYear)} onSettings={props.onSettings} onBusy={onMidBusy} />
+        <AdminMidYear data={data} graph={graph} config={props.config} year={year} rosterYear={rosterYear} rosterStale={fileStale} rosterGuess={!!fileRy.guess} rosterSwitched={rosterSwitchedFor(data, rosterYear)} onSettings={props.onSettings} onBusy={onMidBusy} />
       )}
 
       <h3 className={styles.sectionTitle} style={{ marginTop: 24 }}>📚 수업·시간표·명단 통째로 바꾸기</h3>

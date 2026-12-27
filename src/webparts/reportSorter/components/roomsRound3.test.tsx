@@ -215,6 +215,37 @@ describe('특별실 예약 표: 관리자가 남의 예약을 취소', () => {
     expect(barOf(/예약을 취소했습니다/).className).toMatch(/ms-MessageBar--success/);
   });
 
+  it('취소하는 사이 다른 특별실로 옮겨도 그 특별실 표가 그대로 보인다(R4D-4)', async () => {
+    const g = seed();
+    const data = dataOf(false);
+    data.settings.rooms.list.push({ id: 'r3', name: '미술실' });
+    await render(g, false, data);
+    // 취소 저장이 끝나기 전에 옮긴다
+    let go: () => void = () => undefined;
+    const call = g.call.bind(g);
+    g.call = async (m: string, u: string, b?: any, h?: any) => {
+      if (m === 'PUT') await new Promise<void>((resolve) => (go = resolve));
+      return call(m, u, b, h);
+    };
+    await click(cancelIn('다선생'));
+    await click(byText('button', '예약 취소하기'));
+    // 확인창이 다 닫혀야 뒤 단추가 눌린다
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    });
+    await click(byText('button', '미술실'));
+    expect(byText('button', '미술실').getAttribute('aria-selected')).toBe('true');
+    expect(text()).not.toContain('다선생');
+    expect(all('table').length).toBe(1);
+    expect(g.json(WEEK).slots['2026-12-11|3']).toBeDefined();
+    await act(async () => go());
+    await flush();
+    expect(barOf(/예약을 취소했습니다/)).toBeTruthy();
+    expect(g.json(WEEK).slots['2026-12-11|3']).toBeUndefined();
+    expect(all('table').length).toBe(1);
+    expect(text()).not.toContain('예약을 불러오는 중');
+  });
+
   it('숨긴 특별실은 예약 표의 특별실 목록에 없다', async () => {
     await render(seed(), false);
     const tabs = all('[role="tablist"][aria-label="특별실"] button').map((b) => b.textContent);

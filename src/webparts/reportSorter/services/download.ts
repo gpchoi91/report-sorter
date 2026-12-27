@@ -1,8 +1,12 @@
 import { singleAppOf } from './singleApp';
 
-/** Teams 데스크톱 앱 안(웹뷰)인가: a 태그 내려받기가 아무 반응 없이 끝날 수 있다(U-23) */
-export function inTeamsDesktop(ua: string = typeof navigator !== 'undefined' ? navigator.userAgent || '' : ''): boolean {
-  return /\bTeams\//i.test(ua) || (/Electron\//i.test(ua) && /Teams/i.test(ua));
+const agent = (): string => (typeof navigator !== 'undefined' ? navigator.userAgent || '' : '');
+/** 휴대폰 Teams 앱 안(웹뷰) */
+const inTeamsMobile = (ua: string): boolean => /TeamsMobile/i.test(ua);
+
+/** Teams 데스크톱·휴대폰 앱 안(웹뷰)인가: a 태그 내려받기가 아무 반응 없이 끝날 수 있다(U-23) */
+export function inTeamsDesktop(ua: string = agent()): boolean {
+  return inTeamsMobile(ua) || /\bTeams\//i.test(ua) || (/Electron\//i.test(ua) && /Teams/i.test(ua));
 }
 
 /** 운영 앱 웹 주소(Teams 탭도 이 주소를 연다) */
@@ -23,8 +27,8 @@ export function appWebUrl(loc?: { protocol: string; host: string; pathname: stri
 }
 
 /** 내려받기 안내 글. 주소는 '앱 웹 주소' 한 이름으로 부른다(R10U-2) */
-export function downloadHint(url: string = appWebUrl()): string {
-  return `내려받기가 시작되지 않으면 Teams 데스크톱 앱이 내려받기를 막았을 수 있습니다. 이 앱을 브라우저에서 웹 Teams나 앱 웹 주소(${url})로 열어 다시 받아 주세요.`;
+export function downloadHint(url: string = appWebUrl(), ua: string = agent()): string {
+  return `내려받기가 시작되지 않으면 Teams ${inTeamsMobile(ua) ? '휴대폰' : '데스크톱'} 앱이 내려받기를 막았을 수 있습니다. 이 앱을 브라우저에서 웹 Teams나 앱 웹 주소(${url})로 열어 다시 받아 주세요.`;
 }
 
 /** 운영 주소로 쓴 내려받기 안내(문서·시험용. 화면은 downloadHint()로 지금 연 주소를 씀) */
@@ -190,7 +194,7 @@ export function hideDownloadNote(): void {
 
 /**
  * 만든 파일을 내려받게 한다(브라우저 다운로드).
- * 내려받기가 막혔는지 알 수 없는 곳(Teams 데스크톱)이면 처음 한 번 화면 위쪽에 안내를 띄우고(R3U-20·R4U-4) 그 안내 글을 돌려준다(U-23).
+ * 내려받기가 막혔는지 알 수 없는 곳(Teams 데스크톱·휴대폰 앱)이면 처음 한 번 화면 위쪽에 안내를 띄우고(R3U-20·R4U-4) 그 안내 글을 돌려준다(U-23).
  * opts.note = false: 부르는 화면이 결과 막대에 안내를 직접 붙일 때(같은 글이 두 번 보이지 않게)
  */
 export function saveBlob(blob: Blob, name: string, opts: { note?: boolean } = {}): string | undefined {

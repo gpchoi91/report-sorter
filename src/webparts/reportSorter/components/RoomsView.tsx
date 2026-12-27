@@ -14,9 +14,12 @@ import {
   TextField
 } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
+import { useLeaveGuard } from './useLeaveGuard';
+import { follow, same, useFollow } from './follow';
 import { reorder, useDragSort } from './DragSort';
 import { IAppConfig, IAppData, IAppSettings, isAdmin, peekSettings, saveSettingsAs } from '../services/config';
 import { Graph, friendlyError } from '../services/graph';
+import { chatFailText, failName } from '../services/limits';
 import { shortName } from '../services/classify';
 import { isoDate, shortStamp } from '../services/dates';
 import { offDayOf } from '../services/holidays';
@@ -48,7 +51,7 @@ import {
 } from '../services/rooms';
 import { FeatureIntro, FeaturePivot, Guide, useFirstTab, FeatureTitle } from './Guide';
 import { useConfirm } from './Confirm';
-import { Sheet } from './Sheet';
+import { Sheet, useSheetClose } from './Sheet';
 import { IRoomNotify, RoomNotify } from './RoomNotify';
 import { ITeacher } from '../services/teachers';
 import { useLeaveWarning } from './useLeaveWarning';
@@ -171,13 +174,18 @@ function BookTab(p: ITabProps & { admin: boolean }): React.ReactElement {
 
   /** 관리자가 남의 예약을 취소할 때: 사유(선택)를 받는 확인창 */
   const [adminAsk, setAdminAsk] = React.useState<{ date: string; period: number; b: IBooking } | undefined>();
+  /** 취소하고 예약한 선생님께 알리는 중: 탭을 옮기면 '직접 알려 주세요' 안내를 못 본다 */
+  const [cancelling, setCancelling] = React.useState(false);
+  useLeaveGuard(cancelling);
   const cancel = async (date: string, period: number, b: IBooking, reason?: string): Promise<void> => {
     const mine = isBooker(b, me);
     if (mine && !(await ask(`${room.name} ${dayLabel(date)} ${period}교시 예약을 취소할까요?`, '예약 취소하기', { cancelText: '닫기' }))) return;
+    setCancelling(true);
     try {
       // 화면에서 본 그 예약일 때만 지운다(그사이 다른 분이 새로 잡았으면 지우지 않음)
       const w = await store.cancel(room.id, date, period, { byEmail: b.byEmail, at: b.at, byId: b.byId });
-      if (w.room === room.id && w.week === week) setData(w);
+      // 취소하는 사이 다른 특별실·주로 옮겼으면 지금 표는 그대로 둔다(R4D-4)
+      setData((now) => (now && (now.room !== w.room || now.week !== w.week) ? now : w));
       if (!w.removed) {
         setMsg({ ok: false, warn: true, text: '이미 취소됐거나 그사이 다른 선생님 예약으로 바뀌었습니다. 표를 새로 불러왔으니 다시 확인해 주세요.' });
         return;
@@ -208,10 +216,12 @@ function BookTab(p: ITabProps & { admin: boolean }): React.ReactElement {
           setMsg({ ok: false, warn: true, text: `${dayLabel(date)} ${period}교시 예약은 취소했습니다. ${HOMONYM_NOTICE_MSG}. ${b.by} 선생님께 직접 알려 주세요.` });
           return;
         }
-        setMsg({ ok: false, warn: true, text: `${dayLabel(date)} ${period}교시 예약은 취소했습니다. 다만 ${b.by} 선생님께 채팅을 보내지 못했습니다(${friendlyError(e)}). 직접 알려 주세요.` });
+        setMsg({ ok: false, warn: true, text: `${dayLabel(date)} ${period}교시 예약은 취소했습니다. 다만 ${b.by} 선생님께 채팅을 보내지 못했습니다(${chatFailText(e)}). 직접 알려 주세요.` });
       }
     } catch (e) {
       setMsg({ ok: false, text: friendlyError(e) });
+    } finally {
+      setCancelling(false);
     }
   };
 
@@ -431,7 +441,7 @@ function BookDialog(
     setClashes(undefined);
     const t = setTimeout(() => {
       store
-        .findClashes(room.id, list, me.email)
+        .findClashes(room.id, list, me.email, me.id)
         .then((c) => alive && setClashes(c.map(clashText)))
         .catch(() => alive && setClashes([]));
     }, 250);
@@ -492,7 +502,7 @@ function BookDialog(
           (id) => p.graph.sendOneOnOne(p.data.me.id, id, html)
         );
         const n = sr.ok.length;
-        const failed = sr.failed.map((f) => nameOf(f.item));
+        const failed = sr.failed.map((f) => failName(nameOf(f.item), f.error));
         audit('rooms', '특별실 예약 안내', n);
         notifyShort = failed.length > 0 || sr.skipped.length > 0;
         sent = ` 안내 채팅을 ${n}분께 보냈습니다.${failed.length ? ` (못 보낸 분: ${failed.join(', ')})` : ''}${
@@ -512,10 +522,12 @@ function BookDialog(
     .filter((x) => x.o)
     .map((x) => `${shortDay(x.d)} ${x.o ? x.o.note : ''}`);
 
+  const [close, closeEl] = useSheetClose(!!what.trim() || !!notify.note.trim(), p.onDismiss);
+
   return (
     <Sheet
       title={pickedDays.length === 1 ? `${room.name} 예약 · ${dayLabel(addDays(mon, pickedDays[0]))}` : `${room.name} 예약${pickedDays.length ? ` · ${pickedDays.map((d) => WEEKDAYS[d]).join('·')}요일` : ''}`}
-      onClose={p.onDismiss}
+      onClose={close}
       busy={busy}
       width={notify.on ? 760 : 480}
       footer={
@@ -525,11 +537,12 @@ function BookDialog(
             disabled={busy || !slotsOf().length || clashes === undefined || clashes.length > 0 || (notify.on && !notify.ids.length)}
             onClick={go}
           />
-          <DefaultButton text="닫기" onClick={p.onDismiss} />
+          <DefaultButton text="닫기" disabled={busy} onClick={close} />
         </>
       }
     >
-      <TextField label="쓰는 일" placeholder="예: 2-3 과학 실험, 동아리" value={what} onChange={(_, v) => setWhat(v || '')} autoFocus />
+      {closeEl}
+      <TextField label="쓰는 일" placeholder="예: 2-3 과학 실험, 동아리" value={what} onChange={(_, v) => setWhat(v || '')} disabled={busy} autoFocus />
       <div style={{ marginTop: 10, fontWeight: 600, fontSize: 14 }}>요일·교시 고르기</div>
       <div className={styles.muted} style={{ fontSize: 12 }}>
         예약할 칸을 모두 눌러 주세요(예: 월 7교시, 수 6·7교시). 이름이 적힌 칸은 다른 선생님이 이미 잡은 칸입니다.
@@ -775,6 +788,15 @@ function SetupTab(p: IProps): React.ReactElement {
   const dirty =
     JSON.stringify(rows) !== JSON.stringify(init()) ||
     JSON.stringify(hid) !== JSON.stringify(initHidden()) || periods !== periodsOf(cur) || JSON.stringify(endsToSave() || []) !== JSON.stringify((cur && cur.periodEnds) || []);
+  // 저장할 때 다른 관리자가 그사이 바꾼 것이 함께 오면, 내가 손대지 않은 칸은 그 값으로
+  const saved0 = { rows: init(), hid: initHidden(), periods: periodsOf(cur), ends: initEnds() };
+  useFollow(saved0, (was, now) => {
+    setRows((x) => follow(x, was.rows, now.rows));
+    setHid((x) => follow(x, was.hid, now.hid));
+    setPeriods((x) => follow(x, was.periods, now.periods));
+    setEnds((x) => follow(x, was.ends, now.ends));
+  });
+  useLeaveGuard(busy ? 'busy' : dirty && !same({ rows, hid, periods, ends }, saved0) && 'dirty');
   const badEnds = Array.from({ length: periods }, (_, i) => i).filter((i) => !!(ends[i] || '').trim() && !normTime(ends[i]));
   /** 앞 교시보다 끝 시각이 늦지 않은 교시(M-26) */
   const orderEnds = endsOutOfOrder(Array.from({ length: periods }, (_, i) => normTime(ends[i]) || ''));
@@ -866,8 +888,9 @@ function SetupTab(p: IProps): React.ReactElement {
       );
       p.onSettings(next);
       audit('rooms', '특별실 설정', list.length);
-      setRows(shownList.map((r) => ({ ...r })));
-      setHid(hiddenList.map((r) => ({ ...r })));
+      // 저장하는 사이 이어 적은 것이 있으면 그대로 둔다(R5E-1: 저장된 것은 useFollow가 따라감)
+      setRows((x) => (same(x, rows) ? shownList.map((r) => ({ ...r })) : x));
+      setHid((x) => (same(x, hid) ? hiddenList.map((r) => ({ ...r })) : x));
       setMsg({ ok: true, text: `특별실 ${shownList.length}곳${hiddenList.length ? `(숨긴 특별실 ${hiddenList.length}곳 따로)` : ''}, 하루 ${periods}교시로 저장했습니다.` });
     } catch (e) {
       setMsg({ ok: false, text: friendlyError(e) });

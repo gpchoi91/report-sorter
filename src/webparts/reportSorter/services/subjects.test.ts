@@ -32,6 +32,15 @@ describe('교과별 묶기', () => {
     expect(common.courses.find((c) => c.short === '논술')!.ids).toEqual(['a', 'b']);
     expect(r.missing).toEqual(['홍길동']);
   });
+  it('CHT-5 같은 이름 계정이 둘이면 앞 계정을 고르지 않고 찾지 못한 이름에 넣는다(시간표·관리자 묶음 모두)', () => {
+    const two = teachers.concat(t('e', '최나상'));
+    const r = subjectTree(grid, two);
+    expect(r.groups[1].ids).toEqual(['b']);
+    expect(r.missing).toEqual(['최나상', '홍길동']);
+    const people = [{ name: '최나상', email: 'gone@x' }, { name: '김바상' }];
+    expect(subjectTreeFromSetting([{ name: '과학', courses: [], direct: true, people }], two)).toMatchObject({ groups: [{ ids: ['a'] }], missing: ['최나상'] });
+    expect(subjectTreeFromSetting([{ name: '과학', courses: [], direct: true, people: [{ name: '최나상', email: 'E@x' }] }], two)).toMatchObject({ groups: [{ ids: ['e'] }], missing: [] });
+  });
 });
 
 describe('관리자 교과 묶음: 바로 넣기', () => {

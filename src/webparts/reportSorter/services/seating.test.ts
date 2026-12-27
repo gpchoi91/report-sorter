@@ -6,7 +6,7 @@ import { Graph, GraphError } from './graph';
 import { setAppEnv } from './env';
 import { featureTabs } from './guides';
 import { PAPER, fitImage, jpegPdf, sheetLayout } from './seatSheet';
-import { SEAT_PLANS_MAX, loadSeatPlans, removeSeatPlan, saveSeatPlan, seatFileName } from './seatStore';
+import { SEAT_PLANS_MAX, isSeatChanged, loadSeatPlans, removeSeatPlan, saveSeatPlan, seatFileName } from './seatStore';
 import { SAVED_DIR, isNoOneDrive } from './savedMsgs';
 import {
   ISeatPlan,
@@ -291,6 +291,16 @@ describe('내 원드라이브에 저장', () => {
     await saveSeatPlan(f.graph(), mine);
     const items = (f.files[FILE].value as { items: { key?: string; odd?: number }[] }).items;
     expect(items.map((x) => x.key || x.odd)).toEqual([mine.key, 1, other.key]);
+  });
+  it('같은 자리표를 다른 기기에서 고쳐 저장했으면 덮지 않고 알리고, 덮어쓰라고 하면 덮는다', async () => {
+    const g = new Fake().graph();
+    const opened = (await saveSeatPlan(g, filled(), new Date('2027-03-02T00:00:00Z'))).plan;
+    await saveSeatPlan(g, swapSeats(opened, '0-0', '0-1'), new Date('2027-03-03T00:00:00Z'));
+    const e = await saveSeatPlan(g, { ...opened, title: '늦은 저장' }).catch((x) => x);
+    expect(isSeatChanged(e)).toBe(true);
+    expect((await loadSeatPlans(g))[0].seats['0-1']).toEqual(opened.seats['0-0']);
+    await saveSeatPlan(g, { ...opened, title: '늦은 저장' }, new Date(), true);
+    expect((await loadSeatPlans(g))[0].title).toBe('늦은 저장');
   });
   it('원드라이브가 없으면 만드는 법을 알려 주고 다른 곳에 저장하지 않는다', async () => {
     const f = new Fake();

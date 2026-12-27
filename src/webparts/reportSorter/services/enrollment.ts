@@ -816,12 +816,14 @@ export class EnrollmentStore {
       const mine = (c: IEnrollEntry | undefined): boolean => !!c && keyF.every((f) => c[f] === e[f].trim());
       // 남의 줄: 값이 있는 칸이 내 값과 다르다(빈 칸은 아직 덜 반영된 것으로 본다)
       const other = (c: IEnrollEntry | undefined): boolean => !!c && keyF.some((f) => c[f] !== '' && c[f] !== e[f].trim());
-      let cur = await this.readRow(row);
+      // 확인 읽기가 실패해도 쓰기는 끝났다: '쓰지 못했습니다'로 끝내면 다시 눌러 두 줄이 된다(R10B-1)
+      const look = (): Promise<IEnrollEntry | undefined> => this.readRow(row).catch(() => undefined);
+      let cur = await look();
       // 방금 쓴 줄이 아직 비었거나 덜 보이면 엑셀 반영이 늦은 것: 잠깐 기다렸다 다시 본다.
       // 끝내 확인 못 해도 다른 줄에 또 쓰지 않는다(같은 학생이 여러 줄 생기는 것 막기). 남의 내용이 보일 때만 다음 줄로
       for (let i = 0; !mine(cur) && !other(cur) && i < 3; i++) {
         await new Promise((resolve) => setTimeout(resolve, this.readbackWait * (i + 1)));
-        cur = await this.readRow(row);
+        cur = await look();
       }
       if (mine(cur)) break;
       if (!other(cur)) {
