@@ -35,6 +35,7 @@ import { ORIGIN_STALE_DAYS, ROLE_RECORD_FILE } from './adminRecord';
 import { GUARD_FIELDS_TEXT } from './roleGuard';
 import { GRAPH_RUNBOOK_VERSION } from './graphRunbook';
 import { SAVED_DIR, SAVED_NAME, USER_VERSIONS_BUTTON } from './savedMsgs';
+import { notYetLive } from './config';
 import { CENTER_FOLDER } from './centerFolder';
 import { HELPER_AGENT_HANDOVER_NOTE } from './helperAgent';
 import { GRANT_FILE } from './classFileLock';
@@ -122,6 +123,14 @@ export function handoverFacts(o: IHandoverFactsInput): { label: string; value: s
       label: '시간표 짜기 초안',
       value: `짜는 분(관리자나 담당자) 본인 OneDrive의 ‘${SAVED_DIR}/시간표 짜기.json’에만 있음. 계정이 지워지면 함께 없어지니, 떠나기 전에 시간표 짜기 › 고치고 받기에서 엑셀로 받아 이어서 맡을 분께 넘김`
     },
+    ...(notYetLive('classAssign')
+      ? []
+      : [
+          {
+            label: '반 배정 자료',
+            value: `맡은 분(관리자나 담당자) 본인 OneDrive의 ‘${SAVED_DIR}/반 배정.json’에만 있음(학생 성적과 떼어 놓을 학생이 들어 있어 다른 곳에 옮기지 않음). 넘길 때는 새 반 명단 엑셀만 넘기고, 다 끝나면 저장한 반 배정 › 성적과 떼기 목록 지우기를 누름`
+          }
+        ]),
     {
       label: '학교 자료 폴더',
       value: `SharePoint 문서 › ${o.dataFolder}: 학생 통합 자료·선생님 통합 자료(운영). 테스트 주소는 같은 이름 뒤에 (테스트)가 붙은 폴더의 복사본. 지도별 당번표 세 파일은 ${o.appRootFolder} 바로 아래 지금 자리 그대로. 예전 명단·시간표 파일은 그 자리에 그대로 두고 앱과 연결하지 않음(읽지도 쓰지도 않음). 그래서 통합 자료가 깨지면 모든 선생님 앱이 멈춥니다`

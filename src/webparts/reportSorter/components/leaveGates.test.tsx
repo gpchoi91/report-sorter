@@ -277,6 +277,8 @@ const GUARD = /\b(?:useLeaveGuard|useLeaveWarning|useStayGate)\(/;
 const READS = '읽거나 내려받기만 해, 떠나도 잃는 결과가 없음';
 const CHILD = '실제 일을 하는 자식 화면이 스스로 문을 겸';
 const NO_GATE: { [part: string]: string } = {
+  'CaSaved.CaSaved': READS,
+  'CaStudents.CaStudents': READS,
   'HomeroomView.HomeroomView': READS,
   'LookupView.RollbookButton': READS,
   'M365GroupMembers.GroupMembersTab': READS,
@@ -289,6 +291,7 @@ const NO_GATE: { [part: string]: string } = {
   'TrainingManage.DeptMatrix': READS,
   'TtFix.TtFix': READS,
   'TtHours.TtHours': READS,
+  'useCaAi.useCaAi': '이 값을 쓰는 ClassAssignView가 ai.busy로 문을 검',
   'useTtAi.useTtAi': '이 값을 쓰는 TtMakeView가 dirty(읽는 중 포함)로 문을 검',
   'AdminMyClass.AdminMyClass': CHILD,
   'M365Create.NewUserTab': CHILD,
@@ -304,8 +307,8 @@ describe('규칙: 새 화면도 떠나기 전에 묻게', () => {
   });
   it('창 닫기만 묻는 useCloseGuard는 앱 안 물음을 따로 갖춘 화면만 쓴다', () => {
     const uses = FILES.filter((f) => f !== 'useLeaveGuard.ts' && /\buseCloseGuard\(/.test(src(f))).sort();
-    // 부서 관리·주간 계획: ReportSorter의 leaveOk가 저장할지 묻음 / 당번 정하기: 적던 칸이 옮겨도 남음 / 시간표 짜기: 저절로 저장
-    expect(uses).toEqual(['CircularView.tsx', 'DeptSpaceView.tsx', 'DirectChatView.tsx', 'DutyView.tsx', 'SendChatView.tsx', 'TtMakeView.tsx', 'WeeklyPlanView.tsx']);
+    // 부서 관리·주간 계획: ReportSorter의 leaveOk가 저장할지 묻음 / 당번 정하기: 적던 칸이 옮겨도 남음 / 시간표 짜기·반 배정: 저절로 저장
+    expect(uses).toEqual(['CircularView.tsx', 'ClassAssignView.tsx', 'DeptSpaceView.tsx', 'DirectChatView.tsx', 'DutyView.tsx', 'SendChatView.tsx', 'TtMakeView.tsx', 'WeeklyPlanView.tsx']);
     for (const f of uses) expect([f, GUARD.test(src(f))]).toEqual([f, true]);
   });
   it('오래 걸리는 일 상태(busy·sending·saving…)가 있는 부품은 문을 걸거나, 까닭을 적은 예외여야 한다', () => {

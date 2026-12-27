@@ -12,7 +12,7 @@ import {
   adminList,
   classChangeManagers,
   configSheet,
-  enrollManagers, ttManagers,
+  enrollManagers, caManagers, ttManagers,
   missingSheetText,
   peekSettings,
   sameSheetName,
@@ -792,6 +792,7 @@ export function NewYearTab(props: IProps): React.ReactElement {
     add('수업 변경 담당', classChangeManagers(config, data.settings));
     add('학적변동 담당', enrollManagers(data.settings));
     add('시간표 짜기 담당', ttManagers(data.settings));
+    add('반 배정 담당', caManagers(data.settings));
     DUTY_KINDS.forEach((k) => add(`${k.name} 담당`, dutyManagers(data.settings, k.key)));
     (data.settings.homonyms || []).forEach((h) => {
       if (h.email && !model.known[h.email.toLowerCase()]) out.push({ role: '같은 이름 선생님 연결', p: { name: h.name, email: h.email } });

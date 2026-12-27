@@ -280,6 +280,8 @@ export interface IAppSettings {
   m365?: { managers?: IPerson[] };
   /** 시간표 짜기를 쓰는 선생님(관리자는 늘 씀) */
   ttMake?: { managers?: IPerson[] };
+  /** 반 배정을 쓰는 선생님(관리자는 늘 씀) */
+  classAssign?: { managers?: IPerson[] };
   /** 시험 감독 알림(수업 변경 안내 안 탭, 담당자 같음): 감독배정표를 올릴 채널 */
   exam?: {
     channel?: { teamId: string; channelId: string; teamName: string; channelName: string };
@@ -1712,6 +1714,8 @@ export const DEFAULT_FEATURE: { [key: string]: IFeatureState } = {
   teamsWork: { mode: 'admin', hide: true },
   // 시간표 짜기는 관리자와 담당자만(사용자 요청 2026-12-27, 담당자가 없으면 관리자만)
   ttMake: { mode: 'managers' },
+  // 반 배정은 관리자와 담당자만(성적과 떼기 목록이 들어 있어 부서에 넣어도 열리지 않음, 2026-12-28)
+  classAssign: { mode: 'managers' },
   // M365 간편 관리센터는 관리자·담당자만(사용자 요청 2026-12-11, '모두 사용'은 고를 수 없음)
   m365: { mode: 'managers' }
 };
@@ -1749,13 +1753,26 @@ export function isTtManager(settings: IAppSettings, me: { mail?: string; userPri
   return ttManagers(settings).some((p) => mine.indexOf(String(p.email || '').trim().toLowerCase()) >= 0);
 }
 
+/** 반 배정 담당자 */
+export function caManagers(settings: IAppSettings): IPerson[] {
+  const l = settings.classAssign && settings.classAssign.managers;
+  return Array.isArray(l) ? l.filter((p) => p && typeof p === 'object') : [];
+}
+/** 내가 반 배정 담당자인지(이메일이 같아야 함. 이름만 같은 분은 아님) */
+export function isCaManager(settings: IAppSettings, me: { mail?: string; userPrincipalName?: string }): boolean {
+  const mine = [me.mail, me.userPrincipalName].map((x) => String(x || '').trim().toLowerCase()).filter((x) => !!x);
+  return caManagers(settings).some((p) => mine.indexOf(String(p.email || '').trim().toLowerCase()) >= 0);
+}
+
 /** 기능마다 고를 수 없는 상태('모두 사용' 등) */
-export const FEATURE_NO_ALL = ['m365', 'ttMake'];
+export const FEATURE_NO_ALL = ['m365', 'ttMake', 'classAssign'];
 
 /** 시간표 짜기를 운영에 열었는가. false면 테스트 주소에서만 보인다(운영에 올리라고 하시면 true로) */
 export const TT_MAKE_LIVE: boolean = true;
+/** 반 배정을 운영에 열었는가. false면 테스트 주소에서만 보인다(운영에 올리라고 하시면 true로) */
+export const CLASS_ASSIGN_LIVE: boolean = false;
 /** 아직 운영에 열지 않은 기능인가(기능 목록·도움말에서 뺌) */
-export const notYetLive = (key: string): boolean => key === 'ttMake' && !TT_MAKE_LIVE && !isTestEnv();
+export const notYetLive = (key: string): boolean => ((key === 'ttMake' && !TT_MAKE_LIVE) || (key === 'classAssign' && !CLASS_ASSIGN_LIVE)) && !isTestEnv();
 
 export function featureState(settings: IAppSettings, key: string): IFeatureState {
   const saved = settings.features && settings.features[key];

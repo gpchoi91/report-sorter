@@ -1,0 +1,360 @@
+import { demoDraft, demoRows } from './caDemo';
+import { CaStuckError, solveAll } from './caSolve';
+import {
+  CaAt,
+  ICaDraft,
+  METHODS,
+  addGroup,
+  bestPartner,
+  bigClique,
+  broken,
+  byKey,
+  checkRoster,
+  clashes,
+  classesOf,
+  crossTogether,
+  draftSum,
+  dropPair,
+  dropStudents,
+  emptyDraft,
+  loose,
+  looseClasses,
+  moveTargets,
+  nextYear,
+  numbered,
+  oldClass,
+  pairsOf,
+  putStudents,
+  readDraft,
+  report,
+  setFrom,
+  setGroup,
+  setRange,
+  setScore,
+  setSide,
+  sideOf,
+  sidePairs,
+  stops,
+  swapped,
+  wipeDraft
+} from './classAssign';
+
+/** 이름만으로 만든 작은 자료: '가1' = 1반 첫 학생 */
+const small = (names: string[], from: [number, number, number, number] = [1, 2, 3, 4]): ICaDraft => {
+  const cnt: { [c: string]: number } = {};
+  const rows = names.map((x, i) => {
+    const c = Number(x.slice(-1));
+    cnt[c] = (cnt[c] || 0) + 1;
+    return { name: `학${'가나다라마바사아자차카타파하거너더러머버서어저처'.charAt(i)}별`, id: `10${c}${`0${cnt[c]}`.slice(-2)}`.replace(/^10(\d)(\d\d)$/, '10$1$2'), sc: { 평균: 50 + i } };
+  });
+  return setFrom(setFrom(putStudents(emptyDraft(2027, 2), rows, ['평균']), 'g', { from: from[0], to: from[1] }), 's', { from: from[2], to: from[3] });
+};
+const complete = (d: ICaDraft, at: CaAt): void => {
+  expect(Object.keys(at).sort()).toEqual(d.list.map((s) => s.k).sort());
+  d.list.forEach((s) => expect(classesOf(d, s.side!)).toContain(at[s.k]));
+  sidePairs(d, 1).forEach(([a, b]) => expect(at[a]).not.toBe(at[b]));
+  (['g', 's'] as const).forEach((side) => {
+    const n = classesOf(d, side).map((c) => sideOf(d, side).filter((s) => at[s.k] === c).length);
+    if (n.length) expect(Math.max(...n) - Math.min(...n)).toBeLessThanOrEqual(1);
+  });
+};
+
+// 여러 시험이 함께 돌 때는 나누는 계산이 느려진다
+jest.setTimeout(60000);
+
+describe('성적 파일 하나를 반 번호로 나누기', () => {
+  it('고른 반 범위대로 일반반과 과중반으로 나누고, 안 고른 반은 알린다', () => {
+    let d = putStudents(emptyDraft(2027, 2), demoRows(), ['평균', '국어'], 'a.xlsx');
+    expect(loose(d).length).toBe(262);
+    d = setFrom(d, 'g', { from: 1, to: 7 });
+    d = setFrom(d, 's', { from: 9, to: 10 });
+    expect(d.range).toEqual({ g: { from: 1, to: 7 }, s: { from: 9, to: 10 } });
+    d.list.forEach((s) => expect(s.side).toBe(oldClass(s)! <= 7 ? 'g' : oldClass(s)! >= 9 ? 's' : undefined));
+    expect(looseClasses(d)).toEqual([{ c: 8, n: 26, both: false }]);
+    expect(stops(d).map((x) => x.kind)).toEqual(['side']);
+    // 두 쪽에 다 고른 반도 짐작해 넣지 않는다
+    const both = setFrom(d, 'g', { from: 1, to: 9 });
+    expect(looseClasses(both)).toEqual([{ c: 9, n: 26, both: true }]);
+    d = setFrom(d, 'g', { from: 1, to: 8 });
+    expect(stops(d)).toEqual([]);
+  });
+  it('새 반 범위는 지금 반을 따라가다가, 따로 고치면 그대로 둔다', () => {
+    let d = setFrom(emptyDraft(2027, 2), 'g', { from: 1, to: 8 });
+    d = { ...d, range: { g: { from: 1, to: 7 } } };
+    d = setFrom(d, 'g', { from: 1, to: 6 });
+    expect(d.range.g).toEqual({ from: 1, to: 7 });
+  });
+  it('담당자가 따로 정한 학생은 반 범위를 바꿔도 그대로이고, 되돌리면 범위를 따른다', () => {
+    let d = demoDraft();
+    const s = sideOf(d, 'g')[0];
+    d = setSide(d, [s.k], 's');
+    d = setFrom(d, 'g', { from: 1, to: 7 });
+    expect(byKey(d)[s.k].side).toBe('s');
+    d = setSide(d, [s.k], undefined);
+    expect(byKey(d)[s.k]).toEqual({ ...s, side: 'g' });
+  });
+  it('신입생 파일에 반 번호가 없으면 아무 쪽에도 넣지 않고 담당자가 고르게 둔다', () => {
+    let d = putStudents(emptyDraft(2027, 1), demoRows(60, 10, 0), ['평균']);
+    d = setFrom(setFrom(d, 'g', { from: 1, to: 8 }), 's', { from: 9, to: 10 });
+    expect(loose(d).length).toBe(60);
+    expect(looseClasses(d)).toEqual([{ n: 60, both: false }]);
+    d = setSide(d, d.list.slice(0, 40).map((s) => s.k), 'g');
+    d = setSide(d, d.list.slice(40).map((s) => s.k), 's');
+    expect(stops(d)).toEqual([]);
+  });
+  it('엑셀을 다시 올려도 같은 학생은 떼기와 표시를 이어 가고, 없어진 학생만 빠진다', () => {
+    const d = demoDraft();
+    const [a, b] = d.groups[1][0];
+    const gone = byKey(d)[d.groups[1][1][0]];
+    const rows = demoRows().filter((r) => r.id !== gone.id).map((r) => ({ ...r, sc: { 평균: 1 } }));
+    const next = putStudents(d, rows, ['평균'], 'b.xlsx');
+    expect(next.list.length).toBe(261);
+    expect(next.groups[1][0]).toEqual([a, b]);
+    expect(next.groups[1].length).toBe(d.groups[1].length - 1);
+    expect(byKey(next)[a].name).toBe(byKey(d)[a].name);
+    expect(next.cols).toEqual(['평균']);
+    // 점수만 채우기: 다른 학생과 다른 점수 칸은 그대로
+    const more = putStudents(d, [{ id: byKey(d)[a].id, name: byKey(d)[a].name, sc: { 영어: 77 } }], ['영어'], 'c.xlsx', true);
+    expect(more.list.length).toBe(262);
+    expect(byKey(more)[a].sc).toEqual({ ...byKey(d)[a].sc, 영어: 77 });
+    expect(more.files).toEqual(['지어낸 성적.xlsx', 'c.xlsx']);
+  });
+  it('학번이 같아도 이름이 다르면 다른 학생으로 본다', () => {
+    const d = small(['가1', '나1']);
+    const next = putStudents(d, [{ id: '10101', name: '다른별', sc: {} }], []);
+    expect(next.list[0].k).not.toBe(d.list[0].k);
+  });
+  it('앱에 있는 학생 정보와 견준다', () => {
+    const d = small(['가1', '나1', '다2', '라2', '마3', '바4']);
+    const now = d.list.map((s) => ({ id: s.id!, name: s.name }));
+    expect(checkRoster(d, now)).toEqual({ total: 6, missing: [], extra: [], renamed: [], moved: [] });
+    const r = checkRoster(d, now.slice(1).concat({ id: '10309', name: '새로운' }).map((x) => (x.id === '10201' ? { ...x, id: '10409' } : x.id === '10202' ? { ...x, name: '고친이름' } : x)))!;
+    expect(r.missing.map((x) => x.name)).toEqual(['새로운']);
+    expect(r.extra.map((x) => x.id)).toEqual(['10101']);
+    expect(r.moved.map((x) => [x.s.id, x.id])).toEqual([['10201', '10409']]);
+    expect(r.renamed.map((x) => [x.s.id, x.name])).toEqual([['10202', '고친이름']]);
+    // 견줄 수 없으면 '모두 맞음'이 아니라 undefined
+    expect(checkRoster(d, [])).toBeUndefined();
+    expect(checkRoster({ ...d, grade: 1 }, now)).toBeUndefined();
+  });
+});
+
+describe('나누기 전 검사', () => {
+  it('두 번 든 학생, 반 범위, 인원을 막는다', () => {
+    const d = small(['가1', '나1', '다2', '라2', '마3', '바4']);
+    expect(stops(d)).toEqual([]);
+    expect(stops(emptyDraft(2027))[0].kind).toBe('none');
+    expect(stops({ ...d, list: d.list.concat({ ...d.list[0], k: 'k99' }) }).map((x) => x.kind)).toEqual(['dup']);
+    expect(stops({ ...d, range: { ...d.range, s: { from: 2, to: 3 } } })[0].text).toContain('새 2반이 일반반과 과중반에 모두');
+    expect(stops({ ...d, range: { ...d.range, s: { from: 3, to: 9 } } })[0].kind).toBe('few');
+    expect(stops({ ...d, range: { ...d.range, s: { from: 4, to: 3 } } })[0].kind).toBe('range');
+  });
+  it('서로 모두 떼어야 하는 학생이 반 수보다 많으면 누구인지 알린다', () => {
+    let d = small(['가1', '나1', '다1', '라2', '마3', '바4']);
+    const k = d.list.map((s) => s.k);
+    d = addGroup(d, 1, [k[0], k[1]]);
+    d = addGroup(d, 1, [k[1], k[2]]);
+    expect(stops(d)).toEqual([]);
+    d = addGroup(d, 1, [k[0], k[2]]);
+    const bad = stops(d);
+    expect(bad.map((x) => x.kind)).toEqual(['clique']);
+    expect(bad[0].ks!.slice().sort()).toEqual([k[0], k[1], k[2]]);
+    expect(bigClique(k, pairsOf([k]), 5)!.length).toBe(6);
+  });
+  it('같은 두 학생을 1순위와 함께 두기에 모두 넣으면 막고, 한쪽만 빼면 풀린다', () => {
+    let d = small(['가1', '나1', '다2', '라2', '마2', '바3', '사4']);
+    const k = d.list.map((s) => s.k);
+    d = addGroup(addGroup(d, 1, [k[0], k[1]]), 3, [k[1], k[0], k[2]]);
+    expect(stops(d).map((x) => x.kind)).toEqual(['clash']);
+    const cut = dropPair(d, 3, k[0], k[1]);
+    expect(cut.groups[3].map((g) => g.slice().sort())).toEqual([[k[1], k[2]], [k[0], k[2]]]);
+    expect(stops(cut)).toEqual([]);
+    expect(stops(dropPair(d, 1, k[0], k[1]))).toEqual([]);
+  });
+  it('일반반과 과중반 학생을 함께 두기로 넣으면 알린다. 떼기는 저절로 지켜져 세지 않는다', () => {
+    let d = small(['가1', '나1', '다3', '라4']);
+    const k = d.list.map((s) => s.k);
+    d = addGroup(addGroup(d, 1, [k[0], k[2]]), 3, [k[1], k[3]]);
+    expect(crossTogether(d)).toEqual([[k[1], k[3]]]);
+    expect(sidePairs(d, 1)).toEqual([]);
+  });
+  it('묶음은 같은 학생을 두 번 넣지 않고, 학생을 빼면 두 명이 안 되는 묶음도 빠진다', () => {
+    let d = small(['가1', '나1', '다2']);
+    const k = d.list.map((s) => s.k);
+    d = addGroup(d, 2, [k[0], k[0]]);
+    expect(d.groups[2]).toEqual([]);
+    d = addGroup(addGroup(d, 2, [k[0], k[1]]), 2, [k[1], k[0]]);
+    expect(d.groups[2].length).toBe(1);
+    expect(dropStudents({ ...d, care: [k[0]] }, [k[0]])).toMatchObject({ groups: { 2: [] }, care: [] });
+  });
+});
+
+describe('세 가지 방법으로 나누기', () => {
+  it('지어낸 262명: 모두 한 번씩, 자기 쪽 반에, 1순위를 지키고 인원 차이는 한 명까지', async () => {
+    const d = demoDraft();
+    expect(stops(d)).toEqual([]);
+    const seen: number[] = [];
+    const r = (await solveAll(d, 11, (x) => seen.push(x)))!;
+    expect(seen[seen.length - 1]).toBe(1);
+    METHODS.forEach((m) => complete(d, r.at[m]));
+    const auto = report(d, r.at.auto);
+    expect(auto.gap.g!).toBeLessThan(0.5);
+    expect(auto.gap.s!).toBeLessThan(0.5);
+    expect(auto.kept[2].n).toBe(auto.kept[2].of);
+    // 지킬 수 없게 만든 함께 두기 한 쌍만 못 지키고, 까닭에 세 학생이 모두 나온다
+    expect(auto.kept[3]).toEqual({ n: 6, of: 7 });
+    expect(auto.miss.length).toBe(1);
+    expect(auto.miss[0].why).toContain('그 두 학생은 1순위로 떼어야 합니다');
+    auto.rows.forEach((x) => expect(Math.max(...x.bands) - Math.min(...x.bands)).toBeLessThanOrEqual(3));
+  });
+  it('여러 번, 여러 모양으로 해도 1순위를 어기거나 학생이 빠지지 않는다', async () => {
+    for (let t = 0; t < 12; t++) {
+      const d = demoDraft(80 + t * 9, t + 20);
+      // 1순위를 더 얽히게
+      const g = sideOf(d, 'g').map((s) => s.k);
+      let x = d;
+      for (let i = 0; i < 25; i++) x = addGroup(x, 1, [g[(i * 7 + t) % g.length], g[(i * 13 + 3) % g.length]]);
+      x = { ...x, careHow: t % 2 ? 'same' : 'apart' };
+      if (stops(x).length) x = { ...x, groups: { ...x.groups, 3: [] } };
+      expect(stops(x)).toEqual([]);
+      const r = (await solveAll(x, t))!;
+      METHODS.forEach((m) => complete(x, r.at[m]));
+    }
+  }, 60000);
+  it('빠듯한 1순위(반 수만큼 서로 모두 떼기)도 지킨다', async () => {
+    let d = small('가1 나1 다1 라1 마2 바2 사2 아2 자2 차1 카3 타4 파4 하3'.split(' '), [1, 2, 3, 4]);
+    const g = sideOf(d, 'g').map((s) => s.k);
+    for (let i = 0; i < g.length; i += 2) d = addGroup(d, 1, [g[i], g[i + 1]]);
+    d = addGroup(d, 1, [g[1], g[2]]);
+    d = addGroup(d, 1, [g[3], g[4]]);
+    const r = (await solveAll(d, 1))!;
+    METHODS.forEach((m) => complete(d, r.at[m]));
+  });
+  it('풀 수 없는 1순위(다섯 명이 고리로 이어짐, 반은 둘)는 결과를 내지 않고 누구인지 알린다', async () => {
+    let d = small(['가1', '나1', '다1', '라2', '마2', '바3', '사4']);
+    const k = d.list.map((s) => s.k);
+    for (let i = 0; i < 5; i++) d = addGroup(d, 1, [k[i], k[(i + 1) % 5]]);
+    expect(stops(d)).toEqual([]);
+    const e = await solveAll(d, 3).then(() => undefined, (x) => x);
+    expect(e).toBeInstanceOf(CaStuckError);
+    expect((e as CaStuckError).ks.length).toBeGreaterThan(1);
+  });
+  it('점수가 하나도 없거나 모두 같아도, 등급이어도, 한 반뿐이어도 나눈다', async () => {
+    const base = demoDraft(60, 5);
+    const none = { ...base, col: '' };
+    const same = { ...base, list: base.list.map((s) => ({ ...s, sc: { 평균: 70 } })) };
+    const level = { ...base, low: true, list: base.list.map((s, i) => ({ ...s, sc: { 평균: (i % 9) + 1 } })) };
+    const one = { ...base, groups: { ...base.groups, 1: [], 2: [] }, range: { g: { from: 1, to: 1 }, s: { from: 2, to: 2 } } };
+    for (const d of [none, same, level, one]) {
+      const r = (await solveAll(d, 2))!;
+      METHODS.forEach((m) => complete(d, r.at[m]));
+    }
+    const r = report(level, (await solveAll(level, 2))!.at.auto);
+    expect(r.rows[0].best!).toBeLessThan(r.rows[0].worst!);
+    expect(report(none, (await solveAll(none, 2))!.at.auto).gap).toEqual({});
+  });
+  it('그만두면 결과가 없다', async () => {
+    expect(await solveAll(demoDraft(), 1, undefined, () => true)).toBeUndefined();
+  });
+  it('자료를 고치면 지문이 달라져 앞의 결과가 옛것인 줄 안다', () => {
+    const d = demoDraft();
+    expect(draftSum({ ...d })).toBe(draftSum(d));
+    expect(draftSum(setScore(d, d.list[0].k, '12.5')!)).not.toBe(draftSum(d));
+    expect(draftSum(dropPair(d, 1, d.groups[1][0][0], d.groups[1][0][1]))).not.toBe(draftSum(d));
+    expect(draftSum({ ...d, careHow: 'same' })).not.toBe(draftSum(d));
+    // 표시만 해 두는 것은 결과와 상관없다
+    expect(draftSum({ ...d, care: [] })).toBe(draftSum(d));
+  });
+});
+
+describe('고치기와 새 학번', () => {
+  it('옮길 수 있는 반을 가리고, 바꾸면 1순위가 깨지는 짝은 권하지 않는다', async () => {
+    const d = demoDraft();
+    const at = (await solveAll(d, 4))!.at.auto;
+    const [a, b] = sidePairs(d, 1)[0];
+    const t = moveTargets(d, at, a);
+    expect(t.filter((x) => x.state === 'me').map((x) => x.c)).toEqual([at[a]]);
+    expect(t.filter((x) => x.c === at[b])[0]).toMatchObject({ state: 'no', ks: expect.arrayContaining([b]) });
+    t.filter((x) => x.state === 'ok').forEach((x) => {
+      const p = bestPartner(d, at, a, x.c)!;
+      expect(broken(d, swapped(at, a, p.b))).toEqual([]);
+    });
+    const bad = { ...at, [a]: at[b] };
+    expect(clashes(d, bad, 1, [a])).toEqual([[a, b]]);
+    expect(broken(d, bad)[0]).toContain('같은');
+    const lost = { ...at };
+    delete lost[a];
+    expect(broken(d, lost)[0]).toContain('아직 반이 없는 학생이 1명');
+    expect(broken(d, { ...at, [a]: 10 })[0]).toContain('반 범위 밖');
+  });
+  it('반마다 가나다순 번호, 이름이 같으면 옛 학번이 빠른 학생이 먼저', () => {
+    const rows = [
+      { id: '10905', name: '홍가온', sc: {} },
+      { id: '10203', name: '김하늘', sc: {} },
+      { id: '10102', name: '홍 가온', sc: {} },
+      { id: '10301', name: '강단비', sc: {} }
+    ];
+    const d = { ...setFrom(putStudents(emptyDraft(2027, 2), rows, []), 'g', { from: 1, to: 9 }), range: { g: { from: 1, to: 2 } } };
+    const at: CaAt = {};
+    d.list.forEach((s) => (at[s.k] = 2));
+    expect(numbered(d, at).map((x) => [x.id, x.s.id, x.s.name])).toEqual([
+      ['20201', '10301', '강단비'],
+      ['20202', '10203', '김하늘'],
+      ['20203', '10102', '홍 가온'],
+      ['20204', '10905', '홍가온']
+    ]);
+  });
+  it('새 학번은 모두 다르고 옛 학번과 한 명씩 이어진다', async () => {
+    const d = demoDraft();
+    const at = (await solveAll(d, 5))!.at.auto;
+    const l = numbered(d, at);
+    expect(l.length).toBe(262);
+    expect(new Set(l.map((x) => x.id)).size).toBe(262);
+    expect(new Set(l.map((x) => x.s.id)).size).toBe(262);
+    l.forEach((x) => expect(Number(x.id.slice(1, 3))).toBe(at[x.s.k]));
+  });
+  it('성적과 떼기를 지우면 반 명단만 남는다', async () => {
+    const d = { ...demoDraft(), careHow: 'same' as const };
+    const at = (await solveAll(d, 6))!.at.auto;
+    const w = wipeDraft({ ...d, at });
+    const text = JSON.stringify(w);
+    expect(text).not.toMatch(/평균|국어|지어낸/);
+    expect(w).toMatchObject({ groups: { 1: [], 2: [], 3: [] }, care: [], careHow: 'none', cols: [], files: [], wiped: true });
+    expect(numbered(w, w.at!).map((x) => x.id)).toEqual(numbered(d, at).map((x) => x.id));
+  });
+  it('저장한 것을 그대로 다시 읽고, 모양이 다르면 읽지 않는다', async () => {
+    const d = demoDraft();
+    const at = (await solveAll(d, 6))!.at;
+    const all: ICaDraft = { ...d, plans: { sum: draftSum(d), at }, at: at.auto, method: 'auto', edited: 2 };
+    expect(readDraft(JSON.parse(JSON.stringify(all)))).toEqual(all);
+    expect(readDraft({ v: 2 })).toBeUndefined();
+    expect(readDraft({ ...all, list: all.list.concat(all.list[0]) })).toBeUndefined();
+    expect(readDraft(undefined)).toBeUndefined();
+  });
+  it('새 학년도: 7월부터는 다음 해', () => {
+    expect([nextYear(new Date(2026, 11, 28)), nextYear(new Date(2027, 1, 3)), nextYear(new Date(2027, 6, 1))]).toEqual([2027, 2027, 2028]);
+  });
+  it('나눈 뒤 반 범위를 겹치게 고치면 저장과 엑셀을 막고, 두 쪽에 걸친 1순위도 같은 반이면 알린다', async () => {
+    const d = demoDraft(80);
+    const at = (await solveAll(d, 3, () => undefined, () => false))!.at.auto;
+    expect(broken(d, at)).toEqual([]);
+    const bad = setRange(d, 's', { from: 8, to: 10 });
+    expect(broken(bad, at).join()).toContain('새 8반이 일반반과 과중반에 모두');
+    const g = sideOf(d, 'g')[0].k;
+    const s = sideOf(d, 's')[0].k;
+    expect(broken(addGroup(bad, 1, [g, s]), { ...at, [g]: 8, [s]: 8 }).join()).toContain('1순위인');
+  });
+  it('번호가 밀린 명단: 이름이 같은 학생을 먼저 잇고, 정말 빠진 학생을 빠졌다고 한다', () => {
+    const d = putStudents(emptyDraft(2027, 2), [{ id: '10105', name: '가온별', sc: {} }], []);
+    const r = checkRoster(d, [{ id: '10105', name: '나래별' }, { id: '10106', name: '가온별' }])!;
+    expect([r.missing.map((x) => x.name), r.moved.map((x) => x.id), r.renamed.length, r.extra.length]).toEqual([['나래별'], ['10106'], 0, 0]);
+  });
+  it('고친 묶음이 다른 묶음과 같아지면 하나만 남고, 과목 평균 칸은 저절로 고르지 않는다', () => {
+    const d = demoDraft(80);
+    const [a, b, c] = sideOf(d, 'g').map((x) => x.k);
+    const e = addGroup(addGroup({ ...d, groups: { 1: [], 2: [], 3: [] } }, 2, [a, b, c]), 2, [a, b]);
+    expect(setGroup(e, 2, 0, [b, a]).groups[2].length).toBe(1);
+    const sc = { '국어 원점수': 90, '국어 과목평균': 61.2, 총점: 300 };
+    expect(putStudents(emptyDraft(2027, 2), [{ id: '10101', name: '가온별', sc }], Object.keys(sc)).col).toBe('총점');
+  });
+});

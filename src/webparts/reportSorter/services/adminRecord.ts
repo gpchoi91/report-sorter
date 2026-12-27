@@ -38,6 +38,7 @@ export type IRoles = Pick<IAppSettings, 'admins' | 'classChangeManagers'> & {
   enrollment?: { managers?: IPerson[] };
   m365?: { managers?: IPerson[] };
   ttMake?: { managers?: IPerson[] };
+  classAssign?: { managers?: IPerson[] };
   duty?: { managers?: { [kind: string]: IPerson[] } };
   training?: { managers?: { [deptId: string]: IPerson[] } };
   deptSpaces?: { [id: string]: { managers?: IPerson[] } };
@@ -137,6 +138,7 @@ const ROLE_SPECS: string[][] = [
   ['enrollment', 'managers'],
   ['m365', 'managers'],
   ['ttMake', 'managers'],
+  ['classAssign', 'managers'],
   ['duty', 'managers', '*'],
   ['training', 'managers', '*'],
   ['deptSpaces', '*', 'managers'],
@@ -150,6 +152,7 @@ const STRIP_SPECS: string[][] = [
   ['enrollment', 'managers'],
   ['m365', 'managers'],
   ['ttMake', 'managers'],
+  ['classAssign', 'managers'],
   ['duty', 'managers'],
   ['training', 'managers'],
   ['deptSpaces', '*', 'managers'],
@@ -528,7 +531,7 @@ function isOrigin(o: IRoleOrigin, v: IRoleVersion): boolean {
 /** 관리자가 아닌 분이 이 칸을 바꿀 수 있는가(prev = 앞까지 믿은 명단) */
 export function canEditList(prev: IRoleRecord, path: string[], v: IRoleVersion): boolean {
   const top = path[0];
-  if (top === 'admins' || top === 'm365' || top === 'ttMake' || top === 'deptSpaces') return false;
+  if (top === 'admins' || top === 'm365' || top === 'ttMake' || top === 'classAssign' || top === 'deptSpaces') return false;
   if (inList(getAt(prev.roles, path), prev.ids, v)) return true;
   // 주간 계획 부서 담당자: 그 부서 부장(부서 공간 부서 관리자)도 정한다
   if (top === 'weeklyPlan' && path[1] === 'depts') return inList(getAt(prev.roles, ['deptSpaces', path[2], 'managers']), prev.ids, v);
@@ -717,6 +720,7 @@ export function roleLabel(path: string[]): string {
   if (a === 'enrollment') return '학적변동 담당자';
   if (a === 'm365') return 'M365 담당자';
   if (a === 'ttMake') return '시간표 짜기 담당자';
+  if (a === 'classAssign') return '반 배정 담당자';
   if (a === 'duty') return '지도 당번 담당자';
   if (a === 'training') return '연수 담당자';
   if (a === 'deptSpaces') return '부서 공간 부서 관리자';
