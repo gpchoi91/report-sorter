@@ -380,16 +380,16 @@ const headBy = (rows: ITtRow[], n: number): ITtRow[] => {
   const at = rows.reduce((x, r, i) => (r.n < n && isHead(r) ? i : x), -1);
   return (at <= nameCol(rows).at ? headOf(rows) : headAt(rows, at)).filter((r) => r.n < n);
 };
-/** 이름 칸에 새 선생님이 적힌 줄. 이름 칸을 합친 표는 같은 이름이 줄마다 되풀이되므로 위와 다를 때만 */
-const starts = (r: ITtRow, name: number, before: ITtRow | undefined): boolean => {
-  const at = (x: ITtRow | undefined): string => ((x && x.cells.find((q) => q.c === name)) || { text: '' }).text.replace(/\s/g, '');
-  return has(r, name) && at(r) !== at(before);
+/** 이름 칸에 새 선생님이 적힌 줄. 이름 칸을 합친 표는 같은 이름이 줄마다 되풀이되므로 위와 다를 때만(이름 머리글이 없으면 그 칸이 이름인지 몰라 적힌 줄마다) */
+const starts = (r: ITtRow, name: { c: number; at: number }, before: ITtRow | undefined): boolean => {
+  const at = (x: ITtRow | undefined): string => ((x && x.cells.find((q) => q.c === name.c)) || { text: '' }).text.replace(/\s/g, '');
+  return has(r, name.c) && (name.at < 0 || at(r) !== at(before));
 };
 /** 자료를 덩이로 나눈다. 새 선생님이 시작하는 줄에서만 끊어 한 선생님이 두 덩이로 갈리지 않게 */
 export function partsOf(sheets: ITtSheet[]): IPart[] {
   const out: IPart[] = [];
   sheets.forEach((s, sheet) => {
-    const name = nameCol(s.rows).c;
+    const name = nameCol(s.rows);
     let cur: ITtRow[] = [];
     let size = 0;
     const push = (): void => {
@@ -502,7 +502,7 @@ export async function askTt(o: IAskTt): Promise<IAiRaw> {
     if (err.kind !== 'busy' && err.kind !== 'refused' && depth < (o.by === 'claude' ? 1 : 2)) {
       if (p && p.rows.length > 1) {
         const rows = o.sheets[p.sheet].rows;
-        const name = nameCol(rows).c;
+        const name = nameCol(rows);
         const half = Math.ceil(p.rows.length / 2);
         // 한 선생님이 갈리지 않게 이름이 적힌 줄에서 나눈다
         const near = p.rows.findIndex((r, i) => i >= half && starts(r, name, p.rows[i - 1]));
@@ -575,6 +575,8 @@ export interface IAiAsk {
   options: string[];
   /** 고른 답을 적은 말에 붙여 다시 물어야 하는 것(코파일럿이 물은 것) */
   again?: boolean;
+  /** 앱이 바로 넣는 것이면, 고를 것마다 무엇을 뜻하는지('모두'가 어느 과목들인지) */
+  says?: string[];
 }
 export interface IAiResult {
   teachers: IAiTeacher[];
@@ -649,7 +651,9 @@ export function nextAsk(raw: IAiRaw, wish: string, said: IAiSaid, text: string, 
   // 적은 말로 바꾼 반 수가 있으면 그것으로 알려 준다
   const maxOf = (l: IAiLine): string[] => {
     const now = l.kind === '함께' ? raw.got.filter((x) => x.sheet < 0 && !x.over).reduce((a: string[], x) => a.concat(x.lines.filter((y) => y.kind === '함께' && y.f[0] === l.f[0] && !!numOf(y.f[2])).map((y) => y.f[2])), [])[0] : undefined;
-    return l.f.slice(0, -1).map((x, i) => (now && i === 2 ? now : x));
+    // 앱이 바로 넣은 과목도
+    const own = l.kind === '함께' && none(l.f[1]) ? chosen.map((x) => x.option).filter((x) => x.indexOf(`${l.f[0].slice(0, 10)}: `) === 0)[0] : undefined;
+    return l.f.slice(0, -1).map((x, i) => (now && i === 2 ? now : own && i === 1 ? own.slice(own.indexOf(': ') + 2) : x));
   };
   // 앞의 답으로 다시 정한 것은 그것만
   const keyOf = (y: IAiLine): string => (['함께', '정해진', '나옴', '규칙'].indexOf(y.kind) >= 0 ? `${y.kind}|${y.f[0]}` : '');
@@ -658,7 +662,7 @@ export function nextAsk(raw: IAiRaw, wish: string, said: IAiSaid, text: string, 
   const told = raw.got.reduce((l: string[], x, n) => (x.sheet >= 0 || x.over ? l.concat(x.lines.filter((y) => ['시수', '합계', '질문', '안됨', '?'].indexOf(y.kind) < 0 && (last[keyOf(y)] === undefined || last[keyOf(y)] === n)).map((y) => `${y.kind}|${maxOf(y).join('|')}`)) : l), []);
   const more = said.sheet.concat(answer);
   return {
-    text: `${more.join('\n')}\n(시수표를 읽다가 나온 물음에 고른 답이다.${told.length ? ` 시수표에서 이미 읽은 조건: ${told.slice(0, 40).join(' / ')}.` : ''} 이 답으로 정해지거나 바뀌는 줄만 빠진 칸 없이 적고, 다른 조건은 다시 적지 않는다)`,
+    text: `${more.join('\n')}\n(시수표를 읽다가 나온 물음에 고른 답이다.${told.length ? ` 시수표에서 이미 읽은 조건: ${told.slice(0, 40).join(' / ')}.` : ''} 이 답으로 정해지거나 바뀌는 줄만 빠진 칸 없이 적고, 다른 조건은 다시 적지 않는다. 이미 읽은 조건에 더하는 답이면 앞에 있던 과목, 요일, 시간까지 모두 넣어 한 줄로 적는다)`,
     keep: { ...raw, got: drop(raw.got) },
     over,
     said: { ...said, sheet: more }
@@ -991,6 +995,8 @@ export function buildAi(d: ITtDraft, raw: IAiRaw, sheets: ITtSheet[], answers: A
       if (sheet >= 0 && (kind === '시수' || kind === '합계' || kind === '빼기')) return;
       const src = srcOf(sheet, f[f.length - 1]);
       const fail = (why: string): void => {
+        // 물음에 답해 다시 정한 것이면 자료의 줄을 못 읽었다고 알리지 않는다
+        if (sheet >= 0 && linesOf(kind).some((x) => x.over && x.f[0] === f[0])) return;
         const text = sheet < 0 && !none(f[f.length - 1]) ? String(f[f.length - 1]) : (sheet < 0 ? f : f.slice(0, -1)).filter((x) => !none(x)).join(' ');
         if (!cant.some((x) => x.text === text && x.why === why)) cant.push({ text, why });
       };
@@ -1220,7 +1226,7 @@ export function buildAi(d: ITtDraft, raw: IAiRaw, sheets: ITtSheet[], answers: A
               const id = `room|${name}|${q.options.join(';')}`;
               // 한 물음이 두 곳을 함께 물었으면 어느 곳인지 붙인다
               const two = uniq(linesOf('함께').filter((x) => none(x.f[1])).map((x) => String(x.f[0]).slice(0, 10))).some((x) => x !== name && (roomAsk(x) || { text: '' }).text === q.text);
-              addAsk({ id, text: `${two ? `${name}: ` : ''}${q.text}`, options: q.options });
+              addAsk({ id, text: `${two ? `${name}: ` : ''}${q.text}`, options: q.options, says: q.picks.map((x) => `${name}: ${x.join(', ')}`) });
               if (answers[id] !== undefined && q.picks[answers[id]]) ss = union(q.picks[answers[id]], said);
             } else if (!q && had) ss = union(had.subs, said);
             // 과목으로 바로 풀 수 없는 물음은 아래 '질문'에서 그대로 묻고 다시 읽는다
@@ -1262,7 +1268,9 @@ export function buildAi(d: ITtDraft, raw: IAiRaw, sheets: ITtSheet[], answers: A
           // 같은 이름이 여러 줄이면 시간을 모은다
           const k = `정해진|${name}|${gs.join()}`;
           const mine = linesOf('정해진').filter((x) => String(x.f[0]).replace(/\s/g, '').slice(0, 10) === name && gradesHere(x.f[2]).join() === gs.join() && !!whenOf(full, x.f[1]));
-          if ((name !== '비움' && overruled(mine)) || !first(k)) return;
+          // 답으로 학년을 좁혔으면(모든 학년 → 1·2학년) 자료의 것은 뺀다
+          const narrow = sheet >= 0 && linesOf('정해진').some((x) => x.over && String(x.f[0]).replace(/\s/g, '').slice(0, 10) === name && !!whenOf(full, x.f[1]) && gradesHere(x.f[2]).length > 0 && gradesHere(x.f[2]).every((y) => gs.indexOf(y) >= 0));
+          if ((name !== '비움' && (narrow || overruled(mine))) || !first(k)) return;
           const at = (name === '비움' ? mine : latest(mine)).reduce((a: string[], x) => union(a, readWhen(full, x.f[1]) || []), []);
           if (at.length > (/\d|직전|직후|첫|마지막/.test(f[1]) ? 10 : 4)) return fail('시간이 정해진 수업은 요일과 교시를 함께 적어 주세요.');
           // '비움'은 여러 군데일 수 있어 더하기만 한다
@@ -1374,6 +1382,8 @@ export function buildAi(d: ITtDraft, raw: IAiRaw, sheets: ITtSheet[], answers: A
           return;
         }
         case '빼기': {
+          // 다시 물은 답이 앞의 줄을 되풀이하면 한 번만
+          if (!first(`빼기|${f.slice(0, 4).join('|')}`)) return;
           const gg = gradeOf(f[1]);
           const sub = subOf(f[2]);
           const t = teacher(f[0], sub, gg);
