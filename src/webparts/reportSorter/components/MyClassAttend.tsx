@@ -145,7 +145,11 @@ export function MyClassAttend({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
     saving.current = undefined;
     setTell(x);
   };
-  const neis = useNeis();
+  const neis = useNeis(ctx);
+  /** '자세히 고치기'로 연 신고서(엑셀 화면에서 그것을 받으면 그 기록에 잇는다) */
+  const fromNeis = React.useRef<{ id: string } | undefined>();
+  /** 엑셀 화면에서 넘어오면 출결 기록을 학생별·전체로 연다 */
+  const [logBy, setLogBy] = React.useState<'date' | 'student'>('date');
   const seal = useSeal(graph);
   const teacher = shortName(hr.teacherName || ctx.myName);
   const stamp = mySealFor(seal.seal, ctx.myName, teacher);
@@ -156,7 +160,8 @@ export function MyClassAttend({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
   const numOf = (x: IAttend): number => Number(x.id.slice(-2)) || 0;
   useLeaveGuard(busy ? 'busy' : dirty && 'dirty', 'attend');
   // 적던 서류는 이 화면이 들고 있어 갈래를 오가도 남는다. 알리는 중·기록을 고치는 중이면 결과를 볼 수 있게 기다린다
-  const [stay, stayEl] = useStay(['attend']);
+  useLeaveGuard(neis.dirty && 'dirty', 'attendNeis');
+  const [stay, stayEl] = useStay(['attend', 'attendNeis']);
   React.useEffect(() => {
     ctx.needTeachers();
   }, []);
@@ -212,6 +217,7 @@ export function MyClassAttend({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
     setAt(at > i || at === l.length - 1 ? Math.max(0, at - 1) : at);
   };
   const reset = (): void => {
+    fromNeis.current = undefined;
     setL([blank(today)]);
     setAt(0);
     setOwn({});
@@ -310,7 +316,10 @@ export function MyClassAttend({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
     setDirty(failed);
     setBusy(undefined);
     setMsg({ type: warn ? MessageBarType.warning : MessageBarType.success, text: done.join(' ') });
-    if (next) openTell(x, failed);
+    // 조회나 종례만 빠졌으면 알릴 수업 선생님이 없다
+    const some = x.filter((q) => !edgeName(q));
+    if (next && some.length) openTell(failed ? x : some, failed);
+    else if (next) setMsg({ type: warn ? MessageBarType.warning : MessageBarType.success, text: `${done.join(' ')} 수업은 빠지지 않아 알릴 선생님이 없습니다.` });
   };
   const getBlank = async (k: BlankForm, name: string): Promise<void> => {
     setMsg(undefined);
@@ -407,7 +416,13 @@ export function MyClassAttend({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
       {askEl}
       {stayEl}
       <div className={styles.attTop}>
-        <Segment items={VIEWS} value={view} onChange={(v) => stay(() => setView(v))} />
+        <Segment items={VIEWS} value={view} onChange={(v) =>
+            stay(() => {
+              if (v !== view && (v === 'neis' || view === 'neis')) setMsg(undefined);
+              setLogBy('date');
+              setView(v);
+            })
+          } />
         <div className={styles.attBlank}>
           <span className={styles.muted}>빈 양식 받기(학생이 직접 쓰는 서류)</span>
           {BLANK_FORMS.map((f) => (
@@ -418,6 +433,7 @@ export function MyClassAttend({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
         </div>
       </div>
       {view === 'notify' && <MyClassNotify ctx={ctx} />}
+      {view === 'neis' && bar}
       {view === 'neis' && (
         <AttendNeis
           ctx={ctx}
@@ -426,22 +442,35 @@ export function MyClassAttend({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
           teacher={teacher}
           stamp={stamp}
           sealBox={<SealBox s={seal} myName={ctx.myName} name={teacher} place={place} />}
-          onLog={() => setView('log')}
-          onOpen={async (x, saved) => {
-            if (!(await canDrop())) return false;
+          onLog={() => {
+            setLogBy('student');
+            setView('log');
+          }}
+          onOpen={async (x, id) => {
+            if (!(await canDrop())) return;
             setL(x);
             setAt(0);
-            setBase(x[0].key ? { list: x, saved, edit: true } : undefined);
-            setOwn({ wrote: true, seen: true });
-            setDirty(!saved);
+            setBase(undefined);
+            setOwn({ wrote: !!x[0].wrote, seen: !!x[0].seen });
+            setDirty(false);
             setMsg(undefined);
+            fromNeis.current = { id };
             setView('form');
-            return true;
+          }}
+          onSaved={(sets) => {
+            const from = fromNeis.current;
+            const got = from && sets.filter((s) => s.id === from.id)[0];
+            // 열어 둔 것을 엑셀 화면에서 받았으면 새 기록이 아니라 그 기록을 고치는 것으로 잇는다
+            if (!got || l.length !== got.list.length || l.some((q) => !!q.key || q.id !== got.list[0].id)) return;
+            setL(l.map((q, i) => ({ ...q, key: got.list[i].key, at: got.list[i].at, group: got.list[i].group })));
+            setBase({ list: got.list, saved: true, edit: true });
           }}
         />
       )}
       {view === 'log' && (
         <AttendLog
+          key={logBy}
+          start={logBy}
           ctx={ctx}
           saveLog={saveLog}
           getDoc={getDoc}
@@ -569,7 +598,7 @@ export function MyClassAttend({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
                   <div className={styles.attPer}>
                     <span className={styles.muted}>{a.what === '조퇴' ? '몇 교시부터 빠지나요?' : '몇 교시까지 빠졌나요?'}</span>
                     <Segment
-                      items={(edgeName(a) ? [{ key: 0, text: edgeName(a) }] : []).concat(Array.from({ length: maxP }, (_, i) => ({ key: i + 1, text: `${i + 1}교시` })))}
+                      items={(!a.p || base ? [{ key: 0, text: edgeName({ what: a.what, p: 0 }) }] : []).concat(Array.from({ length: maxP }, (_, i) => ({ key: i + 1, text: `${i + 1}교시` })))}
                       value={a.p}
                       onChange={(p) => set({ p })}
                     />
@@ -699,6 +728,8 @@ function AttendLog(p: {
   saveLog: (fn: (l: IAttend[]) => IAttend[]) => Promise<void>;
   getDoc: (l: IAttend[]) => Promise<string>;
   onNew: () => void;
+  /** 처음 보기(학생별이면 모든 달) */
+  start: 'date' | 'student';
   /** 한 서류에 든 건들과 그 가운데 누른 건의 자리 */
   onEdit: (l: IAttend[], at: number) => void;
   onTell: (l: IAttend[]) => void;
@@ -706,8 +737,8 @@ function AttendLog(p: {
   const { ctx } = p;
   const log = React.useMemo(() => attendLogOf(ctx.detail), [ctx.detail]);
   const months = attendMonths(log.list);
-  const [month, setMonth] = React.useState('');
-  const [by, setBy] = React.useState<'date' | 'student'>('date');
+  const [month, setMonth] = React.useState(p.start === 'student' ? 'all' : '');
+  const [by, setBy] = React.useState<'date' | 'student'>(p.start);
   const m = month === 'all' || months.indexOf(month) >= 0 ? month : months[0] || 'all';
   const list = log.list.filter((a) => m === 'all' || a.from.slice(0, 7) === m).sort((x, y) => (x.from < y.from ? 1 : x.from > y.from ? -1 : x.id < y.id ? -1 : 1));
   const [busy, setBusy] = React.useState<string | undefined>();
@@ -781,8 +812,10 @@ function AttendLog(p: {
         <td>
           {a.told ? (
             `${a.told}분 보냄`
+          ) : edgeName(a) ? (
+            <span className={styles.muted}>빠진 수업 없음</span>
           ) : (
-            <button type="button" className={styles.linkBtn} disabled={!!busy} onClick={() => p.onTell(set.filter((x) => !x.told))}>
+            <button type="button" className={styles.linkBtn} disabled={!!busy} onClick={() => p.onTell(set.filter((x) => !x.told && !edgeName(x)))}>
               알리기
             </button>
           )}

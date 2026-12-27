@@ -773,15 +773,11 @@ it('나이스 엑셀: 학생마다 고른 것이 채워진 신고서를 한 파�
   ]);
   expect(new Set(l.map((a) => a.key)).size).toBe(3);
   expect(l.filter((a) => a.name === '강이루').every((a) => !!a.group && a.group === l.filter((x) => x.name === '강이루')[0].group)).toBe(true);
-  expect(card('1번 강이루').textContent).toContain('받음');
-  // 다시 받아도 기록이 두 줄이 되지 않는다
-  await inCard('1번 강이루', '처방전');
-  act(() => (card('1번 강이루').querySelector('input[type=checkbox]') as HTMLInputElement).click());
-  await wait();
-  await press('질병 신고서 받기 (1건)');
-  await until('출결 기록에 2건을 남겼습니다');
-  expect(log()).toHaveLength(3);
-  expect(log().filter((a) => a.name === '강이루')[0].proofs).toEqual(['진료확인서', '처방전']);
+  // 기록에 남은 것은 카드에서 빠진다(다시 받기와 고치기는 출결 기록에서)
+  expect(() => card('1번 강이루')).toThrow();
+  expect(box.textContent).toContain('출결 기록에 있는 3건은 뺐습니다');
+  await press('방금 받은 파일 다시 받기');
+  expect(files.pop()).toEqual({ name: '질병 신고서 1-3 12월 2건.hwpx' });
   // 출석인정은 따로, 이어진 이틀은 한 건
   await press('출석인정 신고서 받기 (1건)');
   await until('출결 기록에 1건을 남겼습니다');
@@ -790,9 +786,8 @@ it('나이스 엑셀: 학생마다 고른 것이 채워진 신고서를 한 파�
   await press('출결 기록에 남기기 (1건)');
   await wait(20);
   expect(log()).toHaveLength(5);
-  expect(files).toHaveLength(3);
+  expect(files).toHaveLength(2);
   await press('출결 기록에서 학생별로 보기');
-  await press('학생별');
   expect(Array.from(document.querySelectorAll('th[scope=rowgroup]')).map((x) => x.textContent)).toEqual(['1번 강이루 질병 결석 1일, 질병 조퇴 1번', '2번 고아람 출석인정 결석 2일', '3번 노을찬 질병 지각 1번, 미인정 지각 1번']);
 });
 
@@ -801,12 +796,19 @@ it('나이스 엑셀: 이미 기록에 있는 것은 빼고, 다른 갈래에 �
   act(draw);
   await press('나이스 엑셀로 입력');
   await drop(await neisFile());
-  expect(box.textContent).toContain('이미 출결 기록에 있는 1건은 뺐습니다');
+  expect(box.textContent).toContain('출결 기록에 있는 1건은 뺐습니다');
   expect(box.textContent).toContain('다른 것이 1건');
   expect(card('1번 강이루').textContent).not.toContain('4교시부터');
+  await inCard('3번 노을찬 질병', '진단서');
   await press('출결 기록');
+  // 고른 것이 남으니 갈래를 오갈 때는 묻지 않고, 앱을 떠날 때는 묻는다
+  expect(document.querySelector('.ms-Dialog-main')).toBeNull();
+  expect(stayWhy()).toBe('dirty');
   await press('나이스 엑셀로 입력');
   expect(box.textContent).toContain('우리 반 출결 6건');
+  // 묶는 방법을 바꿔도 고른 것이 남는다
+  await press('한 번 빠질 때마다 한 장');
+  expect(card('3번 노을찬 질병').querySelector('button[aria-pressed=true]')!.textContent).toBe('진단서');
 });
 
 it('나이스 엑셀: 저장하지 못하면 그대로 골라져 있고, 다시 받으면 기록도 남는다', async () => {
@@ -831,5 +833,30 @@ it('나이스 엑셀: 자세히 고치기로 열어 받으면 기록에 한 번�
   await until('출결 기록에 남겼습니다');
   expect(log()).toHaveLength(2);
   await press('나이스 엑셀로 입력');
-  expect(box.textContent).toContain('이미 출결 기록에 있는 2건은 뺐습니다');
+  expect(box.textContent).toContain('출결 기록에 있는 2건은 뺐습니다');
+});
+
+it('나이스 엑셀: 자세히 고치기로 열어 둔 것을 엑셀 화면에서 받아도 기록이 두 줄이 되지 않는다', async () => {
+  await press('나이스 엑셀로 입력');
+  await drop(await neisFile());
+  await inCard('2번 고아람', '자세히 고치기');
+  await press('나이스 엑셀로 입력');
+  await press('출석인정 신고서 받기 (1건)');
+  await until('출결 기록에 1건을 남겼습니다');
+  await press('✏️ 출결 입력');
+  await press('서류만 받기');
+  await until('출결 기록에 남겼습니다');
+  expect(log()).toHaveLength(1);
+});
+
+it('나이스 엑셀: 우리 반 기록을 읽는 동안에는 받지 못한다', async () => {
+  over = { detail: undefined };
+  act(draw);
+  await press('나이스 엑셀로 입력');
+  await drop(await neisFile());
+  expect(btn('질병 신고서 받기').disabled).toBe(true);
+  over = {};
+  act(draw);
+  await wait();
+  expect(btn('질병 신고서 받기').disabled).toBe(false);
 });

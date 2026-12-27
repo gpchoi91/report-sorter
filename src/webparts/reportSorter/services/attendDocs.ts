@@ -217,7 +217,7 @@ export function fillAttendXmls(form: string, sets: IDocSet[]): string {
       .replace(/<hp:secPr [\s\S]*?<\/hp:secPr>/, '')
       .replace(/<hp:ctrl>\s*<hp:colPr [^>]*\/>\s*<\/hp:ctrl>/, '')
       .replace('pageBreak="0"', 'pageBreak="1"')
-      .replace(/(<hp:tbl id=")(\d+)/g, (_, t: string, id: string) => t + (Number(id) + n + 1))
+      .replace(/(<hp:tbl id=")(\d+)/g, (_, t: string, id: string) => t + (Number(id) + (n + 1) * 1000))
   );
   return rest.length ? pages[0].slice(0, end) + rest.join('') + pages[0].slice(end) : pages[0];
 }

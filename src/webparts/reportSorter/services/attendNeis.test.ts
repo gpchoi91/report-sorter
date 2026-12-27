@@ -6,7 +6,7 @@ import type * as ExcelJSType from 'exceljs';
 import { IAttend, attendByStudent, attendRows, putAttendAll, readAttendRows, spanText } from './attend';
 import { fillAttendXmls, periodTexts } from './attendDocs';
 import { SICK_FORM } from './attendFillForms';
-import { INeisFile, INeisStudent, matchNeis, neisDate, neisKind, neisPapers, neisState, readNeisFiles, readNeisRows } from './attendNeis';
+import { INeisFile, INeisStudent, matchNeis, neisDate, neisJoined, neisKind, neisPapers, neisPeriods, neisState, readNeisFiles, readNeisRows, reuseKeys } from './attendNeis';
 import { loadExcelJS } from './excelSplit';
 import { loadJSZip } from './zip';
 
@@ -133,7 +133,9 @@ it('합친 칸이 있는 모양에서 빈 사유는 정말 빈칸이다(앞줄 �
 
 it('구분까지 모두 빈 줄은 앞줄과 같은 줄이라 사유도 확실하다', () => {
   const r = readNeisRows([HEAD, ['2026.12.01(화)', '9', '봄가람', '질병결석', ALL, '독감'], ['2026.12.02(수)', '', '', '', '', ''], ['2026.12.09(수)', '', '', '질병조퇴', '5교시,종례,', '']], false)!;
-  expect(r.rows.map((x) => `${x.what} ${x.reason} ${!!x.guess}`)).toEqual(['결석 독감 false', '결석 독감 false', '조퇴 독감 true']);
+  expect(r.rows.map((x) => `${x.what} ${x.reason} ${(x.guess || []).join()}`)).toEqual(['결석 독감 ', '결석 독감 ', '조퇴 독감 사유']);
+  // 짐작한 줄 다음의 빈 줄도 짐작이다
+  expect(readNeisRows([HEAD, ['2026.12.01(화)', '9', '봄가람', '질병조퇴', '5교시,', '감기'], ['2026.12.02(수)', '', '', '질병결석', ALL, ''], ['2026.12.03(목)', '', '', '', '', '']], false)!.rows.map((x) => (x.guess || []).join())).toEqual(['', '사유', '사유']);
 });
 
 it('쪽이 바뀌어 머리글이 다시 나와도, 칸 차례가 달라도 읽는다', () => {
@@ -196,6 +198,51 @@ it('엑셀이 아니거나 표가 없으면 까닭을 알리고, 압축 파일 �
   expect(r.failed[0].why).toContain('출결 표를 찾지 못했습니다');
 });
 
+const F = (name: string, ...l: string[][]): INeisFile => ({ name, ...readNeisRows([HEAD, ...l], true)! });
+const line = (d: string, num: number, name: string, kind: string, times: string, reason: string): string[] => [`2026.12.${d}(수)`, String(num), name, kind, times, reason];
+it('나이스에서 고쳐 다시 받은 엑셀을 함께 넣으면 나중 것을 쓰고 달라진 것을 알린다', () => {
+  const a = F('a', line('02', 3, '노을찬', '질병조퇴', '5교시,6교시,종례,', '감기'));
+  const b = F('b', line('02', 3, '노을찬', '질병조퇴', '6교시,종례,', '독감'));
+  const m = matchNeis([a, b], students, CLS);
+  expect(said(neisPapers(m.days, true)[0].list)).toBe('노을찬 질병 12-02 6교시부터 조퇴(독감)');
+  expect(m.same).toBe(0);
+  expect(m.bad.join()).toContain('나중 엑셀대로');
+  // 조퇴를 결석으로 고친 것: 둘 다 들어가지 않는다
+  const c = F('c', line('02', 3, '노을찬', '질병결석', ALL, '독감'));
+  const n = matchNeis([a, c], students, CLS);
+  expect(n.days.map((d) => d.what)).toEqual(['결석']);
+  expect(n.bad.join()).toContain('넣지 않았습니다');
+  expect(matchNeis([c, a], students, CLS).days.map((d) => d.what)).toEqual(['조퇴']);
+});
+
+it('하루에 구분이 다른 결과 둘은 따로 들어간다', () => {
+  const m = matchNeis([F('a', line('02', 3, '노을찬', '질병결과', '2교시,', '보건실'), line('02', 3, '노을찬', '미인정결과', '5교시,', ''))], students, CLS);
+  expect(m.days.map((d) => `${d.code} ${d.periods.join()}`).sort()).toEqual(['미인정 5', '질병 2']);
+  expect(m.bad).toEqual([]);
+});
+
+it('이름이 같은 다른 번호의 학생(전출생)을 남은 학생에게 붙이지 않는다', () => {
+  const m = matchNeis([F('a', line('02', 3, '노을찬', '질병조퇴', '5교시,', '감기'), line('03', 21, '노을찬', '미인정결석', ALL, ''))], students, CLS);
+  expect(m.days).toHaveLength(1);
+  expect(m.bad.join()).toContain('이름이 같은 다른 번호의 학생');
+});
+
+it('이름이 빈 줄 다음의 빈 줄을 앞 학생에게 붙이지 않는다', () => {
+  const r = readNeisRows([HEAD, line('02', 3, '노을찬', '질병결석', ALL, '감기'), line('03', 4, '', '미인정결석', ALL, ''), ['2026.12.04(금)', '', '', '', '', '']], false)!;
+  expect(r.rows).toHaveLength(1);
+  expect(r.bad).toHaveLength(2);
+});
+
+it('기록에 있는 결석과 이어지는 결석을 알리고, 저장 때 같은 건은 그 기록번호를 쓴다', () => {
+  const [p] = neisPapers(matchNeis([F('a', line('02', 3, '노을찬', '질병결석', ALL, '독감'))], students, CLS).days, true);
+  const rec = { ...p.list[0], key: 'k', from: '2026-11-30', to: '2026-12-01', days: 2 };
+  expect(neisJoined(p, [rec])).toBe(rec);
+  expect(neisJoined(p, [{ ...rec, to: '2026-11-30' }])).toBeUndefined();
+  expect(reuseKeys([{ ...p.list[0], key: 'old' }], [{ ...p.list[0], key: 'new' }])[0].key).toBe('old');
+  expect(neisPeriods('1~3교시')).toEqual([1, 2, 3]);
+  expect(neisPeriods('조회,2,3교시,')).toEqual([2, 3]);
+});
+
 it('이미 기록에 있는 것과 기록과 다른 것을 가린다', () => {
   const days = matchNeis([{ name: 'a', ...readNeisRows([HEAD].concat(DAYS.map((l) => l.map(String))), false)! }], students, CLS).days;
   const [no, , , , ha, yo] = days;
@@ -221,7 +268,7 @@ it('조회만 늦은 지각과 종례만 빠진 조퇴가 신고서와 기록에
 
 it('교시 칸이 비면 교시를 골라야 하는 신고서로 알린다', () => {
   const days = matchNeis([{ name: 'a', ...readNeisRows([HEAD, ['2026.12.02(수)', '3', '노을찬', '질병조퇴', '', ''], ['2026.12.03(목)', '3', '노을찬', '질병결석', '', '']], true)! }], students, CLS).days;
-  expect(neisPapers(days, false).map((p) => p.noTime)).toEqual([true, false]);
+  expect(neisPapers(days, false).map((p) => p.noTime)).toEqual([[true], [false]]);
 });
 
 it('여러 학생 신고서를 한 파일에: 학생마다 새 쪽, 이름과 번호가 섞이지 않는다', async () => {
@@ -229,6 +276,9 @@ it('여러 학생 신고서를 한 파일에: 학생마다 새 쪽, 이름과 �
   const days = matchNeis([{ name: 'a', ...readNeisRows([HEAD].concat(DAYS.map((l) => l.map(String))), false)! }], students, CLS).days.filter((d) => d.code === '질병');
   const sets = neisPapers(days, true).map((p) => ({ list: p.list, info: { grade: 1, cls: 3, num: Number(p.list[0].id.slice(-2)), teacher: '봄가람', seal: { png: 'x', w: 10, h: 10 } } }));
   const xml = fillAttendXmls(form, sets);
+  // 한 반 모두(30벌)여도 표 번호가 겹치지 않는다
+  const big = (fillAttendXmls(form, Array.from({ length: 30 }, () => sets[0])).match(/<hp:tbl id="\d+"/g) || []).map(String);
+  expect(big.length).toBe(new Set(big).size);
   const doc = new DOMParser().parseFromString(xml, 'application/xml');
   expect(doc.getElementsByTagName('parsererror')).toHaveLength(0);
   expect((xml.match(/pageBreak="1"/g) || []).length).toBe(sets.length - 1);
