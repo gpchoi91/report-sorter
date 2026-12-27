@@ -218,6 +218,8 @@ const HELLO = /^\s*(?:안녕|감사|수고|고맙|고생|잘\s*부탁)|담임(?:
 const AGAINST = /학생|명단|아래|다음|반대|곤란|싫|힘들|어려|두기|두지|묶|나누/;
 interface ISentence {
   l: ICaToken[];
+  /** 몇째 줄 */
+  at: number;
   /** 담당자가 더 지운 말이 있다 */
   gone: boolean;
   /** 떼라거나 붙이라는 말이 남아 있다 */
@@ -226,10 +228,10 @@ interface ISentence {
 function sentencesOf(m: ICaMasked, off: { [at: string]: boolean }): ISentence[] {
   const out: ISentence[] = [];
   m.lines.forEach((line, i) => {
-    let now: ISentence = { l: [], gone: false, way: false };
+    let now: ISentence = { l: [], at: i, gone: false, way: false };
     const close = (): void => {
       if (now.l.some((t) => t.kind !== 'gap')) out.push(now);
-      now = { l: [], gone: false, way: false };
+      now = { l: [], at: i, gone: false, way: false };
     };
     line.forEach((t, j) => {
       now.l.push(t);
@@ -270,8 +272,11 @@ export function oddNow(m: ICaMasked, off: { [at: string]: boolean }): ICaMasked[
   /** 까닭만 적은 문장들. 뒤에 붙이거나 떼라는 문장이 오면 누구의 까닭인지 알 수 없을 수 있다 */
   let causes: ISentence[] = [];
   const names = (x: ISentence): string => x.l.reduce((l: number[], t) => (t.n && l.indexOf(t.n) < 0 ? l.concat(t.n) : l), []).sort().join();
-  all.forEach((x) => {
+  all.forEach((x, i) => {
     if (x.way) {
+      // 혼자 한 줄인 '분리', '같은 반'은 뒤의 이름들에 걸린 제목일 수 있어, 앞의 까닭만 적은 줄은 다시 보게 한다
+      const next = all[i + 1];
+      if (!some(x) && next && some(next) && !next.way && !next.l.some((t) => t.why) && next.at > x.at && causes.every((y) => y.at < x.at)) causes.forEach(mark);
       const run = some(x) ? causes.concat(x) : causes;
       if (causes.length && run.some((y) => names(y) !== names(run[0]))) run.forEach(mark);
       causes = [];
