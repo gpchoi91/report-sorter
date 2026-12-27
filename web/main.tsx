@@ -31,7 +31,7 @@ setCertReaders(() => import('./certReaders').then((m) => m.readers));
 setTtWorker(() => new Worker(new URL('./ttWorker.ts', import.meta.url), { type: 'module' }));
 
 // 시간표 짜기에서 클로드를 고른 분만 클로드에 묻는 도구를 받는다
-setClaude(() => import('./claude').then((m) => m.engine));
+setClaude(() => import('../src/webparts/reportSorter/services/claudeApi').then((m) => m.engine));
 
 /** 기능 하나만 여는 전용 Teams 앱(?app=chat = 「선생님께 채팅」 앱, teams/chat-app/manifest.json) */
 const ONLY = singleAppOf(window.location.search);

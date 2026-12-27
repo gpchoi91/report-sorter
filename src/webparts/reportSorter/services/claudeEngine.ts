@@ -1,6 +1,6 @@
 /**
- * 클로드에 직접 묻는 도구를 웹 앱이 알려 주는 자리(web/main.tsx → web/claude.ts).
- * 도구(공식 SDK)는 커서 클로드를 고른 분만 그때 받는다. 이 파일은 앱을 열 때 함께 받으므로 작게 둔다.
+ * 클로드에 직접 묻는 도구를 웹 앱이 알려 주는 자리(web/main.tsx → services/claudeApi.ts).
+ * 부르는 부분은 클로드를 고른 분만 그때 받는다. 이 파일은 앱을 열 때 함께 받으므로 작게 둔다.
  */
 export interface IClaudeModel {
   id: string;
@@ -31,7 +31,7 @@ export interface IClaudeEngine {
   models: (key: string) => Promise<IClaudeModel[]>;
   ask: (o: IClaudeAsk) => Promise<IClaudeAnswer>;
 }
-/** web/claude.ts가 던지는 오류: 화면 글은 ttClaude의 claudeError가 정한다 */
+/** claudeApi.ts가 던지는 오류: 화면 글은 ttClaude의 claudeError가 정한다 */
 export interface IClaudeFail {
   claude: true;
   status?: number;

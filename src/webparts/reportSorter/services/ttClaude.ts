@@ -107,12 +107,13 @@ export function claudeError(e: unknown): TtAiError {
     if (x.why === 'refusal') return 'refused';
     if (x.why === 'cut' || x.status === 413) return 'long';
     // 브라우저에서 바로 부르는 것을 막아 둔 조직(문서: 401이고 글이 'CORS requests are not allowed'로 시작)
-    if (x.status === 401) return /^CORS/i.test(m) ? 'blocked' : 'key';
+    if (x.status === 401 || x.type === 'authentication_error') return /^CORS/i.test(m) ? 'blocked' : 'key';
     if (x.status === 402 || x.type === 'billing_error' || x.code === 'enforced_spend_limit_reached') return 'credit';
     if (x.status === 400 && /credit balance/i.test(m)) return 'credit';
     if (x.status === 404 || (x.status === 400 && /data retention/i.test(m))) return 'model';
     if (x.status === 403) return 'denied';
-    if (x.status === 429 || (x.status && x.status >= 500)) return 'busy';
+    // 답이 오던 중의 오류는 상태 번호 없이 종류만 온다
+    if (x.status === 429 || (x.status && x.status >= 500) || /^(overloaded|rate_limit|api|timeout)_error$/.test(x.type || '')) return 'busy';
     return 'other';
   })();
   return new TtAiError(kind, hideKey([x.status, x.type, x.code, m].filter((v) => !!v).join(' ')), 'claude');
