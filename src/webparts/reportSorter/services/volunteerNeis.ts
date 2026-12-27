@@ -625,9 +625,10 @@ export function planNeis(rows: INeisRow[], vols: IVol[], cv: IClassVol, picks: I
     plan.cut.push({ vol: cutOf[i], row: r });
   });
   plan.fresh = rows.filter((_r, i) => !settled[i]);
-  // 전에 '같은 봉사'로 정한 기록(내용이나 시간이 다름)과도 날짜가 겹치고 비슷한 줄
+  // 전에 '같은 봉사'로 정한 기록(내용이나 시간이 다름)과도 날짜가 겹치고 비슷한 줄.
+  // 우리 반 활동은 방금 '같은 봉사'로 고르면 그 줄의 날짜와 시간으로 바뀌어, 남은 줄을 그대로 넣어야 합계가 맞는다
   plan.fresh.forEach((r) => {
-    const h = plan.hits.filter((x) => x.row.id === r.id && (!!x.ask || !sameAll(x.vol, x.s, x.row)) && alike(x.vol, r) && nearness(x.vol, { from: r.from, to: r.to, what: r.what }) >= 1)[0];
+    const h = plan.hits.filter((x) => x.row.id === r.id && (x.ask ? !x.vol.own : !sameAll(x.vol, x.s, x.row)) && alike(x.vol, r) && nearness(x.vol, { from: r.from, to: r.to, what: r.what }) >= 1)[0];
     if (h) plan.split.push({ vol: h.vol, row: r });
     const v = cutBy(r, (m) => !m.x && sameWhen(m, r));
     if (v) plan.perhaps.push({ vol: v, row: r });

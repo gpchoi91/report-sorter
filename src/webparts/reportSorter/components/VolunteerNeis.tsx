@@ -372,7 +372,7 @@ export function VolunteerNeis(p: IProps): React.ReactElement {
               <h4 className={styles.volStep}>새로 넣을 활동</h4>
               {plan.split.length > 0 && (
                 <p className={styles.volNote}>
-                  <b>한 활동을 나이스에 나눠 적은 것이면 아래 표에서 체크를 꺼 주세요.</b> 위에서 ‘같은 봉사’로 고른 기록과 날짜가 겹치고 비슷한 줄입니다. 그대로 넣으면 시간이 더 많아질 수 있습니다:{' '}
+                  <b>한 활동을 나이스에 나눠 적은 것이면 아래 표에서 체크를 꺼 주세요.</b> 위에서 ‘같은 봉사’로 고른 기록과 날짜가 겹치고 비슷한 줄입니다. 그대로 넣으면 시간이 더 많아질 수 있습니다. 체크를 끈 뒤 그 활동에 ‘나이스에서 고쳐 주세요’가 나와도, 나눠 적은 시간을 더해 앱과 같으면 나이스는 고치지 마세요:{' '}
                   {plan.split.map((x) => `${numOf(x.row.id)}번 ${x.row.name}(${spanText(x.row, v.year)} ${x.row.what} ${x.row.h}시간)`).join(', ')}
                 </p>
               )}

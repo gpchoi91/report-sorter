@@ -952,4 +952,13 @@ describe('7회차 점검에서 고친 것', () => {
     const m = mergeDup(less, dupPairs([S], less, roster)[0], '담일', NOW);
     expect(classView(S, '1-4', roster, m.put)).toMatchObject({ state: 'done', changed: [] });
   });
+
+  it('우리 반 활동을 나이스에 학기별 두 줄로 적었으면, 같은 봉사로 고르고 둘 다 넣어야 합계가 맞으니 체크를 끄라고 하지 않는다', () => {
+    const O = vol({ id: 'o1', own: '1-4', name: '급식 도우미', what: '급식 도우미', from: '2026-03-02', to: '2026-12-18', hours: 20, students: [who(1)] });
+    const lines = [row(1, '2026.03.02.', '2026.07.17.', '급식 도우미', 10), row(1, '2026.08.17.', '2026.12.18.', '급식 도우미', 10)];
+    const cv = empty({ acts: [O] });
+    const picks = { [plan(cv, lines).asks[0].key]: 'same' as NeisPick };
+    expect(plan(cv, lines, [], picks).split).toEqual([]);
+    expect(sum('10401', [], put(cv, lines, [], picks))).toBe(20);
+  });
 });
