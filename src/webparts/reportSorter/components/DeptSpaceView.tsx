@@ -158,7 +158,7 @@ export function DeptSpaceView(props: IProps): React.ReactElement {
   React.useEffect(load, [load]);
 
   const opens = deptOpens(data.settings, dept.id);
-  /** 이 화면을 연 뒤 다른 관리자가 이 부서에 연 기능을 바꿨으면 알리고 참(옛 화면에서 빼거나 넣은 것이 말없이 안 먹지 않게) */
+  /** 이 화면을 연 뒤 다른 관리자가 이 부서에 연 기능을 바꿨는가(옛 화면에서 빼거나 넣은 것이 말없이 안 먹지 않게) */
   const opensStale = async (): Promise<boolean> => {
     if (!props.admin) return false;
     const differs = async (): Promise<boolean> => {
@@ -168,9 +168,7 @@ export function DeptSpaceView(props: IProps): React.ReactElement {
     if (!(await differs())) return false;
     // 막 저장한 뒤에는 잠깐 옛 값이 읽힐 수 있어 한 번 더 본다
     await wait(1500);
-    if (!(await differs())) return false;
-    if (alive.current) setMsg({ ok: false, text: '다른 관리자가 그사이 이 부서에 연 기능을 바꿨습니다. 앱을 새로 고친 뒤 다시 정해 주세요.' });
-    return true;
+    return differs();
   };
 
   const go = async (p: Page): Promise<void> => {
@@ -179,7 +177,6 @@ export function DeptSpaceView(props: IProps): React.ReactElement {
     clearDirty();
     setMsg(undefined);
     setPage(p);
-    if (p === 'manage') opensStale().catch(() => undefined);
     if (p === 'notice') {
       // 공지를 본 때(처음 화면 '새 공지' 표시를 지움)
       const seen = { ...(userGet('deptSeen') || {}) };
@@ -245,12 +242,16 @@ export function DeptSpaceView(props: IProps): React.ReactElement {
    * 담당자용 기능을 이 부서 선생님께 열거나 닫는다(학교 관리자만). 부서 파일은 부서 관리자도 고칠 수 있어
    * 여는 것은 학교 설정에 따로 적는다
    */
-  const saveOpens = async (next: string[]): Promise<boolean> => {
+  const saveOpens = async (next: string[], mine: boolean): Promise<boolean> => {
     if (!props.admin) return false;
     setBusy(true);
     setMsg(undefined);
     try {
-      if (await opensStale()) return false;
+      if (await opensStale()) {
+        // 내가 담당자용 기능을 건드리지 않았으면 그대로 두고 나머지(소개 글 등)만 저장한다
+        if (mine && alive.current) setMsg({ ok: false, text: '다른 관리자가 그사이 이 부서에 연 기능을 바꿨습니다. 앱을 새로 고친 뒤 다시 정해 주세요.' });
+        return !mine;
+      }
       if (JSON.stringify(next) === JSON.stringify(opens)) return true;
       const sp = data.settings.deptSpaces || {};
       const r = await saveSettingsAs(graph, data, { ...data.settings, deptSpaces: { ...sp, [dept.id]: { ...(sp[dept.id] || {}), opens: next } } }, `deptOpens.${dept.id}`, myName);
@@ -661,7 +662,8 @@ function ManagePage(p: {
   admin: boolean;
   busy: boolean;
   save: Saver;
-  saveOpens: (next: string[]) => Promise<boolean>;
+  /** mine = 담당자용 기능의 체크를 이 화면에서 바꿨는가 */
+  saveOpens: (next: string[], mine: boolean) => Promise<boolean>;
   onDirty: (d: boolean) => void;
 }): React.ReactElement {
   const { doc, dept } = p;
@@ -716,9 +718,10 @@ function ManagePage(p: {
     if (p.admin) {
       // 지금 닫아 둔 기능('관리자만')을 열어 둔 것은 체크를 빼지 않았으면 그대로 둔다
       const next = DEPT_OPENABLE.filter((k) => links.indexOf(k) >= 0 && (p.opens.indexOf(k) >= 0 || p.features.some((f) => f.key === k && opensHere(f))));
-      const touched = DEPT_OPENABLE.some((k) => (links.indexOf(k) >= 0) !== (nowLinks.indexOf(k) >= 0)) || JSON.stringify(next) !== JSON.stringify(p.opens);
-      if (touched && !(await p.saveOpens(next))) return;
-      opened = JSON.stringify(next) !== JSON.stringify(p.opens);
+      const mine = DEPT_OPENABLE.some((k) => (links.indexOf(k) >= 0) !== (nowLinks.indexOf(k) >= 0));
+      const differ = JSON.stringify(next) !== JSON.stringify(p.opens);
+      if ((mine || differ) && !(await p.saveOpens(next, mine))) return;
+      opened = mine && differ;
     }
     const ok = await p.save(
       (d) => {

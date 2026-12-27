@@ -883,6 +883,9 @@ describe('3회차: 권한 명단 지키기 더하기', () => {
     expect((await open(g, 't@x')).data.settings.deptSpaces!.d1.opens).toEqual(['ttMake']);
     g.failVersions = true;
     expect(await C.mod.deptOpensNow(asGraph(g), LOC, 'd1')).toBeUndefined();
+    // 명단을 못 믿는 채로 앱을 열면 화면과 같은 기준(이 기기에서 확인한 보호값)으로 본다
+    const X = await open(g, 'c@x');
+    expect(await X.mod.deptOpensNow(asGraph(g), LOC, 'd1')).toEqual(X.data.settings.deptSpaces!.d1.opens);
   });
   it('보호를 시작하지 않은 예전 명단은 관리자가 \'지금 값으로 보호 시작\'을 누를 수 있다(R2F-6)', async () => {
     const g = new FakeDrive();

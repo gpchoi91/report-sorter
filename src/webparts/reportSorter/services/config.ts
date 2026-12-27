@@ -481,7 +481,8 @@ const myMails = (me: Pick<IAppData['me'], 'mail' | 'userPrincipalName'>): string
 export async function deptOpensNow(graph: Graph, loc: IStoreLocation, id: string): Promise<string[] | undefined> {
   try {
     const raw = (await readJson<IAppSettings>(graph, loc, SETTINGS_FILE)) || {};
-    if (roleState.read.kind !== 'record') return deptOpens(raw, id);
+    // 명단을 믿지 못하는 동안(보호 시작 전·읽기 실패)에는 화면과 같은 기준으로 본다(새로 고쳐도 늘 다르다고 막히지 않게)
+    if (roleState.read.kind !== 'record') return deptOpens(withTrustedRoles(raw), id);
     const r = await readRoleRecord(graph, loc, { mails: mailsOf(roleOrigin) });
     return r.kind === 'record' ? deptOpens(applyGuard(raw, r.rec.guard), id) : undefined;
   } catch {

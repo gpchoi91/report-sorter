@@ -171,15 +171,20 @@ describe('부서의 자주 쓰는 기능과 담당자용 기능', () => {
     elsewhere = ['ttMake'];
     await show('admin@x', base(), true);
     await click(/가상기획부 관리/);
-    await act(async () => new Promise<void>((resolve) => setTimeout(resolve, 1700)));
-    await rest();
-    expect(text()).toContain('다른 관리자가 그사이');
     await toggle('시간표 짜기');
     await click(SAVE);
     await act(async () => new Promise<void>((resolve) => setTimeout(resolve, 1700)));
     await rest();
     expect([saved.length, writes]).toEqual([0, 0]);
     expect(text()).toContain('앱을 새로 고친 뒤');
+    // 담당자용 기능을 건드리지 않고 다른 것만 바꾸면 막지 않는다
+    await toggle('시간표 짜기');
+    await toggle('수업·분반 조회');
+    await click(SAVE);
+    await act(async () => new Promise<void>((resolve) => setTimeout(resolve, 1700)));
+    await rest();
+    expect([saved.length, writes]).toEqual([0, 1]);
+    expect(text()).toContain('저장했습니다');
   });
   it('여는 것은 저장되고 부서 파일만 못 쓰면 그렇게 알린다', async () => {
     await show('admin@x', base(), true);
