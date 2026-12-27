@@ -215,7 +215,7 @@ export function maskForAi(input: string, d: ICaDraft): ICaMasked {
 const WAY = /떼|떨어|분리|분반|갈라|붙|합반|따로|같은|다른|함께|한\s?반|묶|반이|반에|반으로|옆\s?반|나누|나눠|피해|피하|피했|만나|섞|금지|불가|제외|빼|옮|바꿔|바꾸|말고|말아|마세|못\s|안(?!\s*좋)(?:\s|돼|되|됩)/;
 /** 인사와 자기소개는 빼도 뜻이 바뀌지 않는다 */
 const HELLO = /^\s*(?:안녕|감사|수고|고맙|고생|잘\s*부탁)|담임(?:교사)?(?:\s*[가-힣]{2,4})?\s*(?:입니다|이에요|예요|임)/;
-const AGAINST = /반대|곤란|싫|안\s*[되돼]|떼|같은|붙|다른|떨어/;
+const AGAINST = /학생|명단|아래|다음|반대|곤란|싫|힘들|어려|두기|두지|묶|나누/;
 interface ISentence {
   l: ICaToken[];
   /** 담당자가 더 지운 말이 있다 */
@@ -245,8 +245,14 @@ function sentencesOf(m: ICaMasked, off: { [at: string]: boolean }): ISentence[] 
 function splitByCause(l: ICaToken[]): boolean {
   const seen: { [n: number]: boolean } = {};
   let cause = false;
-  return l.some((t) => {
-    if (t.why) cause = Object.keys(seen).length > 0;
+  /** '갑, 을이 병을 …해서': 임자말 앞의 학생이 둘 넘고 그 뒤에 다른 학생이 있으면 까닭이 누구의 일인지 모른다 */
+  let subject = 0;
+  return l.some((t, i) => {
+    const count = Object.keys(seen).length;
+    if (t.why) {
+      if (subject > 1 && count > subject) return true;
+      cause = count > 0;
+    } else if (t.kind === 'ok' && i > 0 && !!l[i - 1].n && /(?:은|는|이|가)$/.test(t.t)) subject = subject || count;
     else if (t.kind === 'ok' && WAY.test(` ${t.t} `)) cause = false;
     if (!t.n) return false;
     const other = cause && !seen[t.n];
@@ -261,17 +267,23 @@ export function oddNow(m: ICaMasked, off: { [at: string]: boolean }): ICaMasked[
   const mark = (x: ISentence): void => x.l.forEach((t) => t.n && (odd[t.n] = true));
   const some = (x: ISentence): boolean => x.l.some((t) => !!t.n);
   let alone = false;
-  all.forEach((x, i) => {
+  /** 까닭만 적은 문장들. 뒤에 붙이거나 떼라는 문장이 오면 누구의 까닭인지 알 수 없을 수 있다 */
+  let causes: ISentence[] = [];
+  const names = (x: ISentence): string => x.l.reduce((l: number[], t) => (t.n && l.indexOf(t.n) < 0 ? l.concat(t.n) : l), []).sort().join();
+  all.forEach((x) => {
+    if (x.way) {
+      const run = some(x) ? causes.concat(x) : causes;
+      if (causes.length && run.some((y) => names(y) !== names(run[0]))) run.forEach(mark);
+      causes = [];
+    }
     if (!some(x)) {
       // 제목이나 뒷말('… 학생들은 곤란합니다')에서 뺀 말은 모든 학생에게 걸릴 수 있다
       const t = x.l.map((y) => y.t).join('');
-      if (x.gone || (x.l.some((y) => y.kind === 'cut') && !(HELLO.test(t) && !AGAINST.test(t)))) alone = true;
+      if (x.gone || (x.l.some((y) => y.kind === 'cut') && !(HELLO.test(t) && !AGAINST.test(t) && !WAY.test(` ${t} `)))) alone = true;
       return;
     }
     if (x.gone || splitByCause(x.l) || x.l.some((t) => t.kind === 'cut' && !t.why)) mark(x);
-    // 까닭만 적은 문장 뒤에 다른 학생을 붙이거나 떼라는 문장이 오면 두 문장이 한 일로 읽힐 수 있다
-    const next = all[i + 1];
-    if (next && !x.way && next.way && x.l.some((t) => t.why) && next.l.some((t) => !!t.n && !x.l.some((y) => y.n === t.n))) [x, next].forEach(mark);
+    if (!x.way && x.l.some((t) => t.why)) causes.push(x);
   });
   if (alone) m.who.forEach((w) => (odd[w.n] = true));
   // 이름만 적은 문장은 다른 문장의 말을 따르므로, 어디든 다시 볼 것이 있으면 함께 본다

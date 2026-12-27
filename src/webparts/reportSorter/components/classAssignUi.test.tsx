@@ -511,15 +511,20 @@ describe('자동으로 나누기, 고치기, 저장, 엑셀', () => {
     await wait(1700);
     expect(mockBox.file!.saved.length).toBe(20);
   });
-  it('저장하지 못한 채 두 번 나가도 앞의 것이 남는다', async () => {
+  it('저장하지 못한 채 여러 번 나가도 앞의 것이 남는다', async () => {
     mockBox.file = file(demoDraft(80));
+    // 앞 시험이 남긴 것은 버리고 시작한다
+    await show(pupils());
+    if (buttons('버리기').length) await press('버리기');
+    act(() => root.unmount());
+    document.body.innerHTML = '';
     const range = (): unknown => mockBox.file!.now.range.g;
     const was = JSON.stringify(range());
-    for (const side of ['일반반', '과중반']) {
+    for (const [side, to] of [['일반반', 7], ['과중반', 11], ['과중반', 12]] as [string, number][]) {
       setDown(false);
       await show(pupils());
       setDown(true);
-      await pick(`${side} 새 반 끝 반`, side === '일반반' ? 7 : 11);
+      await pick(`${side} 새 반 끝 반`, to);
       act(() => root.unmount());
       document.body.innerHTML = '';
       await wait(100);
@@ -530,7 +535,7 @@ describe('자동으로 나누기, 고치기, 저장, 엑셀', () => {
     if (buttons('저장하지 않고 계속').length) await press('저장하지 않고 계속');
     await wait(1700);
     expect(JSON.stringify(range())).toBe(was);
-    expect(mockBox.file!.now.range.s!.to).toBe(11);
-    expect(mockBox.file!.saved.map((x) => [x.name, x.draft.range.g!.to])).toEqual([['지난번에 저장하지 못한 것', 7]]);
+    expect(mockBox.file!.now.range.s!.to).toBe(12);
+    expect(mockBox.file!.saved.map((x) => [x.name, x.draft.range.g!.to, x.draft.range.s!.to])).toEqual([['지난번에 저장하지 못한 것', 8, 11], ['지난번에 저장하지 못한 것', 7, 10]]);
   });
 });

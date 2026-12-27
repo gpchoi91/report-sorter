@@ -168,9 +168,12 @@ export default function ClassAssignView(props: { data: IAppData; graph: Graph; c
         .then(() => {
           if (!dirty.current || wiped || !now.current) return;
           // 아직 고르지 않은 앞의 것은 저장한 반 배정 하나로 남겨 둔다
-          const was = left && !taken.current && !isEmpty(left.file.now) && !same(left.file.now, now.current.now) ? left.file.now : undefined;
           const f = now.current;
-          left = { file: was ? { ...f, saved: [{ id: `s${Date.now().toString(36)}`, name: '지난번에 저장하지 못한 것', at: new Date().toISOString(), draft: was }].concat(f.saved) } : f, base: base.current };
+          const was = left && !taken.current ? left : undefined;
+          const before = was && !isEmpty(was.file.now) && !same(was.file.now, f.now) ? [{ id: `s${Date.now().toString(36)}`, name: '지난번에 저장하지 못한 것', at: new Date().toISOString(), draft: was.file.now } as ICaSaved] : [];
+          const has = (l: ICaSaved[] | undefined, id: string): boolean => !!l && l.some((s) => s.id === id);
+          const more = was ? was.file.saved.filter((s) => !has(was.base && was.base.saved, s.id) && !has(f.saved, s.id)) : [];
+          left = { file: { ...f, saved: before.concat(more, f.saved) }, base: base.current };
         })
         .finally(() => {
           if (flushing === mine) flushing = undefined;

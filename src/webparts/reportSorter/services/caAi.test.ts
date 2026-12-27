@@ -125,6 +125,12 @@ describe('AI에 보내기 전에 가리기', () => {
     expect(sent('1. 류미르, 류푸름 떼어 주세요')).toBe('학생1, 학생2 떼어 주세요');
     for (const t of ['친구들에게 피해 주는 학생 류미르는 류푸름이랑 떼어 주세요', '류미르가 류푸름에게 피해 주고 있어요. 떼어 주세요.', '류미르는 피해 주장 학생', '류푸름에게 피해 주시면']) expect([t, sent(t)]).toEqual([t, expect.not.stringContaining('피해')]);
   });
+  it('인사말에 이어 적은 제목, 까닭만 이어진 문장, 임자말이 여럿인 까닭도 다시 보게 한다', () => {
+    const odd = (t: string): string => Object.keys(maskForAi(t, draft()).odd).join();
+    for (const t of ['안녕하세요 3반 담임입니다 함께 두기 어려운 학생들 명단입니다', '안녕하세요 3반 담임입니다 함께 두지 않았으면 하는 학생들입니다', '안녕하세요, 3반 담임입니다, 한반에 두기 어려운 학생들입니다']) expect([t, odd(`${t}\n류미르, 류푸름`)]).toEqual([t, '1,2']);
+    for (const t of ['류미르는 류푸름이랑 같이 있으면 편안해해요. 권솔길이랑 같이 있으면 힘들어해요. 떼어 주세요.', '류미르, 류푸름이 권솔길을 괴롭혀서 떼어 주세요', '류미르랑 류푸름은 권솔길이 괴롭혀서 같은 반으로 해 주세요']) expect([t, odd(t)]).toEqual([t, '1,2,3']);
+    for (const t of ['류미르, 류푸름, 권솔길은 친해서 같은 반으로 해 주세요', '류미르는 류푸름, 권솔길이랑 자주 싸워서 떼어 주세요']) expect([t, odd(t)]).toEqual([t, '']);
+  });
   it('명단에 있는 이름이 보통 낱말과 같아도 나가지 않는다', () => {
     const d = putStudents(draft(), [{ name: '유모두', id: '10888', sc: {} }], [], undefined, true);
     expect(sent('모두 솔길이 떼어 주세요', d)).not.toContain('모두');

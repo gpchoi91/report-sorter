@@ -123,6 +123,15 @@ describe('성적 엑셀 읽기', () => {
     expect(readCaSheets([sheet([J, [11, 1, '가온별', 90], [13, 1, '나온별', 80], [110, 2, '다온별', 70]])], 1).rows.map((x) => x.id)).toEqual(['10101', '10301', '11002']);
     expect(readCaSheets([sheet([J, [1, 1, '가온별', 90], [10, 1, '나온별', 80], [11, 2, '다온별', 70]])], 1).rows.map((x) => x.id)).toEqual(['10101', '11001', '11102']);
   });
+  it('띄엄띄엄 있는 선택 과목은 남기고, 학반 11은 제목에 11반이 있으면 11반이다', () => {
+    const nm = (i: number): string => '가나다라마바사아자차카타'.charAt(i) + '온별';
+    const pickOne = readCaSheets([sheet([['학번', '이름', '국어', '과정', '물리학', '화학'], ...Array.from({ length: 8 }, (_, i) => [20101 + i, nm(i), 90 - i, 'A', ...(i % 2 ? [80 + i, ''] : ['', 70 + i])])])], 2);
+    expect(pickOne.cols.concat().sort()).toEqual(['국어', '물리학', '화학']);
+    const J = ['학반', '번호', '이름', '점수'];
+    expect(readCaSheets([sheet([['1학년 11반 성적'], J, [11, 1, '가온별', 90]])], 1).rows.map((x) => x.id)).toEqual(['11101']);
+    const two = readCaSheets([sheet([J, [11, 1, '가온별', 90], [12, 1, '나온별', 90]])], 1);
+    expect([two.rows.map((x) => x.id), two.notes.join()]).toEqual([['10101', '10201'], expect.stringContaining('1학년 3반으로')]);
+  });
   it('옆에 붙은 반별 평균 표, 구학번과 학번이 함께 있는 표, 반과 번호가 한 칸인 표', () => {
     const a = readCaSheets([sheet([['번호', '이름', '총점', '', '반', '평균'], [1, '가온별', 90, '', 1, 71], [2, '나래별', 80, '', 2, 72]], '1반')], 1);
     expect([a.rows.map((x) => x.id), a.cols]).toEqual([['10101', '10102'], ['총점']]);

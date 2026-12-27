@@ -61,6 +61,8 @@ interface IHead {
   /** 이 표가 몇 학년 몇 반인지(제목이나 시트 이름에서, 모르면 0) */
   g: number;
   titled: number;
+  /** 머리글 줄의 글: 열 → 글 */
+  top: { [c: number]: string };
   /** 반 칸이 '학반'이고 값이 모두 '13'(1학년 3반)처럼 학년과 반을 붙여 적은 것 */
   both?: boolean;
   /** 반 칸의 머리글이 '학반'이나 '학년반' */
@@ -118,7 +120,7 @@ function headsOf(a: ITtRow, more: ITtRow[] = [], above?: ITtRow): IHead[] {
   };
   return real.map((all): IHead => {
     const l = trim(all);
-    const h = { name: -1, id: -1, exam: -1, grade: -1, cls: -1, num: -1, pair: -1, rest: [], start: l[0], g: 0, titled: 0 } as IHead;
+    const h = { name: -1, id: -1, exam: -1, grade: -1, cls: -1, num: -1, pair: -1, rest: [], top, start: l[0], g: 0, titled: 0 } as IHead;
     KEYS.forEach(([k]) => {
       const same = l.filter((c) => kindOf(c) === k);
       const hit = same.concat().sort((x, y) => Number(OLD.test(tight(top[x]))) - Number(OLD.test(tight(top[y]))) || x - y)[0];
@@ -211,6 +213,8 @@ export function readCaSheets(input: ITtSheet[], grade: number): ICaRead {
   let wrongGrade = 0;
   /** 학년을 제목이나 시트 이름에서 읽어 넣지 않은 학생 */
   let byTitle = 0;
+  /** '학반' 칸의 두 자리 수를 학년과 반으로 읽었다 */
+  let joined = false;
   let twice = 0;
   /** 요약 줄로 보고 넣지 않았지만 이름일 수도 있는 글 */
   const maybe: string[] = [];
@@ -327,8 +331,14 @@ export function readCaSheets(input: ITtSheet[], grade: number): ICaRead {
     const aside = (h: IHead, l: ITtRow[]): void => {
       const full = (c: number): number => l.filter((r) => !!cellAt(r, c)).length / (l.length || 1);
       const at = h.rest.map((x) => x.c);
-      const used = at.concat([h.name, h.id, h.exam, h.grade, h.cls, h.num, h.pair]);
-      const cut = h.rest.filter((x, k) => k > 0 && used.indexOf(x.c - 1) < 0 && l.length > 3 && at.slice(0, k).some((c) => full(c) >= 0.8) && at.slice(k).every((c) => full(c) <= 0.5))[0];
+      /** 머리글도 값도 없는 열 */
+      const blank = (c: number): boolean => !(c in h.top) && l.every((r) => !cellAt(r, c));
+      /** 옆 표는 첫 줄부터 이어서 적혀 있다(선택 과목은 띄엄띄엄 있다) */
+      const short = (c: number): boolean => {
+        const n = l.filter((r) => !!cellAt(r, c)).length;
+        return n > 0 && n <= l.length / 2 && l.slice(0, n).every((r) => !!cellAt(r, c));
+      };
+      const cut = l.length > 3 ? h.rest.filter((x, k) => k > 0 && blank(x.c - 1) && at.slice(0, k).some((c) => full(c) >= 0.8) && at.slice(k).every(short))[0] : undefined;
       if (!cut) return;
       const out = h.rest.filter((x) => x.c >= cut.c);
       h.rest = h.rest.filter((x) => x.c < cut.c);
@@ -338,7 +348,6 @@ export function readCaSheets(input: ITtSheet[], grade: number): ICaRead {
       hs.forEach((h, k) => {
         const mine = under(h, i);
         aside(h, mine);
-        h.both = !!grade && h.joint && mine.length > 0 && mine.every((r) => new RegExp(`^${grade}(?:[1-9]|[12]\\d)$`).test(tight(cellAt(r, h.cls))));
         const to = hs[k + 1] ? hs[k + 1].start : Infinity;
         const first = firstNum(h, i);
         const prev = k > 0 ? hs[k - 1] : was[0];
@@ -346,6 +355,10 @@ export function readCaSheets(input: ITtSheet[], grade: number): ICaRead {
         const over = titleIn(h, k === 0, to);
         const g = over.g || (base ? base.g : 0);
         const n = over.n || (base ? base.n : 0);
+        // '학반' 칸의 13은 1학년 3반. 제목에 11반이라고 적혀 있으면 11반이다
+        const said = mine.map((r) => tight(cellAt(r, h.cls)).replace(/\.0+$/, ''));
+        h.both = !!grade && h.joint && said.length > 0 && said.every((t) => new RegExp(`^${grade}(?:[1-9]|[12]\\d)$`).test(t) && Number(t) !== n);
+        if (h.both) joined = said.every((t) => t.length === 2) || joined;
         Object.assign(h, n || !goes ? { g, titled: n } : { g: g || prev.g, titled: prev.titled });
       });
       titles = [];
@@ -460,6 +473,7 @@ export function readCaSheets(input: ITtSheet[], grade: number): ICaRead {
   if (clash) notes.push(`같은 학생의 점수가 두 번 다르게 적힌 곳이 ${clash}칸 있어 먼저 적힌 것을 썼습니다.`);
   if (odd) notes.push(`'결시'처럼 숫자가 아닌 점수 ${odd}칸은 비워 두었습니다.`);
   if (wrongGrade) notes.push(`지금 ${grade}학년이 아닌 학생 ${wrongGrade}명은 넣지 않았습니다.${byTitle ? ' 엑셀의 제목이나 시트 이름에 적힌 학년을 보았습니다. 지금 학년이 맞으면 제목의 학년을 지우고 다시 넣어 주세요.' : ''}`);
+  if (joined) notes.push(`'학반' 칸의 ${grade}3을 ${grade}학년 3반으로 읽었습니다.`);
   if (twice) notes.push(`두 번 이상 적힌 학생은 한 번만 넣었습니다(${twice}줄).`);
   if (rows.length && !cols.length) notes.push('점수 칸을 찾지 못해 학생만 넣었습니다.');
   // 학번이 있는 파일에 함께 든 담임 명단처럼 학번도 점수도 없는 줄은 학생이 아니다
