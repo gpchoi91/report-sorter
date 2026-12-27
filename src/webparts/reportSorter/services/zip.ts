@@ -8,6 +8,8 @@ export interface IInputFile {
   data: ArrayBuffer;
   /** 어느 zip에서 나왔는지 */
   fromZip?: string;
+  /** zip에 적힌 그 파일의 고친 시각(차례를 견줄 때만 쓴다) */
+  at?: number;
 }
 
 /**
@@ -82,6 +84,9 @@ function declaredSize(entry: unknown): number {
   return n && isFinite(n) && n > 0 ? n : 0;
 }
 
+/** zip은 시각을 시간대 없이 적는데 JSZip이 UTC로 읽는다: 이 컴퓨터 시각으로 되돌린다 */
+const localTime = (d: Date): number => new Date(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds()).getTime();
+
 /**
  * zip을 풀어 파일 목록으로 만든다(zip 안의 zip도 몇 단계까지 푼다). 윈도 경로(\\)는 /로 바꾼다.
  * 파일 수·풀린 크기가 한도를 넘으면 ZipLimitError(풀기 전에 zip이 적어 둔 크기로 먼저 막고, 실제로 푼 크기로 한 번 더 막는다)
@@ -116,7 +121,7 @@ export async function expandZip(zipName: string, data: ArrayBuffer, depth: numbe
       continue;
     }
     spend(budget, zipName, 1, buf.byteLength);
-    out.push({ path, name: baseName(path), data: buf, fromZip: zipName });
+    out.push({ path, name: baseName(path), data: buf, fromZip: zipName, ...(entry.date ? { at: localTime(entry.date) } : {}) });
   }
   return out;
 }

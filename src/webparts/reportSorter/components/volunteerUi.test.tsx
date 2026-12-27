@@ -22,6 +22,8 @@ import { VolunteerBox, staleVols } from './VolunteerBox';
 import { MyClassVolunteer } from './MyClassVolunteer';
 import { setAppEnv } from '../services/env';
 import { saveSeal } from '../services/sealStore';
+import { loadExcelJS } from '../services/excelSplit';
+import { NeisSample, neisSheet } from '../services/volunteerNeis.testkit';
 import type { IMyClassCtx } from './MyClassView';
 
 const g0 = globalThis as unknown as { TextEncoder?: unknown; TextDecoder?: unknown; IS_REACT_ACT_ENVIRONMENT?: boolean };
@@ -672,6 +674,353 @@ describe('우리 반 › 봉사활동', () => {
     await until(() => g.chats.length === 1, '보냄');
     expect(g.chats[0].to).toBe('me@school.kr');
     expect(g.chats[0].html).toContain('&lt;다릅니다&gt;');
+  });
+});
+
+describe('우리 반 활동 추가 › 나이스에서 받은 엑셀', () => {
+  const OWN = CLS('1-1');
+  const xlsx = async (rows: NeisSample[], o: Parameters<typeof neisSheet>[1] = {}): Promise<File> => {
+    const wb = new (await loadExcelJS()).Workbook();
+    const ws = wb.addWorksheet('sheet1');
+    neisSheet(rows, { cls: '1-1', year: Y, from: `${Y}.03.01.`, to: `${Y + 1}.02.28.`, ...o }).forEach((r, i) => r.forEach((c, k) => c && (ws.getCell(i + 1, k + 1).value = /^\d+$/.test(c) ? Number(c) : c)));
+    const data = (await wb.xlsx.writeBuffer()) as unknown as ArrayBuffer;
+    return { name: '봉사활동.xlsx', lastModified: 1, arrayBuffer: async () => data } as unknown as File;
+  };
+  const put = async (f: File): Promise<void> => {
+    const input = all('input[type=file]')[0] as HTMLInputElement;
+    Object.defineProperty(input, 'files', { value: [f], configurable: true });
+    await act(async () => {
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await until(() => text().indexOf('엑셀에서 읽은 봉사활동') >= 0 || text().indexOf('것입니다.') >= 0, '엑셀 읽기');
+  };
+  const open = async (g: FakeGraph): Promise<void> => {
+    await show(<MyClassVolunteer ctx={ctxOf(g)} />);
+    await until(() => text().indexOf('우리 반 활동 추가') >= 0, '봉사활동');
+    await click('우리 반 활동 추가');
+    await click('나이스에서 받은 엑셀이 있어요');
+  };
+  const ROWS: NeisSample[] = [
+    [1, '한가온', `${Y}.09.08.(화)`, '', '', '헌혈', '(학교)새솔혈액원', 4],
+    [2, '한나래', `${Y}.09.08.(화)`, '', '', '헌혈', '(학교)새솔혈액원', 4],
+    [3, '한다솜', `${Y}.05.02.`, `${Y}.05.03.`, '', '교내 환경 보호', '(학교)새솔고등학교', 4]
+  ];
+
+  it('넣기 → 확인 → 저장: 활동으로 묶이고 나이스에 넣음으로, 채팅은 가지 않는다. 다시 넣으면 새로 넣을 것이 없다', async () => {
+    const g = new FakeGraph();
+    await open(g);
+    expect(text()).toContain('나이스 › 학급담임 › 학생생활 › 창의적체험활동 › 봉사활동실적관리 › 출력');
+    // 엑셀 화면에서는 직접 적는 칸이 보이지 않는다
+    expect(all('button').some((b) => /저장/.test(b.textContent || '') && !b.closest('[hidden]'))).toBe(false);
+    await put(await xlsx(ROWS));
+    expect(text()).toContain('1번 한가온, 2번 한나래');
+    await click('활동 2개 넣기');
+    await until(() => text().indexOf('활동 2개를 넣었습니다') >= 0, '저장');
+    expect(text()).toContain('나이스 엑셀로 확인');
+    const f = g.json(OWN);
+    expect(f.acts.map((a: IVol) => [a.name, a.students.length])).toEqual([['교내 환경 보호', 1], ['헌혈', 2]]);
+    expect(g.chats).toEqual([]);
+    await until(() => Object.keys(g.files).some((p) => /봉사활동 기록\.xlsx$/.test(p)), '반 엑셀');
+    await click('우리 반 활동 추가');
+    await click('나이스에서 받은 엑셀이 있어요');
+    await put(await xlsx(ROWS));
+    expect(text()).toContain('새로 넣을 것이 없습니다');
+    expect(btn('저장하기').disabled).toBe(true);
+  });
+
+  it('담당 선생님이 올린 같은 날짜 봉사가 있으면 나란히 보여 주고, 고를 때까지 저장할 수 없다', async () => {
+    const g = new FakeGraph();
+    g.seed(SCHOOL, { vols: [vol({ fixedAt: 'x', what: '꽃밭 가꾸기', students: [{ id: '10103', name: '한다솜' }] })] });
+    await open(g);
+    await put(await xlsx(ROWS));
+    expect(text()).toContain('두 번 들어가는 것이 아닌지 확인해 주세요');
+    expect(text()).toContain('3번 한다솜 학생은 같은 날짜의 봉사가 이미 적혀 있습니다');
+    expect(btn('활동 1개 넣기').disabled).toBe(true);
+    await click('같은 봉사예요');
+    await click('활동 1개 넣기');
+    await until(() => text().indexOf('활동 1개를 넣었습니다') >= 0, '저장');
+    const f = g.json(OWN);
+    expect(f.acts.map((a: IVol) => a.name)).toEqual(['헌혈']);
+    expect(Object.keys(f.put.v1)).toEqual(['10103']);
+    expect(text()).not.toContain('두 번 적힌 것 같습니다');
+  });
+
+  it('다른 반 엑셀이면 까닭을 말하고 아무것도 저장하지 않는다. 저장이 실패하면 읽은 내용이 남는다', async () => {
+    const g = new FakeGraph();
+    await open(g);
+    await put(await xlsx(ROWS, { cls: '1-2' }));
+    await until(() => text().indexOf('1학년 2반 것입니다') >= 0, '다른 반');
+    await put(await xlsx(ROWS));
+    await until(() => text().indexOf('엑셀에서 읽은 봉사활동') >= 0, '읽기');
+    g.fail('failWrite', '1-1.json');
+    await click('활동 2개 넣기');
+    await until(() => text().indexOf('저장하지 못했습니다') >= 0, '실패');
+    expect(text()).toContain('1번 한가온, 2번 한나래');
+    g.fail('failWrite', '');
+    await click('활동 2개 넣기');
+    await until(() => text().indexOf('활동 2개를 넣었습니다') >= 0, '다시 저장');
+    expect(g.json(OWN).acts).toHaveLength(2);
+  });
+
+  it('엑셀로 넣은 뒤 담당 선생님이 같은 봉사를 확정하면 알려 주고, 하나로 합친다', async () => {
+    const g = new FakeGraph();
+    await open(g);
+    await put(await xlsx(ROWS));
+    await click('활동 2개 넣기');
+    await until(() => text().indexOf('활동 2개를 넣었습니다') >= 0, '저장');
+    g.seed(SCHOOL, { vols: [vol({ name: '사랑의 헌혈', fixedAt: 'x', from: `${Y}-09-08`, to: `${Y}-09-08`, what: '헌혈 참여', students: [{ id: '10101', name: '한가온' }, { id: '10102', name: '한나래' }] })] });
+    await show(<div />);
+    await show(<MyClassVolunteer ctx={ctxOf(g)} />);
+    await until(() => text().indexOf('같은 봉사가 두 번 적힌 것 같습니다') >= 0, '겹침 안내');
+    await click('하나로 합치기');
+    await until(() => text().indexOf('두 번 적힌 것 같습니다') < 0, '합침');
+    const f = g.json(OWN);
+    expect(f.acts.map((a: IVol) => a.name)).toEqual(['교내 환경 보호']);
+    expect(Object.keys(f.put.v1).sort()).toEqual(['10101', '10102']);
+  });
+
+  const dup = (o: Partial<IVol> = {}): IVol => vol({ fixedAt: 'x', what: '꽃밭 가꾸기', students: [{ id: '10103', name: '한다솜' }], ...o });
+
+  it('화면을 연 뒤 담당이 같은 날짜 봉사를 올렸으면 저장하지 않고, 물음이 바로 나와 고르면 저장된다', async () => {
+    const g = new FakeGraph();
+    await open(g);
+    await put(await xlsx(ROWS));
+    g.seed(SCHOOL, { vols: [dup()] });
+    await click('활동 2개 넣기');
+    await until(() => text().indexOf('기록이 바뀌어 다시 견줬습니다') >= 0, '바뀜');
+    expect(g.json(OWN)).toBeUndefined();
+    await click('같은 봉사예요');
+    await click('활동 1개 넣기');
+    await until(() => text().indexOf('활동 1개를 넣었습니다') >= 0, '저장');
+    expect(Object.keys(g.json(OWN).put.v1)).toEqual(['10103']);
+  });
+
+  it('다른 칸에 적던 내용이 있으면 엑셀을 저장하기 전에 묻는다', async () => {
+    const g = new FakeGraph();
+    await open(g);
+    await click('다 정해졌어요');
+    await type('활동 이름', '적던 것');
+    await click('나이스에서 받은 엑셀이 있어요');
+    const input = all('input[type=file]')[0];
+    expect(input).toBeTruthy();
+    await put(await xlsx(ROWS));
+    await click('활동 2개 넣기');
+    await confirmBtn('계속 적기');
+    expect(g.json(OWN)).toBeUndefined();
+    // 확인 창이 닫히는 움직임이 끝난 뒤
+    await wait(500);
+    await click('활동 2개 넣기');
+    expect(text()).toContain('엑셀을 저장하면 적던 내용은 사라집니다');
+    await confirmBtn('엑셀만 저장');
+    await until(() => text().indexOf('활동 2개를 넣었습니다') >= 0, '저장');
+  });
+
+  it('읽어 둔 엑셀이 있는데 닫으면 한 번만 묻는다', async () => {
+    const g = new FakeGraph();
+    await open(g);
+    await put(await xlsx(ROWS));
+    await click('다 정해졌어요');
+    await click('닫기');
+    await confirmBtn('머무르기');
+    expect(text()).toContain('지금 어디까지');
+    // 확인 창이 닫히는 움직임이 끝난 뒤
+    await wait(500);
+    await click('닫기');
+    await confirmBtn('그래도 나가기');
+    await until(() => text().indexOf('지금 어디까지') < 0, '닫힘');
+  });
+
+  it('저장할 것이 없는 까닭을 맞게 말한다: 모두 체크를 끔 / 명단에 없는 학생뿐', async () => {
+    const g = new FakeGraph();
+    await open(g);
+    await put(await xlsx(ROWS));
+    for (const c of all('input[type=checkbox]'))
+      await act(async () => {
+        c.click();
+      });
+    expect(text()).toContain('체크한 활동이 없어 저장할 것이 없습니다');
+    expect(btn('저장하기').disabled).toBe(true);
+    // 고른 것(체크)이 있으면 비우기 전에 묻고, 비운 뒤에는 넣는 칸 제목으로 옮겨 간다
+    await click('다른 엑셀 넣기');
+    await confirmBtn('비우기');
+    await until(() => text().indexOf('받은 엑셀을 여기에') >= 0, '비움');
+    await put(await xlsx([[9, '없는이', `${Y}.09.08.`, '', '', '헌혈', '(학교)새솔혈액원', 4]]));
+    expect(text()).toContain('넣을 수 있는 우리 반 학생 기록이 없습니다');
+    expect(text()).toContain('1건엑셀에서 읽음');
+    // 저장할 것이 없으면 묻지 않고 닫힌다
+    await wait(500);
+    await click('닫기');
+    await until(() => text().indexOf('지금 어디까지') < 0, '닫힘');
+  });
+
+  it('시간이 다르던 것을 나이스에서 고친 뒤 새 엑셀을 넣으면, 새로 넣을 것이 없어도 저장되어 끝난다', async () => {
+    const g = new FakeGraph();
+    g.seed(SCHOOL, { vols: [dup({ hours: 3, what: '교내 환경 보호' })] });
+    await open(g);
+    await put(await xlsx(ROWS));
+    expect(text()).toContain('시간 4시간');
+    await click('같은 봉사예요');
+    await click('활동 1개 넣기');
+    await until(() => text().indexOf('‘넣을 차례’에서 봐 주세요') >= 0, '시간 다름');
+    expect(text()).toContain('바뀐 내용 보기');
+    await click('우리 반 활동 추가');
+    await click('나이스에서 받은 엑셀이 있어요');
+    await put(await xlsx(ROWS.map((r) => (r[0] === 3 ? ([...r.slice(0, 7), 3] as NeisSample) : r))));
+    await click('저장하기');
+    await until(() => text().indexOf('기록을 맞췄습니다') >= 0, '맞춤');
+    expect(text()).not.toContain('바뀐 내용 보기');
+  });
+
+  it('겹친 우리 반 활동을 고친 뒤 합쳐도 남기겠다고 보여 준 쪽이 남는다', async () => {
+    const g = new FakeGraph();
+    const st = [{ id: '10101', name: '한가온' }];
+    g.seed(OWN, { acts: [vol({ id: 'a', own: '1-1', name: '교실 청소', what: '교실 청소', fixedAt: 'x', students: st }), vol({ id: 'b', own: '1-1', name: '책 정리', what: '책 정리', hours: 3, fixedAt: 'x', students: st })], put: {} });
+    await show(<MyClassVolunteer ctx={ctxOf(g)} />);
+    await until(() => text().indexOf('두 번 적힌 것 같습니다') >= 0, '겹침 안내');
+    await click('나이스에 넣기');
+    await click('고치기');
+    await type('장소 또는 주관기관명', '(학교)새솔고등학교 도서관');
+    await click('저장하기');
+    if (all('[role=dialog] button').length) await confirmBtn('저장하기');
+    await until(() => text().indexOf('저장했습니다') >= 0, '고침');
+    const keep = /우리 반 활동 \(남길 것\)(교실 청소|책 정리)/.exec(text())![1];
+    await click('하나로 합치기');
+    await until(() => text().indexOf('두 번 적힌 것 같습니다') < 0, '합침');
+    expect(g.json(OWN).acts.map((a: IVol) => a.name)).toEqual([keep]);
+  });
+
+  it('겹침 안내를 누르기 전에 담당이 활동을 지웠으면 우리 반 활동을 지우지 않는다', async () => {
+    const g = new FakeGraph();
+    const own = vol({ id: 'o1', own: '1-1', fixedAt: 'x', students: [{ id: '10103', name: '한다솜' }] });
+    g.seed(OWN, { acts: [own], put: {} });
+    g.seed(SCHOOL, { vols: [dup()] });
+    await show(<MyClassVolunteer ctx={ctxOf(g)} />);
+    await until(() => text().indexOf('두 번 적힌 것 같습니다') >= 0, '겹침 안내');
+    g.seed(SCHOOL, { vols: [] });
+    await click('하나로 합치기');
+    await until(() => text().indexOf('두 번 적힌 것 같습니다') < 0, '안내 없어짐');
+    expect(g.json(OWN).acts).toHaveLength(1);
+    expect(text()).toContain('그사이 기록이 바뀌어 합치지 않았습니다');
+  });
+
+  it('읽어 둔 엑셀이 있는데 직접 적은 활동을 저장하면 먼저 묻는다', async () => {
+    const g = new FakeGraph();
+    await open(g);
+    await put(await xlsx(ROWS));
+    await click('이름과 학생만 정해졌어요');
+    await type('활동 이름', '적던 것');
+    await click('학번 붙여넣기');
+    await type('붙여 넣는 칸', '10102');
+    await click('명 넣기');
+    await click('빈칸 두고 저장');
+    expect(text()).toContain('엑셀에서 읽은 내용은 사라집니다');
+    await confirmBtn('머무르기');
+    expect(g.json(OWN)).toBeUndefined();
+    await wait(500);
+    await click('빈칸 두고 저장');
+    await confirmBtn('적은 활동만 저장');
+    await until(() => !!g.json(OWN), '저장');
+    expect(g.json(OWN).acts.map((a: IVol) => a.name)).toEqual(['적던 것']);
+  });
+
+  it('고치던 카드가 있을 때 합치면 그 카드는 접히고 옛 내용이 남지 않는다', async () => {
+    const g = new FakeGraph();
+    g.seed(OWN, { acts: [vol({ id: 'o1', name: '우리것', own: '1-1', fixedAt: 'x', students: [{ id: '10102', name: '한나래' }, { id: '10103', name: '한다솜' }] })], put: {} });
+    g.seed(SCHOOL, { vols: [dup()] });
+    await show(<MyClassVolunteer ctx={ctxOf(g)} />);
+    await until(() => text().indexOf('두 번 적힌 것 같습니다') >= 0, '겹침 안내');
+    for (const b of all('button').filter((x) => /^나이스에 넣기/.test(x.textContent || ''))) {
+      if (all('button').some((x) => /고치기/.test(x.textContent || ''))) break;
+      await act(async () => {
+        b.click();
+      });
+      await wait();
+    }
+    await click('고치기');
+    await type('활동 이름', '고치던 이름');
+    await click('하나로 합치기');
+    await confirmBtn('저장하지 않고 닫기');
+    await until(() => text().indexOf('두 번 적힌 것 같습니다') < 0, '합침');
+    expect(all('input').some((x) => (x as HTMLInputElement).value === '고치던 이름')).toBe(false);
+    expect(g.json(OWN).acts.map((a: IVol) => a.students.map((x) => x.id))).toEqual([['10102']]);
+  });
+
+  it('다른 카드에 담당 선생님께 보낼 말을 적던 중이면 합치기 전에 묻는다', async () => {
+    const g = new FakeGraph();
+    g.seed(OWN, { acts: [vol({ id: 'o1', own: '1-1', fixedAt: 'x', students: [{ id: '10103', name: '한다솜' }] })], put: {} });
+    g.seed(SCHOOL, { vols: [dup()] });
+    await show(<MyClassVolunteer ctx={ctxOf(g)} />);
+    await until(() => text().indexOf('두 번 적힌 것 같습니다') >= 0, '겹침 안내');
+    for (const b of all('button').filter((x) => /^나이스에 넣기/.test(x.textContent || ''))) {
+      if (all('button').some((x) => x.textContent === '내용이 달라요')) break;
+      await act(async () => {
+        b.click();
+      });
+      await wait();
+    }
+    await click('내용이 달라요');
+    await type('김담당 선생님께 보낼 말', '시간이 다릅니다');
+    await click('하나로 합치기');
+    await confirmBtn('계속 적기');
+    expect(g.json(OWN).acts).toHaveLength(1);
+    expect((all('textarea')[0] as HTMLTextAreaElement).value).toBe('시간이 다릅니다');
+  });
+
+  it('담당 선생님께 보낼 말은 같은 카드의 넣었어요를 눌러도 남는다', async () => {
+    const g = new FakeGraph();
+    g.seed(SCHOOL, { vols: [dup()] });
+    await show(<MyClassVolunteer ctx={ctxOf(g)} />);
+    await until(() => all('button').some((x) => /^나이스에 넣기/.test(x.textContent || '')), '카드');
+    await click('나이스에 넣기');
+    await click('내용이 달라요');
+    await type('김담당 선생님께 보낼 말', '시간이 다릅니다');
+    await click('나이스에 넣었어요');
+    await until(() => Object.keys(g.json(OWN).put).length === 1, '표시');
+    await wait(100);
+    expect((all('textarea')[0] as HTMLTextAreaElement).value).toBe('시간이 다릅니다');
+    // 볼 활동만 바꾸면 적던 글이 남으니 묻지 않는다
+    await click('전체 1');
+    await click('넣음 1');
+    expect(all('[role=dialog] button,[role=alertdialog] button')).toHaveLength(0);
+    expect((all('textarea')[0] as HTMLTextAreaElement).value).toBe('시간이 다릅니다');
+  });
+
+  it('반 전체가 같은 날 봉사를 두 건 했으면, 같은 말을 학생마다 되풀이하지 않고 한 번에 묶어 알린다', async () => {
+    const g = new FakeGraph();
+    await open(g);
+    await put(await xlsx([[1, '한가온'], [2, '한나래']].reduce((a: NeisSample[], [k, name]) => a.concat([[k as number, name as string, `${Y}.09.08.`, '', '', '헌혈', '(학교)새솔혈액원', 4], [0, '', `${Y}.09.08.`, '', '', '교실 청소', '(학교)새솔고등학교', 1]]), [])));
+    expect(text()).toContain('교실 청소 / 헌혈(1번 한가온, 2번 한나래)');
+  });
+
+  it('한 기록과는 다른 봉사, 다른 기록과는 같은 봉사로 고르면 새로 넣는다고 말하지 않는다', async () => {
+    const g = new FakeGraph();
+    g.seed(SCHOOL, { vols: [dup(), dup({ id: 'v2', name: '나무 심기', what: '나무 심기' })] });
+    await open(g);
+    await put(await xlsx(ROWS.slice(2)));
+    await click('다른 봉사예요');
+    const asks = (): HTMLElement[] => all('[role=group]').filter((x) => /같은 봉사인지/.test(x.getAttribute('aria-label') || ''));
+    expect(asks()).toHaveLength(2);
+    expect(text()).toContain('이 기록과는 다른 봉사로 봅니다');
+    expect(text()).not.toContain('따로 새 활동으로 넣습니다');
+    for (const a of asks())
+      await act(async () => {
+        (a.querySelectorAll('button')[1] as HTMLButtonElement).click();
+      });
+    expect(text()).toContain('따로 새 활동으로 넣습니다');
+  });
+
+  it('엑셀을 넣은 결과 줄은 그 활동을 지우면 사라진다', async () => {
+    const g = new FakeGraph();
+    await open(g);
+    await put(await xlsx(ROWS.slice(2)));
+    await click('활동 1개 넣기');
+    await until(() => text().indexOf('활동 1개를 넣었습니다') >= 0, '저장');
+    await click('자세히');
+    await click('기록 지우기');
+    await confirmBtn('기록 지우기');
+    await until(() => !g.json(OWN).acts.length, '지움');
+    await wait(100);
+    expect(text()).not.toContain('활동 1개를 넣었습니다');
   });
 });
 
