@@ -47,6 +47,7 @@ import { AttendPreview } from './AttendPreview';
 import { useConfirm } from './Confirm';
 import { Segment } from './LookupView';
 import { MyClassNotify } from './MyClassNotify';
+import { reuseKeys } from '../services/attendNeis';
 import { AttendNeis, useNeis } from './AttendNeis';
 import { SealBox, useSeal } from './Seal';
 import { useLeaveGuard } from './useLeaveGuard';
@@ -281,7 +282,7 @@ export function MyClassAttend({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
       ));
     // 묻는 창을 취소나 Esc로 닫으면 저장도 내려받기도 하지 않는다(R3I-6)
     if (stop) return;
-    const x: IAttend[] = fit.map((q) => ({ ...q, ...(fresh ? { key: '', at: '', got: false, told: 0, group: undefined } : {}) })).map((q) => ({ ...q, key: q.key || newAttendKey(), at: q.at || today, reason: q.reason.trim(), proofText: q.proofText.trim(), howText: q.howText.trim() }));
+    let x: IAttend[] = fit.map((q) => ({ ...q, ...(fresh ? { key: '', at: '', got: false, told: 0, group: undefined } : {}) })).map((q) => ({ ...q, key: q.key || newAttendKey(), at: q.at || today, reason: q.reason.trim(), proofText: q.proofText.trim(), howText: q.howText.trim() }));
     // 여러 건이면 한 서류로 묶는다. 고치다 한 건만 남아도 묶음을 이어 써야 뺀 건이 기록에서 빠진다
     const group = x.reduce((g, q) => g || q.group || '', '') || (x.length > 1 ? x[0].key : '');
     if (group) x.forEach((q) => (q.group = group));
@@ -289,6 +290,12 @@ export function MyClassAttend({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
     setMsg(undefined);
     const done: string[] = [];
     let warn = false;
+    /** 엑셀에서 가져온 것을 다 고쳤음을 엑셀 화면에 알린다 */
+    const close = (g: 'fixed' | 'none'): void => {
+      if (!opened) return;
+      neis.set((s) => ({ ...s, got: opened.days.reduce((all, d) => ({ ...all, [d]: g }), s.got) }));
+      setOpened(undefined);
+    };
     /** 다시 하면 남길 수 있는 실패(반 파일이 없는 것은 다시 해도 안 됨) */
     let failed = false;
     try {
@@ -300,13 +307,15 @@ export function MyClassAttend({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
     }
     try {
       setBusy('기록을 저장하는 중...');
-      await saveLog((old) => putAttendAll(old, x));
+      // 엑셀에서 가져온 것은 그사이 엑셀 화면에서 이미 남겼을 수 있어, 같은 건이면 그 기록번호로 고친다
+      await saveLog((old) => putAttendAll(old, (x = opened ? reuseKeys(old, x) : x)));
       done.push('출결 기록에 남겼습니다.');
-      setOpened(undefined);
+      close('fixed');
     } catch (e) {
       warn = true;
       const t = friendlyError(e);
       failed = t !== ATTEND_NO_FILE;
+      if (!failed) close('none');
       if (!failed) done.push(t);
       else if (next) done.push(`기록은 아직 저장하지 못했습니다(알림을 보낼 때 다시 저장합니다). ${t === ATTEND_NOT_READ ? NOT_READ : t}`);
       else done.push(`기록은 저장하지 못했습니다. ${t}`);
@@ -449,7 +458,7 @@ export function MyClassAttend({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
             setView('log');
           }}
           editing={editing}
-          onOpen={async (x, days) => {
+          onOpen={async (x, days, mine) => {
             if (days.some((d) => editing.indexOf(d) >= 0)) {
               setView('form');
               return;
@@ -458,7 +467,7 @@ export function MyClassAttend({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
             setL(x);
             setAt(0);
             setBase(undefined);
-            setOwn({ wrote: !!x[0].wrote, seen: !!x[0].seen });
+            setOwn(mine);
             setDirty(false);
             setMsg(undefined);
             setOpened({ id: x[0].id, days });

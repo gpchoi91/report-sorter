@@ -221,6 +221,14 @@ it('나이스에서 고쳐 다시 받은 엑셀을 함께 넣으면 나중 것�
   expect(k.bad.join()).toContain('나중 엑셀에는 없어');
 });
 
+it('한 엑셀에 시트가 여럿이면 서로 다른 달력처럼 모두 넣는다', () => {
+  const s1 = { ...F('a', line('02', 3, '노을찬', '질병조퇴', '5교시,', '감기')), book: 1 };
+  const s2 = { ...F('a', line('09', 7, '마한별', '질병조퇴', '5교시,', '감기')), book: 1 };
+  const m = matchNeis([s1, s2], students, CLS);
+  expect(m.days).toHaveLength(2);
+  expect(m.bad).toEqual([]);
+});
+
 it('하루에 구분이 다른 결과 둘은 따로 들어간다', () => {
   const m = matchNeis([F('a', line('02', 3, '노을찬', '질병결과', '2교시,', '보건실'), line('02', 3, '노을찬', '미인정결과', '5교시,', ''))], students, CLS);
   // 결시교시만 있는 줄도 앞줄에 이어 읽고, 사유가 다르면 둘 다 적는다

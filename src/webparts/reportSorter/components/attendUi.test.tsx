@@ -864,3 +864,29 @@ it('나이스 엑셀: 우리 반 기록을 읽는 동안에는 받지 못한다'
   await wait();
   expect(btn('질병 신고서 2장 받기').disabled).toBe(false);
 });
+
+it('나이스 엑셀: 자세히 고치기에서 날짜를 고쳐 받으면 원래 날은 꺼진 채 남고, 확인한 날도 새 날짜로 맞춰진다', async () => {
+  await press('나이스 엑셀로 입력');
+  await drop(await neisFile());
+  await inCard('3번 노을찬 질병', '전화');
+  await inCard('3번 노을찬 질병', '자세히 고치기');
+  await type(field('날짜'), '2026-12-22');
+  await press('서류만 받기');
+  await until('출결 기록에 남겼습니다');
+  expect(log().map((a) => `${a.from} ${a.seen}`)).toEqual(['2026-12-22 2026-12-22']);
+  await press('나이스 엑셀로 입력');
+  expect(card('3번 노을찬 질병').textContent).toContain('고쳐서 받음');
+  expect((card('3번 노을찬 질병').querySelector('input[type=checkbox]') as HTMLInputElement).checked).toBe(false);
+});
+
+it('나이스 엑셀: 나중 엑셀에서 구분이 바뀌면 질병 때 고른 서류와 방법은 넘어가지 않는다', async () => {
+  await press('나이스 엑셀로 입력');
+  await drop(await neisFile([NEIS[0]]));
+  await inCard('1번 강이루', '처방전');
+  await inCard('1번 강이루', '전화');
+  await drop(await neisFile([['2026.12.02(수)', '1', '강이루', '출석인정조퇴', '4교시,5교시,6교시,종례,', '장염']], '고친 것.xlsx'));
+  await until('출석인정 신고서');
+  await press('출석인정 신고서 1장 받기');
+  await until('출결 기록에도 남겼습니다');
+  expect(log().map((a) => `${a.code} ${a.proofs.length} ${a.hows.length} ${a.seen}`)).toEqual(['출석인정 0 0 ']);
+});

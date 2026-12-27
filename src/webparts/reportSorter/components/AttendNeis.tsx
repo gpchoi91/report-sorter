@@ -36,10 +36,15 @@ import { useLeaveGuard } from './useLeaveGuard';
 import type { IMyClassCtx } from './MyClassView';
 
 /** 엑셀에 없어 선생님이 고르는 것(고르지 않으면 양식에 빈칸으로 남는다) */
-type Pick1 = Partial<Pick<IAttend, 'reason' | 'proofs' | 'proofText' | 'hows' | 'howText' | 'seen' | 'wrote'>> & { on?: boolean };
+type Pick1 = Partial<Pick<IAttend, 'reason' | 'proofs' | 'proofText' | 'hows' | 'howText' | 'seen' | 'wrote'>> & {
+  on?: boolean;
+  /** 고를 때의 구분(엑셀을 다시 받아 구분이 바뀌면 서류와 방법은 다시 고르게) */
+  code?: string;
+};
 /** at: 누른 단추가 있는 칸(그 아래에 보인다) */
 type Msg = { type: MessageBarType; text: string; at?: Kind };
 
+type Got = 'retry' | 'none' | 'fixed';
 export interface INeisState {
   files: INeisFile[];
   books: number;
@@ -47,8 +52,11 @@ export interface INeisState {
   join: boolean;
   /** 고른 것(날마다 들고 있어 묶는 방법을 바꾸거나 엑셀을 더 넣어도 남는다) */
   picks: { [day: string]: Pick1 };
-  /** 신고서 파일은 받았지만 출결 기록에 남기지 못한 날: retry면 다시 하면 남길 수 있음, none이면 반 파일이 없어 남길 수 없음 */
-  got: { [day: string]: 'retry' | 'none' };
+  /**
+   * 신고서 파일은 받았는데 출결 기록에 그대로는 없는 날.
+   * retry: 다시 하면 기록을 남길 수 있음, none: 반 파일이 없어 남길 수 없음, fixed: '출결 입력'에서 고쳐서 받음(날짜나 종류를 바꿔 기록과 다름)
+   */
+  got: { [day: string]: Got };
   /** 방금 받은 파일(인쇄하다 놓쳤을 때 다시 받게) */
   last?: { blob: Blob; name: string };
 }
@@ -97,7 +105,12 @@ export function useNeis(ctx: IMyClassCtx) {
   const waiting = !ctx.detail && !ctx.detailErr;
   /** 그 신고서에 든 날들에서 고른 것을 모은다: 서류와 방법은 합치고, 글과 날짜는 처음 적은 것 */
   const pickOf = (x: INeisPaper): Pick1 => {
-    const l = x.days.map((d) => v.picks[d.key]).filter((c) => !!c);
+    const l = x.days
+      .filter((d) => !!v.picks[d.key])
+      .map((d) => {
+        const c = v.picks[d.key];
+        return c.code && c.code !== d.code ? { ...c, proofs: undefined, proofText: undefined, hows: undefined, howText: undefined, seen: undefined } : c;
+      });
     const first = <K extends keyof Pick1>(k: K): Pick1[K] => (l.filter((c) => c[k] !== undefined)[0] || ({} as Pick1))[k];
     const both = (k: 'proofs' | 'hows'): string[] => l.reduce((all, c) => all.concat((c[k] || []).filter((t) => all.indexOf(t) < 0)), [] as string[]);
     return { on: first('on'), reason: first('reason'), proofs: both('proofs'), proofText: first('proofText'), hows: both('hows'), howText: first('howText'), seen: first('seen'), wrote: first('wrote') };
@@ -105,11 +118,11 @@ export function useNeis(ctx: IMyClassCtx) {
   const setPick = (l: INeisPaper[], c: Pick1): void => {
     set((s) => {
       const picks = { ...s.picks };
-      l.forEach((x) => x.days.forEach((d) => (picks[d.key] = { ...picks[d.key], ...c })));
+      l.forEach((x) => x.days.forEach((d) => (picks[d.key] = { ...picks[d.key], ...c, code: d.code })));
       return { ...s, picks };
     });
   };
-  const gotOf = (x: INeisPaper): 'retry' | 'none' | undefined => v.got[x.days[0].key];
+  const gotOf = (x: INeisPaper): Got | undefined => v.got[x.days[0].key];
   /** 고른 것을 넣은 건들 */
   const listOf = (x: INeisPaper): IAttend[] => {
     const c = pickOf(x);
@@ -133,7 +146,7 @@ export function useNeis(ctx: IMyClassCtx) {
   };
   const isOn = (x: INeisPaper): boolean => {
     const { on } = pickOf(x);
-    return !problemOf(x) && (on === undefined ? gotOf(x) !== 'none' : on);
+    return !problemOf(x) && (on === undefined ? !gotOf(x) || gotOf(x) === 'retry' : on);
   };
   const dirty = papers.some((x) => {
     const c = pickOf(x);
@@ -155,7 +168,7 @@ export function AttendNeis(p: {
   /** '출결 입력'에 열어 고치는 중인 날들. 그 신고서는 여기서 받지 않는다(고친 것이 빠지거나 두 줄이 되지 않게) */
   editing: string[];
   /** 한 벌을 '출결 입력' 화면에서 고치기(days = 그 신고서의 날들). 이미 열려 있으면 그 화면으로 돌아가기만 한다 */
-  onOpen: (l: IAttend[], days: string[]) => Promise<void>;
+  onOpen: (l: IAttend[], days: string[], own: { wrote: boolean; seen: boolean }) => Promise<void>;
   /** 고치던 것을 버리고 여기서 받기 */
   onClose: () => void;
 }): React.ReactElement {
@@ -186,7 +199,7 @@ export function AttendNeis(p: {
       // 나이스에서 나중에 받은 엑셀이 이기게 파일 시각 순서로 읽는다
       const list = fs.slice().sort((a, b) => (a.lastModified || 0) - (b.lastModified || 0));
       const got = await readNeisFiles(await Promise.all(list.map(async (f) => ({ name: f.name, data: await f.arrayBuffer() }))));
-      set((s) => ({ ...s, files: s.files.concat(got.files), books: s.books + got.books, failed: got.failed }));
+      set((s) => ({ ...s, files: s.files.concat(got.files.map((f) => ({ ...f, book: s.books + (f.book || 0) }))), books: s.books + got.books, failed: got.failed }));
     } catch (e) {
       setMsg({ type: MessageBarType.error, text: `엑셀을 읽지 못했습니다. ${friendlyError(e)}` });
     }
@@ -281,7 +294,7 @@ export function AttendNeis(p: {
         const picks = { ...s.picks };
         can.forEach((x) => {
           const now = (pickOf(x)[k] || []).filter((t) => cut.indexOf(t) < 0 && add.indexOf(t) < 0).concat(add);
-          x.days.forEach((d) => (picks[d.key] = { ...picks[d.key], [k]: now }));
+          x.days.forEach((d) => (picks[d.key] = { ...picks[d.key], [k]: now, code: d.code }));
         });
         return { ...s, picks };
       });
@@ -336,8 +349,8 @@ export function AttendNeis(p: {
                   {kind === 'none' && `${a.code} `}
                   {list.map(oneLine).join(', ')}
                 </span>
-                {g && <span className={g === 'none' ? styles.volTagOk : styles.volTagWarn}>{g === 'none' ? '받음(기록 없음)' : '받음, 기록은 아직'}</span>}
-                <button type="button" className={styles.linkBtn} onClick={() => p.onOpen(list, x.days.map((d) => d.key))}>
+                {g && !opened && <span className={g === 'retry' ? styles.volTagWarn : styles.volTagOk}>{g === 'none' ? '받음(기록 없음)' : g === 'fixed' ? '고쳐서 받음' : '받음, 기록은 아직'}</span>}
+                <button type="button" className={styles.linkBtn} onClick={() => p.onOpen(list, x.days.map((d) => d.key), { wrote: !!c.wrote, seen: !!c.seen })}>
                   {opened ? '이어서 고치기' : '자세히 고치기'}
                 </button>
               </div>
@@ -356,7 +369,8 @@ export function AttendNeis(p: {
                   바로 이어지는 결석({oneLine(joined)})이 이미 출결 기록에 있습니다. 한 신고서로 내려면 &apos;출결 기록&apos;에서 그 기록의 날짜를 늘려 주세요.
                 </p>
               )}
-              <div className={styles.neisBody} hidden={opened}>
+              {!opened && (
+              <div className={styles.neisBody}>
                 <label className={`${styles.neisPick} ${styles.neisWide}`}>
                   <b>사유</b>
                   <input type="text" maxLength={REASON_MAX} value={c.reason === undefined ? a.reason : c.reason} placeholder="엑셀에 사유가 없습니다" onChange={(e) => setPick([x], { reason: e.target.value })} />
@@ -399,7 +413,9 @@ export function AttendNeis(p: {
                   </label>
                 )}
               </div>
-              {note && note.level === 'need' && <div className={styles.attNeed}>⚠️ {note.text}</div>}
+              )}
+              {g === 'fixed' && !opened && <p className={styles.attHint}>&apos;출결 입력&apos;에서 날짜나 종류를 고쳐 이미 받았습니다. 거기서 뺀 날이면 다시 골라 주세요.</p>}
+              {note && !opened && note.level === 'need' && <div className={styles.attNeed}>⚠️ {note.text}</div>}
             </div>
           );
         })}

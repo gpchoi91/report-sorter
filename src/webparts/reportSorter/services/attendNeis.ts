@@ -143,6 +143,8 @@ export function readNeisRows(all: string[][], merged: boolean): INeisSheet | und
 
 export interface INeisFile extends INeisSheet {
   name: string;
+  /** 몇 번째 엑셀인지(한 엑셀에 시트가 여럿이면 같은 번호). 큰 쪽이 나중에 받은 것 */
+  book?: number;
 }
 export interface INeisRead {
   /** 출결 표마다 하나 */
@@ -191,7 +193,7 @@ export async function readNeisFiles(list: { name: string; data: ArrayBuffer }[])
       const l = await readBook(f.name, f.data);
       if (!l.length) out.failed.push({ name: f.name, why: "'일자·번호·성명·출결구분' 칸이 있는 출결 표를 찾지 못했습니다. 나이스의 월별 출결현황 엑셀인지 확인해 주세요." });
       if (l.length) out.books++;
-      l.forEach((s) => out.files.push({ ...s, name: f.name }));
+      l.forEach((s) => out.files.push({ ...s, name: f.name, book: out.books }));
     } catch (e) {
       out.failed.push({ name: f.name, why: friendlyError(e) });
     }
@@ -248,7 +250,8 @@ export function matchNeis(files: INeisFile[], students: INeisStudent[], o: { gra
     return ok;
   });
   const rows = ([] as INeisRow[]).concat(...mine.map((f) => f.rows));
-  mine.forEach((f, file) => {
+  mine.forEach((f, i) => {
+    const file = f.book === undefined ? i : f.book;
     f.bad.forEach(say);
     f.rows.forEach((r) => {
       if (schoolYearOf(r.date) !== o.year) {
@@ -295,11 +298,11 @@ export function matchNeis(files: INeisFile[], students: INeisStudent[], o: { gra
   });
   // 월별 현황에는 그 달 출결이 모두 있으므로, 같은 달의 나중 엑셀에 없는 줄은 그사이 고치거나 지운 것이다
   const month = (d: string): string => d.slice(0, 7);
-  const months = mine.map((f) => f.rows.map((x) => month(x.date)));
+  const months = mine.map((f, i) => ({ file: f.book === undefined ? i : f.book, l: f.rows.map((x) => month(x.date)) }));
   const all = Object.keys(by)
     .map((k) => by[k])
     .filter((x) => {
-      const gone = months.some((m, i) => i > x.file && m.indexOf(month(x.day.date)) >= 0);
+      const gone = months.some((m) => m.file > x.file && m.l.indexOf(month(x.day.date)) >= 0);
       if (gone) say(`${label(x.day)} ${x.day.code} ${x.day.what}: 같은 달의 나중 엑셀에는 없어 넣지 않았습니다. 나이스에서 확인해 주세요.`);
       return !gone;
     });
