@@ -1022,3 +1022,33 @@ it('나이스 엑셀: 엑셀 화면에서 받은 기록을 출결 기록에서 �
   await press('나이스 엑셀로 입력');
   expect(ticked('3번 노을찬')).toBe(false);
 });
+
+it('나이스 엑셀: 자세히 고치기에서 한 건을 빼고 받으면 뺀 날은 받지 않은 것으로 켜진 채 남는다', async () => {
+  await press('나이스 엑셀로 입력');
+  await drop(await neisFile([NO3('02'), NO3('09')]));
+  await inCard('3번 노을찬', '자세히 고치기');
+  act(() => (document.querySelector('button[aria-label="2번째 건 빼기"]') as HTMLButtonElement).click());
+  await press('서류만 받기');
+  await until('출결 기록에 남겼습니다');
+  expect(log().map((a) => a.from)).toEqual(['2026-12-02']);
+  await press('나이스 엑셀로 입력');
+  expect(card('3번 노을찬').textContent).not.toContain('고쳐서 받음');
+  expect(ticked('3번 노을찬')).toBe(true);
+  await press('질병 신고서 1장 받기');
+  await until('출결 기록에도 남겼습니다');
+  expect(log().map((a) => a.from).sort()).toEqual(['2026-12-02', '2026-12-09']);
+});
+
+it('나이스 엑셀: 날짜를 고쳐 받은 기록을 지우면 원래 날을 다시 받을 수 있다', async () => {
+  await press('나이스 엑셀로 입력');
+  await drop(await neisFile([NO3('02')]));
+  await fixDay('3번 노을찬', '2026-12-03');
+  expect(ticked('3번 노을찬')).toBe(false);
+  await press('출결 기록');
+  await press('지우기');
+  await yes('지우기');
+  await wait(20);
+  expect(log()).toHaveLength(0);
+  await press('나이스 엑셀로 입력');
+  expect(ticked('3번 노을찬')).toBe(true);
+});

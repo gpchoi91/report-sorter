@@ -58,7 +58,8 @@ export interface INeisState {
    * 신고서 파일은 받았는데 출결 기록에 그대로는 없는 날.
    * retry: 다시 하면 기록을 남길 수 있음, none: 반 파일이 없어 남길 수 없음, fixed: '출결 입력'에서 고쳐서 받음(날짜나 종류를 바꿔 기록과 다름)
    */
-  got: { [day: string]: { g: Got; code: string } };
+  /** keys: fixed일 때 고쳐서 남긴 기록(그 기록을 모두 지우면 다시 받지 않은 것이 된다) */
+  got: { [day: string]: { g: Got; code: string; keys?: string[] } };
   /** 방금 받은 파일(인쇄하다 놓쳤을 때 다시 받게) */
   last?: { blob: Blob; name: string };
 }
@@ -101,7 +102,9 @@ export function useNeis(ctx: IMyClassCtx) {
   const log = React.useMemo(() => attendLogOf(ctx.detail).list, [ctx.detail]);
   const gotDay = (d: INeisDay): Got | undefined => {
     const g = v.got[d.key];
-    return g && g.code === d.code ? g.g : undefined;
+    if (!g || g.code !== d.code) return undefined;
+    const { keys } = g;
+    return keys && ctx.detail && !log.some((x) => keys.indexOf(x.key) >= 0) ? undefined : g.g;
   };
   const { papers, have, differ } = React.useMemo(() => {
     const all = match.days.map((d) => ({ d, ...neisState(d, log) }));

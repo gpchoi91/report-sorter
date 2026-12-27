@@ -47,7 +47,7 @@ import { AttendPreview } from './AttendPreview';
 import { useConfirm } from './Confirm';
 import { Segment } from './LookupView';
 import { MyClassNotify } from './MyClassNotify';
-import { neisState, reuseKeys } from '../services/attendNeis';
+import { INeisDay, neisState, reuseKeys } from '../services/attendNeis';
 import { AttendNeis, useNeis } from './AttendNeis';
 import { SealBox, useSeal } from './Seal';
 import { useLeaveGuard } from './useLeaveGuard';
@@ -278,12 +278,16 @@ export function MyClassAttend({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
     // 미인정과 기타는 받은 서류가 없어 '받음'으로 두지 않는다
     if (src.id === x[0].id && (g === 'fixed' || docOf(x[0].code))) {
       const days = neis.match.days.filter((d) => src.days.indexOf(d.key) >= 0);
+      const same = (d: INeisDay): boolean => neisState(d, x).state === 'have';
+      // 엑셀에 없던 날로 옮겼을 때만 고친 것이다. 빼기만 한 날은 아직 받지 않은 것이라 엑셀 화면에 그대로 남긴다
+      const on = days.filter(same).map((d) => d.date);
+      const moved = x.some((q) => (q.what === '결석' ? schoolDays(q.from, q.to) : [q.from]).some((t) => on.indexOf(t) < 0));
       neis.set((s) => {
         const got = { ...s.got };
         const picks = { ...s.picks };
         days.forEach((d) => {
           delete got[d.key];
-          if (g === 'none' || neisState(d, x).state !== 'have') got[d.key] = { g, code: d.code };
+          if (g === 'none' ? moved || same(d) : moved && !same(d)) got[d.key] = { g, code: d.code, keys: g === 'fixed' ? x.map((q) => q.key) : undefined };
           picks[d.key] = { ...picks[d.key], on: undefined };
         });
         return { ...s, got, picks };
