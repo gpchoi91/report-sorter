@@ -1,5 +1,5 @@
 import { applyFill, comparePrompt, fillPrompt, fixPrompt, maskForAi, plainAnswer, readFill, readFix, sentText } from './caAi';
-import { ICaDraft, byKey, emptyDraft, putStudents, report, setFrom } from './classAssign';
+import { ICaDraft, ICaReport, byKey, emptyDraft, putStudents, report, setFrom } from './classAssign';
 import { demoDraft } from './caDemo';
 import { solveAll } from './caSolve';
 
@@ -10,14 +10,14 @@ const sent = (t: string, d = draft()): string => sentText(maskForAi(t, d));
 describe('AI에 보내기 전에 가리기', () => {
   it('이름은 번호로, 까닭은 빼고, 시킨 말만 남긴다', () => {
     expect(sent('류미르이랑 류푸름, 크게 다툰 적이 있어서 꼭 떼어 주세요.\n권솔길, 황가람, 강바람은 같이 있으면 너무 떠들어서 떼면 좋겠어요.\n권별님는 박한결랑 같은 반이면 좋겠어요.')).toBe(
-      '학생1이랑 학생2, 꼭 떼어 주세요.\n학생3, 학생4, 학생5은 떼면 좋겠어요.\n학생6는 학생7랑 같은 반이면 좋겠어요.'
+      '학생1이랑 학생2, (뺌) 꼭 떼어 주세요.\n학생3, 학생4, 학생5은 (뺌) 떼면 좋겠어요.\n학생6는 학생7랑 같은 반이면 좋겠어요.'
     );
     expect(sent('류미르와 류푸름은 절대 같은 반이면 안 됩니다')).toBe('학생1와 학생2은 절대 같은 반이면 안 됩니다');
     expect(sent('류미르 학생과 류푸름 학생은 같이 있으면 안 돼요')).toBe('학생1 학생과 학생2 학생은 같이 있으면 안 돼요');
   });
   it('학번, 점수, 붙여 쓴 이름, 띄어 쓴 이름, 성 없이 부른 이름도 나가지 않는다', () => {
     expect(sent('10101 류미르(10101), 류 푸 름 떼어 주세요')).toBe('학생1, 학생2 떼어 주세요');
-    expect(sent('10301은 85.5점이고 황가람은 41점이라 10301이랑 황가람 분리')).toBe('학생1은 학생2은 학생1이랑 학생2 분리');
+    expect(sent('10301은 85.5점이고 황가람은 41점이라 10301이랑 황가람 분리')).toBe('학생1은 (뺌) 학생2은 (뺌) 학생1이랑 학생2 분리');
     const m = maskForAi('솔길이랑 가람이 떼어 주세요', draft());
     expect(sentText(m)).toBe('학생1이랑 학생2이 떼어 주세요');
     expect(m.who.every((w) => w.unsure)).toBe(true);
@@ -25,8 +25,8 @@ describe('AI에 보내기 전에 가리기', () => {
     expect(sent('20315, 010-1234-5678, 류미르 떼어 주세요')).not.toMatch(/\d{3}/);
   });
   it('이름이 이어진 다른 이름(강바람빛)이나 명단에 없는 이름은 학생으로 잘못 바꾸지 않고 뺀다', () => {
-    expect(sent('강바람빛과 류미르 떼어 주세요')).toBe('학생1 떼어 주세요');
-    expect(sent('홍길동이랑 류미르는 같은 반')).toBe('학생1는 같은 반');
+    expect(sent('강바람빛과 류미르 떼어 주세요')).toBe('(뺌) 학생1 떼어 주세요');
+    expect(sent('홍길동이랑 류미르는 같은 반')).toBe('(뺌) 학생1는 같은 반');
   });
   it('이름이 같은 학생은 학번을 함께 적으면 가려지고, 아니면 확인할 것으로 표시한다', () => {
     const d = draft();
@@ -61,7 +61,39 @@ describe('AI에 보내기 전에 가리기', () => {
   it('담당자가 더 지운 말도 뺀다', () => {
     const m = maskForAi('류미르 류푸름 꼭 떼기', draft());
     const at = m.lines[0].findIndex((t) => t.t === '꼭');
-    expect(sentText(m, { [`0-${at}`]: true })).toBe('학생1 학생2 떼기');
+    expect(sentText(m, { [`0-${at}`]: true })).toBe('학생1 학생2 (뺌) 떼기');
+  });
+  it('떼라는 말을 빼서 뜻이 뒤집히지 않는다', () => {
+    const at = (t: string): string => sent(`류미르이랑 류푸름${t}`).replace('학생1이랑 학생2', '');
+    expect(at('은 같은 반 금지')).toBe('은 같은 반 금지');
+    expect(at('은 같은 반 불가')).toBe('은 같은 반 불가');
+    expect(at('은 같은 반 X')).toBe('은 같은 반 X');
+    expect(at('은 같은 반 피해 주세요')).toBe('은 같은 반 피해 주세요');
+    expect(at('은 따로 두세요')).toBe('은 따로 두세요');
+    expect(at('은 떨어지지 않게 해 주세요')).toBe('은 떨어지지 않게 해 주세요');
+    expect(at(' 같은반 안되게 해주세요')).toBe(' 같은반 안되게 해주세요');
+    expect(at('은 같은 반 곤란')).toBe('은 같은 반 (뺌)');
+    expect(sent('류미르은 3반만 아니면 됩니다')).toBe('학생1은 3반만 아니면 됩니다');
+    expect(sent('류미르이랑 류푸름은 부모님이 꼭 떼 달라는데, 권솔길이랑은 같은 반이면 좋겠어요')).toBe('학생1이랑 학생2은 (뺌), 학생3이랑은 같은 반이면 좋겠어요');
+  });
+  it('까닭이 아닌 말을 뺐으면 그 문장의 학생은 담당자가 다시 보게 한다', () => {
+    expect(maskForAi('류미르이랑 류푸름은 자꾸 싸워서 떼어 주세요', draft()).odd).toEqual({});
+    expect(maskForAi('류미르이랑 류푸름은 같은 반 곤란. 권솔길이랑 황가람 떼기', draft()).odd).toEqual({ 1: true, 2: true });
+    expect(maskForAi('류미르이랑 류푸름은 꼭 떼 달라는데, 권솔길이랑은 같은 반', draft()).odd).toEqual({ 1: true, 2: true, 3: true });
+  });
+  it('띄어 쓴 성, 두 글자 이름, 이름 뒤의 숫자', () => {
+    expect(sent('류미르은 안 지훈이랑 같은 반')).toBe('학생1은 (뺌) 같은 반');
+    // '박 솔길'은 권솔길이 아닐 수 있어 번호로 바꾸지 않는다
+    expect(sent('박 솔길이랑 류미르 떼기')).toBe('(뺌) 학생1 떼기');
+    expect(sent('류미르2반으로')).toBe('학생1 2반으로');
+    const two = maskForAi('김도은, 류미르 떼 주세요', putStudents(draft(), [{ name: '김도', id: '10777', sc: {} }], [], undefined, true));
+    expect(two.who.filter((w) => w.unsure).length).toBe(1);
+  });
+  it('결과를 물을 때: 점수 있는 학생이 몇 명뿐인 반의 평균은 곧 그 학생의 점수라 보내지 않는다', () => {
+    const row = (n: number, k: number): ICaReport => ({ rows: [{ side: 'g', c: 1, n, mean: 87.4, best: 87.4, worst: 87.4, bands: [k, 0, 0, 0, 0] }], gap: {}, kept: { 1: { n: 0, of: 0 }, 2: { n: 0, of: 0 }, 3: { n: 0, of: 0 } }, miss: [] });
+    const all = (r: ICaReport): string => comparePrompt(draft(), { zig: r, band: r, auto: r });
+    expect(all(row(20, 1))).not.toContain('87.4');
+    expect(all(row(20, 5))).toContain('87.4');
   });
 });
 

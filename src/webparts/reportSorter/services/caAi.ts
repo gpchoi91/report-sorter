@@ -6,7 +6,7 @@ import { TtAiError } from './ttAi';
  * 보내는 것: 번호로 바꾼 학생(학생1, 학생2 …)과 떼기·함께 두기를 뜻하는 낱말, 결과를 물을 때만 반 평균과 학생 수.
  * 보내지 않는 것: 이름, 학번, 수험 번호, 학생 점수, 까닭, 따로 챙길 학생 표시.
  * 가리는 방법은 '빼야 할 말'을 찾는 것이 아니라 '보내도 되는 말'만 남기는 것이다. 모르는 말은 모두 빼므로
- * 명단에 없는 이름이나 처음 보는 까닭도 저절로 빠진다.
+ * 명단에 없는 이름이나 처음 보는 까닭도 저절로 빠진다. 뺀 자리에는 (뺌)이라고만 적어, 뺀 말 때문에 뜻이 뒤집힌 것을 AI가 짐작해 채우지 않게 한다.
  */
 
 // ---------------------------------------------------------------- 가리기
@@ -18,6 +18,8 @@ export interface ICaToken {
   kind: 'stu' | 'ok' | 'cut' | 'gap';
   /** 학생 번호 */
   n?: number;
+  /** 까닭 절이라 뺀 것(뜻을 바꾸지 않음) */
+  why?: boolean;
 }
 export interface ICaWho {
   n: number;
@@ -29,8 +31,12 @@ export interface ICaWho {
 export interface ICaMasked {
   lines: ICaToken[][];
   who: ICaWho[];
+  /** 까닭 말고 다른 말을 뺀 문장에 나온 학생: 떼기인지 함께인지 담당자가 꼭 봐야 한다 */
+  odd: { [n: number]: boolean };
 }
 
+/** 뺀 말이 있던 자리 */
+const GONE = '(뺌)';
 const W = (s: string): string[] => s.split(/\s+/).filter((x) => !!x);
 /** 그대로 보내도 되는 낱말(끝에 붙는 말까지 모두 적어 둔다. 어간만 보고 넓게 통과시키면 '하은' 같은 이름이 새어 나간다) */
 const WORDS = W(`
@@ -46,7 +52,10 @@ const WORDS = W(`
 옮겨 옮겨서 옮기고 옮기면 옮기기 옮겨야 옮겨주세요 옮겨줘 바꿔 바꿔서 바꾸고 바꾸면 바꾸기 바꿔주세요 바꿔줘 바꾸어 맞바꿔 맞바꿔주세요 배정 배정해 배정하고 배정하면 배정해주세요 배정해줘 배치 배치해 배치하고 배치하면 배치해주세요 배치해줘 보내 보내주세요 보내줘 가게 가야
 하고 하면 하지 하게 하기 하는 하도록 해 해서 해야 해요 해줘 해주세요 해주시면 해주면 합니다 했으면 하지말고 하지마 하지마세요 할
 되면 되게 되고 되지 되도록이면 되어야 돼 돼야 돼요 됩니다 되는 되는데 안되고 안되게 안되면 안돼 안돼요 안됩니다 않게 않도록 않으면 않아야 않았으면 말아 말아야 말아주세요 말아줘 마세요
-주세요 주시면 주면 줘 줘요 주시기 주십시오 주셨으면 줬으면 좋겠습니다 좋겠어요 좋겠어 좋겠다 좋겠네요 좋아요 좋습니다 좋을 것 거 같아요 같습니다 같아 싶어요 싶습니다 바랍니다 바라요 부탁 부탁해요 부탁드려요 부탁드립니다 부탁합니다 부탁해 원해요 원합니다 필요해요 필요합니다 필요 예요 이에요 입니다 요 네 외
+주세요 주시면 주면 줘 줘요 주시기 주십시오 주셨으면 줬으면 좋겠습니다 좋겠어요 좋겠어 좋겠다 좋겠네요 좋아요 좋습니다 좋을 것 거 같아요 같습니다 같아 싶어요 싶습니다 바랍니다 바라요 부탁 부탁해요 부탁드려요 부탁드립니다 부탁합니다 부탁해 원해요 원합니다 예요 이에요 입니다 요 네 외
+금지 금지해 금지해주세요 금지로 불가 불가능 안됨 안됨요 됨 제외 제외해 제외하고 제외해주세요 피해 피해서 피하고 피하게 피하기 피하면 피하도록 피해야 피해주세요 피해줘 따로 따로따로 따로요
+떨어지지 떼지 떼지말고 떼지마세요 붙이지 붙이지말고 붙지 섞이지 만나지 아니면 아니라 아니고 아니게 아니어도 아니어야 아니도록 아닌데 않아도 않고 안되게 안되도록 안되니 안되면
+같은반 같은반이 같은반에 같은반은 같은반으로 같은반이면 같은반이어야 다른반 다른반이 다른반에 다른반으로 다른반이면 다른반이어야 합반 옆반 X x
 `);
 const OK: { [w: string]: boolean } = Object.create(null);
 WORDS.forEach((w) => (OK[w] = true));
@@ -68,15 +77,26 @@ interface IHit {
   unsure?: boolean;
 }
 /** 글에서 이 배정의 학생을 찾는다(학번, 이름, 성을 뺀 이름) */
-function findStudents(text: string, d: ICaDraft): IHit[] {
-  const hits: IHit[] = [];
-  const free = (a: number, b: number): boolean => !hits.some((h) => a < h.b && b > h.a);
-  const byId: { [id: string]: string[] } = Object.create(null);
-  const full: { [n: string]: string[] } = Object.create(null);
-  const given: { [n: string]: string[] } = Object.create(null);
+interface IIndex {
+  byId: { [id: string]: string[] };
+  full: { [n: string]: string[] };
+  given: { [n: string]: string[] };
+  fullRe: [string, RegExp][];
+  givenRe: [string, RegExp][];
+}
+/** 학생 명단에서 한 번만 만든다(글자를 적을 때마다 다시 만들지 않게) */
+const indexes = new WeakMap<ICaStudent[], IIndex>();
+/** 따로 띄어 쓴 성인지(박 하늘) */
+const SURNAME = /(?:^|[^가-힣])(?:[김이박최정강조윤장임한오서신권황안송류유홍전고문양손배백허남심노하곽성차주우구민진지엄채원천방공현함변염여추도소석선설마길연위표명기반왕금옥육인맹제모탁국어은편용예경봉사부가복태목형피두감음빈동온호범좌팽승간상시갈단견당]|남궁|황보|제갈|사공|선우|서문|독고)\s{1,2}$/;
+function indexOf(d: ICaDraft): IIndex {
+  const was = indexes.get(d.list);
+  if (was) return was;
+  const byId: IIndex['byId'] = Object.create(null);
+  const full: IIndex['full'] = Object.create(null);
+  const given: IIndex['given'] = Object.create(null);
   d.list.forEach((s) => {
     if (s.id) byId[s.id] = (byId[s.id] || []).concat(s.k);
-    const n = bare(s.name);
+    const n = bare(s.name.normalize('NFC'));
     if (n.length > 1) full[n] = (full[n] || []).concat(s.k);
     // 두 글자 넘는 한글 이름에서 성을 뺀 것(이름만 부르는 경우)
     if (/^[가-힣]{3,4}$/.test(n)) {
@@ -84,32 +104,44 @@ function findStudents(text: string, d: ICaDraft): IHit[] {
       given[g] = (given[g] || []).concat(s.k);
     }
   });
+  const list = (l: string[], spaced: boolean): [string, RegExp][] =>
+    l.sort((x, y) => y.length - x.length).map((n) => [n, new RegExp(spaced && n.length > 2 && /^[가-힣A-Za-z]+$/.test(n) ? Array.from(n).map(esc).join('\\s{0,2}') : esc(n), 'g')]);
+  const out: IIndex = { byId, full, given, fullRe: list(Object.keys(full), true), givenRe: list(Object.keys(given).filter((n) => !OK[n] && !full[n]), false) };
+  indexes.set(d.list, out);
+  return out;
+}
+function findStudents(text: string, d: ICaDraft): IHit[] {
+  if (!text.trim()) return [];
+  const hits: IHit[] = [];
+  const free = (a: number, b: number): boolean => !hits.some((h) => a < h.b && b > h.a);
+  const { byId, full, given, fullRe, givenRe } = indexOf(d);
   let m: RegExpExecArray | null;
   ID.lastIndex = 0;
   while ((m = ID.exec(text))) if (byId[m[0]]) hits.push({ a: m.index, b: m.index + 5, ks: byId[m[0]] });
   /** 이름 뒤에 다른 글자가 이어지면(김민수 → 김민수정) 다른 사람일 수 있어 그 낱말을 통째로 뺀다 */
-  const tail = (b: number): boolean => PART.test((/^[가-힣]*/.exec(text.slice(b)) || [''])[0]);
-  const scan = (names: string[], of: { [n: string]: string[] }, unsure: boolean): void =>
-    names
-      .sort((x, y) => y.length - x.length)
-      .forEach((n) => {
-        const spaced = !unsure && n.length > 2 && /^[가-힣]+$/.test(n);
-        const re = new RegExp(spaced ? Array.from(n).map(esc).join('\\s{0,2}') : esc(n), 'g');
-        let q: RegExpExecArray | null;
-        while ((q = re.exec(text))) {
-          const a = q.index;
-          const b = a + q[0].length;
-          const head = text.slice(0, a);
-          const before = !HANGUL.test(text.charAt(a - 1)) || (!unsure && /(?:\d\s*반|학생|\d\s*번)$/.test(head));
-          if (before && tail(b) && free(a, b)) hits.push({ a, b, ks: of[n], ...(unsure || of[n].length > 1 ? { unsure: true } : {}) });
-        }
-      });
-  scan(Object.keys(full), full, false);
-  scan(
-    Object.keys(given).filter((n) => !OK[n] && !full[n]),
-    given,
-    true
-  );
+  const after = (b: number): string => (/^[가-힣A-Za-z]*/.exec(text.slice(b)) || [''])[0];
+  const LETTER = /[가-힣A-Za-z]/;
+  const scan = (names: [string, RegExp][], of: { [n: string]: string[] }, short: boolean): void =>
+    names.forEach(([n, re]) => {
+      if (text.indexOf(n.charAt(0)) < 0) return;
+      re.lastIndex = 0;
+      let q: RegExpExecArray | null;
+      while ((q = re.exec(text))) {
+        const a = q.index;
+        const b = a + q[0].length;
+        const head = text.slice(0, a);
+        const part = after(b);
+        if (LETTER.test(text.charAt(a - 1)) && !(!short && /(?:\d\s*반|학생|\d\s*번)$/.test(head))) continue;
+        // '박 하늘'처럼 성을 띄어 쓴 다른 학생이면 넘긴다
+        if (short && SURNAME.test(head)) continue;
+        if (!PART.test(part) || !free(a, b)) continue;
+        // 두 글자 이름에 한 글자가 붙으면(김도은) 세 글자 이름일 수도 있다
+        const unsure = short || of[n].length > 1 || (n.length === 2 && part.length === 1);
+        hits.push({ a, b, ks: of[n], ...(unsure ? { unsure: true } : {}) });
+      }
+    });
+  scan(fullRe, full, false);
+  scan(givenRe, given, true);
   hits.sort((x, y) => x.a - y.a);
   // '10102 류솔길', '류솔길(10102)'은 한 학생
   const out: IHit[] = [];
@@ -129,6 +161,7 @@ function findStudents(text: string, d: ICaDraft): IHit[] {
 /** 담당자가 적은 글을 AI에 보낼 수 있는 글로 바꾼다 */
 export function maskForAi(input: string, d: ICaDraft): ICaMasked {
   const who: ICaWho[] = [];
+  const odd: ICaMasked['odd'] = {};
   const numberOf = (h: IHit): number => {
     const key = h.ks.slice().sort().join();
     const old = who.filter((w) => w.ks.slice().sort().join() === key)[0];
@@ -172,13 +205,34 @@ export function maskForAi(input: string, d: ICaDraft): ICaMasked {
         }
       });
       if (pos < text.length) plain(text.slice(pos), false);
-      return cutCauses(out);
+      const done = cutCauses(out);
+      markOdd(done, odd);
+      return done;
     });
-  return { lines, who };
+  return { lines, who, odd };
+}
+/** 떼라는지 붙이라는지를 정하는 말 */
+const WAY = /^(?:떼|떨어|분리|분반|갈라|붙|합반)/;
+/** 까닭 말고 다른 말을 뺀 문장의 학생을 적어 둔다 */
+function markOdd(l: ICaToken[], odd: ICaMasked['odd']): void {
+  let part: ICaToken[] = [];
+  const close = (): void => {
+    if (part.some((t) => t.kind === 'cut' && !t.why)) part.forEach((t) => t.n && (odd[t.n] = true));
+    part = [];
+  };
+  l.forEach((t) => {
+    part.push(t);
+    if (t.kind === 'gap' && /[.!?]/.test(t.t)) close();
+  });
+  close();
 }
 /** 모르는 말이 든 까닭 절은 아는 말까지 함께 뺀다('같이 있으면 너무 떠들어서' 전체) */
 function cutCauses(l: ICaToken[]): ICaToken[] {
   const out = l.map((t) => ({ ...t }));
+  // '안 지훈이'처럼 띄어 쓴 성이 아는 말과 같으면 뒤의 모르는 말과 함께 뺀다
+  out.forEach((t, i) => {
+    if (t.kind === 'ok' && /^[안한명두네외소]$/.test(t.t) && out[i + 1] && !out[i + 1].t.trim() && out[i + 2] && out[i + 2].kind === 'cut' && HANGUL.test(out[i + 2].t)) t.kind = 'cut';
+  });
   let from = 0;
   const close = (to: number, cause: boolean): void => {
     const part = out.slice(from, to);
@@ -188,6 +242,7 @@ function cutCauses(l: ICaToken[]): ICaToken[] {
       part.forEach((t, i) => {
         // 학생에 바로 붙은 토씨는 남긴다
         if (t.kind === 'ok' && !(i > 0 && part[i - 1].kind === 'stu' && PART.test(t.t))) t.kind = 'cut';
+        if (t.kind === 'cut' && (cause || loose) && !WAY.test(t.t)) t.why = true;
       });
     from = to;
   };
@@ -201,20 +256,25 @@ function cutCauses(l: ICaToken[]): ICaToken[] {
 /** 실제로 보내는 글. off = 담당자가 더 지운 낱말('줄-차례') */
 export function sentText(m: ICaMasked, off: { [at: string]: boolean } = {}): string {
   return m.lines
-    .map((l, i) =>
-      l
-        .map((t, j) => (off[`${i}-${j}`] && t.kind !== 'gap' ? '' : t.kind === 'stu' ? `학생${t.n}` : t.kind === 'cut' ? '' : t.t))
-        .join('')
+    .map((l, i) => {
+      let out = '';
+      l.forEach((t, j) => {
+        const cut = t.kind === 'cut' || (off[`${i}-${j}`] && t.kind !== 'gap');
+        const add = cut ? GONE : t.kind === 'stu' ? `학생${t.n}` : t.t;
+        // 번호 바로 뒤에 숫자나 다른 번호가 붙지 않게(학생1 2반이 학생12반이 되지 않게)
+        out += `${/학생\d+$/.test(out) && /^(?:\d|학생)/.test(add) ? ' ' : ''}${cut ? ` ${add} ` : add}`;
+      });
+      return out
         .replace(/\s+/g, ' ')
+        .replace(/\(뺌\)(?:[\s,·/]*\(뺌\))+/g, GONE)
         .replace(/\s+([.,!?])/g, '$1')
         .replace(/([,.!?])(?:\s*[,.])+/g, '$1')
         .replace(/\(\s*\)/g, '')
-        .trim()
-    )
-    .filter((l) => /학생\d|[가-힣]/.test(l))
+        .trim();
+    })
+    .filter((l) => /학생\d|[가-힣]/.test(l.split(GONE).join('')))
     .join('\n');
 }
-
 // ---------------------------------------------------------------- 묻기
 
 const ABOUT = `너는 한국 고등학교에서 새 학년 반을 나누는 화면을 돕는 도우미다.
@@ -233,7 +293,8 @@ export const fillPrompt = (text: string): string => `${ABOUT}
 - 번호는 숫자만 쉼표로 적는다. 예: 꼭떼기|1,2
 - 서로 모두 떼어야 하는 학생이 셋 이상이면 한 줄에 함께 적는다. 짝이 다르면 줄을 나눈다.
 - 글에 없는 번호를 쓰지 않는다. 글에 나온 학생을 빠뜨리지 않는다.
-- '같은 반이면 안 된다'는 떼기이고 '떨어지지 않게'는 함께이다.
+- '같은 반이면 안 된다', '같은 반 금지'는 떼기이고 '떨어지지 않게', '떼지 말고'는 함께이다.
+- (뺌)은 앱이 말을 뺀 자리이다. 무슨 말인지 묻거나 짐작하지 않는다. 뺀 말 때문에 떼라는 것인지 함께 두라는 것인지 분명하지 않으면 모름으로 적는다.
 [글]
 ${text}`;
 
@@ -310,6 +371,7 @@ export const fixPrompt = (text: string, d: ICaDraft): string => `${ABOUT}
 함께|학생 번호들              (같은 반이 되게)
 안됨|할 수 없는 까닭          (위의 것으로 적을 수 없는 부탁. 짧게)
 - 번호는 숫자만 적는다. 글에 없는 학생 번호를 쓰지 않는다.
+- (뺌)은 앱이 말을 뺀 자리이다. 무슨 말인지 묻거나 짐작하지 않는다. 뺀 말 때문에 뜻이 분명하지 않으면 안됨으로 적는다.
 [말]
 ${text}`;
 
@@ -351,11 +413,16 @@ export function readFix(answer: string, m: ICaMasked, by?: 'copilot' | 'claude')
   return out;
 }
 
-/** 3. 어느 결과가 나을지: 반 평균과 학생 수, 지킨 쌍의 수만 보낸다(학생과 최고·최저 점수는 없음) */
+const FEW = 5;
+/** 3. 어느 결과가 나을지: 반 평균과 학생 수(상위·하위 20% 포함), 지킨 쌍의 수만 보낸다(학생과 최고·최저 점수는 없음) */
 export function comparePrompt(d: ICaDraft, r: { [m in Method]: ICaReport }): string {
   const one = (m: Method): string => {
     const x = r[m];
-    const rows = x.rows.map((q) => `${q.c}반(${SIDE_NAME[q.side]}) 학생 ${q.n}명, 평균 ${q.mean === undefined ? '없음' : q.mean.toFixed(1)}, 상위 20% ${q.bands[0]}명, 하위 20% ${q.bands[4]}명`);
+    const rows = x.rows.map((q) => {
+      // 점수 있는 학생이 몇 명뿐이면 평균이 곧 한 학생의 점수라 보내지 않는다
+      const many = q.bands.reduce((a, n) => a + n, 0) >= FEW;
+      return `${q.c}반(${SIDE_NAME[q.side]}) 학생 ${q.n}명, ${many && q.mean !== undefined ? `평균 ${q.mean.toFixed(1)}, 상위 20% ${q.bands[0]}명, 하위 20% ${q.bands[4]}명` : '점수 있는 학생이 적어 평균은 알 수 없음'}`;
+    });
     return `[${METHOD_NAME[m]}]\n${rows.join('\n')}\n2순위(되도록 떼기) ${x.kept[2].of}쌍 가운데 ${x.kept[2].n}쌍 지킴, 3순위(함께 두기) ${x.kept[3].of}쌍 가운데 ${x.kept[3].n}쌍 지킴`;
   };
   return `너는 한국 고등학교에서 새 학년 반을 나누는 담당 선생님을 돕는 도우미다. 세 가지 방법으로 나눈 결과를 견주어 어느 것이 더 고른지 말해 준다.

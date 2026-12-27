@@ -4,15 +4,22 @@
 /** 반 배정을 처음부터 끝까지 눌러 본다. 학생은 모두 지어낸 값, 원드라이브와 AI는 흉내 */
 import type { ICaFile } from '../services/caStore';
 
-const mockBox: { file?: ICaFile; wiped: number; books: unknown[][]; asks: string[] } = { wiped: 0, books: [], asks: [] };
+const mockBox: { file?: ICaFile; down?: boolean; hold?: Promise<void>; wiped: number; books: unknown[][]; asks: string[] } = { wiped: 0, books: [], asks: [] };
 jest.setTimeout(60000);
 jest.mock('uuid', () => ({ v4: () => `u${Math.random().toString(16).slice(2)}` }));
 jest.mock('../services/caStore', () => ({
   ...jest.requireActual('../services/caStore'),
   CaStore: class {
     load = async (): Promise<unknown> => mockBox.file;
-    save = async (f: ICaFile): Promise<void> => void (mockBox.file = JSON.parse(JSON.stringify(f)));
-    wipe = async (f: ICaFile): Promise<string> => ((mockBox.file = JSON.parse(JSON.stringify(f))), mockBox.wiped++, 'gone');
+    save = async (f: ICaFile): Promise<void> => {
+      if (mockBox.down) throw new Error('x');
+      mockBox.file = JSON.parse(JSON.stringify(f));
+    };
+    wipe = async (f: ICaFile): Promise<string> => {
+      await mockBox.hold;
+      Object.assign(mockBox, { file: JSON.parse(JSON.stringify(f)), wiped: mockBox.wiped + 1 });
+      return 'gone';
+    };
   }
 }));
 jest.mock('../services/caBook', () => ({ ...jest.requireActual('../services/caBook'), buildCaBook: async (...a: unknown[]) => (mockBox.books.push(a), new ArrayBuffer(8)) }));
@@ -102,6 +109,8 @@ const solve = async (): Promise<void> => {
 beforeEach(() => {
   mockBox.file = undefined;
   mockBox.wiped = 0;
+  mockBox.down = false;
+  mockBox.hold = undefined;
   mockBox.books = [];
   mockBox.asks = [];
   (audit as jest.Mock).mockClear();
@@ -321,5 +330,92 @@ describe('자동으로 나누기, 고치기, 저장, 엑셀', () => {
     expect(draft().grade).toBe(3);
     expect(draft().list).toEqual([]);
     expect(mockBox.file!.saved.length).toBe(1);
+  });
+  it('저장한 것을 열어 고치다 학년을 바꾸면 저장한 것은 그대로 두고 따로 남긴다', async () => {
+    mockBox.file = file(demoDraft());
+    await show(pupils());
+    await solve();
+    await press('다음: 고치고 받기 →');
+    await press('💾 저장하기');
+    await press('확정');
+    expect(mockBox.file!.saved.length).toBe(1);
+    await wait(1700);
+    expect(mockBox.file!.saved[0].fixed).toBe(true);
+    const was = JSON.stringify(mockBox.file!.saved[0].draft);
+    await press('열어서 고치기');
+    await press(/^\d?✓?학생과 성적$/);
+    await pick('일반반 새 반 끝 반', 7);
+    await press('새 3학년 (지금 2학년)');
+    await press('저장해 두고 계속');
+    await wait(1700);
+    expect(mockBox.file!.saved.length).toBe(2);
+    expect(JSON.stringify(mockBox.file!.saved.filter((x) => x.fixed)[0].draft)).toBe(was);
+    expect(draft().grade).toBe(3);
+  });
+  it('지우는 동안에는 아무것도 누를 수 없고 성적이 다시 저장되지 않는다', async () => {
+    mockBox.file = file(demoDraft());
+    await show(pupils());
+    await solve();
+    await press('다음: 고치고 받기 →');
+    await press('💾 저장하기');
+    await wait(100);
+    let free: () => void = () => undefined;
+    mockBox.hold = new Promise<void>((resolve) => (free = resolve));
+    await press('🗑️ 다 끝났으면 성적과 떼기 목록 지우기');
+    await press('지우기', buttons('지우기').length - 1);
+    const before = JSON.stringify(mockBox.file);
+    expect(buttons('확정')[0].matches(':disabled')).toBe(true);
+    expect(buttons('← 하던 화면으로')[0].matches(':disabled')).toBe(true);
+    await wait(1700);
+    expect(JSON.stringify(mockBox.file)).toBe(before);
+    free();
+    await until(() => mockBox.wiped === 1);
+    await wait(1700);
+    expect(JSON.stringify(mockBox.file)).not.toContain('평균');
+  });
+  it('저장이 안 된 채 나갔다 오면 그때 것으로 이어서 할지 묻고, 다시 저장되면 알림이 사라진다', async () => {
+    mockBox.file = file(demoDraft());
+    await show(pupils());
+    mockBox.down = true;
+    await pick('일반반 새 반 끝 반', 7);
+    act(() => root.unmount());
+    document.body.innerHTML = '';
+    await show(pupils());
+    // 알림 글은 조금 뒤에 그려진다
+    await until(() => page().indexOf('지난번에 나가면서 저장하지 못한 것이 있습니다') >= 0);
+    await press('그때 것으로 이어서 하기');
+    await until(() => page().indexOf('저장하지 못했습니다') >= 0);
+    mockBox.down = false;
+    await press('다시 저장');
+    expect(page()).not.toContain('저장하지 못했습니다');
+    expect(draft().range.g).toEqual({ from: 1, to: 7 });
+  });
+  it('AI에 묻다가 다른 단계로 가면 묻던 것이 멈추고, 오류도 다른 화면에 남지 않는다', async () => {
+    mockBox.file = file(demoDraft());
+    let fail: (e: Error) => void = () => undefined;
+    await show(pupils(), () => new Promise((_resolve, reject) => (fail = reject)));
+    const [a, b] = sideOf(draft(), 'g');
+    await press(/^\d?✓?떼기와 함께 두기$/);
+    await press('코파일럿이나 클로드 쓰기');
+    await type(document.querySelector('textarea') as HTMLTextAreaElement, `${a.name}이랑 ${b.name} 떼기`);
+    await press('✨ 확인했으니 보내기');
+    expect(page()).toContain('정리하는 중');
+    await press(/^\d?✓?학생과 성적$/);
+    await act(async () => fail(new Error('x')));
+    await press(/^\d?✓?떼기와 함께 두기$/);
+    await press('코파일럿이나 클로드 쓰기');
+    expect(page()).not.toContain('정리하는 중');
+    expect(page()).not.toContain('답하지 못했습니다');
+  });
+  it('AI가 정리한 것 가운데 뺀 말이 있던 문장은 체크를 꺼 두고 다시 보게 한다', async () => {
+    mockBox.file = file(demoDraft());
+    await show(pupils());
+    const [a, b] = sideOf(draft(), 'g');
+    await press(/^\d?✓?떼기와 함께 두기$/);
+    await press('코파일럿이나 클로드 쓰기');
+    await type(document.querySelector('textarea') as HTMLTextAreaElement, `${a.name}이랑 ${b.name}은 같은 반 곤란`);
+    await press('✨ 확인했으니 보내기');
+    await until(() => page().indexOf('보내지 않은 말이 있는 문장입니다') >= 0);
+    expect(buttons('체크한 0묶음 넣기')[0].disabled).toBe(true);
   });
 });

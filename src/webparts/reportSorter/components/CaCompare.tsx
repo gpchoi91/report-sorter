@@ -17,6 +17,11 @@ const BANDS = ['상위 20%', '20~40%', '40~60%', '60~80%', '하위 20%'];
 const usedSides = (d: ICaDraft): Side[] => SIDES.filter((s) => sideOf(d, s).length > 0);
 const pairs = (x: { n: number; of: number }): string => (x.of ? `${x.of}쌍 중 ${x.n}쌍` : '없음');
 
+/** 등급이나 석차는 차이가 작아 두 자리까지, 점수는 한 자리까지 보인다 */
+const fine = (d: ICaDraft): number => (d.low ? 2 : 1);
+const gapText = (d: ICaDraft, x: number | undefined): string => (x === undefined ? '점수 없음' : `${point(x, fine(d))}${d.low ? '' : '점'}`);
+const edge = (d: ICaDraft, x: number | undefined): string => (x === undefined ? '-' : d.low ? point(x) : String(Math.round(x)));
+
 export interface ICompare extends ICaAiAll {
   draft: ICaDraft;
   running?: number;
@@ -24,7 +29,7 @@ export interface ICompare extends ICaAiAll {
   stop: () => void;
   stale: boolean;
   choose: (m: Method) => void;
-  /** 고른 결과를 손으로 고쳤는지 */
+  toTop: () => void;
   next: React.ReactNode;
 }
 /** 3. 자동으로 나누기: 세 가지 방법을 견주고, 고른 결과를 자세히 본다 */
@@ -53,7 +58,7 @@ export function CaCompare(p: ICompare): React.ReactElement {
         </button>
       </div>
     );
-  return more && draft.at ? <Detail {...p} back={() => setMore(false)} /> : <Three {...p} more={() => setMore(true)} />;
+  return more && draft.at ? <Detail {...p} back={() => (setMore(false), p.toTop())} /> : <Three {...p} more={() => (setMore(true), p.toTop())} />;
 }
 
 function Three(p: ICompare & { more: () => void }): React.ReactElement {
@@ -90,7 +95,7 @@ function Three(p: ICompare & { more: () => void }): React.ReactElement {
                 {sides.map((s) => (
                   <span key={s}>
                     <SideTag s={s} />
-                    <b>{x.gap[s] === undefined ? '점수 없음' : `${point(x.gap[s])}점`}</b>
+                    <b>{gapText(draft, x.gap[s])}</b>
                   </span>
                 ))}
               </div>
@@ -165,10 +170,10 @@ function Three(p: ICompare & { more: () => void }): React.ReactElement {
                           return (
                             <React.Fragment key={m}>
                               <td className={css.edge}>
-                                <b>{point(x.mean)}</b>
+                                <b>{point(x.mean, fine(draft))}</b>
                               </td>
-                              <td>{x.best === undefined ? '-' : Math.round(x.best)}</td>
-                              <td>{x.worst === undefined ? '-' : Math.round(x.worst)}</td>
+                              <td>{edge(draft, x.best)}</td>
+                              <td>{edge(draft, x.worst)}</td>
                               <td>{x.bands[0]}</td>
                               <td>{x.bands[4]}</td>
                             </React.Fragment>
@@ -180,7 +185,7 @@ function Three(p: ICompare & { more: () => void }): React.ReactElement {
                     <td>차이</td>
                     {METHODS.map((m) => (
                       <td key={m} colSpan={5} className={css.edge} style={{ textAlign: 'left', paddingLeft: 18 }}>
-                        {r[m].gap[s] === undefined ? '-' : `${point(r[m].gap[s])}점`}
+                        {r[m].gap[s] === undefined ? '-' : gapText(draft, r[m].gap[s])}
                       </td>
                     ))}
                   </tr>
@@ -217,7 +222,7 @@ function Better(p: ICompare & { r: { [m in Method]: ICaReport } }): React.ReactE
         <span style={{ flex: '1 1 260px' }}>
           <b>✨ 어느 결과가 나을지 AI에게 물어보기</b>
           <span className={tt.muted} style={{ display: 'block' }}>
-            반 평균, 학생 수, 지킨 쌍의 수만 보냅니다. 학생 이름과 최고·최저 점수는 보내지 않습니다. 고르는 것은 담당자가 합니다.
+            반 평균, 학생 수(상위·하위 20% 포함), 지킨 쌍의 수만 보냅니다. 학생 이름과 최고·최저 점수는 보내지 않습니다. 고르는 것은 담당자가 합니다.
           </span>
         </span>
         {!open && (
@@ -266,7 +271,7 @@ function Detail(p: ICompare & { back: () => void }): React.ReactElement {
         {sides.map((s) => (
           <div key={s} className={tt.card}>
             <span className={tt.muted}>{s === 'g' ? '일반반' : '과중반'} 평균 차이</span>
-            <b>{r.gap[s] === undefined ? '점수 없음' : `${point(r.gap[s])}점`}</b>
+            <b>{gapText(draft, r.gap[s])}</b>
             <span className={tt.muted}>
               {rangeText(draft, s)}, {sideOf(draft, s).length}명
             </span>
@@ -319,7 +324,7 @@ function Detail(p: ICompare & { back: () => void }): React.ReactElement {
                   <React.Fragment key={s}>
                     <tr>
                       <td colSpan={6} className={s === 'g' ? css.secG : css.secS}>
-                        <SideTag s={s} /> {r.gap[s] !== undefined && `반 평균 차이 ${point(r.gap[s])}점`}
+                        <SideTag s={s} /> {r.gap[s] !== undefined && `반 평균 차이 ${gapText(draft, r.gap[s])}`}
                       </td>
                     </tr>
                     {r.rows
@@ -331,7 +336,7 @@ function Detail(p: ICompare & { back: () => void }): React.ReactElement {
                           </td>
                           <td>{x.n}명</td>
                           <td>
-                            <b>{point(x.mean)}</b>
+                            <b>{point(x.mean, fine(draft))}</b>
                           </td>
                           <td>{point(x.best)}</td>
                           <td>{point(x.worst)}</td>
@@ -362,6 +367,7 @@ function Detail(p: ICompare & { back: () => void }): React.ReactElement {
                 </li>
               ))}
             </ul>
+            {r.miss.length > 30 && <p className={tt.muted}>앞의 30가지만 보입니다.</p>}
           </div>
           <div className={tt.card}>
             <h3>지키는 차례</h3>

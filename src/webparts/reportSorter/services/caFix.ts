@@ -60,7 +60,8 @@ export function planFix(d: ICaDraft, start: CaAt, asks: ICaFixAsk[], pick: { [n:
       }
       const goal = q.kind === '옮기기' ? (x: CaAt): boolean => x[a] === c : c ? (x: CaAt): boolean => x[a] !== c : (x: CaAt): boolean => x[a] !== start[a];
       if (goal(at)) {
-        fails.push(q.kind === '옮기기' ? `${name(a)} 학생은 이미 ${c}반입니다.` : `${name(a)} 학생은 이미 ${c}반이 아닙니다(지금 ${at[a]}반).`);
+        // 반을 말하지 않은 '다른 반으로'가 앞의 부탁으로 이미 되었으면 알릴 것이 없다
+        if (c) fails.push(q.kind === '옮기기' ? `${name(a)} 학생은 이미 ${c}반입니다.` : `${name(a)} 학생은 이미 ${c}반이 아닙니다(지금 ${at[a]}반).`);
         done.push(goal);
         return;
       }

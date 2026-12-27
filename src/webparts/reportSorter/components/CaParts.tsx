@@ -14,7 +14,7 @@ export const point = (x: number | undefined, n = 1): string => (x === undefined 
 export const score = (x: number | undefined): string => (x === undefined ? '' : String(x));
 
 /** 앱 색을 그대로 쓰는 창(어두운 테마까지). Esc로 닫힌다 */
-export function Win(p: { title: string; onClose: () => void; children: React.ReactNode; foot?: React.ReactNode }): React.ReactElement {
+export function Win(p: { title: string; /** 고른 것이 있으면 창 밖을 눌러도 닫지 않는다 */ hold?: boolean; onClose: () => void; children: React.ReactNode; foot?: React.ReactNode }): React.ReactElement {
   const id = React.useId();
   const was = React.useRef<Element | null>(typeof document === 'undefined' ? null : document.activeElement);
   const box = React.useRef<HTMLDivElement>(null);
@@ -26,7 +26,7 @@ export function Win(p: { title: string; onClose: () => void; children: React.Rea
     };
   }, []);
   return (
-    <div className={css.veil} onMouseDown={(e) => e.target === e.currentTarget && p.onClose()}>
+    <div className={css.veil} onMouseDown={(e) => e.target === e.currentTarget && !p.hold && p.onClose()}>
       <FocusTrapZone disableFirstFocus style={{ display: 'contents' }}>
         <div
           ref={box}
@@ -62,12 +62,16 @@ export function PickStudents(p: { draft: ICaDraft; title: string; hint: string; 
   const q = find.replace(/\s/g, '');
   const hit = (s: ICaStudent): boolean => !q || s.name.replace(/\s/g, '').indexOf(q) >= 0 || (s.id || s.exam || '').indexOf(q) >= 0;
   // 찾을 때는 일반반과 과중반을 함께 보여 준다
-  const l = (q ? draft.list.filter((s) => !!s.side) : sideOf(draft, side)).filter(hit);
+  // 아직 어느 쪽도 아닌 학생은 이름으로 찾거나, 아무도 나누지 않았을 때 보인다
+  const l = (q || !used.length ? draft.list : sideOf(draft, side)).filter(hit);
+  const free = draft.list.filter((s) => !s.side).length;
+  const same = on.length === p.start.length && on.every((k) => p.start.indexOf(k) >= 0);
   const flip = (k: string): void => setOn((x) => (x.indexOf(k) >= 0 ? x.filter((y) => y !== k) : x.concat(k)));
   return (
     <Win
       title={p.title}
       onClose={p.close}
+      hold={!same}
       foot={
         <>
           <button type="button" className={`${tt.btn} ${tt.pri}`} disabled={on.length < p.min} onClick={() => p.done(on)}>
@@ -81,6 +85,7 @@ export function PickStudents(p: { draft: ICaDraft; title: string; hint: string; 
       }
     >
       <p style={{ margin: '0 0 10px' }}>{p.hint}</p>
+      {free > 0 && <p className={tt.warnText}>일반반도 과중반도 아닌 학생이 {free}명 있습니다. ‘학생과 성적’에서 반 범위를 먼저 고르면 나뉘어 보입니다.{used.length > 0 ? ' 지금은 이름으로 찾으면 나옵니다.' : ''}</p>}
       <div className={tt.line} style={{ marginBottom: 10 }}>
         <input type="text" aria-label="이름이나 학번으로 찾기" placeholder="이름이나 학번으로 찾기" value={find} onChange={(e) => setFind(e.target.value)} style={{ flex: '1 1 180px' }} />
         {used.length > 1 && !q && (

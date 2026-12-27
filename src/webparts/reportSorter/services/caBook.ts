@@ -58,7 +58,7 @@ export async function buildCaBook(l: ICaDraft[], opts: ICaBookOpts = {}): Promis
   all.forEach(({ d, rows }) =>
     SIDES.forEach((side) =>
       classesOf(d, side).forEach((c) => {
-        const mine = rows.filter((x) => x.c === c);
+        const mine = rows.filter((x) => x.c === c && x.s.side === side);
         if (!mine.length) return;
         const w = wb.addWorksheet(all.length > 1 ? `${d.grade}-${c}반` : `${c}반`, { views: [{ state: 'frozen', ySplit: 2 }], pageSetup: { paperSize: 9, fitToPage: true, fitToWidth: 1, fitToHeight: 1 } });
         const head = ['새 번호', '성명', '신학번', d.grade === 1 ? '수험 번호' : '구학번'].concat(scored ? ['점수'] : []);

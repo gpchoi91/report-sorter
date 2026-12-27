@@ -36,9 +36,9 @@ export function CaFixStep(p: IFixStep): React.ReactElement {
   const r = React.useMemo(() => report(draft, at), [draft, at]);
   const inClass = React.useMemo(() => {
     const o: { [c: number]: string[] } = {};
-    numbered(draft, at).forEach((x) => (o[x.c] = (o[x.c] || []).concat(x.s.k)));
+    numbered(draft, at).forEach((x) => x.s.side === side && (o[x.c] = (o[x.c] || []).concat(x.s.k)));
     return o;
-  }, [draft, at]);
+  }, [draft, at, side]);
   const ranks = React.useMemo(() => {
     const o: { [k: string]: Rank } = Object.create(null);
     RANKS.slice()

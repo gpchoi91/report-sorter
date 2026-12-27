@@ -26,6 +26,31 @@ describe('성적 엑셀 읽기', () => {
     const r = readCaSheets([sheet([['1학년 성적'], ['학번', '이름', '국어', '평균'], ['10101', '가온별', 90, 88.25], ['11026', '나래별', 70, '71.5점'], ['', '평균', 80, 80]])], 1);
     expect(r).toEqual({ rows: [{ id: '10101', name: '가온별', sc: { 국어: 90, 평균: 88.25 } }, { id: '11026', name: '나래별', sc: { 국어: 70, 평균: 71.5 } }], cols: ['국어', '평균'], bad: [], notes: [] });
   });
+  it('요약 줄은 이름이 어떻게 적혀 있어도 학생이 아니고, 옆으로 나란한 표와 시트마다 나뉜 과목을 모두 읽는다', () => {
+    const one = readCaSheets([sheet([['번호', '이름', '점수'], [1, '가온별', 90], ['', '학급 평균', 85], ['', '1반 평균', 85], ['', '총점', 85], ['', '학생수', 25]], '1반')], 1);
+    expect(one.rows).toEqual([{ id: '10101', name: '가온별', sc: { 점수: 90 } }]);
+    const fresh = readCaSheets([sheet([['수험번호', '이름', '점수'], ['0101', '가온별', 90], ['응시자 수', '응시자 수', 1]])], 0);
+    expect(fresh.rows.map((x) => x.name)).toEqual(['가온별']);
+    const side = readCaSheets([sheet([['학번', '이름', '점수', '학번', '이름', '점수'], [10101, '가온별', 90, 10114, '하온별', 20], [10102, '나래별', 80]])], 1);
+    expect(side.rows.map((x) => [x.id, x.name, x.sc['점수']])).toEqual([['10101', '가온별', 90], ['10114', '하온별', 20], ['10102', '나래별', 80]]);
+    expect(side.cols).toEqual(['점수']);
+    const two = readCaSheets([sheet([['학번', '이름', '점수'], [10101, '가온별', 90], [10102, '나래별', 50]], '국어'), sheet([['학번', '이름', '점수'], [10101, '가온별', 10]], '수학')], 1);
+    expect(two.cols).toEqual(['국어 점수', '수학 점수']);
+    expect(two.rows[0].sc).toEqual({ '국어 점수': 90, '수학 점수': 10 });
+  });
+  it('한 시트에 반마다 표가 이어져 있으면 제목의 반을 따르고, 제목을 못 읽으면 앞 반으로 짐작하지 않는다', () => {
+    const rows = (t: string[]): (string | number)[][] => [['1반', '', '담임 김담임'], ['번호', '이름', '점수'], [1, '가온별', 90], [2, '나래별', 80], t, ['번호', '이름', '점수'], [1, '다온별', 70], [3, '라온별', 60]];
+    expect(readCaSheets([sheet(rows(['2반', '', '담임 박담임']))], 1).rows.map((x) => x.id)).toEqual(['10101', '10102', '10201', '10203']);
+    expect(readCaSheets([sheet(rows(['2반', '담임 박담임']))], 1).rows.map((x) => x.name)).toEqual(['가온별', '나래별', '다온별', '라온별']);
+    expect(readCaSheets([sheet(rows(['새 표']))], 1).rows.map((x) => x.id)).toEqual(['10101', '10102', undefined, undefined]);
+  });
+  it("반 칸의 '2-3'은 2학년이고, 번호가 두 자리를 넘으면 학번을 만들지 않는다. 과목마다 되풀이된 머리글에는 윗줄의 과목을 붙인다", () => {
+    const r = readCaSheets([sheet([['반', '번호', '이름', '점수'], ['1-3', 2, '가온별', 90], ['2-3', 2, '나래별', 80], ['3반', 157, '다온별', 70]])], 1);
+    expect(r.rows.map((x) => [x.id, x.name])).toEqual([['10302', '가온별'], [undefined, '다온별']]);
+    expect(r.notes.join()).toContain('1학년이 아닌 학생 1명');
+    const t = readCaSheets([sheet([['', '', '국어', '국어', '수학', '수학'], ['학번', '이름', '원점수', '등급', '원점수', '등급'], [10101, '가온별', 90, 2, 80, 3]])], 1);
+    expect(t.cols).toEqual(['국어 원점수', '국어 등급', '수학 원점수', '수학 등급']);
+  });
   it('학년·반·번호로 나뉜 칸, 두 줄 머리글, 반마다 나뉜 시트', () => {
     const r = readCaSheets(
       [
@@ -193,6 +218,28 @@ describe('반 배정 저장', () => {
     const clean: ICaFile = { v: 1, now: wipeDraft(v.now), saved: [] };
     expect(await s.wipe(clean)).toBe('left');
     expect(Object.keys(f.files)).toEqual([PATH]);
+    expect(await new CaStore(f.g).load()).toEqual(clean);
+  });
+  it('지운 뒤 새로 쓰는 것이 막혀도 지우지 못했다고 하지 않고, 다시 저장하면 이어진다', async () => {
+    const f = fake();
+    const s = new CaStore(f.g);
+    await s.load();
+    await s.save(await full());
+    const clean: ICaFile = { v: 1, now: wipeDraft((await full()).now), saved: [] };
+    const call = f.g.call.bind(f.g);
+    let gone = false;
+    let down = true;
+    f.g.call = (async (m: string, u: string, ...r: unknown[]) => {
+      if (/permanentDelete/.test(u)) gone = true;
+      else if (gone && down && m === 'PUT') throw new GraphError(503, 'x', '');
+      return (call as (...a: unknown[]) => Promise<unknown>)(m, u, ...r);
+    }) as typeof f.g.call;
+    const how = await s.wipe(clean);
+    expect(gone).toBe(true);
+    expect(how === 'again' || how === 'gone').toBe(true);
+    down = false;
+    if (how === 'again') await s.save(clean);
+    expect(f.files[PATH].text).not.toContain('평균');
     expect(await new CaStore(f.g).load()).toEqual(clean);
   });
   it('지우던 도중에 끊겨도 명단이 남아 있다', async () => {

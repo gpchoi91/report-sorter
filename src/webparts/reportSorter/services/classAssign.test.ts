@@ -28,6 +28,8 @@ import {
   readDraft,
   report,
   setFrom,
+  setGroup,
+  setRange,
   setScore,
   setSide,
   sideOf,
@@ -328,5 +330,28 @@ describe('고치기와 새 학번', () => {
   });
   it('새 학년도: 7월부터는 다음 해', () => {
     expect([nextYear(new Date(2026, 11, 28)), nextYear(new Date(2027, 1, 3)), nextYear(new Date(2027, 6, 1))]).toEqual([2027, 2027, 2028]);
+  });
+  it('나눈 뒤 반 범위를 겹치게 고치면 저장과 엑셀을 막고, 두 쪽에 걸친 1순위도 같은 반이면 알린다', async () => {
+    const d = demoDraft(80);
+    const at = (await solveAll(d, 3, () => undefined, () => false))!.at.auto;
+    expect(broken(d, at)).toEqual([]);
+    const bad = setRange(d, 's', { from: 8, to: 10 });
+    expect(broken(bad, at).join()).toContain('새 8반이 일반반과 과중반에 모두');
+    const g = sideOf(d, 'g')[0].k;
+    const s = sideOf(d, 's')[0].k;
+    expect(broken(addGroup(bad, 1, [g, s]), { ...at, [g]: 8, [s]: 8 }).join()).toContain('1순위인');
+  });
+  it('번호가 밀린 명단: 이름이 같은 학생을 먼저 잇고, 정말 빠진 학생을 빠졌다고 한다', () => {
+    const d = putStudents(emptyDraft(2027, 2), [{ id: '10105', name: '가온별', sc: {} }], []);
+    const r = checkRoster(d, [{ id: '10105', name: '나래별' }, { id: '10106', name: '가온별' }])!;
+    expect([r.missing.map((x) => x.name), r.moved.map((x) => x.id), r.renamed.length, r.extra.length]).toEqual([['나래별'], ['10106'], 0, 0]);
+  });
+  it('고친 묶음이 다른 묶음과 같아지면 하나만 남고, 과목 평균 칸은 저절로 고르지 않는다', () => {
+    const d = demoDraft(80);
+    const [a, b, c] = sideOf(d, 'g').map((x) => x.k);
+    const e = addGroup(addGroup({ ...d, groups: { 1: [], 2: [], 3: [] } }, 2, [a, b, c]), 2, [a, b]);
+    expect(setGroup(e, 2, 0, [b, a]).groups[2].length).toBe(1);
+    const sc = { '국어 원점수': 90, '국어 과목평균': 61.2, 총점: 300 };
+    expect(putStudents(emptyDraft(2027, 2), [{ id: '10101', name: '가온별', sc }], Object.keys(sc)).col).toBe('총점');
   });
 });

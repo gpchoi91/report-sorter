@@ -66,7 +66,7 @@ export function CaSaved(p: ISavedStep): React.ReactElement {
     }
   };
   return (
-    <div className={`${tt.cols} ${tt.colsHalf}`}>
+    <fieldset disabled={p.busy} className={`${css.plain} ${tt.cols} ${tt.colsHalf}`}>
       <div className={tt.card}>
         <div className={css.head} style={{ marginBottom: 10 }}>
           <h3>💾 저장한 반 배정</h3>
@@ -108,7 +108,7 @@ export function CaSaved(p: ISavedStep): React.ReactElement {
                     <button type="button" className={tt.text} onClick={() => setName({ id: s.id, t: s.name })}>
                       이름
                     </button>
-                    {ready(s.draft) && (
+                    {(ready(s.draft) || s.fixed) && (
                       <button type="button" className={tt.text} onClick={() => p.fix(s)}>
                         {s.fixed ? '확정 풀기' : '확정'}
                       </button>
@@ -218,6 +218,6 @@ export function CaSaved(p: ISavedStep): React.ReactElement {
           <p className={tt.muted}>아직 다 나누지 않아 받을 수 없습니다. 저장한 것에서 '엑셀'을 누르거나, 나누기를 마쳐 주세요.</p>
         )}
       </div>
-    </div>
+    </fieldset>
   );
 }

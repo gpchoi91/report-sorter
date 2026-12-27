@@ -44,7 +44,7 @@ import {
   TILE_WHO_MAX,
   clampText,
   noEmailPeople,
-  unresolvedAdmins, effectiveAdmins, isAdmin, m365Managers, roleStatus, settingsUnavailable } from '../services/config';
+  unresolvedAdmins, effectiveAdmins, isAdmin, m365Managers, notYetLive, roleStatus, settingsUnavailable } from '../services/config';
 import { RolesPanel } from './AdminRoles';
 import { LegacyFileBar } from './LegacyFileBar';
 import { Graph, friendlyError } from '../services/graph';
@@ -1858,7 +1858,7 @@ function LogTab(props: IProps): React.ReactElement {
         <Dropdown
           label="기능"
           selectedKey={feature}
-          options={[{ key: 'all', text: '전체' }].concat(Object.keys(FEATURE_NAME).map((k) => ({ key: k, text: FEATURE_NAME[k] })))}
+          options={[{ key: 'all', text: '전체' }].concat(Object.keys(FEATURE_NAME).filter((k) => !notYetLive(k)).map((k) => ({ key: k, text: FEATURE_NAME[k] })))}
           onChange={(_, o) => { if (o) { setFeature(String(o.key)); setPage(1); } }}
           styles={{ root: { minWidth: 130 } }}
         />

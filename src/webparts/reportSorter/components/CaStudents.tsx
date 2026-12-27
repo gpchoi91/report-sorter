@@ -21,6 +21,7 @@ import {
   putStudents,
   scoreOf,
   setFrom,
+  setRange,
   setScore,
   setSide,
   sideOf,
@@ -52,6 +53,8 @@ export function CaStudents(p: IProps): React.ReactElement {
   const [read, setRead] = React.useState<{ file: string; r: ICaRead } | undefined>();
   const [err, setErr] = React.useState('');
   const [busy, setBusy] = React.useState(false);
+  /** 이 화면에서 점수를 적어 넣은 학생(잘못 적었으면 고칠 수 있게 표에 남긴다) */
+  const [typed, setTyped] = React.useState<string[]>([]);
   const [over, setOver] = React.useState(false);
   const pick = React.useRef<HTMLInputElement>(null);
   const live = React.useRef(true);
@@ -103,7 +106,7 @@ export function CaStudents(p: IProps): React.ReactElement {
       <div className={tt.card}>
         <div className={css.head}>
           <b>어느 학년 반을 나눌까요?</b>
-          <span className={tt.seg}>
+          <span className={`${tt.seg} ${css.grades}`}>
             {GRADES.map((x) => (
               <button key={x.g} type="button" aria-pressed={draft.grade === x.g} onClick={() => draft.grade !== x.g && p.toGrade(x.g)}>
                 {x.text}
@@ -230,7 +233,7 @@ export function CaStudents(p: IProps): React.ReactElement {
                 </div>
               </div>
               {!scored && <p className={tt.warnText}>점수가 없어 성적은 보지 않고 인원과 떼기, 함께 두기만 맞춥니다.</p>}
-              {scored && blank.length > 0 && <Blank draft={draft} change={change} l={blank} />}
+              {scored && (blank.length > 0 || typed.length > 0) && <Blank draft={draft} change={change} l={draft.list.filter((s) => scoreOf(draft, s) === undefined || typed.indexOf(s.k) >= 0)} n={blank.length} done={(k) => setTyped((x) => (x.indexOf(k) >= 0 ? x : x.concat(k)))} />}
             </div>
             <div className={`${tt.card} ${css.slot}`}>
               <b>📚 선택 과목</b>
@@ -266,7 +269,7 @@ function Bad({ l }: { l: string[] }): React.ReactElement {
 }
 
 /** 반 고르는 칸: ○반부터 ○반까지 */
-function Range(p: { value?: ICaRange; label: string; onChange: (r: ICaRange) => void }): React.ReactElement {
+function Range(p: { value?: ICaRange; label: string; onChange: (r: ICaRange | undefined) => void }): React.ReactElement {
   const v = p.value;
   const one = (which: 'from' | 'to'): React.ReactElement => (
     <select
@@ -274,6 +277,10 @@ function Range(p: { value?: ICaRange; label: string; onChange: (r: ICaRange) => 
       value={v ? v[which] : ''}
       onChange={(e) => {
         const n = Number(e.target.value);
+        if (!n) {
+          p.onChange(undefined);
+          return;
+        }
         const next = v ? { ...v, [which]: n } : { from: n, to: n };
         // 첫 반을 끝 반보다 뒤로 고르면 끝 반도 함께 옮긴다
         if (which === 'from' && next.to < n) next.to = n;
@@ -281,7 +288,7 @@ function Range(p: { value?: ICaRange; label: string; onChange: (r: ICaRange) => 
         p.onChange(next);
       }}
     >
-      {!v && <option value="">고르기</option>}
+      <option value="">{v ? '없음' : '고르기'}</option>
       {Array.from({ length: MAX_CLS }, (_, i) => i + 1).map((n) => (
         <option key={n} value={n}>
           {n}
@@ -318,7 +325,7 @@ function SideCard(p: IProps & { side: Side }): React.ReactElement {
       )}
       <div className={css.pickRow}>
         <b>새 반</b>
-        <Range value={draft.range[side]} label={`${SIDE_NAME[side]} 새 반`} onChange={(r) => change((d) => ({ ...d, range: { ...d.range, [side]: r } }))} />
+        <Range value={draft.range[side]} label={`${SIDE_NAME[side]} 새 반`} onChange={(r) => change((d) => setRange(d, side, r))} />
         {cls > 0 && l.length > 0 && <span className={`${tt.muted} ${tt.push}`}>한 반에 {each[0] === each[1] ? each[0] : `${each[0]}~${each[1]}`}명</span>}
       </div>
       {ids.length > 0 && (
@@ -444,7 +451,7 @@ function Loose(p: IProps & { free: ICaStudent[] }): React.ReactElement {
 }
 
 /** 점수가 비어 있는 학생에게 적어 넣기 */
-function Blank({ draft, change, l }: { draft: ICaDraft; change: CaChange; l: ICaStudent[] }): React.ReactElement {
+function Blank({ draft, change, l, n, done }: { draft: ICaDraft; change: CaChange; l: ICaStudent[]; n: number; done: (k: string) => void }): React.ReactElement {
   const [open, setOpen] = React.useState(false);
   const [text, setText] = React.useState<{ [k: string]: string }>({});
   const [bad, setBad] = React.useState('');
@@ -456,12 +463,13 @@ function Blank({ draft, change, l }: { draft: ICaDraft; change: CaChange; l: ICa
       return;
     }
     setBad('');
+    done(k);
     change((d) => setScore(d, k, t) || d);
   };
   return (
     <div>
       <p className={tt.warnText}>
-        점수가 없는 학생이 {l.length}명 있습니다. 그대로 두면 가운데 성적으로 보고 나누고, 반 평균에는 넣지 않습니다.{' '}
+        {n ? `점수가 없는 학생이 ${n}명 있습니다. 그대로 두면 가운데 성적으로 보고 나누고, 반 평균에는 넣지 않습니다.` : '점수가 없던 학생의 점수를 모두 적었습니다.'}{' '}
         <button type="button" className={tt.link} aria-expanded={open} onClick={() => setOpen(!open)}>
           {open ? '접기' : '점수 적어 넣기'}
         </button>

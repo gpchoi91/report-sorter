@@ -87,9 +87,11 @@ export function CaAiFill(p: ICaAiAll & { draft: ICaDraft; change: CaChange; wish
     setPick({});
     // 확실하지 않은 것은 체크를 꺼 둔다
     const start: { [id: string]: boolean } = {};
-    r.items.forEach((x) => (start[x.id] = !x.ask && x.who.every((w) => w.ks.length === 1)));
+    r.items.forEach((x) => (start[x.id] = !x.ask && x.who.every((w) => w.ks.length === 1 && !w.unsure && !m.odd[w.n])));
     setOn(start);
   };
+  /** 체크했는데 누구인지나 순위를 아직 안 고른 것 */
+  const wait = got ? got.fill.items.filter((x) => on[x.id] && ((x.ask && !rank[x.id]) || x.who.some((w) => w.ks.length > 1 && !pick[w.n]))) : [];
   const ready = got ? got.fill.items.filter((x) => on[x.id] && x.who.every((w) => w.ks.length === 1 || !!pick[w.n])) : [];
   const apply = (): void => {
     const r = applyFill(draft, ready, pick, rank);
@@ -171,6 +173,7 @@ export function CaAiFill(p: ICaAiAll & { draft: ICaDraft; change: CaChange; wish
                       ))}
                       {x.ask && <span className={tt.warnText}> 떼는 것인지 함께 두는 것인지 정해 주세요.</span>}
                       {!x.ask && odd.length > 0 && <span className={tt.warnText}> 이 학생이 맞는지 봐 주세요.</span>}
+                      {!x.ask && !odd.length && x.who.some((w) => m.odd[w.n]) && <span className={tt.warnText}> 보내지 않은 말이 있는 문장입니다. 적은 글과 맞는지 봐 주세요.</span>}
                     </span>
                     <select aria-label="순위" value={rank[x.id] || (x.ask ? '' : x.rank)} onChange={(e) => (setRank({ ...rank, [x.id]: Number(e.target.value) as Rank }), setOn({ ...on, [x.id]: true }))}>
                       {x.ask && !rank[x.id] && <option value="">고르기</option>}
@@ -186,10 +189,11 @@ export function CaAiFill(p: ICaAiAll & { draft: ICaDraft; change: CaChange; wish
             </div>
             {got.fill.lost.length > 0 && <p className={tt.warnText}>정리하지 못한 학생: {got.fill.lost.map(names).join(', ')}. 필요하면 직접 넣어 주세요.</p>}
             {got.fill.items.length > 0 && (
-              <button type="button" className={`${tt.btn} ${tt.go}`} style={{ marginTop: 10 }} disabled={!ready.filter((x) => !x.ask || rank[x.id]).length || ready.some((x) => x.ask && !rank[x.id])} onClick={apply}>
+              <button type="button" className={`${tt.btn} ${tt.go}`} style={{ marginTop: 10 }} disabled={!ready.length || wait.length > 0} onClick={apply}>
                 체크한 {ready.length}묶음 넣기
               </button>
             )}
+            {wait.length > 0 && <p className={tt.warnText}>체크한 것 가운데 누구인지나 순위를 고르지 않은 것이 있습니다. 고르거나 체크를 풀어 주세요.</p>}
           </div>
         )}
       </div>
@@ -201,7 +205,7 @@ export function CaAiFill(p: ICaAiAll & { draft: ICaDraft; change: CaChange; wish
               <span className={tt.okTag}>보냄</span> 번호로 바꾼 학생, 떼기인지 함께 두기인지
             </div>
             <div>
-              <span className={tt.okTag}>보냄</span> 결과를 물어볼 때만 반별 평균, 학생 수, 지킨 쌍의 수
+              <span className={tt.okTag}>보냄</span> 결과를 물어볼 때만 반별 평균과 학생 수(상위·하위 20% 포함), 지킨 쌍의 수
             </div>
             <div>
               <span className={tt.badTag}>안 보냄</span> 이름, 학번, 학생 점수, 까닭, 따로 챙길 학생 표시

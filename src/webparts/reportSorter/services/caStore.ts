@@ -2,7 +2,7 @@ import { ICaDraft, emptyDraft, nextYear, readDraft } from './classAssign';
 import { envName } from './env';
 import { Graph, isStatus } from './graph';
 import { SAVED_DIR, myAppFolder } from './savedMsgs';
-import { IJsonTag, readJsonTagged, writeJson, writeJsonIf } from './store';
+import { IJsonTag, isStoreConflict, readJsonTagged, writeJson, writeJsonIf } from './store';
 
 /**
  * 반 배정 저장: 담당자 본인 OneDrive의 앱 자료 폴더(시간표 짜기 초안과 같은 곳)에만 둔다. 학교 공용 폴더, 서버, 사용 기록에는 넣지 않는다.
@@ -71,9 +71,10 @@ export class CaStore {
   /**
    * 성적과 떼기 목록을 지운 내용으로 바꾸고, 파일의 지난 판에도 남지 않게 예전 파일을 휴지통을 거치지 않고 지운 뒤 새로 쓴다.
    * 새 내용을 다른 이름으로 먼저 써 두므로 도중에 끊겨도 명단은 남는다.
-   * 'gone' = 지난 판까지 지움, 'left' = 지우는 길이 막혀 지난 판이나 휴지통에 남을 수 있음
+   * 'gone' = 지난 판까지 지움, 'left' = 지우는 길이 막혀 지난 판이나 휴지통에 남을 수 있음,
+   * 'again' = 지웠지만 새 내용을 아직 제 이름으로 못 씀(옮기던 파일에 있음, 다시 저장하면 됨)
    */
-  public async wipe(f: ICaFile): Promise<'gone' | 'left'> {
+  public async wipe(f: ICaFile): Promise<'gone' | 'left' | 'again'> {
     const loc = await myAppFolder(this.graph);
     // 먼저 지금 파일을 새 내용으로(다른 창에서 바꿨으면 여기서 멈춘다)
     await this.save(f);
@@ -93,7 +94,21 @@ export class CaStore {
     }
     if (how === 'gone') {
       this.tag = undefined;
-      this.tag = await writeJsonIf(this.graph, loc, caFileName(), f, undefined);
+      let ok = false;
+      for (let i = 0; i < 3 && !ok; i++) {
+        try {
+          this.tag = await writeJsonIf(this.graph, loc, caFileName(), f, undefined);
+          ok = true;
+        } catch (e) {
+          if (!isStoreConflict(e)) continue;
+          // 앞에서 못 받은 답이 실은 저장된 것이면 이어 쓰고, 다른 창이 쓴 것이면 알린다
+          const r = await readJsonTagged<unknown>(this.graph, loc, caFileName());
+          if (JSON.stringify(r.value) !== JSON.stringify(f)) throw e;
+          this.tag = r.tag;
+          ok = true;
+        }
+      }
+      if (!ok) return 'again';
     }
     // 옮기던 파일은 치운다(성적이 없는 내용이라 휴지통에 가도 됨)
     const spare = await readJsonTagged<unknown>(this.graph, loc, spareName()).catch(() => undefined);

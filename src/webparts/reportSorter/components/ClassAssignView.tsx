@@ -8,6 +8,7 @@ import { CaStuckError, solveAll, stuckNames } from '../services/caSolve';
 import { CaAt, ICaBad, ICaDraft, METHOD_NAME, Method, broken, draftSum, draftTitle, emptyDraft, gradeName, isEmpty, nextYear, stops, wipeDraft } from '../services/classAssign';
 import { IAppConfig, IAppData } from '../services/config';
 import { Graph, friendlyError } from '../services/graph';
+import { josa } from '../services/roleGuard';
 import { isStoreConflict } from '../services/store';
 import { CaAiFill } from './CaAiFill';
 import { CaCompare, CaStop } from './CaCompare';
@@ -24,6 +25,10 @@ import { useCloseGuard, useLeaveGuard } from './useLeaveGuard';
 const SAVE_MS = 1500;
 const UNDO_MAX = 30;
 const STEPS = ['학생과 성적', '떼기와 함께 두기', '자동으로 나누기', '고치고 받기'];
+/** 화면을 떠날 때 보낸 저장. 바로 다시 열면 이것이 끝난 뒤에 읽는다 */
+let flushing: Promise<void> | undefined;
+/** 떠난 뒤 저장이 안 된 것. 다시 열었을 때 이어서 할지 묻는다 */
+let left: ICaFile | undefined;
 const flag = (r: React.MutableRefObject<boolean>, v: boolean): void => {
   r.current = v;
 };
@@ -35,7 +40,8 @@ export default function ClassAssignView(props: { data: IAppData; graph: Graph; c
   const [file, setFile] = React.useState<ICaFile | undefined>();
   const [failed, setFailed] = React.useState<string | undefined>();
   const [step, setStep] = React.useState(0);
-  const [msg, setMsg] = React.useState<{ text: string; type: MessageBarType } | undefined>();
+  const [msg, setMsg] = React.useState<{ text: string; type: MessageBarType; save?: boolean } | undefined>();
+  const [lost, setLost] = React.useState<ICaFile | undefined>();
   const [saving, setSaving] = React.useState<'saved' | 'wait' | 'busy' | 'bad' | 'conflict'>('saved');
   const [running, setRunning] = React.useState<number | undefined>();
   const [bad, setBad] = React.useState<ICaBad[] | undefined>();
@@ -59,9 +65,11 @@ export default function ClassAssignView(props: { data: IAppData; graph: Graph; c
   const saveBusy = React.useRef<Promise<void> | undefined>();
   const stuck = React.useRef(false);
   const timer = React.useRef<ReturnType<typeof setTimeout> | undefined>();
+  /** 성적과 떼기 목록을 지우는 동안은 고치지도 저장하지도 않는다(지운 것이 다시 저장되지 않게) */
+  const wipeOn = React.useRef(false);
   const save = async (): Promise<void> => {
     if (saveBusy.current) return saveBusy.current;
-    if (stuck.current || !dirty.current || !now.current) return undefined;
+    if (wipeOn.current || stuck.current || !dirty.current || !now.current) return undefined;
     const go = async (): Promise<void> => {
       while (dirty.current && !stuck.current && now.current) {
         dirty.current = false;
@@ -75,12 +83,14 @@ export default function ClassAssignView(props: { data: IAppData; graph: Graph; c
             if (live.current) setSaving('conflict');
           } else if (live.current) {
             setSaving('bad');
-            setMsg({ type: MessageBarType.error, text: `저장하지 못했습니다. ${friendlyError(e)} 고친 내용은 이 화면에 남아 있습니다.` });
+            setMsg({ save: true, type: MessageBarType.error, text: `저장하지 못했습니다. ${friendlyError(e)} 고친 내용은 이 화면에 남아 있습니다.` });
           }
           return;
         }
       }
-      if (live.current) setSaving('saved');
+      if (!live.current) return;
+      setSaving('saved');
+      setMsg((m) => (m && m.save ? undefined : m));
     };
     saveBusy.current = go().finally(() => (saveBusy.current = undefined));
     return saveBusy.current;
@@ -91,7 +101,7 @@ export default function ClassAssignView(props: { data: IAppData; graph: Graph; c
   const saveRef = React.useRef(save);
   saveRef.current = save;
   const changeFile = React.useCallback((fn: (f: ICaFile) => ICaFile): void => {
-    if (!now.current) return;
+    if (!now.current || wipeOn.current) return;
     const next = fn(now.current);
     if (next === now.current) return;
     now.current = next;
@@ -111,8 +121,11 @@ export default function ClassAssignView(props: { data: IAppData; graph: Graph; c
     setFailed(undefined);
     setRunning(undefined);
     try {
+      if (flushing) await flushing;
       const f = (await store.load()) || emptyFile();
       if (!live.current) return;
+      setLost(left);
+      left = undefined;
       stuck.current = false;
       dirty.current = false;
       now.current = f;
@@ -135,7 +148,15 @@ export default function ClassAssignView(props: { data: IAppData; graph: Graph; c
       turn.current++;
       if (timer.current) clearTimeout(timer.current);
       // 기다리던 저장은 화면을 떠날 때 바로 보낸다
-      void saveRef.current();
+      const mine: Promise<void> = saveRef
+        .current()
+        .then(() => {
+          left = dirty.current ? now.current : undefined;
+        })
+        .finally(() => {
+          if (flushing === mine) flushing = undefined;
+        });
+      flushing = mine;
     };
   }, [load]);
   useCloseGuard(saving !== 'saved');
@@ -148,7 +169,20 @@ export default function ClassAssignView(props: { data: IAppData; graph: Graph; c
   const toTop = (): void => {
     setTimeout(() => top.current && top.current.scrollIntoView && top.current.scrollIntoView({ block: 'start' }));
   };
+  const { stop: stopAi, clearErr } = ai;
+  /** 다른 화면으로: 묻던 AI는 멈추고 지난 알림은 치운다(저장이 안 된 것은 남긴다) */
+  const leave = (): void => {
+    stopAi();
+    clearErr();
+    setMsg((m) => (m && m.save ? m : undefined));
+  };
+  const toShelf = (id: string): void => {
+    leave();
+    setShelf(id);
+    toTop();
+  };
   const go = (n: number): void => {
+    leave();
     setStep(n);
     setShelf(undefined);
     setAiOpen(false);
@@ -240,32 +274,32 @@ export default function ClassAssignView(props: { data: IAppData; graph: Graph; c
     let other = apart;
     if (mineSaved && !apart && !same(mineSaved.draft, draft)) {
       let quit = false;
-      const over = await ask(`'${mineSaved.name}'을 열어 고치고 있습니다. 어떻게 저장할까요?`, '고친 것으로 바꾸기', { cancelText: '따로 하나 더 저장', title: '저장하기', onDismiss: () => (quit = true) });
+      const over = await ask(`'${mineSaved.name}'${josa(mineSaved.name, '을', '를')} 열어 고치고 있습니다. 어떻게 저장할까요?`, '고친 것으로 바꾸기', { cancelText: '따로 하나 더 저장', title: '저장하기', onDismiss: () => (quit = true) });
       if (quit) return;
       other = !over;
     }
     if (!now.current) return;
     const next = kept(now.current, other);
     if (!next) {
+      toShelf('now');
       full();
-      setShelf('now');
       return;
     }
     changeFile(() => next);
-    setShelf(next.from!);
-    toTop();
+    toShelf(next.from!);
     await saveRef.current();
-    if (live.current && !dirty.current) tell('저장했습니다. 언제든 다시 열어 고칠 수 있습니다.');
+    if (dirty.current) return;
     audit('classAssign', '반 배정 저장', draft.list.length);
+    if (live.current) tell('저장했습니다. 언제든 다시 열어 고칠 수 있습니다.');
   };
   /** 지금 것을 비우거나 바꾸기 전에: 저장해 둘지 묻는다. 그만두면 false */
   const settle = async (): Promise<boolean> => {
     if (!loosework) return true;
     let quit = false;
-    const stay = await ask('지금 하던 반 배정에 저장하지 않은 것이 있습니다.', '저장해 두고 계속', { cancelText: '저장하지 않고 계속', title: '지금 것을 저장해 둘까요?', onDismiss: () => (quit = true) });
+    const stay = await ask(`지금 하던 반 배정에 저장하지 않은 것이 있습니다.${mineSaved ? `\n저장해 두면 '${mineSaved.name}'${josa(mineSaved.name, '은', '는')} 그대로 두고 따로 하나 더 저장합니다.` : ''}`, '저장해 두고 계속', { cancelText: '저장하지 않고 계속', title: '지금 것을 저장해 둘까요?', onDismiss: () => (quit = true) });
     if (quit || !now.current) return false;
     if (!stay) return true;
-    const next = kept(now.current);
+    const next = kept(now.current, true);
     if (!next) {
       full();
       return false;
@@ -310,7 +344,7 @@ export default function ClassAssignView(props: { data: IAppData; graph: Graph; c
       })
     }));
   const drop = async (s: ICaSaved): Promise<void> => {
-    if (!(await ask(`'${s.name}'을 지울까요? 되돌릴 수 없습니다.`, '지우기', { danger: true }))) return;
+    if (!(await ask(`'${s.name}'${josa(s.name, '을', '를')} 지울까요? 되돌릴 수 없습니다.`, '지우기', { danger: true }))) return;
     changeFile((f) => ({ v: 1, now: f.now, saved: f.saved.filter((x) => x.id !== s.id), ...(f.from && f.from !== s.id ? { from: f.from } : {}) }));
     if (shelf === s.id) setShelf('now');
   };
@@ -328,23 +362,26 @@ export default function ClassAssignView(props: { data: IAppData; graph: Graph; c
     if (!now.current || !live.current) return;
     const next: ICaFile = { v: 1, now: emptyDraft(nextYear(), now.current.now.grade), saved: l.map((s) => ({ ...s, draft: wipeDraft(s.draft) })) };
     setWiping(true);
-    ai.stop();
+    leave();
     if (timer.current) clearTimeout(timer.current);
     try {
       // 하던 저장이 끝난 뒤에
       if (saveBusy.current) await saveBusy.current;
+      flag(wipeOn, true);
       const how = await store.wipe(next);
       put(next);
-      flag(dirty, false);
+      flag(dirty, how === 'again');
       if (!live.current) return;
       setFile(next);
-      setSaving('saved');
+      setSaving(how === 'again' ? 'bad' : 'saved');
       setUndo([]);
       setWish('');
       setFixWish('');
       setShelf(next.saved[0] ? next.saved[0].id : 'now');
       tell(
-        how === 'gone'
+        how === 'again'
+          ? "성적과 떼기 목록은 지웠습니다. 남긴 반 명단을 아직 제자리에 저장하지 못했습니다. 위의 '다시 저장'을 눌러 주세요."
+          : how === 'gone'
           ? '성적과 떼기 목록을 지우고 반 명단만 남겼습니다. 원드라이브의 지난 버전에서도 지웠습니다.'
           : '성적과 떼기 목록을 지우고 반 명단만 남겼습니다. 다만 원드라이브의 지난 버전에는 남아 있을 수 있습니다. 원드라이브에서 반 배정 파일의 버전 기록을 열어 지난 버전을 지워 주세요.',
         how === 'gone' ? MessageBarType.success : MessageBarType.warning
@@ -357,11 +394,12 @@ export default function ClassAssignView(props: { data: IAppData; graph: Graph; c
         setSaving('conflict');
       } else tell(`지우지 못했습니다. ${friendlyError(e)}`, MessageBarType.error);
     } finally {
+      flag(wipeOn, false);
       if (live.current) setWiping(false);
     }
   };
 
-  const done = [draft.list.length > 0 && !stops(draft).length, !!draft.plans, !!draft.plans && !stale, !!mineSaved && !loosework];
+  const done = [draft.list.length > 0 && !stops(draft).some((x) => x.kind !== 'clique' && x.kind !== 'clash'), !!draft.plans, !!draft.plans && !stale, !!mineSaved && !loosework];
   const all = { graph: props.graph, config: props.config, data: props.data, ai, ask };
   const next = (n: number, off?: boolean): React.ReactElement => (
     <button type="button" className={`${tt.btn} ${tt.pri} ${n === 2 ? tt.wide : ''}`} style={{ minHeight: 48, padding: '8px 24px', marginTop: 0 }} disabled={off} onClick={() => go(n)}>
@@ -388,7 +426,7 @@ export default function ClassAssignView(props: { data: IAppData; graph: Graph; c
           </button>
         )}
         {shelf === undefined && (file.saved.length > 0 || !!draft.at) && running === undefined && (
-          <button type="button" className={tt.btn} onClick={() => (setShelf('now'), toTop())}>
+          <button type="button" className={tt.btn} onClick={() => toShelf('now')}>
             💾 저장한 반 배정{file.saved.length ? ` ${file.saved.length}` : ''}
           </button>
         )}
@@ -397,6 +435,28 @@ export default function ClassAssignView(props: { data: IAppData; graph: Graph; c
       {saving === 'conflict' && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginBottom: 12 } }} actions={<DefaultButton text="다시 불러오기" onClick={() => void load()} />}>
           다른 창이나 기기에서 반 배정을 먼저 고쳤습니다. 그쪽 내용을 덮지 않으려고 저장을 멈췄습니다. 다시 불러오면 이 화면에서 마지막에 고친 것은 사라집니다.
+        </MessageBar>
+      )}
+      {lost && (
+        <MessageBar
+          messageBarType={MessageBarType.warning}
+          isMultiline
+          styles={{ root: { marginBottom: 12 } }}
+          actions={
+            <div>
+              <DefaultButton
+                text="그때 것으로 이어서 하기"
+                onClick={() => {
+                  changeFile(() => lost);
+                  setUndo([]);
+                  setLost(undefined);
+                }}
+              />{' '}
+              <DefaultButton text="버리기" onClick={() => setLost(undefined)} />
+            </div>
+          }
+        >
+          지난번에 나가면서 저장하지 못한 것이 있습니다. 아래는 그 전에 저장된 것입니다.
         </MessageBar>
       )}
       {msg && (
@@ -418,7 +478,7 @@ export default function ClassAssignView(props: { data: IAppData; graph: Graph; c
           saved={file.saved}
           from={file.from}
           target={shelf}
-          setTarget={setShelf}
+          setTarget={(id) => (setMsg(undefined), setShelf(id))}
           open={(s) => void open(s)}
           fresh={() => void start(draft.grade)}
           rename={(s, name) => changeFile((f) => ({ ...f, saved: f.saved.map((x) => (x.id === s.id ? { ...x, name } : x)) }))}
@@ -432,7 +492,7 @@ export default function ClassAssignView(props: { data: IAppData; graph: Graph; c
         <>
           {step === 0 && (
             <>
-              <CaStudents draft={draft} change={change} ask={ask} students={props.data.students || []} toGrade={(g) => void start(g)} />
+              <CaStudents key={draft.grade} draft={draft} change={change} ask={ask} students={props.data.students || []} toGrade={(g) => void start(g)} />
               <div className={tt.foot}>
                 <span className={tt.push}>{next(1, !draft.list.length)}</span>
               </div>
@@ -450,18 +510,19 @@ export default function ClassAssignView(props: { data: IAppData; graph: Graph; c
                 setWish={setWish}
                 close={(t) => {
                   setAiOpen(false);
+                  leave();
                   if (t) tell(t);
                   toTop();
                 }}
               />
             ) : (
-              <CaPairs draft={draft} change={change} toAi={() => (setMsg(undefined), setAiOpen(true), toTop())} next={next(2)} />
+              <CaPairs draft={draft} change={change} toAi={() => (leave(), setAiOpen(true), toTop())} next={next(2)} />
             ))}
           {step === 2 &&
             (!draft.list.length ? (
               <Empty text="학생을 먼저 넣어 주세요." go={() => go(0)} to={STEPS[0]} />
             ) : (
-              <CaCompare {...all} draft={draft} running={running} run={() => void run()} stop={stop} stale={stale} choose={(m) => void choose(m)} next={next(3, !draft.at)} />
+              <CaCompare {...all} draft={draft} running={running} run={() => void run()} stop={stop} stale={stale} choose={(m) => void choose(m)} toTop={toTop} next={next(3, !draft.at)} />
             ))}
           {step === 3 &&
             (!draft.at ? (
@@ -482,7 +543,7 @@ export default function ClassAssignView(props: { data: IAppData; graph: Graph; c
                     : undefined
                 }
                 save={() => void keep()}
-                book={() => (setShelf('now'), toTop())}
+                book={() => toShelf('now')}
                 toPlan={() => go(2)}
                 wish={fixWish}
                 setWish={setFixWish}
@@ -513,7 +574,8 @@ function Empty(p: { text: string; to: string; go: () => void }): React.ReactElem
     <div className={`${tt.card} ${tt.none}`}>
       <p style={{ marginTop: 0 }}>{p.text}</p>
       <button type="button" className={`${tt.btn} ${tt.pri}`} style={{ marginTop: 12 }} onClick={p.go}>
-        {p.to}(으)로 가기
+        {p.to}
+        {josa(p.to, '으로', '로')} 가기
       </button>
     </div>
   );

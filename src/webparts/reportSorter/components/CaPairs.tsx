@@ -158,7 +158,7 @@ export function CaPairs(p: { draft: ICaDraft; change: CaChange; toAi: () => void
         <PickStudents
           draft={draft}
           title={`${open.r}순위 ${RANK_NAME[open.r]}`}
-          hint={open.r === 3 ? '함께 둘 학생을 두 명 이상 고릅니다.' : '서로 떼어 놓을 학생을 두 명 이상 고릅니다. 고른 학생은 모두 서로 다른 반이 됩니다.'}
+          hint={open.r === 3 ? '함께 둘 학생을 두 명 이상 고릅니다.' : '서로 떼어 놓을 학생을 두 명 이상 고릅니다. ' + (open.r === 1 ? '고른 학생은 모두 서로 다른 반이 됩니다.' : '되도록 서로 다른 반이 되게 맞춥니다.')}
           start={open.i === undefined ? [] : draft.groups[open.r][open.i] || []}
           min={2}
           ok={open.i === undefined ? '넣기' : '고치기'}
