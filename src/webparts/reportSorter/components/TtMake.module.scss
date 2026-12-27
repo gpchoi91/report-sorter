@@ -115,6 +115,10 @@
 .list { margin: 6px 0 0; padding-left: 18px; font-size: 14px; line-height: 1.6; }
 
 // 코파일럿으로 채우기·말로 고치기
+.aiPick { margin-top: 10px; fieldset { border: 0; margin: 0; padding: 0; min-width: 0; } }
+.claude { background: var(--rs-card); border: 1px solid var(--rs-border); border-radius: 12px; padding: 12px 14px; margin-top: 8px; .list { font-size: 13px; color: var(--rs-muted); } }
+.key.key { flex: 1 1 220px; min-width: 0; min-height: 38px; box-sizing: border-box; font: inherit; font-size: 14px; padding: 6px 10px; border-radius: 9px; border: 1px solid var(--rs-muted); background: var(--rs-card); color: var(--rs-text); }
+.badText { color: var(--rs-bad); font-weight: 600; font-size: 14px; }
 .ai { background: var(--rs-accent-soft); border: 1.5px solid var(--rs-accent); border-radius: 14px; padding: 16px; min-width: 0; }
 .aiBtn.aiBtn { background: #6b4fd3; border-color: #6b4fd3; color: #fff; min-height: 42px; }
 .aiTag { background: var(--rs-card); color: var(--rs-accent); font-size: 13px; font-weight: 600; padding: 3px 10px; border-radius: 99px; }

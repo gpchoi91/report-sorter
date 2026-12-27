@@ -8,7 +8,10 @@ import { CHAT_CUT_MSG, failName, mayHaveArrived } from '../services/limits';
 import { textHtml } from '../services/myClass';
 import { IAiAsk, IAiCond } from '../services/ttAi';
 import { TT_ACCEPT } from '../services/ttRead';
-import { JobChip } from './TtParts';
+import { EFFORTS, claudeWhere, keyTail, modelHint, modelName } from '../services/ttClaude';
+import { josa } from '../services/roleGuard';
+import { ExternalLink } from './ExternalLink';
+import { JobChip, Seg } from './TtParts';
 import { ITtAi } from './useTtAi';
 import { DetailFold } from './ViewBoundary';
 import { dialogFooterStyles } from './dialogStyles';
@@ -25,6 +28,142 @@ interface IWho {
   graph: Graph;
   config: IAppConfig;
   data: IAppData;
+}
+type AskFn = (message: string, okText?: string) => Promise<boolean>;
+/** 키를 만드는 곳(공식 문서의 API keys 화면) */
+const KEY_PAGE = 'https://platform.claude.com/keys/api-keys';
+
+/** 클로드의 키·모델·노력. 키가 있으면 한 줄로 줄어든다 */
+function ClaudeBox({ ai, off, ask }: { ai: ITtAi; off: boolean; ask: AskFn }): React.ReactElement {
+  const { who } = ai;
+  const id = React.useId();
+  const [text, setText] = React.useState('');
+  const [edit, setEdit] = React.useState(false);
+  const form = !who.key || edit;
+  const save = async (): Promise<void> => {
+    if (await who.saveKey(text)) {
+      setText('');
+      setEdit(false);
+    }
+  };
+  const drop = async (): Promise<void> => {
+    if (await ask('이 앱에 저장한 클로드 API 키를 지울까요?\n키를 완전히 못 쓰게 하려면 클로드 콘솔에서도 그 키를 지워 주세요.', '키 지우기')) await who.dropKey();
+  };
+  if (who.busy === 'load') return <Spinner size={SpinnerSize.small} label="클로드 설정을 여는 중..." labelPosition="right" />;
+  return (
+    <div className={css.claude}>
+      {form ? (
+        <>
+          <label className={css.aiLab} style={{ marginTop: 0 }} htmlFor={`${id}k`}>
+            클로드 API 키
+          </label>
+          <div className={css.line}>
+            <input
+              id={`${id}k`}
+              type="password"
+              autoComplete="off"
+              spellCheck={false}
+              className={css.key}
+              placeholder="sk-ant-로 시작하는 키 붙여 넣기"
+              value={text}
+              disabled={off || !!who.busy}
+              onChange={(e) => setText(e.target.value)}
+              onKeyDown={(e) => e.key === 'Enter' && text.trim() && void save()}
+            />
+            <button type="button" className={`${css.btn} ${css.pri}`} disabled={off || !text.trim() || !!who.busy} onClick={() => void save()}>
+              {who.busy === 'check' ? '확인하는 중...' : '저장하고 확인'}
+            </button>
+            {edit && (
+              <button type="button" className={css.btn} disabled={!!who.busy} onClick={() => (setEdit(false), setText(''))}>
+                취소
+              </button>
+            )}
+          </div>
+          <p className={css.muted} style={{ margin: '6px 0 0' }}>
+            키는 <ExternalLink href={KEY_PAGE}>클로드 콘솔</ExternalLink>에서 만듭니다. 넣은 키는 내 원드라이브에만 저장되고 다른 선생님께는 보이지 않습니다.
+          </p>
+        </>
+      ) : (
+        <>
+          <div className={css.line}>
+            <label className={css.line} style={{ gap: 6 }}>
+              모델
+              <select value={who.model ? who.model.id : ''} disabled={off || !!who.busy || !who.models.length} onChange={(e) => who.setModel(e.target.value)}>
+                {(who.models.length ? who.models : who.model ? [who.model] : []).map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {modelName(m)}
+                    {modelHint(m) ? ` (${modelHint(m)})` : ''}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {who.model && who.model.efforts.length > 0 && (
+              <label className={css.line} style={{ gap: 6 }}>
+                노력
+                <select value={who.effort} disabled={off || !!who.busy} onChange={(e) => who.setEffort(e.target.value)}>
+                  {who.model.efforts.map((x) => (
+                    <option key={x} value={x}>
+                      {EFFORTS[x] || x}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            <span className={css.push} title={claudeWhere()}>
+              <span className={css.muted}>키 {keyTail(who.key!)}</span>
+              <button type="button" className={css.text} disabled={off || !!who.busy} onClick={() => setEdit(true)}>
+                바꾸기
+              </button>
+              <button type="button" className={css.text} disabled={off || !!who.busy} onClick={() => void drop()}>
+                지우기
+              </button>
+            </span>
+          </div>
+          <p className={css.muted} style={{ margin: '6px 0 0' }}>
+            {who.busy === 'check' ? '키와 모델을 확인하는 중입니다...' : '노력을 높이면 더 깊이 생각하지만 느려지고 요금이 더 나옵니다.'}
+          </p>
+        </>
+      )}
+      {who.err && (
+        <div className={css.line} role="alert" style={{ marginTop: 6 }}>
+          <span className={css.badText}>{typeof who.err === 'string' ? who.err : who.err.message}</span>
+          {!form && (
+            <button type="button" className={css.btn} disabled={off || !!who.busy} onClick={who.check}>
+              다시 확인
+            </button>
+          )}
+        </div>
+      )}
+      {typeof who.err === 'object' && ai.admin && <DetailFold detail={who.err.raw} />}
+      <ul className={css.list}>
+        <li>API 요금은 클로드 구독과 따로 나옵니다.</li>
+        <li>올린 자료의 선생님 이름과 시수, 적은 말이 학교 밖 클로드로 전송됩니다.</li>
+      </ul>
+    </div>
+  );
+}
+
+/** 코파일럿과 클로드 중 고르기 */
+function AiPick({ ai, off, ask }: { ai: ITtAi; off: boolean; ask: AskFn }): React.ReactElement | null {
+  const { who } = ai;
+  if (!who.can) return null;
+  return (
+    <div className={css.aiPick}>
+      <fieldset className={css.line} disabled={off || !!who.busy} aria-label="쓸 AI">
+        <Seg
+          items={[
+            { key: 'copilot', text: '코파일럿' },
+            { key: 'claude', text: '클로드' }
+          ]}
+          value={who.by}
+          onChange={who.choose}
+        />
+        <span className={css.muted}>{who.by === 'claude' ? '내 클로드 API 키로 씁니다' : '학교 코파일럿 라이선스로 씁니다'}</span>
+      </fieldset>
+      {who.by === 'claude' && <ClaudeBox ai={ai} off={off} ask={ask} />}
+      {who.note && <p className={css.warnText}>{who.note}</p>}
+    </div>
+  );
 }
 
 /** 관리자에게 라이선스 요청 채팅: 보낼 글을 먼저 보여 주고, 누를 때만 보낸다 */
@@ -84,6 +223,9 @@ function AskAdmin(p: IWho & { denied: boolean; done: (text: string) => void }): 
   );
 }
 
+/** '코파일럿으로'·'클로드로'처럼 조사를 맞춘 이름 */
+const by = (ai: ITtAi, a: string, b: string): string => ai.name + josa(ai.name, a, b);
+
 /** 안 될 때는 늘 짧은 한 줄. 긴 원문은 관리자만 '자세히'에서 */
 function AiError(p: IWho & { ai: ITtAi; byHand?: () => void; keep: string }): React.ReactElement | null {
   const { ai } = p;
@@ -128,7 +270,7 @@ function Busy({ ai, what }: { ai: ITtAi; what: string }): React.ReactElement {
 }
 
 /** 코파일럿으로 채우기: 자료 올리기 + 원하는 내용 적기 */
-export function TtAiFill(p: IWho & { ai: ITtAi; empty: boolean; byHand: () => void }): React.ReactElement {
+export function TtAiFill(p: IWho & { ai: ITtAi; empty: boolean; byHand: () => void; ask: AskFn }): React.ReactElement {
   const { ai } = p;
   const pick = React.useRef<HTMLInputElement>(null);
   const [over, setOver] = React.useState(false);
@@ -137,9 +279,10 @@ export function TtAiFill(p: IWho & { ai: ITtAi; empty: boolean; byHand: () => vo
   return (
     <div className={css.ai}>
       <div className={css.line}>
-        <h3>✨ 코파일럿으로 채우기</h3>
-        <span className={`${css.aiTag} ${css.push}`}>코파일럿 라이선스 필요</span>
+        <h3>✨ {by(ai, '으로', '로')} 채우기</h3>
+        <span className={`${css.aiTag} ${css.push}`}>{ai.who.by === 'claude' ? '내 API 키 필요' : '코파일럿 라이선스 필요'}</span>
       </div>
+      <AiPick ai={ai} off={!!ai.busy} ask={p.ask} />
       <AiError {...p} byHand={p.byHand} keep="올린 자료와 적은 내용은 그대로 남아 있습니다." />
       <p className={css.aiLab}>
         1. 자료 올리기 <span className={css.muted}>없으면 건너뛰어도 됩니다</span>
@@ -223,23 +366,23 @@ export function TtAiFill(p: IWho & { ai: ITtAi; empty: boolean; byHand: () => vo
       </div>
       <div className={css.line} style={{ marginTop: 14 }}>
         {ai.busy ? (
-          <Busy ai={ai} what="코파일럿이 읽는 중입니다." />
+          <Busy ai={ai} what={`${by(ai, '이', '가')} 읽는 중입니다.`} />
         ) : (
           <>
-            <button type="button" className={`${css.btn} ${css.aiBtn}`} disabled={!ready || reading} onClick={ai.run}>
-              ✨ 코파일럿으로 정리하기
+            <button type="button" className={`${css.btn} ${css.aiBtn}`} disabled={!ready || reading || !ai.who.ready} onClick={ai.run}>
+              ✨ {by(ai, '으로', '로')} 정리하기
             </button>
-            <span className={css.muted}>바로 채우지 않고, 읽은 내용을 먼저 보여 드립니다.</span>
+            <span className={css.muted}>{ai.who.by === 'claude' && !ai.who.key ? '먼저 위에 클로드 API 키를 넣어 주세요.' : '바로 채우지 않고, 읽은 내용을 먼저 보여 드립니다.'}</span>
           </>
         )}
       </div>
       {p.empty && !ai.files.length && !!ai.wish.trim() && !ai.busy && (
         <p className={css.warnText} style={{ marginBottom: 0 }}>
-          아직 시수가 없습니다. 시수표를 함께 올리거나 ‘지금 시간표에서 채우기’를 먼저 눌러 주세요.
+          아직 시수가 없습니다. 시수표를 함께 올리거나 ‘직접 넣기’로 시수를 먼저 넣어 주세요.
         </p>
       )}
       <p className={css.aiNote}>
-        🔐 코파일럿에 보내는 것: 올린 자료의 글, 선생님 이름·과목·반·시수, 적은 내용.{' '}
+        🔐 {ai.name}에 보내는 것: 올린 자료의 글, 선생님 이름·과목·반·시수, 적은 내용.{' '}
         {ai.noRoster ? '학생 명단을 읽지 못해 학생 이름을 가리지 못합니다. 학생 이름이 든 자료는 올리지 마세요.' : '학생 이름과 학번, 전화번호는 가리고 보냅니다.'}
       </p>
     </div>
@@ -356,7 +499,7 @@ export function TtAiReview(p: { ai: ITtAi; apply: () => void; done: () => void }
     <div className={`${css.ai} ${css.stack}`}>
       <div className={css.line}>
         <h3 ref={head} tabIndex={-1} style={{ outline: 'none' }}>
-          ✨ 코파일럿이 이렇게 읽었습니다
+          ✨ {by(ai, '이', '가')} 이렇게 읽었습니다
         </h3>
         <span className={`${css.muted} ${css.push}`}>아직 채우지 않았습니다. 맞는 것만 체크해 주세요.</span>
       </div>
@@ -480,14 +623,15 @@ function Note({ note }: { note?: INote }): React.ReactElement | null {
 }
 /** 말로 고치기: 적은 말 → 바꿀 조건 → 지금 시간표에서 조금만 옮겨 다시 짜기 */
 export function TtAiFix(
-  p: IWho & { ai: ITtAi; apply: () => void; running?: { ratio: number }; stop: () => void; back?: () => void; note?: INote; clearNote: () => void }
+  p: IWho & { ai: ITtAi; ask: AskFn; apply: () => void; running?: { ratio: number }; stop: () => void; back?: () => void; note?: INote; clearNote: () => void }
 ): React.ReactElement {
   const { ai } = p;
   const r = ai.result;
   const n = r ? countOn(ai) : 0;
   return (
     <div className={css.ai}>
-      <h3>✨ 말로 고치기</h3>
+      <h3 style={{ marginBottom: 8 }}>✨ 말로 고치기</h3>
+      <AiPick ai={ai} off={!!ai.busy || !!p.running || !!r} ask={p.ask} />
       <AiError {...p} keep="적은 내용은 그대로 남아 있습니다. 칸을 눌러 손으로 옮기는 방법도 쓸 수 있습니다." />
       <textarea
         aria-label="고치고 싶은 것"
@@ -514,7 +658,7 @@ export function TtAiFix(
         </div>
       ) : (
         !r && (
-          <button type="button" className={`${css.btn} ${css.aiBtn}`} style={{ marginTop: 8 }} disabled={!ai.wish.trim()} onClick={ai.run}>
+          <button type="button" className={`${css.btn} ${css.aiBtn}`} style={{ marginTop: 8 }} disabled={!ai.wish.trim() || !ai.who.ready} onClick={ai.run}>
             ✨ 바꿀 조건 찾기
           </button>
         )

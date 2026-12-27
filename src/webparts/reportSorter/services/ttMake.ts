@@ -125,6 +125,12 @@ export const DEFAULT_RULES: ITtRules = { once: true, maxDay: 5, maxRun: 3, even:
 export function emptyDraft(): ITtDraft {
   return { v: 1, classes: { 1: 10, 2: 10, 3: 10 }, periods: [7, 7, 6, 7, 5], lunch: 4, jobs: [], no: {}, fixed: [], rooms: [], rules: { ...DEFAULT_RULES } };
 }
+/** 아무것도 안 넣은 처음 모습인가(비울 것이 없음) */
+export function isBlank(d: ITtDraft): boolean {
+  const e = emptyDraft();
+  const set = (x: ITtDraft): string => JSON.stringify([x.classes, x.periods, x.lunch, x.rules.once, x.rules.maxDay, x.rules.maxRun, x.rules.even]);
+  return !d.jobs.length && !d.plan && !d.fixed.length && !d.rooms.length && !(d.avoid || []).length && !Object.keys(d.no).some((t) => d.no[t].length > 0) && set(d) === set(e);
+}
 
 let seq = 0;
 export const newJobId = (): string => `j${Date.now().toString(36)}${(seq++).toString(36)}`;

@@ -4,6 +4,7 @@ import { Graph } from '../services/graph';
 import { loadSchedule } from '../services/scheduleSource';
 import { ITtDraft, teachersOf } from '../services/ttMake';
 import { WISH, AiAnswers, IAiAsk, IAiRaw, IAiResult, TtAiError, aiDefaults, askTt, buildAi, putTeachers, ttAiError } from '../services/ttAi';
+import { IClaudeUse } from './useClaude';
 import { ITtSheet, maskSheets, maskText, readTtFile, sheetText, studentNamesIn } from '../services/ttRead';
 
 export interface IAiFile {
@@ -16,6 +17,10 @@ export interface IAiFile {
 }
 
 export interface ITtAi {
+  /** 고른 AI(코파일럿·클로드)와 그 설정 */
+  who: IClaudeUse;
+  /** 이 답을 준(또는 지금 고른) AI 이름 */
+  name: string;
   files: IAiFile[];
   add: (l: File[]) => void;
   drop: (id: number) => void;
@@ -48,15 +53,15 @@ export interface ITtAi {
 }
 
 /** 코파일럿으로 채우기·말로 고치기의 상태. 화면(단계)을 옮겨 다녀도 올린 자료와 적은 말이 남게 시간표 짜기 맨 위에서 쥔다 */
-export function useTtAi(o: { draft: ITtDraft | undefined; graph: Graph; config: IAppConfig; data: IAppData }): ITtAi {
-  const { draft, graph, config, data } = o;
+export function useTtAi(o: { draft: ITtDraft | undefined; graph: Graph; config: IAppConfig; data: IAppData; who: IClaudeUse }): ITtAi {
+  const { draft, graph, config, data, who } = o;
   const [files, setFiles] = React.useState<IAiFile[]>([]);
   const [wish, setWish] = React.useState('');
   const [names, setNames] = React.useState<string[]>([]);
   const [shown, setShown] = React.useState<string[]>([]);
   const [busy, setBusy] = React.useState<{ done: number; total: number } | undefined>();
   const [err, setErr] = React.useState<TtAiError | undefined>();
-  const [got, setGot] = React.useState<{ raw: IAiRaw; sheets: ITtSheet[] } | undefined>();
+  const [got, setGot] = React.useState<{ raw: IAiRaw; sheets: ITtSheet[]; by: IClaudeUse['by'] } | undefined>();
   const [answers, setAnswers] = React.useState<AiAnswers>({});
   const [picked, setPicked] = React.useState<{ [id: string]: boolean }>({});
   const live = React.useRef(true);
@@ -65,13 +70,23 @@ export function useTtAi(o: { draft: ITtDraft | undefined; graph: Graph; config: 
   const asked = React.useRef<Promise<string[]> | undefined>();
   /** 물음에 고른 답(적은 말에는 보이지 않게 따로 두고 함께 보낸다) */
   const said = React.useRef<string[]>([]);
+  /** 그만두면 클로드에 보낸 것도 끊는다(값이 드니까) */
+  const cut = React.useRef<AbortController | undefined>();
+  const halt = (): void => {
+    seq.current++;
+    if (cut.current) cut.current.abort();
+    cut.current = undefined;
+  };
   React.useEffect(() => {
     live.current = true;
     return () => {
       live.current = false;
       seq.current++;
+      if (cut.current) cut.current.abort();
     };
   }, []);
+  // 다른 AI를 고르면 앞의 안내는 지운다
+  React.useEffect(() => setErr(undefined), [who.by]);
 
   /** 선생님 이름(학생과 이름이 같아도 가리지 않게)은 지금 시간표에서 한 번만 읽는다 */
   const learnNames = (): Promise<string[]> => {
@@ -111,6 +126,14 @@ export function useTtAi(o: { draft: ITtDraft | undefined; graph: Graph; config: 
 
   const ask = async (use: ITtSheet[], text: string, keep?: IAiRaw): Promise<boolean> => {
     if (!draft || busy) return false;
+    const by = who.by;
+    // 학교 밖으로 나가는 것이라, 학생 이름을 가릴 수 없으면 자료를 보내지 않는다
+    if (by === 'claude' && use.length && !(data.students || []).length) {
+      setErr(new TtAiError('roster'));
+      return false;
+    }
+    const abort = new AbortController();
+    cut.current = abort;
     const n = ++seq.current;
     const mine = (): boolean => live.current && n === seq.current;
     setErr(undefined);
@@ -123,8 +146,9 @@ export function useTtAi(o: { draft: ITtDraft | undefined; graph: Graph; config: 
       const cover = studentNamesIn(`${sheetText(use)}\n${text}`, data.students || [], all);
       const cleaned = maskSheets(use, cover, all);
       const raw = await askTt({
-        ask: (t) => graph.askCopilot(t),
-        licensed: () => graph.hasCopilotLicense(),
+        by,
+        ask: (t) => (by === 'claude' ? who.ask(t, abort.signal) : graph.askCopilot(t)),
+        licensed: by === 'claude' ? undefined : () => graph.hasCopilotLicense(),
         // 다시 물을 때는 자료에서 찾은 선생님도 알려 준다
         draft: keep && base ? putTeachers(draft, base.teachers) : draft,
         sheets: cleaned,
@@ -135,12 +159,14 @@ export function useTtAi(o: { draft: ITtDraft | undefined; graph: Graph; config: 
       if (!mine()) return false;
       if (keep) setGot((g) => g && { ...g, raw: { got: keep.got.concat(raw.got), failed: keep.failed.concat(raw.failed), cut: (keep.cut || []).concat(raw.cut || []) } });
       else {
-        setGot({ raw, sheets: cleaned });
+        setGot({ raw, sheets: cleaned, by });
         setAnswers({});
         setPicked({});
       }
       return true;
     } catch (e) {
+      // 함께 묻던 나머지도 끊는다
+      abort.abort();
       if (mine()) setErr(ttAiError(e));
       return false;
     } finally {
@@ -148,6 +174,8 @@ export function useTtAi(o: { draft: ITtDraft | undefined; graph: Graph; config: 
     }
   };
   return {
+    who,
+    name: (got ? got.by : who.by) === 'claude' ? '클로드' : '코파일럿',
     files,
     add,
     drop: (id) => setFiles((l) => l.filter((x) => x.id !== id)),
@@ -164,7 +192,7 @@ export function useTtAi(o: { draft: ITtDraft | undefined; graph: Graph; config: 
       void ask(sheets, wish);
     },
     stop: () => {
-      seq.current++;
+      halt();
       setBusy(undefined);
     },
     result: base,
@@ -192,7 +220,7 @@ export function useTtAi(o: { draft: ITtDraft | undefined; graph: Graph; config: 
       });
     },
     close: (clear) => {
-      seq.current++;
+      halt();
       setBusy(undefined);
       setErr(undefined);
       setGot(undefined);

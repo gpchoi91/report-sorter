@@ -217,6 +217,12 @@ export function TtHours(props: IProps): React.ReactElement {
     </span>
   );
 
+  const fromNow = (
+    <button type="button" className={`${css.btn} ${css.wide}`} disabled={!!busy || !!ai.busy} onClick={() => void fill()}>
+      {busy === '지금 시간표에서 채우기' ? '채우는 중…' : '🗓️ 지금 시간표에서 채우기'}
+    </button>
+  );
+
   // 읽은 내용을 확인하는 동안에는 그것만 보여 준다(그 아래 시수와 헷갈리지 않게)
   if (ai.result)
     return (
@@ -236,10 +242,10 @@ export function TtHours(props: IProps): React.ReactElement {
     <>
       <div className={aiOpen ? `${css.cols} ${css.colsAi}` : `${css.stack} ${css.colsAi}`}>
         {aiOpen ? (
-          <TtAiFill graph={props.graph} config={props.config} data={props.data} ai={ai} empty={!draft.jobs.length} byHand={() => hand.current && hand.current.scrollIntoView({ block: 'nearest' })} />
+          <TtAiFill graph={props.graph} config={props.config} data={props.data} ai={ai} empty={!draft.jobs.length} ask={props.ask} byHand={() => hand.current && hand.current.scrollIntoView({ block: 'nearest' })} />
         ) : (
           <div className={`${css.ai} ${css.line}`}>
-            <h3>✨ 코파일럿으로 채우기</h3>
+            <h3>✨ {ai.name}{ai.who.by === 'claude' ? '로' : '으로'} 채우기</h3>
             <span className={css.muted}>자료를 올리거나 원하는 것을 말로 적으면 시수와 조건으로 정리해 줍니다.</span>
             <button type="button" className={`${css.btn} ${css.aiBtn} ${css.push}`} onClick={() => setAiOpen(true)}>
               열기
@@ -249,13 +255,7 @@ export function TtHours(props: IProps): React.ReactElement {
         <div className={css.side} ref={hand}>
           <div className={`${css.card} ${aiOpen ? '' : css.handRow}`}>
             <h3>직접 넣기</h3>
-            <p className={css.muted}>{aiOpen ? '코파일럿 없이 쓰는 방법입니다. 지금 쓰는 시간표를 세어 먼저 채우고, 새 학기에 달라진 것만 고치세요.' : '코파일럿 없이 쓰는 방법입니다.'}</p>
-            <button type="button" className={`${css.btn} ${css.pri} ${css.wide}`} disabled={!!busy || !!ai.busy} onClick={() => void fill()}>
-              {busy === '지금 시간표에서 채우기' ? '채우는 중…' : '🗓️ 지금 시간표에서 채우기'}
-            </button>
-            <button type="button" className={`${css.btn} ${css.wide}`} disabled={!!busy || !!ai.busy} onClick={() => file.current && file.current.click()}>
-              {busy === '엑셀 읽기' ? '읽는 중…' : '📊 엑셀로 올리기'}
-            </button>
+            <p className={css.muted}>{aiOpen ? 'AI 없이 쓰는 방법입니다. 엑셀 양식에 시수를 적어 올리거나, 아래에서 선생님을 한 분씩 더하세요.' : 'AI 없이 쓰는 방법입니다.'}</p>
             <button
               type="button"
               className={`${css.btn} ${css.wide}`}
@@ -266,6 +266,10 @@ export function TtHours(props: IProps): React.ReactElement {
             >
               엑셀 양식 받기
             </button>
+            <button type="button" className={`${css.btn} ${css.wide}`} disabled={!!busy || !!ai.busy} onClick={() => file.current && file.current.click()}>
+              {busy === '엑셀 읽기' ? '읽는 중…' : '📊 엑셀로 올리기'}
+            </button>
+            {!aiOpen && fromNow}
             <input
               ref={file}
               type="file"
@@ -278,12 +282,13 @@ export function TtHours(props: IProps): React.ReactElement {
               }}
             />
           </div>
-          {aiOpen && !draft.jobs.length && (
+          {aiOpen && (
             <div className={css.card}>
-              <b>함께 쓰면 좋습니다</b>
+              <b>올해와 비슷하게 짜려면</b>
               <p className={css.muted} style={{ marginBottom: 0 }}>
-                먼저 지금 시간표에서 채우고, 새 학기에 달라진 것만 코파일럿에게 말로 알려 주면 빠릅니다.
+                지금 쓰는 시간표의 시수를 가져와 달라진 것만 고칠 수도 있습니다.
               </p>
+              {fromNow}
             </div>
           )}
         </div>
@@ -317,7 +322,7 @@ export function TtHours(props: IProps): React.ReactElement {
             </span>
           </div>
           {!draft.jobs.length && !fresh.length ? (
-            <p className={css.muted}>아직 시수가 없습니다. ‘지금 시간표에서 채우기’를 누르면 지난 시간표를 세어 채웁니다.</p>
+            <p className={css.muted}>아직 시수가 없습니다. 위에서 시수표를 올리거나 ‘+ 선생님 더하기’로 한 분씩 넣으세요.</p>
           ) : by === 't' ? (
             <div className={css.scroll}>
               <table className={css.hours}>

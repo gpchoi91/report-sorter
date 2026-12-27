@@ -13,7 +13,7 @@ import { josa } from './roleGuard';
 
 // ---------------------------------------------------------------- 오류 글
 
-export type TtAiKind = 'license' | 'consent' | 'popup' | 'login' | 'denied' | 'busy' | 'long' | 'slow' | 'offline' | 'unread' | 'empty' | 'other';
+export type TtAiKind = 'license' | 'consent' | 'popup' | 'login' | 'denied' | 'busy' | 'long' | 'slow' | 'offline' | 'unread' | 'empty' | 'other' | 'key' | 'blocked' | 'credit' | 'model' | 'refused' | 'roster';
 const ERR: { [k in TtAiKind]: string } = {
   license: '코파일럿 라이선스가 없어 쓸 수 없습니다. 관리자에게 라이선스를 요청해 주세요.',
   consent: '코파일럿을 쓰려면 권한 허락이 필요합니다. 다시 누르고 뜨는 창에서 허락해 주세요.',
@@ -26,14 +26,29 @@ const ERR: { [k in TtAiKind]: string } = {
   offline: '인터넷이 끊겼습니다. 연결을 확인하고 다시 눌러 주세요.',
   unread: '코파일럿 답을 읽지 못했습니다. 다시 한 번 눌러 주세요.',
   empty: '자료를 올리거나 원하는 내용을 적어 주세요.',
-  other: '코파일럿이 답하지 못했습니다. 잠시 뒤 다시 눌러 주세요.'
+  other: '코파일럿이 답하지 못했습니다. 잠시 뒤 다시 눌러 주세요.',
+  key: '클로드 API 키가 맞지 않거나 끝났습니다. 키를 다시 넣어 주세요.',
+  blocked: '이 키는 브라우저에서 바로 쓰는 것이 막혀 있습니다. 다른 키를 넣거나 코파일럿을 골라 주세요.',
+  credit: '클로드 API에 남은 금액이 없습니다. 클로드 콘솔에서 충전한 뒤 다시 눌러 주세요.',
+  model: '이 키로는 고른 모델을 쓸 수 없습니다. 다른 모델을 골라 주세요.',
+  refused: '클로드가 이 내용에는 답하지 않았습니다. 다르게 적거나 다른 모델을 골라 주세요.',
+  roster: '학생 명단을 읽지 못해 학생 이름을 가릴 수 없어서 클로드에 보내지 않았습니다. 앱을 새로 고친 뒤 다시 해 주세요.'
+};
+/** 클로드를 골랐을 때 달라지는 글 */
+const ERR_CLAUDE: { [k in TtAiKind]?: string } = {
+  denied: '이 키는 클로드를 쓸 권한이 없습니다. 클로드 콘솔에서 키를 확인해 주세요.',
+  busy: '지금 클로드가 바쁩니다. 1~2분 뒤 다시 눌러 주세요.',
+  slow: '클로드 답이 너무 늦어 멈췄습니다. 노력을 낮추거나 잠시 뒤 다시 눌러 주세요.',
+  offline: '클로드에 연결하지 못했습니다. 인터넷 연결을 확인하고 다시 눌러 주세요.',
+  unread: '클로드 답을 읽지 못했습니다. 다시 한 번 눌러 주세요.',
+  other: '클로드가 답하지 못했습니다. 잠시 뒤 다시 눌러 주세요.'
 };
 /** 화면에는 늘 짧은 한 줄(message)만. raw는 관리자가 '자세히'를 열 때만 */
 export class TtAiError extends Error {
   public kind: TtAiKind;
   public raw?: string;
-  constructor(kind: TtAiKind, raw?: string) {
-    super(ERR[kind]);
+  constructor(kind: TtAiKind, raw?: string, by?: 'copilot' | 'claude') {
+    super((by === 'claude' && ERR_CLAUDE[kind]) || ERR[kind]);
     Object.setPrototypeOf(this, TtAiError.prototype);
     this.name = 'TtAiError';
     this.kind = kind;
@@ -395,7 +410,9 @@ function lineNos(s: string | undefined): number[] {
 }
 
 export interface IAskTt {
-  /** 코파일럿에 한 번 묻기 */
+  /** 누구에게 묻는지(없으면 코파일럿). 클로드면 ask가 던지는 오류는 이미 TtAiError */
+  by?: 'copilot' | 'claude';
+  /** 한 번 묻기 */
   ask: (text: string) => Promise<string>;
   /** 내 계정에 코파일럿 라이선스가 있는지(모르면 undefined). 거절됐을 때만 본다 */
   licensed?: () => Promise<boolean | undefined>;
@@ -405,7 +422,7 @@ export interface IAskTt {
   on?: (done: number, total: number) => void;
   stopped?: () => boolean;
 }
-const FATAL: TtAiKind[] = ['license', 'consent', 'popup', 'login', 'denied', 'offline'];
+const FATAL: TtAiKind[] = ['license', 'consent', 'popup', 'login', 'denied', 'offline', 'key', 'blocked', 'credit', 'model'];
 
 /** 자료와 말을 나눠 묻고 답을 모은다. 일부만 못 읽었으면 failed에 적고, 하나도 못 읽었으면 까닭을 던진다 */
 export async function askTt(o: IAskTt): Promise<IAiRaw> {
@@ -444,9 +461,9 @@ export async function askTt(o: IAskTt): Promise<IAiRaw> {
         cut.push(WISH);
         return;
       }
-      if (!r.lines.length && /licen[sc]e|라이선스|라이센스/i.test(answer)) throw new TtAiError('license', answer);
+      if (o.by !== 'claude' && !r.lines.length && /licen[sc]e|라이선스|라이센스/i.test(answer)) throw new TtAiError('license', answer);
       // 답이 중간에 끊겼거나 모양이 다르다
-      err = new TtAiError('unread', answer);
+      err = new TtAiError('unread', answer, o.by);
     } catch (e) {
       err = ttAiError(e);
       if (err.kind === 'denied' && o.licensed && (await o.licensed().catch(() => undefined)) === false) err = new TtAiError('license', err.raw);

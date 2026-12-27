@@ -4,7 +4,7 @@ import css from './TtMake.module.scss';
 import { IAppConfig, IAppData } from '../services/config';
 import { Graph, friendlyError } from '../services/graph';
 import { isStoreConflict } from '../services/store';
-import { ITtDraft, ITtPlan, draftSum, emptyDraft, movedCells, precheck } from '../services/ttMake';
+import { ITtDraft, ITtPlan, draftSum, emptyDraft, isBlank, movedCells, precheck } from '../services/ttMake';
 import { ITtRun, runTt } from '../services/ttRun';
 import { TtStore, ttWhere } from '../services/ttStore';
 import { applyAi } from '../services/ttAi';
@@ -16,6 +16,7 @@ import { TtHours } from './TtHours';
 import { ITtRunning, TtPlanStep } from './TtPlan';
 import { TtRules } from './TtRules';
 import { useCloseGuard, useLeaveGuard } from './useLeaveGuard';
+import { useClaude } from './useClaude';
 import { IAiFile, useTtAi } from './useTtAi';
 
 /** 짜는 시간(다 맞으면 일찍 끝남) */
@@ -43,6 +44,8 @@ interface IBack {
   typed: { files: IAiFile[]; wish: string };
   /** 그때까지 손으로 고친 것(되돌리기) */
   undo: ITtPlan[];
+  /** 모두 비우기였으면 그때 말로 고치기에 적어 둔 것 */
+  wipe?: IBack['typed'];
   /** 채운 뒤 보여 준 글(다시 맨 위로 오면 또 보여 준다) */
   text?: string;
 }
@@ -65,13 +68,18 @@ export default function TtMakeView(props: { data: IAppData; graph: Graph; config
   const live = React.useRef(true);
   const now = React.useRef<ITtDraft | undefined>();
   now.current = draft;
-  const fill = useTtAi({ draft, graph: props.graph, config: props.config, data: props.data });
-  const fix = useTtAi({ draft, graph: props.graph, config: props.config, data: props.data });
+  const who = useClaude(props.graph);
+  const fill = useTtAi({ draft, graph: props.graph, config: props.config, data: props.data, who });
+  const fix = useTtAi({ draft, graph: props.graph, config: props.config, data: props.data, who });
   /** 코파일럿으로 바꾸기 앞의 초안들(되돌리기, 최근 것부터). after = 바꾼 바로 뒤의 모습 */
   const [backs, setBacks] = React.useState<IBack[]>([]);
   const back: IBack | undefined = backs[0];
   /** 말로 고치기의 결과(그 칸 안에 보여 준다) */
   const [note, setNote] = React.useState<{ at: ITtDraft; text: string; warn?: boolean; more?: string[] } | undefined>();
+  /** 모두 비우거나 그것을 되돌리면 시수 화면도 처음 모습으로 */
+  const [fresh, setFresh] = React.useState(0);
+  const ais = React.useRef({ fill, fix });
+  ais.current = { fill, fix };
   /** 다시 불러오면 짜던 것의 결과를 버린다 */
   const turn = React.useRef(0);
 
@@ -217,9 +225,36 @@ export default function TtMakeView(props: { data: IAppData; graph: Graph; config
     setNote(undefined);
     const kept = (back.fix ? fix : fill).restore(back.typed);
     const before = backs[1];
-    if (!back.fix) tell(`채우기 바로 앞으로 되돌렸습니다.${kept ? ' 올린 자료와 적은 내용은 그대로 있습니다.' : ''}`);
+    if (back.wipe) {
+      fix.restore(back.wipe);
+      setFresh((n) => n + 1);
+      setOpen(undefined);
+      tell('비우기 전으로 되돌렸습니다.');
+    } else if (!back.fix) tell(`채우기 바로 앞으로 되돌렸습니다.${kept ? ' 올린 자료와 적은 내용은 그대로 있습니다.' : ''}`);
     else if (before && !before.fix && before.text) setMsg({ type: MessageBarType.success, text: before.text, back: true });
     else setMsg(undefined);
+  };
+  /** 시수·조건·짠 시간표·올린 자료·적은 말을 모두 비운다(누를 때만. 짜다 만 초안을 저절로 비우지는 않는다) */
+  const wipe = async (): Promise<void> => {
+    if (!draft || running) return;
+    const xlsx = draft.plan ? "\n짠 시간표를 남기려면 먼저 '4. 고치고 받기'에서 엑셀로 받아 두세요." : '';
+    if (!(await ask(`모두 비우고 새로 시작할까요?\n• 적은 시수와 조건, 짠 시간표\n• 올린 자료와 적은 말\n학교에서 지금 쓰는 시간표는 바뀌지 않습니다. 비운 바로 뒤에는 되돌릴 수 있습니다.${xlsx}`, '모두 비우기', { safe: true }))) return;
+    if (!live.current || !now.current) return;
+    const was = now.current;
+    const next = emptyDraft();
+    // 읽던 중인 파일은 되돌려도 이어 읽지 못해 뺀다
+    const typedOf = (a: typeof fill): IBack['typed'] => ({ files: a.files.filter((f) => !f.busy), wish: a.wish });
+    const text = "모두 비웠습니다. 시수부터 새로 넣으세요. 반 수와 교시 수, 자율·동아리 시간은 '2. 조건'에서 정합니다.";
+    const last: IBack = { was, after: next, fix: false, wipe: typedOf(ais.current.fix), typed: typedOf(ais.current.fill), undo, text };
+    ais.current.fill.close(true);
+    ais.current.fix.close(true);
+    change(() => next);
+    setUndo([]);
+    setNote(undefined);
+    setBacks((l) => [last].concat(l).slice(0, UNDO_MAX));
+    setFresh((n) => n + 1);
+    go(0);
+    setMsg({ type: MessageBarType.success, text, back: true });
   };
   const applyFill = (): void => {
     if (!draft || !fill.result) return;
@@ -274,6 +309,16 @@ export default function TtMakeView(props: { data: IAppData; graph: Graph; config
             다시 저장
           </button>
         )}
+        {back && back.wipe && !running && !(msg && msg.back) && (
+          <button type="button" className={css.btn} onClick={() => void undoAi()}>
+            비우기 되돌리기
+          </button>
+        )}
+        {(!isBlank(draft) || typed) && !running && saving !== 'conflict' && (
+          <button type="button" className={css.btn} onClick={() => void wipe()}>
+            🧹 모두 비우고 새로 시작하기
+          </button>
+        )}
       </div>
       <div ref={top} />
       {saving === 'conflict' && (
@@ -308,7 +353,7 @@ export default function TtMakeView(props: { data: IAppData; graph: Graph; config
           </button>
         ))}
       </div>
-      {step === 0 && <TtHours key={open ? open.n : 0} open={open && open.t} draft={draft} change={change} graph={props.graph} config={props.config} data={props.data} ask={ask} tell={tell} ai={fill} applyAi={applyFill} />}
+      {step === 0 && <TtHours key={`${fresh}-${open ? open.n : 0}`} open={open && open.t} draft={draft} change={change} graph={props.graph} config={props.config} data={props.data} ask={ask} tell={tell} ai={fill} applyAi={applyFill} />}
       {step === 1 && <TtRules draft={draft} change={change} ask={ask} />}
       {step === 2 && (
         <TtPlanStep
@@ -338,6 +383,7 @@ export default function TtMakeView(props: { data: IAppData; graph: Graph; config
                 config={props.config}
                 data={props.data}
                 ai={fix}
+                ask={ask}
                 apply={applyFix}
                 running={running}
                 stop={stop}
