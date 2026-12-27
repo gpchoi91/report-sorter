@@ -3,7 +3,7 @@ import { IAppConfig, IAppData, isAdmin } from '../services/config';
 import { Graph } from '../services/graph';
 import { loadSchedule } from '../services/scheduleSource';
 import { ITtDraft, staffOf } from '../services/ttMake';
-import { WISH, AiAnswers, IAiAsk, IAiRaw, IAiResult, TtAiError, aiDefaults, askTt, buildAi, nextAsk, putTeachers, ttAiError } from '../services/ttAi';
+import { WISH, AiAnswers, IAiAsk, IAiRaw, IAiResult, IAiSaid, TtAiError, aiDefaults, askTt, buildAi, nextAsk, putTeachers, ttAiError } from '../services/ttAi';
 import { IClaudeUse } from './useClaude';
 import { ITtSheet, maskSheets, maskText, readTtFile, sheetText, studentNamesIn } from '../services/ttRead';
 
@@ -70,7 +70,7 @@ export function useTtAi(o: { draft: ITtDraft | undefined; graph: Graph; config: 
   const ids = React.useRef(0);
   const asked = React.useRef<Promise<string[]> | undefined>();
   /** 물음에 고른 답(적은 말에는 보이지 않게 따로 두고 함께 보낸다) */
-  const said = React.useRef<string[]>([]);
+  const said = React.useRef<IAiSaid>({ wish: [], sheet: [] });
   /** 그만두면 클로드에 보낸 것도 끊는다(값이 드니까) */
   const cut = React.useRef<AbortController | undefined>();
   const halt = (): void => {
@@ -192,7 +192,7 @@ export function useTtAi(o: { draft: ITtDraft | undefined; graph: Graph; config: 
     err,
     clearErr: () => setErr(undefined),
     run: () => {
-      said.current = [];
+      said.current = { wish: [], sheet: [] };
       void ask(sheets, wish);
     },
     stop: () => {
