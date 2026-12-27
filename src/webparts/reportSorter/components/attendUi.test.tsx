@@ -11,7 +11,8 @@ import { act } from 'react-dom/test-utils';
 import { TextDecoder as TD, TextEncoder as TE } from 'util';
 import { Graph } from '../services/graph';
 import { IAttend, attendRows, newAttendKey, readAttendRows } from '../services/attend';
-import { DetailOk, detailBook } from '../services/myClassStore';
+import { DetailOk, detailBook, textWorkbook } from '../services/myClassStore';
+import { loadJSZip } from '../services/zip';
 import { MyClassAttend } from './MyClassAttend';
 import { stayWhy } from './useLeaveGuard';
 import type { IMyClassCtx } from './MyClassView';
@@ -697,4 +698,372 @@ describe('출결 2회차 점검(2026-12-26)', () => {
     await got();
     expect(log().map((a) => a.name).sort()).toEqual(['강이루', '노을찬']);
   });
+});
+
+// ---------------------------------------------------------------- 나이스 엑셀로 입력(이름은 지어낸 값)
+const NEIS_HEAD = ['일자', '번호', '성명', '출결구분', '결시교시', '사유'];
+const ALLDAY = '조회,1교시,2교시,3교시,4교시,5교시,6교시,7교시,종례,';
+const NEIS = [
+  ['2026.12.02(수)', '1', '강이루', '질병조퇴', '4교시,5교시,6교시,종례,', '장염'],
+  ['2026.12.09(수)', '1', '강이루', '질병결석', ALLDAY, '장염'],
+  ['2026.12.14(월)', '2', '고아람', '출석인정결석', ALLDAY, '독감'],
+  ['2026.12.15(화)', '2', '고아람', '출석인정결석', ALLDAY, '독감'],
+  ['2026.12.23(수)', '3', '노을찬', '미인정지각', '조회,', ''],
+  ['2026.12.21(월)', '3', '노을찬', '질병지각', '조회,1교시,', '']
+];
+const neisFile = async (rows: string[][] = NEIS, name: string = '월별출결.xlsx'): Promise<File> => {
+  const data = await textWorkbook([{ name: 'sheet1', rows: [['1학년 3반 월별 출결 현황'], NEIS_HEAD, ...rows], widths: [] }]);
+  return { name, arrayBuffer: async () => data } as unknown as File;
+};
+const drop = async (...fs: File[]): Promise<void> => {
+  const input = document.querySelector('input[aria-label="나이스 출결 엑셀 넣기"]') as HTMLInputElement;
+  Object.defineProperty(input, 'files', { value: fs, configurable: true });
+  act(() => {
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await until('건을 읽었습니다');
+};
+const card = (t: string): HTMLElement => {
+  const c = Array.from(document.querySelectorAll('[role=group]')).filter((x) => (x.getAttribute('aria-label') || '').indexOf(t) === 0)[0] as HTMLElement;
+  if (!c) throw new Error(`카드 없음: ${t}`);
+  return c;
+};
+const inCard = async (t: string, b: string, nth: number = 0): Promise<void> => {
+  const x = Array.from(card(t).querySelectorAll('button')).filter((y) => y.textContent === b)[nth] as HTMLButtonElement;
+  act(() => x.click());
+  await wait();
+};
+/** 받은 한글 파일의 본문 */
+const lastDoc = async (blob: Blob): Promise<string> => {
+  const data = await new Promise<ArrayBuffer>((resolve) => {
+    const r = new FileReader();
+    r.onload = () => resolve(r.result as ArrayBuffer);
+    r.readAsArrayBuffer(blob);
+  });
+  return (await (await loadJSZip()).loadAsync(data)).file('Contents/section0.xml')!.async('string');
+};
+
+it('나이스 엑셀: 학생마다 고른 것이 채워진 신고서를 한 파일로 받고 출결 기록에 학생별로 남는다', async () => {
+  const blobs: Blob[] = [];
+  (URL as unknown as { createObjectURL: unknown }).createObjectURL = (b: Blob) => blobs.push(b) && 'blob:x';
+  await press('나이스 엑셀로 입력');
+  expect(box.textContent).toContain('출결현황및통계');
+  await drop(await neisFile(), await neisFile(NEIS, '또 같은 것.xlsx'));
+  expect(box.textContent).toContain('엑셀 2개에서 우리 반 출결 6건');
+  expect(box.textContent).toContain('똑같이 있는 6건은 한 번만');
+  // 같은 달 같은 사유는 한 장에
+  expect(card('1번 강이루').textContent).toContain('4교시부터 조퇴, ');
+  await inCard('1번 강이루', '진료확인서');
+  await inCard('1번 강이루', '전화');
+  await type(card('1번 강이루').querySelector('input[type=date]')!, '2026-12-10');
+  await type(card('3번 노을찬 질병').querySelector('input[type=text]')!, '두통');
+  await press('질병 신고서 2장 받기');
+  await until('출결 기록에도 남겼습니다');
+  expect(files.map((f) => f.name)).toEqual(['질병 신고서 1-3 12월 2장.hwpx']);
+  const xml = await lastDoc(blobs[0]);
+  expect(xml.match(/☑ 진료확인서/g)).toHaveLength(1);
+  expect(xml.match(/☑ 전화/g)).toHaveLength(1);
+  expect(xml).toContain('2026년 12월 10일');
+  expect(xml).toContain(' 두통');
+  const l = log();
+  expect(l.map((a) => `${a.name} ${a.from} ${a.what} ${a.reason} ${a.proofs.join()} ${a.hows.join()}`).sort()).toEqual([
+    '강이루 2026-12-02 조퇴 장염 진료확인서 전화',
+    '강이루 2026-12-09 결석 장염 진료확인서 전화',
+    '노을찬 2026-12-21 지각 두통  '
+  ]);
+  expect(new Set(l.map((a) => a.key)).size).toBe(3);
+  expect(l.filter((a) => a.name === '강이루').every((a) => !!a.group && a.group === l.filter((x) => x.name === '강이루')[0].group)).toBe(true);
+  // 기록에 남은 것은 카드에서 빠진다(다시 받기와 고치기는 출결 기록에서)
+  expect(() => card('1번 강이루')).toThrow();
+  expect(box.textContent).toContain('이미 출결 기록에 있는 3건은');
+  await press('방금 받은 파일 다시 받기');
+  expect(files.pop()).toEqual({ name: '질병 신고서 1-3 12월 2장.hwpx' });
+  // 출석인정은 따로, 이어진 이틀은 한 건
+  await press('출석인정 신고서 1장 받기');
+  await until('출결 기록에도 남겼습니다');
+  expect(log().filter((a) => a.name === '고아람').map((a) => `${a.from}~${a.to} ${a.days}`)).toEqual(['2026-12-14~2026-12-15 2']);
+  // 미인정은 신고서 없이 기록만
+  await press('출결 기록에 1건 남기기');
+  await wait(20);
+  expect(log()).toHaveLength(5);
+  expect(files).toHaveLength(2);
+  await press('출결 기록에서 학생별로 보기');
+  expect(Array.from(document.querySelectorAll('th[scope=rowgroup]')).map((x) => x.textContent)).toEqual(['1번 강이루 질병 결석 1일, 질병 조퇴 1번', '2번 고아람 출석인정 결석 2일', '3번 노을찬 질병 지각 1번, 미인정 지각 1번']);
+});
+
+it('나이스 엑셀: 이미 기록에 있는 것은 빼고, 다른 갈래에 다녀와도 넣은 것이 남는다', async () => {
+  detail = { ...detail, others: [{ name: '출결', rows: attendRows({ list: [{ key: 'a', id: '10301', name: '강이루', code: '질병', what: '조퇴', from: '2026-12-02', to: '2026-12-02', days: 1, p: 4, periods: [], reason: '장염', proofs: [], proofText: '', hows: [], howText: '', seen: '', wrote: '', got: false, told: 0, at: '' }, { key: 'b', id: '10302', name: '고아람', code: '질병', what: '결석', from: '2026-12-14', to: '2026-12-14', days: 1, p: 1, periods: [], reason: '', proofs: [], proofText: '', hows: [], howText: '', seen: '', wrote: '', got: false, told: 0, at: '' }], rest: [] }) }] } as unknown as DetailOk;
+  act(draw);
+  await press('나이스 엑셀로 입력');
+  await drop(await neisFile());
+  expect(box.textContent).toContain('이미 출결 기록에 있는 1건은');
+  expect(box.textContent).toContain('다른 것이 1건');
+  expect(card('1번 강이루').textContent).not.toContain('4교시부터');
+  await inCard('3번 노을찬 질병', '진단서');
+  await press('출결 기록');
+  // 고른 것이 남으니 갈래를 오갈 때는 묻지 않고, 앱을 떠날 때는 묻는다
+  expect(document.querySelector('.ms-Dialog-main')).toBeNull();
+  expect(stayWhy()).toBe('dirty');
+  await press('나이스 엑셀로 입력');
+  expect(box.textContent).toContain('우리 반 출결 6건');
+  // 묶는 방법을 바꿔도 고른 것이 남는다
+  await press('한 번 빠질 때마다 한 장');
+  expect(card('3번 노을찬 질병').querySelector('button[aria-pressed=true]')!.textContent).toBe('진단서');
+});
+
+it('나이스 엑셀: 저장하지 못하면 그대로 골라져 있고, 다시 받으면 기록도 남는다', async () => {
+  await press('나이스 엑셀로 입력');
+  await drop(await neisFile());
+  saveFail = '연결이 끊겼습니다.';
+  await press('출석인정 신고서 1장 받기');
+  await until('기록은 저장하지 못했습니다');
+  expect(log()).toHaveLength(0);
+  saveFail = undefined;
+  await press('출석인정 신고서 1장 받기');
+  await until('출결 기록에도 남겼습니다');
+  expect(log()).toHaveLength(1);
+});
+
+it('나이스 엑셀: 자세히 고치기로 열어 받으면 기록에 한 번만 남고 목록에서는 이미 있는 것이 된다', async () => {
+  await press('나이스 엑셀로 입력');
+  await drop(await neisFile());
+  await inCard('1번 강이루', '자세히 고치기');
+  expect((field('사유') as HTMLInputElement).value).toBe('장염');
+  await press('서류만 받기');
+  await until('출결 기록에 남겼습니다');
+  expect(log()).toHaveLength(2);
+  await press('나이스 엑셀로 입력');
+  expect(box.textContent).toContain('이미 출결 기록에 있는 2건은');
+});
+
+it('나이스 엑셀: 자세히 고치기로 열어 둔 것을 엑셀 화면에서 받아도 기록이 두 줄이 되지 않는다', async () => {
+  await press('나이스 엑셀로 입력');
+  await drop(await neisFile());
+  await inCard('2번 고아람', '자세히 고치기');
+  expect(box.textContent).toContain('나이스 엑셀에서 가져온 고아람');
+  await type(field('사유'), '독감 확진');
+  await press('나이스 엑셀로 돌아가기');
+  expect(card('2번 고아람').textContent).toContain('고치는 중입니다');
+  expect(btn('출석인정 신고서 0장 받기').disabled).toBe(true);
+  await press('이어서 고치기');
+  expect((field('사유') as HTMLInputElement).value).toBe('독감 확진');
+  await press('서류만 받기');
+  await until('출결 기록에 남겼습니다');
+  expect(log().map((a) => a.reason)).toEqual(['독감 확진']);
+  expect(log()).toHaveLength(1);
+});
+
+it('나이스 엑셀: 우리 반 기록을 읽는 동안에는 받지 못한다', async () => {
+  over = { detail: undefined };
+  act(draw);
+  await press('나이스 엑셀로 입력');
+  await drop(await neisFile());
+  expect(btn('질병 신고서 2장 받기').disabled).toBe(true);
+  over = {};
+  act(draw);
+  await wait();
+  expect(btn('질병 신고서 2장 받기').disabled).toBe(false);
+});
+
+it('나이스 엑셀: 자세히 고치기에서 날짜를 고쳐 받으면 원래 날은 꺼진 채 남고, 확인한 날도 새 날짜로 맞춰진다', async () => {
+  await press('나이스 엑셀로 입력');
+  await drop(await neisFile());
+  await inCard('3번 노을찬 질병', '전화');
+  await inCard('3번 노을찬 질병', '자세히 고치기');
+  await type(field('날짜'), '2026-12-22');
+  await press('서류만 받기');
+  await until('출결 기록에 남겼습니다');
+  expect(log().map((a) => `${a.from} ${a.seen}`)).toEqual(['2026-12-22 2026-12-22']);
+  await press('나이스 엑셀로 입력');
+  expect(card('3번 노을찬 질병').textContent).toContain('고쳐서 받음');
+  expect((card('3번 노을찬 질병').querySelector('input[type=checkbox]') as HTMLInputElement).checked).toBe(false);
+});
+
+it('나이스 엑셀: 나중 엑셀에서 구분이 바뀌면 질병 때 고른 서류와 방법은 넘어가지 않는다', async () => {
+  await press('나이스 엑셀로 입력');
+  await drop(await neisFile([NEIS[0]]));
+  await inCard('1번 강이루', '처방전');
+  await inCard('1번 강이루', '전화');
+  await drop(await neisFile([['2026.12.02(수)', '1', '강이루', '출석인정조퇴', '4교시,5교시,6교시,종례,', '장염']], '고친 것.xlsx'));
+  await until('출석인정 신고서');
+  await press('출석인정 신고서 1장 받기');
+  await until('출결 기록에도 남겼습니다');
+  expect(log().map((a) => `${a.code} ${a.proofs.length} ${a.hows.length} ${a.seen}`)).toEqual(['출석인정 0 0 ']);
+});
+
+/** 노을찬의 엑셀 줄(질병조퇴, 장염) */
+const NO3 = (day: string, what: string = '질병조퇴'): string[] => [`2026.12.${day}`, '3', '노을찬', what, '5교시,6교시,7교시,종례,', '장염'];
+const ticked = (t: string): boolean => (card(t).querySelector('input[type=checkbox]') as HTMLInputElement).checked;
+/** 카드를 '출결 입력'에서 열어 날짜를 고쳐 받고 엑셀 화면으로 돌아온다 */
+const fixDay = async (t: string, day: string): Promise<void> => {
+  await inCard(t, '자세히 고치기');
+  await type(field('날짜'), day);
+  await press('서류만 받기');
+  await until('출결 기록에 남겼습니다');
+  await press('나이스 엑셀로 입력');
+};
+
+it('나이스 엑셀: 고쳐서 받은 날은 새로 넣은 엑셀의 같은 달 같은 사유와 한 장으로 묶이지 않고, 새 날만 받아진다', async () => {
+  await press('나이스 엑셀로 입력');
+  await drop(await neisFile([NO3('09')]));
+  await press('나이스 엑셀로 입력');
+  await inCard('3번 노을찬', '전화');
+  // 손으로 켜 둔 것도 고쳐서 받고 나면 꺼진다
+  act(() => (card('3번 노을찬').querySelector('input[type=checkbox]') as HTMLInputElement).click());
+  act(() => (card('3번 노을찬').querySelector('input[type=checkbox]') as HTMLInputElement).click());
+  await fixDay('3번 노을찬', '2026-12-10');
+  expect(ticked('3번 노을찬')).toBe(false);
+  await drop(await neisFile([NO3('02'), NO3('09'), NO3('17')], '더 받은 것.xlsx'));
+  await until('엑셀 2개');
+  await press('질병 신고서 1장 받기');
+  await until('출결 기록에도 남겼습니다');
+  expect(log().map((a) => a.from).sort()).toEqual(['2026-12-02', '2026-12-10', '2026-12-17']);
+  expect(card('3번 노을찬').textContent).toContain('고쳐서 받음');
+});
+
+it('나이스 엑셀: 구분이 바뀐 뒤 카드를 만져도 질병 때 고른 것이 되살아나지 않는다', async () => {
+  await press('나이스 엑셀로 입력');
+  await drop(await neisFile([NO3('02')]));
+  await inCard('3번 노을찬', '기타');
+  await type(card('3번 노을찬').querySelectorAll('input[type=text]')[1]!, '약 영수증');
+  await inCard('3번 노을찬', '전화');
+  await type(card('3번 노을찬').querySelector('input[type=text]')!, '장염 진료');
+  await drop(await neisFile([NO3('02', '출석인정조퇴')], '고친 것.xlsx'));
+  const dates = card('3번 노을찬').querySelectorAll('input[type=date]');
+  await type(dates[dates.length - 1], '2026-12-20');
+  await press('출석인정 신고서 1장 받기');
+  await until('출결 기록에도 남겼습니다');
+  expect(log().map((a) => [a.code, a.reason, a.proofs.join(), a.proofText, a.hows.join(), a.wrote])).toEqual([['출석인정', '장염', '', '', '', '2026-12-20']]);
+});
+
+it('나이스 엑셀: 자세히 고치기에서 다른 학생으로 바꿔 받으면 원래 학생은 받은 것이 되지 않는다', async () => {
+  await press('나이스 엑셀로 입력');
+  await drop(await neisFile([NO3('02')]));
+  await inCard('3번 노을찬', '자세히 고치기');
+  const other = Array.from(document.querySelectorAll('button')).filter((x) => /고아람$/.test(x.textContent || ''))[0];
+  act(() => other.click());
+  await press('서류만 받기');
+  await until('출결 기록에 남겼습니다');
+  expect(log().map((a) => a.name)).toEqual(['고아람']);
+  await press('나이스 엑셀로 입력');
+  expect(card('3번 노을찬').textContent).not.toContain('고쳐서 받음');
+  expect(ticked('3번 노을찬')).toBe(true);
+});
+
+it('나이스 엑셀: 고치지 않고 받은 기록을 지우면 다시 받을 수 있게 켜진 채 돌아온다', async () => {
+  await press('나이스 엑셀로 입력');
+  await drop(await neisFile([NO3('02')]));
+  await inCard('3번 노을찬', '자세히 고치기');
+  await press('서류만 받기');
+  await until('출결 기록에 남겼습니다');
+  await press('출결 기록');
+  await press('지우기');
+  await yes('지우기');
+  await wait(20);
+  expect(log()).toHaveLength(0);
+  await press('나이스 엑셀로 입력');
+  expect(card('3번 노을찬').textContent).not.toContain('고쳐서 받음');
+  expect(ticked('3번 노을찬')).toBe(true);
+});
+
+it('나이스 엑셀: 저장하지 못한 것을 알림과 함께 저장해도 고쳐서 받은 것이 된다', async () => {
+  await press('나이스 엑셀로 입력');
+  await drop(await neisFile([NO3('02')]));
+  await inCard('3번 노을찬', '자세히 고치기');
+  await type(field('날짜'), '2026-12-03');
+  saveFail = '연결이 끊겼습니다.';
+  await press('서류 받고 선생님께 알리기');
+  await until('기록은 아직 저장하지 못했습니다');
+  saveFail = undefined;
+  for (let i = 0; i < 2; i++) {
+    const b = Array.from(document.querySelectorAll('button')).filter((x) => /보내기/.test(x.textContent || '') && !x.disabled).pop();
+    if (b) act(() => b.click());
+    await wait(5);
+  }
+  await until('앞에서 저장하지 못한 것까지');
+  expect(log().map((a) => a.from)).toEqual(['2026-12-03']);
+  // 닫히는 확인창이 사라질 때까지 바깥 단추는 눌리지 않는다
+  for (let i = 0; i < 200 && document.querySelector('.ms-Dialog-main'); i++) await wait(5);
+  await press('마치기');
+  await until('나이스 엑셀로 입력');
+  await press('나이스 엑셀로 입력');
+  expect(card('3번 노을찬').textContent).toContain('고쳐서 받음');
+  expect(ticked('3번 노을찬')).toBe(false);
+});
+
+it('나이스 엑셀: 받은 뒤 이어서 날짜를 고쳐도 원래 날이 새것으로 돌아오지 않는다', async () => {
+  await press('나이스 엑셀로 입력');
+  await drop(await neisFile([NO3('02')]));
+  await inCard('3번 노을찬', '자세히 고치기');
+  await press('서류만 받기');
+  await until('출결 기록에 남겼습니다');
+  await type(field('날짜'), '2026-12-03');
+  await press('서류만 받기');
+  await yes('앞 기록 고치기');
+  await until('출결 기록에 남겼습니다');
+  await wait(20);
+  expect(log().map((a) => a.from)).toEqual(['2026-12-03']);
+  await press('나이스 엑셀로 입력');
+  expect(card('3번 노을찬').textContent).toContain('고쳐서 받음');
+  expect(ticked('3번 노을찬')).toBe(false);
+});
+
+it('나이스 엑셀: 엑셀 화면에서 받은 기록을 출결 기록에서 다른 날로 고쳐도 원래 날은 꺼진 채 남는다', async () => {
+  await press('나이스 엑셀로 입력');
+  await drop(await neisFile([NO3('02')]));
+  await press('질병 신고서 1장 받기');
+  await until('출결 기록에도 남겼습니다');
+  await press('출결 기록');
+  await press('고치기');
+  await type(field('날짜'), '2026-12-03');
+  await press('서류만 받기');
+  await until('출결 기록에 남겼습니다');
+  expect(log().map((a) => a.from)).toEqual(['2026-12-03']);
+  await press('나이스 엑셀로 입력');
+  expect(ticked('3번 노을찬')).toBe(false);
+});
+
+it('나이스 엑셀: 자세히 고치기에서 한 건을 빼고 받으면 뺀 날은 받지 않은 것으로 켜진 채 남는다', async () => {
+  await press('나이스 엑셀로 입력');
+  await drop(await neisFile([NO3('02'), NO3('09')]));
+  await inCard('3번 노을찬', '자세히 고치기');
+  act(() => (document.querySelector('button[aria-label="2번째 건 빼기"]') as HTMLButtonElement).click());
+  await press('서류만 받기');
+  await until('출결 기록에 남겼습니다');
+  expect(log().map((a) => a.from)).toEqual(['2026-12-02']);
+  await press('나이스 엑셀로 입력');
+  expect(card('3번 노을찬').textContent).not.toContain('고쳐서 받음');
+  expect(ticked('3번 노을찬')).toBe(true);
+  await press('질병 신고서 1장 받기');
+  await until('출결 기록에도 남겼습니다');
+  expect(log().map((a) => a.from).sort()).toEqual(['2026-12-02', '2026-12-09']);
+});
+
+it('나이스 엑셀: 날짜를 고쳐 받은 기록을 지우면 원래 날을 다시 받을 수 있다', async () => {
+  await press('나이스 엑셀로 입력');
+  await drop(await neisFile([NO3('02')]));
+  await fixDay('3번 노을찬', '2026-12-03');
+  expect(ticked('3번 노을찬')).toBe(false);
+  await press('출결 기록');
+  await press('지우기');
+  await yes('지우기');
+  await wait(20);
+  expect(log()).toHaveLength(0);
+  await press('나이스 엑셀로 입력');
+  expect(ticked('3번 노을찬')).toBe(true);
+});
+
+it('나이스 엑셀: 두 건 가운데 고친 건의 기록만 지워도 그 원래 날을 다시 받을 수 있다', async () => {
+  await press('나이스 엑셀로 입력');
+  await drop(await neisFile([NO3('02'), NO3('09')]));
+  await fixDay('3번 노을찬', '2026-12-03');
+  expect(ticked('3번 노을찬')).toBe(false);
+  await press('출결 기록');
+  const row = Array.from(document.querySelectorAll('tr')).filter((x) => (x.textContent || '').indexOf('12/3(') >= 0)[0];
+  act(() => (Array.from(row.querySelectorAll('button')).filter((b) => b.textContent === '지우기')[0] as HTMLButtonElement).click());
+  await yes('지우기');
+  await wait(20);
+  expect(log().map((a) => a.from)).toEqual(['2026-12-09']);
+  await press('나이스 엑셀로 입력');
+  expect(ticked('3번 노을찬')).toBe(true);
 });

@@ -92,12 +92,14 @@ export function DropZone(p: {
   hint: string;
   label: string;
   disabled?: boolean;
-  onFile: (f: File) => void;
+  onFile?: (f: File) => void;
   children?: React.ReactNode;
   /** 받는 파일(기본 .xlsx,.xlsm) */
   accept?: string;
   /** 여러 파일을 놓았을 때(주면 받지 않고 이것만 부름, 없으면 첫 파일) */
   onMany?: (n: number) => void;
+  /** 주면 여러 파일을 한 번에 받는다(이때 onFile·onMany는 쓰지 않음) */
+  onFiles?: (fs: File[]) => void;
 }): React.ReactElement {
   const [over, setOver] = React.useState(false);
   const ref = React.useRef<HTMLInputElement>(null);
@@ -135,8 +137,9 @@ export function DropZone(p: {
           if (p.disabled) return;
           const fs = e.dataTransfer.files;
           if (!fs || !fs.length) return;
+          if (p.onFiles) return p.onFiles(Array.from(fs));
           if (fs.length > 1 && p.onMany) return p.onMany(fs.length);
-          p.onFile(fs[0]);
+          if (p.onFile) p.onFile(fs[0]);
         }}
       >
         <div className={styles.dropIcon}>{over ? '📥' : p.icon}</div>
@@ -152,13 +155,15 @@ export function DropZone(p: {
         ref={ref}
         type="file"
         accept={p.accept || '.xlsx,.xlsm'}
+        multiple={!!p.onFiles || undefined}
         aria-label={p.label}
         tabIndex={-1}
         style={{ display: 'none' }}
         onChange={(e) => {
-          const f = e.target.files && e.target.files[0];
+          const fs = Array.from(e.target.files || []);
           e.target.value = '';
-          if (f) p.onFile(f);
+          if (fs.length && p.onFiles) p.onFiles(fs);
+          else if (fs[0] && p.onFile) p.onFile(fs[0]);
         }}
       />
     </>

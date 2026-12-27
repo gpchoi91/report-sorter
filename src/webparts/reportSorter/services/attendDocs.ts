@@ -1,4 +1,4 @@
-import { AttendDoc, DOC_NAME, FORM_WHATS, IAttend, SICK_HOWS, SICK_PROOFS, byDate, docOf, missedPeriods, whatObj, whatsOf } from './attend';
+import { AttendDoc, DOC_NAME, FORM_WHATS, IAttend, SICK_HOWS, SICK_PROOFS, byDate, docOf, edgeName, missedPeriods, whatObj, whatsOf } from './attend';
 import { ISealImage, SEAL_FILE, base64Bytes, putPic, sealAnchors, sealCell, sealManifest, sealPic } from './hwpxSeal';
 import { HWPX_TYPE } from './volunteerRegister';
 import { loadJSZip } from './zip';
@@ -32,7 +32,9 @@ const long = (d: string): string => `${y(d)}년 ${md(d)}`;
 const spanLine = (a: IAttend): string =>
   a.what === '결석'
     ? `${long(a.from)}  ~  ${y(a.to) === y(a.from) ? md(a.to) : long(a.to)} ( ${a.days} 일간 )`
-    : `${long(a.from)} ( ${a.what === '결과' ? missedPeriods(a).join(', ') : a.p} )교시${a.what === '지각' ? '까지' : a.what === '조퇴' ? '부터' : ''}`;
+    : edgeName(a)
+      ? `${long(a.from)} ( ${edgeName(a)} )${a.what === '지각' ? '까지' : '부터'}`
+      : `${long(a.from)} ( ${a.what === '결과' ? missedPeriods(a).join(', ') : a.p < 0 ? '   ' : a.p} )교시${a.what === '지각' ? '까지' : a.what === '조퇴' ? '부터' : ''}`;
 /** 기간 네 칸의 글(같은 종류가 여러 건이면 여러 줄. 없는 종류는 연도만 맞춘 빈칸) */
 export function periodTexts(l: IAttend[]): { [what: string]: string[] } {
   const blank = `${y(l[0].from)}년    월    일`;
@@ -197,9 +199,15 @@ function fillPage(form: string, l: IAttend[], o: IDocInfo, n: number): string {
   return head + tail;
 }
 
+/** 한 서류에 넣을 건들과 그 학생(여러 학생 신고서를 한 파일로 받을 때 여러 벌) */
+export interface IDocSet {
+  list: IAttend[];
+  info: IDocInfo;
+}
+export const fillAttendXml = (form: string, l: IAttend[], o: IDocInfo): string => fillAttendXmls(form, [{ list: l, info: o }]);
 /** 여러 장이면 같은 신고서를 이어 붙인다(둘째 장부터는 새 쪽에서 시작하고 쪽 설정은 첫 장 것을 쓴다) */
-export function fillAttendXml(form: string, l: IAttend[], o: IDocInfo): string {
-  const pages = attendPages(l).map((p, n) => fillPage(form, p, o, n));
+export function fillAttendXmls(form: string, sets: IDocSet[]): string {
+  const pages = ([] as { l: IAttend[]; o: IDocInfo }[]).concat(...sets.map((s) => attendPages(s.list).map((l) => ({ l, o: s.info })))).map((p, n) => fillPage(form, p.l, p.o, n));
   const start = pages[0].indexOf('<hp:p ');
   const end = pages[0].lastIndexOf('</hs:sec>');
   if (pages.length > 1 && (start < 0 || end < 0)) throw new Error('양식의 모양이 달라 여러 장으로 만들지 못했습니다. 관리자에게 알려 주세요.');
@@ -209,7 +217,7 @@ export function fillAttendXml(form: string, l: IAttend[], o: IDocInfo): string {
       .replace(/<hp:secPr [\s\S]*?<\/hp:secPr>/, '')
       .replace(/<hp:ctrl>\s*<hp:colPr [^>]*\/>\s*<\/hp:ctrl>/, '')
       .replace('pageBreak="0"', 'pageBreak="1"')
-      .replace(/(<hp:tbl id=")(\d+)/g, (_, t: string, id: string) => t + (Number(id) + n + 1))
+      .replace(/(<hp:tbl id=")(\d+)/g, (_, t: string, id: string) => t + (Number(id) + (n + 1) * 1000))
   );
   return rest.length ? pages[0].slice(0, end) + rest.join('') + pages[0].slice(end) : pages[0];
 }
@@ -246,10 +254,14 @@ async function repack(base64: string, name: string, body: (xml: string) => strin
 }
 
 /** 서류를 채워 hwpx로 */
-export async function fillAttendDoc(l: IAttend[], o: IDocInfo): Promise<ArrayBuffer> {
+export const fillAttendDoc = (l: IAttend[], o: IDocInfo): Promise<ArrayBuffer> => fillAttendDocs([{ list: l, info: o }]);
+/** 같은 신고서 여러 벌을 파일 하나로(벌마다 새 쪽). 직인은 모두 같은 것 */
+export async function fillAttendDocs(sets: IDocSet[]): Promise<ArrayBuffer> {
   const forms = await import(/* webpackChunkName: 'attend-forms' */ './attendFillForms');
-  const excused = docOf(l[0].code) === 'excused';
-  return repack(excused ? forms.EXCUSED_FORM : forms.SICK_FORM, DOC_NAME[excused ? 'excused' : 'sick'], (xml) => fillAttendXml(xml, l, o), o.seal);
+  const doc = docOf(sets[0].list[0].code);
+  if (sets.some((s) => s.list.some((a) => docOf(a.code) !== doc))) throw new Error('질병 신고서와 출석인정 신고서는 한 파일에 섞을 수 없습니다.');
+  const excused = doc === 'excused';
+  return repack(excused ? forms.EXCUSED_FORM : forms.SICK_FORM, DOC_NAME[excused ? 'excused' : 'sick'], (xml) => fillAttendXmls(xml, sets), sets[0].info.seal);
 }
 
 /** 채우지 않고 주는 양식(연도만 받는 해로) */
