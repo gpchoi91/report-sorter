@@ -128,10 +128,8 @@ export function useNeis(ctx: IMyClassCtx) {
     }));
   };
   const problemOf = (x: INeisPaper): string | undefined => {
-    const i = x.noTime.indexOf(true);
-    if (i >= 0) return `${whenText(x.list[i])} ${x.list[i].what}의 교시가 엑셀에 없습니다. '자세히 고치기'에서 교시를 골라 주세요.`;
     const t = attendProblems(x.list);
-    return t && t.text;
+    return t && `${whenText(x.list[t.at])} ${x.list[t.at].what}: ${t.text.replace(/^\d+번째 건: /, '')} '자세히 고치기'에서 고칠 수 있습니다.`;
   };
   const isOn = (x: INeisPaper): boolean => {
     const { on } = pickOf(x);
@@ -154,10 +152,12 @@ export function AttendNeis(p: {
   stamp?: ISealImage;
   sealBox: React.ReactElement;
   onLog: () => void;
-  /** 한 벌을 '출결 입력' 화면에서 고치기(id = 그 신고서) */
-  onOpen: (l: IAttend[], id: string) => Promise<void>;
-  /** 기록에 남긴 신고서들(같은 것을 '출결 입력'에 열어 두었으면 그 기록에 잇는다) */
-  onSaved: (sets: { id: string; list: IAttend[] }[]) => void;
+  /** '출결 입력'에 열어 고치는 중인 날들. 그 신고서는 여기서 받지 않는다(고친 것이 빠지거나 두 줄이 되지 않게) */
+  editing: string[];
+  /** 한 벌을 '출결 입력' 화면에서 고치기(days = 그 신고서의 날들). 이미 열려 있으면 그 화면으로 돌아가기만 한다 */
+  onOpen: (l: IAttend[], days: string[]) => Promise<void>;
+  /** 고치던 것을 버리고 여기서 받기 */
+  onClose: () => void;
 }): React.ReactElement {
   const { ctx } = p;
   const { hr } = ctx;
@@ -169,6 +169,15 @@ export function AttendNeis(p: {
   const patch = (x: Partial<INeisState>): void => set((s) => ({ ...s, ...x }));
 
   useLeaveGuard(busy ? 'busy' : undefined, 'attendNeisBusy');
+
+  // 받은 카드가 사라져 화면이 짧아져도 결과가 보이게 안내로 옮겨 간다
+  const barRef = React.useRef<HTMLDivElement>(null);
+  React.useEffect(() => {
+    const el = barRef.current;
+    if (!msg || !el) return;
+    if (el.scrollIntoView) el.scrollIntoView({ block: 'center' });
+    el.focus({ preventScroll: true });
+  }, [msg]);
 
   const put = async (fs: File[]): Promise<void> => {
     setBusy('엑셀을 읽는 중...');
@@ -189,6 +198,7 @@ export function AttendNeis(p: {
     setMsg(undefined);
   };
 
+  const sum = (l: INeisPaper[]): number => l.reduce((n, x) => n + attendPages(listOf(x)).length, 0);
   /** 고른 신고서를 한 파일로 받고 기록을 남긴다(신고서가 없는 구분은 기록만) */
   const go = async (kind: Kind, l: INeisPaper[]): Promise<void> => {
     setBusy(kind === 'none' ? '기록하는 중...' : '서류를 만드는 중...');
@@ -198,7 +208,7 @@ export function AttendNeis(p: {
     let n = 0;
     const sets = l.map((x) => {
       const list = listOf(x).map((a) => ({ ...a, key: newAttendKey(new Date(t0 + n++)), at: today }));
-      return { id: x.id, days: x.days, list: list.length > 1 ? list.map((a) => ({ ...a, group: list[0].key })) : list };
+      return { days: x.days, list: list.length > 1 ? list.map((a) => ({ ...a, group: list[0].key })) : list };
     });
     const done: string[] = [];
     let last = v.last;
@@ -211,7 +221,7 @@ export function AttendNeis(p: {
           .filter((m, i, all) => all.indexOf(m) === i)
           // 학년도 순서(3월~다음 해 2월)
           .sort((a, b) => ((a + 9) % 12) - ((b + 9) % 12));
-        const name = safeFileName(docs.length === 1 ? attendFileName(docs[0].list, docs[0].info) : `${DOC_NAME[kind]} ${hr.grade}-${hr.cls} ${months.map((m) => `${m}월`).join('·')} ${docs.length}건.hwpx`);
+        const name = safeFileName(docs.length === 1 ? attendFileName(docs[0].list, docs[0].info) : `${DOC_NAME[kind]} ${hr.grade}-${hr.cls} ${months.map((m) => `${m}월`).join('·')} ${sum(l)}장.hwpx`);
         last = { blob: new Blob([data], { type: HWPX_TYPE }), name };
         const hint = saveBlob(last.blob, name, { note: false });
         audit('myclass', '출결 서류 받기', docs.length, `${hr.grade}-${hr.cls}`);
@@ -226,13 +236,8 @@ export function AttendNeis(p: {
     let warn = false;
     try {
       setBusy('기록을 저장하는 중...');
-      let saved: { id: string; list: IAttend[] }[] = [];
-      await p.saveLog((old) => {
-        saved = sets.map((s) => ({ id: s.id, list: reuseKeys(old, s.list) }));
-        return saved.reduce((all, s) => putAttendAll(all, s.list), old);
-      });
-      p.onSaved(saved);
-      done.push(`출결 기록에 ${sets.reduce((k, s) => k + s.list.length, 0)}건을 남겼습니다. 고치거나 한 명씩 다시 받으려면 '출결 기록'으로 가세요.`);
+      await p.saveLog((old) => sets.reduce((all, s) => putAttendAll(all, reuseKeys(old, s.list)), old));
+      done.push(kind === 'none' ? '출결 기록에 남겼습니다.' : "출결 기록에도 남겼습니다. 고치거나 한 명씩 다시 받으려면 '출결 기록'으로 가세요.");
     } catch (e) {
       const t = friendlyError(e);
       warn = true;
@@ -250,22 +255,22 @@ export function AttendNeis(p: {
     setBusy(undefined);
     setMsg({ type: warn ? MessageBarType.warning : MessageBarType.success, text: done.join(' '), at: kind });
   };
-  // 교시를 모르는 지각·조퇴는 1교시로 열고 고르게 한다
-  const open = (x: INeisPaper): Promise<void> => p.onOpen(listOf(x).map((a, i) => (x.noTime[i] && !a.p ? { ...a, p: 1 } : a)), x.id);
-
   const bar = (at?: Kind): React.ReactElement | null =>
     msg && msg.at === at ? (
-      <MessageBar key={at || 'top'} messageBarType={msg.type} isMultiline onDismiss={() => setMsg(undefined)}>
-        {msg.text}
-      </MessageBar>
+      <div key={at || 'top'} ref={barRef} tabIndex={-1} style={{ outline: 'none' }}>
+        <MessageBar messageBarType={msg.type} isMultiline onDismiss={() => setMsg(undefined)}>
+          {msg.text}
+        </MessageBar>
+      </div>
     ) : null;
   const section = (kind: Kind): React.ReactElement | null => {
     const l = papers.filter((x) => kindOf(x) === kind);
+    const isOpen = (x: INeisPaper): boolean => x.days.some((d) => p.editing.indexOf(d.key) >= 0);
     if (!l.length) return bar(kind);
-    const on = l.filter(isOn);
-    const can = l.filter((x) => !problemOf(x));
+    const on = l.filter((x) => isOn(x) && !isOpen(x));
+    const can = l.filter((x) => !problemOf(x) && !isOpen(x));
     const name = kind === 'none' ? '신고서가 없는 출결' : DOC_NAME[kind];
-    const pages = kind === 'none' ? 0 : on.reduce((n, x) => n + attendPages(listOf(x)).length, 0);
+    const pages = kind === 'none' ? 0 : sum(on);
     /** 한꺼번에 고르기에서 모두 같은 값일 때만 켜진 것으로 보인다 */
     const same = (k: 'proofs' | 'hows'): string[] => (can.length ? (pickOf(can[0])[k] || []).filter((t) => can.every((x) => (pickOf(x)[k] || []).indexOf(t) >= 0)) : []);
     const allSame = (k: 'proofs' | 'hows', next: string[]): void => {
@@ -285,7 +290,7 @@ export function AttendNeis(p: {
       <div className={styles.section} key={kind}>
         <div className={styles.attTop}>
           <div className={styles.sectionTitle} style={{ margin: 0 }}>
-            {name} <span className={styles.muted}>{l.length}건</span>
+            {name} <span className={styles.muted}>{kind === 'none' ? `${l.length}건` : `${sum(l)}장`}</span>
           </div>
           {can.length > 1 && (
             <button type="button" className={styles.linkBtn} onClick={() => setPick(can, { on: on.length < can.length })}>
@@ -314,27 +319,36 @@ export function AttendNeis(p: {
           const list = listOf(x);
           const g = gotOf(x);
           const joined = neisJoined(x, log);
-          const bad = problemOf(x);
+          const opened = isOpen(x);
+          const bad = opened ? undefined : problemOf(x);
           const note = doctorNoteOf(list);
           const a = list[0];
           const guess = x.guess.filter((k) => k !== '사유' || c.reason === undefined);
           const who = `${numOf(a.id)}번 ${a.name}`;
           return (
-            <div key={x.id} className={`${styles.neisCard} ${isOn(x) ? styles.neisOn : ''}`} role="group" aria-label={`${who} ${name}`}>
+            <div key={x.id} className={`${styles.neisCard} ${isOn(x) && !opened ? styles.neisOn : ''}`} role="group" aria-label={`${who} ${name}`}>
               <div className={styles.neisHead}>
                 <label className={styles.volCheck}>
-                  <input type="checkbox" checked={isOn(x)} disabled={!!bad} onChange={(e) => setPick([x], { on: e.target.checked })} />
+                  <input type="checkbox" checked={isOn(x) && !opened} disabled={!!bad || opened} onChange={(e) => setPick([x], { on: e.target.checked })} />
                   <b>{who}</b>
                 </label>
                 <span className={styles.neisWhen}>
                   {kind === 'none' && `${a.code} `}
-                  {list.map((q, i) => (x.noTime[i] ? `${whenText(q)} ${q.what}(교시 모름)` : oneLine(q))).join(', ')}
+                  {list.map(oneLine).join(', ')}
                 </span>
                 {g && <span className={g === 'none' ? styles.volTagOk : styles.volTagWarn}>{g === 'none' ? '받음(기록 없음)' : '받음, 기록은 아직'}</span>}
-                <button type="button" className={styles.linkBtn} onClick={() => open(x)}>
-                  자세히 고치기
+                <button type="button" className={styles.linkBtn} onClick={() => p.onOpen(list, x.days.map((d) => d.key))}>
+                  {opened ? '이어서 고치기' : '자세히 고치기'}
                 </button>
               </div>
+              {opened && (
+                <p className={styles.neisWarn}>
+                  &apos;출결 입력&apos;에서 고치는 중입니다. 거기서 받아 주세요.{' '}
+                  <button type="button" className={styles.linkBtn} onClick={p.onClose}>
+                    고치던 것 버리고 여기서 받기
+                  </button>
+                </p>
+              )}
               {bad && <p className={styles.badText}>{bad}</p>}
               {guess.length > 0 && <p className={styles.neisWarn}>엑셀의 {guess.join('와 ')} 칸이 비어 있는 날이 있어 바로 앞 줄과 같게 넣었습니다. 확인해 주세요.</p>}
               {joined && (
@@ -342,7 +356,7 @@ export function AttendNeis(p: {
                   바로 이어지는 결석({oneLine(joined)})이 이미 출결 기록에 있습니다. 한 신고서로 내려면 &apos;출결 기록&apos;에서 그 기록의 날짜를 늘려 주세요.
                 </p>
               )}
-              <div className={styles.neisBody}>
+              <div className={styles.neisBody} hidden={opened}>
                 <label className={`${styles.neisPick} ${styles.neisWide}`}>
                   <b>사유</b>
                   <input type="text" maxLength={REASON_MAX} value={c.reason === undefined ? a.reason : c.reason} placeholder="엑셀에 사유가 없습니다" onChange={(e) => setPick([x], { reason: e.target.value })} />
@@ -392,10 +406,10 @@ export function AttendNeis(p: {
         {bar(kind)}
         <div className={styles.attGo}>
           <span className={styles.muted}>
-            {kind === 'none' ? '' : pages ? `${pages}장이 한 파일로 받아지고, 출결 기록에도 남습니다.` : '받을 학생을 골라 주세요.'}
+            {kind === 'none' ? '' : pages ? '한 파일로 받아지고, 출결 기록에도 남습니다.' : '받을 학생을 골라 주세요.'}
           </span>
           <button type="button" className={styles.volGo} disabled={!on.length || waiting} onClick={() => go(kind, on)}>
-            {kind === 'none' ? `📋 출결 기록에 남기기 (${on.length}건)` : `📄 ${name} 받기 (${on.length}건)`}
+            {kind === 'none' ? `📋 출결 기록에 ${on.length}건 남기기` : `📄 ${name} ${pages}장 받기`}
           </button>
         </div>
       </div>
@@ -409,6 +423,8 @@ export function AttendNeis(p: {
       <div className={styles.section}>
         <div className={styles.sectionTitle}>나이스 월별 출결현황 엑셀 넣기</div>
         <p className={styles.neisPath}>
+          나이스에서 이 순서로 눌러 받으세요.
+          <br />
           {NEIS_PATH.map((x, i) => (
             <React.Fragment key={x}>
               {i > 0 && ' › '}
@@ -490,7 +506,7 @@ export function AttendNeis(p: {
       {v.files.length > 0 && !papers.length && !have.length && !differ.length && !match.days.length && <p className={styles.muted}>엑셀에서 넣을 출결을 찾지 못했습니다.</p>}
       {(have.length > 0 || v.last) && v.files.length > 0 && (
         <div className={styles.section}>
-          {have.length > 0 && <More title={`출결 기록에 있는 ${have.length}건은 뺐습니다`} items={have.map((x) => dayLine(x.d))} />}
+          {have.length > 0 && <More title={`이미 출결 기록에 있는 ${have.length}건은 위에 다시 넣지 않았습니다`} items={have.map((x) => dayLine(x.d))} />}
           <div className={styles.attBlank}>
             {have.length > 0 && (
               <button type="button" className={styles.folderBtn} onClick={p.onLog}>

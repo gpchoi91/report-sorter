@@ -62,7 +62,7 @@ export interface IAttend {
   to: string;
   /** 결석 날수 */
   days: number;
-  /** 지각 = 이 교시까지, 조퇴 = 이 교시부터. 0이면 교시가 아니라 지각은 조회까지, 조퇴는 종례부터(나이스 엑셀에서 온 것) */
+  /** 지각 = 이 교시까지, 조퇴 = 이 교시부터. 0이면 수업은 빠지지 않고 지각은 조회만, 조퇴는 종례만(나이스 엑셀에서 온 것). -1이면 아직 모름(고르기 전에는 저장하지 않음) */
   p: number;
   /** 결과: 빠진 교시들 */
   periods: number[];
@@ -159,10 +159,10 @@ export const missedPeriods = (a: Pick<IAttend, 'what' | 'p' | 'periods'>): numbe
 
 /** 교시가 아니라 조회만 늦었거나 종례만 빠졌으면 그 이름(p가 0) */
 export const edgeName = (a: Pick<IAttend, 'what' | 'p'>): string => (a.p || (a.what !== '지각' && a.what !== '조퇴') ? '' : a.what === '지각' ? '조회' : '종례');
-const pText = (a: Pick<IAttend, 'what' | 'p'>): string => edgeName(a) || `${a.p}교시`;
+const pText = (a: Pick<IAttend, 'what' | 'p'>, tail: string): string => (edgeName(a) ? `${edgeName(a)}만` : a.p < 0 ? '교시 모름' : `${a.p}교시${tail}`);
 /** 기록 표의 '교시·날수' */
 export const spanText = (a: Pick<IAttend, 'what' | 'p' | 'periods' | 'days'>): string =>
-  a.what === '결석' ? `${a.days}일` : a.what === '조퇴' ? `${pText(a)}부터` : a.what === '지각' ? `${pText(a)}까지` : `${missedPeriods(a).join('·')}교시`;
+  a.what === '결석' ? `${a.days}일` : a.what === '조퇴' ? pText(a, '부터') : a.what === '지각' ? pText(a, '까지') : `${missedPeriods(a).join('·')}교시`;
 export const whenText = (a: Pick<IAttend, 'from' | 'to'>): string => (a.to && a.to !== a.from ? `${dayLabel(a.from)}~${dayLabel(a.to)}` : dayLabel(a.from));
 
 /** 증빙 상태(기록 표). 미인정·기타는 없음 */
@@ -178,7 +178,7 @@ export function attendProblem(a: IAttend): string | undefined {
   if (!a.id || !a.name) return '학생을 골라 주세요.';
   if (!/^\d{4}-\d{2}-\d{2}$/.test(a.from) || weekdayIndex(a.from) === -1 && new Date(`${a.from}T00:00:00`).getDay() !== 0) return '날짜를 확인해 주세요.';
   if (a.what === '결석' && !(a.days >= 1)) return '결석한 날이 하루도 없습니다. 날짜나 날수를 확인해 주세요.';
-  if (a.what === '결과' && !a.periods.length) return '빠진 교시를 골라 주세요.';
+  if ((a.what === '결과' && !a.periods.length) || ((a.what === '지각' || a.what === '조퇴') && a.p < 0)) return '빠진 교시를 골라 주세요.';
   return undefined;
 }
 

@@ -34,7 +34,7 @@ const spanLine = (a: IAttend): string =>
     ? `${long(a.from)}  ~  ${y(a.to) === y(a.from) ? md(a.to) : long(a.to)} ( ${a.days} 일간 )`
     : edgeName(a)
       ? `${long(a.from)} ( ${edgeName(a)} )${a.what === '지각' ? '까지' : '부터'}`
-      : `${long(a.from)} ( ${a.what === '결과' ? missedPeriods(a).join(', ') : a.p} )교시${a.what === '지각' ? '까지' : a.what === '조퇴' ? '부터' : ''}`;
+      : `${long(a.from)} ( ${a.what === '결과' ? missedPeriods(a).join(', ') : a.p < 0 ? '   ' : a.p} )교시${a.what === '지각' ? '까지' : a.what === '조퇴' ? '부터' : ''}`;
 /** 기간 네 칸의 글(같은 종류가 여러 건이면 여러 줄. 없는 종류는 연도만 맞춘 빈칸) */
 export function periodTexts(l: IAttend[]): { [what: string]: string[] } {
   const blank = `${y(l[0].from)}년    월    일`;

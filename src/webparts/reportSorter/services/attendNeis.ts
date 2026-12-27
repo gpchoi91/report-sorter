@@ -87,8 +87,8 @@ export function readNeisRows(all: string[][], merged: boolean): INeisSheet | und
       return;
     }
     const v = (i: number): string => (at[i] < 0 ? '' : String(r[at[i]] || '').trim());
-    // 쪽 번호·학교 이름 줄에는 일자도 출결구분도 없다
-    if (!v(0) && !neisKind(v(3))) return;
+    // 쪽 번호·학교 이름 줄에는 일자도 출결구분도 교시도 없다
+    if (!v(0) && !neisKind(v(3)) && !/교시|조회|종례/.test(v(4))) return;
     const own = !!v(1) || !!v(2);
     // 같은 학생의 같은 날 둘째 줄은 일자도 비어 있을 수 있다
     const day = v(0) || (!own && prev ? prev.day : '');
@@ -283,7 +283,7 @@ export function matchNeis(files: INeisFile[], students: INeisStudent[], o: { gra
         d.periods = d.periods.concat(r.periods.filter((p) => d.periods.indexOf(p) < 0)).sort((a, b) => a - b);
         d.first = d.first || r.first;
         d.last = d.last || r.last;
-        d.reason = d.reason || r.reason;
+        if (d.reason !== r.reason) d.reason = [d.reason, r.reason].filter((t) => t).join(', ');
         if (d.code !== r.code) say(`${label(r)} ${r.what}: 한 엑셀에 구분이 둘(${d.code}, ${r.code})입니다. '${d.code}'으로 넣었으니 확인해 주세요.`);
         return;
       }
@@ -293,7 +293,16 @@ export function matchNeis(files: INeisFile[], students: INeisStudent[], o: { gra
       by[key] = { day: sameRow(d, r) && guesses(d) <= guesses(r) ? d : day, file };
     });
   });
-  const all = Object.keys(by).map((k) => by[k]);
+  // 월별 현황에는 그 달 출결이 모두 있으므로, 같은 달의 나중 엑셀에 없는 줄은 그사이 고치거나 지운 것이다
+  const month = (d: string): string => d.slice(0, 7);
+  const months = mine.map((f) => f.rows.map((x) => month(x.date)));
+  const all = Object.keys(by)
+    .map((k) => by[k])
+    .filter((x) => {
+      const gone = months.some((m, i) => i > x.file && m.indexOf(month(x.day.date)) >= 0);
+      if (gone) say(`${label(x.day)} ${x.day.code} ${x.day.what}: 같은 달의 나중 엑셀에는 없어 넣지 않았습니다. 나이스에서 확인해 주세요.`);
+      return !gone;
+    });
   // 결석한 날에는 다른 종류가 있을 수 없다: 나중 파일 것만(한 파일이면 결석만) 넣는다
   const lose = all.filter((x) =>
     all.some((y) => y !== x && y.day.id === x.day.id && y.day.date === x.day.date && (y.day.what === '결석') !== (x.day.what === '결석') && (y.file > x.file || (y.file === x.file && y.day.what === '결석')))
@@ -304,7 +313,7 @@ export function matchNeis(files: INeisFile[], students: INeisStudent[], o: { gra
   return out;
 }
 
-/** 교시를 알 수 없어 신고서를 채울 수 없는 줄(결시교시 칸이 비었음). 결석은 교시가 필요 없다 */
+/** 교시를 알 수 없는 줄(결시교시 칸이 비었음). 결석은 교시가 필요 없다 */
 const noTime = (d: INeisDay): boolean => (d.what === '결과' ? !d.periods.length : d.what === '지각' ? !d.periods.length && !d.first : d.what === '조퇴' ? !d.periods.length && !d.last : false);
 
 const toAttend = (d: INeisDay): IAttend => ({
@@ -317,7 +326,7 @@ const toAttend = (d: INeisDay): IAttend => ({
   to: d.date,
   days: 1,
   // 지각은 마지막으로 빠진 교시까지, 조퇴는 처음 빠진 교시부터. 조회·종례만이면 0
-  p: d.what === '지각' ? d.periods[d.periods.length - 1] || 0 : d.what === '조퇴' ? d.periods[0] || 0 : 1,
+  p: d.what === '지각' ? d.periods[d.periods.length - 1] || (d.first ? 0 : -1) : d.what === '조퇴' ? d.periods[0] || (d.last ? 0 : -1) : 1,
   periods: d.what === '결과' ? d.periods : [],
   reason: d.reason,
   proofs: [],
@@ -338,8 +347,6 @@ export interface INeisPaper {
   list: IAttend[];
   /** 앞줄에서 이어 써서 확인이 필요한 칸 */
   guess: ('사유' | '교시')[];
-  /** list와 같은 차례: 교시를 몰라 골라야 하는 건 */
-  noTime: boolean[];
 }
 
 /** 이어진 수업일의 결석인가(주말·공휴일은 건너뜀) */
@@ -367,8 +374,7 @@ export function neisPapers(days: INeisDay[], join: boolean): INeisPaper[] {
     if (mate) {
       mate.list.push(s.a);
       mate.days.push(...s.days);
-      mate.noTime.push(noTime(s.days[0]));
-    } else papers.push({ id: '', list: [s.a], days: s.days.slice(), guess: [], noTime: [noTime(s.days[0])] });
+    } else papers.push({ id: '', list: [s.a], days: s.days.slice(), guess: [] });
   });
   return papers.map((p) => ({ ...p, id: p.days[0].key, guess: (['사유', '교시'] as const).filter((k) => p.days.some((d) => (d.guess || []).indexOf(k) >= 0)) }));
 }

@@ -146,14 +146,15 @@ export function MyClassAttend({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
     setTell(x);
   };
   const neis = useNeis(ctx);
-  /** '자세히 고치기'로 연 신고서(엑셀 화면에서 그것을 받으면 그 기록에 잇는다) */
-  const fromNeis = React.useRef<{ id: string } | undefined>();
+  /** 엑셀 화면의 '자세히 고치기'로 열어 아직 기록에 남기지 않은 신고서(그 학생과 날들) */
+  const [opened, setOpened] = React.useState<{ id: string; days: string[] } | undefined>();
   /** 엑셀 화면에서 넘어오면 출결 기록을 학생별·전체로 연다 */
   const [logBy, setLogBy] = React.useState<'date' | 'student'>('date');
   const seal = useSeal(graph);
   const teacher = shortName(hr.teacherName || ctx.myName);
   const stamp = mySealFor(seal.seal, ctx.myName, teacher);
   const place = '담임';
+  const editing = opened && opened.id === a.id ? opened.days : [];
   const maxP = ctx.sched && ctx.sched.cls ? ctx.sched.cls.periods : 7;
   const doc = docOf(a.code);
   const st = ctx.students.filter((s) => s.id === a.id && s.name === a.name)[0];
@@ -217,7 +218,7 @@ export function MyClassAttend({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
     setAt(at > i || at === l.length - 1 ? Math.max(0, at - 1) : at);
   };
   const reset = (): void => {
-    fromNeis.current = undefined;
+    setOpened(undefined);
     setL([blank(today)]);
     setAt(0);
     setOwn({});
@@ -301,6 +302,7 @@ export function MyClassAttend({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
       setBusy('기록을 저장하는 중...');
       await saveLog((old) => putAttendAll(old, x));
       done.push('출결 기록에 남겼습니다.');
+      setOpened(undefined);
     } catch (e) {
       warn = true;
       const t = friendlyError(e);
@@ -446,7 +448,12 @@ export function MyClassAttend({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
             setLogBy('student');
             setView('log');
           }}
-          onOpen={async (x, id) => {
+          editing={editing}
+          onOpen={async (x, days) => {
+            if (days.some((d) => editing.indexOf(d) >= 0)) {
+              setView('form');
+              return;
+            }
             if (!(await canDrop())) return;
             setL(x);
             setAt(0);
@@ -454,17 +461,10 @@ export function MyClassAttend({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
             setOwn({ wrote: !!x[0].wrote, seen: !!x[0].seen });
             setDirty(false);
             setMsg(undefined);
-            fromNeis.current = { id };
+            setOpened({ id: x[0].id, days });
             setView('form');
           }}
-          onSaved={(sets) => {
-            const from = fromNeis.current;
-            const got = from && sets.filter((s) => s.id === from.id)[0];
-            // 열어 둔 것을 엑셀 화면에서 받았으면 새 기록이 아니라 그 기록을 고치는 것으로 잇는다
-            if (!got || l.length !== got.list.length || l.some((q) => !!q.key || q.id !== got.list[0].id)) return;
-            setL(l.map((q, i) => ({ ...q, key: got.list[i].key, at: got.list[i].at, group: got.list[i].group })));
-            setBase({ list: got.list, saved: true, edit: true });
-          }}
+          onClose={reset}
         />
       )}
       {view === 'log' && (
@@ -479,6 +479,7 @@ export function MyClassAttend({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
             if (!(await canDrop())) return;
             setL(x);
             setAt(i);
+            setOpened(undefined);
             setBase({ list: x, saved: true, edit: true });
             setOwn({ wrote: x[0].wrote >= lastDayOf(x) ? 'old' : !!x[0].wrote, seen: !!x[0].seen || x[0].hows.length > 0 });
             setDirty(false);
@@ -507,6 +508,13 @@ export function MyClassAttend({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
               )}
               <button type="button" className={styles.linkBtn} onClick={startNew}>
                 새로 입력하기
+              </button>
+            </div>
+          ) : editing.length > 0 ? (
+            <div className={styles.attTip} style={{ margin: '0 0 10px' }}>
+              📥 <b>나이스 엑셀에서 가져온 {a.name} 학생의 출결</b>입니다. 고친 뒤 아래에서 받으면 출결 기록에 남습니다.{' '}
+              <button type="button" className={styles.linkBtn} onClick={() => setView('neis')}>
+                나이스 엑셀로 돌아가기
               </button>
             </div>
           ) : (
@@ -598,7 +606,7 @@ export function MyClassAttend({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
                   <div className={styles.attPer}>
                     <span className={styles.muted}>{a.what === '조퇴' ? '몇 교시부터 빠지나요?' : '몇 교시까지 빠졌나요?'}</span>
                     <Segment
-                      items={(!a.p || base ? [{ key: 0, text: edgeName({ what: a.what, p: 0 }) }] : []).concat(Array.from({ length: maxP }, (_, i) => ({ key: i + 1, text: `${i + 1}교시` })))}
+                      items={(!a.p || base || opened ? [{ key: 0, text: edgeName({ what: a.what, p: 0 }) }] : []).concat(Array.from({ length: maxP }, (_, i) => ({ key: i + 1, text: `${i + 1}교시` })))}
                       value={a.p}
                       onChange={(p) => set({ p })}
                     />

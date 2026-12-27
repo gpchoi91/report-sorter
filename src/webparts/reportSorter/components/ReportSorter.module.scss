@@ -3207,6 +3207,7 @@ button.phCell { cursor: pointer; }
   @media (max-width: 600px) { flex: 1 1 100%; input { width: 100%; font-size: 16px; min-height: 44px; } .pickChips button { min-height: 40px; } }
 }
 .neisWide { flex: 1 1 220px; }
+@media (max-width: 600px) { .neisHead .linkBtn, .neisWarn .linkBtn { padding: 8px 0; } }
 .neisWarn { margin: 6px 0 0; font-size: 13px; line-height: 1.5; color: var(--rs-warn); word-break: keep-all; }
 .dark .neisPick input { color-scheme: dark; }
 .docBlank { color: #777; }

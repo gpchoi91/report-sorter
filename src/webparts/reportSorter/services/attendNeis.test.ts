@@ -3,7 +3,7 @@ jest.mock('uuid', () => ({ v4: () => `u${Math.random().toString(16).slice(2)}` }
 
 import { TextDecoder as TD, TextEncoder as TE } from 'util';
 import type * as ExcelJSType from 'exceljs';
-import { IAttend, attendByStudent, attendRows, putAttendAll, readAttendRows, spanText } from './attend';
+import { IAttend, attendByStudent, attendProblems, attendRows, putAttendAll, readAttendRows, spanText } from './attend';
 import { fillAttendXmls, periodTexts } from './attendDocs';
 import { SICK_FORM } from './attendFillForms';
 import { INeisFile, INeisStudent, matchNeis, neisDate, neisJoined, neisKind, neisPapers, neisPeriods, neisState, readNeisFiles, readNeisRows, reuseKeys } from './attendNeis';
@@ -103,9 +103,9 @@ it('세 가지 모양이 모두 같은 내용으로 읽히고, 셋을 함께 넣
   const one = await Promise.all(books.map((b) => read(b)));
   const want = [
     '노을찬 질병 12-02 4교시부터 조퇴(장염)',
-    '마한별 미인정 12-23 조회까지 지각()',
-    '봄가람 미인정 12-01 조회까지 지각()',
-    '봄가람 미인정 12-17 조회까지 지각()',
+    '마한별 미인정 12-23 조회만 지각()',
+    '봄가람 미인정 12-01 조회만 지각()',
+    '봄가람 미인정 12-17 조회만 지각()',
     '하늘빛 질병 12-21 1일 결석(두통 및 구토)',
     '윤서리 질병 12-07 5교시부터 조퇴(감기)',
     '윤서리 질병 12-21 1일 결석(감기)'
@@ -213,10 +213,19 @@ it('나이스에서 고쳐 다시 받은 엑셀을 함께 넣으면 나중 것�
   expect(n.days.map((d) => d.what)).toEqual(['결석']);
   expect(n.bad.join()).toContain('넣지 않았습니다');
   expect(matchNeis([c, a], students, CLS).days.map((d) => d.what)).toEqual(['조퇴']);
+  // 날짜를 고친 것: 앞 엑셀에만 있는 같은 달 줄은 넣지 않고 알린다. 다른 달은 그대로
+  const d3 = F('d', line('03', 3, '노을찬', '질병조퇴', '5교시,6교시,종례,', '감기'));
+  const nov = F('n', ['2026.11.04(수)', '3', '노을찬', '질병조퇴', '5교시,', '감기']);
+  const k = matchNeis([nov, a, d3], students, CLS);
+  expect(k.days.map((d) => d.date)).toEqual(['2026-11-04', '2026-12-03']);
+  expect(k.bad.join()).toContain('나중 엑셀에는 없어');
 });
 
 it('하루에 구분이 다른 결과 둘은 따로 들어간다', () => {
   const m = matchNeis([F('a', line('02', 3, '노을찬', '질병결과', '2교시,', '보건실'), line('02', 3, '노을찬', '미인정결과', '5교시,', ''))], students, CLS);
+  // 결시교시만 있는 줄도 앞줄에 이어 읽고, 사유가 다르면 둘 다 적는다
+  const two = readNeisRows([HEAD, line('02', 3, '노을찬', '질병결과', '2교시,', '두통'), ['', '', '', '', '5교시,', '복통'], ['', '', '', '', '1 / 1', '가상고등학교']], false)!;
+  expect(matchNeis([{ name: 'a', ...two }], students, CLS).days.map((d) => `${d.periods.join()} ${d.reason}`)).toEqual(['2,5 두통, 복통']);
   expect(m.days.map((d) => `${d.code} ${d.periods.join()}`).sort()).toEqual(['미인정 5', '질병 2']);
   expect(m.bad).toEqual([]);
 });
@@ -263,12 +272,13 @@ it('조회만 늦은 지각과 종례만 빠진 조퇴가 신고서와 기록에
   expect(periodTexts(l).지각).toEqual(['2026년 12월 2일 ( 조회 )까지']);
   expect(periodTexts(l).조퇴).toEqual(['2026년 12월 3일 ( 종례 )부터']);
   const back = readAttendRows(attendRows({ list: putAttendAll([], l.map((a, i) => ({ ...a, key: `k${i}` }))), rest: [] })).list;
-  expect(back.map((a) => `${a.what} ${a.p} ${spanText(a)}`).sort()).toEqual(['조퇴 0 종례부터', '지각 0 조회까지']);
+  expect(back.map((a) => `${a.what} ${a.p} ${spanText(a)}`).sort()).toEqual(['조퇴 0 종례만', '지각 0 조회만']);
 });
 
 it('교시 칸이 비면 교시를 골라야 하는 신고서로 알린다', () => {
   const days = matchNeis([{ name: 'a', ...readNeisRows([HEAD, ['2026.12.02(수)', '3', '노을찬', '질병조퇴', '', ''], ['2026.12.03(목)', '3', '노을찬', '질병결석', '', '']], true)! }], students, CLS).days;
-  expect(neisPapers(days, false).map((p) => p.noTime)).toEqual([[true], [false]]);
+  expect(neisPapers(days, false).map((p) => (attendProblems(p.list) || { text: '' }).text)).toEqual(['빠진 교시를 골라 주세요.', '']);
+  expect(periodTexts(neisPapers(days, false)[0].list).조퇴).toEqual(['2026년 12월 2일 (     )교시부터']);
 });
 
 it('여러 학생 신고서를 한 파일에: 학생마다 새 쪽, 이름과 번호가 섞이지 않는다', async () => {
