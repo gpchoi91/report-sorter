@@ -467,3 +467,74 @@ describe('1회차 점검에서 고친 것', () => {
     }
   });
 });
+
+describe('2회차 점검에서 고친 것', () => {
+  const st = (n1: number, h?: number): IVol['students'][0] => ({ id: `1040${n1}`, name: NAMES[n1 - 1], ...(h ? { h } : {}) });
+  const day = (o: Partial<IVol>): IVol => vol({ own: '1-4', by, from: '2026-09-08', to: '2026-09-08', hours: 4, name: '헌혈', what: '헌혈', students: [st(1)], ...o });
+  const one = (who: number, what: string, h: number): NeisSample => [who, NAMES[who - 1], '2026.09.08.', '', '', what, SCHOOL, h];
+
+  it('같은 값이면 남길 쪽이 목록 차례에 따라 바뀌지 않는다', () => {
+    const a = day({ id: 'a', name: '교실 청소', what: '교실 청소' });
+    const b = day({ id: 'b', name: '책 정리', what: '책 정리', at: '2026-03-03T00:00:00.000Z' });
+    [[a, b], [b, a]].forEach((acts) => expect(dupPairs([], empty({ acts }), roster)[0].keep.id).toBe('a'));
+  });
+
+  it('적어 두기만 한 활동: 똑같은 학생만 떼어 확정하고, 나머지 학생은 확정되지 않는다. 모두 있으면 그 자리에서 확정', () => {
+    const draft = day({ id: 'o1', fixedAt: undefined, students: [st(1), st(2), st(3)] });
+    const { cv } = run(bookOf([one(1, '헌혈', 4)]).rows, [], empty({ acts: [draft] }));
+    expect([1, 2, 3].map((k) => sum(`1040${k}`, [], cv))).toEqual([4, 0, 0]);
+    expect(cv.acts.filter((a) => a.id === 'o1')[0]).toMatchObject({ students: [st(2), st(3)] });
+    const all = run(bookOf([one(1, '헌혈', 4), one(2, '헌혈', 4), one(3, '헌혈', 3)]).rows, [], empty({ acts: [draft] }), 'same').cv;
+    expect(all.acts).toHaveLength(1);
+    expect(all.acts[0].id).toBe('o1');
+    expect([1, 2, 3].map((k) => sum(`1040${k}`, [], all))).toEqual([4, 4, 3]);
+    expect(classView(all.acts[0], '1-4', roster, all.put).state).toBe('done');
+    // 시간이 비어 있던 학생이 있어도 있는 학생은 센다
+    const blank = day({ id: 'o1', fixedAt: undefined, hours: undefined, students: [st(1, 4), st(2)] });
+    expect(sum('10401', [], run(bookOf([one(1, '헌혈', 4)]).rows, [], empty({ acts: [blank] })).cv)).toBe(4);
+  });
+
+  it('확인서에서 정하지 않은 학생이 남은 활동은 비어도 지우지 않는다', () => {
+    const draft = day({ id: 'o1', fixedAt: undefined, look: ['1-4 9번 모르는이'] });
+    const { cv } = run(bookOf([one(1, '헌혈 참여', 4)]).rows, [], empty({ acts: [draft] }), 'same');
+    expect(cv.acts.filter((a) => a.id === 'o1')[0]).toMatchObject({ look: ['1-4 9번 모르는이'], students: [] });
+    expect(sum('10401', [], cv)).toBe(4);
+  });
+
+  it('이름과 내용이 엇갈려 비슷해도 어느 쪽에서 보나 같게 견준다', () => {
+    const o = day({ id: 'o1', name: '환경지킴이', what: '교실 청소', from: '2026-03-09', to: '2026-12-18' });
+    const s1 = vol({ id: 's1', name: '교실 청소', what: '급식 질서 지도', from: '2026-04-01', students: [st(1)] });
+    const s2 = vol({ id: 's2', name: '깨끗한 학교', what: '환경지킴이', from: '2026-04-01', students: [st(1)] });
+    expect(dupPairs([s1, s2], empty({ acts: [o] }), roster)).toHaveLength(2);
+  });
+
+  it('손으로 넣었다고 표시한 담당 활동과 합쳐도 나이스와 다른 시간이 보인다', () => {
+    const v1 = run(bookOf([one(1, '헌혈', 4)]).rows, [], empty()).cv;
+    const S = vol({ id: 's1', name: '사랑의 헌혈', what: '헌혈', from: '2026-09-08', to: '2026-09-08', hours: 3, students: [st(1)] });
+    const hand = { ...v1, put: { ...v1.put, s1: { '10401': { at: NOW, v: S.name, n: '한가온', sig: sigOf(S, S.students[0]) } } } };
+    const cv = mergeDup(hand, dupPairs([S], hand, roster)[0], '담일', NOW);
+    expect(classView(S, '1-4', roster, cv.put).changed[0].diff).toEqual([{ label: '시간', old: '4시간', now: '3시간' }]);
+  });
+
+  it('담당이 똑같은 활동을 올려도 이미 엑셀로 확인한 우리 반 기록의 표시를 빼앗지 않는다', () => {
+    const b = bookOf([one(1, '헌혈', 4)]);
+    const v1 = run(b.rows, [], empty()).cv;
+    const S = vol({ id: 's1', name: '헌혈', what: '헌혈', from: '2026-09-08', to: '2026-09-08', hours: 4, students: [st(1)] });
+    const again = run(b.rows, [S], v1).cv;
+    expect(again).toEqual(v1);
+    expect(planNeis(b.rows, [S].concat(v1.acts), v1, {}, SPANS).gone).toEqual([]);
+    expect(dupPairs([S], again, roster)).toHaveLength(1);
+  });
+
+  it("한 기록과는 '다른 봉사', 다른 기록과는 '같은 봉사'로 고르면 그 둘을 다시 묻지 않는다", () => {
+    const A = day({ id: 'a', name: '교실 청소', what: '교실 청소' });
+    const S = vol({ id: 's1', name: '사랑의 헌혈', what: '헌혈 참여', from: '2026-09-08', to: '2026-09-08', hours: 3, students: [st(1)] });
+    const b = bookOf([one(1, '급식 지도', 4)]);
+    const start = empty({ acts: [A] });
+    const k1 = planNeis(b.rows, [S, A], start).asks[0];
+    expect(k1.vol.id).toBe('a');
+    const k2 = planNeis(b.rows, [S, A], start, { [k1.key]: 'new' }).asks.filter((x) => x.key !== k1.key)[0];
+    const { cv } = run(b.rows, [S], start, { [k1.key]: 'new', [k2.key]: 'same' });
+    expect(dupPairs([S], cv, roster)).toEqual([]);
+  });
+});

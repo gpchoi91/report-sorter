@@ -133,8 +133,11 @@ export function VolunteerNeis(p: IProps): React.ReactElement {
   /** 저장하면 바뀌는 것이 있는지: 미리 한 번 얹어 본다 */
   const changes = React.useMemo((): boolean => {
     if (!book || left) return false;
-    const now = new Date().toISOString();
-    return JSON.stringify(make(p.cv, p.school, now).cv) !== JSON.stringify(p.cv);
+    try {
+      return JSON.stringify(make(p.cv, p.school, new Date().toISOString()).cv) !== JSON.stringify(p.cv);
+    } catch {
+      return true; // 누르면 다시 읽어 까닭을 말한다
+    }
   }, [book, plan, skip]);
   const foot = !book
     ? ''
@@ -426,14 +429,16 @@ export function VolunteerDups({ v, cls, roster, vols, cv, askFirst, onChange }: 
       const next = await v.store.changeClass(cls, (c) => {
         if (!same) return { ...c, apart: { ...(c.apart || {}), [d.key]: true } };
         const cur = dupPairs(school, c, roster).filter((x) => x.key === d.key)[0];
-        done = !!cur;
-        if (!cur) return undefined;
+        // 보여 드린 것과 남길 쪽이나 학생이 달라졌으면 합치지 않고 새로 보여 드린다
+        done = !!cur && cur.keep.id === d.keep.id && JSON.stringify(cur.list) === JSON.stringify(d.list);
+        if (!cur || !done) return undefined;
         const m = mergeDup(c, cur, v.me.name, now);
         return { ...m, ok: okMap(volsOfClass(school, m, cls), cls, roster, m.put) };
       });
       if (done) audit('volunteer', same ? '겹친 봉사활동 합침' : '겹친 봉사활동 아님', d.list.length, `${d.drop.name} (${cls})`);
       if (done) v.store.refreshBook(cls, v.data.homerooms, next);
       onChange({ cv: next, school });
+      if (!done) setErr('그사이 기록이 바뀌어 합치지 않았습니다. 아래에 남아 있으면 다시 봐 주세요.');
     } catch (e) {
       setErr(`저장하지 못했습니다. ${friendlyError(e)}`);
     } finally {

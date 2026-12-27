@@ -862,6 +862,24 @@ describe('우리 반 활동 추가 › 나이스에서 받은 엑셀', () => {
     expect(text()).not.toContain('바뀐 내용 보기');
   });
 
+  it('겹친 우리 반 활동을 고친 뒤 합쳐도 남기겠다고 보여 준 쪽이 남는다', async () => {
+    const g = new FakeGraph();
+    const st = [{ id: '10101', name: '한가온' }];
+    g.seed(OWN, { acts: [vol({ id: 'a', own: '1-1', name: '교실 청소', what: '교실 청소', fixedAt: 'x', students: st }), vol({ id: 'b', own: '1-1', name: '책 정리', what: '책 정리', hours: 3, fixedAt: 'x', students: st })], put: {} });
+    await show(<MyClassVolunteer ctx={ctxOf(g)} />);
+    await until(() => text().indexOf('두 번 적힌 것 같습니다') >= 0, '겹침 안내');
+    await click('나이스에 넣기');
+    await click('고치기');
+    await type('장소 또는 주관기관명', '(학교)새솔고등학교 도서관');
+    await click('저장하기');
+    if (all('[role=dialog] button').length) await confirmBtn('저장하기');
+    await until(() => text().indexOf('저장했습니다') >= 0, '고침');
+    const keep = /우리 반 활동 \(남길 것\)(교실 청소|책 정리)/.exec(text())![1];
+    await click('하나로 합치기');
+    await until(() => text().indexOf('두 번 적힌 것 같습니다') < 0, '합침');
+    expect(g.json(OWN).acts.map((a: IVol) => a.name)).toEqual([keep]);
+  });
+
   it('겹침 안내를 누르기 전에 담당이 활동을 지웠으면 우리 반 활동을 지우지 않는다', async () => {
     const g = new FakeGraph();
     const own = vol({ id: 'o1', own: '1-1', fixedAt: 'x', students: [{ id: '10103', name: '한다솜' }] });
