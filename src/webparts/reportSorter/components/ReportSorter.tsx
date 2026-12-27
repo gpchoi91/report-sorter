@@ -45,7 +45,7 @@ import { tileVars } from './tint';
 import { AskHelperLink, Guide, GuideContext, HelpToggle, Rich } from './Guide';
 import { isoDate } from '../services/dates';
 import { featureName } from '../services/guides';
-import { IDeptData, cleanDept, deptBadge, deptFile, myDeptSpaces, openableDept } from '../services/deptSpace';
+import { IDeptData, cleanDept, deptBadge, deptFile, myDeptSpaces, openableDept, openedByDept } from '../services/deptSpace';
 import { DeptSpaceView } from './DeptSpaceView';
 import { WeeklyPlanView } from './WeeklyPlanView';
 import { useConfirm, useSaveConfirm } from './Confirm';
@@ -648,11 +648,15 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
     if (!data || !admin || key === 'admin' || notYetLive(key)) return false;
     return featureState(data.settings, key).mode === 'admin';
   };
+  /** 내 부서 공간에 넣어 둔 담당자용 기능(처음 화면 타일은 그대로 숨기고 부서 공간과 바로가기 주소로 연다). '관리자만'으로 닫은 기능은 부서가 이기지 않는다 */
+  const deptCanOpen = (key: string): boolean => !!data && !notYetLive(key) && featureState(data.settings, key).mode === 'managers' && openedByDept(data.settings, key, data.me);
   /** 처음 화면에서 바로 들어갈 수 있는 기능인지 */
-  const canUse = (key: string): boolean => {
+  const homeUse = (key: string): boolean => {
     const f = FEATURES.find((x) => x.key === key);
     return !!f && (tileState(f) === 'open' || adminCanOpen(key));
   };
+  /** 열 수 있는 기능인지(처음 화면이든 부서 공간이든) */
+  const canUse = (key: string): boolean => homeUse(key) || deptCanOpen(key);
   /** 관리자가 정한 타일 순서(⚙️ 관리는 늘 맨 끝) */
   const tileTexts = (data && data.settings.texts && data.settings.texts.tiles) || {};
   /** 관리자가 고친 타일 글(쓰는 사람·설명)을 얹는다 */
@@ -746,7 +750,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
   }, [arranging]);
-  const feature = ordered.find((f) => f.key === role && (tileState(f) === 'open' || adminCanOpen(f.key)));
+  const feature = ordered.find((f) => f.key === role && canUse(f.key));
   // 설정 파일을 손으로 고쳐 text가 글자가 아니어도 화면이 멈추지 않게
   const rawNotice = data && data.settings.notice;
   const notice =
@@ -911,8 +915,9 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
               data={data}
               dept={dept}
               admin={admin}
-              features={ordered.filter((f) => f.key !== 'admin').map((f) => ({ key: f.key, icon: f.icon, title: f.title, color: f.color }))}
+              features={ordered.filter((f) => f.key !== 'admin').map((f) => ({ key: f.key, icon: f.icon, title: f.title, color: f.color, mode: featureState(data.settings, f.key).mode }))}
               canOpen={canUse}
+              onSettings={(settings) => setData((d) => (d ? { ...d, settings } : d))}
               onDirty={(d) => {
                 deptDirty.current = d;
               }}
@@ -1052,8 +1057,8 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
               config={props.config}
               data={data}
               myName={myName}
-              showDuty={canUse('duty')}
-              canOpen={canUse}
+              showDuty={homeUse('duty')}
+              canOpen={homeUse}
               hidden={todayHidden}
               onOpen={(key) => choose(key as Role)}
               forceOpen={linkFeature === 'today'}
@@ -1083,7 +1088,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                 </p>
                 <h4 className={styles.mySetHead}>📋 오늘 한눈에 보일 칸</h4>
                 <div className={styles.todayPick}>
-                  {TODAY_BOXES.filter((b) => (b.k !== 'duty' || canUse('duty')) && (b.k !== 'training' || canUse('training'))).map((b) => (
+                  {TODAY_BOXES.filter((b) => (b.k !== 'duty' || homeUse('duty')) && (b.k !== 'training' || homeUse('training'))).map((b) => (
                     <label key={b.k} className={styles.todayPickItem}>
                       <input type="checkbox" checked={todayHidden.indexOf(b.k) < 0} onChange={() => toggleBox(b.k)} /> {b.t}
                     </label>
@@ -1091,7 +1096,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                 </div>
                 <h4 className={styles.mySetHead}>💬 오늘 한눈에 아침 채팅</h4>
                 <div>
-                  <DigestButton graph={props.graph} config={props.config} data={data} myName={myName} showDuty={canUse('duty')} link={featureLink(props.appLink, 'today')} />
+                  <DigestButton graph={props.graph} config={props.config} data={data} myName={myName} showDuty={homeUse('duty')} link={featureLink(props.appLink, 'today')} />
                 </div>
                 {props.onSignOut && (
                   <>

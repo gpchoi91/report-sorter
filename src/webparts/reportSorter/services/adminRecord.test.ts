@@ -863,6 +863,30 @@ describe('3회차: 권한 명단 지키기 더하기', () => {
     expect(T.mod.featureState(T.data.settings, 'zfeat').mode).toBe('all');
   });
 
+  it('부서에 연 기능: 관리자가 연 것만 보호값과 함께 남고, 옛 화면의 다른 관리자도 지금 열린 것을 새로 읽어 안다', async () => {
+    const g = new FakeDrive();
+    g.files.set(SETTINGS, JSON.stringify({ admins: [P('a@x'), P('c@x')], deptGroups: [{ id: 'd1', name: '가상부', people: [P('t@x')] }], deptSpaces: { d1: { on: true, managers: [P('h@x')] } } }));
+    await migrate(g);
+    const opens = (s: IAppSettings, l: string[]): IAppSettings => ({ ...s, deptSpaces: { ...s.deptSpaces, d1: { ...s.deptSpaces!.d1, opens: l } } });
+    const C = await open(g, 'c@x');
+    const A = await open(g, 'a@x');
+    expect((await A.mod.saveSettingsAs(asGraph(g), A.data, opens(A.data.settings, ['ttMake']), 'deptOpens.d1', 'a')).deptSpaces!.d1.opens).toEqual(['ttMake']);
+    // 다른 칸을 저장한 옛 화면은 보호값을 몰라 연 것이 없다고 보지만, 새로 읽으면 안다
+    as(g, 'c@x');
+    const s = await C.mod.saveSettingsAs(asGraph(g), C.data, { ...C.data.settings, notice: { text: '알림' } }, 'notice', 'c');
+    expect((s.deptSpaces!.d1.opens || []).length).toBe(0);
+    expect(g.settings().deptSpaces!.d1.opens).toEqual(['ttMake']);
+    expect(await C.mod.deptOpensNow(asGraph(g), LOC, 'd1')).toEqual(['ttMake']);
+    // 부서 관리자가 설정 파일을 직접 고쳐 더한 것은 열린 것으로 보지 않는다
+    g.files.set(SETTINGS, JSON.stringify(opens(g.settings(), ['ttMake', 'duty'])));
+    expect(await C.mod.deptOpensNow(asGraph(g), LOC, 'd1')).toEqual(['ttMake']);
+    expect((await open(g, 't@x')).data.settings.deptSpaces!.d1.opens).toEqual(['ttMake']);
+    g.failVersions = true;
+    expect(await C.mod.deptOpensNow(asGraph(g), LOC, 'd1')).toBeUndefined();
+    // 명단을 못 믿는 채로 앱을 열면 화면과 같은 기준(이 기기에서 확인한 보호값)으로 본다
+    const X = await open(g, 'c@x');
+    expect(await X.mod.deptOpensNow(asGraph(g), LOC, 'd1')).toEqual(X.data.settings.deptSpaces!.d1.opens);
+  });
   it('보호를 시작하지 않은 예전 명단은 관리자가 \'지금 값으로 보호 시작\'을 누를 수 있다(R2F-6)', async () => {
     const g = new FakeDrive();
     g.files.set(SETTINGS, JSON.stringify({ admins: [P('a@x')], features: { zfeat: { mode: 'admin' } } }));

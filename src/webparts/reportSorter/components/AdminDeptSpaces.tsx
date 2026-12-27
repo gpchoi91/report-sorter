@@ -104,7 +104,7 @@ export function DeptSpacesTab(props: IProps): React.ReactElement {
     ids.forEach((id) => {
       const sp = spaces[id];
       // 이름도 함께 적어 둔다(부서 번호가 없어졌을 때 같은 이름으로 이어 주려고)
-      if (sp && (sp.on || (sp.managers && sp.managers.length) || (sp.icon && sp.icon !== DEPT_ICON))) nextSpaces[id] = { ...sp, name: (clean.find((g) => g.id === id) as IDeptSetting).name };
+      if (sp && (sp.on || (sp.managers && sp.managers.length) || (sp.icon && sp.icon !== DEPT_ICON) || (sp.opens && sp.opens.length))) nextSpaces[id] = { ...sp, name: (clean.find((g) => g.id === id) as IDeptSetting).name };
     });
     // 부서 관리자를 바꾼 부서: 담당자 표·인수인계 문서의 '누가·언제 바꿈'에 남기고, 새로 들어온 분께 알린다
     const before = data.settings.deptSpaces || {};

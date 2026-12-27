@@ -3,6 +3,7 @@ import { DUTY_KINDS } from './dutyBase';
 import { IAppData, IAppSettings, IDeptSetting, IFeatureState, IPerson, SETTINGS_FILE, featureState } from './config';
 import type { Graph } from './graph';
 import { cleanNoStudentTeams } from './noStudentGroups';
+import { deptOpens } from './deptSpace';
 import { mergePool } from './settingsLists';
 
 /**
@@ -103,6 +104,17 @@ const sortObj = (o: { [k: string]: string }): { [k: string]: string } => {
   return out;
 };
 
+/** 부서 공간에서 그 부서 선생님께 연 담당자용 기능(연 것이 있는 부서만) */
+function deptOpenList(s: IAppSettings): { [dept: string]: string[] } {
+  const out: { [dept: string]: string[] } = {};
+  if (isPlainObj(s.deptSpaces))
+    Object.keys(s.deptSpaces).forEach((id) => {
+      const l = SAFE_KEY(id) ? deptOpens(s, id).slice().sort() : [];
+      if (l.length) out[id] = l;
+    });
+  return out;
+}
+
 /** 설정 값을 권한 명단에 적을 모양으로(관리자가 저장한 값을 보호값으로 적을 때) */
 export function guardSnapshot(s: IAppSettings): IRoleGuard {
   const features: { [key: string]: GuardMode } = {};
@@ -118,7 +130,17 @@ export function guardSnapshot(s: IAppSettings): IRoleGuard {
     depts[deptKey(d)] = (Array.isArray(d.people) ? d.people : []).filter((p) => !!p && typeof p === 'object').map(personKey).sort();
   });
   const homonyms = (Array.isArray(s.homonyms) ? s.homonyms : []).filter((h) => !!h && typeof h === 'object').map(homonymKey).sort();
-  return { features, depts, homonyms, files: fileLinks(s), dutyFiles: dutyLinks(s), dutyPool: dutyPools(s), noStudentTeams: noStudentList(s) };
+  const opens = deptOpenList(s);
+  return {
+    features,
+    depts,
+    homonyms,
+    files: fileLinks(s),
+    dutyFiles: dutyLinks(s),
+    dutyPool: dutyPools(s),
+    noStudentTeams: noStudentList(s),
+    ...(Object.keys(opens).length ? { deptOpens: opens } : {})
+  };
 }
 
 /** 설정의 '학생을 넣을 수 없는 팀' id(소문자, 차례대로, R12C-12) */
@@ -179,6 +201,7 @@ function dutyLinks(s: IAppSettings): { [kind: string]: string } {
  *  - 학교 자료 링크(R3F-1): 믿는 값과 다르면 믿는 값(담임 명단을 자기 엑셀로 바꿔 담임이 되지 못하게). 링크는 넓고 좁음이 없어 다르면 모두 되돌린다
  *  - 당번표 링크(R4F-9): 학교 자료 링크와 같이 믿는 값과 다르면 믿는 값
  *  - 지도 당번 선생님(R5F-3): 믿는 값과 다르면 믿는 값(그룹·더한 분·뺀 분을 통째로)
+ *  - 부서에 연 담당자용 기능: 믿는 값에 없는 것은 뺌(부서 관리자나 다른 선생님이 설정 파일을 고쳐 스스로 열지 못하게)
  */
 export function applyGuard(s: IAppSettings, g: IRoleGuard | undefined): IAppSettings {
   if (!g) return s;
@@ -248,6 +271,12 @@ export function applyGuard(s: IAppSettings, g: IRoleGuard | undefined): IAppSett
     });
     if (changed) out = { ...out, deptGroups: groups };
   }
+  const opens = deptOpenList(s);
+  Object.keys(opens).forEach((id) => {
+    const ok = (g.deptOpens && Object.prototype.hasOwnProperty.call(g.deptOpens, id) && g.deptOpens[id]) || [];
+    const left = opens[id].filter((k) => ok.indexOf(k) >= 0);
+    if (left.length < opens[id].length) out = { ...out, deptSpaces: { ...out.deptSpaces, [id]: { ...(out.deptSpaces || {})[id], opens: left } } };
+  });
   if (g.homonyms && Array.isArray(s.homonyms)) {
     const gh = g.homonyms;
     const list = s.homonyms.filter((h) => !!h && typeof h === 'object' && gh.indexOf(homonymKey(h)) >= 0);
@@ -343,6 +372,20 @@ export function mergeGuard(cur: IRoleGuard, base: IRoleGuard, mine: IRoleGuard):
       .concat(mn.filter((id) => bn.indexOf(id) < 0 && cur.noStudentTeams!.indexOf(id) < 0))
       .sort();
   }
+  // 부서에 연 담당자용 기능: 내가 더하고 뺀 것만
+  const opens: { [dept: string]: string[] } = { ...(cur.deptOpens || {}) };
+  const bo = base.deptOpens || {};
+  const mo = mine.deptOpens || {};
+  Object.keys(bo)
+    .concat(Object.keys(mo))
+    .filter((k, i, a) => a.indexOf(k) === i)
+    .forEach((k) => {
+      const [b, m, c] = [bo[k] || [], mo[k] || [], opens[k] || []];
+      const l = c.filter((x) => b.indexOf(x) < 0 || m.indexOf(x) >= 0).concat(m.filter((x) => b.indexOf(x) < 0 && c.indexOf(x) < 0));
+      if (l.length) opens[k] = l.sort();
+      else delete opens[k];
+    });
+  if (Object.keys(opens).length) out.deptOpens = opens;
   return out;
 }
 
@@ -489,11 +532,13 @@ export function guardSummary(s: IAppSettings, name: (key: string) => string = (k
   const homonyms = (Array.isArray(s.homonyms) ? s.homonyms : []).filter((h) => !!h && typeof h === 'object');
   const files = g.files || {};
   const duty = g.dutyFiles || {};
+  const opens = g.deptOpens || {};
   return [
     open.length ? `기능 켜기·끄기 › 모든 선생님에게 연 기능: ${open.join(', ')}` : '기능 켜기·끄기 › 모든 선생님에게 따로 연 기능 없음',
     depts.length
       ? `부서 공간의 부서 인원: ${depts.map((k) => `${nm.dept(k)}(${g.depts![k].map((p) => nm.person(k, p)).join(', ')})`).join(' / ')}`
       : '부서 공간의 부서 인원: 없음',
+    ...(Object.keys(opens).length ? [`부서 선생님께 연 담당자용 기능: ${Object.keys(opens).map((k) => `${nm.dept(`id:${k}`)}(${opens[k].map(name).join(', ')})`).join(' / ')}`] : []),
     homonyms.length
       ? `같은 이름 선생님 연결 ${homonyms.length}명: ${homonyms.map((h) => `${String(h.name || '')} → ${String(h.email || '')}`).join(', ')}`
       : '같은 이름 선생님 연결: 없음',
@@ -530,6 +575,11 @@ function guardWider(g: IRoleGuard, ref: IRoleGuard, s: IAppSettings, name: (key:
     const was = Object.prototype.hasOwnProperty.call(rd, k) ? rd[k] : [];
     const more = (g.depts![k] || []).filter((p) => was.indexOf(p) < 0);
     if (more.length) out.push(`부서 공간의 부서 인원: ${nm.dept(k)}에 ${more.map((p) => nm.person(k, p)).join(', ')}${w.add ? ` ${w.add}` : ''}`);
+  });
+  const ro = ref.deptOpens || {};
+  Object.keys(g.deptOpens || {}).forEach((k) => {
+    const more = g.deptOpens![k].filter((x) => (ro[k] || []).indexOf(x) < 0);
+    if (more.length) out.push(`부서 선생님께 연 담당자용 기능: ${nm.dept(`id:${k}`)}에 ${more.map(name).join(', ')}${w.add ? ` ${w.add}` : ''}`);
   });
   const rh = ref.homonyms || [];
   const moreH = (g.homonyms || []).filter((h) => rh.indexOf(h) < 0);
@@ -643,7 +693,13 @@ export function adoptableGuard(
     .concat(file.noStudentTeams || [])
     .filter((x, i, a) => a.indexOf(x) === i)
     .sort();
-  const guard: IRoleGuard = { features, depts, homonyms, files, dutyFiles: sortObj(dutyFiles), dutyPool: sortPools(dutyPool), noStudentTeams };
+  // 부서에 연 담당자용 기능: 지금 값과 파일 값에 모두 있는 것만
+  const opens: { [dept: string]: string[] } = {};
+  Object.keys(now.deptOpens || {}).forEach((k) => {
+    const l = now.deptOpens![k].filter((x) => ((file.deptOpens || {})[k] || []).indexOf(x) >= 0);
+    if (l.length) opens[k] = l;
+  });
+  const guard: IRoleGuard = { features, depts, homonyms, files, dutyFiles: sortObj(dutyFiles), dutyPool: sortPools(dutyPool), noStudentTeams, ...(Object.keys(opens).length ? { deptOpens: opens } : {}) };
   return { guard, dropped: guardWider(file, guard, s, name, 'drop', who) };
 }
 

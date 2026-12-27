@@ -273,7 +273,7 @@ describe('R4F-1 부서 관리: 처음 화면 설정', () => {
         setDoc(copy(file));
         return true;
       };
-      return <M doc={doc} dept={{ id: 'd', name: '가상부', managers: [], people: [P1] }} features={[{ key: 'rooms', icon: '', title: '특별실' }, { key: 'polls', icon: '', title: '투표' }]} busy={false} save={save} onDirty={(d: boolean) => (dirty = d)} />;
+      return <M doc={doc} dept={{ id: 'd', name: '가상부', managers: [], people: [P1] }} features={[{ key: 'rooms', icon: '', title: '특별실' }, { key: 'polls', icon: '', title: '투표' }]} opens={[]} admin={false} saveOpens={async () => 'same'} busy={false} save={save} onDirty={(d: boolean) => (dirty = d)} />;
     };
     await show(<H />);
     const check = async (label: string): Promise<void> => {

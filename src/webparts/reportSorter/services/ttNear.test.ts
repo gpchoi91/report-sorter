@@ -30,7 +30,15 @@ describe('지금 시간표에서 조금만 고치기', () => {
     expect(a.cls).toEqual([]);
     expect(a.count).toEqual([]);
     expect(p.miss.reduce((n, m) => n + m.n, 0)).toBeLessThanOrEqual(base.miss.reduce((n, m) => n + m.n, 0) + 4); // 느린 컴퓨터에서는 덜 다듬어진다
-    expect(moved(base, p)).toBeLessThan(120);
+    expect(moved(base, p)).toBeLessThan(60);
+  });
+  it('과목이 피할 시간을 넣어도 상관없는 수업까지 흩지 않는다', () => {
+    const sub = d.jobs.find((j) => j.g === 1 && !j.blk.length)!.sub;
+    const next = { ...d, avoid: [...(d.avoid || []), { id: 'a', g: 1, sub, slots: ['0-1', '1-1', '2-1', '3-1', '4-1'] }] };
+    const p = run(new TtSolver(next, 4000, 5, base));
+    const a = auditPlan(next, p);
+    expect([a.no, a.cls, a.count]).toEqual([[], [], []]);
+    expect(moved(base, p)).toBeLessThan(45);
   });
   it('시수가 바뀌어도(수업 더하기·빼기) 시작한다', () => {
     const next = { ...d, jobs: d.jobs.filter((j) => j.t !== '황슬기').concat({ id: 'new', t: '새봄빛', sub: '음악', g: 1, cls: [1, 2, 3], blk: [], h: 2, pair: 1 }) };
