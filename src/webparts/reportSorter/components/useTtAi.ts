@@ -3,7 +3,7 @@ import { IAppConfig, IAppData, isAdmin } from '../services/config';
 import { Graph } from '../services/graph';
 import { loadSchedule } from '../services/scheduleSource';
 import { ITtDraft, staffOf } from '../services/ttMake';
-import { WISH, AiAnswers, IAiAsk, IAiRaw, IAiResult, TtAiError, aiDefaults, askTt, buildAi, putTeachers, ttAiError } from '../services/ttAi';
+import { WISH, AiAnswers, IAiAsk, IAiRaw, IAiResult, TtAiError, aiDefaults, answerText, askTt, buildAi, putTeachers, ttAiError } from '../services/ttAi';
 import { IClaudeUse } from './useClaude';
 import { ITtSheet, maskSheets, maskText, readTtFile, sheetText, studentNamesIn } from '../services/ttRead';
 
@@ -216,7 +216,7 @@ export function useTtAi(o: { draft: ITtDraft | undefined; graph: Graph; config: 
       }
       if (!got) return;
       // 코파일럿이 물은 것: 고른 답을 적은 말에 붙여 그 부분만 다시 묻는다. 답을 받은 뒤에만 남겨 두 번 붙지 않게
-      const more = said.current.concat(`(${a.text} ${a.options[i]})`);
+      const more = said.current.concat(answerText(got.raw, a.text, a.options[i]));
       const text = [wish.trim(), ...more].join('\n').trim();
       const left = got.raw.got.filter((x) => x.sheet >= 0).map((x) => ({ ...x, lines: x.lines.filter((l) => !(l.kind === '질문' && l.f[0] === a.text)) }));
       void ask([], text, { got: left, failed: got.raw.failed.filter((x) => x !== WISH), cut: (got.raw.cut || []).filter((x) => x !== WISH), why: got.raw.why }).then((ok) => {
