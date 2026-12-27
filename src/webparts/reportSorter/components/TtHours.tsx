@@ -29,6 +29,8 @@ interface IProps {
   ai: ITtAi;
   /** 코파일럿이 읽은 것 가운데 체크한 것을 채운다 */
   applyAi: () => void;
+  /** 모두 비울 때마다 바뀌는 번호(비운 뒤에 늦게 온 것을 넣지 않게) */
+  era: () => number;
 }
 
 function JobEdit(props: { draft: ITtDraft; j: ITtJob; put: (j: ITtJob | undefined) => void }): React.ReactElement {
@@ -150,8 +152,11 @@ export function TtHours(props: IProps): React.ReactElement {
   };
   const fill = async (): Promise<void> => {
     if (draft.jobs.length && !(await props.ask('지금 적힌 시수와 짠 시간표를 지우고, 지금 쓰는 시간표에서 다시 가져올까요?\n못 하는 시간, 과목이 피할 시간, 지킬 것(함께 쓰는 곳), 점심은 그대로 둡니다. 정해진 수업과 교시 수, 반 수는 지금 시간표대로 바뀝니다.', '다시 가져오기'))) return;
+    const era = props.era();
     await run('지금 시간표 가져오기', async () => {
       const s = await loadSchedule(props.graph, props.config, props.data);
+      // 읽는 동안 모두 비웠으면 넣지 않는다
+      if (props.era() !== era) return;
       const r = draftFromSchedule(s, draft);
       change(() => r.draft);
       setOpen(undefined);
@@ -160,13 +165,16 @@ export function TtHours(props: IProps): React.ReactElement {
     });
   };
   const upload = async (f: File): Promise<void> => {
+    const era = props.era();
     await run('엑셀 읽기', async () => {
       const r = await readHoursBook(f.name, await f.arrayBuffer(), draft);
+      if (props.era() !== era) return;
       if (r.bad.length) {
         tell('엑셀에 고칠 곳이 있어 아직 넣지 않았습니다.', MessageBarType.warning, r.bad.slice(0, 12).concat(r.bad.length > 12 ? [`외 ${r.bad.length - 12}줄`] : []));
         return;
       }
       if (draft.jobs.length && !(await props.ask(`지금 적힌 시수를 지우고 엑셀의 ${r.jobs.length}줄로 바꿀까요?\n짠 시간표도 지워집니다.`, '바꾸기'))) return;
+      if (props.era() !== era) return;
       change((d) => withJobs(d, r.jobs, r.names));
       const next = withJobs(draft, r.jobs, r.names);
       const idle = idleOf(next).length;
@@ -274,7 +282,7 @@ export function TtHours(props: IProps): React.ReactElement {
           <div className={`${css.card} ${aiOpen ? '' : css.handRow}`}>
             <h3>직접 넣기</h3>
             <p className={css.muted}>AI 없이 쓰는 방법입니다.</p>
-            {aiOpen && pickBtn}
+            {(aiOpen || !teachers.length) && pickBtn}
             <button type="button" className={`${css.btn} ${css.wide}`} disabled={!!busy || !!ai.busy} onClick={() => file.current && file.current.click()}>
               {busy === '엑셀 읽기' ? '읽는 중…' : '📊 엑셀로 올리기'}
             </button>

@@ -4,12 +4,12 @@
 /** 시간표 짜기: 빈 상태로 시작, 명단에서 고르기, 모두 비우기, 클로드 고르기. 이름과 키는 지어낸 값, 클로드는 흉내 */
 import type { ITtDraft } from '../services/ttMake';
 
-const mockFile: { draft?: ITtDraft; set: { by: string; key?: string; model?: string; effort?: string } } = { set: { by: 'copilot' } };
+const mockFile: { draft?: ITtDraft; down?: boolean; set: { by: string; key?: string; model?: string; effort?: string } } = { set: { by: 'copilot' } };
 jest.mock('uuid', () => ({ v4: () => `u${Math.random().toString(16).slice(2)}` }));
 jest.mock('../services/teachers', () => ({ ...jest.requireActual('../services/teachers'), loadTeacherList: jest.fn() }));
 jest.mock('../services/scheduleSource', () => ({ loadSchedule: jest.fn() }));
 jest.mock('../services/ttStore', () => ({ ttWhere: () => '', TtStore: class { load = async (): Promise<unknown> => mockFile.draft; save = async (d: ITtDraft): Promise<void> => void (mockFile.draft = d); } }));
-jest.mock('../services/ttClaude', () => ({ ...jest.requireActual('../services/ttClaude'), ClaudeStore: class { load = async (): Promise<unknown> => mockFile.set; save = async (p: object): Promise<void> => void (mockFile.set = JSON.parse(JSON.stringify({ ...mockFile.set, ...p }))); } }));
+jest.mock('../services/ttClaude', () => ({ ...jest.requireActual('../services/ttClaude'), ClaudeStore: class { load = async (): Promise<unknown> => mockFile.set; save = async (p: object): Promise<unknown> => { if (mockFile.down) throw new Error('x'); return (mockFile.set = JSON.parse(JSON.stringify({ ...mockFile.set, ...p }))); }; } }));
 
 import * as React from 'react';
 import { createRoot, Root } from 'react-dom/client';
@@ -51,6 +51,7 @@ const engine = { models: jest.fn(), ask: jest.fn() };
 
 beforeEach(() => {
   mockFile.draft = undefined;
+  mockFile.down = false;
   mockFile.set = { by: 'copilot' };
   setClaude(async () => engine as unknown as IClaudeEngine);
   engine.models.mockReset().mockResolvedValue([{ id: 'o', name: 'Claude Opus 5', line: 'opus', efforts: ['low', 'medium', 'high'] }, { id: 's', name: 'Claude Sonnet 5', line: 'sonnet', efforts: ['low', 'medium'] }]);
@@ -114,6 +115,38 @@ describe('빈 상태로 시작', () => {
   });
 });
 
+describe('비운 뒤', () => {
+  it('지금 시간표를 읽는 동안 비우면, 늦게 온 시수를 넣지 않는다', async () => {
+    let done: (v: unknown) => void = () => undefined;
+    (loadSchedule as jest.Mock).mockReturnValue(new Promise((resolve) => (done = resolve)));
+    mockFile.draft = { ...emptyDraft(), names: ['새로미'] };
+    await show();
+    await press('🗓️ 지금 시간표 가져오기');
+    await press('🗑️ 모두 비우고 새로 시작하기');
+    await press('모두 비우기');
+    await act(async () => done({ teacher: { rows: [{ name: '김하늘', slots: [{ day: 0, period: 1, text: '101 국어' }] }] }, class: { rows: [] } }));
+    await wait(100);
+    expect(page()).toContain('아직 넣은 시수가 없습니다');
+    expect(page()).not.toContain('시수를 가져왔습니다');
+  });
+  it('비운 뒤 새로 적은 것이 있어도, 한 번 묻고 비우기 전의 글까지 되돌린다', async () => {
+    mockFile.draft = { ...emptyDraft(), names: ['새로미'] };
+    await show();
+    const wish = (): HTMLTextAreaElement => document.getElementById('tt-ai-wish') as HTMLTextAreaElement;
+    await type(wish(), '앞에 적은 말');
+    await press('🗑️ 모두 비우고 새로 시작하기');
+    await press('모두 비우기');
+    await wait(400);
+    await type(wish(), '새로');
+    await press('바로 앞으로 되돌리기');
+    expect(page()).toContain('그 뒤에 고친 것도 함께 사라집니다');
+    await press('되돌리기');
+    await wait(400);
+    expect(wish().value).toBe('앞에 적은 말');
+    expect(page()).toContain('새로미');
+  });
+});
+
 describe('클로드 고르기', () => {
   const radio = async (i: number): Promise<void> => {
     await act(async () => (document.querySelectorAll('input[type=radio]')[i] as HTMLInputElement).click());
@@ -157,6 +190,30 @@ describe('클로드 고르기', () => {
     await act(async () => buttons('키 지우기').slice(-1)[0].click());
     await wait();
     expect(mockFile.set).toEqual({ by: 'copilot', model: 's', effort: 'low' });
+  });
+  it('키를 못 저장했으면 저장됐다고 하지 않고, 다음 저장에 함께 넣는다', async () => {
+    await show();
+    await radio(1);
+    await type(field(), KEY);
+    await press('키 확인하기');
+    mockFile.down = true;
+    await press('저장하고 쓰기');
+    expect(page()).toContain('이 화면에서만');
+    expect(page()).not.toContain('내 키 저장됨');
+    mockFile.down = false;
+    await radio(0);
+    await radio(1);
+    expect(mockFile.set).toMatchObject({ by: 'claude', key: KEY, model: 'o' });
+    expect(page()).toContain('내 키 저장됨');
+  });
+  it('모델 목록이 오지 않아도 코파일럿으로 바꿀 수 있다', async () => {
+    mockFile.set = { by: 'claude', key: KEY, model: 's', effort: 'low' };
+    engine.models.mockReturnValue(new Promise(() => undefined));
+    await show();
+    expect(page()).toContain('모델을 확인하는 중');
+    await radio(0);
+    expect(buttons('✨ 코파일럿으로 정리하기').length).toBe(1);
+    expect(mockFile.set.by).toBe('copilot');
   });
   it('학생 명단을 못 읽었으면 올린 자료를 클로드로 보내지 않는다', async () => {
     mockFile.set = { by: 'claude', key: KEY, model: 's', effort: 'low' };

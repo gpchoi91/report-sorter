@@ -1049,9 +1049,11 @@ export function draftFromSchedule(s: ISchedule, keep?: Pick<ITtDraft, 'no' | 'ru
   }
   d.rules = { ...DEFAULT_RULES, ...(keep ? keep.rules : {}) };
   if (keep) {
-    // 이름만 골라 둔 분(새로 오는 분)은 그대로 둔다
-    const idle = (keep.names || []).filter((t) => !(keep.jobs || []).some((j) => j.t === t));
-    if (idle.length) d.names = idle;
+    // 직접 골라 넣은 분(새로 오는 분)은 지금 시간표에 없어도 이름을 그대로 둔다
+    if (keep.names && keep.names.length) d.names = keep.names.slice();
+    const plain = (t: string): string => t.replace(/\(.*\)$/, '');
+    const twin = idleOf(d).filter((t) => d.jobs.some((j) => plain(j.t) === plain(t)));
+    if (twin.length) notes.push(`골라 둔 ${twin.slice(0, 5).join(', ')} 선생님과 이름이 같은 분이 지금 시간표에 있습니다. 같은 분이면 시수가 빈 쪽을 빼 주세요.`);
     const ts = staffOf(d);
     Object.keys(keep.no).forEach((t) => ts.indexOf(t) >= 0 && (d.no[t] = keep.no[t].slice()));
     if (keep.avoid) d.avoid = keep.avoid.filter((x) => d.jobs.some((j) => j.g === x.g && j.sub === x.sub));

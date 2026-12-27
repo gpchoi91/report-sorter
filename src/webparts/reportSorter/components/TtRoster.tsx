@@ -25,6 +25,11 @@ export function TtRoster(p: { graph: Graph; config: IAppConfig; data: IAppData; 
   const [write, setWrite] = React.useState<string | undefined>();
   const [note, setNote] = React.useState('');
   const search = React.useRef<HTMLInputElement>(null);
+  const said = React.useRef<HTMLParagraphElement>(null);
+  // 아래에 가려 안 보이지 않게
+  React.useEffect(() => {
+    if (note && said.current && said.current.scrollIntoView) said.current.scrollIntoView({ block: 'nearest' });
+  }, [note]);
   const [ask, askEl] = useConfirm();
   const close = async (): Promise<void> => {
     if (!on.length || (await ask(`고른 선생님 ${on.length}명을 넣지 않고 닫을까요?`, '넣지 않고 닫기', { cancelText: '계속 고르기', safe: true }))) p.close();
@@ -74,7 +79,7 @@ export function TtRoster(p: { graph: Graph; config: IAppConfig; data: IAppData; 
     return out;
   }, [all, p.have]);
   const q = find.replace(/\s/g, '');
-  const shown = (hand.length ? [{ subject: HAND, people: hand.map((name) => ({ name, find: '' })) }] : [])
+  const shown = (hand.length ? [{ subject: HAND, people: hand.map((name) => ({ name, find: '' })) } as IRosterGroup] : [])
     .concat(groups || [])
     .map((g) => ({ ...g, people: g.people.filter((x) => !q || x.name.indexOf(q) >= 0 || x.find.replace(/\s/g, '').indexOf(q) >= 0) }))
     .filter((g) => g.people.length > 0);
@@ -107,7 +112,7 @@ export function TtRoster(p: { graph: Graph; config: IAppConfig; data: IAppData; 
                 직접 적기
               </button>
             </span>
-            <button type="button" className={css.btn} onClick={p.close}>
+            <button type="button" className={css.btn} onClick={() => void close()}>
               취소
             </button>
             <button type="button" className={`${css.btn} ${css.pri} ${styles.sheetMain}`} disabled={!on.length} onClick={() => p.add(on)}>
@@ -159,6 +164,11 @@ export function TtRoster(p: { graph: Graph; config: IAppConfig; data: IAppData; 
                     )
                   )}
                 </span>
+                {g.people.some((x) => x.same && !there[x.name]) && (
+                  <p className={css.same}>
+                    이름이 같은 분이 지금 시간표에 있습니다. 같은 분이면 한 번만 고르세요: {g.people.filter((x) => x.same && !there[x.name]).map((x) => `${x.name} ↔ ${x.same}`).join(' / ')}
+                  </p>
+                )}
                 <button type="button" className={css.btn} aria-label={`${g.subject} ${every ? '모두 풀기' : '모두 고르기'}`} disabled={!l.length} onClick={() => put(l, !every)}>
                   {every ? '모두 풀기' : '모두 고르기'}
                 </button>
@@ -176,7 +186,7 @@ export function TtRoster(p: { graph: Graph; config: IAppConfig; data: IAppData; 
           </div>
         )}
         {note && (
-          <p role="status" style={{ marginBottom: 0 }}>
+          <p ref={said} role="status" style={{ marginBottom: 0 }}>
             {note}
           </p>
         )}

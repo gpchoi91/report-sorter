@@ -12,6 +12,8 @@ export interface IRosterPerson {
   name: string;
   /** 찾기에 쓰는 글(과목 이름들) */
   find: string;
+  /** 시간표에 이름이 같은 분이 있는데 누구인지 몰라, 같은 분일 수 있음 */
+  same?: string;
 }
 export interface IRosterGroup {
   subject: string;
@@ -35,6 +37,8 @@ interface IOne {
   course: string;
   courses: string[];
   dept: string;
+  /** 지금 시간표에 적힌 이름 그대로라 바꾸지 않는다 */
+  row?: boolean;
 }
 
 /** 시간표 한 줄에서 가장 많이 맡은 교과와 과목 */
@@ -96,16 +100,18 @@ export function rosterGroups(teachers: ITeacher[], grid: IScheduleGrid | undefin
   Object.keys(rows).forEach((r) => {
     const acc = accounts[base(r)] || [];
     const mine = rowsOf(base(r));
-    if (acc.length && !(mine.length > 1 && mine.length >= acc.length)) return;
-    if (!all.some((x) => x.name === r)) all.push({ name: r, subject: rows[r].subject, course: rows[r].course, courses: rows[r].courses, dept: '' });
+    // 이름이 같은 계정이 더 많으면 누가 시간표의 그분인지 몰라, 시간표의 이름도 그대로 함께 보여 준다
+    if (acc.length === 1 && mine.length === 1) return;
+    if (!all.some((x) => x.row && x.name === r)) all.push({ name: r, subject: rows[r].subject, course: rows[r].course, courses: rows[r].courses, dept: '', row: true });
   });
   // 이름이 같은 분은 괄호로 가른다: 과목 → 부서 → 번호
   const used: { [n: string]: boolean } = {};
   const count: { [n: string]: number } = {};
   all.forEach((x) => (count[x.name] = (count[x.name] || 0) + 1));
   all.forEach((x) => {
-    if (count[x.name] < 2) return;
+    if (x.row || count[x.name] < 2) return;
     const twins = all.filter((y) => y !== x && base(y.name) === x.name);
+    twins.forEach((y) => y.row && (used[y.name] = true));
     const mark = (y: IOne): string => (y.subject === NO_SUBJECT ? '' : WIDE.indexOf(y.subject) >= 0 ? y.course || y.subject : y.subject);
     const tags = [mark(x), x.dept].filter((m) => !!m);
     const tag = tags.filter((m) => !twins.some((y) => mark(y) === m || y.dept === m) && !used[`${x.name}(${m})`])[0];
@@ -117,7 +123,8 @@ export function rosterGroups(teachers: ITeacher[], grid: IScheduleGrid | undefin
   const groups: { [s: string]: IRosterGroup } = {};
   all.forEach((x) => {
     const g = (groups[x.subject] = groups[x.subject] || { subject: x.subject, people: [] });
-    g.people.push({ name: x.name, find: [x.subject].concat(x.courses).join(' ') });
+    const same = x.row ? [] : all.filter((y) => y.row && base(y.name) === base(x.name)).map((y) => y.name);
+    g.people.push({ name: x.name, find: [x.subject].concat(x.courses).join(' '), ...(same.length ? { same: same.join(', ') } : {}) });
   });
   const names = set.map((g) => g.name).concat(SUBJECT_ORDER);
   const order = (s: string): number => (s === NO_SUBJECT ? 999 : names.indexOf(s) < 0 ? 998 : names.indexOf(s));

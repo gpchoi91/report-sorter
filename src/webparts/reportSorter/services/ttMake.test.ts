@@ -493,6 +493,8 @@ describe('시간표 짜기: 빈 상태와 명단에서 고른 선생님', () => 
     // 엑셀에서 뺀 분은 빠지고, 이름만 골라 둔 분은 남는다
     expect(staffOf(withJobs(d, [{ ...d.jobs[0], t: '새로미' }]))).toEqual(['다솜빛', '새로미']);
     expect(readHoursRows([['선생님', '학년', '과목', '반 또는 묶음', '한 주 시간'], ['가온누리', '', '', '', '']]).bad).toEqual(['적힌 시수가 없습니다.']);
+    // 맨 아래 합계나 안내 글은 선생님이 아니다
+    ['합계', '※ 6월 1일까지 내 주세요'].forEach((x) => expect(readHoursRows([['선생님', '학년', '과목', '반 또는 묶음', '한 주 시간'], [x, '', '', '', '']])).toMatchObject({ names: [], bad: [expect.stringContaining('비었습니다')] }));
     expect(readHoursRows([['선생님', '학년', '과목', '반 또는 묶음', '한 주 시간'], ['가온누리', '1', '', '', '']]).bad.length).toBe(1);
   });
 });

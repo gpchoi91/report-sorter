@@ -331,6 +331,15 @@ describe('자료 → 시수', () => {
     const d2 = { ...d, jobs: d.jobs.map((j) => (j.sub === '음악' ? { ...j, pair: 1 } : j)) };
     expect((await read(d2, [s])).r.teachers.every((x) => x.state === 'same')).toBe(true);
   });
+  it('이름이 같은 분은 괄호 글자가 짧아도 알아보고, 모르겠으면 체크를 끈다', () => {
+    const names = ['이바다(국어)', '이바다(음악)'];
+    const rows = [['성명', '학년', '과목', '1반'], ['이바다(국)', '1', '국어', '3'], ['이바다(음)', '1', '음악', '2']];
+    const raw = { got: [{ sheet: 0, lines: readAnswer('시수|이바다(국)|1|국어|1|3|||2\n시수|이바다(음)|1|음악|1|2|||3\n끝').lines }], failed: [] };
+    expect(buildAi({ ...emptyDraft(), names }, raw, [sheet(rows)]).teachers.map((x) => x.t).sort()).toEqual(names);
+    const one = buildAi({ ...emptyDraft(), names: ['이바다'] }, raw, [sheet(rows)]).teachers;
+    expect(one.length).toBe(2);
+    one.forEach((x) => expect(x.doubts.join()).toContain('이미 있는 이바다 선생님과 다른 분인지'));
+  });
   it('1학년 자료만 올리면 2·3학년 수업은 그대로 둔다', async () => {
     const d = demoDraft();
     const one = sheet(demoHourRows({ ...d, jobs: d.jobs.filter((j) => j.g === 1).map((j) => (j.t === '황슬기' ? { ...j, h: 3 } : j)) }));
@@ -487,6 +496,18 @@ describe('안 될 때는 짧은 한 줄만', () => {
     const [asked, told] = [n, seen.length];
     await new Promise((resolve) => setTimeout(resolve, 80));
     expect([n, seen.length]).toEqual([asked, told]);
+  });
+  it('클로드는 도중에 막혀도 이미 받은 답을 버리지 않고, 못 읽은 곳을 빠짐없이 알려 준다', async () => {
+    const s = sheet(demoHourRows(demoDraft()).concat(demoHourRows(demoDraft())));
+    const all = partsOf([s]).length;
+    let n = 0;
+    const raw = await askTt({ by: 'claude', ask: async (t) => (++n === 3 ? Promise.reject(new TtAiError('offline')) : fakeCopilot(t)), draft: emptyDraft(), sheets: [s], wish: '가' });
+    expect(raw.got.length).toBeGreaterThan(0);
+    expect(raw.got.length + raw.failed.length).toBe(all + 1);
+    expect(n).toBeLessThan(all);
+    expect(buildAi(emptyDraft(), raw, [s]).notes[0]).toMatch(/^도중에 멈춰 온 데까지만/);
+    // 하나도 못 받았으면 까닭만
+    await expect(askTt({ by: 'claude', ask: async () => Promise.reject(new TtAiError('credit')), draft: emptyDraft(), sheets: [s], wish: '' })).rejects.toThrow('남은 금액');
   });
   it('막히는 까닭이면 되풀이해 묻지 않는다', async () => {
     let n = 0;

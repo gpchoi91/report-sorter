@@ -21,6 +21,7 @@ export interface ITtAi {
   who: IClaudeUse;
   /** 이 답을 준(또는 지금 고른) AI 이름 */
   name: string;
+  by: IClaudeUse['by'];
   files: IAiFile[];
   add: (l: File[]) => void;
   drop: (id: number) => void;
@@ -45,8 +46,8 @@ export interface ITtAi {
   answer: (a: IAiAsk, i: number) => void;
   /** 읽은 것을 지우고 처음 모습으로(올린 자료와 적은 말은 clear일 때만 지움) */
   close: (clear?: boolean) => void;
-  /** 올린 자료와 적은 말을 그때 것으로 되살린다(채운 것을 되돌릴 때). 그 뒤에 새로 적은 것이 있으면 건드리지 않고 false */
-  restore: (old: { files: IAiFile[]; wish: string }) => boolean;
+  /** 올린 자료와 적은 말을 그때 것으로 되살린다(채운 것을 되돌릴 때). 그 뒤에 새로 적은 것이 있으면 건드리지 않고 false(force면 새로 적은 것을 바꾼다) */
+  restore: (old: { files: IAiFile[]; wish: string }, force?: boolean) => boolean;
   /** 떠나면 잃는 것이 있음 */
   dirty: boolean;
   admin: boolean;
@@ -59,7 +60,7 @@ export function useTtAi(o: { draft: ITtDraft | undefined; graph: Graph; config: 
   const [wish, setWish] = React.useState('');
   const [names, setNames] = React.useState<string[]>([]);
   const [shown, setShown] = React.useState<string[]>([]);
-  const [busy, setBusy] = React.useState<{ done: number; total: number } | undefined>();
+  const [busy, setBusy] = React.useState<{ done: number; total: number; by: IClaudeUse['by'] } | undefined>();
   const [err, setErr] = React.useState<TtAiError | undefined>();
   const [got, setGot] = React.useState<{ raw: IAiRaw; sheets: ITtSheet[]; by: IClaudeUse['by'] } | undefined>();
   const [answers, setAnswers] = React.useState<AiAnswers>({});
@@ -126,7 +127,8 @@ export function useTtAi(o: { draft: ITtDraft | undefined; graph: Graph; config: 
 
   const ask = async (use: ITtSheet[], text: string, keep?: IAiRaw): Promise<boolean> => {
     if (!draft || busy) return false;
-    const by = who.by;
+    // 다시 물을 때는 앞의 답을 준 AI에 묻는다(그 사이 다른 단계에서 AI를 바꿨어도)
+    const by = keep && got ? got.by : who.by;
     // 학교 밖으로 나가는 것이라, 학생 이름을 가릴 수 없으면 자료를 보내지 않는다
     if (by === 'claude' && use.length && !(data.students || []).length) {
       setErr(new TtAiError('roster'));
@@ -137,7 +139,7 @@ export function useTtAi(o: { draft: ITtDraft | undefined; graph: Graph; config: 
     const n = ++seq.current;
     const mine = (): boolean => live.current && n === seq.current;
     setErr(undefined);
-    setBusy({ done: 0, total: 0 });
+    setBusy({ done: 0, total: 0, by });
     try {
       const known = await learnNames();
       if (!mine()) return false;
@@ -153,11 +155,11 @@ export function useTtAi(o: { draft: ITtDraft | undefined; graph: Graph; config: 
         draft: keep && base ? putTeachers(draft, base.teachers) : draft,
         sheets: cleaned,
         wish: maskText(text, cover, all),
-        on: (done, total) => mine() && setBusy({ done, total }),
+        on: (done, total) => mine() && setBusy({ done, total, by }),
         stopped: () => !mine()
       });
       if (!mine()) return false;
-      if (keep) setGot((g) => g && { ...g, raw: { got: keep.got.concat(raw.got), failed: keep.failed.concat(raw.failed), cut: (keep.cut || []).concat(raw.cut || []) } });
+      if (keep) setGot((g) => g && { ...g, raw: { got: keep.got.concat(raw.got), failed: keep.failed.concat(raw.failed), cut: (keep.cut || []).concat(raw.cut || []), ...(keep.why || raw.why ? { why: keep.why || raw.why } : {}) } });
       else {
         setGot({ raw, sheets: cleaned, by });
         setAnswers({});
@@ -173,9 +175,11 @@ export function useTtAi(o: { draft: ITtDraft | undefined; graph: Graph; config: 
       if (mine()) setBusy(undefined);
     }
   };
+  const now = busy ? busy.by : got ? got.by : who.by;
   return {
     who,
-    name: (got ? got.by : who.by) === 'claude' ? '클로드' : '코파일럿',
+    by: now,
+    name: now === 'claude' ? '클로드' : '코파일럿',
     files,
     add,
     drop: (id) => setFiles((l) => l.filter((x) => x.id !== id)),
@@ -215,7 +219,7 @@ export function useTtAi(o: { draft: ITtDraft | undefined; graph: Graph; config: 
       const more = said.current.concat(`(${a.text} ${a.options[i]})`);
       const text = [wish.trim(), ...more].join('\n').trim();
       const left = got.raw.got.filter((x) => x.sheet >= 0).map((x) => ({ ...x, lines: x.lines.filter((l) => !(l.kind === '질문' && l.f[0] === a.text)) }));
-      void ask([], text, { got: left, failed: got.raw.failed.filter((x) => x !== WISH), cut: (got.raw.cut || []).filter((x) => x !== WISH) }).then((ok) => {
+      void ask([], text, { got: left, failed: got.raw.failed.filter((x) => x !== WISH), cut: (got.raw.cut || []).filter((x) => x !== WISH), why: got.raw.why }).then((ok) => {
         if (ok) said.current = more;
       });
     },
@@ -231,8 +235,13 @@ export function useTtAi(o: { draft: ITtDraft | undefined; graph: Graph; config: 
         setWish('');
       }
     },
-    restore: (old) => {
-      if (busy || got || files.length || wish.trim()) return false;
+    restore: (old, force) => {
+      if (force) {
+        halt();
+        setBusy(undefined);
+        setErr(undefined);
+        setGot(undefined);
+      } else if (busy || got || files.length || wish.trim()) return false;
       setFiles(old.files);
       setWish(old.wish);
       return true;

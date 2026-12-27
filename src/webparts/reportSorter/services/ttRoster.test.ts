@@ -24,6 +24,11 @@ describe('명단에서 선생님 고르기', () => {
     // 관리자가 묶은 교과로
     const set = [{ name: '예술', courses: [{ name: '음악', people: [{ name: '이바다', email: 'b@x' }] }] }, { name: '국어', courses: [{ name: '문학', people: [{ name: '이바다', email: 'a@x' }] }] }];
     expect(text(rosterGroups([acc('이바다', '', 'a@x'), acc('이바다', '', 'b@x')], undefined, set))).toEqual(['예술: 이바다(음악)', '국어: 이바다(국어)']);
+    // 계정이 더 많아 누가 시간표의 그분인지 모르면, 시간표의 이름은 그대로 두고 나머지에 같은 분일 수 있다고 적는다
+    const mix = rosterGroups([acc('이바다', '교무부', 'a@x'), acc('이바다', '연구부', 'b@x')], grid({ '이바다(국어)': ['101 국어'] }));
+    expect(text(mix)).toEqual(['국어: 이바다(국어)', `${NO_SUBJECT}: 이바다(교무부) 이바다(연구부)`]);
+    expect(mix[1].people.map((p) => p.same)).toEqual(['이바다(국어)', '이바다(국어)']);
+    expect(text(rosterGroups([acc('이바다', '교무부', 'a@x'), acc('이바다', '연구부', 'b@x')], grid({ 이바다: ['101 국어'] })))).toEqual(['국어: 이바다', `${NO_SUBJECT}: 이바다(교무부) 이바다(연구부)`]);
     // 과목을 모르면 부서, 부서도 같으면 번호
     expect(text(rosterGroups([acc('이바다', '교무부', 'a@x'), acc('이바다', '연구부', 'b@x')], undefined))).toEqual([`${NO_SUBJECT}: 이바다(교무부) 이바다(연구부)`]);
     expect(text(rosterGroups([acc('이바다', '교무부', 'a@x'), acc('이바다', '교무부', 'b@x')], undefined))).toEqual([`${NO_SUBJECT}: 이바다(1) 이바다(2)`]);

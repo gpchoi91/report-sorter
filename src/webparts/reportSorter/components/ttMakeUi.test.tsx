@@ -26,7 +26,7 @@ function Host(p: { screen: 'hours' | 'rules' }): React.ReactElement {
   const [d, setD] = React.useState(now);
   now = d;
   const ai = useTtAi({ draft: d, graph: {} as Graph, config: DEFAULT_CONFIG, data, who: useClaude({} as Graph) });
-  return p.screen === 'rules' ? <TtRules draft={d} change={setD} ask={ask} /> : <TtHours draft={d} change={setD} ask={ask} tell={() => undefined} graph={{} as Graph} config={DEFAULT_CONFIG} data={data} ai={ai} applyAi={() => undefined} />;
+  return p.screen === 'rules' ? <TtRules draft={d} change={setD} ask={ask} /> : <TtHours draft={d} change={setD} ask={ask} tell={() => undefined} graph={{} as Graph} config={DEFAULT_CONFIG} data={data} ai={ai} applyAi={() => undefined} era={() => 0} />;
 }
 const show = (screen: 'hours' | 'rules'): void => {
   now = base();

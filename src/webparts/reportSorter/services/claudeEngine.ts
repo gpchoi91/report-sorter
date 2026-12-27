@@ -28,7 +28,7 @@ export interface IClaudeAnswer {
 }
 export interface IClaudeEngine {
   /** 이 키로 쓸 수 있는 모델(새것부터). 키가 맞는지도 이것으로 본다 */
-  models: (key: string) => Promise<IClaudeModel[]>;
+  models: (key: string, signal?: AbortSignal) => Promise<IClaudeModel[]>;
   ask: (o: IClaudeAsk) => Promise<IClaudeAnswer>;
 }
 /** claudeApi.ts가 던지는 오류: 화면 글은 ttClaude의 claudeError가 정한다 */
@@ -39,6 +39,9 @@ export interface IClaudeFail {
   code?: string;
   message: string;
   /** 연결이 안 됨 / 너무 오래 걸림 / 답을 거절함 / 답이 너무 길어 끊김 */
+  /** 안 됐어도 요금이 나간 양(토큰) */
+  sent?: number;
+  got?: number;
   why?: 'network' | 'timeout' | 'refusal' | 'cut' | 'stopped';
 }
 

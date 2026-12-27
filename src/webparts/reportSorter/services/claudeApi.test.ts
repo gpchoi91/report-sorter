@@ -76,6 +76,13 @@ describe('클로드에 바로 묻기', () => {
     expect([await kind(ask()), calls.length]).toEqual(['refused', 1]);
     serve(stream(say('', 'max_tokens')));
     expect(await kind(ask())).toBe('long');
+    // 안 됐어도 쓴 양은 알려 준다
+    serve(stream(say('', 'max_tokens')));
+    expect(await ask().catch((e) => [e.sent, e.got])).toEqual([120, 55]);
+    serve({ ok: false, status: 429, headers: { get: (n: string) => (n === 'retry-after' ? '40' : null) }, text: async () => '{}' });
+    expect([await kind(ask()), calls.length]).toEqual(['busy', 1]);
+    serve(bad(400, 'invalid_request_error', 'You have reached your specified API usage limits. You will regain access on 2027-01-01.'));
+    expect([await kind(ask()), calls.length]).toEqual(['credit', 1]);
     serve(stream(say('시수|가', 'max_tokens')));
     expect((await ask()).text).toBe('시수|가');
     serve(stream(say('').slice(0, 3)));

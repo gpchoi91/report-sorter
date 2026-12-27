@@ -78,6 +78,7 @@ export default function TtMakeView(props: { data: IAppData; graph: Graph; config
   const [note, setNote] = React.useState<{ at: ITtDraft; text: string; warn?: boolean; more?: string[] } | undefined>();
   /** 모두 비우거나 그것을 되돌리면 시수 화면도 처음 모습으로 */
   const [fresh, setFresh] = React.useState(0);
+  const era = React.useRef(0);
   const ais = React.useRef({ fill, fix });
   ais.current = { fill, fix };
   /** 다시 불러오면 짜던 것의 결과를 버린다 */
@@ -217,16 +218,16 @@ export default function TtMakeView(props: { data: IAppData; graph: Graph; config
 
   const undoAi = async (): Promise<void> => {
     if (!back || !draft) return;
-    if (!same(back.after, draft) && !(await ask('그 뒤에 고친 것도 함께 사라집니다. 되돌릴까요?', '되돌리기'))) return;
+    if ((!same(back.after, draft) || (back.wipe && typed)) && !(await ask('그 뒤에 고친 것도 함께 사라집니다. 되돌릴까요?', '되돌리기'))) return;
     const was = back.was;
     change(() => was);
     setUndo(back.undo);
     setBacks((l) => l.slice(1));
     setNote(undefined);
-    const kept = (back.fix ? fix : fill).restore(back.typed);
+    const kept = (back.fix ? fix : fill).restore(back.typed, !!back.wipe);
     const before = backs[1];
     if (back.wipe) {
-      fix.restore(back.wipe);
+      fix.restore(back.wipe, true);
       setFresh((n) => n + 1);
       setOpen(undefined);
       tell('비우기 전으로 되돌렸습니다.');
@@ -246,6 +247,7 @@ export default function TtMakeView(props: { data: IAppData; graph: Graph; config
     const typedOf = (a: typeof fill): IBack['typed'] => ({ files: a.files.filter((f) => !f.busy), wish: a.wish });
     const text = "모두 비웠습니다. 시수부터 새로 넣으세요. 반 수와 교시 수, 자율·동아리 시간은 '2. 조건'에서 정합니다.";
     const last: IBack = { was, after: next, fix: false, wipe: typedOf(ais.current.fix), typed: typedOf(ais.current.fill), undo, text };
+    era.current++;
     ais.current.fill.close(true);
     ais.current.fix.close(true);
     change(() => next);
@@ -357,7 +359,7 @@ export default function TtMakeView(props: { data: IAppData; graph: Graph; config
           </button>
         ))}
       </div>
-      {step === 0 && <TtHours key={`${fresh}-${open ? open.n : 0}`} open={open && open.t} draft={draft} change={change} graph={props.graph} config={props.config} data={props.data} ask={ask} tell={tell} ai={fill} applyAi={applyFill} />}
+      {step === 0 && <TtHours key={`${fresh}-${open ? open.n : 0}`} open={open && open.t} draft={draft} change={change} graph={props.graph} config={props.config} data={props.data} ask={ask} tell={tell} ai={fill} applyAi={applyFill} era={() => era.current} />}
       {step === 1 && <TtRules draft={draft} change={change} ask={ask} />}
       {step === 2 && (
         <TtPlanStep

@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { Graph } from '../services/graph';
-import { IClaudeModel, claudeEngine, hasClaude } from '../services/claudeEngine';
+import { IClaudeFail, IClaudeModel, claudeEngine, hasClaude } from '../services/claudeEngine';
 import { TtAiError } from '../services/ttAi';
 import { AiBy, ClaudeStore, IClaudeSet, claudeError, cleanKey, effortOf, modelOf, pickModels } from '../services/ttClaude';
 
@@ -22,7 +22,8 @@ export interface IClaudeUse {
   check: (text?: string) => Promise<IClaudeFound | undefined>;
   save: (key: string, model: IClaudeModel | undefined, effort: string | undefined, models: IClaudeModel[]) => Promise<void>;
   dropKey: () => Promise<void>;
-  busy?: 'load' | 'check' | 'drop' | 'save';
+  /** look = 저장해 둔 키의 모델을 저절로 확인하는 중(다른 것을 눌러도 됨) */
+  busy?: 'load' | 'look' | 'check' | 'drop' | 'save';
   err?: TtAiError | string;
   clearErr: () => void;
   /** 이 화면을 연 뒤 클로드를 부른 횟수와 쓴 양(토큰) */
@@ -55,6 +56,10 @@ export function useClaude(graph: Graph): IClaudeUse {
   now.current = set;
   /** 저장은 하나씩 차례로 */
   const line = React.useRef<Promise<unknown>>(Promise.resolve());
+  /** 아직 파일에 못 넣은 것. 다음 저장에 함께 넣는다(키를 못 저장했는데 저장된 것처럼 보이지 않게) */
+  const owed = React.useRef<Partial<Omit<IClaudeSet, 'v'>>>({});
+  /** 지금 받는 모델 목록 */
+  const looking = React.useRef<AbortController | undefined>();
 
   /** 이 화면의 값만 바꾼다(저장하지 않음) */
   const show = (s: IClaudeSet): void => {
@@ -64,41 +69,61 @@ export function useClaude(graph: Graph): IClaudeUse {
   const put = (patch: Partial<Omit<IClaudeSet, 'v'>>): Promise<boolean> => {
     const next = { ...now.current, ...patch };
     show(next);
-    const p = line.current.then(() => store.save(patch)).then(
-      () => {
-        if (live.current) setNote(undefined);
+    const p = line.current.then(async () => {
+      const all = { ...owed.current, ...patch };
+      owed.current = {};
+      try {
+        const saved = await store.save(all);
+        if (!live.current) return true;
+        setNote(undefined);
+        // 다른 창에서 키를 바꾸거나 지웠으면 그대로 따른다
+        if (line.current === p && saved.key !== now.current.key) {
+          show({ ...now.current, key: saved.key });
+          setModels([]);
+        }
         return true;
-      },
-      () => {
+      } catch {
+        owed.current = { ...all, ...owed.current };
         if (live.current) setNote(UNSAVED);
         return false;
       }
-    );
+    });
     line.current = p;
     return p;
   };
+  /** 모델 목록 받기를 끝내거나 그만둔다 */
+  const halt = (): void => {
+    if (!looking.current) return;
+    looking.current.abort();
+    looking.current = undefined;
+    setBusy(undefined);
+  };
   /** 이 키로 쓸 수 있는 모델을 받는다. 맞지 않는 키면 까닭을 적고 undefined */
-  const learn = async (key: string): Promise<IClaudeModel[] | undefined> => {
-    setBusy('check');
+  const learn = async (key: string, how: 'look' | 'check'): Promise<IClaudeModel[] | undefined> => {
+    if (looking.current) looking.current.abort();
+    const mine = new AbortController();
+    looking.current = mine;
+    const latest = (): boolean => live.current && looking.current === mine;
+    setBusy(how);
     setErr(undefined);
     try {
-      const l = await (await claudeEngine()).models(key);
-      if (!live.current) return undefined;
+      const l = await (await claudeEngine()).models(key, mine.signal);
+      if (!latest()) return undefined;
       const use = pickModels(l, now.current.model);
       if (!use.length) throw claudeError({ claude: true, status: 404, message: 'no models' });
       return use;
     } catch (e) {
-      if (live.current) setErr(claudeError(e));
+      if (latest()) setErr(claudeError(e));
       return undefined;
     } finally {
-      if (live.current) setBusy(undefined);
+      if (latest()) halt();
     }
   };
 
   /** 저장해 둔 키로 쓸 수 있는 모델 */
-  const known = async (): Promise<IClaudeModel[] | undefined> => {
+  const known = async (how: 'look' | 'check'): Promise<IClaudeModel[] | undefined> => {
     const key = now.current.key;
-    const l = key && (await learn(key));
+    const l = key && (await learn(key, how));
     if (!l || !live.current || now.current.key !== key) return undefined;
     setModels(l);
     return l;
@@ -112,7 +137,7 @@ export function useClaude(graph: Graph): IClaudeUse {
           if (!live.current) return;
           show(s);
           setBusy(undefined);
-          if (s.by === 'claude' && s.key) void known();
+          if (s.by === 'claude' && s.key) void known('look');
         },
         () => {
           if (!live.current) return;
@@ -122,17 +147,19 @@ export function useClaude(graph: Graph): IClaudeUse {
       );
     return () => {
       live.current = false;
+      if (looking.current) looking.current.abort();
     };
   }, [store, can]);
 
   const model = modelOf(models, set.model) || (set.model ? { id: set.model, name: set.model, efforts: set.effort ? [set.effort] : [] } : undefined);
   const effort = effortOf(model, set.effort);
-  const ready = set.by === 'copilot' || (!!set.key && !!model && !busy && !open);
+  const ready = set.by === 'copilot' || (!!set.key && !!model && (!busy || busy === 'look') && !open);
   return {
     can,
     by: can ? set.by : 'copilot',
     choose: (by) => {
       if (by === now.current.by) return;
+      halt();
       setErr(undefined);
       setOpen(false);
       if (by === 'claude' && !now.current.key) {
@@ -141,14 +168,15 @@ export function useClaude(graph: Graph): IClaudeUse {
         return;
       }
       void put({ by });
-      if (by === 'claude' && !models.length) void known();
+      if (by === 'claude' && !models.length) void known('look');
     },
     key: set.key,
     models,
     model,
     effort,
-    setup: open || !set.key,
+    setup: open || !set.key || busy === 'save',
     openSetup: () => {
+      halt();
       setErr(undefined);
       setOpen(true);
     },
@@ -162,7 +190,7 @@ export function useClaude(graph: Graph): IClaudeUse {
     check: async (text) => {
       if (!text || !text.trim()) {
         const was = now.current.key;
-        const l = await known();
+        const l = await known('check');
         return l && was ? { key: was, models: l } : undefined;
       }
       const key = cleanKey(text);
@@ -170,15 +198,16 @@ export function useClaude(graph: Graph): IClaudeUse {
         setErr('클로드 API 키 모양이 아닙니다. sk-ant-로 시작하는 키를 통째로 붙여 넣어 주세요.');
         return undefined;
       }
-      const l = await learn(key);
+      const l = await learn(key, 'check');
       return l && { key, models: l };
     },
     save: async (key, m, e, l) => {
       setErr(undefined);
       setBusy('save');
-      await put({ by: 'claude', ...(key === now.current.key ? {} : { key }), model: m && m.id, effort: effortOf(m, e) });
-      if (!live.current) return;
       setModels(l);
+      // 키는 늘 함께 넣는다(앞에 못 저장했거나 다른 창에서 지웠어도 다시 저장되게)
+      await put({ by: 'claude', key, model: m && m.id, effort: effortOf(m, e) });
+      if (!live.current) return;
       setBusy(undefined);
       setOpen(false);
     },
@@ -193,7 +222,8 @@ export function useClaude(graph: Graph): IClaudeUse {
         setModels([]);
         setOpen(false);
       } else {
-        // 파일에 남아 있는데 지운 것처럼 보이지 않게
+        // 파일에 남아 있는데 지운 것처럼 보이지 않게. 나중에 저절로 지워지지도 않게
+        owed.current = {};
         show(was);
         setNote(undefined);
         setErr('키를 지우지 못했습니다. 인터넷 연결을 확인하고 다시 눌러 주세요.');
@@ -213,6 +243,8 @@ export function useClaude(graph: Graph): IClaudeUse {
         if (live.current) setSpent((x) => ({ n: x.n + 1, sent: x.sent + r.sent, got: x.got + r.got }));
         return r.text;
       } catch (e) {
+        const u = e as Partial<IClaudeFail>;
+        if (live.current && (u.sent || u.got)) setSpent((x) => ({ n: x.n + 1, sent: x.sent + (u.sent || 0), got: x.got + (u.got || 0) }));
         throw claudeError(e);
       }
     }

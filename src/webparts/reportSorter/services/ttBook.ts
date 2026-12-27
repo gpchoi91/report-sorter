@@ -2,7 +2,7 @@ import type * as ExcelJSType from 'exceljs';
 import { loadExcelJS, loadWorkbook, sheetToRows, visibleFirst } from './excelSplit';
 import { toArrayBuffer } from './graph';
 import { DAYS } from './schedule';
-import { ITtDraft, ITtJob, ITtPlan, allSlots, idleOf, blockAt, blockSlots, clsKey, clsName, fixedAt, gradesOf, isBlk, isJoin, jobMap, missName, newJobId, pairsOf, parseRange, rangeText, roomNo, seatRoom, sortJobs, teacherSeats, teachersOf, whyMissed } from './ttMake';
+import { ITtDraft, ITtJob, ITtPlan, allSlots, idleOf, staffOf, blockAt, blockSlots, clsKey, clsName, fixedAt, gradesOf, isBlk, isJoin, jobMap, missName, newJobId, pairsOf, parseRange, rangeText, roomNo, seatRoom, sortJobs, teacherSeats, teachersOf, whyMissed } from './ttMake';
 
 /**
  * 시간표 짜기의 엑셀: 시수 양식(받기·올리기)과 다 짠 시간표 받기.
@@ -82,6 +82,8 @@ export function readHoursRows(rows: string[][], old?: ITtDraft): IHoursBook {
   const jobs: ITtJob[] = [];
   const bad: string[] = [];
   const names: string[] = [];
+  // 맨 아래에 적은 '합계'나 안내 글을 선생님으로 넣지 않게
+  const isName = (t: string): boolean => (!!old && staffOf(old).indexOf(t) >= 0) || (/^[가-힣A-Za-z]{2,12}(\([^()]{1,10}\))?$/.test(t) && !/^(합계|소계|총계|총합|누계|평균|비고|참고|안내)$/.test(t));
   rows.slice(at + 1).forEach((r, i) => {
     const v = (c: number): string => (c < 0 ? '' : String(r[c] || '').trim());
     if (![ct, cg, cs, cc, ch].some((c) => v(c))) return;
@@ -96,7 +98,7 @@ export function readHoursRows(rows: string[][], old?: ITtDraft): IHoursBook {
     const pt = v(cp).replace(/번$/, '');
     const pair = !pt || /^[xX-]$/.test(pt) ? 0 : /^[oO○ㅇ]$/.test(pt) ? Math.floor(h / 2) : Number(pt);
     const join = /^([oO○ㅇ]|예|합반)$/.test(v(cj));
-    if (t && ![cg, cs, cc, ch, cr, cp, cj].some((c) => v(c))) names.push(t);
+    if (isName(t) && ![cg, cs, cc, ch, cr, cp, cj].some((c) => v(c))) names.push(t);
     else if (!t || !sub) bad.push(`${line}: 선생님이나 과목이 비었습니다.`);
     else if (!g) bad.push(`${line}(${t}): 학년은 1, 2, 3 가운데 하나로 적어 주세요.`);
     else if (!cls || (!cls.length && !blk.length) || cls.some((c) => c > 20)) bad.push(`${line}(${t}): 반은 1~3, 5처럼, 묶음은 A, C처럼 적어 주세요.`);

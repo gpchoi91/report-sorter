@@ -37,26 +37,44 @@ const KEY_PAGE = 'https://platform.claude.com/keys/api-keys';
 /** 클로드 설정 칸: 키를 확인하면 쓸 수 있는 모델과 노력을 고른다. 저장하기 전에는 아무 데도 남기지 않는다 */
 function ClaudeSetup({ who, ask }: { who: IClaudeUse; ask: AskFn }): React.ReactElement {
   const id = React.useId();
+  const head = React.useRef<HTMLHeadingElement>(null);
+  /** 누른 단추가 사라지거나 잠기면 자판 위치를 다음 칸으로 옮긴다 */
+  const move = (to: string): void => {
+    setTimeout(() => {
+      const el = document.getElementById(`${id}${to}`);
+      if (el && (!document.activeElement || document.activeElement === document.body)) el.focus();
+    });
+  };
+  React.useEffect(() => {
+    if (who.key && head.current) head.current.focus();
+  }, []);
   const [text, setText] = React.useState('');
   const [other, setOther] = React.useState(!who.key);
   const [found, setFound] = React.useState<IClaudeFound | undefined>(who.key && who.models.length ? { key: who.key, models: who.models } : undefined);
   const [pick, setPick] = React.useState<{ model?: string; effort?: string }>({ model: who.model && who.model.id, effort: who.effort });
   const model = found && modelOf(found.models, pick.model);
   const effort = effortOf(model, pick.effort);
-  const busy = !!who.busy;
+  const busy = !!who.busy && who.busy !== 'look';
   const check = async (): Promise<void> => {
     const r = await who.check(other ? text : undefined);
     if (r) setFound(r);
+    move(r ? 'm' : 'k');
   };
   const drop = async (): Promise<void> => {
     if (await ask('이 앱에 저장한 클로드 API 키를 지울까요?\n원드라이브의 지난 버전에는 남을 수 있습니다. 키를 완전히 못 쓰게 하려면 클로드 콘솔에서도 지워 주세요.', '키 지우기')) await who.dropKey();
   };
   return (
     <div className={css.claude}>
-      <h4>{who.key ? '클로드 설정' : '클로드를 처음 쓸 때 한 번만 정합니다'}</h4>
-      <label className={css.aiLab} htmlFor={`${id}k`}>
-        API 키
-      </label>
+      <h4 ref={head} tabIndex={-1}>
+        {who.key ? '클로드 설정' : '클로드를 처음 쓸 때 한 번만 정합니다'}
+      </h4>
+      {other ? (
+        <label className={css.aiLab} htmlFor={`${id}k`}>
+          API 키
+        </label>
+      ) : (
+        <b className={css.aiLab}>API 키</b>
+      )}
       <div className={css.line}>
         {other ? (
           <>
@@ -82,13 +100,13 @@ function ClaudeSetup({ who, ask }: { who: IClaudeUse; ask: AskFn }): React.React
           </>
         ) : (
           <>
-            <span id={`${id}k`}>{keyTail(who.key || '')}</span>
+            <span>{keyTail(who.key || '')}</span>
             {!found && (
               <button type="button" className={css.btn} disabled={busy} onClick={() => void check()}>
                 {who.busy === 'check' ? '확인하는 중...' : '키 확인하기'}
               </button>
             )}
-            <button type="button" className={css.btn} disabled={busy} onClick={() => (setOther(true), setFound(undefined), who.clearErr())}>
+            <button type="button" className={css.btn} disabled={busy} onClick={() => (setOther(true), setFound(undefined), who.clearErr(), move('k'))}>
               다른 키 넣기
             </button>
             <button type="button" className={css.btn} disabled={busy} title={claudeWhere()} onClick={() => void drop()}>
@@ -164,10 +182,10 @@ function ClaudeLine({ ai, off }: { ai: ITtAi; off: boolean }): React.ReactElemen
   return (
     <div className={css.claude}>
       <div className={css.line}>
-        <b>{who.busy === 'check' && !who.models.length ? '모델을 확인하는 중...' : who.model ? modelName(who.model) : '모델 없음'}</b>
+        <b>{(who.busy === 'check' || who.busy === 'look') && !who.models.length ? '모델을 확인하는 중...' : who.model ? modelName(who.model) : '모델 없음'}</b>
         {who.effort && <span>· 노력 {EFFORTS[who.effort] || who.effort}</span>}
         {!who.note && <span className={css.okTag}>내 키 저장됨</span>}
-        <button type="button" className={`${css.btn} ${css.push}`} disabled={off || !!who.busy} onClick={who.openSetup}>
+        <button type="button" className={`${css.btn} ${css.push}`} data-claude-set disabled={off || (!!who.busy && who.busy !== 'look')} onClick={who.openSetup}>
           설정 바꾸기
         </button>
       </div>
@@ -193,6 +211,17 @@ function ClaudeLine({ ai, off }: { ai: ITtAi; off: boolean }): React.ReactElemen
 function AiPick({ ai, off, ask, short }: { ai: ITtAi; off: boolean; ask: AskFn; short?: boolean }): React.ReactElement | null {
   const { who } = ai;
   const id = React.useId();
+  // 설정을 닫으면 '설정 바꾸기'(코파일럿으로 돌아갔으면 고른 AI)로 자판 위치를 옮긴다
+  const box = React.useRef<HTMLDivElement>(null);
+  const was = React.useRef(false);
+  const open = who.by === 'claude' && who.setup;
+  React.useEffect(() => {
+    if (was.current && !open && box.current && document.activeElement === document.body) {
+      const el = box.current.querySelector<HTMLElement>('[data-claude-set]') || box.current.querySelector<HTMLElement>('input:checked');
+      if (el) el.focus();
+    }
+    was.current = open;
+  }, [open]);
   if (!who.can) return null;
   const card = (by: 'copilot' | 'claude', name: string, text: string): React.ReactElement => (
     <label className={`${css.aiCard} ${who.by === by ? css.aiCardOn : ''}`}>
@@ -204,14 +233,14 @@ function AiPick({ ai, off, ask, short }: { ai: ITtAi; off: boolean; ask: AskFn; 
     </label>
   );
   return (
-    <>
-      <fieldset className={css.aiCards} disabled={off || !!who.busy} aria-label="쓸 AI">
+    <div ref={box}>
+      <fieldset className={css.aiCards} disabled={off || (!!who.busy && who.busy !== 'look')} aria-label="쓸 AI">
         {card('copilot', '코파일럿', '학교 계정의 코파일럿 라이선스로 씁니다')}
         {card('claude', '클로드', '내 API 키로 씁니다')}
       </fieldset>
       {who.by === 'claude' && (who.busy === 'load' ? null : who.setup ? <ClaudeSetup who={who} ask={ask} /> : <ClaudeLine ai={ai} off={off} />)}
       {who.note && <p className={css.warnText}>{who.note}</p>}
-    </>
+    </div>
   );
 }
 /** 클로드 설정을 정하는 동안에는 자료와 적는 칸을 감춘다 */
@@ -448,7 +477,7 @@ function FillForm(p: IFill): React.ReactElement {
       )}
       <p className={css.aiNote}>
         🔐 {ai.name}에 보내는 것: 올린 자료의 글, 선생님 이름·과목·반·시수, 적은 내용.{' '}
-        {ai.who.by === 'claude' && '선생님 이름은 학교 밖 클로드로 전송됩니다. '}
+        {ai.by === 'claude' && '선생님 이름은 학교 밖 클로드로 전송됩니다. '}
         {ai.noRoster ? '학생 명단을 읽지 못해 학생 이름을 가리지 못합니다. 학생 이름이 든 자료는 올리지 마세요.' : '학생 이름과 학번, 전화번호는 가리고 보냅니다.'}
       </p>
     </>
@@ -693,7 +722,7 @@ export function TtAiFix(p: IFix): React.ReactElement {
   const { ai } = p;
   const r = ai.result;
   return (
-    <div className={css.ai}>
+    <div className={`${css.ai} ${css.aiFix}`}>
       <h3 style={{ marginBottom: 8 }}>✨ 말로 고치기</h3>
       <AiPick short ai={ai} off={!!ai.busy || !!p.running || !!r} ask={p.ask} />
       {!setting(ai) && <FixForm {...p} />}
@@ -741,6 +770,11 @@ function FixForm(p: IFix): React.ReactElement {
             ✨ 바꿀 조건 찾기
           </button>
         )
+      )}
+      {ai.by === 'claude' && !r && !p.running && (
+        <p className={css.aiNote}>
+          🔐 선생님 이름과 시수, 조건, 적은 내용이 학교 밖 클로드로 전송됩니다. {ai.noRoster ? '학생 명단을 읽지 못해 학생 이름을 가리지 못하니 적지 마세요.' : '학생 이름은 가리고 보냅니다.'}
+        </p>
       )}
       {r && !p.running && (
         <div className={css.stack} style={{ marginTop: 12 }}>

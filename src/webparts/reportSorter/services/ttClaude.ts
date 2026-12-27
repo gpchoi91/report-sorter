@@ -109,7 +109,8 @@ export function claudeError(e: unknown): TtAiError {
     // 브라우저에서 바로 부르는 것을 막아 둔 조직(문서: 401이고 글이 'CORS requests are not allowed'로 시작)
     if (x.status === 401 || x.type === 'authentication_error') return /^CORS/i.test(m) ? 'blocked' : 'key';
     if (x.status === 402 || x.type === 'billing_error' || x.code === 'enforced_spend_limit_reached') return 'credit';
-    if (x.status === 400 && /credit balance/i.test(m)) return 'credit';
+    // 남은 금액이 없거나, 콘솔에서 정해 둔 한도에 닿음(문서: 400이고 이 글로 시작)
+    if (x.status === 400 && /credit balance|^You have reached your specified/i.test(m)) return 'credit';
     if (x.status === 404 || (x.status === 400 && /data retention/i.test(m))) return 'model';
     if (x.status === 403) return 'denied';
     // 답이 오던 중의 오류는 상태 번호 없이 종류만 온다
