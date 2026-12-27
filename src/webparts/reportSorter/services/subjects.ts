@@ -1,5 +1,5 @@
 import { IScheduleGrid, parseTeacherSlot, slotTexts } from './schedule';
-import { ITeacher } from './teachers';
+import { ITeacher, onlyNamed } from './teachers';
 import { IHomonymLink, homonymBases, homonymEmail, sameName } from './names';
 import type { IPerson, ISubjectSetting } from './config';
 
@@ -126,6 +126,7 @@ export interface ISubjectGroup {
 /**
  * 교사 시간표 → 교과 › 과목 › 선생님(이름으로 명단과 맞춤, 명단에 없는 이름은 뺌).
  * 같은 이름 선생님(괄호만 다름)은 담임 명단 이메일·연결표(known)로 계정을 정하고, 못 정하면 명단에 없는 이름으로 둔다.
+ * 시간표에 이름만 있고 같은 이름 계정이 둘 이상이어도 누구인지 몰라 명단에 없는 이름으로 둔다(엉뚱한 분께 가지 않게).
  */
 export function subjectTree(
   grid: IScheduleGrid,
@@ -146,7 +147,7 @@ export function subjectTree(
         ? teachers.find((x) => x.email.toLowerCase() === h.email)
         : h.kind === 'unknown'
           ? undefined
-          : byName[r.name] || byName[r.name.replace(/\s+/g, '')] || teachers.find((x) => sameName(r.name, x.name, hom));
+          : onlyNamed(teachers, byName[r.name] || byName[r.name.replace(/\s+/g, '')] || teachers.find((x) => sameName(r.name, x.name, hom)));
     if (!t) {
       if (r.slots.some((s) => s.text) && missing.indexOf(r.name) < 0) missing.push(r.name);
       return;
@@ -179,7 +180,7 @@ export function subjectTree(
   return { groups: out, missing };
 }
 
-/** 관리자가 정한 묶음 → 화면용(이메일로 명단과 맞춤, 없으면 이름으로) */
+/** 관리자가 정한 묶음 → 화면용(이메일로 명단과 맞춤, 없으면 이름으로. 같은 이름이 둘이면 고르지 않음) */
 export function subjectTreeFromSetting(setting: ISubjectSetting[], teachers: ITeacher[]): { groups: ISubjectGroup[]; missing: string[]; admin: boolean } {
   const byMail: { [m: string]: ITeacher } = {};
   teachers.forEach((t) => t.email && (byMail[t.email.toLowerCase()] = t));
@@ -191,7 +192,7 @@ export function subjectTreeFromSetting(setting: ISubjectSetting[], teachers: ITe
       const idsOf = (people: IPerson[] | undefined): string[] => {
         const out: string[] = [];
         (people || []).forEach((p) => {
-          const t = (p.email && byMail[p.email.toLowerCase()]) || teachers.find((x) => x.name === p.name);
+          const t = (p.email && byMail[p.email.toLowerCase()]) || onlyNamed(teachers, teachers.find((x) => x.name === p.name));
           if (!t) {
             if (missing.indexOf(p.name) < 0) missing.push(p.name);
             return;

@@ -1,8 +1,10 @@
 import * as React from 'react';
 import { Checkbox, DefaultButton, MessageBar, MessageBarType, PrimaryButton, ProgressIndicator, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
+import { useLeaveGuard } from './useLeaveGuard';
 
 import { friendlyError } from '../services/graph';
+import { failName } from '../services/limits';
 
 import { ITeacher } from '../services/teachers';
 
@@ -17,7 +19,7 @@ import { RecipientPicker, useSavedGroups } from './RecipientPicker';
 import { useSubjects } from './useSubjects';
 import { fitEnd } from '../services/dates';
 
-import { Sheet } from './Sheet';
+import { Sheet, useSheetClose } from './Sheet';
 
 import { ICtx, IRow, lower, userIdOf, rowsFor, armReminders, todoRows } from './TrainingParts';
 
@@ -47,6 +49,7 @@ export function TrainingEditor(p: { ctx: ICtx; depts: ITrainDept[]; dept: string
   const [notify, setNotify] = React.useState(!p.orig && !(ctx.today < `${ctx.year}-03-01`));
   const [remind, setRemind] = React.useState(p.orig ? !!(p.orig.remindDates && p.orig.remindDates.length) : true);
   const [busy, setBusy] = React.useState(false);
+  useLeaveGuard(busy);
   const [step, setStep] = React.useState<{ text: string; pct?: number } | undefined>();
   const [err, setErr] = React.useState<string | undefined>();
   const [done, setDone] = React.useState<string | undefined>();
@@ -141,7 +144,7 @@ export function TrainingEditor(p: { ctx: ICtx; depts: ITrainDept[]; dept: string
         last = s;
         if (oldTitle !== s.t.title) {
           setStep({ text: '연수증 폴더·파일 이름 바꾸는 중...' });
-          const f = await ctx.store.renameCerts(s.t, oldTitle);
+          const f = await ctx.store.renameCerts(s.t, oldTitle, ctx.myEmail);
           if (f.folderFailed) notes.push('SharePoint 폴더 이름은 바꾸지 못했습니다(같은 이름 폴더가 있거나 열려 있었을 수 있음).');
           if (f.failed) notes.push(`파일 ${f.failed}개는 이름을 바꾸지 못했습니다(열려 있었을 수 있음).`);
           if (f.listFailed) notes.push('연수증 파일 목록을 읽지 못해 이미 낸 파일 이름은 바꾸지 못했습니다.');
@@ -186,16 +189,21 @@ export function TrainingEditor(p: { ctx: ICtx; depts: ITrainDept[]; dept: string
       const redo = !s.t.closed && (!orig || !sameTarget || orig.end !== s.t.end || (orig.start || '') !== (s.t.start || '') || JSON.stringify(oldDays) !== JSON.stringify(want) || orig.title !== s.t.title);
       let reserved = 0;
       if (redo) {
+        /** 예전 독촉이 남아 있을 수 있는 날(다 지웠으면 뺌): 걸린 것을 읽지 못하면 이 날은 걸지 않는다 */
+        let armed = oldDays.concat(s.t.remindDates || []);
         if (oldDays.some((d) => d >= ctx.today)) {
           setStep({ text: '예전 예약 독촉 지우는 중...' });
-          await ctx.reminders.clear(s.t.id, oldDays.filter((d) => d >= ctx.today)).catch(() => notes.push('예전 예약 독촉을 다 지우지 못했습니다.'));
+          await ctx.reminders.clear(s.t.id, oldDays.filter((d) => d >= ctx.today)).then(
+            () => (armed = armed.filter((d) => oldDays.indexOf(d) < 0)),
+            () => notes.push('예전 예약 독촉을 다 지우지 못했습니다.')
+          );
         }
         // 걸 날을 먼저 적어 둔다(중간에 끊겨도 나중에 지울 수 있게)
         // eslint-disable-next-line require-atomic-updates
         if (JSON.stringify(want) !== JSON.stringify(s.t.remindDates || [])) s = await ctx.store.patch(s.t, (l) => ({ ...l, remindDates: want }));
         if (want.length) {
           const who = todoRows(ctx, s);
-          const r = await armReminders(ctx, s.t, who, want, (n, total) => setStep({ text: `예약 독촉 거는 중 (${n}/${total})`, pct: n / total }));
+          const r = await armReminders(ctx, s.t, who, want, (n, total) => setStep({ text: `예약 독촉 거는 중 (${n}/${total})`, pct: n / total }), armed);
           reserved = r.ok;
           if (r.failed) notes.push(`예약 독촉 ${r.failed}건을 걸지 못했습니다.`);
         }
@@ -220,8 +228,8 @@ export function TrainingEditor(p: { ctx: ICtx; depts: ITrainDept[]; dept: string
             await ctx.graph.sendOneOnOne(ctx.data.me.id, uid, trainingHtml({ t: s.t, kind: 'notice', name: r.name, from: ctx.myName, appName: ctx.appName, link: ctx.link(s.t.id) }));
             noticed.current.add(`${s.t.id}|${r.email.toLowerCase()}`);
             sent++;
-          } catch {
-            failed.push(r.name);
+          } catch (e) {
+            failed.push(failName(r.name, e));
           }
         }
       }
@@ -256,8 +264,12 @@ export function TrainingEditor(p: { ctx: ICtx; depts: ITrainDept[]; dept: string
     }
   };
 
+  const textOf = (v?: string): string => (v || '').trim();
+  const typed = files.length > 0 || textOf(title) !== textOf(orig && orig.title) || textOf(desc) !== textOf(orig && orig.desc) || textOf(link) !== textOf(orig && orig.link);
+  const [close, closeEl] = useSheetClose(typed, p.onClose);
+
   return (
-    <Sheet title={p.orig ? `✏️ ${p.orig.no}. ${p.orig.title} 수정` : '＋ 연수 등록'} onClose={p.onClose} busy={busy} width={900}>
+    <Sheet title={p.orig ? `✏️ ${p.orig.no}. ${p.orig.title} 수정` : '＋ 연수 등록'} onClose={close} busy={busy} width={900}>
       {groups.el}
       {notAll && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginBottom: 10 } }}>
@@ -466,8 +478,9 @@ export function TrainingEditor(p: { ctx: ICtx; depts: ITrainDept[]; dept: string
       {problem && (title || end) && <p className={styles.circWarn}>{problem}</p>}
       <div className={styles.composeSend}>
         <PrimaryButton text={busy ? '저장하는 중...' : orig ? '저장' : '등록하기'} disabled={busy || !!problem || (noList && target === 'all')} onClick={save} />
-        <DefaultButton text="닫기" disabled={busy} onClick={p.onClose} />
+        <DefaultButton text="닫기" disabled={busy} onClick={close} />
       </div>
+      {closeEl}
     </Sheet>
   );
 }

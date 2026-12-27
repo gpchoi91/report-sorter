@@ -26,7 +26,7 @@ import {
   rosterFind,
   uploadPhotos
 } from './photoUpload';
-import { CARRY_FILE, ICarryFile, carryPhotos, carryState, copyPhotos, decideCarry, loadCarry, planCarry } from './photoCarry';
+import { CARRY_FILE, ICarryFile, carryPhotos, carryState, carryUnsure, carryWithNote, copyPhotos, decideCarry, loadCarry, planCarry } from './photoCarry';
 import { INyStudent, readStudents } from './newYear';
 
 const g0 = globalThis as unknown as { TextEncoder?: unknown; TextDecoder?: unknown };
@@ -353,6 +353,10 @@ class Drive {
         return { id: this.put(`${f.slice(2)}/${name}`, data) };
       },
       upload: async (_d: string, p: string, data: ArrayBuffer) => ({ id: this.put(p, data) }),
+      replaceContent: async (_d: string, id: string, data: ArrayBuffer) => {
+        write('');
+        return { id: this.put(this.pathOf(id), data) };
+      },
       download: async (_d: string, p: string) => {
         if (!this.files[p]) throw new GraphError(404, 'x', '없음');
         // 시험 환경의 ArrayBuffer로 옮겨 담는다(instanceof가 맞게)
@@ -531,5 +535,126 @@ describe('새 학년도에 옮기기', () => {
     const f = (await loadCarry(d.graph(), 'D', 2027)) as ICarryFile;
     const t = carryState(f.pairs, mapPhotos(itemsOf(d, O)), mapPhotos(itemsOf(d, N)), rosterCheckOf([st(2, 1, 9, '한여름'), st(2, 2, 8, '윤겨울')]));
     expect(t.todo.map((p) => p.b)).toEqual(['20208']);
+  });
+  it('처음 읽기에서 실패하면 결과 화면에서 다시 옮기게 하고, 다시 하면 옮긴다', async () => {
+    const d = drive();
+    const g = d.graph();
+    const m = { from: 2026, to: 2027, pairs: planCarry(OLD, list(NEW_PREV)) };
+    const down = { ...g, getItemByPath: async () => { throw new GraphError(503, 'x', '서버 오류'); } };
+    const r = await carryWithNote(down, 'D', m);
+    expect([r.done, r.again]).toEqual([[], true]);
+    expect(r.warnings[0]).toContain("'사진 다시 옮기기'");
+    expect(await carryWithNote(g, 'D', m)).toEqual({ done: ['재학생 사진 2장을 새 학번으로 옮겼습니다.'], warnings: [], again: false });
+  });
+  it('짝 목록이 남은 뒤 몇 장만 실패하면 관리 › 학생 사진에서 이어서 옮기게 한다', async () => {
+    const d = drive();
+    d.failName = '윤겨울';
+    const r = await carryWithNote(d.graph(), 'D', { from: 2026, to: 2027, pairs: planCarry(OLD, list(NEW_PREV)) });
+    expect(r.again).toBe(false);
+    expect(r.warnings[0]).toContain("'이어서 옮기기'");
+  });
+  it('같은 학년도 확정 명단을 다시 올리면 번호가 바뀐 학생 사진만 새 학번으로 복사하고, 앞 파일과 짝 목록은 그대로 둔다', async () => {
+    // 한여름과 윤겨울이 번호를 서로 바꾸고, 강하늘은 그대로. 윤겨울 사진은 이름 없는 파일
+    const FIRST = [['학년', '반', '번호', '이름', 'MS 계정'], ['2', '2', '5', '한여름', '26_10401@x.kr'], ['2', '2', '6', '윤겨울', '26_10402@x.kr'], ['2', '2', '7', '강하늘', '26_10305@x.kr']];
+    const FINAL = [FIRST[0], ['2', '2', '6', '한여름', '26_10401@x.kr'], ['2', '2', '5', '윤겨울', '26_10402@x.kr'], FIRST[3]];
+    const pairs = planCarry(FIRST, list(FINAL), undefined, true);
+    expect(pairs).toEqual([{ a: '20205', an: '한여름', b: '20206', bn: '한여름' }, { a: '20206', an: '윤겨울', b: '20205', bn: '윤겨울' }]);
+    const d = new Drive();
+    d.folders = [ROOT, N];
+    d.put(`${N}/20205_한여름.jpg`, new Uint8Array([1]).buffer);
+    d.put(`${N}/20206.jpg`, new Uint8Array([2]).buffer);
+    d.put(`${N}/20207_강하늘.jpg`);
+    d.put(`${N}/${CARRY_FILE}`, new Uint8Array([3]).buffer);
+    expect((await carryWithNote(d.graph(), 'D', { from: 2027, to: 2027, pairs })).done).toEqual(['재학생 사진 2장을 새 학번으로 옮겼습니다.']);
+    const idx = mapPhotos(itemsOf(d, N));
+    const ok = rosterCheckOf([st(2, 2, 6, '한여름'), st(2, 2, 5, '윤겨울')]);
+    const at = (id: string, name: string): number => new Uint8Array(d.files[`${N}/${photoFor(idx, ok, id, name)!.name}`].data)[0];
+    expect([at('20206', '한여름'), at('20205', '윤겨울')]).toEqual([1, 2]);
+    expect(d.names(N)).toEqual(expect.arrayContaining(['20205_한여름.jpg', '20206.jpg']));
+    expect(new Uint8Array(d.files[`${N}/${CARRY_FILE}`].data)[0]).toBe(3);
+  });
+  // R2A-2: 확정 명단은 2월 임시 명단을 고친 것이라 '지난 학번'은 지난해 학번, MS 계정은 새 번호
+  const TEMP = [['학년', '반', '번호', '이름', 'MS 계정'], ['2', '2', '5', '한여름', '27_20205@x.kr'], ['2', '2', '6', '윤겨울', '27_20206@x.kr'], ['2', '2', '7', '강하늘', '27_20207@x.kr']];
+  const FINAL = (prev: string[], head: string = '지난 학번'): string[][] => [
+    [...TEMP[0], head],
+    ['2', '2', '6', '한여름', '27_20206@x.kr', prev[0]],
+    ['2', '2', '5', '윤겨울', '27_20205@x.kr', prev[1]],
+    ['2', '2', '7', '강하늘', '27_20207@x.kr', prev[2]]
+  ];
+  it("확정 명단의 '지난 학번'·'지난 계정'이 지난해 것이어도 올해 남긴 짝 목록으로 이어 번호가 바뀐 학생 사진을 옮긴다", async () => {
+    const d = new Drive();
+    d.folders = [ROOT, N];
+    d.put(`${N}/20205_한여름.jpg`, new Uint8Array([1]).buffer);
+    d.put(`${N}/20206_윤겨울.jpg`, new Uint8Array([2]).buffer);
+    const last = [
+      { a: '10401', an: '한여름', b: '20205', bn: '한여름' },
+      { a: '10402', an: '윤겨울', b: '20206', bn: '윤겨울' },
+      { a: '10305', an: '강하늘', b: '20207', bn: '강하늘' }
+    ];
+    const up = list(FINAL(['10401', '10402', '10305']));
+    const pairs = planCarry(TEMP, up, undefined, true, last);
+    expect(pairs.map((p) => [p.a, p.b, p.bn])).toEqual([['20205', '20206', '한여름'], ['20206', '20205', '윤겨울']]);
+    expect(carryUnsure(TEMP, up, pairs)).toEqual([]);
+    expect(planCarry(TEMP, list(FINAL(['26_10401@x.kr', '26_10402@x.kr', ''], '지난 계정')), undefined, true, last)).toEqual(pairs);
+    expect((await carryWithNote(d.graph(), 'D', { from: 2027, to: 2027, pairs })).done).toEqual(['재학생 사진 2장을 새 학번으로 옮겼습니다.']);
+    expect(new Uint8Array(d.files[`${N}/20206_한여름.jpg`].data)[0]).toBe(1);
+    expect(new Uint8Array(d.files[`${N}/20205_윤겨울.jpg`].data)[0]).toBe(2);
+  });
+  it('짝 목록으로도 같은 학생인지 알 수 없으면(확인 안 함·다른 학생·이름 다름·칸이 빔) 옮기지 않고 몇 명인지 센다', () => {
+    const up = list(FINAL(['10401', '10402', '10305']));
+    const last = [{ a: '10401', an: '한여름', b: '20205', bn: '한여름', ask: true }, { a: '10402', an: '윤겨울', b: '20206', bn: '윤겨울', no: true }];
+    expect(planCarry(TEMP, up, undefined, true, last)).toEqual([]);
+    expect(planCarry(TEMP, up, undefined, true, [{ a: '10401', an: '떠난이', b: '20205', bn: '떠난이' }])).toEqual([]);
+    const blank = list(FINAL(['', '', '']));
+    expect(planCarry(TEMP, blank, undefined, true)).toEqual([]);
+    // 번호가 그대로인 강하늘은 빼고 둘
+    expect(carryUnsure(TEMP, blank, []).map((p) => [p.a, p.b])).toEqual([['20205', '20206'], ['20206', '20205']]);
+    // 안내대로 지금 학번을 적으면 옮긴다
+    const fixed = list(FINAL(['20205', '20206', '']));
+    const pairs = planCarry(TEMP, fixed, undefined, true);
+    expect(pairs).toHaveLength(2);
+    expect(carryUnsure(TEMP, fixed, pairs)).toEqual([]);
+  });
+
+  it('확인 전·옮기지 못한 학생의 번호가 또 바뀌면 짝 목록에 새 번호로 이어 적고, 확인 결과는 지금 그 번호를 쓰는 학생에게만 적는다(R4A-2)', async () => {
+    const d = drive();
+    d.put(`${O}/10305_강하늘.jpg`, new Uint8Array([3]).buffer);
+    d.folders.push(N);
+    const last: ICarryFile = {
+      v: 1,
+      from: 2026,
+      to: 2027,
+      at: 'x',
+      pairs: [
+        { a: '10401', an: '한여름', b: '20205', bn: '한여름', ask: true },
+        { a: '10402', an: '윤겨울', b: '20206', bn: '윤겨울', ask: true },
+        { a: '10305', an: '강하늘', b: '20207', bn: '강하늘' }
+      ]
+    };
+    d.put(`${N}/${CARRY_FILE}`, new TextEncoder().encode(JSON.stringify(last)).buffer as ArrayBuffer);
+    // 한여름·윤겨울은 번호를 서로 바꾸고, 앞에서 옮기지 못한 강하늘은 8번으로
+    const pairs = [
+      { a: '20205', an: '한여름', b: '20206', bn: '한여름' },
+      { a: '20206', an: '윤겨울', b: '20205', bn: '윤겨울' },
+      { a: '20207', an: '강하늘', b: '20208', bn: '강하늘' }
+    ];
+    expect(await carryPhotos(d.graph(), 'D', 2027, 2027, pairs)).toEqual({ ok: 1, failed: 0, ask: 2 });
+    expect(new Uint8Array(d.files[`${N}/20208_강하늘.jpg`].data)[0]).toBe(3);
+    const now = rosterCheckOf([st(2, 2, 6, '한여름'), st(2, 2, 5, '윤겨울'), st(2, 2, 8, '강하늘')]);
+    const state = async (check: typeof now): Promise<string[][]> => {
+      const s = carryState((await loadCarry(d.graph(), 'D', 2027))!.pairs, mapPhotos(itemsOf(d, O)), mapPhotos(itemsOf(d, N)), check);
+      return [s.todo, s.ask].map((l) => l.map((p) => `${p.a} ${p.b} ${p.bn}`));
+    };
+    expect(await state(now)).toEqual([[], ['10401 20206 한여름', '10402 20205 윤겨울']]);
+    await decideCarry(d.graph(), 'D', 2027, ['20206'], true, now);
+    expect(await state(now)).toEqual([['10401 20206 한여름'], ['10402 20205 윤겨울']]);
+    // 되돌리면 앞 번호 줄이 그대로(윤겨울 20206은 여전히 확인 전)
+    const before = rosterCheckOf([st(2, 2, 5, '한여름'), st(2, 2, 6, '윤겨울'), st(2, 2, 7, '강하늘')]);
+    expect((await state(before))[1]).toEqual(['10401 20205 한여름', '10402 20206 윤겨울']);
+    // 다시 올려도 줄이 겹치지 않고 확인한 결과가 남는다
+    const n = (await loadCarry(d.graph(), 'D', 2027))!.pairs.length;
+    expect(await carryPhotos(d.graph(), 'D', 2027, 2027, pairs)).toEqual({ ok: 2, failed: 0, ask: 1 });
+    expect((await loadCarry(d.graph(), 'D', 2027))!.pairs).toHaveLength(n);
+    expect(new Uint8Array(d.files[`${N}/20206_한여름.jpg`].data)[0]).toBe(1);
   });
 });

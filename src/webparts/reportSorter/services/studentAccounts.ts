@@ -1,4 +1,4 @@
-import { IStudent } from './classify';
+import { IStudent, allNames } from './classify';
 import { INyStudent } from './newYear';
 import { formalNameFromNote, sameStudentName, sameStudentNames, studentNameKey } from './studentName';
 import { isStudentUpn, studentGroupBlock } from './noStudentGroups';
@@ -248,6 +248,20 @@ export function renameDisplay(displayName: string, oldId: string | undefined, ne
   }
   return displayName;
 }
+/** 표시 이름·성·부서 속 학번과 'N학년 N반 N번'을 모두 새 학번·새 반으로 고친 모양(견줄 때만 씀, 띄어쓰기 무시) */
+function newClassForm(v: string, oldId: string | undefined, s: Pick<INyStudent, 'id' | 'grade' | 'cls' | 'num'>): string {
+  const t = renameDisplay(v, oldId, s.id);
+  const inText = /(?:^|\D)(\d{5})(?!\d)/.exec(t);
+  return reclassText(renameDisplay(t, inText ? inText[1] : undefined, s.id), s.grade, s.cls, s.num).replace(/\s/g, '');
+}
+/**
+ * 엑셀 칸의 값이 '지난 학번·지난 반이 든 옛 값'인지: 학번·반만 새것으로 고치면 지금 계정 값과 같은 말일 때.
+ * 이미 바꾼 학생을 같은 엑셀로 다시 할 때 옛 값으로 되돌리지 않게 한다(새 학번·새 반으로 적은 값은 선생님이 정한 값으로 봄)
+ */
+function isOldClassText(v: string, now: string, nowId: string | undefined, prevId: string | undefined, s: Pick<INyStudent, 'id' | 'grade' | 'cls' | 'num'>): boolean {
+  const next = newClassForm(v, prevId, s);
+  return next !== v.replace(/\s/g, '') && next === newClassForm(now, nowId, s);
+}
 
 const PREV_ID = ['지난학번', '이전학번', '작년학번', '전학번', '구학번', '지난해학번'].map(normKey);
 // 'MS 계정'으로 이름을 바꾼 머리글(지난 MS 계정 등)과 예전 이름을 모두 읽는다
@@ -281,21 +295,26 @@ export function newMailProblem(upn: string, domain: string): string {
   return '';
 }
 /** 명단 이름이 없는 양식(1.94: '이름' 칸 없이 성·이름(성 빼고)·표시 이름만)에서 학생 이름 만들기.
- *  성·이름이 한글이면 성+이름, 아니면 표시 이름에서 학번·[…]·(…)를 뺀 한글, 그래도 없으면 이름(성 빼고) */
+ *  성·이름이 한글이면 성+이름, 아니면 표시 이름에서 학번·[…]·(…)를 뺀 한글, 그래도 없으면 이름(성 빼고)·성, 모두 비면 표시 이름의 영문 이름 */
 export function rosterNameOf(surname: string, given: string, display: string): string {
   const sn = String(surname || '').replace(/\s/g, '');
   const gn = String(given || '').replace(/\s/g, '');
   // 표시 이름이 있으면 그 이름이 먼저(계정과 맞춰 볼 때 표시 이름을 보므로, '김카상2' 같은 구분 숫자도 그대로)
-  const dn = String(display || '')
+  const dt = String(display || '')
     .replace(/\[.*?\]|\(.*?\)|（.*?）/g, ' ')
     .replace(/(?:\d{2}_)?\d{5}/g, ' ')
     .replace(/\d+\s*(학년|반|번)/g, ' ')
-    .replace(/\s+/g, '');
+    .replace(/\s+/g, ' ')
+    .trim();
+  const dn = dt.replace(/\s/g, '');
   // 표시 이름 괄호 속 학적 표시(전출·휴학 등)는 남겨 명단 읽기에서 알아보게
   const st = /[(（]\s*(전출|전학|자퇴|휴학|퇴학|유예|면제|제적)\s*[)）]/.exec(String(display || ''));
   if (/[가-힣]/.test(dn)) return st ? `${dn}(${st[1]})` : dn;
   if (/^[가-힣]{1,2}$/.test(sn) && /^[가-힣]{1,4}$/.test(gn)) return gn.indexOf(sn) === 0 && gn.length >= 3 ? gn : sn + gn;
-  return gn || sn + gn;
+  if (gn || sn) return gn || sn;
+  // 성·이름이 모두 비면 표시 이름에 적힌 영문 등의 이름(외국 이름 학생). 학번만 적은 표시 이름은 이름이 아니다
+  if (!/[A-Za-z\u00c0-\u024f\u0400-\u04ff\u3040-\u30ff\u3400-\u9fff]/.test(dt)) return '';
+  return st ? `${dt}(${st[1]})` : dt;
 }
 export const prevMailOf = (s: INyStudent): string => {
   const v = lower(rawOf(s, PREV_MAIL));
@@ -581,6 +600,8 @@ export interface ISaPlan {
   grades: number[];
   /** 라이선스 바꾸기(재학생) */
   licenses: ISaLicOp[];
+  /** 앱이 새 계정을 만들다 끊기거나 실패해 라이선스가 하나도 없는 학생(고른 라이선스가 있으면 licenses에도 들어감) */
+  licLate?: { id: string; name: string }[];
   /** 계정 정보 바꾸기(이미 있는 계정) */
   profiles?: ISaProfileOp[];
   /** 관리자(매니저) 바꾸기 */
@@ -621,6 +642,10 @@ export interface ISaPlanInput {
   extraGroups?: ISaGroup[];
   /** '라이선스' 칸 이름을 찾을 구독 목록 */
   skus?: Pick<ISaSku, 'skuId' | 'skuPartNumber'>[];
+  /** 화면에서 고른 새 계정 라이선스(구독 id). unlicensed 학생에게도 넣는다 */
+  newSku?: string;
+  /** 앱이 만들었지만 라이선스를 넣지 못했을 수 있는 계정 주소(소문자, 기록에서 읽음: studentAccountsApply.unlicensedUpns) */
+  unlicensed?: string[];
   /** '관리자(매니저)' 칸 메일을 찾을 학교 계정 전체(없으면 관리자 칸은 바꾸지 않음) */
   people?: ISaPerson[];
   /**
@@ -715,6 +740,9 @@ export function buildPlan(input: ISaPlanInput): ISaPlan {
     const base = mk(s);
     const man = manual[s.id];
     if (man === 'skip') return { ...base, action: 'unmatched', why: '하지 않음으로 고름' };
+    // 고른 대로 이미 만들어졌으면(바꾼 뒤 다시 그린 미리 보기) 그 계정(R3C-1)
+    const made = man === 'new' ? byUpn[base.toUpn] : undefined;
+    if (made && sameName(made, s.name, s.id)) return found(base, made, '새로 만든 계정');
     if (man === 'new') return { ...base, action: 'create', how: '새로 만들기로 고름' };
     if (man && byIdKey[man]) return found(base, byIdKey[man], '직접 고름');
     if (excluded[s.row]) return { ...base, action: 'unmatched', why: '명단에 전출·자퇴·휴학 등으로 적혀 있어 하지 않습니다(계속하려면 직접 고르세요).' };
@@ -930,6 +958,13 @@ export function buildPlan(input: ISaPlanInput): ISaPlan {
       });
       // 주소 바꾸는 학생: 표시 이름 칸이 옛 표시 이름 그대로면(현황 목록 복사) 새 학번 표시 이름으로
       if (st.action === 'rename' && prof.displayName !== undefined && prof.displayName === String(st.fromDisplay || '').replace(/\s+/g, ' ').trim()) delete prof.displayName;
+      // 이미 바꾼 학생(한 명 먼저·일부 실패 뒤 다시): 받은 양식의 옛 학번·옛 반이 든 표시 이름·성·부서로 되돌리지 않는다
+      if (curProf) {
+        const prevId = idOfUpn(prevMailOf(src)) || prevIdOf(src) || undefined;
+        (['displayName', 'surname', 'department'] as SaProfileField[]).forEach((f) => {
+          if (prof[f] && prof[f] !== curProf[f] && isOldClassText(String(prof[f]), curProf[f], idOfUpn(st.fromUpn || ''), prevId, src)) delete prof[f];
+        });
+      }
       // 명단 이름이 한글이면 표시 이름에도 그 이름이 그대로 있어야 함(학번만·영문만 적은 값도 막음)
       if (prof.displayName && (/[가-힣]/.test(st.name) || /[가-힣]/.test(dispName(prof.displayName))) && dispName(prof.displayName) !== nameKey(st.name)) {
         columnIssues.push({
@@ -1076,6 +1111,16 @@ export function buildPlan(input: ISaPlanInput): ISaPlan {
         } else st.licWant = r.ids;
       }
     }
+  });
+
+  // ---- 새 계정을 만들다 끊기거나 라이선스만 실패한 학생: 다시 하면 '그대로'가 되어 라이선스 없이 남으므로 이어서 넣는다
+  const licLate: { id: string; name: string }[] = [];
+  students.forEach((st, i) => {
+    if (st.action !== 'keep' || st.licWant || (input.unlicensed || []).indexOf(st.toUpn) < 0 || licColOf(list[i])) return;
+    const d = byIdKey[st.userId as string];
+    if (!d || !d.assignedLicenses || d.assignedLicenses.length) return;
+    licLate.push({ id: st.id, name: st.name });
+    if (input.newSku) st.licWant = [input.newSku];
   });
 
   // ---- 라이선스(재학생): 적은 것만 남기고 나머지는 회수
@@ -1258,7 +1303,7 @@ export function buildPlan(input: ISaPlanInput): ISaPlan {
       managers.push({ id: s.id, name: s.name, userId: d.id, upn: s.toUpn, before, beforeId: d.manager ? d.manager.id : undefined, after, afterId: s.managerId, afterName: s.managerName });
     });
 
-  return { year, domain, students, groups, groupIssues, leaving, grades, licenses, profiles, managers, columnIssues };
+  return { year, domain, students, groups, groupIssues, leaving, grades, licenses, licLate, profiles, managers, columnIssues };
 }
 
 /** 주소 바꾸기 순서: 새 주소를 지금 쓰는 계정이 먼저 비켜야 한다. 돌아 물리면 cycle */
@@ -1341,6 +1386,12 @@ export function planCounts(p: ISaPlan): ISaCounts {
     transfer: p.students.filter((s) => s.transfer && s.action === 'create').length,
     byNameHeld: p.students.filter((s) => s.byName && s.action === 'unmatched').length
   };
+}
+
+/** 미리 보기 알림: 앱이 만들었지만 라이선스가 없는 학생(picked: 새 계정 라이선스를 골랐는지) */
+export function licLateText(list: { id: string; name: string }[], picked: boolean): string {
+  const who = `새 계정을 만들 때 라이선스를 넣지 못한 학생 ${list.length}명(${allNames(list.map((x) => `${x.id} ${x.name}`), '명', 10)})`;
+  return picked ? `${who}에게 고른 라이선스를 이번에 함께 넣습니다.` : `${who}은 라이선스가 없습니다. 아래 '새 계정 라이선스'를 고르면 이번에 함께 넣습니다.`;
 }
 
 /**

@@ -1,4 +1,4 @@
-import { Graph, IDriveItem, isStatus } from './graph';
+import { Graph, IDriveItem, getAllPages, isStatus } from './graph';
 import { IStudent, toStudentId } from './classify';
 import { ISurveyParse, timeValue } from './survey';
 import { IWorkResult, eduPages } from './teamsWork';
@@ -103,8 +103,8 @@ export async function listAnswerBooks(graph: G, teamId: string, title: string): 
   let bad = 0;
   const lists = await Promise.all(
     spots.map((s) =>
-      graph
-        .call<{ value?: Raw[] }>('GET', s.path)
+      // 맨 위 폴더에 파일이 많아도 끝까지 본다(방금 만든 엑셀이 뒤쪽에 있을 수 있음)
+      (s.path.indexOf('/children?') > 0 ? getAllPages<Raw>(graph, s.path) : graph.call<{ value?: Raw[] }>('GET', s.path))
         .then((r) => (r.value || []).map((x) => ({ x, place: s.place })))
         .catch((e) => {
           // 원드라이브를 아직 만들지 않은 계정·파일이 없는 팀은 없는 것으로 본다

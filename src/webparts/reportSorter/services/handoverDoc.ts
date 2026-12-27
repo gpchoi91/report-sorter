@@ -38,6 +38,9 @@ import { SAVED_DIR, SAVED_NAME, USER_VERSIONS_BUTTON } from './savedMsgs';
 import { CENTER_FOLDER } from './centerFolder';
 import { HELPER_AGENT_HANDOVER_NOTE } from './helperAgent';
 import { GRANT_FILE } from './classFileLock';
+import { PW_AU_NAME, PW_GRANT_FILE } from './pwGrant';
+import { PW_RUNBOOK_NAME } from './pwGrantRunbook';
+import { PW_DAILY, PW_SCHED } from './pwGrantStore';
 
 export interface IHandoverRole {
   /** 설정 키(표 줄 열쇠) */
@@ -107,6 +110,18 @@ export function handoverFacts(o: IHandoverFactsInput): { label: string; value: s
     { label: '앱 설정 폴더', value: o.settingsUrl || '⚙️ 관리 › 파일·연결에서 확인' },
     { label: '보고서 저장 위치', value: `SharePoint 문서 › ${o.rootFolder} › {학년도} › {학년반(담임)} › {활동명} (학년도 폴더는 3월에 저절로 바뀜)` },
     { label: '봉사활동 저장 위치', value: 'SharePoint 문서 › 19. 봉사활동 › {학년도} › 00. 확인서 원본(활동별 확인서), {학년반(담임)}(반 봉사활동 기록 엑셀, 앱이 다시 만드는 파일이라 손으로 고치지 않음). 활동 내용과 나이스에 넣음 표시는 앱 설정 폴더 › 봉사활동 › {학년도}. 확인서 읽기 도구(PDF.js·Tesseract·rhwp)는 웹 앱 안에 함께 들어 있어 바깥 주소로 내용을 보내지 않음' },
+    {
+      label: '출결 기록 저장 위치',
+      value: '앱 설정 폴더 › 우리 반 › {학년도}학년도 › 학생 정보 › ‘학생 상세 {학년}-{반}.xlsx’의 ‘출결’ 시트(그 반 담임과 관리자만). 반 파일이 없으면 기록이 남지 않음. 새 학년도 명단으로 바꾸면 지난 기록은 화면에 나오지 않고 파일은 관리자만 열 수 있음'
+    },
+    {
+      label: '학생 비밀번호 변경 권한',
+      value: `⚙️ 관리 › 학생 비밀번호 권한에서 선생님께 잠시 주는 권한. 목록은 앱 설정 폴더의 ‘${PW_GRANT_FILE}’이고, 마지막으로 고친 분이 관리자일 때만 믿으니 손으로 고치지 않음. Azure 실행기의 실행 프로그램 ‘${PW_RUNBOOK_NAME}’과 ‘${PW_SCHED}’로 시작하는 예약(날마다 도는 ‘${PW_DAILY}’ 포함), Entra 관리 단위 ‘${PW_AU_NAME}…’가 권한을 주고 끝 시각에 거두므로 지우지 않음`
+    },
+    {
+      label: '시간표 짜기 초안',
+      value: `짜는 관리자 본인 OneDrive의 ‘${SAVED_DIR}/시간표 짜기.json’에만 있음. 계정이 지워지면 함께 없어지니, 떠나기 전에 시간표 짜기 › 고치고 받기에서 엑셀로 받아 새 관리자에게 넘김`
+    },
     {
       label: '학교 자료 폴더',
       value: `SharePoint 문서 › ${o.dataFolder}: 학생 통합 자료·선생님 통합 자료(운영). 테스트 주소는 같은 이름 뒤에 (테스트)가 붙은 폴더의 복사본. 지도별 당번표 세 파일은 ${o.appRootFolder} 바로 아래 지금 자리 그대로. 예전 명단·시간표 파일은 그 자리에 그대로 두고 앱과 연결하지 않음(읽지도 쓰지도 않음). 그래서 통합 자료가 깨지면 모든 선생님 앱이 멈춥니다`

@@ -15,6 +15,9 @@ import {
   TextField
 } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
+import { useStay } from './useStay';
+import { useLeaveGuard } from './useLeaveGuard';
+import { follow, followKeys, same, useFollow } from './follow';
 import { reorder, useDragSort } from './DragSort';
 import {
   DEFAULT_CONFIG,
@@ -41,19 +44,20 @@ import {
   TILE_WHO_MAX,
   clampText,
   noEmailPeople,
-  unresolvedAdmins, effectiveAdmins, m365Managers, roleStatus } from '../services/config';
+  unresolvedAdmins, effectiveAdmins, isAdmin, m365Managers, roleStatus, settingsUnavailable } from '../services/config';
 import { RolesPanel } from './AdminRoles';
 import { LegacyFileBar } from './LegacyFileBar';
 import { Graph, friendlyError } from '../services/graph';
 import { isTestEnv } from '../services/env';
 import { shortName } from '../services/classify';
-import { loadWorkbook, sheetToRows } from '../services/excelSplit';
+import { isHiddenSheet, loadWorkbook, sheetToRows } from '../services/excelSplit';
 import { parseHomerooms, parseStudents } from '../services/roster';
 import { parseSchedule } from '../services/schedule';
 import { buildTimetable } from '../services/timetable';
 import { EnrollmentStore } from '../services/enrollment';
 import { loadTeacherList, teacherSource } from '../services/teachers';
-import { IAuditEntry, audit, monthKey, readAuditMonth } from '../services/audit';
+import { IAuditEntry, audit, auditMonths, purgeOldAudit, readAuditMonth } from '../services/audit';
+import { Pager, pageCount, pageRows } from './Pager';
 import { userFileName } from '../services/store';
 import { UserVersionsClean } from './UserVersionsClean';
 import { APP_VERSION } from '../services/version';
@@ -229,12 +233,13 @@ function OldRunnerBar(props: IProps & { go: () => void; tab: string }): React.Re
 export function AdminView(props: IProps): React.ReactElement {
   const firstTab = useFirstTab('admin') as Tab;
   const [tab, setTab] = React.useState<Tab>(firstTab);
+  const [stay, stayEl] = useStay();
   /** 체크리스트 '바로 가기'로 열 새 학년도·학생 자료 갈래(탭을 직접 누르면 처음 갈래) */
   const [nyPart, setNyPart] = React.useState<string | undefined>();
   // 이메일 없이 이름만 적힌 관리자 항목은 동명이인 권한 상승을 막으려고 적용하지 않는다
   const bareAdmins = unresolvedAdmins(props.config, props.data);
   // 실행기 담임 권한 맞추기가 켜져 있으면 명단이 바뀐 것을 목표 파일에 반영
-  useAuWantAutoSync(props.graph, props.data);
+  useAuWantAutoSync(props.graph, props.data, props.config);
   // 새 학년도 바꾸기가 생년월일·전화를 반별 학생 상세 파일로 저장하게 우리 반 쓰기 함수를 등록
   React.useEffect(() => {
     setDetailWriter(makeDetailWriter(props.graph, props.data.settingsLoc));
@@ -252,7 +257,8 @@ export function AdminView(props: IProps): React.ReactElement {
         </MessageBar>
       )}
       {/* 실행기 탭에는 같은 글의 막대가 따로 있어 맨 위 막대는 숨긴다 */}
-      {tab !== 'runnerTasks' && <OldRunnerBar {...props} tab={tab} go={() => setTab('runnerTasks')} />}
+      {tab !== 'runnerTasks' && <OldRunnerBar {...props} tab={tab} go={() => stay(() => setTab('runnerTasks'))} />}
+      {stayEl}
       <LegacyFileBar graph={props.graph} data={props.data} config={props.config} />
       <FeaturePivot
         feature="admin"
@@ -288,11 +294,13 @@ export function AdminView(props: IProps): React.ReactElement {
             parts={NEW_YEAR_PARTS}
             canOpen={props.canOpen}
             onOpenFeature={props.onOpenFeature}
-            onGo={(t, part) => {
-              setNyPart(t === 'newYear' ? part : undefined);
-              setTab((t === 'mailRunner' ? 'runnerTasks' : t) as Tab);
-              if (typeof window !== 'undefined' && window.scrollTo) window.scrollTo(0, 0);
-            }}
+            onGo={(t, part) =>
+              stay(() => {
+                setNyPart(t === 'newYear' ? part : undefined);
+                setTab((t === 'mailRunner' ? 'runnerTasks' : t) as Tab);
+                if (typeof window !== 'undefined' && window.scrollTo) window.scrollTo(0, 0);
+              })
+            }
           />
         )}
         {tab === 'newYear' && <NewYearArea {...props} initialPart={nyPart} />}
@@ -307,17 +315,21 @@ export function AdminView(props: IProps): React.ReactElement {
   );
 }
 
-function useSaver(props: IProps): [(next: IAppSettings, key: string, what: string) => Promise<void>, { busy: boolean; msg?: { ok: boolean; text: string } }] {
+/** 설정 저장. save는 저장된 설정을 돌려준다(실패하면 undefined: 적던 칸을 비우거나 됐다고 알리지 않게) */
+function useSaver(props: IProps): [(next: IAppSettings, key: string, what: string) => Promise<IAppSettings | undefined>, { busy: boolean; msg?: { ok: boolean; text: string } }] {
   const [state, setState] = React.useState<{ busy: boolean; msg?: { ok: boolean; text: string } }>({ busy: false });
-  const save = async (next: IAppSettings, key: string, what: string): Promise<void> => {
+  useLeaveGuard(state.busy);
+  const save = async (next: IAppSettings, key: string, what: string): Promise<IAppSettings | undefined> => {
     setState({ busy: true });
     try {
       const saved = await saveSettingsAs(props.graph, props.data, next, key, shortName(props.data.me.displayName));
       props.onSettings(saved);
       audit('admin', `${what} 바꿈`);
       setState({ busy: false, msg: { ok: true, text: `${what}을(를) 저장했습니다. 선생님들이 앱을 새로 열면 적용됩니다.` } });
+      return saved;
     } catch (e) {
       setState({ busy: false, msg: { ok: false, text: `저장하지 못했습니다. ${friendlyError(e)}` } });
+      return undefined;
     }
   };
   return [save, state];
@@ -444,9 +456,10 @@ function FeaturesTab(props: IProps): React.ReactElement {
   const subs = props.subFeatures || [];
   // 켜기·끄기를 정하는 기능 = 타일 기능 + 다른 기능 안 탭
   const allKeys = props.features.map((f) => f.key).concat(subs.map((f) => f.stateKey || f.key));
+  const draftOf = (s: IAppSettings, k: string): IFeatureState => fromChoice(featureState(s, k), choiceOf(featureState(s, k)));
   const [draft, setDraft] = React.useState<{ [k: string]: IFeatureState }>(() => {
     const d: { [k: string]: IFeatureState } = {};
-    allKeys.forEach((k) => (d[k] = fromChoice(featureState(data.settings, k), choiceOf(featureState(data.settings, k)))));
+    allKeys.forEach((k) => (d[k] = draftOf(data.settings, k)));
     return d;
   });
   const [save, st] = useSaver(props);
@@ -454,12 +467,39 @@ function FeaturesTab(props: IProps): React.ReactElement {
   const byKey = (k: string): IFeatureInfo => props.features.find((f) => f.key === k)!;
   const rows = order.filter((k) => props.features.some((f) => f.key === k)).map(byKey);
   const defName = (k: string): string => (props.nameDefaults && props.nameDefaults[k]) || byKey(k).title;
-  const savedNames = (data.settings.texts && data.settings.texts.names) || {};
+  const namesOf = (s: IAppSettings): { [k: string]: string } => (s.texts && s.texts.names) || {};
+  const savedNames = namesOf(data.settings);
   const [names, setNames] = React.useState<{ [k: string]: string }>(() => {
     const d: { [k: string]: string } = {};
     props.features.forEach((f) => (d[f.key] = savedNames[f.key] || defName(f.key)));
     return d;
   });
+  // 저장하면 다른 관리자가 그사이 바꾼 것까지 합친 설정이 온다: 내가 손대지 않은 칸은 그 값으로 맞춘다
+  // (옛 값으로 두면 다음 저장 때 내가 바꾼 것으로 보여 되돌린다)
+  const seen = React.useRef({ settings: data.settings, order: props.features.map((f) => f.key) });
+  React.useEffect(() => {
+    const old = seen.current;
+    const now = { settings: data.settings, order: props.features.map((f) => f.key) };
+    seen.current = now;
+    if (old.settings !== now.settings) {
+      setDraft((d) => {
+        const n = { ...d };
+        allKeys.forEach((k) => {
+          const a = draftOf(old.settings, k);
+          if (choiceOf(a) === choiceOf(d[k]) && (a.note || '') === (d[k].note || '')) n[k] = draftOf(now.settings, k);
+        });
+        return n;
+      });
+      setNames((d) => {
+        const n = { ...d };
+        props.features.forEach((f) => {
+          if (d[f.key] === (namesOf(old.settings)[f.key] || defName(f.key))) n[f.key] = namesOf(now.settings)[f.key] || defName(f.key);
+        });
+        return n;
+      });
+    }
+    if (old.order.join() !== now.order.join()) setOrder((o) => (o.join() === old.order.join() ? now.order : o));
+  }, [data.settings, props.features]);
   /** 저장할 이름: 비었거나 기본과 같으면 뺀다 */
   const cleanNames = (): { [k: string]: string } => {
     const out: { [k: string]: string } = {};
@@ -486,6 +526,16 @@ function FeaturesTab(props: IProps): React.ReactElement {
       const b = draft[k];
       return a.mode !== b.mode || choiceOf(a) !== choiceOf(b) || (a.note || '') !== (b.note || '');
     });
+  // 저장할 이름은 빈칸을 다듬어 적으므로 다듬은 값끼리 견준다(예전에 저장한 이름만으로는 묻지 않게)
+  const shownName = (k: string, v: string | undefined): string => clampText((v || '').trim(), TILE_NAME_MAX) || defName(k);
+  const typed =
+    orderDirty ||
+    props.features.some((f) => shownName(f.key, names[f.key]) !== shownName(f.key, savedNames[f.key])) ||
+    allKeys.some((k) => {
+      const a = draftOf(data.settings, k);
+      return choiceOf(a) !== choiceOf(draft[k]) || (a.note || '') !== (draft[k].note || '');
+    });
+  useLeaveGuard(typed && 'dirty');
   return (
     <div>
       <p className={styles.muted} style={{ marginTop: 0 }}>
@@ -700,13 +750,12 @@ const WHO_OPTIONS: { key: GuideWho; text: string }[] = [
 /** 담당자가 있어 '관리자·담당자만' 줄이 뜻이 있는 기능 */
 const MANAGED_GUIDES = ['classChange', 'enrollment', 'duty', 'training', 'm365'];
 type Viewer = 'teacher' | 'manager' | 'admin';
-const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
 
 function TextsTab(props: IProps): React.ReactElement {
   const { data } = props;
   const defaults = props.tileDefaults || {};
   const texts = data.settings.texts;
-  const init = React.useMemo(() => {
+  const initOf = (texts: ITexts | undefined): { tiles: { [k: string]: ITileText }; guides: { [id: string]: IGuideDraft }; tabs: { [f: string]: { key: string; name: string }[] }; intros: { [f: string]: string } } => {
     const tiles: { [k: string]: ITileText } = {};
     props.features.forEach((f) => {
       const d = defaults[f.key];
@@ -722,13 +771,19 @@ function TextsTab(props: IProps): React.ReactElement {
     // 다른 기능 안 탭의 소개 글은 화면에 안 나오지만 저장된 값은 지우지 않게 함께 둔다
     props.features.concat((props.subFeatures || []) as IFeatureInfo[]).forEach((f) => (intros[f.key] = featureIntro(f.key, texts)));
     return { tiles, guides, tabs, intros };
-  }, [texts]);
+  };
+  const init = React.useMemo(() => initOf(texts), [texts]);
   const [tiles, setTiles] = React.useState(init.tiles);
   const [guides, setGuides] = React.useState(init.guides);
   const [intros, setIntros] = React.useState(init.intros);
   const [sel, setSel] = React.useState('home');
   const [viewer, setViewer] = React.useState<Viewer>('teacher');
   const [save, st] = useSaver(props);
+  useFollow(init, (was, now) => {
+    setTiles((d) => followKeys(d, was.tiles, now.tiles));
+    setGuides((d) => followKeys(d, was.guides, now.guides));
+    setIntros((d) => followKeys(d, was.intros, now.intros));
+  });
 
   const subSections = (props.subFeatures || []).map((f) => ({ key: f.key, icon: f.icon, title: `${f.title}(${f.parent} 안)` }));
   const sections = [{ key: 'home', icon: '🏠', title: '처음 화면 안내' }, ...props.features, ...subSections, { key: 'admin', icon: '⚙️', title: '관리' }].filter(
@@ -738,11 +793,16 @@ function TextsTab(props: IProps): React.ReactElement {
   // 탭 이름·순서는 '탭 순서·이름' 탭에서 고친다. 여기서는 저장된 것을 그대로 둔다
   const names = texts && texts.names;
   const built = buildTexts(tiles, defaults, guides, { tabs: init.tabs, intros, names });
-  const dirty = !same(built || {}, buildTexts(init.tiles, defaults, init.guides, { tabs: init.tabs, intros: init.intros, names }) || {});
-  const unsaved = (key: string): boolean =>
-    !same(tiles[key], init.tiles[key]) ||
-    (intros[key] || '') !== (init.intros[key] || '') ||
-    guidesOf(key).some((g) => !same(guides[g.id], init.guides[g.id]));
+  const savedTexts = buildTexts(init.tiles, defaults, init.guides, { tabs: init.tabs, intros: init.intros, names });
+  const dirty = !same(built || {}, savedTexts || {});
+  useLeaveGuard(dirty && 'dirty');
+  // 저장 단추와 같이 다듬은 값끼리 견준다(끝의 줄바꿈·빈 줄은 저장하지 않으므로 '저장 전'이 아님, R4H-4)
+  const partOf = (t: ITexts | undefined, key: string): unknown[] => [
+    t && t.tiles && t.tiles[key],
+    t && t.intros && t.intros[key],
+    guidesOf(key).map((g) => t && t.guides && t.guides[g.id])
+  ];
+  const unsaved = (key: string): boolean => !same(partOf(built, key), partOf(savedTexts, key));
   const customized = (key: string): boolean =>
     !!built &&
     (!!(built.tiles && built.tiles[key]) ||
@@ -785,7 +845,18 @@ function TextsTab(props: IProps): React.ReactElement {
             <PrimaryButton
               text={st.busy ? '저장 중...' : '설명 저장'}
               disabled={!dirty || st.busy}
-              onClick={() => save({ ...data.settings, texts: built }, 'texts', '설명').catch(() => undefined)}
+              onClick={() =>
+                save({ ...data.settings, texts: built }, 'texts', '설명')
+                  .then((s) => {
+                    if (!s) return;
+                    // 저장된(다듬은) 글로 칸을 맞춘다. 저장하는 동안 더 적은 칸은 그대로(R4H-4)
+                    const now = initOf(s.texts);
+                    setTiles((d) => followKeys(d, tiles, now.tiles));
+                    setGuides((d) => followKeys(d, guides, now.guides));
+                    setIntros((d) => followKeys(d, intros, now.intros));
+                  })
+                  .catch(() => undefined)
+              }
             />
           </div>
           <div style={{ marginTop: 6 }}>
@@ -912,13 +983,15 @@ function TextsTab(props: IProps): React.ReactElement {
 function TabOrderTab(props: IProps): React.ReactElement {
   const { data } = props;
   const texts = data.settings.texts;
-  const init = React.useMemo(() => {
+  const initOf = (texts: ITexts | undefined): { [f: string]: { key: string; name: string }[] } => {
     const tabs: { [f: string]: { key: string; name: string }[] } = {};
     Object.keys(FEATURE_TABS).forEach((f) => (tabs[f] = featureTabs(f, texts)));
     return tabs;
-  }, [texts]);
+  };
+  const init = React.useMemo(() => initOf(texts), [texts]);
   const [tabs, setTabs] = React.useState(init);
   const [save, st] = useSaver(props);
+  useFollow(init, (was, now) => setTabs((d) => followKeys(d, was, now)));
   const subSections = (props.subFeatures || []).map((f) => ({ key: f.key, icon: f.icon, title: `${f.title}(${f.parent} 안)` }));
   const sections = [...props.features, ...subSections, { key: 'admin', icon: '⚙️', title: '관리' }].filter((f) => tabDefs(f.key).length > 1);
   const [sel, setSel] = React.useState(sections.length ? sections[0].key : '');
@@ -933,7 +1006,9 @@ function TabOrderTab(props: IProps): React.ReactElement {
   if (Object.keys(builtTabs).length) next.tabs = builtTabs;
   else delete next.tabs;
   const dirty = !same(builtTabs, (texts && texts.tabs) || {}) && !same(tabs, init);
-  const unsaved = (key: string): boolean => !same(tabs[key], init[key]);
+  useLeaveGuard(dirty && 'dirty');
+  // 저장 단추와 같이 다듬은 값끼리 견준다(비운 이름은 기본 이름과 같음, R4H-4)
+  const unsaved = (key: string): boolean => !same(diffTabs(key, tabs[key] || []), diffTabs(key, init[key] || []));
   const changed = (key: string): boolean => !!builtTabs[key];
 
   if (!cur) return <p className={styles.muted}>탭이 여러 개인 기능이 없습니다.</p>;
@@ -962,7 +1037,12 @@ function TabOrderTab(props: IProps): React.ReactElement {
             <PrimaryButton
               text={st.busy ? '저장 중...' : '탭 저장'}
               disabled={!dirty || st.busy}
-              onClick={() => save({ ...data.settings, texts: Object.keys(next).length ? next : undefined }, 'tabs', '탭 순서·이름').catch(() => undefined)}
+              onClick={() =>
+                save({ ...data.settings, texts: Object.keys(next).length ? next : undefined }, 'tabs', '탭 순서·이름')
+                  // 저장된 이름으로 칸을 맞춘다(비운 칸은 기본 이름). 저장하는 동안 더 고친 탭은 그대로(R4H-4)
+                  .then((s) => s && setTabs((d) => followKeys(d, tabs, initOf(s.texts))))
+                  .catch(() => undefined)
+              }
             />
           </div>
           <div style={{ marginTop: 6 }}>
@@ -994,7 +1074,7 @@ function TabsEditor(p: { feature: string; list: { key: string; name: string }[];
         🗂️ 기능 안 탭
         <span className={styles.spacer} />
         {changed && (
-          <Link onClick={() => p.onChange(defs.map((d) => ({ key: d.key, name: d.name })))} style={{ fontWeight: 400 }}>
+          <Link onClick={() => p.onChange(featureTabs(p.feature))} style={{ fontWeight: 400 }}>
             기본으로 되돌리기
           </Link>
         )}
@@ -1149,6 +1229,7 @@ function TeachersTab(props: IProps): React.ReactElement {
     <SourceEditor
       props={props}
       initial={init}
+      saved={teacherSource(config, data.settings, DEFAULT_CONFIG.teacherGroupMail)}
       intro={
         <React.Fragment>
           &apos;선생님께 채팅 보내기&apos;와 담당자 고르기에 나오는 선생님 명단입니다. 그룹 구성원을 합치고(같은 사람은 한 번), 아래에서 더하거나 뺄 수
@@ -1177,19 +1258,30 @@ function TeachersTab(props: IProps): React.ReactElement {
 function FilesTab(props: IProps): React.ReactElement {
   const { data, graph, config } = props;
   const kinds: FileKind[] = ['roster', 'schedule', 'enroll'];
-  const [urls, setUrls] = React.useState<{ [k: string]: string | undefined }>({});
+  /** undefined = 찾는 중, null = 찾지 못함 */
+  const [urls, setUrls] = React.useState<{ [k: string]: string | null | undefined }>({});
   const [draft, setDraft] = React.useState<{ [k: string]: string }>({});
   const [check, setCheck] = React.useState<{ [k: string]: { busy?: boolean; ok?: boolean; text?: string; warn?: string[] } }>({});
   const [save, st] = useSaver(props);
+  useLeaveGuard(kinds.some((k) => !!(draft[k] || '').trim()) && 'dirty');
   // 학생 통합 자료 알림(MS 계정·동아리 열 없음, 수강 학년도 빈칸)과 두 파일 중 하나만 링크인 경우는 맨 위 노란 막대로
   const topWarn = (data.rosterWarnings || []).concat(oneLinkedWarning(config, data.settings) || []);
 
   React.useEffect(() => {
+    // 링크를 바꾼 뒤 늦게 온 옛 파일 주소는 버린다
+    let live = true;
+    const found = (k: FileKind, u: string | undefined): void => {
+      if (live) setUrls((x) => ({ ...x, [k]: u || null }));
+    };
+    setUrls({});
     kinds.forEach((k) =>
       configuredFileUrl(graph, config, data, k)
-        .then((u) => setUrls((x) => ({ ...x, [k]: u })))
-        .catch(() => undefined)
+        .then((u) => found(k, u))
+        .catch(() => found(k, undefined))
     );
+    return () => {
+      live = false;
+    };
   }, [data.settings.files]);
 
   const runCheck = async (k: FileKind): Promise<void> => {
@@ -1232,7 +1324,7 @@ function FilesTab(props: IProps): React.ReactElement {
           // 선생님 통합 자료: 담당 수업, 교사·학급 시간표
           const course = rowsOf('course');
           const tt = sheetParse('schedule', configSheet(config, 'course'), () => buildTimetable(course, [['반', '번호', '성명', '개설강의실']], []));
-          const s = parseSchedule(wb.worksheets.map((w) => ({ name: w.name, rows: sheetToRows(w) })));
+          const s = parseSchedule(wb.worksheets.map((w) => ({ name: w.name, rows: sheetToRows(w), hidden: isHiddenSheet(w) })));
           if (!s.teacher && !s.cls) throw new Error(`${FILE_LABEL.schedule}에서 교사·학급 시간표 표를 찾지 못했습니다.`);
           text = `정상: 담당 수업 ${tt.courses.length}개, 교사 시간표 ${s.teacher ? s.teacher.rows.length : 0}명, 학급 시간표 ${s.cls ? s.cls.rows.length : 0}개`;
         }
@@ -1244,14 +1336,17 @@ function FilesTab(props: IProps): React.ReactElement {
   };
 
   const setLink = (k: FileKind, v: string | undefined): void => {
+    const typed = draft[k];
     const files = { ...(data.settings.files || {}) };
     if (v) files[k] = v;
     else delete files[k];
     save({ ...data.settings, files }, `files.${k}`, FILE_LABEL[k])
-      .then(() => {
+      .then((ok) => {
+        if (!ok) return;
         // 링크가 바뀌면 시간표를 새 파일에서 다시 읽게 한다(검토 7회차 H6)
         clearScheduleCache();
-        setDraft((d) => ({ ...d, [k]: '' }));
+        // 저장하는 동안 다시 적은 링크는 지우지 않는다(R4B-3)
+        setDraft((d) => (d[k] === typed ? { ...d, [k]: '' } : d));
       })
       .catch(() => undefined);
   };
@@ -1289,9 +1384,11 @@ function FilesTab(props: IProps): React.ReactElement {
                   </td>
                   <td>
                     {urls[k] ? (
-                      <ExternalFluentLink href={urls[k]}>
+                      <ExternalFluentLink href={urls[k] as string}>
                         파일 열기
                       </ExternalFluentLink>
+                    ) : urls[k] === null ? (
+                      <span className={styles.badText}>{"파일을 찾지 못함('연결 확인'을 누르면 까닭이 나옵니다)"}</span>
                     ) : (
                       <span className={styles.muted}>찾는 중…</span>
                     )}{' '}
@@ -1357,12 +1454,17 @@ function DutyFileRow(props: IProps & { kindKey: string }): React.ReactElement {
   const [draft, setDraft] = React.useState('');
   const [check, setCheck] = React.useState<{ busy?: boolean; ok?: boolean; text?: string } | undefined>();
   const [save, st] = useSaver(props);
+  useLeaveGuard(!!draft.trim() && 'dirty');
   React.useEffect(() => {
+    let live = true;
     setUrl(undefined);
     new DutyFile(graph, data.settingsLoc, dutyFileOf(kind), link)
       .findFile()
-      .then((f) => setUrl(f ? f.webUrl : null))
-      .catch(() => setUrl(null));
+      .then((f) => live && setUrl(f ? f.webUrl : null))
+      .catch(() => live && setUrl(null));
+    return () => {
+      live = false;
+    };
   }, [link]);
   const runCheck = async (): Promise<void> => {
     setCheck({ busy: true });
@@ -1383,7 +1485,7 @@ function DutyFileRow(props: IProps & { kindKey: string }): React.ReactElement {
     else delete duty[kind.key];
     files.duty = duty;
     save({ ...data.settings, files }, `files.duty.${kind.key}`, dutyFileOf(kind))
-      .then(() => setDraft(''))
+      .then((ok) => ok && setDraft((x) => (x === draft ? '' : x)))
       .catch(() => undefined);
   };
   return (
@@ -1429,6 +1531,7 @@ function NeisBox(props: IProps): React.ReactElement {
   const [key, setKey] = React.useState('');
   const [check, setCheck] = React.useState<{ busy?: boolean; ok?: boolean; text?: string } | undefined>();
   const [save, st] = useSaver(props);
+  useLeaveGuard(!!key.trim() && 'dirty');
   const has = hasNeis(cur);
   const runCheck = async (): Promise<void> => {
     setCheck({ busy: true });
@@ -1443,7 +1546,7 @@ function NeisBox(props: IProps): React.ReactElement {
     if (k) neis.key = k;
     else delete neis.key;
     save({ ...data.settings, neis }, 'neis', 'NEIS 인증키')
-      .then(() => setKey(''))
+      .then((ok) => ok && setKey((x) => (x === key ? '' : x)))
       .catch(() => undefined);
   };
   return (
@@ -1482,6 +1585,7 @@ function SchoolCalBox(props: IProps): React.ReactElement {
   const [url, setUrl] = React.useState('');
   const [check, setCheck] = React.useState<{ busy?: boolean; ok?: boolean; text?: string } | undefined>();
   const [save, st] = useSaver(props);
+  useLeaveGuard(!!url.trim() && 'dirty');
   const runCheck = async (): Promise<void> => {
     setCheck({ busy: true });
     try {
@@ -1497,7 +1601,7 @@ function SchoolCalBox(props: IProps): React.ReactElement {
     else if (file) next.schoolCal = { file };
     else delete next.schoolCal;
     save(next, 'schoolCal', '학교 학사력 주소')
-      .then(() => setUrl(''))
+      .then((ok) => ok && setUrl((x) => (x === url ? '' : x)))
       .catch(() => undefined);
   };
   const fileRef = React.useRef<HTMLInputElement>(null);
@@ -1509,7 +1613,8 @@ function SchoolCalBox(props: IProps): React.ReactElement {
       const at = new Date().toISOString();
       const stored: IStoredCal = { at, by: data.me.displayName || '', events };
       await writeJson(props.graph, data.settingsLoc, CAL_FILE, stored);
-      await save({ ...data.settings, schoolCal: { ...(data.settings.schoolCal || {}), file: at } }, 'schoolCal', '학교 학사력 파일');
+      // 저장하지 못했으면 까닭은 저장 안내 줄에 나온다
+      if (!(await save({ ...data.settings, schoolCal: { ...(data.settings.schoolCal || {}), file: at } }, 'schoolCal', '학교 학사력 파일'))) return setCheck(undefined);
       const ds = events.map((e) => e.start).sort();
       setCheck({ ok: true, text: `올렸습니다: 일정 ${events.length}개 (${ds[0]} ~ ${ds[ds.length - 1]})` });
     } catch (e) {
@@ -1523,7 +1628,7 @@ function SchoolCalBox(props: IProps): React.ReactElement {
     try {
       const events = storedEvents(await readJson<unknown>(props.graph, data.settingsLoc, CAL_FILE));
       if (!events || !events.length) throw new Error(`앱 설정 폴더에 '${CAL_FILE}'이 없거나 일정이 없습니다. 흐름을 한 번 실행했는지 확인해 주세요.`);
-      await save({ ...data.settings, schoolCal: { ...(data.settings.schoolCal || {}), file: new Date().toISOString() } }, 'schoolCal', '학교 학사력 파일');
+      if (!(await save({ ...data.settings, schoolCal: { ...(data.settings.schoolCal || {}), file: new Date().toISOString() } }, 'schoolCal', '학교 학사력 파일'))) return setCheck(undefined);
       const ds = events.map((e) => e.start).sort();
       setCheck({ ok: true, text: `흐름이 저장한 학사력을 씁니다: 일정 ${events.length}개 (${ds[0]} ~ ${ds[ds.length - 1]})` });
     } catch (e) {
@@ -1691,20 +1796,57 @@ function AutoTab(props: IProps): React.ReactElement {
 
 function LogTab(props: IProps): React.ReactElement {
   const { data, graph } = props;
-  const months: string[] = [];
-  const d = new Date();
-  for (let i = 0; i < 12; i++) months.push(monthKey(new Date(d.getFullYear(), d.getMonth() - i, 1)));
+  const months = auditMonths();
   const [month, setMonth] = React.useState(months[0]);
   const [rows, setRows] = React.useState<IAuditEntry[] | undefined>();
   const [feature, setFeature] = React.useState('all');
   const [q, setQ] = React.useState('');
+  const [page, setPage] = React.useState(1);
+  /** 방금 지운 1년 지난 달 */
+  const [gone, setGone] = React.useState<string[]>([]);
+  /** 다 읽지 못함: 폴더를 못 읽은 까닭 또는 못 읽은 선생님 파일 수(R3H-3: '기록이 없습니다'로 보이지 않게) */
+  const [fail, setFail] = React.useState<{ folder?: unknown; files?: number } | undefined>();
+  const [tries, setTries] = React.useState(0);
+  const table = React.useRef<HTMLDivElement>(null);
 
   React.useEffect(() => {
+    // 달을 바로 다시 바꾸면 늦게 온 앞 달의 기록은 버린다
+    let live = true;
     setRows(undefined);
-    readAuditMonth(graph, data.settingsLoc, month)
-      .then(setRows)
-      .catch(() => setRows([]));
-  }, [graph, month]);
+    setFail(undefined);
+    readAuditMonth(graph, data.settingsLoc, month, (f) => live && setFail(f))
+      .then((r) => live && setRows(r))
+      .catch((e) => {
+        if (!live) return;
+        setFail({ folder: e });
+        setRows([]);
+      });
+    return () => {
+      live = false;
+    };
+  }, [graph, month, tries]);
+
+  // 1년이 지난 달의 기록 지우기: 관리자가 이 화면을 열 때 뒤에서 한 번. 실패해도 화면은 그대로(다음에 열 때 다시)
+  React.useEffect(() => {
+    if (settingsUnavailable() || !isAdmin(props.config, data)) return undefined;
+    let live = true;
+    purgeOldAudit(graph, data.settingsLoc)
+      .then((m) => {
+        if (!m.length) return;
+        audit('admin', '1년 지난 사용 기록 지움', m.length, m.join(', '));
+        if (live) setGone(m);
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [graph]);
+
+  // 쪽을 넘겼는데 표 머리가 화면 위로 지나가 있으면 머리가 보이게
+  React.useEffect(() => {
+    const el = table.current;
+    if (el && el.scrollIntoView && el.getBoundingClientRect().top < 0) el.scrollIntoView({ block: 'start' });
+  }, [page]);
 
   const shown = (rows || []).filter(
     (r) => (feature === 'all' || r.feature === feature) && (!q.trim() || r.by.indexOf(q.trim()) >= 0 || (r.detail || '').indexOf(q.trim()) >= 0)
@@ -1712,57 +1854,77 @@ function LogTab(props: IProps): React.ReactElement {
   return (
     <div>
       <div className={styles.filterRow}>
-        <Dropdown label="달" selectedKey={month} options={months.map((m) => ({ key: m, text: m }))} onChange={(_, o) => o && setMonth(String(o.key))} styles={{ root: { minWidth: 110 } }} />
+        <Dropdown label="달" selectedKey={month} options={months.map((m) => ({ key: m, text: m }))} onChange={(_, o) => { if (o) { setMonth(String(o.key)); setPage(1); } }} styles={{ root: { minWidth: 110 } }} />
         <Dropdown
           label="기능"
           selectedKey={feature}
           options={[{ key: 'all', text: '전체' }].concat(Object.keys(FEATURE_NAME).map((k) => ({ key: k, text: FEATURE_NAME[k] })))}
-          onChange={(_, o) => o && setFeature(String(o.key))}
+          onChange={(_, o) => { if (o) { setFeature(String(o.key)); setPage(1); } }}
           styles={{ root: { minWidth: 130 } }}
         />
         <div style={{ alignSelf: 'flex-end', minWidth: 160 }}>
-          <SearchBox placeholder="선생님·내용 검색" value={q} onChange={(_, v) => setQ(v || '')} />
+          <SearchBox placeholder="선생님·내용 검색" value={q} onChange={(_, v) => { setQ(v || ''); setPage(1); }} />
         </div>
         <span className={styles.spacer} />
         <span className={styles.muted} style={{ alignSelf: 'flex-end' }}>
-          {rows ? `${shown.length}건` : ''}
+          {rows && !(fail && !fail.files) ? `${shown.length}건` : ''}
         </span>
       </div>
+      <p className={styles.muted}>1년이 지난 달의 기록은 관리자가 이 화면을 열 때 지워집니다(SharePoint 휴지통에서 되살릴 수 있음).</p>
+      {gone.length > 0 && (
+        <MessageBar messageBarType={MessageBarType.info} isMultiline onDismiss={() => setGone([])} dismissButtonAriaLabel="닫기" styles={{ root: { marginBottom: 8 } }}>
+          1년이 지난 사용 기록({gone.join(', ')})을 지웠습니다. SharePoint 휴지통에서 되살릴 수 있습니다.
+        </MessageBar>
+      )}
       {!rows && <Spinner label="기록을 읽는 중..." />}
-      {rows && (
-        <div className={styles.tableWrap}>
-          <table className={styles.table}>
-            <thead>
-              <tr>
-                <th>때</th>
-                <th>선생님</th>
-                <th>기능</th>
-                <th>한 일</th>
-                <th>수</th>
-                <th>내용</th>
-              </tr>
-            </thead>
-            <tbody>
-              {shown.map((r, i) => (
-                <tr key={i}>
-                  <td style={{ whiteSpace: 'nowrap' }}>{when(r.at)}</td>
-                  <td>{r.by}</td>
-                  <td>{FEATURE_NAME[r.feature] || r.feature}</td>
-                  <td>{r.action}</td>
-                  <td>{r.count !== undefined ? r.count : ''}</td>
-                  <td className={styles.muted}>{r.detail}</td>
-                </tr>
-              ))}
-              {!shown.length && (
+      {rows && fail && (
+        <MessageBar
+          messageBarType={fail.files ? MessageBarType.warning : MessageBarType.error}
+          isMultiline
+          styles={{ root: { marginBottom: 8 } }}
+          actions={<DefaultButton text="다시 시도" onClick={() => setTries((x) => x + 1)} />}
+        >
+          {fail.files ? `선생님 ${fail.files}분의 기록을 읽지 못해 아래에 빠져 있습니다.` : `기록을 읽지 못했습니다. ${friendlyError(fail.folder)}`}
+        </MessageBar>
+      )}
+      {rows && !(fail && !fail.files) && (
+        <>
+          {/* 우리 반 보고서 표와 같은 방식: 칸을 좁히지 않고 옆으로 밀어 본다 */}
+          <div ref={table} className={styles.tableWrap} tabIndex={0} role="region" aria-label="사용 기록 표(옆으로 밀어 보기)">
+            <table className={`${styles.table} ${styles.auditTable}`}>
+              <thead>
                 <tr>
-                  <td colSpan={6} className={styles.muted}>
-                    이 달의 기록이 없습니다. (기록은 1.9.0부터 남습니다)
-                  </td>
+                  <th>때</th>
+                  <th>선생님</th>
+                  <th>기능</th>
+                  <th>한 일</th>
+                  <th>수</th>
+                  <th>내용</th>
                 </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
+              </thead>
+              <tbody>
+                {pageRows(shown, page).map((r, i) => (
+                  <tr key={i}>
+                    <td>{when(r.at)}</td>
+                    <td>{r.by}</td>
+                    <td>{FEATURE_NAME[r.feature] || r.feature}</td>
+                    <td>{r.action}</td>
+                    <td>{r.count !== undefined ? r.count : ''}</td>
+                    <td className={styles.muted}>{r.detail}</td>
+                  </tr>
+                ))}
+                {!shown.length && (
+                  <tr>
+                    <td colSpan={6} className={styles.muted}>
+                      이 달의 기록이 없습니다. (기록은 1.9.0부터 남습니다)
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+          <Pager page={page} pages={pageCount(shown.length)} onPage={setPage} label="사용 기록 쪽 번호" />
+        </>
       )}
     </div>
   );
@@ -1778,13 +1940,28 @@ export const DEFAULT_SOON = {
 function HomeTab(props: IProps): React.ReactElement {
   const { data } = props;
   const n = data.settings.notice;
-  const [text, setText] = React.useState(n ? n.text : '');
-  const [tone, setTone] = React.useState<'info' | 'warning'>(n && n.tone ? n.tone : 'info');
-  const [until, setUntil] = React.useState(n && n.until ? n.until : '');
   const soon = data.settings.soon || {};
-  const [next, setNext] = React.useState(soon.next !== undefined ? soon.next : DEFAULT_SOON.next);
-  const [ask, setAsk] = React.useState(soon.ask !== undefined ? soon.ask : DEFAULT_SOON.ask);
+  const init = {
+    text: n ? n.text : '',
+    tone: (n && n.tone ? n.tone : 'info') as 'info' | 'warning',
+    until: n && n.until ? n.until : '',
+    next: soon.next !== undefined ? soon.next : DEFAULT_SOON.next,
+    ask: soon.ask !== undefined ? soon.ask : DEFAULT_SOON.ask
+  };
+  const [text, setText] = React.useState(init.text);
+  const [tone, setTone] = React.useState<'info' | 'warning'>(init.tone);
+  const [until, setUntil] = React.useState(init.until);
+  const [next, setNext] = React.useState(init.next);
+  const [ask, setAsk] = React.useState(init.ask);
   const [save, st] = useSaver(props);
+  useFollow(init, (was, now) => {
+    setText((x) => follow(x, was.text, now.text));
+    setTone((x) => follow(x, was.tone, now.tone));
+    setUntil((x) => follow(x, was.until, now.until));
+    setNext((x) => follow(x, was.next, now.next));
+    setAsk((x) => follow(x, was.ask, now.ask));
+  });
+  useLeaveGuard((text.trim() !== init.text.trim() || (!!text.trim() && (tone !== init.tone || until !== init.until)) || next !== init.next || ask !== init.ask) && 'dirty');
   return (
     <div className={styles.chatSplit}>
       <div className={styles.pickPanel}>
@@ -1897,8 +2074,11 @@ function NewYearArea(props: IProps & { initialPart?: string }): React.ReactEleme
   const [part, setPart] = React.useState<NyPart>(props.initialPart && NEW_YEAR_PARTS.indexOf(props.initialPart) >= 0 ? (props.initialPart as NyPart) : 'year');
   /** 학기 중 다시 올리기에서 '명단·수업·시간표 바꾸기'로 넘어온 학년도(1.73.0) */
   const [mid, setMid] = React.useState<number | undefined>();
+  // 바꾸거나 만드는 중에 갈래를 옮기면 화면이 사라져 결과를 볼 수 없다(R2F-3)
+  const [stay, stayEl] = useStay();
   return (
     <>
+      {stayEl}
       <div style={{ marginBottom: 10 }}>
         <Segment
           items={[
@@ -1909,8 +2089,11 @@ function NewYearArea(props: IProps & { initialPart?: string }): React.ReactEleme
           ]}
           value={part}
           onChange={(k) => {
-            setMid(undefined);
-            setPart(k as NyPart);
+            if (k === part) return;
+            stay(() => {
+              setMid(undefined);
+              setPart(k as NyPart);
+            });
           }}
         />
       </div>
@@ -1940,10 +2123,12 @@ function NewYearArea(props: IProps & { initialPart?: string }): React.ReactEleme
           graph={props.graph}
           config={props.config}
           onSettings={props.onSettings}
-          onGoSwap={(y) => {
-            setMid(y);
-            setPart('year');
-          }}
+          onGoSwap={(y) =>
+            stay(() => {
+              setMid(y);
+              setPart('year');
+            })
+          }
         />
       )}
     </>
@@ -1951,4 +2136,4 @@ function NewYearArea(props: IProps & { initialPart?: string }): React.ReactEleme
 }
 
 /** 동작 시험용: 탭을 가짜 props로 그려 본다(R12C-13. 화면에는 쓰지 않음) */
-export const AdminViewParts = { AutoTab };
+export const AdminViewParts = { AutoTab, LogTab, FeaturesTab, TextsTab, TabOrderTab, HomeTab, NeisBox, SchoolCalBox, NewYearArea };

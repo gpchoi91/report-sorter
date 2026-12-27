@@ -14,6 +14,7 @@ import { ICenterFolderDeps } from './centerFolder';
 import { classLockNote, classOfDetailFile, classViewers, lockClassFiles, syncCertFiles, siteCtx, syncItemRights } from './classFileLock';
 import { COUNSEL_HEAD, ICounsel, counselRows, parseCounsels } from './myClass';
 import { detailSaveCheck, importDetails, readDetail, saveDetail, textWorkbook } from './myClassStore';
+import { ATTEND_SHEET, readAttendRows } from './attend';
 import { ITrainState, ITraining, SELF_REVIEW_MSG, TrainingStore, reviewKey, reviewsToCheck, statusOf, trustReviews } from './training';
 import { EXPORT_HOMONYM_MSG, exportScope } from './studentExport';
 import { DEFAULT_CONFIG, IAppConfig, IAppData } from './config';
@@ -303,6 +304,28 @@ describe('R1C-8 관리자 다시 올리기도 읽지 못한 줄이 있는 반은
     expect(files[P11]).toBe(before);
     expect(results[1]).toMatchObject({ ok: true });
     expect(files['S/우리 반/2026학년도/학생 정보/학생 상세 1-2.xlsx']).toBeDefined();
+  });
+});
+
+describe('R4E-3 번호가 바뀐 확정 명단을 다시 올리면 출결 기록도 새 번호로', () => {
+  it('학번·이름이 모두 같은 줄만 고치고 나머지 칸·줄은 그대로', async () => {
+    const files: { [p: string]: ArrayBuffer } = {};
+    const row = (id: string, name: string): string[] => ['1', '1', String(Number(id.slice(3))), name];
+    const head = ['기록번호', '날짜', '끝 날', '학번', '이름', '구분', '종류'];
+    files[P11] = await textWorkbook([
+      { name: '학생', rows: [['학년', '반', '번호', '이름'], row('10104', '노가상'), row('10105', '강가상')] },
+      { name: ATTEND_SHEET, rows: [head, ['k1', '2026-03-04', '2026-03-04', '10104', '노가상', '질병', '조퇴'], ['k2', '2026-03-05', '2026-03-05', '10105', '강가상', '질병', '지각'], ['k3', '2026-03-03', '2026-03-03', '10104', '떠난이', '질병', '지각']] },
+      { name: '메모', rows: [['학번', '이름'], ['10104', '노가상']] }
+    ]);
+    const s = (num: number, name: string): { id: string; grade: number; cls: number; num: number; name: string } => ({ id: `1010${num}`, grade: 1, cls: 1, num, name });
+    const graph = fakeDrive(files);
+    // 전입생이 4번으로 들어와 한 칸씩 밀림
+    const { results } = await importDetails({ graph, loc: { driveId: 'd', path: 'S' }, year: 2026, classes: [{ grade: 1, cls: 1, list: [s(4, '새가상'), s(5, '노가상'), s(6, '강가상')] }] });
+    expect(results[0].ok).toBe(true);
+    const d = await readDetail(graph, { driveId: 'd', path: 'S' }, 2026, 1, 1);
+    const sheet = (n: string): string[][] => ((d.state === 'ok' && d.others) || []).filter((x) => x.name === n)[0].rows;
+    expect(readAttendRows(sheet(ATTEND_SHEET)).list.map((x) => `${x.key} ${x.id} ${x.name} ${x.what}`)).toEqual(['k1 10105 노가상 조퇴', 'k2 10106 강가상 지각', 'k3 10104 떠난이 지각']);
+    expect(sheet('메모')[1]).toEqual(['10104', '노가상']);
   });
 });
 

@@ -42,19 +42,30 @@ interface IProps {
 
 /** 관리 › 파일·연결 탭 아래 도움말: 통합 자료 두 파일 모양, 저장 위치, 새 학년도 할 일, 설정과 소스 */
 export function AdminFilesHelp({ data, graph, config }: IProps): React.ReactElement {
-  const [roster, setRoster] = React.useState<string | undefined>();
-  const [schedFile, setSchedFile] = React.useState<string | undefined>();
+  // undefined = 찾는 중, null = 찾지 못함
+  const [roster, setRoster] = React.useState<string | null | undefined>();
+  const [schedFile, setSchedFile] = React.useState<string | null | undefined>();
   React.useEffect(() => {
-    configuredFileUrl(graph, config, data, 'roster').then(setRoster).catch(() => undefined);
-    configuredFileUrl(graph, config, data, 'schedule').then(setSchedFile).catch(() => undefined);
+    let live = true;
+    const find = (kind: 'roster' | 'schedule', set: (u: string | null | undefined) => void): void => {
+      set(undefined);
+      configuredFileUrl(graph, config, data, kind)
+        .then((u) => live && set(u || null))
+        .catch(() => live && set(null));
+    };
+    find('roster', setRoster);
+    find('schedule', setSchedFile);
+    return () => {
+      live = false;
+    };
   }, [graph, config, data.rosterDriveId, data.settings.files]);
   const noEmail = data.homerooms.filter((h) => !h.teacherEmail);
   const folder = data.settings.files && data.settings.files.roster ? '관리에서 정한 공유 링크' : config.rosterFilePath.split('/').slice(0, -1).join(' › ');
-  const open = (url: string | undefined): React.ReactNode =>
+  const open = (url: string | null | undefined): React.ReactNode =>
     url ? (
       <ExternalFluentLink href={url}>(파일 열기)</ExternalFluentLink>
     ) : (
-      <span className={styles.muted}>(링크를 찾는 중…)</span>
+      <span className={styles.muted}>{url === null ? '(파일을 찾지 못함)' : '(링크를 찾는 중…)'}</span>
     );
   return (
     <details className={styles.admin}>

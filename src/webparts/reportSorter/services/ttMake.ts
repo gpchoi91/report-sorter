@@ -1,4 +1,4 @@
-import { DAYS, ISchedule, dayCount, parseClassName, parseClassSlot, parseTeacherSlot, slotTexts } from './schedule';
+import { DAYS, ISchedule, blockList, dayCount, parseClassName, parseClassSlot, parseTeacherSlot, slotTexts } from './schedule';
 import { findSameName, homonymBases } from './names';
 
 /**
@@ -221,6 +221,15 @@ export function precheck(d: ITtDraft): ITtProblem[] {
     if (!j.sub) out.push({ stop: true, t: j.t, text: `${j.t} 선생님: 과목 이름이 빈 수업이 있습니다.` });
     else if (!j.cls.length && !j.blk.length) out.push({ stop: false, t: j.t, text: `${j.t} 선생님: ${j.g}학년 ${j.sub} 수업은 반이나 묶음을 고르지 않아 넣지 않습니다.` });
   });
+  // 한 묶음은 모두 같은 시간이라, 한 선생님이 같은 묶음에 두 줄이면(시간을 나눠 맡은 것이 아니면) 늘 겹친다
+  const inBlk: { [k: string]: ITtJob[] } = {};
+  d.jobs.forEach((j) => j.blk.forEach((b) => (inBlk[`${j.t}|${j.g}|${b}`] = inBlk[`${j.t}|${j.g}|${b}`] || []).push(j)));
+  Object.keys(inBlk).forEach((k) => {
+    const [t, g, b] = k.split('|');
+    const seen: { [i: number]: boolean } = {};
+    const twice = inBlk[k].some((j) => ((j.parts && j.parts[b]) || Array.from({ length: j.h }, (_, i) => i)).filter((i) => seen[i] || !(seen[i] = true)).length > 0);
+    if (twice) out.push({ stop: false, t, text: `${t} 선생님: ${g}학년 ${b} 묶음에 수업이 ${inBlk[k].length}줄(${inBlk[k].map((j) => j.sub).join(', ')}) 있어 같은 시간에 겹칩니다. 다시 짜도 풀리지 않으니 한 줄로 합치거나 묶음을 바꿔 주세요.` });
+  });
   gradesOf(d).forEach((g) => {
     const need = blocksOf(d, g).reduce((a, x) => a + x.h, 0);
     const open = openSlots(d, g).length;
@@ -425,6 +434,17 @@ export function auditPlan(d: ITtDraft, plan: ITtPlan, only?: { t: string[]; cls:
       if (two < x.pair) a.rule.push(`${g}학년 ${x.b} 묶음 이어서 ${x.pair}번 가운데 ${two}번`);
     });
   });
+  // 짠 뒤에 반 수를 줄였거나 묶음을 통째로 빼서 이제 없는 반·묶음이 남은 것
+  if (!only) {
+    Object.keys(plan.cells).forEach((ck) => {
+      const [g, c] = ck.split('-').map(Number);
+      if (Object.keys(plan.cells[ck]).length && !(c <= (d.classes[g] || 0))) a.cls.push(`${clsName(g, c)}: 없는 반`);
+    });
+    Object.keys(plan.blocks).forEach((k) => {
+      const g = Number(k.charAt(0));
+      if (plan.blocks[k].length && !((d.classes[g] || 0) > 0 && blocksOf(d, g).some((x) => x.b === k.slice(1)))) a.cls.push(`${g}학년 ${k.slice(1)}: 없는 묶음`);
+    });
+  }
   (only ? [] : d.jobs).forEach((j) => {
     j.cls.forEach((c) => {
       const miss = plan.miss.filter((m) => m.job === j.id && m.c === c).reduce((x, m) => x + m.n, 0);
@@ -755,12 +775,23 @@ export const movePlan = (d: ITtDraft, plan: ITtPlan, pick: ITtPick, to: string):
 /** 체육관을 함께 쓸 만한 과목 */
 const PE = /체육|스포|운동|체탐|체능/;
 
-/** 지금 쓰는 시간표를 세어 시수·정해진 수업·묶음을 채운다. notes는 사람이 볼 것 */
-export function draftFromSchedule(s: ISchedule, keep?: Pick<ITtDraft, 'no' | 'rules'>): { draft: ITtDraft; notes: string[] } {
+/** 강의실 글자로 학년을 안다: '209'·'2학년'·'2학년 체육관' → 2. 모르면 NaN */
+const gradeOfRoom = (room: string | undefined): number => Number((/^([123])(?:\d{2}$|학년)/.exec(room || '') || [])[1]);
+/** 교사 시간표 칸이 시간이 정해진 수업(자율·동아리)인지: 이름이 같거나, 그 시간이 그 학년(학년을 모르면 모든 학년)에 정해진 시간 */
+function isFixedCell(d: ITtDraft, at: string, text: string): boolean {
+  const p = parseTeacherSlot(text);
+  const g = gradeOfRoom(p.room);
+  const l = d.fixed.filter((f) => slotKey(f.day, f.period) === at);
+  return l.some((f) => f.name === p.subject) || (g ? [g] : gradesOf(d)).every((x) => l.some((f) => f.grades.indexOf(x) >= 0));
+}
+
+/** 지금 쓰는 시간표를 세어 시수·정해진 수업·묶음을 채운다. keep은 지금 초안에서 이어 쓸 조건(jobs는 다시 채우는 것인지 볼 때만). notes는 사람이 볼 것 */
+export function draftFromSchedule(s: ISchedule, keep?: Pick<ITtDraft, 'no' | 'rules'> & Partial<Pick<ITtDraft, 'rooms' | 'lunch' | 'jobs'>>): { draft: ITtDraft; notes: string[] } {
   if (!s.cls) throw new Error('선생님 통합 자료에 학급 시간표가 없어 채울 수 없습니다.');
   const notes: string[] = [];
   const d = emptyDraft();
   d.classes = {};
+  if (keep && keep.lunch) d.lunch = keep.lunch;
   const names = s.teacher ? s.teacher.rows.map((r) => r.name) : [];
   const bases = homonymBases(names);
   const days = Math.min(5, dayCount(s.cls));
@@ -782,6 +813,8 @@ export function draftFromSchedule(s: ISchedule, keep?: Pick<ITtDraft, 'no' | 'ru
   const noT: { [k: string]: number[] } = {};
   const two: { [k: string]: string[] } = {};
   const unknown: string[] = [];
+  /** 시수로 센 칸: 선생님|칸 */
+  const counted: { [w: string]: boolean } = {};
   rows.forEach((x) => {
     x.slots.forEach((q) => {
       const at = slotKey(q.day, q.period);
@@ -806,6 +839,7 @@ export function draftFromSchedule(s: ISchedule, keep?: Pick<ITtDraft, 'no' | 'ru
         const o = (own[k] = own[k] || {});
         (o[x.c] = o[x.c] || []).push(at);
         const w = `${t}|${at}`;
+        counted[w] = true;
         (two[w] = two[w] || []).push(k);
       });
     });
@@ -869,6 +903,7 @@ export function draftFromSchedule(s: ISchedule, keep?: Pick<ITtDraft, 'no' | 'ru
   Object.keys(blk).forEach((k) => blk[k].sort(bySlot));
   const bj: { [k: string]: { [b: string]: { at: number[]; room: string } } } = {};
   let lost = 0;
+  const unsure: string[] = [];
   (s.teacher ? s.teacher.rows : []).forEach((r) =>
     r.slots.forEach((q) => {
       if (q.day >= days) return;
@@ -877,18 +912,23 @@ export function draftFromSchedule(s: ISchedule, keep?: Pick<ITtDraft, 'no' | 'ru
         const p = parseTeacherSlot(text);
         if (!p.block) return;
         const gs = Object.keys(d.classes).map(Number).filter((g) => blkAt[`${g}|${p.block}|${at}`]);
-        const byRoom = Number(((p.room || '').match(/^([123])\d{2}$/) || [])[1]);
+        const byRoom = gradeOfRoom(p.room);
         const g = gs.length === 1 ? gs[0] : gs.indexOf(byRoom) >= 0 ? byRoom : gs[0];
         if (!g) {
           lost++;
           return;
         }
+        if (gs.length > 1 && gs.indexOf(byRoom) < 0 && unsure.indexOf(`${r.name}(${g}학년 ${p.block}_${p.subject})`) < 0) unsure.push(`${r.name}(${g}학년 ${p.block}_${p.subject})`);
+        counted[`${r.name}|${at}`] = true;
         const x = (bj[`${r.name}|${g}|${p.subject}`] = bj[`${r.name}|${g}|${p.subject}`] || {});
         const y = (x[p.block] = x[p.block] || { at: [], room: p.room || '' });
         y.at.push(blk[`${g}|${p.block}`].indexOf(at));
       });
     })
   );
+  if (unsure.length) notes.push(`같은 시간에 두 학년이 같은 묶음을 해서 몇 학년 수업인지 확실하지 않습니다. 학년을 확인해 주세요: ${unsure.slice(0, 5).join(', ')}${unsure.length > 5 ? ` 외 ${unsure.length - 5}개` : ''}`);
+  const both = Object.keys(blk).filter((k) => blockList(k.split('|')[1]).length > 1);
+  if (both.length) notes.push(`${both.map((k) => k.replace('|', '학년 ')).join(', ')}처럼 두 묶음이 함께 적힌 칸은 따로 한 묶음으로 넣었습니다. 시수를 확인해 주세요. 엑셀 양식으로 올리면 두 묶음으로 나뉘니, 이 수업은 화면에서 고쳐 주세요.`);
   if (lost) notes.push(`교사 시간표의 선택과목 ${lost}칸은 학급 시간표에서 같은 묶음을 찾지 못해 뺐습니다.`);
   Object.keys(bj).forEach((k) => {
     const [t, g, sub] = k.split('|');
@@ -910,6 +950,32 @@ export function draftFromSchedule(s: ISchedule, keep?: Pick<ITtDraft, 'no' | 'ru
   if (paired) notes.push("지금 시간표에서 두 시간 이어서 하는 수업은 '이어서'로 표시했습니다. 새 학기에 따로 해도 되면 시수의 '고치기'에서 끄세요.");
   const empty = Object.keys(blk).filter((k) => !d.jobs.some((j) => j.g === Number(k.split('|')[0]) && j.blk.indexOf(k.split('|')[1]) >= 0));
   if (empty.length) notes.push(`${empty.map((k) => k.replace('|', '학년 ')).join(', ')} 묶음은 맡은 선생님을 찾지 못했습니다.`);
+  // 채운 시수를 교사 시간표와 맞춰 본다(한 칸에 두 분이 적힌 수업처럼 반 시간표만으로 못 센 것을 말없이 빠뜨리지 않게)
+  if (s.teacher) {
+    const cells: { [t: string]: { all: number; lost: number } } = {};
+    const has: { [w: string]: boolean } = {};
+    s.teacher.rows.forEach((r) => {
+      const x = (cells[r.name] = cells[r.name] || { all: 0, lost: 0 });
+      r.slots.forEach((q) => {
+        const at = slotKey(q.day, q.period);
+        const w = `${r.name}|${at}`;
+        if (q.day >= days || has[w]) return;
+        has[w] = true;
+        if (!counted[w] && slotTexts(q).every((text) => isFixedCell(d, at, text))) return;
+        x.all++;
+        if (!counted[w]) x.lost++;
+      });
+    });
+    const more: { [t: string]: number } = {};
+    Object.keys(counted).forEach((w) => {
+      const t = w.split('|')[0];
+      if (cells[t] && !has[w]) more[t] = (more[t] || 0) + 1;
+    });
+    const diff = Object.keys(cells)
+      .filter((t) => cells[t].lost || more[t])
+      .map((t) => `${t}(${[cells[t].lost ? `${cells[t].all}칸 가운데 ${cells[t].lost}칸 빠짐` : '', more[t] ? `교사 시간표에 없는 수업 ${more[t]}칸` : ''].filter((x) => !!x).join(', ')})`);
+    if (diff.length) notes.push(`교사 시간표와 채운 시수가 다른 선생님이 있습니다. 시수를 확인해 주세요: ${diff.slice(0, 8).join(', ')}${diff.length > 8 ? ` 외 ${diff.length - 8}명` : ''}`);
+  }
   // 체육: 지금 가장 많이 겹치는 반 수를 기본으로
   const pe: { [at: string]: number } = {};
   const subs: string[] = [];
@@ -921,7 +987,14 @@ export function draftFromSchedule(s: ISchedule, keep?: Pick<ITtDraft, 'no' | 'ru
       pe[slotKey(q.day, q.period)] = (pe[slotKey(q.day, q.period)] || 0) + 1;
     })
   );
-  if (subs.length) d.rooms.push({ name: '체육', subs: subs.sort(), max: Math.max(1, ...Object.keys(pe).map((k) => pe[k])) });
+  const again = !!keep && !!keep.jobs && keep.jobs.length > 0;
+  if (keep && keep.rooms) d.rooms = keep.rooms.map((r) => ({ ...r, subs: r.subs.slice() }));
+  // 적어 둔 '함께 쓰는 곳'은 그대로 둔다. 다시 채울 때는 하나도 없을 때만, 처음 채울 때는 체육 과목을 쓰는 곳이 없을 때 더한다
+  if (subs.length && !(again ? d.rooms.length : d.rooms.some((r) => r.subs.some((x) => PE.test(x))))) {
+    const max = Math.max(1, ...Object.keys(pe).map((k) => pe[k]));
+    d.rooms.push({ name: '체육', subs: subs.sort(), max });
+    if (again) notes.push(`함께 쓰는 곳에 '체육'(같은 시간에 ${max}개 반까지)을 넣었습니다. 필요 없으면 조건에서 지워 주세요.`);
+  }
   d.rules = { ...DEFAULT_RULES, ...(keep ? keep.rules : {}) };
   if (keep) {
     const ts = teachersOf(d);
@@ -932,6 +1005,27 @@ export function draftFromSchedule(s: ISchedule, keep?: Pick<ITtDraft, 'no' | 'ru
 }
 export function sortJobs(d: ITtDraft): void {
   d.jobs.sort((a, b) => a.t.localeCompare(b.t, 'ko') || a.g - b.g || Number(isBlk(a)) - Number(isBlk(b)) || a.sub.localeCompare(b.sub, 'ko'));
+}
+
+/** 교시 수를 줄이면 없어진 칸의 못 하는 시간·정해진 수업도 뺀다 */
+export function withPeriods(d: ITtDraft, q: number, n: number): ITtDraft {
+  const ok = (s: string): boolean => slotOf(s).d !== q || slotOf(s).p <= n;
+  const no: ITtDraft['no'] = {};
+  Object.keys(d.no).forEach((t) => (no[t] = d.no[t].filter(ok)));
+  return { ...d, periods: d.periods.map((x, i) => (i === q ? n : x)), no, fixed: d.fixed.filter((f) => ok(slotKey(f.day, f.period))) };
+}
+/** 반 수를 줄이면 없어진 반을 맡은 수업에서도 뺀다 */
+export function withClasses(d: ITtDraft, g: number, n: number): ITtDraft {
+  return { ...d, classes: { ...d.classes, [g]: n }, jobs: d.jobs.map((j) => (j.g === g ? { ...j, cls: j.cls.filter((c) => c <= n) } : j)) };
+}
+/** 교시 수·반 수를 줄여 함께 지워지는 것(다시 늘려도 돌아오지 않으므로 화면이 먼저 묻는다). 없으면 undefined */
+export function shrinkLoss(d: ITtDraft, next: ITtDraft): string | undefined {
+  const ts = teachersOf(d);
+  const jobs = d.jobs.filter((j, i) => j.cls.length > next.jobs[i].cls.length).length;
+  const no = ts.filter((t) => (d.no[t] || []).length > (next.no[t] || []).length).length;
+  const fixed = d.fixed.filter((f) => next.fixed.indexOf(f) < 0).map((f) => `'${f.name}'`);
+  const l = [jobs ? `그 반에 적은 수업 ${jobs}개` : '', no ? `선생님 ${no}명의 못 하는 시간` : '', fixed.length ? `정해진 수업 ${fixed.join(', ')}` : ''].filter((x) => !!x);
+  return l.length ? l.join(', ') : undefined;
 }
 
 /** 저장한 파일이 이 모양인지(손으로 고쳤거나 끊긴 파일이면 undefined) */

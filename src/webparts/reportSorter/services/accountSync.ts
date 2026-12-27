@@ -674,7 +674,7 @@ export function buildAcctPlan(parsed: IAcctParsed, users: IAcctUser[], opts: IAc
   const missing = staffAccounts(users)
     .filter((u) => !seenIds[u.id] && !listed[(u.mail || '').toLowerCase()] && !listed[u.userPrincipalName.toLowerCase()])
     .map((u) => ({ name: u.displayName, mail: (u.mail || u.userPrincipalName).toLowerCase() }));
-  if (managerUnknown) issues.push({ level: 'warn', text: `지금 관리자(매니저)를 읽지 못해 ${managerUnknown}명의 관리자 칸은 바꾸지 않습니다(다른 칸은 바꿈). 잠시 뒤 '다시 읽기'를 누르고 다시 올리면 바뀝니다.` });
+  if (managerUnknown) issues.push({ level: 'warn', text: `지금 관리자(매니저)를 읽지 못해 ${managerUnknown}명의 관리자 칸은 바꾸지 않습니다(다른 칸은 바꿈). 잠시 뒤 이 화면을 나갔다 다시 들어와 파일을 다시 올리면 바뀝니다.` });
   const sk = Object.keys(skippedKinds).map((k) => (k === 'groups' ? '그룹' : '라이선스'));
   if (sk.length) {
     const why = opts.access ? [opts.access.groupError, opts.access.skuError].filter((x) => !!x)[0] || '' : '';

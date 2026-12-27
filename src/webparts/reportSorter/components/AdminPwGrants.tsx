@@ -2,7 +2,8 @@ import * as React from 'react';
 import { Checkbox, DefaultButton, MessageBar, MessageBarType, SearchBox, Spinner, SpinnerSize, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { Graph, friendlyError } from '../services/graph';
-import { DEFAULT_CONFIG, IAppConfig, IAppData, effectiveAdmins } from '../services/config';
+import { failName } from '../services/limits';
+import { DEFAULT_CONFIG, IAppConfig, IAppData, effectiveAdmins, featureState } from '../services/config';
 import { shortName } from '../services/classify';
 import { isTestEnv } from '../services/env';
 import { IAuditEntry, audit } from '../services/audit';
@@ -10,6 +11,8 @@ import { ITeacher, loadTeacherList, messageHtml, searchTeachers, teacherSource }
 import { isStudentUpn } from '../services/noStudentGroups';
 import { exportClasses } from '../services/studentExport';
 import { shortStamp } from '../services/dates';
+import { rosterYearFor } from '../services/clubRoster';
+import { rosterSheetYearOf } from '../services/myClass';
 import {
   GrantState,
   IPwGrant,
@@ -80,13 +83,20 @@ export function noticeChat(o: { by: string; what: string; g: Pick<IPwGrant, 'fro
   return `<p>🔑 ${o.changed ? '학생 비밀번호 변경 권한이 바뀌었습니다' : '학생 비밀번호를 바꿀 수 있는 권한을 드렸습니다'}. (${messageHtml(o.by)} 선생님)</p><p><b>${messageHtml(o.what)}</b> · ${when}</p><p>👉 ${link}에서 바꿀 수 있습니다. 그 탭은 받은 기간에만 보입니다.</p>`;
 }
 
+/** 받은 선생님이 바꾸는 화면이 '수업·분반 조회' 안에 있어, 그 기능이 닫혀 있으면 채팅을 보내지 않는다(링크를 눌러도 열 수 없음) */
+const pwTellOff = (data: IAppData): string | undefined =>
+  isTestEnv() || featureState(data.settings, 'lookup').mode === 'all'
+    ? undefined
+    : "'수업·분반 조회'가 닫혀 있어 권한을 받은 선생님이 비밀번호를 바꿀 수 없습니다. 기능 켜기·끄기에서 먼저 열어 주세요. 그때까지 선생님께 알리는 채팅은 보내지 않습니다.";
+
 /** 관리 › 학생 비밀번호 권한: 담임이 아닌 선생님께 정한 학년·반, 정한 기간만 */
 export function AdminPwGrants(props: IProps): React.ReactElement {
   const { graph, data, config } = props;
   const [file, setFile] = React.useState<IPwGrantFile | undefined>();
   const [loadErr, setLoadErr] = React.useState<string | undefined>();
   const [bad, setBad] = React.useState<string | undefined>();
-  const [checked, setChecked] = React.useState(false);
+  /** 살펴봤다고 한 목록(목록이 달라지면 다시 살펴봐야 함) */
+  const [seen, setSeen] = React.useState<string | undefined>();
   const [last, setLast] = React.useState<ILastRun | undefined>();
   const [form, setForm] = React.useState<{ edit?: IPwGrant } | undefined>();
   const [filter, setFilter] = React.useState<'all' | 'on' | 'bad' | 'wait' | 'off'>('all');
@@ -98,9 +108,15 @@ export function AdminPwGrants(props: IProps): React.ReactElement {
   const lock = React.useRef(false);
   useLeaveGuard(!!busy);
   const admins = React.useMemo(() => effectiveAdmins(config, data.settings).map((p) => String(p.email).trim().toLowerCase()), [config, data.settings]);
-  const x: IPwCtx = { graph, loc: data.settingsLoc, admins, checked, onStep: setBusy };
+  const sig = file ? JSON.stringify(file.grants) : '';
+  const checked = !!bad && seen === sig;
+  // 우리 반·봉사활동과 같은 명단 학년도(R2F-1). 달로 짐작한 것뿐이면 '명단이 바뀌었는지' 견주지 않는다
+  const ry = rosterYearFor(data);
+  const rosterYear = ry.guess ? undefined : rosterSheetYearOf(ry);
+  const x: IPwCtx = { graph, loc: data.settingsLoc, admins, checked, ...(checked ? { seen } : {}), rosterYear, onStep: setBusy };
   const all = React.useMemo(() => exportClasses(data.students, data.homerooms).map((c) => clsKey(c.grade, c.cls)), [data.students, data.homerooms]);
   const me = shortName(data.me.displayName);
+  const tellOff = pwTellOff(data);
 
   const load = React.useCallback(async (): Promise<void> => {
     setLoadErr(undefined);
@@ -145,7 +161,8 @@ export function AdminPwGrants(props: IProps): React.ReactElement {
     const wait = grantState(g, nowSec()) === 'wait';
     const ok = await ask(
       wait ? `${names(g)}의 예약을 취소합니다.\n• ${classesText(g.classes, all)} · ${periodText(g)}` : `${names(g)}의 권한을 지금 거둡니다.\n• ${classesText(g.classes, all)}\n• 바로 비밀번호를 바꿀 수 없게 됩니다.`,
-      wait ? '예약 취소' : '지금 거두기'
+      wait ? '예약 취소' : '지금 거두기',
+      { cancelText: '닫기' }
     );
     if (!ok) return;
     await act(async () => {
@@ -162,7 +179,8 @@ export function AdminPwGrants(props: IProps): React.ReactElement {
       if (r.saved) setForm(undefined);
       if (!r.saved) return r;
       audit('admin', change ? '학생 비밀번호 권한 바꿈' : g.from > nowSec() ? '학생 비밀번호 권한 예약' : '학생 비밀번호 권한 줌', g.teachers.length, `${g.id} ${what} ${periodText(g)}`);
-      if (!r.ok || !notify) return r;
+      if (!r.ok || !notify || tellOff) return r;
+      if (r.unsure) return { ...r, text: `${r.text} 권한이 갔는지 아직 몰라 선생님께 알리는 채팅은 보내지 않았습니다. 목록에 '쓰는 중'으로 나오면 직접 알려 주세요.` };
       setBusy('선생님께 알리는 중…');
       const miss: string[] = [];
       for (const t of g.teachers) {
@@ -170,8 +188,8 @@ export function AdminPwGrants(props: IProps): React.ReactElement {
           const u = await graph.findUser(t.email, undefined);
           if (!u) throw new Error('없음');
           await graph.sendOneOnOne(data.me.id, u.id, noticeChat({ by: me, what, g, now: nowSec(), changed: change, appLink: props.appLink }));
-        } catch {
-          miss.push(t.name);
+        } catch (e) {
+          miss.push(failName(t.name, e));
         }
       }
       return { ...r, text: `${r.text} ${miss.length ? `다만 ${miss.join(', ')} 선생님께는 채팅으로 알리지 못했습니다.` : 'Teams 채팅으로도 알렸습니다.'}` };
@@ -199,6 +217,11 @@ export function AdminPwGrants(props: IProps): React.ReactElement {
           테스트 주소입니다. 여기서 권한을 주거나 거둬도 실제 M365 권한은 바뀌지 않고, 채팅은 나에게만 갑니다. 선생님 화면은 받는 분에 나를 넣으면 볼 수 있습니다.
         </MessageBar>
       )}
+      {tellOff && (
+        <MessageBar messageBarType={MessageBarType.warning} isMultiline>
+          {tellOff}
+        </MessageBar>
+      )}
       {busy && <Spinner size={SpinnerSize.small} label={busy} labelPosition="right" styles={{ root: { justifyContent: 'flex-start', margin: '8px 0' } }} />}
       {msg && (
         <MessageBar messageBarType={msg.ok ? MessageBarType.success : MessageBarType.error} isMultiline onDismiss={() => setMsg(undefined)}>
@@ -219,7 +242,7 @@ export function AdminPwGrants(props: IProps): React.ReactElement {
       <div>
         {askEl}
         {bar}
-        <GrantForm {...props} key={form.edit ? form.edit.id : 'new'} edit={form.edit} all={all} busy={!!busy || (!!bad && !checked)} onSave={save} onCancel={() => setForm(undefined)} />
+        <GrantForm {...props} key={form.edit ? form.edit.id : 'new'} edit={form.edit} all={all} busy={!!busy} locked={!!bad && !checked} onSave={save} onCancel={() => setForm(undefined)} />
       </div>
     );
 
@@ -235,6 +258,8 @@ export function AdminPwGrants(props: IProps): React.ReactElement {
     .filter((r) => filter === 'all' || r.k === filter)
     .sort((a, b) => order(a.s) - order(b.s) || (order(a.s) < 2 ? a.g.until - b.g.until : (b.g.ended || b.g.until) - (a.g.ended || a.g.until)));
   const locked = !!busy || (!!bad && !checked);
+  /** 학생 명단을 못 읽었으면 거두기만 된다 */
+  const noRoster = !!data.rosterError || !data.students.length;
   return (
     <div>
       {askEl}
@@ -245,10 +270,10 @@ export function AdminPwGrants(props: IProps): React.ReactElement {
       {bad && (
         <MessageBar messageBarType={MessageBarType.severeWarning} isMultiline>
           {TAMPERED}
-          <Checkbox label="목록을 살펴봤습니다. 이대로 이어서 씁니다." checked={checked} onChange={(_, c) => setChecked(!!c)} styles={{ root: { marginTop: 6 } }} />
+          <Checkbox label="목록을 살펴봤습니다. 이대로 이어서 씁니다." checked={checked} onChange={(_, c) => setSeen(c ? sig : undefined)} styles={{ root: { marginTop: 6 } }} />
         </MessageBar>
       )}
-      {!!data.rosterError && <MessageBar messageBarType={MessageBarType.error}>학생 명단을 읽지 못해 권한을 줄 수 없습니다. {data.rosterError}</MessageBar>}
+      {!!data.rosterError && <MessageBar messageBarType={MessageBarType.error}>학생 명단을 읽지 못해 권한을 주거나 고칠 수 없습니다(거두기는 됩니다). {data.rosterError}</MessageBar>}
       <div className={styles.volFoot}>
         <Segment
           items={[
@@ -261,7 +286,7 @@ export function AdminPwGrants(props: IProps): React.ReactElement {
           value={filter}
           onChange={setFilter}
         />
-        <button type="button" className={styles.volMain} disabled={locked || !!data.rosterError || !data.students.length} onClick={() => { setMsg(undefined); setForm({}); }}>
+        <button type="button" className={styles.volMain} disabled={locked || noRoster} onClick={() => { setMsg(undefined); setForm({}); }}>
           + 새로 권한 주기
         </button>
       </div>
@@ -303,7 +328,7 @@ export function AdminPwGrants(props: IProps): React.ReactElement {
                 )}
                 {(s === 'on' || s === 'wait') && (
                   <>
-                    <button type="button" className={styles.folderBtn} disabled={locked} onClick={() => { setMsg(undefined); setForm({ edit: g }); }}>
+                    <button type="button" className={styles.folderBtn} disabled={locked || noRoster} onClick={() => { setMsg(undefined); setForm({ edit: g }); }}>
                       {s === 'on' ? '기간 바꾸기' : '고치기'}
                     </button>
                     <button type="button" className={`${styles.folderBtn} ${styles.dangerLink}`} disabled={locked} onClick={() => stop(g).catch(() => undefined)}>
@@ -339,7 +364,7 @@ export function AdminPwGrants(props: IProps): React.ReactElement {
       <p className={styles.muted}>누가 언제 어느 학생(학번)의 비밀번호를 바꿨는지 기록에 남습니다. 비밀번호 자체는 기록하지 않습니다.</p>
       {!isTestEnv() && rows.length > 0 && (
         <div className={styles.volFoot}>
-          <DefaultButton text="지금 다시 맞추기" disabled={locked || !!data.rosterError} onClick={() => act(() => resync(x, me, data.students)).catch(() => undefined)} />
+          <DefaultButton text="지금 다시 맞추기" disabled={locked || noRoster} onClick={() => act(() => resync(x, me, data.students)).catch(() => undefined)} />
           <span className={styles.muted}>
             목록과 M365 권한이 다르거나, 학생 명단이 바뀌었을 때 누릅니다.
             {last ? ` 마지막으로 맞춘 때: ${shortStamp(new Date(last.at))}${last.failed.length ? ' · ⚠ 다 맞추지 못함' : ''}` : ''}
@@ -353,7 +378,7 @@ export function AdminPwGrants(props: IProps): React.ReactElement {
 // ---------------------------------------------------------------- 주기·고치기
 
 function GrantForm(
-  props: IProps & { edit?: IPwGrant; all: string[]; busy: boolean; onSave: (g: IPwGrant, change: boolean, notify: boolean) => Promise<void>; onCancel: () => void }
+  props: IProps & { edit?: IPwGrant; all: string[]; busy: boolean; /** 목록을 살펴보기 전이라 저장만 막음 */ locked?: boolean; onSave: (g: IPwGrant, change: boolean, notify: boolean) => Promise<void>; onCancel: () => void }
 ): React.ReactElement {
   const { graph, data, config, edit, all } = props;
   const [start0] = React.useState(nowSec);
@@ -372,6 +397,11 @@ function GrantForm(
   const [endDay, setEndDay] = React.useState(isoDay(edit ? edit.until - 1 : start0));
   const [why, setWhy] = React.useState(edit ? edit.why || '' : '');
   const [notify, setNotify] = React.useState(true);
+  const tellOff = pwTellOff(data);
+  // 고친 것이 있으면 다른 탭·처음 화면으로 갈 때 묻는다(보내는 중은 목록 화면이 막음)
+  const now0 = JSON.stringify([teachers, classes, span, later, later && day, later && time, span === 'custom' && endDay, why.trim()]);
+  const [first] = React.useState(now0);
+  useLeaveGuard(!props.busy && now0 !== first && 'dirty');
 
   React.useEffect(() => {
     if (running) return undefined;
@@ -408,7 +438,7 @@ function GrantForm(
   const gone = edit ? edit.teachers.filter((t) => !teachers.some((y) => y.email === t.email)).length : 0;
 
   const go = (): void => {
-    if (problem || props.busy || from === undefined || until === undefined) return;
+    if (problem || props.busy || props.locked || from === undefined || until === undefined) return;
     const g: IPwGrant = {
       id: edit ? edit.id : newGrantId(),
       teachers,
@@ -557,10 +587,11 @@ function GrantForm(
         </div>
       )}
       {!problem && noMail > 0 && <p className={styles.muted}>학생 명단에 MS 계정이 없는 {noMail}명은 빠집니다.</p>}
-      <Checkbox label="선생님께 Teams 채팅으로 알리기(누르면 바로 보냄)" checked={notify} onChange={(_, c) => setNotify(!!c)} disabled={props.busy} styles={{ root: { marginTop: 8 } }} />
+      <Checkbox label="선생님께 Teams 채팅으로 알리기(누르면 바로 보냄)" checked={notify && !tellOff} onChange={(_, c) => setNotify(!!c)} disabled={props.busy || !!tellOff} styles={{ root: { marginTop: 8 } }} />
       {gone > 0 && <p className={styles.muted}>뺀 선생님께는 알리지 않습니다.</p>}
+      {props.locked && <p className={styles.muted}>권한 목록을 먼저 살펴봐야 저장할 수 있습니다. &apos;취소&apos;를 누르면 목록이 나옵니다(여기 적은 것은 저장되지 않습니다).</p>}
       <div className={styles.volFoot}>
-        <button type="button" className={styles.volMain} disabled={!!problem || props.busy} onClick={go}>
+        <button type="button" className={styles.volMain} disabled={!!problem || props.busy || props.locked} onClick={go}>
           {edit ? '바꾸기' : later ? '🔑 권한 예약하기' : '🔑 권한 주기'}
         </button>
         <button type="button" className={styles.folderBtn} disabled={props.busy} onClick={props.onCancel}>

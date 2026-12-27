@@ -3,6 +3,7 @@ import { DefaultButton, PrimaryButton, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { IAppConfig, IAppData, IAppSettings, effectiveAdmins } from '../services/config';
 import { Graph } from '../services/graph';
+import { failName } from '../services/limits';
 
 import { ITeacher } from '../services/teachers';
 
@@ -119,8 +120,8 @@ export async function chatAdmins(ctx: ICtx, html: string): Promise<{ sent: numbe
       if (!id) throw new Error('계정 없음');
       await ctx.graph.sendOneOnOne(ctx.data.me.id, id, html);
       sent++;
-    } catch {
-      failed.push(p.name);
+    } catch (e) {
+      failed.push(failName(p.name, e));
     }
   }
   return { sent, failed };
@@ -186,7 +187,7 @@ export function todoRows(ctx: ICtx, s: ITrainState): IRow[] {
  * 예약 독촉 걸기(그 연수에 적힌 날 중 내일부터). 실패 수를 돌려준다.
  * 연수증을 취소했거나, 다시 내 달라고 했거나, '다시 대상으로' 돌린 분, 마감을 푼 연수에 쓴다.
  */
-export async function armReminders(ctx: ICtx, t: ITraining, rows: IRow[], dates?: string[], onStep?: (done: number, total: number) => void): Promise<{ ok: number; failed: number }> {
+export async function armReminders(ctx: ICtx, t: ITraining, rows: IRow[], dates?: string[], onStep?: (done: number, total: number) => void, old: string[] = t.remindDates || []): Promise<{ ok: number; failed: number }> {
   // 마감한 연수는 독촉을 걸지 않는다
   if (t.closed) return { ok: 0, failed: 0 };
   const days = (dates || t.remindDates || []).filter((d, i, a) => d > ctx.today && d >= (t.start || '') && d <= t.end && a.indexOf(d) === i);
@@ -200,14 +201,21 @@ export async function armReminders(ctx: ICtx, t: ITraining, rows: IRow[], dates?
   });
   // 이미 걸려 있는 독촉은 다시 걸지 않는다(앞서 지우기에 실패했을 때 같은 날 두 번 가지 않게)
   const have: { [k: string]: true } = {};
-  if (days.length && who.length)
-    (await ctx.reminders.itemsOn(t.id, days).catch(() => [])).forEach((x) => {
+  /** 이미 걸린 것을 읽지 못해 이번에 걸지 않는 날 */
+  let blind: string[] = [];
+  if (days.length && who.length) {
+    // 한 번 더 읽어 보고, 그래도 못 읽으면 예전에 걸어 둔 날(old)은 걸지 않고 못 건 것으로 알린다(모르고 더 걸면 같은 날 두 번 간다).
+    // 처음 거는 날은 겹칠 것이 없으니 그대로 건다
+    const items = await ctx.reminders.itemsOn(t.id, days).catch(() => ctx.reminders.itemsOn(t.id, days).catch(() => undefined));
+    if (!items) blind = days.filter((d) => old.indexOf(d) >= 0);
+    (items || []).forEach((x) => {
       if (!x.sent) have[`${lower(x.email)}|${x.notifyDate}`] = true;
     });
+  }
   const jobs: { r: IRow; d: string }[] = [];
-  who.forEach((r) => days.forEach((d) => !have[`${lower(r.email)}|${d}`] && jobs.push({ r, d })));
+  who.forEach((r) => days.forEach((d) => blind.indexOf(d) < 0 && !have[`${lower(r.email)}|${d}`] && jobs.push({ r, d })));
   let ok = 0;
-  let failed = 0;
+  let failed = who.length * blind.length;
   let n = 0;
   await pool(jobs, 4, async (j) => {
     try {
@@ -227,6 +235,15 @@ export async function armReminders(ctx: ICtx, t: ITraining, rows: IRow[], dates?
     if (onStep) onStep(n, jobs.length);
   });
   return { ok, failed };
+}
+
+/** 한 분의 예약 독촉을 다시 걸고, 못 걸었으면 결과 글 뒤에 붙일 말을 돌려준다(다 걸었거나 걸 것이 없으면 '') */
+export async function rearmNote(ctx: ICtx, t: ITraining, r: IRow): Promise<string> {
+  const failed = await armReminders(ctx, t, [r]).then(
+    (x) => x.failed > 0,
+    () => true
+  );
+  return failed ? ' 예약 독촉은 다시 걸지 못해 마감 전 알림이 가지 않을 수 있습니다.' : '';
 }
 
 export function counts(ctx: ICtx, s: ITrainState): { done: number; total: number; ok: number } {

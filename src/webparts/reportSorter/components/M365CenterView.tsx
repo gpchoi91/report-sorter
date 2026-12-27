@@ -5,6 +5,8 @@ import { IAppData } from '../services/config';
 import { Graph, friendlyError, silentScopes } from '../services/graph';
 import { shortName, toStudentId } from '../services/classify';
 import { idOfUpn, isStudentUpn } from '../services/studentAccounts';
+import { rosterYearFor } from '../services/clubRoster';
+import { rosterSheetYearOf } from '../services/myClass';
 import { ClubEditBox, plainStudentName } from './ClubInput';
 import { isTestEnv } from '../services/env';
 import { readJson, updateJson, writeJson } from '../services/store';
@@ -113,8 +115,8 @@ export function M365CenterView(props: { data: IAppData; graph: Graph; manager: b
     if (props.openTab && okTab(props.openTab.key)) setTab(props.openTab.key);
   }, [props.openTab && props.openTab.n]);
   const [preset, setPreset] = React.useState<IChangePreset | undefined>();
+  /** 새로 고침·그룹 고르기를 끄는 표시(떠나기 전 묻기는 화면마다 스스로 건다) */
   const [busyAny, setBusyAny] = React.useState(false);
-  useLeaveGuard(busyAny);
   const loc = data.settingsLoc;
   const [tamper, setTamper] = React.useState<string | undefined>();
   /** 권한 명단을 아직 믿을 수 없어 기록 파일 판정을 미룬 안내(R3F-9) */
@@ -310,7 +312,8 @@ export function M365CenterView(props: { data: IAppData; graph: Graph; manager: b
         </MessageBar>
       )}
       <FeaturePivot feature="m365" selected={tab} onSelect={(k) => {
-          if (busyAny) return;
+          // 앞 탭이 남긴 바쁨 표시를 푼다(떠나도 되는지는 탭 줄이 이미 물음)
+          setBusyAny(false);
           setPreset(undefined);
           setTab(k as Tab);
         }} suffix={{ log: runs && runs.length ? ` (${runs.length})` : '' }} headersOnly />
@@ -403,6 +406,8 @@ const TASK_TITLE: Record<TaskKey, string> = {
   del: '🗑️ 계정 삭제'
 };
 
+const PREVIEWING = '지금 값을 읽어 미리 보기를 만드는 중…';
+
 /**
  * 계정 바꾸기. embedded(학적변동 계정 탭 안): 대상 고르기를 숨기고 채워 넘긴 할 일 칸만 보인다.
  * 미리 보기·관리자 역할 확인·기록·되돌리기는 그대로.
@@ -423,10 +428,17 @@ export function ChangeTab(p: ITabProps & { preset?: IChangePreset; embedded?: bo
   const [plan, setPlan] = React.useState<{ plan: ICPlan; tasks: ICTasks; ctx: ICContext } | undefined>();
   const [off, setOff] = React.useState<{ [id: string]: boolean }>({});
   const [busy, setBusy] = React.useState<string | undefined>();
+  // 미리 보기는 계정을 읽기만 한다(나가도 잃는 것이 없음, R3A-2)
+  useLeaveGuard(!!busy && busy !== PREVIEWING);
   const [progress, setProgress] = React.useState<{ done: number; total: number } | undefined>();
   const [note, setNote] = React.useState<{ ok: boolean; text: string } | undefined>();
   const [ask, setAsk] = React.useState<'one' | 'all' | undefined>();
   const [trial, setTrial] = React.useState<{ id: string; ok: boolean } | undefined>();
+  /** 이 미리 보기에서 한 명 먼저 잘 된 사람(off에 넣어 두 번 바꾸지 않게 하지만 메일 그룹 건은 아직 안 함) */
+  const [tried, setTried] = React.useState<{ [id: string]: boolean }>({});
+  /** 메일 그룹 건에서 뺄 사람: 직접 체크를 푼 사람만 */
+  const mailOff: { [id: string]: boolean } = {};
+  Object.keys(off).forEach((id) => (mailOff[id] = off[id] && !tried[id]));
   const [result, setResult] = React.useState<ICApplyResult | undefined>();
   const [pwShow, setPwShow] = React.useState<{ list: ICApplyResult['passwords']; force: boolean } | undefined>();
   const [roles, setRoles] = React.useState<{ [id: string]: string[] } | undefined>();
@@ -465,6 +477,10 @@ export function ChangeTab(p: ITabProps & { preset?: IChangePreset; embedded?: bo
   }, [on, t, contact, mgrMode, mgr, signIn, revoke, pwMode, pwSame, pwForce]);
   const sig = JSON.stringify(tasks) + targets.map((u) => u.id).join();
   const lastSig = React.useRef('');
+  /** 모두 바꾸기를 끝낸 고른 계정·할 일 */
+  const [doneSig, setDoneSig] = React.useState('');
+  // 고른 계정과 할 일이 있으면 떠나기 전에 묻는다(모두 바꾼 뒤 그대로면 묻지 않고, 다시 고르면 묻는다)
+  useLeaveGuard(!p.embedded && sig !== doneSig && targets.length > 0 && TASK_KEYS.some((k) => !!on[k]) && 'dirty');
   React.useEffect(() => {
     if (lastSig.current && lastSig.current !== sig) {
       setPlan(undefined);
@@ -481,12 +497,15 @@ export function ChangeTab(p: ITabProps & { preset?: IChangePreset; embedded?: bo
   const [clubOn, setClubOn] = React.useState(false);
   const clubStudents = React.useMemo(() => {
     const app = p.runner && p.runner.app;
+    const sheetYear = app ? rosterSheetYearOf(rosterYearFor(app)) : undefined;
     return targets
       .filter((u) => isStudentUpn(u.userPrincipalName))
       .map((u) => {
         const id = idOfUpn(u.userPrincipalName) || '';
-        const r = app ? app.students.find((s) => toStudentId(s) === id) : undefined;
-        return { id, name: r ? r.name : plainStudentName(u.displayName) };
+        // 앞자리가 명단 학년도와 다른 계정은 같은 학번이 다른 학생이라(학년 전환 앞뒤) 명단에서 이름을 가져오지 않는다
+        const yy = (/^(\d{2})_/.exec(u.userPrincipalName) || [])[1] || '';
+        const r = app && (!yy || Number(yy) === sheetYear! % 100) ? app.students.find((s) => toStudentId(s) === id) : undefined;
+        return { id, name: r ? r.name : plainStudentName(u.displayName), yy };
       })
       .filter((s) => /^\d{5}$/.test(s.id) && !!s.name);
   }, [targets, p.runner && p.runner.app]);
@@ -526,7 +545,7 @@ export function ChangeTab(p: ITabProps & { preset?: IChangePreset; embedded?: bo
     setNote(undefined);
     setResult(undefined);
     setTrial(undefined);
-    setBusy('지금 값을 읽어 미리 보기를 만드는 중…');
+    setBusy(PREVIEWING);
     setPlan(undefined);
     pwAcc.current = [];
     try {
@@ -549,6 +568,7 @@ export function ChangeTab(p: ITabProps & { preset?: IChangePreset; embedded?: bo
       const ctx = await makeContext(list, tasks, r);
       setPlan({ plan: buildCenterPlan(list, tasks, ctx), tasks, ctx });
       setOff({});
+      setTried({});
       if (gone) setNote({ ok: false, text: `고른 계정 가운데 ${gone}개는 그사이 지워졌거나 찾을 수 없어 뺐습니다.` });
     } catch (e) {
       setNote({ ok: false, text: `미리 보기를 만들지 못했습니다. ${friendlyError(e)}` });
@@ -564,8 +584,8 @@ export function ChangeTab(p: ITabProps & { preset?: IChangePreset; embedded?: bo
     setNote(undefined);
     setResult(undefined);
     // 메일 그룹 건은 모두 바꿀 때 함께(한 명 먼저는 Graph로 바꾸는 것만)
-    const mailNow = mode === 'all' ? planMailOps(plan.plan, plan.tasks, data.groupMap, off) : undefined;
-    const scriptsNow = mode === 'all' ? planScripts(plan.plan, plan.tasks, data.groupMap, off) : [];
+    const mailNow = mode === 'all' ? planMailOps(plan.plan, plan.tasks, data.groupMap, mailOff) : undefined;
+    const scriptsNow = mode === 'all' ? planScripts(plan.plan, plan.tasks, data.groupMap, mailOff) : [];
     if (mode === 'all') setMailRun(undefined);
     try {
       setBusy('권한을 확인하는 중… (처음이면 동의 창이 뜹니다)');
@@ -624,20 +644,30 @@ export function ChangeTab(p: ITabProps & { preset?: IChangePreset; embedded?: bo
       // 한 명 먼저 한 사람은 다시 미리 보기를 만들면 '그대로'가 된다
       await p.onDone();
       const fresh3 = await loadCenterUsers(data.call).catch(() => undefined);
-      if (fresh3) {
+      // 한 명 먼저 지운 계정은 목록에 잠깐 남아 있어도 뺀다
+      const cut = mode === 'one' && first && plan.tasks.del && res.failed === 0 && !res.simulated ? first.user.id : undefined;
+      if (fresh3 || cut) {
         const by3: { [id: string]: ICUser } = {};
-        fresh3.forEach((u) => (by3[u.id] = u));
-        setTargets((cur) => cur.map((u) => by3[u.id]).filter((u) => !!u));
+        (fresh3 || fresh).forEach((u) => u.id !== cut && (by3[u.id] = u));
+        const live = targets.map((u) => by3[u.id]).filter((u) => !!u);
+        // 지운 계정이 빠져도 미리 보기와 '한 명 먼저' 결과가 지워지지 않게 비교 값을 맞춰 둔다
+        lastSig.current = JSON.stringify(tasks) + live.map((u) => u.id).join();
+        setTargets(live);
       }
-      if (mode === 'all') setPlan(undefined);
-      else {
+      if (mode === 'all') {
+        setPlan(undefined);
+        setDoneSig(lastSig.current);
+      } else {
         const ctx2 = await makeContext(list, plan.tasks, r).catch(() => ctx);
         const by2: { [id: string]: ICUser } = {};
-        (fresh3 || fresh).forEach((u) => (by2[u.id] = u));
+        (fresh3 || fresh).forEach((u) => u.id !== cut && (by2[u.id] = u));
         const keep = list.map((u) => by2[u.id]).filter((u) => !!u);
         setPlan({ plan: buildCenterPlan(keep, plan.tasks, ctx2), tasks: plan.tasks, ctx: ctx2 });
         // 먼저 해 본 사람이 잘 됐으면 '모두 바꾸기'에서 빼 둔다(비밀번호를 두 번 바꾸지 않게). 실패했으면 다시 할 수 있게 둔다
-        if (first && res.failed === 0) setOff({ ...off, [first.user.id]: true });
+        if (first && res.failed === 0) {
+          setOff({ ...off, [first.user.id]: true });
+          setTried({ ...tried, [first.user.id]: true });
+        }
       }
     } catch (e) {
       setNote({ ok: false, text: friendlyError(e) });
@@ -653,8 +683,8 @@ export function ChangeTab(p: ITabProps & { preset?: IChangePreset; embedded?: bo
   const editable = data.groups.filter((g) => !g.membershipRule);
   const rowsDo = plan ? doRows(plan.plan, off) : [];
   const stepsDo = rowsDo.reduce((n, r) => n + r.steps.filter((s) => s.state === 'do').length, 0);
-  const scripts = plan ? planScripts(plan.plan, plan.tasks, data.groupMap, off) : [];
-  const mail = plan ? planMailOps(plan.plan, plan.tasks, data.groupMap, off) : { ops: [], leftover: [] };
+  const scripts = plan ? planScripts(plan.plan, plan.tasks, data.groupMap, mailOff) : [];
+  const mail = plan ? planMailOps(plan.plan, plan.tasks, data.groupMap, mailOff) : { ops: [], leftover: [] };
   const needTrial = rowsDo.length > 1 && !(trial && trial.ok);
   const toggle = (k: TaskKey, v: boolean): void => setOn((o) => (k === 'del' && v ? { del: true } : { ...o, [k]: v, ...(v ? { del: false } : {}) }));
 

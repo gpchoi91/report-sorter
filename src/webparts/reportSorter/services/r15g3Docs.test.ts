@@ -127,10 +127,12 @@ describe('R15C-7·R15C-6 문서·실행기 v27', () => {
     }
   });
   it(`실행기 v${GRAPH_RUNBOOK_VERSION}: 문서에 v26이 남지 않음`, () => {
-    expect(GRAPH_RUNBOOK_VERSION).toBe(27);
+    expect(GRAPH_RUNBOOK_VERSION).toBe(28);
     expect(RUNNER_REPREPARE_NOTE).toContain('v24에서 v27');
     expect(README).toContain('v24 → v27');
     expect(README).toContain('**실행기 v27**');
+    expect(RUNNER_REPREPARE_NOTE).toContain('이 버전은 v28');
+    expect(README).toContain('**실행기 v28**');
     for (const t of [README, YML, GUIDE, HANDOVER, RUNNER_NO_STUDENT_NOTE, RUNNER_REPREPARE_NOTE]) expect(t).not.toMatch(/v26(?!\d)/);
   });
 });

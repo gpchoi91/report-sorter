@@ -1,4 +1,4 @@
-import { Graph, friendlyError, inWorkbookSession, readbackSleep } from './graph';
+import { Graph, friendlyError, inWorkbookSession, isStatus, readbackSleep } from './graph';
 import { IStoreLocation } from './store';
 import { colName, isoToSerial, rangeStart, toIso } from './enrollment';
 import { HomonymLookup, IHomonymLink, IMyName, ambiguousName, isMeStrict, homonymBases, homonymEmail, nameBase, nameKey, nameParen, sameName } from './names';
@@ -688,6 +688,12 @@ export function runs(items: { row: number; value: string }[]): { row: number; va
   return out;
 }
 
+/** 시트가 없을 때만 '없음'으로 본다. 읽기 실패까지 없음으로 보면 명단을 줄여도 남고, 변경 요청이 0건으로 보인다(R10B-2) */
+const ifNoSheet = (e: unknown): undefined => {
+  if (isStatus(e, 404) || /ItemNotFound/.test(String((e as Error).message))) return undefined;
+  throw e;
+};
+
 /** 당번표 엑셀 한 개 */
 export class DutyFile {
   public book: IDutyBook | undefined;
@@ -748,10 +754,10 @@ export class DutyFile {
     // 한 엑셀 세션 안에서는 차례로 보내야 해서(동시에 보내면 서로 막힘, 1.90.2) 차례로 읽는다
     const jobs: (() => Promise<IUsed | undefined>)[] = [
       () => this.used(ROSTER_SHEET),
-      () => this.used(TEACHER_SHEET).catch(() => undefined),
-      () => this.used(REQUEST_SHEET).catch(() => undefined),
+      () => this.used(TEACHER_SHEET).catch(ifNoSheet),
+      () => this.used(REQUEST_SHEET).catch(ifNoSheet),
       // 지도별 선생님 시트는 1.40의 합친 파일에만 있다
-      ...(this.file === DUTY_FILE ? DUTY_KINDS.map((k) => () => this.used(kindSheet(k)).catch(() => undefined)) : [])
+      ...(this.file === DUTY_FILE ? DUTY_KINDS.map((k) => () => this.used(kindSheet(k)).catch(ifNoSheet)) : [])
     ];
     const got: (IUsed | undefined)[] = [];
     for (const j of jobs) got.push(await j());
@@ -971,7 +977,7 @@ export class DutyFile {
     }
     await this.writeColumn(L.slot, items);
     // 진행 중인 변경 요청도 같은 자리를 가리키게 '변경 요청' 시트의 자리 이름도 바꾼다(D-16)
-    const q = await this.used(REQUEST_SHEET).catch(() => undefined);
+    const q = await this.used(REQUEST_SHEET).catch(ifNoSheet); // 읽기 실패를 없음으로 보면 요청만 옛 이름으로 남는다(R11B-3)
     if (q) {
       const rq = parseRequests(q.values, q.address);
       const col = rq.layout.cols['자리'];
@@ -1084,11 +1090,12 @@ export class DutyFile {
       if (requests.some(sameDuty)) throw dupError();
       await this.writeRequest(row, r);
       await this.settle();
-      let back = await this.readRequest(row);
+      // 확인 읽기가 실패해도 요청은 써졌다: 아래 '끝내 확인하지 못함'으로 가서 담당자께 채팅까지 간다(R10B-3)
+      let back = await this.readRequest(row).catch(() => undefined);
       // 쓴 줄이 아직 빈 줄로 보이면 엑셀 반영이 늦은 것: 기다렸다 다시 본다(1.90.2)
       for (let i = 0; (!back || !back.id) && i < 3; i++) {
         await readbackSleep(i);
-        back = await this.readRequest(row);
+        back = await this.readRequest(row).catch(() => undefined);
       }
       if (back && back.id && back.id !== r.id) continue; // 다른 분이 같은 줄에 썼다 → 다음 빈 줄에 다시
       if (!back || back.id !== r.id) {
@@ -1110,7 +1117,13 @@ export class DutyFile {
         return out;
       }
       // 두 창이 거의 같이 보내 둘 다 들어갔으면 먼저 적힌 줄만 남기고 내 줄은 취소로
-      const after = await this.nextRequestRow();
+      const after = await this.nextRequestRow().catch(() => undefined);
+      if (!after) {
+        // 내 줄은 위에서 확인했다. 전체 읽기만 실패한 것이니 겹침 정리만 건너뛴다(R11A-3)
+        const sent = { ...r, row };
+        this.book!.requests = this.book!.requests.filter((x) => x.id !== r.id).concat([sent]);
+        return sent;
+      }
       const mine = after.requests.find((x) => x.id === r.id);
       const at = mine ? mine.row : row;
       if (after.requests.some((x) => sameDuty(x) && x.row < at)) {
@@ -1175,12 +1188,23 @@ export class DutyFile {
     const done = (x: IDutyRequest | undefined): boolean => !!x && x.id === r.id && x.status === next.status && x.by === next.by;
     // 옛 내용(쓰기 전 그대로)이나 빈 줄로 보이면 반영이 늦은 것: 기다렸다 다시 본다(1.90.2)
     const stale = (x: IDutyRequest | undefined): boolean => !x || (x.id === r.id && x.status === cur.status && x.by === cur.by);
-    let back = await this.readRequest(r.row);
+    let seen = false;
+    const look = (): Promise<IDutyRequest | undefined> =>
+      this.readRequest(r.row).then(
+        (x) => {
+          seen = true;
+          return x;
+        },
+        () => undefined
+      );
+    let back = await look();
     for (let i = 0; !done(back) && stale(back) && i < 3; i++) {
       await readbackSleep(i);
-      back = await this.readRequest(r.row);
+      back = await look();
     }
-    if (!done(back)) {
+    // 확인 읽기만 내내 실패했으면 쓰기는 끝난 것: 실패로 알리면 요청한 분께 결과 채팅이 끝내 안 간다(R11B-2).
+    // '처리 중'으로 잡기는 두 분이 함께 처리하지 않게 하는 것이라 확인되지 않으면 멈춘다
+    if (!done(back) && (seen || next.status === '처리 중')) {
       if (stale(back)) throw new Error("처리 결과가 엑셀에 저장됐는지 확인하지 못했습니다. '🔄 새로 고침'을 눌러 이 요청의 상태를 본 뒤, 그대로라면 다시 눌러 주세요.");
       throw new Error("그사이 다른 분이 이 요청을 처리했습니다. '🔄 새로 고침'을 눌러 확인해 주세요.");
     }
@@ -1798,6 +1822,14 @@ export class DutyStore {
       if (this.book && this.failed.length < DUTY_KINDS.length) return this.book;
       throw e;
     }
+  }
+
+  /** 몇 지도만 새로 읽으면 되는 일에: 다른 지도 파일을 읽지 못해도 이어 가고, 그 지도를 읽지 못했을 때만 멈춘다(R6C-3) */
+  public async loadFor(kinds: IDutyKind[]): Promise<IDutyBook | undefined> {
+    const book = await this.loadSome();
+    const bad = this.failed.find((f) => kinds.indexOf(f.kind) >= 0);
+    if (bad) throw new Error(bad.why);
+    return book;
   }
 
   /** 1.40까지의 합친 파일이 있으면 그 내용(나눠 옮기기용) */

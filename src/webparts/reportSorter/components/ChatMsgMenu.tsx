@@ -2,7 +2,8 @@ import * as React from 'react';
 import { safeUrl } from '../services/safeUrl';
 import { Checkbox, PrimaryButton, DefaultButton, TextField, MessageBar, MessageBarType } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
-import { Sheet } from './Sheet';
+import { useLeaveGuard } from './useLeaveGuard';
+import { Sheet, useSheetClose } from './Sheet';
 import { friendlyError } from '../services/graph';
 import { ITeacher } from '../services/teachers';
 import { IChatMsg, ISavedMsg, msgTime, plain, QUICK_REACTIONS } from '../services/directChat';
@@ -93,8 +94,10 @@ export function ForwardSheet(props: {
   const [picked, setPicked] = React.useState<ITeacher[]>([]);
   const [note, setNote] = React.useState('');
   const [step, setStep] = React.useState<string>();
+  useLeaveGuard(!!step, 'sending');
   const [done, setDone] = React.useState<{ ok: number; fail: string[] }>();
   const [err, setErr] = React.useState<string>();
+  const [close, closeEl] = useSheetClose(!done && !!note.trim(), props.onClose);
   const term = q.trim().toLowerCase();
   const list = (term ? props.teachers.filter((t) => `${t.name} ${t.displayName} ${t.dept} ${t.email}`.toLowerCase().indexOf(term) >= 0) : props.teachers).slice(0, 60);
   const on = (t: ITeacher): boolean => picked.some((p) => p.id === t.id);
@@ -113,7 +116,7 @@ export function ForwardSheet(props: {
   return (
     <Sheet
       title="↪ 메시지 전달"
-      onClose={props.onClose}
+      onClose={close}
       busy={!!step}
       width={560}
       footer={
@@ -121,12 +124,13 @@ export function ForwardSheet(props: {
           <PrimaryButton text="닫기" onClick={props.onClose} />
         ) : (
           <>
-            <DefaultButton text="취소" onClick={props.onClose} disabled={!!step} />
+            <DefaultButton text="취소" onClick={close} disabled={!!step} />
             <PrimaryButton text={picked.length ? `${picked.length}분께 전달` : '전달'} disabled={!picked.length || !!step} onClick={() => go()} />
           </>
         )
       }
     >
+      {closeEl}
       <div className={styles.fwdQuote}>
         <div className={styles.muted}>
           {props.msg.fromName} · {msgTime(props.msg.at)}

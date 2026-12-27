@@ -230,6 +230,36 @@ const channelOf = (sender: ExamSender, posts: string[], when: ExamWhen, after?: 
   })
 });
 
+// ---------------------------------------------------------------- R5D-1(점검 5회차)
+
+describe('R5D-1 채널과 개인을 따로 하면 하지 않는 쪽의 옛 예약은 지우지 않는다(지우고 새로 걸기)', () => {
+  const start = (): { s: FakeList; A: ExamSender } => {
+    const s = useList();
+    s.add('1', { Title: EXAM, ToEmail: 'a@x' });
+    s.add('2', { Title: `감독|${DAY}|b@x`, ToEmail: 'b@x' });
+    s.add('3', { Title: CH, ToEmail: CH_TO });
+    return { s, A: s.sender() };
+  };
+  for (const chWhen of ['now', 'morning'] as ExamWhen[])
+    it(`개인은 보내지 않기, 채널만 ${chWhen === 'now' ? '지금 올리기' : '시험 날 예약'}: 걸어 둔 개인 예약이 그대로 남고 채널만 바뀐다`, async () => {
+      const { s, A } = start();
+      const chats: string[] = [];
+      const posts: string[] = [];
+      const r = await press(A, chats, { personal: 'none', chWhen, people: [GANA, DARA], channel: channelOf(A, posts, chWhen) });
+      expect([r.ok, chats, posts.length]).toEqual([true, [], 1]);
+      expect(unsentTo(s, 'a@x').concat(unsentTo(s, 'b@x')).map((f) => f.Message)).toEqual(['<p>옛 안내</p>', '<p>옛 안내</p>']);
+      expect(unsentTo(s, CH_TO).map((f) => f.Message)).toEqual(chWhen === 'now' ? [] : ['<p>채널 새 예약</p>']);
+    });
+  it('개인만 다시 예약, 채널은 올리지 않기: 걸어 둔 채널 예약이 남고, 새 배정표에서 빠진 분의 옛 예약은 지금처럼 지운다', async () => {
+    const { s, A } = start();
+    const r = await press(A, [], { personal: 'morning', people: [GANA] });
+    expect(r.ok).toBe(true);
+    expect(unsentTo(s, 'a@x').map((f) => f.Message)).toEqual([GANA.html]);
+    expect(unsentTo(s, 'b@x')).toEqual([]);
+    expect(unsentTo(s, CH_TO).map((f) => f.Message)).toEqual(['<p>옛 안내</p>']);
+  });
+});
+
 // ---------------------------------------------------------------- R19C-1·R19F-2
 
 describe("R19C-1 '이미 지금 보냄(정리만 못 함)' 건너뛰기는 다시 지금 보내기로 누를 때만: 시험 날 아침 예약은 걸림", () => {

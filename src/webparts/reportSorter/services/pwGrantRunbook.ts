@@ -19,8 +19,9 @@ export const PW_RUNBOOK_NAME = 'rs-password-grants';
 /**
  * 1: 처음(2.4.19). 방금 만든 관리 단위의 구성원을 바로 읽다가 404로 멈춰, 빈 단위만 만들고 권한을 주지 못했다(2026-12-25 첫 시험).
  * 2(2.4.20): 새로 만든 단위는 M365에 퍼질 때까지 기다리고(MS 문서: 새 개체는 복제되는 데 몇 분 걸릴 수 있고 그동안 404), 멈춘 까닭을 결과에 남긴다.
+ * 3(6회차 전체 점검 R6D-2): 함께 쓰는 권한 명단 읽기를 고쳐, 기본 관리자 말고 다른 관리자가 저장한 권한도 준다(graphRunbook 28과 같은 고침).
  */
-export const PW_RUNBOOK_VERSION = 2;
+export const PW_RUNBOOK_VERSION = 3;
 export const PW_RUN_TASK = 'pwgrant';
 
 const b64 = (s: string): string => btoa(unescape(encodeURIComponent(s)));

@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { DefaultButton, Dialog, DialogFooter, Dropdown, IButton, IDropdown, IDropdownStyles, MessageBar, MessageBarType, PrimaryButton, Spinner, TextField } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
+import { useLeaveGuard } from './useLeaveGuard';
 import { Graph } from '../services/graph';
 import { audit } from '../services/audit';
 import { GROUP_CHAT_OPEN_LABEL, IChatLinkPart, TEAM_ADD_LABEL, groupChatLinks, groupChatNote, groupChatOpenUrl } from '../services/teamsChat';
@@ -207,6 +208,7 @@ export function TeamAddButton(props: {
   /** 오류 막대의 단추(권한 확인 다시·관리자에게 보낼 글 복사, R14U-2·R14U-5, 고른 팀 다시 읽기 R15U-2) */
   const [errActs, setErrActs] = React.useState<{ retry: boolean; copy: boolean; reread?: boolean }>({ retry: false, copy: false });
   const [busy, setBusy] = React.useState<number | undefined>();
+  useLeaveGuard(busy !== undefined);
   const [result, setResult] = React.useState<IAddResult | undefined>();
   const alive = React.useRef(true);
   const req = React.useRef(0);

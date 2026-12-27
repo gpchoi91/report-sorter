@@ -262,7 +262,7 @@ async function readPages(pages: { canvas: HTMLCanvasElement; chars?: IChar[] }[]
   const out: ICertPage[] = [];
   let ocr: IOcr | undefined;
   let cols: Col[] | undefined;
-  let found = false;
+  const noTable: number[] = [];
   try {
     for (let i = 0; i < pages.length; i++) {
       const p = pages[i];
@@ -272,9 +272,9 @@ async function readPages(pages: { canvas: HTMLCanvasElement; chars?: IChar[] }[]
       const image = preview(g.canvas);
       if (g.score < 2) {
         out.push({ rows: [], image });
+        noTable.push(i + 1);
         continue;
       }
-      found = true;
       if (p.chars) {
         out.push({ rows: textRows(g.rows, p.chars), image });
         continue;
@@ -290,8 +290,8 @@ async function readPages(pages: { canvas: HTMLCanvasElement; chars?: IChar[] }[]
   } finally {
     if (ocr) await ocr.end().catch(() => undefined);
   }
-  if (!found) throw new CertReadError(NO_TABLE);
-  return { pages: out, ocr: pages.some((p) => !p.chars) };
+  if (noTable.length === pages.length) throw new CertReadError(NO_TABLE);
+  return { pages: out, ocr: pages.some((p) => !p.chars), noTable };
 }
 
 /** 스캔 PDF면 그 그림의 원래 폭. 원래 크기 그대로 그려야 글자가 뭉개지지 않는다 */
@@ -336,7 +336,7 @@ async function readPdf(data: ArrayBuffer, onStatus: (s: string) => void): Promis
       });
       pages.push({ canvas, ...(hasText ? { chars } : {}) });
     }
-    return await readPages(pages, onStatus);
+    return { ...(await readPages(pages, onStatus)), total: doc.numPages };
   } finally {
     await task.destroy().catch(() => undefined);
   }

@@ -1014,7 +1014,7 @@ export function taskErrorText(e?: string): string {
   if (/feature off/.test(m)) return '이 기능이 꺼져 있습니다(관리 › 실행기 자동 작업에서 켜기).';
   if (/^config/.test(m)) return "실행기 설정 값을 읽지 못했습니다. 관리 › 실행기 자동 작업 › ② 예약 자동 작업의 '자동 작업 다시 준비하기'를 눌러 주세요.";
   if (/want file missing/.test(m)) return "담임 비밀번호 권한 목표 파일이 없습니다. 관리 화면을 한 번 열면 앱이 만듭니다.";
-  if (/not an admin or manager|not an admin/.test(m)) return '목표·명단 파일을 관리자(담당자)가 아닌 분이 마지막으로 고쳐 실행하지 않았습니다. 관리 화면에서 다시 저장해 주세요.';
+  if (/not an admin or manager|not an admin/.test(m)) return "목표·명단 파일을 관리자(담당자)가 아닌 분이 마지막으로 고쳐 실행하지 않았습니다. 관리 화면에서 다시 저장해 주세요(담임 비밀번호 권한은 '명단으로 목표 다시 쓰기').";
   if (/over the limit|too many accounts/.test(m)) return '졸업생 정리 명단이 너무 많습니다(진행 중 600명까지).';
   if (/calendar read/.test(m))
     return `학사력 계정 일정을 읽지 못했습니다. 방금 다시 준비했다면 권한이 퍼지는 데 길면 1시간 걸리니 그 뒤 '지금 실행'을 다시 해 보세요. 아직이라면 이 버전에서 실행기 권한(Calendars.Read)이 늘었으니 ⏰ 예약 자동 작업의 '자동 작업 다시 준비하기'를 눌러 주세요(구독 소유자·전역 관리자). 학사력 일정이 다른 계정에서 공유받은 일정이면 학사력 계정 자신의 일정을 골라 주세요. (${m.slice(0, 120)})`;

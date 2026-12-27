@@ -2,10 +2,10 @@ jest.mock('uuid', () => ({ v4: () => `u${Math.random().toString(16).slice(2)}` }
 import { DEFAULT_FEATURE, TT_MAKE_LIVE, featureState, notYetLive } from './config';
 import { setAppEnv } from './env';
 import { sheetToRows, loadWorkbook } from './excelSplit';
-import { parseSchedule } from './schedule';
+import { ISchedule, parseSchedule } from './schedule';
 import { buildHoursBook, buildPlanBook, readHoursBook, readHoursRows, withJobs } from './ttBook';
 import { demoDouble, demoDraft } from './ttDemo';
-import { ITtDraft, ITtJob, ITtPlan, allSlots, auditPlan, blockAt, checkMove, classLoads, clsKey, draftFromSchedule, draftSum, emptyDraft, isJoin, movePlan, pairsOf, parseRange, precheck, rangeText, readDraft, slotsText, teacherHours, teacherSeats, teachersOf, whyMissed } from './ttMake';
+import { ITtDraft, ITtJob, ITtPlan, allSlots, auditPlan, blockAt, checkMove, classLoads, clsKey, draftFromSchedule, draftSum, emptyDraft, isJoin, movePlan, pairsOf, parseRange, precheck, rangeText, readDraft, shrinkLoss, slotsText, teacherHours, teacherSeats, teachersOf, whyMissed, withClasses, withPeriods } from './ttMake';
 import { runInline, runTt } from './ttRun';
 import { TtSolver } from './ttSolve';
 
@@ -313,6 +313,98 @@ describe('시간표 짜기: 이어서 하는 수업과 합반', () => {
     const old = JSON.parse(JSON.stringify(dbl));
     delete old.lunch;
     expect(readDraft(old)!.lunch).toBe(4);
+  });
+});
+
+describe('시간표 짜기: 지금 시간표에서 채우기', () => {
+  type Rows = { [name: string]: { [slot: string]: string } };
+  /** 지어낸 교사·학급 시간표(월~금 3교시)를 앱이 읽은 모양으로 */
+  const read = (teacher: Rows, cls: Rows): ISchedule => {
+    const all = [0, 1, 2, 3, 4].reduce((l: string[], q) => l.concat([1, 2, 3].map((p) => `${q}-${p}`)), []);
+    const sheet = (first: string, rows: Rows): string[][] => [
+      ['지어낸 시간표'],
+      [first].concat(all.map((s) => (s.slice(-1) === '1' ? '월화수목금'.charAt(Number(s.charAt(0))) : ''))),
+      [''].concat(all.map((s) => `${s.slice(-1)}교시`)),
+      ...Object.keys(rows).map((n) => [n].concat(all.map((s) => rows[n][s] || '')))
+    ];
+    return parseSchedule([{ name: '교사', rows: sheet('교사', teacher) }, { name: '학급', rows: sheet('학급', cls) }]);
+  };
+  const jobs = (d: ITtDraft): string[] => d.jobs.map((j) => `${j.t} ${j.g}${j.sub} ${j.cls.join()}${j.blk.join()} ${j.h}`);
+
+  it('강의실 이름에 숫자가 없어도 선택과목 시수가 빠지지 않고, 받은 엑셀에서도 그대로다', async () => {
+    const d: ITtDraft = {
+      ...emptyDraft(), classes: { 2: 2 }, periods: [3, 3, 3, 3, 3],
+      jobs: [
+        { id: 'a', t: '김하나', sub: '역학', g: 2, cls: [], blk: ['A'], h: 3, rooms: { A: '물리실' } },
+        { id: 'b', t: '이두리', sub: '사문', g: 2, cls: [], blk: ['A'], h: 3, rooms: { A: '201' } }
+      ]
+    };
+    const wb = await loadWorkbook('a.xlsx', await buildPlanBook(d, solve(d, 30, 1), '지어낸 시간표'));
+    const r = draftFromSchedule(parseSchedule(wb.worksheets.map((w) => ({ name: w.name, rows: sheetToRows(w) }))));
+    expect(jobs(r.draft)).toEqual(['김하나 2역학 A 3', '이두리 2사문 A 3']);
+    expect(r.draft.jobs[0].rooms).toEqual({ A: '물리실' });
+    expect(r.notes.filter((x) => !/두 시간 이어서/.test(x))).toEqual([]);
+  });
+  it('한 칸에 두 분이 적혀 빠진 선생님을 알려 준다', () => {
+    const r = draftFromSchedule(read({ 김하나: { '0-1': '101 통과', '1-1': '101 통과' }, 이두리: { '0-1': '101 통과' } }, { '1학년 1반': { '0-1': '통과 김하나, 이두리', '1-1': '통과 김하나' } }));
+    expect(r.notes).toEqual(['교사 시간표와 채운 시수가 다른 선생님이 있습니다. 시수를 확인해 주세요: 김하나(2칸 가운데 1칸 빠짐)']);
+  });
+  it('교사 시간표에 없는 수업도 알려 주고, 정해진 수업과 토요일은 다르다고 하지 않는다', () => {
+    const t: Rows = { 김하나: { '0-1': '101 국어', '2-1': '101 자율', '2-2': '1학년 축구반' }, 이두리: { '0-2': '102 수학' } };
+    const c: Rows = { '1학년 1반': { '0-1': '국어 김하나', '2-1': '자율', '2-2': '동아리' }, '1학년 2반': { '0-2': '수학 이두리', '2-1': '자율', '2-2': '동아리' } };
+    expect(draftFromSchedule(read(t, c)).notes).toEqual([]);
+    c['1학년 2반']['0-3'] = '수학 이두리';
+    expect(draftFromSchedule(read(t, c)).notes.filter((x) => !/두 시간 이어서/.test(x))).toEqual(['교사 시간표와 채운 시수가 다른 선생님이 있습니다. 시수를 확인해 주세요: 이두리(교사 시간표에 없는 수업 1칸)']);
+  });
+  it("'A/B'처럼 두 묶음이 함께 적힌 칸과 학년을 알 수 없는 묶음 수업을 알려 준다", () => {
+    const two = draftFromSchedule(read({ 김하나: { '0-1': '201 A/B_역학' } }, { '2학년 1반': { '0-1': 'A/B' } }));
+    expect(jobs(two.draft)).toEqual(['김하나 2역학 A/B 1']);
+    expect(two.notes.length).toBe(1);
+    expect(two.notes[0]).toContain('2학년 A/B처럼 두 묶음이 함께 적힌 칸');
+    const same = draftFromSchedule(read({ 김하나: { '0-1': '3학년 체육관 A_운동' }, 이두리: { '0-1': '과학실1 A_화학' } }, { '2학년 1반': { '0-1': 'A' }, '3학년 1반': { '0-1': 'A' } }));
+    expect(jobs(same.draft)).toEqual(['김하나 3운동 A 1', '이두리 2화학 A 1']);
+    expect(same.notes.length).toBe(1);
+    expect(same.notes[0]).toContain('학년을 확인해 주세요: 이두리(2학년 A_화학)');
+  });
+  it("다시 채워도 '함께 쓰는 곳'과 점심 자리는 그대로다", () => {
+    const s = read({ 김하나: { '0-1': '101 체육' } }, { '1학년 1반': { '0-1': '체육 김하나' } });
+    const first = draftFromSchedule(s, emptyDraft()).draft;
+    expect([first.lunch, first.rooms]).toEqual([4, [{ name: '체육', subs: ['체육'], max: 1 }]]);
+    const mine: ITtDraft = { ...first, lunch: 3, rooms: [{ name: '체육', subs: ['체육'], max: 3 }, { name: '과학실', subs: ['실험'], max: 1 }] };
+    const next = draftFromSchedule(s, mine);
+    expect([next.draft.lunch, next.draft.rooms, next.notes]).toEqual([3, mine.rooms, []]);
+    // 체육을 지우고 과학실만 남겼으면 다시 넣지 않고, 처음 채우는 것이면 과학실을 적어 뒀어도 체육을 더한다
+    const only = { ...mine, rooms: [mine.rooms[1]] };
+    expect(draftFromSchedule(s, only).draft.rooms).toEqual(only.rooms);
+    expect(draftFromSchedule(s, { ...only, jobs: [] }).draft.rooms.map((x) => x.name)).toEqual(['과학실', '체육']);
+    // 하나도 없으면 다시 넣고 알려 준다
+    const none = draftFromSchedule(s, { ...mine, rooms: [] });
+    expect(none.draft.rooms.map((x) => x.name)).toEqual(['체육']);
+    expect(none.notes[0]).toContain("'체육'");
+  });
+});
+
+describe('시간표 짜기: 조건을 바꿨을 때', () => {
+  it('교시 수나 반 수를 줄여 지워지는 것이 있으면 알 수 있다', () => {
+    expect(shrinkLoss(fit, withClasses(fit, 1, 11))).toBeUndefined();
+    const n = fit.jobs.filter((j) => j.g === 1 && j.cls.indexOf(10) >= 0).length;
+    expect(shrinkLoss(fit, withClasses(fit, 1, 9))).toBe(`그 반에 적은 수업 ${n}개`);
+    expect(shrinkLoss(fit, withPeriods(fit, 0, 6))).toBeUndefined();
+    expect(shrinkLoss({ ...fit, no: { 강가람: ['2-6'], 없는분: ['2-6'] } }, withPeriods({ ...fit, no: { 강가람: ['2-6'], 없는분: ['2-6'] } }, 2, 5))).toBe("선생님 1명의 못 하는 시간, 정해진 수업 '동아리'");
+  });
+  it('짠 뒤 반을 줄이거나 묶음을 통째로 빼면 어긋난 것으로 안다', () => {
+    expect(auditPlan(withClasses(fit, 1, 9), plan).cls).toContain('1학년 10반: 없는 반');
+    const cut = { ...fit, jobs: fit.jobs.map((j) => (j.g === 2 ? { ...j, blk: j.blk.filter((b) => b !== 'A') } : j)) };
+    expect(auditPlan(cut, plan).cls).toContain('2학년 A: 없는 묶음');
+  });
+  it('같은 묶음에 한 선생님이 두 줄이면 짜기 전에 까닭을 알려 준다', () => {
+    const d: ITtDraft = { ...fit, jobs: fit.jobs.concat({ id: 'x', t: '강가람', sub: '심국', g: 2, cls: [], blk: ['A'], h: 1 }) };
+    const l = precheck(d).filter((x) => /같은 시간에 겹칩니다/.test(x.text));
+    expect(l.map((x) => [x.t, x.stop])).toEqual([['강가람', false]]);
+    expect(l[0].text).toContain('2학년 A 묶음에 수업이 2줄(독토, 심국)');
+    // 시간을 나눠 맡은 두 줄은 겹치지 않는다
+    const parts = { ...d, jobs: d.jobs.map((j) => (j.id === 'x' ? { ...j, parts: { A: [2] } } : j.t === '강가람' && j.sub === '독토' ? { ...j, h: 2, parts: { A: [0, 1], B: [0, 1], C: [0, 1] } } : j)) };
+    expect(precheck(parts).filter((x) => /같은 시간에 겹칩니다/.test(x.text))).toEqual([]);
   });
 });
 

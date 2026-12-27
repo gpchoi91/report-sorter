@@ -7,7 +7,7 @@ import { parseSchedule } from './schedule';
 import { buildTimetable, enrollSheetYear, findLabelValue } from './timetable';
 import { isTestEnv } from './env';
 import { pathMarked } from './testGuard';
-import { loadExcelJS, loadWorkbook, sameBookContent, sheetToRows } from './excelSplit';
+import { isHiddenSheet, loadExcelJS, loadWorkbook, sameBookContent, sheetToRows } from './excelSplit';
 import { CLUB_LIST_FILE, CLUB_LIST_HEADERS, CLUB_MEMBER_FILE, CLUB_MEMBER_HEADERS, DETAIL_FOLDER, DETAIL_HEADERS, colOf, fillBlankClubs, getDetailWriter, targetHeader } from './newYear';
 import { ISenPlan, ISenRow, planSenColumn } from './midYear';
 import { CLUB_LIST_SHEET, CLUB_MEMBER_SHEET, clubListRows, rosterSheetYearOf } from './myClass';
@@ -18,6 +18,8 @@ import {
   clubSnapshotMembers,
   emptyClubPendingBody,
   markClubFileImported,
+  moveDetailNumbers,
+  numberMoves,
   readClubPendingList,
   readClubPendingState,
   readClubs,
@@ -25,7 +27,7 @@ import {
   saveClubSnapshot
 } from './myClassStore';
 import { GRID_REFERENCE_NOTE, mergeGridSheets } from './gridMerge';
-import { IClubSheetRow, clubSkipText, planClubCells, readClubColumn, rosterYearFor, studentClubRoster } from './clubRoster';
+import { IClubSheetRow, clubSkipText, planClubCells, readClubColumn, rosterFileYearFor, rosterYearFor, studentClubRoster } from './clubRoster';
 import type { IClubMember } from './clubEdit';
 
 /**
@@ -67,7 +69,13 @@ export const PART_LABEL: Record<NySheetKind, string> = { homeroom: '담임 명�
 export interface INyPlan {
   year: number;
   /** 학생 통합 자료(반·담임·학생·수강 시트). expect.courses는 담당 수업과 수강을 함께 읽어 센 수업 수 */
-  roster?: { ref: INyFileRef; sheets: INySheetPlan[]; expect: { homerooms?: number; students?: number; courses?: number } };
+  roster?: {
+    ref: INyFileRef;
+    sheets: INySheetPlan[];
+    expect: { homerooms?: number; students?: number; courses?: number };
+    /** 끝나지 않은 앞 바꾸기의 보관본(id)을 바꾸기 전 '학생' 시트로 보고 짝·학년도를 정했으면 그 보관본 */
+    from?: string;
+  };
   /**
    * 선생님 통합 자료. buf: 올린 시간표 파일(교사·학급 격자 시트만 지금 파일에 바꿔 넣음),
    * sheets: 담당 수업 시트. expect는 buf가 있을 때 격자의 교사·학급 수
@@ -633,16 +641,28 @@ export async function sheetBook(headers: string[], rows: string[][], sheet: stri
   return (await wb.xlsx.writeBuffer()) as ArrayBuffer;
 }
 
-/** 내려받은 학생 통합 자료 내용에서 '수강' 시트의 학년도(못 읽으면 undefined) */
-export async function rosterFileYear(cfg: IAppConfig, buf: ArrayBuffer): Promise<number | undefined> {
+/** 내려받은 학생 통합 자료 내용에서 한 시트의 줄(시트가 없으면 undefined) */
+async function rosterFileRows(cfg: IAppConfig, buf: ArrayBuffer, kind: 'enroll' | 'student'): Promise<string[][] | undefined> {
   const names: string[] = [];
   const wb = await loadWorkbook('roster.xlsx', buf, (n) => {
     names.push(n);
-    return sheetOf(cfg, 'enroll', [n]) === n;
+    return sheetOf(cfg, kind, [n]) === n;
   });
-  const at = sheetOf(cfg, 'enroll', names);
+  const at = sheetOf(cfg, kind, names);
   const ws = at ? wb.getWorksheet(at) : undefined;
-  return ws ? enrollSheetYear(sheetToRows(ws)) : undefined;
+  return ws ? sheetToRows(ws) : undefined;
+}
+
+/** 내려받은 학생 통합 자료 내용에서 '수강' 시트의 학년도(못 읽으면 undefined) */
+export async function rosterFileYear(cfg: IAppConfig, buf: ArrayBuffer): Promise<number | undefined> {
+  const rows = await rosterFileRows(cfg, buf, 'enroll');
+  return rows ? enrollSheetYear(rows) : undefined;
+}
+
+/** 내려받은 학생 통합 자료 내용에서 '학생' 시트 학생(명단 학년도를 MS 계정으로 알기 위해) */
+async function rosterFileStudents(cfg: IAppConfig, buf: ArrayBuffer): Promise<ReturnType<typeof parseStudents> | undefined> {
+  const rows = await rosterFileRows(cfg, buf, 'student');
+  return rows ? parseStudents(rows) : undefined;
 }
 
 /**
@@ -656,6 +676,43 @@ export function rosterOverlap(oldList: Pick<IClubSheetRow, 'id' | 'name'>[], new
   newList.forEach((x) => (have[key(x)] = true));
   const same = oldList.filter((x) => have[key(x)]).length;
   return same / Math.min(oldList.length, newList.length);
+}
+
+/**
+ * 같은 학년도 '학생' 시트 두 벌인가: 같은 반에 같은 이름이 절반 넘게 있음(번호가 모두 바뀌어도 안다).
+ * 학년이 올라가면 학년·반이 바뀌어 거의 겹치지 않는다
+ */
+function sameClasses(old: ReturnType<typeof parseStudents>, now: ReturnType<typeof parseStudents>): boolean {
+  const at = (l: typeof old): { id: string; name: string }[] => l.map((s) => ({ id: `${s.grade}-${s.cls}`, name: s.name }));
+  return rosterOverlap(at(old), at(now)) >= 0.5;
+}
+
+/**
+ * 같은 학년도 명단인데 번호가 바뀐 학생의 반 파일(전화·상담·출결)을 새 번호로 옮긴다(R5B-1, 되돌릴 때는 거꾸로).
+ * 실패해도 통합 자료 바꾸기·되돌리기는 그대로 두고 알린다
+ */
+async function followNumbers(
+  o: { graph: Graph; loc: IStoreLocation; year: number; old: ReturnType<typeof parseStudents>; now: ReturnType<typeof parseStudents>; step: (t: string) => void },
+  done: string[],
+  warnings: string[]
+): Promise<void> {
+  if (!sameClasses(o.old, o.now)) return;
+  const r = await moveDetailNumbers({
+    graph: o.graph,
+    loc: o.loc,
+    year: o.year,
+    ...numberMoves(o.old, o.now),
+    onStep: (g, c) => o.step(`${g}-${c} 번호가 바뀐 학생의 우리 반 자료 옮기는 중…`)
+  });
+  if (r.moved) done.push(`번호가 바뀐 학생 ${r.moved}명의 우리 반 전화·상담·출결 기록도 바뀐 번호로 옮겼습니다.`);
+  if (r.left.length)
+    warnings.push(
+      `번호나 반이 바뀐 학생 ${r.left.length}명(바뀌기 전 학번 ${r.left.slice(0, 5).join(', ')}${r.left.length > 5 ? ' 외' : ''})은 같은 이름 학생이 있거나 반이 바뀌었거나 담임 선생님이 빼기·남기기를 정해 두어, 우리 반 전화·상담·출결 기록을 옮기지 않았습니다. 다른 반에 같은 이름 학생이 있는 경우는 생년월일이나 전화번호를 함께 넣은 학생 명단을 한 번 더 올리면 새 번호로 옮겨집니다. 나머지는 담임 선생님께 확인을 부탁해 주세요.`
+    );
+  if (r.failed.length)
+    warnings.push(
+      `번호가 바뀐 학생의 우리 반 전화·상담·출결 기록을 옮기지 못한 반이 있습니다: ${r.failed.join(', ')}. 생년월일이나 전화번호를 함께 넣은 학생 명단을 한 번 더 올리면 새 번호로 옮겨집니다.`
+    );
 }
 
 /** 두 엑셀 내용이 같은가: excelSplit으로 옮김(R16C-3: 우리 반·동아리 저장도 씀). 예전 이름 그대로 내보냄 */
@@ -713,7 +770,9 @@ export async function applyPlan(
     if (r) r.touched = true;
   };
   /** 지금 '학생' 시트가 담은 학년도(바꾸기 직전 설정 기록 + 지금 파일 수강 시트의 학년도). 2-1 단계에서 정한다 */
-  let sheetYear = rosterSheetYearOf(rosterYearFor(data));
+  let sheetYear = rosterSheetYearOf(rosterFileYearFor(data));
+  /** 바꾸기 전 '학생' 시트가 이미 바꿀 학년도 명단이면 그 학생들(번호가 바뀐 학생의 우리 반 자료를 옮길 때) */
+  let sameYearOld: ReturnType<typeof parseStudents> | undefined;
   const hasMembers = !!(plan.clubMembers && plan.clubMembers.length);
   /** 학생 명단 없이 동아리 편성만 지금 '학생' 시트 학년도로 올림(동아리 칸에 씀) */
   const clubColumnOnly = hasMembers && !plan.roster && !plan.clubsInStudent && sheetYear === plan.year;
@@ -742,6 +801,8 @@ export async function applyPlan(
 
     // 2) 보관본(바꾸는 파일마다)
     const current: { roster?: ArrayBuffer; schedule?: ArrayBuffer } = {};
+    /** 화면이 앞 바꾸기의 보관본과 견주었으면(plan.roster.from) 그 보관본 내용 */
+    let fromBuf: ArrayBuffer | undefined;
     for (const k of ['roster', 'schedule'] as const) {
       const ref = now[k];
       if (!ref) continue;
@@ -758,6 +819,7 @@ export async function applyPlan(
         // 반쯤 바뀐 지금 파일이 아니라, 끝나지 않은 앞 바꾸기 전에 만든 보관본으로 되돌리게 한다(자동 복구도 그 내용으로)
         const oldBuf = await downloadRef(graph, { driveId: old.driveId, id: old.id }).catch(() => undefined);
         if (oldBuf) {
+          if (k === 'roster' && plan.roster && plan.roster.from === old.id) fromBuf = oldBuf;
           const nb = backups[backups.length - 1];
           nb.carriedFrom = nb.name;
           nb.id = old.id;
@@ -769,6 +831,8 @@ export async function applyPlan(
         } else warnings.push(`끝나지 않았던 앞 바꾸기의 보관본(${old.name})을 찾지 못해, 지금 파일을 보관본으로 삼았습니다.`);
       }
     }
+    if (plan.roster && plan.roster.from && !fromBuf)
+      throw new Error('끝나지 않은 앞 바꾸기의 보관본을 다시 읽지 못해 시작하지 않았습니다(이번에는 아무것도 바꾸지 않음). 앱을 닫았다 다시 연 뒤 다시 해 주세요.');
     // 이어받은 앞 기록에서 이번에 바꾸지 않는 파일의 보관본도 새 기록으로 옮긴다(앞 기록을 지워도 되돌릴 수 있게)
     if (history.carriedAt && carry) {
       for (const ob of carry.backups) {
@@ -799,24 +863,36 @@ export async function applyPlan(
     // 2-1) 새 학년도 '학생' 시트로 바꿀 때(시트가 아직 지난 학년도 명단이면)
     //  지난 학년도 동아리 칸을 앱 설정 폴더 지난 학년도 학생 동아리 편성 파일로 옮겨 둔다(못 하면 시작하지 않음).
     //  새 학년도 동아리를 함께 올리지 않았으면, 3월에 앱에서 미리 넣어 둔 새 학년도 동아리(앱 설정 폴더·대기)를 빈 칸에 채운다.
-    //  시트 학년도는 바꾸기 기록이 없어도 알 수 있게 방금 내려받은 파일의 수강 시트 학년도와 함께 본다
+    //  시트 학년도는 바꾸기 기록이 없어도 알 수 있게 방금 내려받은 파일의 수강 시트 학년도·'학생' 시트 MS 계정과 함께 본다
     if (current.roster) {
-      const fy = await rosterFileYear(cfg, current.roster).catch(() => undefined);
-      sheetYear = rosterSheetYearOf(rosterYearFor({ settings: data.settings, rosterYear: fy !== undefined ? fy : data.rosterYear }));
+      const was = fromBuf || current.roster;
+      const fy = await rosterFileYear(cfg, was).catch(() => undefined);
+      const students = await rosterFileStudents(cfg, was).catch(() => undefined);
+      sheetYear = rosterSheetYearOf(rosterYearFor({ settings: data.settings, rosterYear: fy !== undefined ? fy : data.rosterYear, students }));
+      if (sheetYear === plan.year) sameYearOld = students;
     }
     const stPlan = plan.roster ? plan.roster.sheets.find((x) => x.kind === 'student') : undefined;
     if (stPlan && now.roster) {
       let old: ReturnType<typeof readClubColumn> | undefined;
       let oldErr: unknown;
+      let halfClubs: IClubMember[] = [];
       try {
-        old = readClubColumn(await new Book(graph, now.roster).rows(stPlan.sheet));
+        const rows = await new Book(graph, now.roster).rows(stPlan.sheet);
+        const was = fromBuf ? await rosterFileRows(cfg, fromBuf, 'student') : undefined;
+        old = readClubColumn(was || rows);
+        // 앞 바꾸기가 끊긴 뒤 새 명단 줄에 들어간 동아리(보관본에 없는 값)
+        const seen = was && old ? old.list : undefined;
+        const live = seen ? readClubColumn(rows) : undefined;
+        if (seen && live) halfClubs = live.list.filter((x) => x.club && !seen.some((o) => o.id === x.id && o.name === x.name)).map((x) => ({ id: x.id, name: x.name, club: x.club }));
       } catch (e) {
         oldErr = e;
       }
       // 같은 학년도로 보이는데 지금 학생과 올린 학생이 거의 겹치지 않으면 지난 학년도 명단으로 본다
       if (sheetYear === plan.year && old && old.list.length) {
         const neu = readClubColumn([stPlan.header, ...stPlan.rows]);
-        if (neu && neu.list.length && rosterOverlap(old.list, neu.list) < 0.5) {
+        // 번호만 많이 바뀐 확정 명단(반과 이름은 그대로)은 같은 학년도다
+        const byClass = (l: IClubSheetRow[]): Pick<IClubSheetRow, 'id' | 'name'>[] => l.map((x) => ({ id: x.id.slice(0, 3), name: x.name }));
+        if (neu && neu.list.length && rosterOverlap(old.list, neu.list) < 0.5 && rosterOverlap(byClass(old.list), byClass(neu.list)) < 0.5) {
           sheetYear = plan.year - 1;
           done.push(`지금 '학생' 시트 학생이 올린 명단과 거의 겹치지 않아 ${sheetYear}학년도 명단으로 보았습니다.`);
         }
@@ -853,6 +929,7 @@ export async function applyPlan(
               `앱 설정 폴더의 ${plan.year}학년도 동아리(앱에서 미리 넣어 둔 동아리·대기)를 읽지 못해 시작하지 않았습니다(통합 자료는 아무것도 바꾸지 않았습니다). 잠시 뒤 다시 해 주세요. ${friendlyError(e)}`
             );
           }
+          if (halfClubs.length) stPlan.rows = fillBlankClubs(stPlan.header, stPlan.rows, halfClubs).rows;
           const fill = fillBlankClubs(stPlan.header, stPlan.rows, ((cur && cur.members) || []).concat(pend));
           if (fill.filled) {
             stPlan.rows = fill.rows;
@@ -902,7 +979,7 @@ export async function applyPlan(
       }
       const count = async (): Promise<{ t: number; c: number; lost: string[] }> => {
         const wb = await loadWorkbook('schedule.xlsx', await downloadRef(graph, sref));
-        const sc = parseSchedule(wb.worksheets.map((w) => ({ name: w.name, rows: sheetToRows(w) })));
+        const sc = parseSchedule(wb.worksheets.map((w) => ({ name: w.name, rows: sheetToRows(w), hidden: isHiddenSheet(w) })));
         const names = wb.worksheets.map((w) => w.name);
         return { t: sc.teacher ? sc.teacher.rows.length : 0, c: sc.cls ? sc.cls.rows.length : 0, lost: merged.kept.filter((x) => names.indexOf(x) < 0) };
       };
@@ -997,13 +1074,18 @@ export async function applyPlan(
     const isChanged = e instanceof NyChangedError;
     const touched = restores.some((r) => r.touched);
     const restored = touched ? await restoreTouched() : true;
+    // 끝나지 않은 앞 바꾸기를 이어받았으면 앞에서 반쯤 바뀐 파일까지 이번에 모두 되돌린 때만 '바뀐 것 없음'이다.
+    // 쓰기 전에 멈췄으면 앞 보관본을 그대로 남겨 다시 하기·되돌리기가 이어지게 한다(R4A-1)
+    const half = (history.carriedAt && carry && carry.backups.filter((b) => !b.rolledBackAt)) || [];
+    if (half.length && !touched) backups.splice(0, backups.length, ...carry!.backups.map((b) => ({ ...b })));
+    const clean = restored && half.every((b) => restores.some((r) => r.touched && r.ref.id === b.target.id));
     return {
       ok: false,
       done,
       warnings,
       restored: touched && restored,
       // 쓰기 전에 멈췄으면 restored(바뀐 것 없음)로 남겨 되돌리기 대상에서 빠지게 한다
-      history: backups.length ? { ...history, parts: [], status: 'failed', restored } : undefined,
+      history: backups.length ? { ...history, parts: [], status: 'failed', restored: clean } : undefined,
       error: isChanged ? `${(e as Error).message} 파일을 다시 읽었으니 미리 보기를 확인한 뒤 다시 바꿔 주세요.` : `바꾸지 못했습니다: ${friendlyError(e)}`
     };
   }
@@ -1101,10 +1183,12 @@ export async function applyPlan(
     const writer = getDetailWriter();
     if (!writer) warnings.push("생년월일·전화번호는 저장하지 않았습니다. 담임용 '우리 반' 기능이 준비되면(반별 권한을 거는 기능) 그때 함께 저장합니다.");
     else {
+      let lost = 0;
       for (const d of plan.details) {
         try {
           step(`${d.grade}-${d.cls} 학생 상세 저장하는 중…`);
-          await writer(plan.year, d.grade, d.cls, DETAIL_HEADERS, d.rows);
+          const w = await writer(plan.year, d.grade, d.cls, DETAIL_HEADERS, d.rows);
+          if (w && w.lost) lost += w.lost;
           details++;
         } catch (e) {
           warnings.push(`${d.grade}-${d.cls} 학생 상세를 저장하지 못했습니다: ${friendlyError(e)}`);
@@ -1114,8 +1198,17 @@ export async function applyPlan(
         done.push(`반별 학생 상세 ${details}개 반을 저장했습니다(우리 반 화면에서 담임 선생님이 봅니다).`);
         parts.push('학생 상세');
       }
+      if (lost)
+        warnings.push(
+          `학생 ${lost}명은 반이나 이름이 바뀌었거나 새 명단에 없어, 담임 선생님이 적은 비고를 이어받지 못했습니다(예전 내용은 앱 설정 폴더 › 우리 반 › 학생 정보 폴더 반 파일의 SharePoint 버전 기록에 있습니다).`
+        );
     }
   }
+
+  // 생년월일·전화 없이 번호가 바뀐 명단만 올렸으면 반 파일은 새로 쓰지 않으니, 있는 반 파일의 번호만 옮긴다(R5B-1)
+  const stNew = plan.roster && parts.indexOf('학생 명단') >= 0 ? plan.roster.sheets.find((x) => x.kind === 'student') : undefined;
+  if (stNew && sameYearOld && !(plan.details && plan.details.length && getDetailWriter()))
+    await followNumbers({ graph, loc: data.settingsLoc, year: plan.year, old: sameYearOld, now: parseStudents([stNew.header, ...stNew.rows]), step }, done, warnings);
 
   // 이번에 그 학년도 동아리 칸을 썼으면(새 학년도 '학생' 시트로 바꿈, 동아리를 함께 넣음, 동아리 칸에 씀) 이제 그 칸이 맞다:
   // 앱 설정 폴더 그 학년도 학생 동아리 편성 파일로 '동아리 칸으로 가져오기'를 다시 알리지 않게 표시를 남긴다(파일은 그대로)
@@ -1210,8 +1303,8 @@ export async function changedSince(graph: Graph, h: INyHistory): Promise<{ name:
   return out;
 }
 
-/** 되돌리기: 기록의 보관본 내용을 원래 파일에 다시 쓴다(지금 내용도 '되돌리기 전' 보관본으로 남긴다). 되돌린 파일은 rolledBackAt을 찍는다 */
-export async function rollback(graph: Graph, h: INyHistory, onStep?: (t: string) => void): Promise<{ done: string[]; warnings: string[]; history: INyHistory }> {
+/** 되돌리기: 기록의 보관본 내용을 원래 파일에 다시 쓴다(지금 내용도 '되돌리기 전' 보관본으로 남긴다). 되돌린 파일은 rolledBackAt을 찍는다. at을 주면 번호가 바뀌었던 학생의 우리 반 자료도 되돌린 번호로 옮긴다 */
+export async function rollback(graph: Graph, h: INyHistory, onStep?: (t: string) => void, at?: { cfg: IAppConfig; loc: IStoreLocation }): Promise<{ done: string[]; warnings: string[]; history: INyHistory }> {
   const done: string[] = [];
   const warnings: string[] = [];
   const backups = h.backups.map((b) => ({ ...b }));
@@ -1234,6 +1327,11 @@ export async function rollback(graph: Graph, h: INyHistory, onStep?: (t: string)
       );
       b.rolledBackAt = new Date().toISOString();
       done.push(`${what}을(를) 바꾸기 전 내용으로 되돌렸습니다(지금 내용은 '되돌리기 전' 보관본으로 남겼습니다).`);
+      if (b.kind === 'roster' && at) {
+        const was = await rosterFileStudents(at.cfg, now).catch(() => undefined);
+        const back = await rosterFileStudents(at.cfg, old).catch(() => undefined);
+        if (was && back) await followNumbers({ graph, loc: at.loc, year: h.year, old: was, now: back, step: (t) => onStep && onStep(t) }, done, warnings);
+      }
       if (b.queue) {
         // 함께 바꾼 동아리 대기도 바꾸기 전으로(그때 대기 파일이 없었으면 비운다)
         const q = b.queue;

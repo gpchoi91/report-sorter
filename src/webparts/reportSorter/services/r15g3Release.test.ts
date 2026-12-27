@@ -142,11 +142,12 @@ describe('R15F-2 실행 요약: 실행기 버전이 바뀐 배포에만 ‘다�
     expect(re.mode).toBe('redeploy');
     expect(re.sum).toContain('- 실행기 v27(그 앞 운영 버전 v2.4.1는 v26): v2.4.2을(를) 처음 올린 뒤');
   });
-  it('release.yml에 실행기 버전을 박아 둔 요약 줄이 없음(주석만 지금 버전)', () => {
+  it('release.yml에 실행기 버전을 박아 둔 요약 줄이 없음(주석은 v27에 들어간 일의 설명)', () => {
     const run = runOf(REL, '배포 시작');
     expect(run).not.toMatch(/실행기 v\d/);
     expect(run).toContain("grep -o 'GRAPH_RUNBOOK_VERSION = [0-9]*'");
-    expect(REL).toContain(`#     실행기 v${GRAPH_RUNBOOK_VERSION}:`);
+    expect(REL).toContain('#     실행기 v27:');
+    expect(readRoot('README.md')).toContain(`**실행기 v${GRAPH_RUNBOOK_VERSION}**`);
     expect(readRoot(RB)).toMatch(/GRAPH_RUNBOOK_VERSION = \d+/);
   });
 });

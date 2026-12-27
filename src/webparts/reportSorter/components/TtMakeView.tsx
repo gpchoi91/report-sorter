@@ -13,7 +13,7 @@ import { TtFix } from './TtFix';
 import { TtHours } from './TtHours';
 import { ITtRunning, TtPlanStep } from './TtPlan';
 import { TtRules } from './TtRules';
-import { useLeaveGuard, useStayGate } from './useLeaveGuard';
+import { useCloseGuard, useLeaveGuard } from './useLeaveGuard';
 
 /** 짜는 시간(다 맞으면 일찍 끝남) */
 const RUN_MS = 30000;
@@ -116,8 +116,10 @@ export default function TtMakeView(props: { data: IAppData; graph: Graph; config
       void saveRef.current();
     };
   }, [load]);
-  useLeaveGuard(saving !== 'saved' || !!running);
-  useStayGate('ttMake', running ? undefined : saving === 'conflict' || saving === 'bad' ? 'dirty' : undefined);
+  // 저절로 저장하는 중(wait·busy)에는 떠나도 바로 보내므로 창을 닫을 때만 묻는다
+  useCloseGuard(saving !== 'saved');
+  // 떠나면 짜던 시간표가 멈추고 사라진다(30초쯤이면 끝나고, '그만'으로 멈출 수도 있음)
+  useLeaveGuard(running ? 'busy' : (saving === 'conflict' || saving === 'bad') && 'dirty', 'ttMake');
 
   const tell = (text: string, type: MessageBarType = MessageBarType.info, more?: string[]): void => setMsg({ text, type, more });
   const go = (n: number): void => {
@@ -203,7 +205,7 @@ export default function TtMakeView(props: { data: IAppData; graph: Graph; config
         ))}
       </div>
       {step === 0 && <TtHours key={open ? open.n : 0} open={open && open.t} draft={draft} change={change} graph={props.graph} config={props.config} data={props.data} ask={ask} tell={tell} />}
-      {step === 1 && <TtRules draft={draft} change={change} />}
+      {step === 1 && <TtRules draft={draft} change={change} ask={ask} />}
       {step === 2 && (
         <TtPlanStep
           draft={draft}

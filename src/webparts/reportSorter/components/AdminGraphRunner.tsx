@@ -5,7 +5,7 @@ import { FILE_LABEL, IAppConfig, STUDENT_FILE_NAME, IAppData, IAppSettings, conf
 import { Graph, friendlyError } from '../services/graph';
 import { audit } from '../services/audit';
 import { isTestEnv } from '../services/env';
-import { readJson, writeJson } from '../services/store';
+import { mergeChanged, readJson, writeJson } from '../services/store';
 import { centerFolder } from '../services/centerFolder';
 import { ARM, ARM_SCOPES, IRunnerConfig, armError } from '../services/exoRunner';
 import { runnerDeps } from '../services/exoRunnerStore';
@@ -97,8 +97,11 @@ interface IResult extends ITaskOut {
   scheduled?: boolean;
 }
 
+/** 담임 권한 목표 파일을 쓸 수 있는 분(관리자·담당자, 실행기가 믿는 분과 같음) */
+const auEditors = (config: IAppConfig, data: IAppData): string[] => mails(effectiveAdmins(config, data.settings).concat(m365Managers(data.settings)));
+
 /** 관리자가 관리 화면을 열 때: 담임 권한 맞추기가 켜져 있으면 명단으로 목표 파일을 맞춰 둔다 */
-export function useAuWantAutoSync(graph: Graph, data: IAppData): void {
+export function useAuWantAutoSync(graph: Graph, data: IAppData, config: IAppConfig): void {
   const key = `${data.students.length}|${data.homerooms.length}|${data.rosterError || ''}`;
   React.useEffect(() => {
     if (isTestEnv() || data.rosterError || !data.students.length) return;
@@ -106,7 +109,7 @@ export function useAuWantAutoSync(graph: Graph, data: IAppData): void {
     readJson<ITaskConfig>(graph, data.settingsLoc, TASK_FILE)
       .then((t) => {
         if (!live || !t || !cleanTaskConfig(t).features.au.on) return undefined;
-        return syncAuWant(graph, data.settingsLoc, data, wantFromData(data).want);
+        return syncAuWant(graph, data.settingsLoc, data, wantFromData(data).want, undefined, { allowed: auEditors(config, data) });
       })
       .catch(() => undefined);
     return () => {
@@ -397,6 +400,21 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
   };
 
 
+  /**
+   * 이 화면을 연 뒤 다른 분이 저장했는지. 그랬으면 그 값에 내가 고친 것만 얹어 보이고, 확인한 뒤 다시 누르게 한다
+   * (옛 화면으로 저장해 그분이 켜거나 바꾼 것을 말없이 되돌리지 않게)
+   */
+  const savedElsewhere = async (mine: ITaskConfig): Promise<boolean> => {
+    const file = await readJson<ITaskConfig>(graph, data.settingsLoc, TASK_FILE).catch(() => undefined);
+    const now = file ? cleanTaskConfig(file) : undefined;
+    const next = laterTaskConfig(mine, saved, now);
+    if (!now || !next) return false;
+    setSaved(now);
+    setDraft(next);
+    setMsg({ ok: false, text: `이 화면을 연 뒤 ${now.savedBy ? `${now.savedBy}님이` : '다른 분이'} 자동 작업 설정을 저장해, 아직 저장하지 않았습니다. 그 내용에 여기서 고친 것을 얹어 두었으니 아래 켜기·요일·시각을 확인하고 다시 눌러 주세요.` });
+    return true;
+  };
+
   /** 처음 한 번(또는 다시): runbook·권한·사이트 권한·설정·예약 */
   const setup = async (): Promise<void> => {
     if (lock.current || !rc || !draft) return;
@@ -408,6 +426,7 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
     setMsg(undefined);
     let step = '';
     try {
+      if (await savedElsewhere(draft)) return;
       step = '권한 동의';
       setBusy("Azure 권한 창이 뜨면 수락해 주세요.");
       await graph.call('GET', `${ARM}/subscriptions?api-version=2022-12-01`, undefined, undefined, ARM_SCOPES);
@@ -469,6 +488,7 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
     setMsg(undefined);
     setBusy('저장하는 중…');
     try {
+      if (await savedElsewhere(draft)) return;
       const tc = await build(draft, saved ? saved.runbookVersion : undefined);
       const probs = taskConfigProblems(tc, saved);
       if (probs.length) throw new Error(probs.join(' '));
@@ -477,7 +497,7 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
       await writeJson(graph, data.settingsLoc, TASK_FILE, tc);
       const markFail = await saveMark(tc);
       await markCalendarFile(tc).catch(() => undefined);
-      if (tc.features.au.on) await syncAuWant(graph, data.settingsLoc, data, wantFromData(data).want).catch(() => undefined);
+      if (tc.features.au.on) await syncAuWant(graph, data.settingsLoc, data, wantFromData(data).want, undefined, { allowed: admins.concat(managers) }).catch(() => undefined);
       setSaved(tc);
       setDraft(tc);
       readSchedules(d, rc).then(setScheds).catch(() => undefined);
@@ -503,7 +523,7 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
     lock.current = true;
     setRuns((r) => ({ ...r, [k]: '작업을 보내는 중…' }));
     try {
-      if (k === 'au') await syncAuWant(graph, data.settingsLoc, data, wantFromData(data).want).catch(() => undefined);
+      if (k === 'au') await syncAuWant(graph, data.settingsLoc, data, wantFromData(data).want, undefined, { allowed: admins.concat(managers) }).catch(() => undefined);
       const job = await startTaskJob(d, rc, k, input);
       const out = await waitTaskJob(d, rc, job, {
         waitMs: JOB_WAIT_MS,
@@ -609,8 +629,10 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
   const { showOldBar, showSaveBlockBar } = runnerBars({ downText, oldText, saveBlock, rolesOk: rolesTrusted() });
   // 다른 곳에서 설정만 저장한 경우는 바꾼 것이 없어도 '켜기/끄기·요일·시각 저장'을 다시 누를 수 있게(R9F-12)
   const resave = !!down && down.kind === 'save';
-  const dirty = !!draft && !!saved && (metaDirty || JSON.stringify(sigOf(draft)) !== JSON.stringify(sigOf(saved)));
-  useLeaveGuard(!!busy || dirty);
+  /** 이 화면에서 직접 고친 것(명단·주소만 달라진 metaDirty는 저장할 것일 뿐 적던 것이 아니라, 떠날 때 묻지 않는다) */
+  const typed = !!draft && !!saved && JSON.stringify(sigOf(draft)) !== JSON.stringify(sigOf(saved));
+  const dirty = typed || (!!draft && !!saved && metaDirty);
+  useLeaveGuard(busy || keepBusy ? 'busy' : typed && 'dirty');
   const featDirty = (k: TaskKey): boolean => !!draft && !!saved && JSON.stringify(sigOf({ ...saved, features: { ...saved.features, [k]: draft.features[k] } })) !== JSON.stringify(sigOf(saved));
   const setFeat = (k: TaskKey, patch: Partial<ITaskConfig['features'][TaskKey]>): void =>
     setDraft((t) => (t ? { ...t, features: { ...t.features, [k]: { ...t.features[k], ...patch } } } : t));
@@ -807,7 +829,7 @@ export function AdminGraphRunner(props: IProps): React.ReactElement {
                     {m.key === 'au' && res && res.wantAt ? <div>{`맞춘 기준: ${stamp(String(res.wantAt))}에 저장한 학생·담임 명단`}</div> : null}
                   </div>
                 )}
-                {m.key === 'au' && <AuExtra graph={graph} data={data} busy={!!busy} canForce={!!on && !!res && num(res.bigMoveHeld) > 0} onForce={() => runNow('au', { force: true })} />}
+                {m.key === 'au' && <AuExtra graph={graph} data={data} allowed={admins.concat(managers)} busy={!!busy} canForce={!!on && !!res && num(res.bigMoveHeld) > 0} onForce={() => runNow('au', { force: true })} />}
                 {m.key === 'calendar' && !calNow && !icsNow && (
                   <div className={styles.badText} style={{ marginTop: 6 }}>
                     학사력 계정이 정해지지 않았습니다. 관리 › 학사력 일정 넣기에서 학사력 계정을 정하거나, 관리 › 파일·연결의 &apos;학교 학사력&apos;에 Outlook 게시 주소를 넣어 주세요.
@@ -996,6 +1018,12 @@ export function staleRun(f: { days: number[] }, savedAt: string | undefined, las
 
 /** 실행기가 저장한 명단을 지금 권한 명단에 있는 분으로 좁혀 썼을 때 붙는 말(체크리스트도 같은 말을 쓴다) */
 export const PEOPLE_NARROWED = '지금 권한 명단 파일에도 있는 분만';
+
+/** 화면을 연 뒤(saved) 다른 분이 켜기·요일·시각을 바꿔 저장했으면(now) 그 값에 내가 고친 것(mine)만 얹은 설정, 아니면 undefined */
+export function laterTaskConfig(mine: ITaskConfig, saved: ITaskConfig | undefined, now: ITaskConfig | undefined): ITaskConfig | undefined {
+  if (!saved || !now || now.savedAt === saved.savedAt || JSON.stringify(now.features) === JSON.stringify(saved.features)) return undefined;
+  return { ...now, features: mergeChanged(mine.features, saved.features, now.features) };
+}
 
 /**
  * 실행기가 믿은 명단의 출처(people)를 쉬운 말로(R3U-21). 실행기는 'record' 또는 'config (까닭)'을 돌려준다.
@@ -1241,24 +1269,26 @@ function ResultDetail(p: { k: TaskKey; r: IResult }): React.ReactElement | null 
 }
 
 /** ① 담임 권한: 역할 고르기·목표 파일 상태·많이 빠져도 맞추기 */
-function AuExtra(p: { graph: Graph; data: IAppData; busy: boolean; canForce: boolean; onForce: () => void }): React.ReactElement {
+function AuExtra(p: { graph: Graph; data: IAppData; allowed: string[]; busy: boolean; canForce: boolean; onForce: () => void }): React.ReactElement {
   const [ask, askEl] = useConfirm();
   const { graph, data } = p;
   const [cur, setCur] = React.useState<{ roleId: string; at?: string; by?: string; n: number } | undefined>();
   const [note, setNote] = React.useState<string | undefined>();
   const [working, setWorking] = React.useState(false);
+  useLeaveGuard(working);
   const load = React.useCallback(() => {
     readAuWant(graph, data.settingsLoc)
       .then((w) => setCur(w ? { roleId: w.roleId, at: w.at, by: w.by, n: (w.classes || []).length } : undefined))
       .catch(() => undefined);
   }, [graph, data.settingsLoc]);
   React.useEffect(load, [load]);
+  const shown = (cur && cur.roleId) || ROLES[0].id;
   const write = async (roleId?: string): Promise<void> => {
     setWorking(true);
     setNote(undefined);
     try {
-      const r = await syncAuWant(graph, data.settingsLoc, data, wantFromData(data).want, roleId);
-      setNote(r === 'skipped' ? '학생 명단을 읽지 못해 목표를 쓰지 않았습니다.' : r === 'same' ? '이미 지금 명단과 같습니다.' : '지금 명단으로 목표를 저장했습니다. 다음 실행 때 맞춥니다.');
+      const r = await syncAuWant(graph, data.settingsLoc, data, wantFromData(data).want, roleId, { allowed: p.allowed, shown });
+      setNote(r === 'held' ? '목표를 마지막으로 쓴 분이 이제 관리자·담당자가 아닙니다. 위의 역할이 맞는지 확인한 뒤 한 번 더 눌러 주세요.' : r === 'skipped' ? '학생 명단을 읽지 못해 목표를 쓰지 않았습니다.' : r === 'same' ? '이미 지금 명단과 같습니다.' : '지금 명단으로 목표를 저장했습니다. 다음 실행 때 맞춥니다.');
       load();
     } catch (e) {
       setNote(`저장하지 못했습니다. ${friendlyError(e)}`);
@@ -1271,7 +1301,7 @@ function AuExtra(p: { graph: Graph; data: IAppData; busy: boolean; canForce: boo
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'flex-end' }}>
         <Dropdown
           label="담임에게 줄 역할(자기 반 학생에게만)"
-          selectedKey={(cur && cur.roleId) || ROLES[0].id}
+          selectedKey={shown}
           options={ROLES.map((r) => ({ key: r.id, text: `${r.name} — ${r.note}` }))}
           onChange={(_, o) => o && write(String(o.key))}
           disabled={p.busy || working || isTestEnv()}

@@ -33,14 +33,14 @@ export function longestName(names: string[]): string {
 }
 
 /**
- * 서버가 처리한 뒤 응답만 끊겼을 수 있는 실패인지(504·502·연결 끊김).
+ * 서버가 처리한 뒤 응답만 끊겼을 수 있는 실패인지(504·502·연결 끊김, 받던 응답이 잘림).
  * 이런 실패는 실제로는 메시지가 갔을 수 있어, 다시 보내면 두 번 갈 수 있다.
  */
 export function mayHaveArrived(e: unknown): boolean {
   const err = e as { status?: number; code?: string; message?: string };
   if (!err) return false;
   if (err.status === 502 || err.status === 504 || err.status === 0 || err.code === 'network') return true;
-  return /Failed to fetch|NetworkError|Load failed/i.test(err.message || '');
+  return /Failed to fetch|Network ?Error|network connection was lost|Load failed|Unexpected end of (JSON|input)/i.test(err.message || '');
 }
 
 /**
@@ -53,4 +53,20 @@ export function chatFailText(e: unknown, stage: 'chat' | 'send' = 'send'): strin
   if (stage === 'send' && mayHaveArrived(e)) return '응답이 끊겼습니다. 이미 갔을 수 있습니다';
   if (st === 403) return '보낼 권한이 없습니다';
   return friendlyError(e);
+}
+
+/** 못 보낸 분 이름. 응답만 끊겨 이미 갔을 수 있으면 그 말을 붙인다(R3G-1: 다시 보내거나 직접 알리기 전에 확인하시게) */
+export function failName(name: string, e: unknown): string {
+  return mayHaveArrived(e) ? `${name}(${chatFailText(e)})` : name;
+}
+
+/** 채널에 올리다 응답만 끊겼을 때(이미 올라갔을 수 있음) */
+export const CHANNEL_CUT_MSG = '응답이 끊겨 채널에 올라갔는지 알 수 없습니다. 채널에 글이 보이는지 확인한 뒤, 없을 때만 다시 올려 주세요.';
+
+/** 1:1 채팅 한 통을 보내다 응답만 끊겼을 때(이미 갔을 수 있음) */
+export const CHAT_CUT_MSG = '응답이 끊겨 갔는지 알 수 없습니다. Teams 채팅에서 확인한 뒤, 없을 때만 다시 보내 주세요.';
+
+/** 이미 받았을 수 있는 분께 다시 보내기 전에 묻는 글(회람·채팅 보내기와 같은 말). who는 이름 뒤에 붙는 말 */
+export function maybeAskText(names: string[], who: string = ' 선생님'): string {
+  return `${names.join(', ')}${who}은 지난번에 응답이 끊겨 이미 받았을 수 있습니다. Teams 채팅에서 확인한 뒤, 받지 못한 것이 맞으면 보내 주세요(두 번 갈 수 있음).`;
 }

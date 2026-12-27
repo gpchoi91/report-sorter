@@ -36,11 +36,11 @@ export interface IClubEditChange {
 const sq = (s: unknown): string => String(s || '').replace(/\s/g, '');
 const key = (s: unknown): string => sq(s).toLowerCase();
 
-/** 빈칸·겹침을 뺀 동아리 이름(쉼표로 여러 개 적어도 나눔) */
+/** 빈칸·겹침을 뺀 동아리 이름(쉼표로 여러 개 적어도 나눔). 가운뎃점은 '수학·과학 탐구반'처럼 이름에 들어가므로 나누지 않는다 */
 export function cleanClubs(list: string[]): string[] {
   const out: string[] = [];
   list
-    .reduce((a, x) => a.concat(String(x || '').split(/[,，、;·\n]/)), [] as string[])
+    .reduce((a, x) => a.concat(String(x || '').split(/[,，、;\n]/)), [] as string[])
     .map((x) => x.trim().replace(/\s+/g, ' '))
     .filter((x) => !!x)
     .forEach((x) => {

@@ -1,5 +1,5 @@
 import { userGet, userSet } from './store';
-import { Graph, IDirUser } from './graph';
+import { Graph, IDirUser, isStatus } from './graph';
 import { IHomeroom, shortName } from './classify';
 
 /** 선생님께 채팅 보내기: 받는 사람 목록과 묶음 */
@@ -73,6 +73,11 @@ export function matchHomeroom(h: IHomeroom, teachers: ITeacher[]): ITeacher | un
   if (!n) return undefined;
   const same = teachers.filter((t) => t.name === n);
   return same.length === 1 ? same[0] : undefined;
+}
+
+/** 이름으로만 찾은 분: 같은 이름 계정이 둘 이상이면 누구인지 모르므로 고르지 않는다(M-23과 같은 규칙) */
+export function onlyNamed(teachers: ITeacher[], t: ITeacher | undefined): ITeacher | undefined {
+  return t && teachers.filter((x) => x.name === t.name).length === 1 ? t : undefined;
 }
 
 /** 빠른 묶음: 1·2·3학년 담임, 부장(직함에 '부장') */
@@ -152,8 +157,13 @@ export function teacherSource(
   return { groups: g ? [{ mail: g }] : [], include: [], exclude: [] };
 }
 
-/** 그룹 여러 개를 합쳐 선생님 목록을 만든다(그룹이 없으면 학교 계정 전체) */
-type TeacherSrc = { groups: { mail: string }[]; include: { name: string; email?: string }[]; exclude: string[] };
+/** 그룹 여러 개를 합쳐 선생님 목록을 만든다(그룹이 없으면 학교 계정 전체, addedOnly면 더한 분만) */
+type TeacherSrc = { groups: { mail: string }[]; include: { name: string; email?: string }[]; exclude: string[]; addedOnly?: boolean };
+
+/** 지도 당번 선생님 명단: 앱 선생님 명단과 달리 그룹이 없으면 더한 분만 들어간다(몇 분만 더했는데 학교 계정 전체가 들어가지 않게, R6C-2) */
+export function dutyTeacherSource(p: { groups?: { mail: string }[]; include?: { name: string; email?: string }[]; exclude?: string[] }): TeacherSrc {
+  return { groups: p.groups || [], include: p.include || [], exclude: (p.exclude || []).map(lower), addedOnly: true };
+}
 
 /**
  * 같은 명단은 잠시 기억해 두고 다시 읽지 않는다(메모리에만, 실패하면 다음에 다시).
@@ -163,7 +173,7 @@ export const TEACHER_CACHE_MS = 10 * 60 * 1000;
 const listCache: { [key: string]: { p: Promise<ITeacher[]>; at: number } } = {};
 
 export function loadTeacherList(graph: Graph, src: TeacherSrc, myUpn: string, now: number = Date.now()): Promise<ITeacher[]> {
-  const key = JSON.stringify([src.groups.map((g) => lower(g.mail)), src.include.map((p) => lower(p.email)), src.exclude.map(lower), lower(myUpn)]);
+  const key = JSON.stringify([src.groups.map((g) => lower(g.mail)), src.include.map((p) => lower(p.email)), src.exclude.map(lower), lower(myUpn), !!src.addedOnly]);
   const hit = listCache[key];
   if (!hit || now - hit.at > TEACHER_CACHE_MS || now < hit.at) {
     const p = fetchTeacherList(graph, src, myUpn);
@@ -182,7 +192,7 @@ async function fetchTeacherList(graph: Graph, src: TeacherSrc, myUpn: string): P
   if (src.groups.length) {
     const lists = await Promise.all(src.groups.map((g) => graph.listGroupUsers(g.mail)));
     users = ([] as IDirUser[]).concat(...lists);
-  } else {
+  } else if (!src.addedOnly) {
     users = await graph.listUsers();
   }
   const seen: { [id: string]: boolean } = {};
@@ -191,7 +201,11 @@ async function fetchTeacherList(graph: Graph, src: TeacherSrc, myUpn: string): P
   for (const p of wanted) {
     const u = await graph
       .call<IDirUser>('GET', `/users/${encodeURIComponent(p.email!)}?$select=id,displayName,mail,userPrincipalName,department,jobTitle,accountEnabled`)
-      .catch(() => undefined);
+      .catch((e) => {
+        // 더한 분만으로 만드는 명단은 잠깐 못 읽은 분이 말없이 빠지지 않게 멈춘다(없어진 계정만 뺀다)
+        if (src.addedOnly && !isStatus(e, 404)) throw e;
+        return undefined;
+      });
     if (u) users.push(u);
   }
   const ex = src.exclude.map(lower);
@@ -226,7 +240,7 @@ export function deptTree(teachers: ITeacher[], setting?: { name: string; people:
     .map((d) => {
       const list: ITeacher[] = [];
       (d.people || []).forEach((p) => {
-        const t = (p.email && byMail[lower(p.email)]) || teachers.find((x) => x.name === p.name);
+        const t = (p.email && byMail[lower(p.email)]) || onlyNamed(teachers, teachers.find((x) => x.name === p.name));
         if (t && list.indexOf(t) < 0) {
           list.push(t);
           used[t.id] = true;
