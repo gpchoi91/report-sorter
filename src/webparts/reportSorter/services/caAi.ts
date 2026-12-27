@@ -234,7 +234,7 @@ function sentencesOf(m: ICaMasked, off: { [at: string]: boolean }): ISentence[] 
     line.forEach((t, j) => {
       now.l.push(t);
       if (t.kind === 'ok' && off[`${i}-${j}`]) now.gone = true;
-      else if (t.kind === 'ok' && WAY.test(` ${t.t} `)) now.way = true;
+      else if (t.kind === 'ok' && (t.t === '같이' || WAY.test(` ${t.t} `))) now.way = true;
       if (t.kind === 'gap' && /[.!?]/.test(t.t)) close();
     });
     close();
@@ -285,6 +285,8 @@ export function oddNow(m: ICaMasked, off: { [at: string]: boolean }): ICaMasked[
     if (x.gone || splitByCause(x.l) || x.l.some((t) => t.kind === 'cut' && !t.why)) mark(x);
     if (!x.way && x.l.some((t) => t.why)) causes.push(x);
   });
+  // 뒤에 떼라거나 붙이라는 말이 없으면 그 말이 까닭과 함께 빠졌거나 제목을 따르는 것일 수 있다
+  causes.forEach(mark);
   if (alone) m.who.forEach((w) => (odd[w.n] = true));
   // 이름만 적은 문장은 다른 문장의 말을 따르므로, 어디든 다시 볼 것이 있으면 함께 본다
   else if (Object.keys(odd).length) all.filter((x) => !x.way).forEach(mark);
