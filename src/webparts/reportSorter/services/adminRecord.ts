@@ -68,6 +68,8 @@ export interface IRoleGuard {
    * 없으면(12회차 앞 보호값) 설정 파일 값 그대로. 학교 전체 팀은 이 값과 상관없이 코드가 늘 막는다
    */
   noStudentTeams?: string[];
+  /** 부서 공간에서 그 부서 선생님께 연 담당자용 기능(부서 번호 → 기능 key). 없으면 연 것이 없음(설정 파일에 적혀 있어도 열지 않음) */
+  deptOpens?: { [dept: string]: string[] };
 }
 /** 보호하는 지도 당번 선생님 한 지도(설정 duty.pool과 같은 모양: 그룹 메일·더한 분·뺀 분 메일, 모두 소문자 메일) */
 export interface IGuardPool {
@@ -460,6 +462,15 @@ function parseGuard(g: unknown): IRoleGuard | undefined {
       .filter((x, i, a) => a.indexOf(x) === i)
       .sort()
       .slice(0, 500);
+  if (isObj(g.deptOpens)) {
+    const d: { [dept: string]: string[] } = {};
+    Object.keys(g.deptOpens).forEach((k) => {
+      const v = (g.deptOpens as Record<string, unknown>)[k];
+      const l = Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && safeKey(x)).slice(0, 50) : [];
+      if (safeKey(k) && l.length) d[k] = l;
+    });
+    if (Object.keys(d).length) out.deptOpens = d;
+  }
   return out;
 }
 

@@ -377,6 +377,10 @@ function DeptEditor(props: IProps): React.ReactElement {
     // 부서 공간 설정에 적어 둔 이름도 새 이름으로(나중에 번호를 이어 줄 때 옛 이름으로 남의 자료가 붙지 않게)
     const spaces = { ...(data.settings.deptSpaces || {}) };
     groups.forEach((g) => g.id && spaces[g.id] && (spaces[g.id] = { ...spaces[g.id], name: g.name }));
+    // 지운 부서에 열어 둔 담당자용 기능은 닫는다(나중에 같은 이름으로 만든 부서가 물려받지 않게)
+    Object.keys(spaces).forEach((id) => {
+      if (spaces[id] && spaces[id].opens && !groups.some((g) => g.id === id)) spaces[id] = { ...spaces[id], opens: [] };
+    });
     save({ ...data.settings, deptGroups: groups, ...(data.settings.deptSpaces ? { deptSpaces: spaces } : {}) }, '부서 묶음', sent.filter((d) => !!d.name.trim() || !d.people.length)).catch(() => undefined);
   };
   const reset = async (): Promise<void> => {

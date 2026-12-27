@@ -16,6 +16,11 @@ export interface IDeptSpaceSetting {
   managers?: IPerson[];
   /** 저장할 때의 부서 이름(부서 묶음을 자동으로 되돌리거나 다시 불러와 번호가 없어졌을 때 같은 이름 부서에 번호를 이어 주려고) */
   name?: string;
+  /**
+   * 담당자용 기능 가운데 이 부서 선생님 모두에게 연 것(기능 key, DEPT_OPENABLE만). 학교 관리자만 바꾼다:
+   * 부서 파일의 '자주 쓰는 기능'(links)은 부서 관리자도 고칠 수 있어 권한으로 쓰지 않는다
+   */
+  opens?: string[];
 }
 
 export const DEPT_FOLDER = '부서 공간';
@@ -110,6 +115,24 @@ export function isDeptManager(d: IDeptSpace, myMail: string): boolean {
 export function isDeptMember(d: IDeptSpace, myMail: string): boolean {
   const me = lower(myMail);
   return !!me && (d.people.some((p) => lower(p.email) === me) || isDeptManager(d, myMail));
+}
+
+/**
+ * 부서에 넣으면 그 부서 선생님께 열 수 있는 담당자용 기능. 계정·비밀번호를 바꾸는 M365 간편 관리센터는 넣지 않는다.
+ * 여는 것뿐이라 담당자 명단 바꾸기·안내 보내기처럼 화면 안에서 담당자인지 다시 보는 일은 그대로 담당자만 한다
+ */
+export const DEPT_OPENABLE = ['classChange', 'duty', 'training', 'ttMake'];
+
+/** 그 부서에 열어 둔 담당자용 기능(아는 것만, 겹치지 않게) */
+export function deptOpens(s: IAppSettings, id: string): string[] {
+  const l = spaceOf(s, id).opens;
+  return Array.isArray(l) ? DEPT_OPENABLE.filter((k) => l.indexOf(k) >= 0) : [];
+}
+
+/** 켠 부서 공간에 이 기능을 넣어 둔 덕에 내가 열 수 있는가(부서 인원·부서 관리자). 메일과 로그인 이름이 다른 계정도 맞게 둘 다 본다 */
+export function openedByDept(s: IAppSettings, key: string, me: { mail?: string; userPrincipalName?: string }): boolean {
+  if (DEPT_OPENABLE.indexOf(key) < 0) return false;
+  return deptSpaces(s).some((d) => d.on && deptOpens(s, d.id).indexOf(key) >= 0 && [me.mail, me.userPrincipalName].some((m) => isDeptMember(d, m || '')));
 }
 
 /** 처음 화면에 보일 부서 타일: 켠 부서 중 내가 속한 부서(관리자도 자기 부서만. 다른 부서는 관리 › 부서 공간의 '열기') */

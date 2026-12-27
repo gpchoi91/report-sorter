@@ -48,7 +48,7 @@ interface IBack {
 }
 const same = (a: ITtDraft, b: ITtDraft): boolean => a === b || JSON.stringify(a) === JSON.stringify(b);
 
-/** 시간표 짜기(관리자와 담당자만): 시수 → 조건 → 자동으로 짜기 → 고치고 받기 */
+/** 시간표 짜기(관리자·담당자·이 기능을 연 부서 선생님만): 시수 → 조건 → 자동으로 짜기 → 고치고 받기 */
 export default function TtMakeView(props: { data: IAppData; graph: Graph; config: IAppConfig; dark?: boolean }): React.ReactElement {
   const store = React.useMemo(() => new TtStore(props.graph), [props.graph]);
   const [draft, setDraft] = React.useState<ITtDraft | undefined>();
@@ -265,7 +265,7 @@ export default function TtMakeView(props: { data: IAppData; graph: Graph; config
       {askEl}
       <Guide id="ttMake" />
       <div className={css.top}>
-        <span className={css.lock}>🔒 관리자와 담당자에게만 보임</span>
+        <span className={css.lock}>🔒 정해진 선생님께만 보임</span>
         <span className={`${css.saved} ${saving === 'bad' || saving === 'conflict' ? css.savedBad : ''}`} role="status" title={ttWhere()}>
           {saving === 'saved' ? (draft.jobs.length ? '저장됨' : '') : saving === 'bad' ? '저장 못 함' : saving === 'conflict' ? '저장 멈춤' : '저장하는 중…'}
         </span>

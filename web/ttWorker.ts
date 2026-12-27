@@ -12,7 +12,7 @@ self.onmessage = (e: MessageEvent<ITtRunIn>) => {
     return;
   }
   if (!m.draft) return;
-  const s = new TtSolver(m.draft, m.ms || 30000, m.seed || 1, m.start);
+  const s = new TtSolver(m.draft, m.ms || 30000, m.seed || 1, m.start, m.wide);
   const turn = (): void => {
     const r = s.step(200);
     const end = stop || r.done;

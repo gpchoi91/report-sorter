@@ -178,5 +178,17 @@ export function withListMerge(next: IAppSettings, mine: IAppSettings, base: IApp
     // 저장한 적 없는 지도는 화면에 기본 자리가 보였다(slotsOf): 그것을 기준으로 본다
     if (both(m, b, l)) out.duty = { ...out.duty, slots: { ...(out.duty && out.duty.slots), [k]: mergeSlots(list(m), list(b || (kind && kind.defaults.map((name) => ({ name })))), list(l)) } };
   });
+  // 부서에 연 담당자용 기능: 두 관리자가 같은 부서에 서로 다른 기능을 열어도 둘 다 남게(권한 명단 보호값 roleGuard.mergeGuard와 같은 규칙)
+  const opensAt = (s: IAppSettings, id: string): string[] | undefined => {
+    const v = s.deptSpaces && s.deptSpaces[id] && s.deptSpaces[id].opens;
+    return Array.isArray(v) ? v : undefined;
+  };
+  Object.keys(mine.deptSpaces || {}).forEach((id) => {
+    const [m, b, l] = [opensAt(mine, id), opensAt(base, id) || [], opensAt(latest, id)];
+    const at = out.deptSpaces && out.deptSpaces[id];
+    if (!m || !l || !at || same(m, b)) return;
+    const opens = l.filter((k) => b.indexOf(k) < 0 || m.indexOf(k) >= 0).concat(m.filter((k) => b.indexOf(k) < 0 && l.indexOf(k) < 0));
+    out.deptSpaces = { ...out.deptSpaces, [id]: { ...at, opens } };
+  });
   return out;
 }

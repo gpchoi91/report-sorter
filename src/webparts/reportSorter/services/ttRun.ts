@@ -11,6 +11,8 @@ export interface ITtRunIn {
   stop?: boolean;
   /** 이 시간표에서 되도록 적게 옮겨 다시 짠다(말로 고치기) */
   start?: ITtPlan;
+  /** 멀리까지 찾는다(조금만 고치기에서 여럿이 돌 때 하나) */
+  wide?: boolean;
 }
 export interface ITtRunOut {
   ratio: number;
@@ -34,11 +36,11 @@ export function setTtWorker(f: (() => Worker) | undefined): void {
 }
 
 /** 화면과 같은 곳에서 잠깐씩 나눠 돌리기 */
-export function runInline(draft: ITtDraft, ms: number, seed: number, on: (o: ITtRunOut) => void, slice: number = 12, start?: ITtPlan): () => void {
+export function runInline(draft: ITtDraft, ms: number, seed: number, on: (o: ITtRunOut) => void, slice: number = 12, start?: ITtPlan, wide?: boolean): () => void {
   let stop = false;
   import(/* webpackChunkName: 'tt-solve' */ './ttSolve')
     .then(({ TtSolver }) => {
-      const s = new TtSolver(draft, ms, seed, start);
+      const s = new TtSolver(draft, ms, seed, start, wide);
       const turn = (): void => {
         const r = s.step(slice);
         const end = stop || r.done;
@@ -116,7 +118,7 @@ export function runTt(draft: ITtDraft, ms: number, seed: number, on: (o: { ratio
         last.length = 0;
         inline();
       };
-      w.postMessage({ draft, ms, seed: seed + i * 101, start } as ITtRunIn);
+      w.postMessage({ draft, ms, seed: seed + i * 101, start, ...(start && i > 0 && i === workers.length - 1 ? { wide: true } : {}) } as ITtRunIn);
     });
   });
   return { stop: () => stops.forEach((f) => f()), result };
