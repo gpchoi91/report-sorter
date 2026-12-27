@@ -18,18 +18,24 @@ import {
   SICK_HOWS,
   SICK_PROOFS,
   attendExport,
+  attendByStudent,
   attendMonths,
   attendProblems,
   docOf,
   doctorNoteOf,
+  edgeName,
+  firstDayOf,
   groupOf,
+  lastDayOf,
   missedPeriods,
   newAttendKey,
   proofState,
   putAttendAll,
   schoolDays,
+  seenOf,
   spanText,
-  whenText
+  whenText,
+  wroteOf
 } from '../services/attend';
 import { BLANK_FORMS, BlankForm, attendFileName, blankForm, fillAttendDoc } from '../services/attendDocs';
 import { ATTEND_NO_FILE, ATTEND_NOT_READ, attendLogOf, saveAttendLog } from '../services/attendStore';
@@ -41,11 +47,12 @@ import { AttendPreview } from './AttendPreview';
 import { useConfirm } from './Confirm';
 import { Segment } from './LookupView';
 import { MyClassNotify } from './MyClassNotify';
+import { AttendNeis, useNeis } from './AttendNeis';
 import { SealBox, useSeal } from './Seal';
 import { useLeaveGuard } from './useLeaveGuard';
 import type { IMyClassCtx } from './MyClassView';
 
-type View = 'form' | 'log' | 'notify';
+type View = 'form' | 'neis' | 'log' | 'notify';
 /** 건마다 다른 값(나머지는 한 서류에 함께 쓰는 값) */
 const SPAN: (keyof IAttend)[] = ['what', 'from', 'to', 'days', 'p', 'periods'];
 /** 손으로 고친 날짜. 'old'는 전에 적은 기록에 있던 신고서 날짜(마지막 날이 그 뒤로 늘면 다시 맞춘다) */
@@ -59,6 +66,7 @@ const NOT_READ = '우리 반 학생 정보 파일을 아직 읽지 못했습니�
 
 const VIEWS: { key: View; text: string }[] = [
   { key: 'form', text: '✏️ 출결 입력' },
+  { key: 'neis', text: '📥 나이스 엑셀로 입력' },
   { key: 'log', text: '📋 출결 기록' },
   { key: 'notify', text: '📣 알림만 보내기' }
 ];
@@ -89,12 +97,6 @@ const blank = (today: string): IAttend => ({
 /** 이 날 다음의 첫 수업일(한 건 더 넣을 때의 날짜) */
 const nextDay = (d: string): string => schoolDays(addDays(d, 1), addDays(d, 14))[0] || addDays(d, 1);
 const oneLine = (a: IAttend): string => `${whenText(a)} ${a.what === '결과' && !a.periods.length ? '교시를 골라 주세요' : spanText(a)} ${a.what}`;
-
-/** 넣은 건들의 마지막 날 */
-const lastDay = (l: IAttend[]): string => l.reduce((d, x) => (fitEnd(x.from, x.to) > d ? fitEnd(x.from, x.to) : d), l[0].from);
-
-/** 신고서 날짜 기본값: 돌아온 뒤 쓰면 오늘, 미리 쓰면 마지막 날 */
-const wroteOf = (to: string, today: string): string => (today > to ? today : to);
 
 const toggle = (l: string[], k: string): string[] => (l.indexOf(k) >= 0 ? l.filter((x) => x !== k) : l.concat(k));
 
@@ -143,6 +145,7 @@ export function MyClassAttend({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
     saving.current = undefined;
     setTell(x);
   };
+  const neis = useNeis();
   const seal = useSeal(graph);
   const teacher = shortName(hr.teacherName || ctx.myName);
   const stamp = mySealFor(seal.seal, ctx.myName, teacher);
@@ -160,11 +163,11 @@ export function MyClassAttend({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
 
   /** 모든 건의 날짜로 신고서 날짜와 확인한 날을 정해 넣는다 */
   const fill = (list: IAttend[], o: Own): void => {
-    const from = list.reduce((d, x) => (x.from < d ? x.from : d), list[0].from);
-    const to = lastDay(list);
+    const from = firstDayOf(list);
+    const to = lastDayOf(list);
     const v: Partial<IAttend> = {};
     if (!o.wrote || (o.wrote === 'old' && list[0].wrote < to)) v.wrote = wroteOf(to, today);
-    if (!o.seen) v.seen = list[0].hows.length ? (today < from ? today : today > to ? from : today) : '';
+    if (!o.seen) v.seen = list[0].hows.length ? seenOf(from, to, today) : '';
     setOwn(o);
     setL(list.map((x) => ({ ...x, ...v })));
     setDirty(true);
@@ -339,7 +342,7 @@ export function MyClassAttend({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
           ctx={ctx}
           preset={{
             student: { id: tell[0].id, name: tell[0].name },
-            parts: tell.map((x) => ({ kind: x.what, dates: x.what === '결석' ? schoolDays(x.from, x.to) : [x.from], start: x.p, periods: missedPeriods(x) })),
+            parts: tell.map((x) => ({ kind: x.what, dates: x.what === '결석' ? schoolDays(x.from, x.to) : [x.from], start: x.p || maxP + 1, periods: missedPeriods(x) })),
             onSent: (got) => {
               // 건마다 그 건이 채팅에 든 선생님 수
               const now = toldNow.current;
@@ -415,6 +418,28 @@ export function MyClassAttend({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
         </div>
       </div>
       {view === 'notify' && <MyClassNotify ctx={ctx} />}
+      {view === 'neis' && (
+        <AttendNeis
+          ctx={ctx}
+          neis={neis}
+          saveLog={saveLog}
+          teacher={teacher}
+          stamp={stamp}
+          sealBox={<SealBox s={seal} myName={ctx.myName} name={teacher} place={place} />}
+          onLog={() => setView('log')}
+          onOpen={async (x, saved) => {
+            if (!(await canDrop())) return false;
+            setL(x);
+            setAt(0);
+            setBase(x[0].key ? { list: x, saved, edit: true } : undefined);
+            setOwn({ wrote: true, seen: true });
+            setDirty(!saved);
+            setMsg(undefined);
+            setView('form');
+            return true;
+          }}
+        />
+      )}
       {view === 'log' && (
         <AttendLog
           ctx={ctx}
@@ -426,7 +451,7 @@ export function MyClassAttend({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
             setL(x);
             setAt(i);
             setBase({ list: x, saved: true, edit: true });
-            setOwn({ wrote: x[0].wrote >= lastDay(x) ? 'old' : !!x[0].wrote, seen: !!x[0].seen || x[0].hows.length > 0 });
+            setOwn({ wrote: x[0].wrote >= lastDayOf(x) ? 'old' : !!x[0].wrote, seen: !!x[0].seen || x[0].hows.length > 0 });
             setDirty(false);
             setMsg(undefined);
             setView('form');
@@ -543,7 +568,11 @@ export function MyClassAttend({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
                 {(a.what === '조퇴' || a.what === '지각') && (
                   <div className={styles.attPer}>
                     <span className={styles.muted}>{a.what === '조퇴' ? '몇 교시부터 빠지나요?' : '몇 교시까지 빠졌나요?'}</span>
-                    <Segment items={Array.from({ length: maxP }, (_, i) => ({ key: i + 1, text: `${i + 1}교시` }))} value={a.p} onChange={(p) => set({ p })} />
+                    <Segment
+                      items={(edgeName(a) ? [{ key: 0, text: edgeName(a) }] : []).concat(Array.from({ length: maxP }, (_, i) => ({ key: i + 1, text: `${i + 1}교시` })))}
+                      value={a.p}
+                      onChange={(p) => set({ p })}
+                    />
                   </div>
                 )}
                 {a.what === '결과' && (
@@ -678,6 +707,7 @@ function AttendLog(p: {
   const log = React.useMemo(() => attendLogOf(ctx.detail), [ctx.detail]);
   const months = attendMonths(log.list);
   const [month, setMonth] = React.useState('');
+  const [by, setBy] = React.useState<'date' | 'student'>('date');
   const m = month === 'all' || months.indexOf(month) >= 0 ? month : months[0] || 'all';
   const list = log.list.filter((a) => m === 'all' || a.from.slice(0, 7) === m).sort((x, y) => (x.from < y.from ? 1 : x.from > y.from ? -1 : x.id < y.id ? -1 : 1));
   const [busy, setBusy] = React.useState<string | undefined>();
@@ -710,6 +740,72 @@ function AttendLog(p: {
       saveBlob(new Blob([buf], { type: XLSX_TYPE }), safeFileName(`${ctx.hr.grade}-${ctx.hr.cls} 출결 기록 ${label}.xlsx`));
       return undefined;
     });
+  const row = (a: IAttend): React.ReactElement => {
+    const d = docOf(a.code);
+    const pr = proofState(a);
+    const set = groupOf(log.list, a);
+    return (
+      <tr key={a.key}>
+        <td>{whenText(a)}</td>
+        <td>
+          <b>
+            {Number(a.id.slice(-2))} {a.name}
+          </b>
+        </td>
+        <td>{a.code}</td>
+        <td>{a.what}</td>
+        <td>{spanText(a)}</td>
+        <td>
+          {d ? (
+            <button type="button" className={styles.seatMini} disabled={!!busy} onClick={() => run(a.key, () => p.getDoc(set))}>
+              📄 {DOC_NAME[d]}
+              {set.length > 1 ? ` (${set.length}건 함께)` : ''}
+            </button>
+          ) : (
+            <span className={styles.muted}>서식 없음</span>
+          )}
+        </td>
+        <td>
+          {pr && (
+            <button
+              type="button"
+              className={`${styles.attState} ${pr.level === 'ok' ? styles.volTagOk : pr.level === 'need' ? styles.volTagBad : styles.volTagWarn}`}
+              disabled={!!busy}
+              title={a.got ? '누르면 아직 안 받은 것으로 바꿉니다' : '서류를 받았으면 누르세요'}
+              onClick={() => run(a.key, () => p.saveLog((l) => l.map((x) => (set.some((y) => y.key === x.key) ? { ...x, got: !a.got } : x))).then(() => undefined))}
+            >
+              {pr.text}
+            </button>
+          )}
+        </td>
+        <td>
+          {a.told ? (
+            `${a.told}분 보냄`
+          ) : (
+            <button type="button" className={styles.linkBtn} disabled={!!busy} onClick={() => p.onTell(set.filter((x) => !x.told))}>
+              알리기
+            </button>
+          )}
+        </td>
+        <td className={styles.attRowBtns}>
+          <button type="button" className={styles.linkBtn} disabled={!!busy} onClick={() => p.onEdit(set, set.indexOf(a))}>
+            고치기
+          </button>
+          <button
+            type="button"
+            className={`${styles.linkBtn} ${styles.dangerLink}`}
+            disabled={!!busy}
+            onClick={async () => {
+              if (await ask(`${a.name} 학생의 ${whenText(a)} ${a.what} 기록을 지웁니다.\n• 지운 기록은 되살릴 수 없습니다.\n• 이미 받은 서류와 보낸 안내는 그대로입니다.`, '지우기', { safe: true }))
+                await run(a.key, () => p.saveLog((l) => l.filter((x) => x.key !== a.key)).then(() => '기록을 지웠습니다.'));
+            }}
+          >
+            지우기
+          </button>
+        </td>
+      </tr>
+    );
+  };
   return (
     <div className={styles.section}>
       {askEl}
@@ -718,6 +814,16 @@ function AttendLog(p: {
           우리 반 출결 기록 <span className={styles.muted}>{list.length}건</span>
         </div>
         <div className={styles.attBlank}>
+          {log.list.length > 0 && (
+            <Segment
+              items={[
+                { key: 'date', text: '날짜순' },
+                { key: 'student', text: '학생별' }
+              ]}
+              value={by}
+              onChange={setBy}
+            />
+          )}
           {months.length > 0 && (
             <select className={styles.seatInput} style={{ width: 'auto' }} aria-label="볼 달" value={m} onChange={(e) => setMonth(e.target.value)}>
               {months.map((x) => (
@@ -761,72 +867,18 @@ function AttendLog(p: {
               </tr>
             </thead>
             <tbody>
-              {list.map((a) => {
-                const d = docOf(a.code);
-                const pr = proofState(a);
-                const set = groupOf(log.list, a);
-                return (
-                  <tr key={a.key}>
-                    <td>{whenText(a)}</td>
-                    <td>
-                      <b>
-                        {Number(a.id.slice(-2))} {a.name}
-                      </b>
-                    </td>
-                    <td>{a.code}</td>
-                    <td>{a.what}</td>
-                    <td>{spanText(a)}</td>
-                    <td>
-                      {d ? (
-                        <button type="button" className={styles.seatMini} disabled={!!busy} onClick={() => run(a.key, () => p.getDoc(set))}>
-                          📄 {DOC_NAME[d]}
-                          {set.length > 1 ? ` (${set.length}건 함께)` : ''}
-                        </button>
-                      ) : (
-                        <span className={styles.muted}>서식 없음</span>
-                      )}
-                    </td>
-                    <td>
-                      {pr && (
-                        <button
-                          type="button"
-                          className={`${styles.attState} ${pr.level === 'ok' ? styles.volTagOk : pr.level === 'need' ? styles.volTagBad : styles.volTagWarn}`}
-                          disabled={!!busy}
-                          title={a.got ? '누르면 아직 안 받은 것으로 바꿉니다' : '서류를 받았으면 누르세요'}
-                          onClick={() => run(a.key, () => p.saveLog((l) => l.map((x) => (set.some((y) => y.key === x.key) ? { ...x, got: !a.got } : x))).then(() => undefined))}
-                        >
-                          {pr.text}
-                        </button>
-                      )}
-                    </td>
-                    <td>
-                      {a.told ? (
-                        `${a.told}분 보냄`
-                      ) : (
-                        <button type="button" className={styles.linkBtn} disabled={!!busy} onClick={() => p.onTell(set.filter((x) => !x.told))}>
-                          알리기
-                        </button>
-                      )}
-                    </td>
-                    <td className={styles.attRowBtns}>
-                      <button type="button" className={styles.linkBtn} disabled={!!busy} onClick={() => p.onEdit(set, set.indexOf(a))}>
-                        고치기
-                      </button>
-                      <button
-                        type="button"
-                        className={`${styles.linkBtn} ${styles.dangerLink}`}
-                        disabled={!!busy}
-                        onClick={async () => {
-                          if (await ask(`${a.name} 학생의 ${whenText(a)} ${a.what} 기록을 지웁니다.\n• 지운 기록은 되살릴 수 없습니다.\n• 이미 받은 서류와 보낸 안내는 그대로입니다.`, '지우기', { safe: true }))
-                            await run(a.key, () => p.saveLog((l) => l.filter((x) => x.key !== a.key)).then(() => '기록을 지웠습니다.'));
-                        }}
-                      >
-                        지우기
-                      </button>
-                    </td>
-                  </tr>
-                );
-              })}
+              {by === 'date'
+                ? list.map(row)
+                : attendByStudent(list).map((g) => (
+                    <React.Fragment key={`${g.id}|${g.name}`}>
+                      <tr className={styles.attGroup}>
+                        <th colSpan={9} scope="rowgroup">
+                          {Number(g.id.slice(-2))}번 {g.name} <span className={styles.muted}>{g.sum}</span>
+                        </th>
+                      </tr>
+                      {g.list.map(row)}
+                    </React.Fragment>
+                  ))}
             </tbody>
           </table>
         </div>
