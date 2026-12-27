@@ -281,13 +281,14 @@ export function MyClassAttend({ ctx }: { ctx: IMyClassCtx }): React.ReactElement
       const same = (d: INeisDay): boolean => neisState(d, x).state === 'have';
       // 엑셀에 없던 날로 옮겼을 때만 고친 것이다. 빼기만 한 날은 아직 받지 않은 것이라 엑셀 화면에 그대로 남긴다
       const on = days.filter(same).map((d) => d.date);
-      const moved = x.some((q) => (q.what === '결석' ? schoolDays(q.from, q.to) : [q.from]).some((t) => on.indexOf(t) < 0));
+      const news = x.filter((q) => (q.what === '결석' ? schoolDays(q.from, q.to) : [q.from]).some((t) => on.indexOf(t) < 0)).map((q) => q.key);
+      const moved = news.length > 0;
       neis.set((s) => {
         const got = { ...s.got };
         const picks = { ...s.picks };
         days.forEach((d) => {
           delete got[d.key];
-          if (g === 'none' ? moved || same(d) : moved && !same(d)) got[d.key] = { g, code: d.code, keys: g === 'fixed' ? x.map((q) => q.key) : undefined };
+          if (g === 'none' ? moved || same(d) : moved && !same(d)) got[d.key] = { g, code: d.code, keys: g === 'fixed' ? news : undefined };
           picks[d.key] = { ...picks[d.key], on: undefined };
         });
         return { ...s, got, picks };

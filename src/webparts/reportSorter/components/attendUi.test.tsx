@@ -1052,3 +1052,18 @@ it('나이스 엑셀: 날짜를 고쳐 받은 기록을 지우면 원래 날을 
   await press('나이스 엑셀로 입력');
   expect(ticked('3번 노을찬')).toBe(true);
 });
+
+it('나이스 엑셀: 두 건 가운데 고친 건의 기록만 지워도 그 원래 날을 다시 받을 수 있다', async () => {
+  await press('나이스 엑셀로 입력');
+  await drop(await neisFile([NO3('02'), NO3('09')]));
+  await fixDay('3번 노을찬', '2026-12-03');
+  expect(ticked('3번 노을찬')).toBe(false);
+  await press('출결 기록');
+  const row = Array.from(document.querySelectorAll('tr')).filter((x) => (x.textContent || '').indexOf('12/3(') >= 0)[0];
+  act(() => (Array.from(row.querySelectorAll('button')).filter((b) => b.textContent === '지우기')[0] as HTMLButtonElement).click());
+  await yes('지우기');
+  await wait(20);
+  expect(log().map((a) => a.from)).toEqual(['2026-12-09']);
+  await press('나이스 엑셀로 입력');
+  expect(ticked('3번 노을찬')).toBe(true);
+});
