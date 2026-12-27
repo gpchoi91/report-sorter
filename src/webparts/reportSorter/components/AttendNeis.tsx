@@ -255,7 +255,7 @@ export function AttendNeis(p: {
 
   const bar = (at?: Kind): React.ReactElement | null =>
     msg && msg.at === at ? (
-      <MessageBar messageBarType={msg.type} isMultiline onDismiss={() => setMsg(undefined)}>
+      <MessageBar key={at || 'top'} messageBarType={msg.type} isMultiline onDismiss={() => setMsg(undefined)}>
         {msg.text}
       </MessageBar>
     ) : null;
