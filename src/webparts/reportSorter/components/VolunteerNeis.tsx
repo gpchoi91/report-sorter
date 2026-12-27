@@ -320,7 +320,7 @@ export function VolunteerNeis(p: IProps): React.ReactElement {
           )}
           {plan.gone.length > 0 && (
             <p className={styles.volNote}>
-              <b>전에 엑셀로 넣었는데 이번 엑셀에는 없는 봉사가 있습니다.</b> 나이스에서 지운 것이면 앱에서도 빼 주세요: {plan.gone.map((x) => `${numOf(x.s.id)}번 ${x.s.name}(${x.vol.name})`).join(', ')}
+              <b>전에 엑셀로 넣었는데 이번 엑셀에는 없는 봉사가 있습니다.</b> 나이스에서 지운 것이면 앱에서도 빼 주세요(담당 선생님 활동은 담당 선생님이): {plan.gone.map((x) => `${numOf(x.s.id)}번 ${x.s.name}(${x.vol.name})`).join(', ')}
             </p>
           )}
           {plan.cut.length > 0 && (
@@ -374,6 +374,12 @@ export function VolunteerNeis(p: IProps): React.ReactElement {
                 <p className={styles.volNote}>
                   <b>한 활동을 나이스에 나눠 적은 것이면 아래 표에서 체크를 꺼 주세요.</b> 위에서 ‘같은 봉사’로 고른 기록과 날짜가 겹치고 비슷한 줄입니다. 그대로 넣으면 시간이 더 많아질 수 있습니다:{' '}
                   {plan.split.map((x) => `${numOf(x.row.id)}번 ${x.row.name}(${spanText(x.row, v.year)} ${x.row.what} ${x.row.h}시간)`).join(', ')}
+                </p>
+              )}
+              {plan.perhaps.length > 0 && (
+                <p className={styles.volNote}>
+                  <b>앱의 활동에서 뺀 학생과 날짜·시간이 같은 봉사가 있습니다.</b> 뺀 봉사를 나이스에 다르게 적은 것이면 체크를 끄고, 다른 봉사이면 그대로 두세요:{' '}
+                  {plan.perhaps.map((x) => `${numOf(x.row.id)}번 ${x.row.name}(앱 ${x.vol.name}, 나이스 ${x.row.what})`).join(', ')}
                 </p>
               )}
               <div className={styles.tableWrap} tabIndex={0} role="region" aria-label="새로 넣을 활동 표(옆으로 밀어 보기)">

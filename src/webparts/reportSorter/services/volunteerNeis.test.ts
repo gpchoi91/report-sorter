@@ -885,4 +885,71 @@ describe('7회차 점검에서 고친 것', () => {
     expect(p.asks).toEqual([]);
     expect(p.cut).toHaveLength(1);
   });
+
+  // 8회차
+  it("손으로 표시한 뒤 담당이 지우고 다시 올렸으면, '같은 봉사'로 맞출 때 옛 활동의 표시가 남지 않는다(나이스 글이 달라도)", () => {
+    const lines = [row(1, '2026.04.10.', '', '학교 주변 쓰레기 줍기', 4), row(2, '2026.04.10.', '', '학교 주변 쓰레기 줍기', 4)];
+    const old = clean({ id: 'old', name: '환경의 날 캠페인', what: '환경의 날 캠페인', students: [who(1), who(2)] });
+    const S = { ...old, id: 's9' };
+    const cv = empty({ put: hand(old, [1, 2]) });
+    const next = put(cv, lines, [S], { [plan(cv, lines, [S]).asks[0].key]: 'same' });
+    expect(Object.keys(next.put)).toEqual(['s9']);
+  });
+
+  it('손으로 표시한 뒤 담당이 다른 활동으로 옮기거나 번호를 바로잡은 학생에게 지우라고 하지 않는다', () => {
+    const A = clean();
+    const B = clean({ id: 's2', name: '환경 정화 2조', students: [who(2)] });
+    const cv = empty({ put: hand(clean({ students: [who(1), who(2)] }), [1, 2]) });
+    const next = put(cv, [1, 2].map((i) => row(i, '2026.04.10.', '', '교내 환경 정화 활동', 4)), [A, B]);
+    expect(classView(A, '1-4', roster, next.put).removed).toEqual([]);
+    expect(classView(B, '1-4', roster, next.put).state).toBe('done');
+    // 6번 한바다가 9번이 됨
+    const list = roster.map((r) => (r.name === '한바다' ? { ...r, id: '10409' } : r));
+    const C = clean({ students: [{ id: '10409', name: '한바다' }] });
+    const b = neisBook(parseNeisVol(neisSheet([[9, '한바다', '2026.04.10.', '', '', '교내 환경 정화 활동', SCHOOL, 4]]))!, '1-4', 2026, list);
+    const out = applyNeis(empty({ put: hand(clean({ students: [who(6)] }), [6]) }), { school: [C], rows: b.rows, spans: b.spans, roster: list, picks: {}, skip: {}, ids: {}, cls: '1-4', by, now: NOW }).cv;
+    expect(classView(C, '1-4', list, out.put)).toMatchObject({ state: 'done', removed: [] });
+  });
+
+  it('뺀 학생의 줄이 나이스에 따로 남아 있으면 다른 줄이 맞춰져도 지우라는 안내가 남는다', () => {
+    const cv = empty({ put: hand(clean({ students: [who(1), who(2)] }), [1, 2]) });
+    const B = clean({ id: 's2', name: '교외 환경 정화 활동', what: '교외 환경 정화 활동', students: [who(2)] });
+    const lines = [row(1, '2026.04.10.', '', '교내 환경 정화 활동', 4), row(2, '2026.04.10.', '', '교외 환경 정화 활동', 4), row(0, '2026.04.10.', '', '교내 환경 정화 활동', 4)];
+    lines[2][1] = '';
+    const p = plan(cv, lines, [clean(), B]);
+    expect(p.cut.map((x) => x.row.what)).toEqual(['교내 환경 정화 활동']);
+    const next = put(cv, lines, [clean(), B]);
+    expect(classView(clean(), '1-4', roster, next.put).removed.map((x) => x.id)).toEqual(['10402']);
+    // 담당 활동 B가 아직 없어도, 비슷한 두 줄 가운데 뺀 봉사와 글이 같은 줄을 막는다
+    const q = plan(cv, lines, [clean()]);
+    expect(q.cut.map((x) => x.row.what)).toEqual(['교내 환경 정화 활동']);
+    expect(q.fresh.map((x) => x.what)).toEqual(['교외 환경 정화 활동']);
+  });
+
+  it('남은 학생이 모두 옮겨 가 활동이 없어져도 뺀 학생은 되살아나지 않는다', () => {
+    const lines = [1, 2, 3].map((i) => row(i, '2026.04.10.', '', '교내 환경정화', 4));
+    const cv = put(empty(), lines);
+    const less = { ...cv, acts: cv.acts.map((a) => ({ ...a, students: a.students.filter((s) => s.id !== '10402') })) };
+    const moved = [row(1, '2026.04.17.', '', '교내 환경정화', 4), row(2, '2026.04.10.', '', '교내 환경정화', 4), row(3, '2026.04.17.', '', '교내 환경정화', 4)];
+    const picks = plan(less, moved).asks.reduce((a: { [k: string]: NeisPick }, x) => ({ ...a, [x.key]: 'same' as NeisPick }), {});
+    const next = put(less, moved, [], picks);
+    const p = plan(next, moved);
+    expect([p.cut.length, p.fresh.length, p.asks.length]).toEqual([1, 0, 0]);
+    expect(put(next, moved)).toEqual(next);
+  });
+
+  it('손으로 표시한 뒤 뺀 학생의 나이스 글이 많이 다르면 알려 준다', () => {
+    const v = clean({ name: '환경의 날 캠페인', what: '환경의 날 캠페인' });
+    const p = plan(empty({ put: hand(v, [1, 2]) }), [row(2, '2026.04.10.', '', '교내외 쓰레기 줍기', 4)], [v]);
+    expect(p.fresh).toHaveLength(1);
+    expect(p.perhaps.map((x) => x.vol.name)).toEqual(['환경의 날 캠페인']);
+  });
+
+  it('합칠 때 남길 활동에 그 학생이 있으면, 글씨만 다른 것을 고치라고 하지 않는다', () => {
+    const cv = put(empty(), [1, 2, 3].map((i) => row(i, '2026.04.10.', '', '교내 환경정화', 4)));
+    const less = { ...cv, acts: cv.acts.map((a) => ({ ...a, students: a.students.filter((s) => s.id !== '10402') })) };
+    const S = clean({ students: [who(1), who(2), who(3)] });
+    const m = mergeDup(less, dupPairs([S], less, roster)[0], '담일', NOW);
+    expect(classView(S, '1-4', roster, m.put)).toMatchObject({ state: 'done', changed: [] });
+  });
 });
