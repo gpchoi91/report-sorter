@@ -102,18 +102,18 @@ export function PickStudents(p: { draft: ICaDraft; title: string; hint: string; 
           </span>
         )}
       </div>
-      {on.length > 0 && (
-        <div className={css.chips} style={{ margin: '0 0 12px' }}>
-          {on.map((k) => (
-            <span key={k} className={`${css.chip} ${css.chip4}`}>
-              <button type="button" onClick={() => flip(k)} aria-label={`${shownName(draft, m[k])} 빼기`}>
-                {m[k].side && <SideTag s={m[k].side!} />}
-                {shownName(draft, m[k])} ✕
-              </button>
-            </span>
-          ))}
-        </div>
-      )}
+      {/* 자리를 늘 비워 둔다: 한 명을 누를 때 아래 목록이 밀려 다른 학생을 누르지 않게 */}
+      <div className={css.chips} style={{ margin: '0 0 12px', minHeight: 39, alignItems: 'center' }}>
+        {!on.length && <span className={tt.muted}>고른 학생이 여기에 나옵니다.</span>}
+        {on.map((k) => (
+          <span key={k} className={`${css.chip} ${css.chip4}`}>
+            <button type="button" onClick={() => flip(k)} aria-label={`${shownName(draft, m[k])} 빼기`}>
+              {m[k].side && <SideTag s={m[k].side!} />}
+              {shownName(draft, m[k])} ✕
+            </button>
+          </span>
+        ))}
+      </div>
       <div className={css.people}>
         {l.map((s) => (
           <button key={s.k} type="button" aria-pressed={on.indexOf(s.k) >= 0} onClick={() => flip(s.k)}>
