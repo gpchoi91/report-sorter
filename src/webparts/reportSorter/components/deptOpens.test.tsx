@@ -160,6 +160,12 @@ describe('부서의 자주 쓰는 기능과 담당자용 기능', () => {
     expect([saved.length, writes]).toEqual([0, 1]);
     expect(now.deptSpaces!.d1.opens).toEqual(['ttMake']);
   });
+  it('연 기능이 나중에 모두 사용이 돼도 부서 관리자에게는 잠겨 있다(빼도 안 빠지는 체크를 보이지 않게)', async () => {
+    await show('head@x', base(['ttMake', 'training']), false);
+    await click(/가상기획부 관리/);
+    expect([tick('연수증 제출').checked, tick('연수증 제출').disabled]).toEqual([true, true]);
+    expect(text()).toContain('학교 관리자가 정함');
+  });
   it('부서 파일에만 적힌 담당자용 기능은 선생님께 안 보이고, 관리자에게는 저장하면 열린다고 알린다', async () => {
     file = { links: ['ttMake'] };
     await show('member@x', base(), false);

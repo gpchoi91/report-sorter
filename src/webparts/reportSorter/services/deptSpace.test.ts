@@ -6,6 +6,8 @@ import { FEATURE_TABS } from './guides';
 import { managerFeature } from './handover';
 import { applyGuard, guardSnapshot, guardSummary, guardDiffLines, mergeGuard, adoptableGuard } from './roleGuard';
 import { parseRoleRecord } from './adminRecord';
+import { withListMerge } from './settingsLists';
+import { mergeChanged } from './store';
 
 const settings = (more: Partial<IAppSettings> = {}): IAppSettings => ({
   deptGroups: [
@@ -94,6 +96,17 @@ describe('부서에 넣은 담당자용 기능은 그 부서 선생님께 열린
     expect(mergeGuard(g2, guardSnapshot(open(['ttMake'])), guardSnapshot(base)).deptOpens).toBeUndefined();
     // 관계없는 칸을 저장해도 그대로
     expect(mergeGuard(g2, guardSnapshot(open(['ttMake'])), guardSnapshot(open(['ttMake'], { homonyms: [{ name: '가', email: 'a@s.kr' }] }))).deptOpens).toEqual({ dabc: ['ttMake'] });
+  });
+  it('두 관리자가 같은 부서에 거의 동시에 다른 기능을 열어도 둘 다 남고, 뺀 것만 빠진다', () => {
+    const merge = (mine: string[], start: string[], latest: string[]): string[] => {
+      const [m, b, l] = [open(mine), open(start), open(latest)];
+      return deptOpens(withListMerge(mergeChanged(m, b, l), m, b, l), 'dabc');
+    };
+    expect(merge(['duty'], [], ['ttMake'])).toEqual(['duty', 'ttMake']);
+    expect(merge([], ['duty'], ['duty', 'ttMake'])).toEqual(['ttMake']);
+    expect(merge(['ttMake'], ['ttMake'], [])).toEqual([]);
+    const [m, b] = [open(['duty']), settings()];
+    expect(deptOpens(withListMerge(mergeChanged(m, b, b), m, b, b), 'dabc')).toEqual(['duty']);
   });
   it('보호값 파일을 읽고, 확인 창에 부서 이름으로 보이고, 믿지 못한 파일에서는 둘 다 있는 것만 받는다', () => {
     const s = open(['ttMake']);

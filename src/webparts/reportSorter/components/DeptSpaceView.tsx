@@ -237,8 +237,9 @@ export function DeptSpaceView(props: IProps): React.ReactElement {
       const sp = data.settings.deptSpaces || {};
       const r = await saveSettingsAs(graph, data, { ...data.settings, deptSpaces: { ...sp, [dept.id]: { ...(sp[dept.id] || {}), opens: next } } }, `deptOpens.${dept.id}`, myName);
       if (props.onSettings) props.onSettings(r);
-      // 다른 관리자가 그사이 바꿨거나 확인된 설정으로 받아들여지지 않으면 여기서 드러난다
-      if (JSON.stringify(deptOpens(r, dept.id)) !== JSON.stringify(DEPT_OPENABLE.filter((k) => next.indexOf(k) >= 0))) throw new Error('설정에 반영되지 않았습니다. 새로 읽고 다시 저장해 주세요.');
+      // 내가 더하고 뺀 것이 그대로 들어갔는지(다른 관리자가 그사이 더한 것은 함께 남는다)
+      const got = deptOpens(r, dept.id);
+      if (DEPT_OPENABLE.some((k) => (next.indexOf(k) >= 0) !== (opens.indexOf(k) >= 0) && (got.indexOf(k) >= 0) !== (next.indexOf(k) >= 0))) throw new Error('설정에 반영되지 않았습니다. 새로 읽고 다시 저장해 주세요.');
       audit('admin', `부서에 연 기능 바꿈: ${dept.name}`, next.length, props.features.filter((f) => next.indexOf(f.key) >= 0).map((f) => f.title).join(', '));
       return true;
     } catch (e) {
@@ -625,7 +626,8 @@ const followLinks = (mine: string[], was: string[], now: string[]): string[] =>
 const rowSig = (rows: IDutyRow[]): string => JSON.stringify(rows.map((r) => [r.id, r.name, r.email, r.work]));
 
 /** 체크해도 부서 선생님 모두에게 열리지는 않는 기능에 붙이는 말 */
-function linkNote(f: IDeptLinkable, admin: boolean): string {
+function linkNote(f: IDeptLinkable, admin: boolean, opens: string[]): string {
+  if (!admin && opens.indexOf(f.key) >= 0) return '학교 관리자가 정함';
   if (f.mode === 'admin') return '지금은 관리자만';
   if (f.mode !== 'managers') return '';
   return DEPT_OPENABLE.indexOf(f.key) < 0 ? '담당자에게만 보임' : admin ? '' : '학교 관리자가 정함';
@@ -757,8 +759,8 @@ function ManagePage(p: {
       <div className={styles.todayPick}>
         {p.features.map((f) => (
           <label key={f.key} className={styles.todayPickItem}>
-            <input type="checkbox" checked={links.indexOf(f.key) >= 0} disabled={!p.admin && opensHere(f)} onChange={() => setLinks(links.indexOf(f.key) >= 0 ? links.filter((k) => k !== f.key) : links.concat(f.key))} /> {f.icon} {f.title}
-            {linkNote(f, p.admin) && <span className={styles.muted}> ({linkNote(f, p.admin)})</span>}
+            <input type="checkbox" checked={links.indexOf(f.key) >= 0} disabled={!p.admin && (opensHere(f) || p.opens.indexOf(f.key) >= 0)} onChange={() => setLinks(links.indexOf(f.key) >= 0 ? links.filter((k) => k !== f.key) : links.concat(f.key))} /> {f.icon} {f.title}
+            {linkNote(f, p.admin, p.opens) && <span className={styles.muted}> ({linkNote(f, p.admin, p.opens)})</span>}
           </label>
         ))}
       </div>

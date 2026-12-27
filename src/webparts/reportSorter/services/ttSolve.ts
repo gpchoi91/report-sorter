@@ -32,6 +32,9 @@ const W_MOVED = 1.2;
 const NEAR_HOT = 0.7;
 const NEAR_COOL = [0.5, 0.7];
 const NEAR_WARM = [4, 2.5];
+/** 멀리까지 찾는 일꾼(여럿이 함께 돌 때 하나): 많이 옮기더라도 못 넣는 수업이 적은 길을 찾는다 */
+const WIDE_HOT = 4;
+const WIDE_WARM = [3, 2];
 
 export interface ITtProgress {
   /** 못 넣은 시간(지금까지 가장 좋은 것) */
@@ -115,7 +118,7 @@ export class TtSolver {
   private miss0 = 0;
 
   /** ms = 다 합쳐 이만큼 돌고 끝낸다(다 맞으면 일찍 끝남). start를 주면 그 시간표에서 되도록 적게 옮긴다 */
-  constructor(private d: ITtDraft, ms: number, seed: number = 1, start?: ITtPlan) {
+  constructor(private d: ITtDraft, ms: number, seed: number = 1, start?: ITtPlan, private wide: boolean = false) {
     this.total = ms;
     this.rnd = rng(seed);
     this.slots = allSlots(d);
@@ -692,8 +695,8 @@ export class TtSolver {
         this.stuck = !!this.was && this.progress().miss > this.miss0;
       }
       const f = inFirst ? spent / long : ((spent - long) % short) / short;
-      const warm = !this.was ? WARM : this.stuck ? NEAR_WARM : NEAR_COOL;
-      const hot = inFirst ? (this.was ? NEAR_HOT : HOT) : warm[(r - 1) % warm.length];
+      const warm = !this.was ? WARM : this.wide ? WIDE_WARM : this.stuck ? NEAR_WARM : NEAR_COOL;
+      const hot = inFirst ? (this.was ? (this.wide ? WIDE_HOT : NEAR_HOT) : HOT) : warm[(r - 1) % warm.length];
       const T = hot * Math.pow(COLD / hot, Math.min(1, f));
       for (let n = 0; n < 4000; n++) {
         if (n % 50 === 0) this.gradeMove(T);
