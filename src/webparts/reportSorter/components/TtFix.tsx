@@ -4,7 +4,7 @@ import css from './TtMake.module.scss';
 import { friendlyError } from '../services/graph';
 import { saveBlob } from '../services/download';
 import { buildPlanBook } from '../services/ttBook';
-import { ITtDraft, ITtMove, ITtPick, ITtPlan, allSlots, auditPlan, blockAt, checkMove, clsKey, clsName, draftSum, fixedAt, gradesOf, isJoin, jobMap, missName, seatShort, slotName, slotsText, slotsWith, teacherSeats, teachersOf } from '../services/ttMake';
+import { ITtDraft, ITtMove, ITtPick, ITtPlan, allSlots, auditPlan, blockAt, checkMove, clsKey, clsName, draftSum, fixedAt, gradesOf, isJoin, jobMap, missName, movedCells, seatShort, slotName, slotsText, slotsWith, teacherSeats, teachersOf } from '../services/ttMake';
 import { Seg, Week } from './TtParts';
 import { TeacherWeek, classCellView } from './TtPlan';
 
@@ -16,6 +16,12 @@ export function TtFix(props: {
   toPlan: () => void;
   title: string;
   tell: (text: string, type?: MessageBarType) => void;
+  /** 말로 고치기 앞의 시간표: 그때와 달라진 칸을 초록으로 */
+  was?: ITtDraft;
+  /** 다시 짜는 중 */
+  busy?: boolean;
+  /** 말로 고치기 칸 */
+  ai?: React.ReactNode;
 }): React.ReactElement {
   const { draft, plan } = props;
   const [by, setBy] = React.useState<'c' | 't'>('c');
@@ -34,7 +40,7 @@ export function TtFix(props: {
   const audit = React.useMemo(() => auditPlan(draft, plan), [draft, plan]);
   const stale = plan.sum !== draftSum(draft);
   /** 시수가 바뀌어 짠 결과와 반·수업이 어긋남: 고치지 못하게 하고 다시 짜기로 */
-  const broken = stale && (audit.cls.length > 0 || audit.count.length > 0);
+  const broken = !props.busy && stale && (audit.cls.length > 0 || audit.count.length > 0);
 
   const clear = (): void => {
     setPick(undefined);
@@ -69,6 +75,16 @@ export function TtFix(props: {
   const target = (s: string): void => {
     if (moves[s] && moves[s].kind !== 'no') setTo(s);
   };
+  /** 말로 고친 뒤 그 반의 그 칸이 달라졌는가 */
+  const green = React.useMemo(() => (props.was ? movedCells(props.was, { ...draft, plan }) : {}), [props.was, draft, plan]);
+  /** 선생님마다 바뀐 칸 수 */
+  const greenOf = React.useMemo(() => {
+    const out: { [t: string]: number } = {};
+    Object.keys(seats).forEach((t) => (out[t] = Object.keys(seats[t]).filter((s) => seats[t][s].some((x) => green[`${clsKey(x.job.g, x.c || 1)}|${s}`])).length));
+    return out;
+  }, [seats, green]);
+  const greenIn = (k: string): number => Object.keys(green).filter((x) => x.indexOf(`${k}|`) === 0).length;
+  const isNew = (g: number, c: number, s: string): boolean => !!green[`${clsKey(g, c)}|${s}`];
   const tone = (s: string): string => {
     if (!pick) return '';
     if (from.indexOf(s) >= 0) return css.wPick;
@@ -90,7 +106,7 @@ export function TtFix(props: {
       const kind = mine && moves[s] ? moves[s].kind : undefined;
       const go = !!kind && kind !== 'no';
       return {
-        tone: `${v.tone || ''} ${mine ? tone(s) : ''}`,
+        tone: `${v.tone || ''} ${mine ? tone(s) : !pick && isNew(cg, cc, s) ? css.wNew : ''}`,
         body: <>{v.body}{mine ? why(s) : v.tag ? <small>{v.tag}</small> : null}</>,
         label: `${slotName(s)} ${textAt(cg, cc, s)}`,
         pressed: mine && pick!.slot === s,
@@ -107,7 +123,7 @@ export function TtFix(props: {
     const go = mine && !!kind && kind !== 'no';
     const slotPick: ITtPick | undefined = x ? { g: x.job.g, c: x.c || 1, slot: s } : undefined;
     return {
-      tone: `${x && x.b ? css.wBlk : no && !x ? css.wNo : ''} ${mine ? tone(s) : ''}`,
+      tone: `${x && x.b ? css.wBlk : no && !x ? css.wNo : ''} ${mine ? tone(s) : x && isNew(x.job.g, x.c || 1, s) ? css.wNew : ''}`,
       body: (
         <>
           {x ? (
@@ -155,13 +171,14 @@ export function TtFix(props: {
   const missHere = plan.miss.filter((m) => jm[m.job] && (by === 'c' ? jm[m.job].g === cg && (m.c === cc || (isJoin(jm[m.job]) && jm[m.job].cls.indexOf(cc) >= 0)) : jm[m.job].t === who));
   return (
     <div className={`${css.cols} ${css.colsFix}`}>
-      <div className={css.card}>
+      <div className={`${css.card} ${props.busy ? css.wait : ''}`} aria-busy={props.busy}>
         <div className={css.line} style={{ marginBottom: 12 }}>
           {by === 'c' ? (
             <select aria-label="반" value={cls} style={{ fontWeight: 700 }} onChange={(e) => (setCk(e.target.value), clear())}>
               {classes.map((x) => (
                 <option key={x} value={x}>
                   {clsName(Number(x.split('-')[0]), Number(x.split('-')[1]))}
+                  {greenIn(x) ? ` · ${greenIn(x)}칸 바뀜` : ''}
                 </option>
               ))}
             </select>
@@ -170,11 +187,12 @@ export function TtFix(props: {
               {teachers.map((x) => (
                 <option key={x} value={x}>
                   {x} 선생님
+                  {greenOf[x] ? ` · ${greenOf[x]}칸 바뀜` : ''}
                 </option>
               ))}
             </select>
           )}
-          <span className={css.muted}>옮길 수업을 누르면 바꿀 수 있는 칸이 초록으로 나옵니다.</span>
+          <span className={css.muted}>{Object.keys(green).length > 0 && !pick ? (by === 'c' && !greenIn(cls) ? '이 반은 바뀌지 않았습니다. 바뀐 반은 목록에 칸 수가 적혀 있습니다.' : by === 't' && !greenOf[who] ? '이 선생님은 바뀌지 않았습니다. 바뀐 분은 목록에 칸 수가 적혀 있습니다.' : '초록 칸이 이번에 바뀐 수업입니다.') : '옮길 수업을 누르면 바꿀 수 있는 칸이 초록으로 나옵니다.'}</span>
           <span className={css.push}>
             <Seg
               items={[
@@ -253,13 +271,18 @@ export function TtFix(props: {
             <TeacherWeek draft={draft} plan={plan} t={picked.t} small mark={from} />
           </div>
         )}
+        {!pick && props.ai}
         <div className={css.card}>
           <h3>다 고쳤으면</h3>
-          {stale && <p style={{ color: 'var(--rs-warn)' }}>짠 뒤에 조건이 바뀌었습니다. 바뀐 조건은 다시 짜야 들어갑니다.</p>}
-          <button type="button" className={`${css.btn} ${css.go} ${css.wide}`} disabled={busy} onClick={() => void download()}>
+          <p style={{ margin: '8px 0 4px' }}>
+            겹치는 수업{' '}
+            <span className={audit.clash.length ? css.badTag : css.okTag}>{audit.clash.length ? `${audit.clash.length}개` : '0개 ✓'}</span>
+          </p>
+          {stale && !props.busy && <p style={{ color: 'var(--rs-warn)' }}>짠 뒤에 조건이 바뀌었습니다. 바뀐 조건은 다시 짜야 들어갑니다.</p>}
+          <button type="button" className={`${css.btn} ${css.go} ${css.wide}`} disabled={busy || props.busy} onClick={() => void download()}>
             {busy ? '만드는 중…' : '📊 엑셀로 받기'}
           </button>
-          <button type="button" className={`${css.btn} ${css.wide}`} disabled={!props.undo} onClick={() => (clear(), props.undo && props.undo())}>
+          <button type="button" className={`${css.btn} ${css.wide}`} disabled={!props.undo || props.busy} onClick={() => (clear(), props.undo && props.undo())}>
             바로 앞으로 되돌리기
           </button>
           <p className={css.muted} style={{ marginBottom: 0 }}>

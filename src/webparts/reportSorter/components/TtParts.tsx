@@ -1,10 +1,24 @@
 import * as React from 'react';
 import css from './TtMake.module.scss';
 import { DAYS } from '../services/schedule';
-import { ITtDraft, slotKey } from '../services/ttMake';
+import { ITtDraft, ITtJob, isBlk, isJoin, pairsOf, rangeText, slotKey } from '../services/ttMake';
+import { BlockBadge } from './LookupView';
 
 /** 시간표 짜기 화면들이 함께 쓰는 작은 부품 */
 export type TtChange = (fn: (d: ITtDraft) => ITtDraft) => void;
+
+/** 맡은 수업 한 줄 */
+export function JobChip({ j }: { j: ITtJob }): React.ReactElement {
+  return (
+    <span className={`${css.chip} ${isBlk(j) ? css.chipBlk : ''}`}>
+      <b>
+        {j.g}학년 {j.sub}
+      </b>
+      {isBlk(j) ? j.blk.map((b) => <BlockBadge key={b} block={b} />) : j.cls.length ? ` ${rangeText(j.cls)}반` : ' 반을 고르세요'} {isJoin(j) ? `합반 ${j.h}시간` : `${j.h}시간씩`}
+      {pairsOf(j) > 0 && ` · 이어서 ${pairsOf(j)}번`}
+    </span>
+  );
+}
 
 export function Num(props: { value: number; min: number; max: number; label: string; onChange: (n: number) => void }): React.ReactElement {
   const { value, min, max, label } = props;

@@ -3187,6 +3187,7 @@ button.phCell { cursor: pointer; }
 .attMore { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; margin: 10px 0; padding: 12px; border: 1px solid var(--rs-line); border-radius: 10px; background: var(--rs-sub); .volField { flex: 0 1 180px; } }
 .attFound { flex: 1 1 100%; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .attTable { min-width: 860px; td, th { white-space: nowrap; } }
+.attGroup th { text-align: left; padding-top: 12px; font-size: 14px; .muted { font-weight: 400; font-size: 13px; margin-left: 6px; } }
 .attState { border: 0; font-family: inherit; cursor: pointer; min-height: 28px; &:hover:not(:disabled) { text-decoration: underline; } &:focus-visible { outline: 2px solid var(--rs-accent); } }
 .attRowBtns { > button + button { margin-left: 10px; } }
 .sealBox { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 14px; padding: 10px 12px; border: 1px solid var(--rs-line); border-radius: 10px; background: var(--rs-sub); font-size: 13.5px; > small { flex: 1 1 100%; word-break: keep-all; } }
@@ -3210,6 +3211,25 @@ button.phCell { cursor: pointer; }
 .doc th { width: 84px; word-break: keep-all; }
 .docFill { color: #1d4ed8; font-weight: 700; font-family: inherit; }
 .attHint .docFill { color: var(--rs-accent); }
+// 나이스 엑셀로 입력: 신고서 한 벌이 카드 하나
+.neisPath { margin: 0 0 10px; font-size: 13.5px; line-height: 1.7; word-break: keep-all; color: var(--rs-muted); b { color: var(--rs-text); font-weight: 600; white-space: nowrap; } }
+.neisAll { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 20px; margin: 0 0 10px; padding: 10px 14px; border: 1px dashed var(--rs-border); border-radius: 10px; > .muted { flex: 1 1 100%; font-size: 13px; } }
+.neisCard { border: 1px solid var(--rs-border); border-radius: 12px; background: var(--rs-card); padding: 10px 14px; margin-bottom: 10px; }
+.neisOn { border-color: var(--rs-accent); }
+.neisHead { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; font-size: 14px; .volCheck { white-space: nowrap; } .linkBtn { margin-left: auto; } }
+.neisWhen { flex: 0 1 auto; min-width: 0; word-break: keep-all; }
+.neisBody { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 10px 20px; margin-top: 8px; }
+.neisPick {
+  display: flex; flex-direction: column; gap: 4px; min-width: 0; font-size: 13px;
+  > b { font-weight: 600; }
+  .pickChips { margin: 0; button { min-height: 34px; } }
+  input { font: inherit; font-size: 14px; box-sizing: border-box; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--rs-border); background: var(--rs-card); color: var(--rs-text); min-height: 34px; &:focus { outline: none; border-color: var(--rs-accent); box-shadow: 0 0 0 1px var(--rs-accent); } }
+  @media (max-width: 600px) { flex: 1 1 100%; input { width: 100%; font-size: 16px; min-height: 44px; } .pickChips button { min-height: 40px; } }
+}
+.neisWide { flex: 1 1 220px; }
+@media (max-width: 600px) { .neisHead .linkBtn, .neisWarn .linkBtn { padding: 8px 0; } }
+.neisWarn { margin: 6px 0 0; font-size: 13px; line-height: 1.5; color: var(--rs-warn); word-break: keep-all; }
+.dark .neisPick input { color-scheme: dark; }
 .docBlank { color: #777; }
 .docBox { display: inline-block; margin-right: 12px; }
 .docWait { background: #fdf0a8; color: #7a5c00; }

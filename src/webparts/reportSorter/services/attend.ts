@@ -15,6 +15,9 @@ import { cleanCellText, dayLabel, weekdayIndex } from './myClass';
 export const ATTEND_LIVE: boolean = true;
 export const attendOpen = (): boolean => ATTEND_LIVE || isTestEnv();
 
+/** 나이스에서 월별 출결현황 엑셀을 받는 메뉴(사용자가 알려 준 순서 2026-12-27) */
+export const NEIS_PATH = ['나이스', '학급담임', '출결현황및통계', '학급별출결현황', '월별 출결현황', '엑셀다운로드'];
+
 export type AttendCode = '질병' | '출석인정' | '미인정' | '기타';
 export type AttendWhat = '결석' | '조퇴' | '지각' | '결과';
 export const ATTEND_CODES: AttendCode[] = ['질병', '출석인정', '미인정', '기타'];
@@ -59,7 +62,7 @@ export interface IAttend {
   to: string;
   /** 결석 날수 */
   days: number;
-  /** 지각 = 이 교시까지, 조퇴 = 이 교시부터 */
+  /** 지각 = 이 교시까지, 조퇴 = 이 교시부터. 0이면 수업은 빠지지 않고 지각은 조회만, 조퇴는 종례만(나이스 엑셀에서 온 것). -1이면 아직 모름(고르기 전에는 저장하지 않음) */
   p: number;
   /** 결과: 빠진 교시들 */
   periods: number[];
@@ -118,6 +121,14 @@ export function schoolDays(from: string, to: string): string[] {
   return out;
 }
 
+/** 건들의 첫날·마지막 날 */
+export const firstDayOf = (l: Pick<IAttend, 'from'>[]): string => l.reduce((d, x) => (x.from < d ? x.from : d), l[0].from);
+export const lastDayOf = (l: Pick<IAttend, 'from' | 'to'>[]): string => l.reduce((d, x) => (fitEnd(x.from, x.to) > d ? fitEnd(x.from, x.to) : d), l[0].from);
+/** 신고서 날짜 기본값: 돌아온 뒤 쓰면 오늘, 미리 쓰면 마지막 날 */
+export const wroteOf = (to: string, today: string): string => (today > to ? today : to);
+/** 보호자와 확인한 날 기본값: 빠진 동안이면 오늘, 지났으면 빠진 첫날 */
+export const seenOf = (from: string, to: string, today: string): string => (today < from ? today : today > to ? from : today);
+
 /** 진단서가 필요한 날수(양식 참고 사항 4: 결석 3일 이상과 지필고사 기간 결석은 의사소견서 또는 진단서 첨부) */
 export const DOCTOR_DAYS = 3;
 export const needsDoctor = (a: Pick<IAttend, 'code' | 'what' | 'days'>): boolean => a.code === '질병' && a.what === '결석' && a.days >= DOCTOR_DAYS;
@@ -146,9 +157,12 @@ export function doctorNoteOf(l: IAttend[]): { level: 'need' | 'ok' | 'tip'; text
 export const missedPeriods = (a: Pick<IAttend, 'what' | 'p' | 'periods'>): number[] =>
   a.what === '지각' ? Array.from({ length: a.p }, (_, i) => i + 1) : a.what === '결과' ? a.periods.slice().sort((x, y) => x - y) : [];
 
+/** 교시가 아니라 조회만 늦었거나 종례만 빠졌으면 그 이름(p가 0) */
+export const edgeName = (a: Pick<IAttend, 'what' | 'p'>): string => (a.p || (a.what !== '지각' && a.what !== '조퇴') ? '' : a.what === '지각' ? '조회' : '종례');
+const pText = (a: Pick<IAttend, 'what' | 'p'>, tail: string): string => (edgeName(a) ? `${edgeName(a)}만` : a.p < 0 ? '교시 모름' : `${a.p}교시${tail}`);
 /** 기록 표의 '교시·날수' */
 export const spanText = (a: Pick<IAttend, 'what' | 'p' | 'periods' | 'days'>): string =>
-  a.what === '결석' ? `${a.days}일` : a.what === '조퇴' ? `${a.p}교시부터` : a.what === '지각' ? `${a.p}교시까지` : `${missedPeriods(a).join('·')}교시`;
+  a.what === '결석' ? `${a.days}일` : a.what === '조퇴' ? pText(a, '부터') : a.what === '지각' ? pText(a, '까지') : `${missedPeriods(a).join('·')}교시`;
 export const whenText = (a: Pick<IAttend, 'from' | 'to'>): string => (a.to && a.to !== a.from ? `${dayLabel(a.from)}~${dayLabel(a.to)}` : dayLabel(a.from));
 
 /** 증빙 상태(기록 표). 미인정·기타는 없음 */
@@ -164,7 +178,7 @@ export function attendProblem(a: IAttend): string | undefined {
   if (!a.id || !a.name) return '학생을 골라 주세요.';
   if (!/^\d{4}-\d{2}-\d{2}$/.test(a.from) || weekdayIndex(a.from) === -1 && new Date(`${a.from}T00:00:00`).getDay() !== 0) return '날짜를 확인해 주세요.';
   if (a.what === '결석' && !(a.days >= 1)) return '결석한 날이 하루도 없습니다. 날짜나 날수를 확인해 주세요.';
-  if (a.what === '결과' && !a.periods.length) return '빠진 교시를 골라 주세요.';
+  if ((a.what === '결과' && !a.periods.length) || ((a.what === '지각' || a.what === '조퇴') && a.p < 0)) return '빠진 교시를 골라 주세요.';
   return undefined;
 }
 
@@ -231,7 +245,7 @@ export function readAttendRows(rows: string[][] | undefined): IAttendLog {
       from,
       to: iso(v('끝 날')) || from,
       days: what === '결석' ? Number(v('날수')) || 0 : 1,
-      p: what === '결과' ? 1 : ps[0] || 1,
+      p: what === '결과' ? 1 : v('교시') === edgeName({ what, p: 0 }) && v('교시') ? 0 : ps[0] || 1,
       periods: what === '결과' ? ps : [],
       reason: v('사유'),
       proofs: list(v('첨부 서류')),
@@ -265,7 +279,7 @@ export function attendRows(log: IAttendLog): string[][] {
           a.code,
           a.what,
           a.what === '결석' ? String(a.days) : '',
-          a.what === '결과' ? missedPeriods(a).join(', ') : a.what === '결석' ? '' : String(a.p),
+          a.what === '결과' ? missedPeriods(a).join(', ') : a.what === '결석' ? '' : edgeName(a) || String(a.p),
           a.reason,
           a.proofs.join(', '),
           a.proofText,
@@ -310,6 +324,27 @@ export const attendMonths = (l: IAttend[]): string[] =>
     .filter((m, i, all) => all.indexOf(m) === i)
     .sort()
     .reverse();
+
+/** 학생별로 모아 보기(번호 순서, 학생 안에서는 날짜 순서) */
+export function attendByStudent(l: IAttend[]): { id: string; name: string; list: IAttend[]; sum: string }[] {
+  const out: { id: string; name: string; list: IAttend[]; sum: string }[] = [];
+  byDate(l).forEach((a) => {
+    const g = out.filter((x) => x.id === a.id && x.name === a.name)[0];
+    if (g) g.list.push(a);
+    else out.push({ id: a.id, name: a.name, list: [a], sum: '' });
+  });
+  out.forEach((g) => {
+    const parts: string[] = [];
+    ATTEND_CODES.forEach((c) =>
+      FORM_WHATS.forEach((w) => {
+        const m = g.list.filter((a) => a.code === c && a.what === w);
+        if (m.length) parts.push(`${c} ${w} ${w === '결석' ? `${m.reduce((n, a) => n + a.days, 0)}일` : `${m.length}번`}`);
+      })
+    );
+    g.sum = parts.join(', ');
+  });
+  return out.sort((x, y) => (x.id < y.id ? -1 : x.id > y.id ? 1 : 0));
+}
 
 /** 엑셀로 받을 표(기록번호 없이) */
 export function attendExport(l: IAttend[]): string[][] {
