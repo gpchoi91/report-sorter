@@ -170,7 +170,7 @@ export class VolunteerStore {
   }
   private static classShape(x: unknown): IClassVol {
     const c = x as IClassVol;
-    return { acts: readList(c.acts), put: c.put && typeof c.put === 'object' ? c.put : {}, ...(c.ok && typeof c.ok === 'object' ? { ok: c.ok } : {}) };
+    return { acts: readList(c.acts), put: c.put && typeof c.put === 'object' ? c.put : {}, ...(c.ok && typeof c.ok === 'object' ? { ok: c.ok } : {}), ...(c.apart && typeof c.apart === 'object' ? { apart: c.apart } : {}) };
   }
 
   /** 학교 활동 모두 */
@@ -374,7 +374,7 @@ export function classBookRows(vols: IVol[], cls: string, put: IClassVol['put']):
             id: s.id,
             k: v.from,
             url: cert && /^https:\/\//.test(cert.url) ? cert.url : undefined,
-            cells: [s.id, numOf(s.id), safe(s.name), safe(v.name), neisDate(v.from), neisDate(endOf(v)), hoursOf(v, s) || '', v.kind, safe(v.place), safe(v.what), v.area, safe(v.by.name), cert ? '확인서 열기' : '', m ? isoDate(new Date(m.at)) : '']
+            cells: [s.id, numOf(s.id), safe(s.name), safe(v.name), neisDate(v.from), neisDate(endOf(v)), hoursOf(v, s) || '', v.kind, safe(v.place), safe(v.what), v.area, safe(v.by.name), cert ? '확인서 열기' : '', m ? `${isoDate(new Date(m.at))}${m.x ? ' 엑셀로 확인' : ''}` : '']
           });
         });
     });

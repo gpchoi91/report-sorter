@@ -193,6 +193,8 @@ export interface IPutMark {
   v: string;
   n: string;
   sig: IVolSig;
+  /** 나이스 엑셀에서 확인한 것이면 그 줄의 지문(at은 엑셀을 넣은 때) */
+  x?: string;
 }
 
 /** 활동 id → 학번 → 넣은 기록 */
@@ -206,6 +208,8 @@ export interface IClassVol {
   put: IPutMap;
   /** 담임 화면(학적변동까지 본 명단)에서 다 넣은 활동 → 그때 내용의 표. 담당 화면의 '넣은 반'이 이것을 따른다 */
   ok?: { [vol: string]: string };
+  /** 같은 학생·같은 날짜지만 다른 봉사라고 담임이 정한 활동 짝(다시 묻지 않는다) */
+  apart?: { [pair: string]: boolean };
 }
 
 export function sigOf(v: IVol, s: IVolStudent): IVolSig {
@@ -215,10 +219,10 @@ export function sigOf(v: IVol, s: IVolStudent): IVolSig {
 const SIG_LABEL: { [k in keyof IVolSig]: string } = { f: '시작일자', t: '종료일자', h: '시간', k: '학교/개인 구분', p: '장소', w: '봉사활동내용', a: '영역구분' };
 const sigText = (k: keyof IVolSig, v: string | number): string => (k === 'f' || k === 't' ? neisDate(String(v)) : k === 'h' ? `${v}시간` : String(v) || '빈칸');
 
-/** 넣은 내용과 지금 내용이 다른 칸(옛 값 → 새 값) */
-export function sigDiff(old: IVolSig, now: IVolSig): { label: string; old: string; now: string }[] {
+/** 넣은 내용과 지금 내용이 다른 칸(옛 값 → 새 값). xl: 엑셀로 확인한 것이면 그때 앱에서 비어 있던 칸은 견주지 않는다(나이스에는 있었다) */
+export function sigDiff(old: IVolSig, now: IVolSig, xl: boolean = false): { label: string; old: string; now: string }[] {
   return (Object.keys(SIG_LABEL) as (keyof IVolSig)[])
-    .filter((k) => String(old[k] === undefined ? '' : old[k]) !== String(now[k]))
+    .filter((k) => String(old[k] === undefined ? '' : old[k]) !== String(now[k]) && !(xl && !old[k]))
     .map((k) => ({ label: SIG_LABEL[k], old: sigText(k, old[k]), now: sigText(k, now[k]) }));
 }
 
@@ -253,6 +257,8 @@ export interface IClassVolView {
   put: number;
   /** 마지막으로 넣은 때 */
   putAt?: string;
+  /** 넣은 표시가 모두 나이스 엑셀에서 확인한 것 */
+  xl?: boolean;
   /** 참여한 학생이 모두 명단에 없음(전출 등)이고 넣은 기록도 없음 */
   empty?: boolean;
 }
@@ -294,7 +300,7 @@ export function classView(vol: IVol, cls: string, roster: IRosterName[], put: IP
     .filter((id) => !inClass.some((s) => s.id === id && !!mine(s)))
     .sort()
     .map((id) => ({ id, mark: marks[id] }));
-  const base = { vol, students, gone, removed };
+  const base = { vol, students, gone, removed, ...(Object.keys(marks).length && Object.keys(marks).every((id) => !!marks[id].x) ? { xl: true } : {}) };
   const ats = Object.keys(marks).map((id) => marks[id].at).sort();
   const putAt = ats.length ? ats[ats.length - 1] : undefined;
   if (!vol.fixedAt) return { ...base, state: removed.length ? 'todo' : 'doing', groups: [], changed: [], put: 0, putAt };
@@ -307,7 +313,7 @@ export function classView(vol: IVol, cls: string, roster: IRosterName[], put: IP
       left.push(s);
       return;
     }
-    const diff = sigDiff(m.sig, sigOf(vol, s));
+    const diff = sigDiff(m.sig, sigOf(vol, s), !!m.x);
     if (diff.length) changed.push({ s, diff });
     else done++;
   });
