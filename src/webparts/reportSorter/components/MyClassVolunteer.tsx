@@ -285,7 +285,9 @@ interface IPart {
 function Acts({ p, only, orphans, onDone, onMark }: { p: IPart; only?: VolState; orphans: ReturnType<typeof orphanPuts>; onDone: (r: IVolDone | undefined) => void; /** 넣음 표시를 바꿈 */ onMark: () => void }): React.ReactElement {
   const [open, setOpen] = React.useState<string | undefined>();
   const [busy, setBusy] = React.useState(false);
-  useLeaveGuard(busy, 'volActs');
+  /** 담당 선생님께 보낼 말(활동마다). 카드가 다른 칸으로 옮겨 가거나 접혀도 적던 글이 남게 여기에 둔다 */
+  const [says, setSays] = React.useState<{ [vol: string]: string }>({});
+  useLeaveGuard(busy ? 'busy' : p.vols.some((x) => !!(says[x.id] || '').trim()) ? 'dirty' : undefined, 'volActs');
   const [err, setErr] = React.useState<string | undefined>();
   const { v, cls, roster } = p;
   const [ask, askEl] = useConfirm();
@@ -346,7 +348,7 @@ function Acts({ p, only, orphans, onDone, onMark }: { p: IPart; only?: VolState;
               </div>
             ))}
             {list.map((c) => (
-              <ActCard key={c.vol.id} c={c} p={p} open={open === c.vol.id} busy={busy} onOpen={() => pickOpen(c.vol.id)} change={change} onDone={onDone} size={roster.length} />
+              <ActCard key={c.vol.id} c={c} p={p} open={open === c.vol.id} busy={busy} onOpen={() => pickOpen(c.vol.id)} change={change} onDone={onDone} size={roster.length} say={says[c.vol.id] || ''} setSay={(t) => setSays((x) => ({ ...x, [c.vol.id]: t }))} />
             ))}
           </div>
         );
@@ -357,7 +359,7 @@ function Acts({ p, only, orphans, onDone, onMark }: { p: IPart; only?: VolState;
 
 type Change = (fn: (put: IClassVol['put']) => IClassVol['put'], what: string, count: number, name: string) => Promise<boolean>;
 
-function ActCard({ c, p, open, busy, onOpen, change, onDone, size }: { c: IClassVolView; p: IPart; open: boolean; busy: boolean; onOpen: () => void; change: Change; onDone: (r: IVolDone | undefined) => void; size: number }): React.ReactElement {
+function ActCard({ c, p, open, busy, onOpen, change, onDone, size, say, setSay }: { c: IClassVolView; p: IPart; open: boolean; busy: boolean; onOpen: () => void; change: Change; onDone: (r: IVolDone | undefined) => void; size: number; say: string; setSay: (t: string) => void }): React.ReactElement {
   const { vol } = c;
   const { v } = p;
   const [edit, setEdit] = React.useState(false);
@@ -449,7 +451,7 @@ function ActCard({ c, p, open, busy, onOpen, change, onDone, size }: { c: IClass
                 📎 확인서 · {x.name}
               </ExternalLink>
             ))}
-            {!vol.own && <Differ vol={vol} v={v} cls={p.cls} />}
+            {!vol.own && <Differ vol={vol} v={v} cls={p.cls} text={say} setText={setSay} />}
             {own && (
               <>
                 <button type="button" className={styles.pillBtn} disabled={busy} onClick={() => setEdit(true)}>
@@ -649,11 +651,10 @@ function Copy({ text, label }: { text: string; label: string }): React.ReactElem
 }
 
 /** '내용이 달라요': 담당 선생님께 채팅 */
-function Differ({ vol, v, cls }: { vol: IVol; v: IVolCtx; cls: string }): React.ReactElement {
-  const [open, setOpen] = React.useState(false);
-  const [text, setText] = React.useState('');
+function Differ({ vol, v, cls, text, setText }: { vol: IVol; v: IVolCtx; cls: string; text: string; setText: (t: string) => void }): React.ReactElement {
+  const [open, setOpen] = React.useState(!!text);
   const [busy, setBusy] = React.useState(false);
-  useLeaveGuard(busy ? 'busy' : open && text.trim() ? 'dirty' : undefined);
+  useLeaveGuard(busy);
   const [msg, setMsg] = React.useState<{ ok: boolean; t: string } | undefined>();
   const send = async (): Promise<void> => {
     setBusy(true);

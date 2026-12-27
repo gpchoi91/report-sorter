@@ -966,6 +966,20 @@ describe('우리 반 활동 추가 › 나이스에서 받은 엑셀', () => {
     expect((all('textarea')[0] as HTMLTextAreaElement).value).toBe('시간이 다릅니다');
   });
 
+  it('담당 선생님께 보낼 말은 같은 카드의 넣었어요를 눌러도 남는다', async () => {
+    const g = new FakeGraph();
+    g.seed(SCHOOL, { vols: [dup()] });
+    await show(<MyClassVolunteer ctx={ctxOf(g)} />);
+    await until(() => all('button').some((x) => /^나이스에 넣기/.test(x.textContent || '')), '카드');
+    await click('나이스에 넣기');
+    await click('내용이 달라요');
+    await type('김담당 선생님께 보낼 말', '시간이 다릅니다');
+    await click('나이스에 넣었어요');
+    await until(() => Object.keys(g.json(OWN).put).length === 1, '표시');
+    await wait(100);
+    expect((all('textarea')[0] as HTMLTextAreaElement).value).toBe('시간이 다릅니다');
+  });
+
   it('한 기록과는 다른 봉사, 다른 기록과는 같은 봉사로 고르면 새로 넣는다고 말하지 않는다', async () => {
     const g = new FakeGraph();
     g.seed(SCHOOL, { vols: [dup(), dup({ id: 'v2', name: '나무 심기', what: '나무 심기' })] });

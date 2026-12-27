@@ -745,3 +745,68 @@ describe('5회차 점검에서 고친 것', () => {
     expect(classView(S, '1-4', roster, m.put).changed[0].diff.map((d) => d.label)).toEqual(['학교/개인 구분']);
   });
 });
+
+describe('6회차 점검에서 고친 것', () => {
+  const line = (who: number, name: string, h: number = 4): NeisSample => [who, name, '2026.09.08.', '', '', '헌혈', SCHOOL, h];
+  const who = (id: number, name: string): { id: string; name: string } => ({ id: `104${id < 10 ? '0' : ''}${id}`, name });
+  const S = (students: { id: string; name: string }[]): IVol => vol({ id: 's1', name: '헌혈', what: '헌혈', from: '2026-09-08', to: '2026-09-08', hours: 4, students });
+  const read = (lines: NeisSample[], list: typeof roster): ReturnType<typeof neisBook> => neisBook(parseNeisVol(neisSheet(lines))!, '1-4', 2026, list);
+  const put = (cv: IClassVol, lines: NeisSample[], list: typeof roster, school: IVol[] = []): IClassVol => {
+    const b = read(lines, list);
+    const ids: { [k: string]: string } = {};
+    b.rows.forEach((r) => (ids[r.key] = `z${++n}`));
+    return applyNeis(cv, { school, rows: b.rows, spans: b.spans, roster: list, picks: {}, skip: {}, ids, cls: '1-4', by, now: NOW }).cv;
+  };
+
+  it('담당이 활동에서 뺀 학생은 나이스에 남아 있어도 되살리지 않고, 나이스에서 지우라는 안내를 남긴다', () => {
+    const lines = [line(1, '한가온'), line(2, '한나래')];
+    const cv = put(empty(), lines, roster, [S([who(1, '한가온'), who(2, '한나래')])]);
+    const cut = S([who(1, '한가온')]);
+    const b = read(lines, roster);
+    const plan = planNeis(b.rows, [cut], cv, {}, b.spans, roster);
+    expect(plan.fresh).toEqual([]);
+    expect(plan.cut.map((x) => [x.vol.id, x.row.name])).toEqual([['s1', '한나래']]);
+    const next = put(cv, lines, roster, [cut]);
+    expect(next.acts).toEqual([]);
+    expect(classView(cut, '1-4', roster, next.put).removed.map((x) => x.id)).toEqual(['10402']);
+    // 담당이 다시 넣으면 그대로 맞는다
+    expect(classView(S([who(1, '한가온'), who(2, '한나래')]), '1-4', roster, next.put).state).toBe('done');
+    // 손으로 '넣었어요'를 누른 표시여도 같다
+    const hand = { ...cv, put: { s1: { '10402': { ...cv.put.s1['10402'], x: undefined } } } };
+    expect(planNeis(b.rows, [cut], hand, {}, b.spans, roster).cut).toHaveLength(1);
+  });
+
+  it('같은 활동에 이름이 같은 두 학생이 있을 때 한 명이 전출해도 그 기록이 지워지지 않는다', () => {
+    const two = roster.concat([who(7, '한나래')]);
+    const cv = put(empty(), [line(1, '한가온'), line(2, '한나래'), line(7, '한나래')], two);
+    const left = two.filter((r) => r.id !== '10402');
+    const next = put(cv, [line(1, '한가온'), line(7, '한나래')], left);
+    expect(next.acts.map((a) => a.students.map((s) => s.id))).toEqual([['10401', '10402', '10407']]);
+  });
+
+  it('번호가 바뀐 뒤 담당이 나중에 명단을 고쳐도 표시는 하나뿐이고, 없는 봉사라고 하지 않는다', () => {
+    const moved = roster.map((r) => (r.name === '한바다' ? who(9, '한바다') : r));
+    const lines = [line(5, '한마루'), line(9, '한바다')];
+    let cv = put(empty(), [line(5, '한마루'), line(6, '한바다')], roster, [S([who(5, '한마루'), who(6, '한바다')])]);
+    cv = put(cv, lines, moved, [S([who(5, '한마루'), who(6, '한바다')])]);
+    const now = S([who(5, '한마루'), who(9, '한바다')]);
+    const next = put(cv, lines, moved, [now]);
+    expect(Object.keys(next.put).filter((v) => !!next.put[v]['10409'])).toHaveLength(1);
+    const b = read(lines, moved);
+    const plan = planNeis(b.rows, [now].concat(next.acts), next, {}, b.spans, moved);
+    expect(plan.gone).toEqual([]);
+    const d = dupPairs([now], next, moved);
+    expect(d.map((x) => x.both)).toEqual([false]);
+    expect(classView(now, '1-4', moved, mergeDup(next, d[0], '담일', NOW).put).state).toBe('done');
+  });
+
+  it('담당의 한 활동을 나이스에 두 줄로 나눠 적었으면, 같은 봉사로 고른 뒤 남은 줄을 알려 준다', () => {
+    const year = vol({ id: 's1', name: '환경지킴이', what: '학교 환경 보호', from: '2026-03-09', to: '2026-12-18', hours: 20, students: [who(1, '한가온')] });
+    const b = read([[1, '한가온', '2026.03.09.', '2026.07.17.', '', '학교 환경 보호', SCHOOL, 10], [0, '', '2026.08.17.', '2026.12.18.', '', '학교 환경 보호', SCHOOL, 10]], roster);
+    const ask = planNeis(b.rows, [year], empty(), {}, b.spans, roster);
+    expect(ask.split).toEqual([]);
+    const plan = planNeis(b.rows, [year], empty(), { [ask.asks[0].key]: 'same' }, b.spans, roster);
+    expect(plan.split.map((x) => x.row.from)).toEqual(plan.fresh.map((x) => x.from));
+    expect(plan.split).toHaveLength(1);
+  });
+});

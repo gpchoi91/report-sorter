@@ -165,7 +165,7 @@ export function VolunteerNeis(p: IProps): React.ReactElement {
           ? '넣을 수 있는 우리 반 학생 기록이 없습니다.'
           : groups.length
             ? '넣을 활동을 하나 이상 체크해 주세요.'
-            : '새로 넣을 것이 없습니다. 앱에 모두 들어 있습니다.';
+            : `새로 넣을 것이 없습니다.${plan && plan.cut.length ? '' : ' 앱에 모두 들어 있습니다.'}`;
 
   const save = async (): Promise<void> => {
     if (!book || !plan || left) return;
@@ -323,6 +323,12 @@ export function VolunteerNeis(p: IProps): React.ReactElement {
               <b>전에 엑셀로 넣었는데 이번 엑셀에는 없는 봉사가 있습니다.</b> 나이스에서 지운 것이면 앱에서도 빼 주세요: {plan.gone.map((x) => `${numOf(x.s.id)}번 ${x.s.name}(${x.vol.name})`).join(', ')}
             </p>
           )}
+          {plan.cut.length > 0 && (
+            <p className={styles.volNote}>
+              <b>앱의 활동에서 뺀 학생인데 나이스에는 남아 있는 봉사입니다.</b> 다시 넣지 않습니다. 하지 않은 봉사이면 나이스에서 지우고, 잘못 뺀 것이면 그 활동에 학생을 다시 넣어 주세요(담당 선생님 활동은 담당 선생님이):{' '}
+              {plan.cut.map((x) => `${numOf(x.row.id)}번 ${x.row.name}(${x.vol.name})`).join(', ')}
+            </p>
+          )}
           {book.b.other.length > 0 && <p className={styles.volNote}>다른 반 엑셀은 쓰지 않았습니다: {book.b.other.map((x) => `${x.file}(${clsLabel(x.cls)})`).join(', ')}</p>}
           {book.b.old.length > 0 && <p className={styles.muted}>같은 기간의 엑셀이 여러 개라 가장 나중에 받은 것만 썼습니다(쓰지 않은 것: {book.b.old.join(', ')}).</p>}
 
@@ -364,6 +370,12 @@ export function VolunteerNeis(p: IProps): React.ReactElement {
           {groups.length > 0 && (
             <>
               <h4 className={styles.volStep}>새로 넣을 활동</h4>
+              {plan.split.length > 0 && (
+                <p className={styles.volNote}>
+                  <b>한 활동을 나이스에 나눠 적은 것이면 아래 표에서 체크를 꺼 주세요.</b> 위에서 ‘같은 봉사’로 고른 기록과 날짜가 겹치고 비슷한 줄입니다. 그대로 넣으면 시간이 더 많아질 수 있습니다:{' '}
+                  {plan.split.map((x) => `${numOf(x.row.id)}번 ${x.row.name}(${spanText(x.row, v.year)} ${x.row.what} ${x.row.h}시간)`).join(', ')}
+                </p>
+              )}
               <div className={styles.tableWrap} tabIndex={0} role="region" aria-label="새로 넣을 활동 표(옆으로 밀어 보기)">
                 <table className={`${styles.table} ${styles.volNeisTable}`}>
                   <thead>

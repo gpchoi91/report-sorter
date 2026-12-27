@@ -416,6 +416,10 @@ export interface INeisPlan {
   hits: INeisHit[];
   /** 전에 엑셀로 넣었는데 이번 엑셀에는 없고 비슷한 것도 없는 기록 */
   gone: { vol: IVol; s: IVolStudent }[];
+  /** 활동에서 뺀 학생인데 나이스에는 아직 남아 있는 줄(다시 넣지 않고 '나이스에서 지워 주세요'를 그대로 둔다) */
+  cut: { vol: IVol; row: INeisRow }[];
+  /** 새로 넣을 줄인데, 다른 줄과 '같은 봉사'로 맞춘 기록과도 비슷함(한 활동을 나이스에 나눠 적었을 수 있음) */
+  split: { vol: IVol; row: INeisRow }[];
 }
 
 const realMark = (cv: IClassVol, vol: string, s: { id: string; name: string }): IPutMark | undefined => {
@@ -446,20 +450,21 @@ export function renumber(cv: IClassVol, rows: INeisRow[], roster: IRosterName[],
     const vol = act || school.filter((v) => v.id === id)[0];
     const here = (k: string): boolean => !!vol && vol.students.some((s) => s.id === k && sameName(s.name, put[k].n || ''));
     const to: { [old: string]: INeisRow } = {};
+    /** 옮기지 않고 지우기만 할 표시(나이스의 한 줄에 표시가 둘이 되지 않게) */
+    const extra: { [old: string]: boolean } = {};
     Object.keys(put).forEach((k) => {
       const m = put[k];
       if (!m.x || !m.n || !lines[m.x] || roster.some((r) => sameVolStudent({ id: k, name: m.n! }, r))) return;
       const found = lines[m.x].filter((r) => r.id !== k && sameStudentName({ name: r.name, formalName: r.formalName }, m.n));
       if (found.length !== 1) return;
-      if (here(k)) {
-        // 새 번호 학생에게 같은 줄이 이미 다른 활동에 있으면 이름만 같은 다른 학생(전출)의 옛 기록이다
-        const other = Object.keys(out.put).some((v) => {
-          const y = out.put[v][found[0].id];
-          return v !== id && !!y && y.x === m.x && sameStudentName({ name: found[0].name, formalName: found[0].formalName }, y.n);
-        });
-        if (!act || other) return;
-      }
+      // 새 번호 학생에게 같은 줄이 이미 표시돼 있으면, 남은 것은 이름만 같은 다른 학생(전출)의 옛 기록이거나 따로 남은 옛 표시다
+      const other = Object.keys(out.put).some((v) => {
+        const y = out.put[v][found[0].id];
+        return !!y && y.x === m.x && sameStudentName({ name: found[0].name, formalName: found[0].formalName }, y.n);
+      });
+      if (here(k) ? !act || other : false) return;
       to[k] = found[0];
+      extra[k] = other;
     });
     const olds = Object.keys(to);
     if (!olds.length) return;
@@ -471,7 +476,7 @@ export function renumber(cv: IClassVol, rows: INeisRow[], roster: IRosterName[],
       // 자리에 다른 학생이 남아 있음(그 학생도 함께 옮겨 가면 비는 자리)
       const full = here(k) && (vol!.students.some((s) => s.id === next && !(to[next] && here(next))) || olds.some((q) => seat[q] === next));
       seat[k] = full ? undefined : next;
-      if (full || now[next]) return;
+      if (full || extra[k] || now[next]) return;
       const s = !here(k) && vol && vol.students.filter((y) => y.id === next && sameStudentName({ name: to[k].name, formalName: to[k].formalName }, y.name))[0];
       now[next] = s ? { ...put[k], n: s.name } : put[k];
     });
@@ -513,7 +518,7 @@ export function planNeis(rows: INeisRow[], vols: IVol[], cv: IClassVol, picks: I
   });
   const near = vols.filter((v) => seats.has(v));
   const inVol = (v: IVol, r: INeisRow): IVolStudent | undefined => ((seats.get(v) || {})[r.id] || []).filter((s) => sameVolStudent(s, r))[0];
-  const plan: INeisPlan = { same: [], asks: [], left: 0, fresh: [], hits: [], gone: [] };
+  const plan: INeisPlan = { same: [], asks: [], left: 0, fresh: [], hits: [], gone: [], cut: [], split: [] };
   const taken: { [k: string]: boolean } = {};
   const settled: boolean[] = rows.map(() => false);
   const slot = (v: IVol, r: { id: string }): string => `${v.id}|${r.id}`;
@@ -584,7 +589,24 @@ export function planNeis(rows: INeisRow[], vols: IVol[], cv: IClassVol, picks: I
   });
   plan.asks.sort((a, b) => (a.row.from < b.row.from ? -1 : a.row.from > b.row.from ? 1 : a.key < b.key ? -1 : 1));
   plan.left = plan.asks.filter((a) => !picks[a.key]).length;
+  // 담당 선생님(또는 담임)이 활동에서 뺀 학생: 나이스에서 아직 지우지 않았을 뿐이니 새 활동으로 되살리지 않는다
+  const marked = vols.filter((v) => !!cv.put[v.id]);
+  rows.forEach((r, i) => {
+    if (settled[i]) return;
+    const v = marked.filter((x) => {
+      const m = realMark(cv, x.id, r);
+      return !!m && !inVol(x, r) && (m.x ? m.x === hash.get(r) : m.sig.f === r.from && m.sig.t === r.to && m.sig.h === r.h);
+    })[0];
+    if (!v) return;
+    settled[i] = true;
+    plan.cut.push({ vol: v, row: r });
+  });
   plan.fresh = rows.filter((_r, i) => !settled[i]);
+  rows.forEach((r, i) => {
+    if (settled[i]) return;
+    const p = pairs.filter((x) => x.i === i && picks[x.key] !== 'new' && plan.hits.some((h) => !!h.ask && h.vol === x.v && h.row.id === r.id))[0];
+    if (p) plan.split.push({ vol: p.v, row: r });
+  });
   vols.forEach((v) => v.students.forEach((s) => realMark(cv, v.id, s) && lost(v, s) && (!roster || roster.some((r) => sameVolStudent(s, r))) && plan.gone.push({ vol: v, s })));
   return plan;
 }
