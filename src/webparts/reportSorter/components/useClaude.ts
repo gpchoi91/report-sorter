@@ -71,6 +71,8 @@ export function useClaude(graph: Graph): IClaudeUse {
     setBusy(undefined);
   };
   /** 저장해 둔 키로 모델을 다시 확인하기(아래에서 넣는다) */
+  const said = React.useRef<string | undefined>();
+  said.current = note;
   const relook = React.useRef<() => void>(() => undefined);
   const keepOwed = (x: typeof owed.current): void => {
     owed.current = x;
@@ -117,6 +119,9 @@ export function useClaude(graph: Graph): IClaudeUse {
     try {
       const l = await (await claudeEngine()).models(key, mine.signal);
       if (!latest()) return undefined;
+      // 갈래를 적기 전에 저장한 것이면 채워 둔다
+      const old = now.current.line ? undefined : l.filter((m) => m.id === now.current.model)[0];
+      if (old && old.line) void put({ line: old.line });
       const use = pickModels(l, now.current.model);
       if (!use.length) throw claudeError({ claude: true, status: 404, message: 'no models' });
       return use;
@@ -226,9 +231,12 @@ export function useClaude(graph: Graph): IClaudeUse {
       setOpen(false);
     },
     dropKey: async () => {
-      const was = now.current;
-      const before = { owed: owed.current, note };
       setBusy('drop');
+      // 앞의 저장이 끝난 뒤의 모습을 기억해 둔다(지우기가 안 되면 그대로 되돌린다)
+      await line.current;
+      if (!live.current) return;
+      const was = now.current;
+      const before = { owed: owed.current, note: said.current };
       setErr(undefined);
       const ok = await put({ by: 'copilot', key: undefined });
       if (!live.current) return;

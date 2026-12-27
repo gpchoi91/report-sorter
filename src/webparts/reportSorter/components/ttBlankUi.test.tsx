@@ -212,7 +212,7 @@ describe('클로드 고르기', () => {
     // 창 안의 '키 지우기'
     await act(async () => buttons('키 지우기').slice(-1)[0].click());
     await wait();
-    expect(mockFile.set).toEqual({ by: 'copilot', model: 's', effort: 'low' });
+    expect(mockFile.set).toEqual({ by: 'copilot', model: 's', line: 'sonnet', effort: 'low' });
   });
   it('키를 못 저장했으면 저장됐다고 하지 않고, 다음 저장에 함께 넣는다', async () => {
     await show();
@@ -227,7 +227,8 @@ describe('클로드 고르기', () => {
     await press('설정 바꾸기');
     await press('키 지우기');
     await act(async () => buttons('키 지우기').slice(-1)[0].click());
-    await wait();
+    // 확인창이 다 닫힐 때까지는 바깥을 누를 수 없다
+    await wait(400);
     expect(page()).toContain('키를 지우지 못했습니다');
     await press('취소');
     expect(page()).not.toContain('내 키 저장됨');
@@ -243,6 +244,20 @@ describe('클로드 고르기', () => {
     expect(page()).toContain('소넷 5');
     expect(page()).toContain('노력 중간');
     expect(mockFile.set).toMatchObject({ model: 's', line: 'sonnet', effort: 'high' });
+  });
+  it('설정 칸에서 키를 다시 확인해도 고른 갈래를 지킨다. 갈래 없이 저장된 것도 채워 둔다', async () => {
+    mockFile.set = { by: 'claude', key: KEY, model: 'old', line: 'sonnet', effort: 'low' };
+    engine.models.mockRejectedValueOnce({ claude: true, why: 'network', message: 'x' });
+    await show();
+    await press('설정 바꾸기');
+    await press('키 확인하기');
+    expect((document.querySelector('select') as HTMLSelectElement).value).toBe('s');
+    await press('저장하고 쓰기');
+    expect(mockFile.set).toMatchObject({ model: 's', line: 'sonnet', effort: 'low' });
+    act(() => root.unmount());
+    mockFile.set = { by: 'claude', key: KEY, model: 's', effort: 'low' };
+    await show();
+    expect(mockFile.set).toMatchObject({ model: 's', line: 'sonnet' });
   });
   it('모델 목록이 오지 않아도 코파일럿으로 바꿀 수 있다', async () => {
     mockFile.set = { by: 'claude', key: KEY, model: 's', effort: 'low' };

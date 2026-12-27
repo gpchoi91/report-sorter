@@ -50,9 +50,11 @@ function ClaudeSetup({ who, ask }: { who: IClaudeUse; ask: AskFn }): React.React
   }, []);
   const [text, setText] = React.useState('');
   const [other, setOther] = React.useState(!who.key);
-  const [found, setFound] = React.useState<IClaudeFound | undefined>(who.key && who.models.length ? { key: who.key, models: who.models } : undefined);
-  const [pick, setPick] = React.useState<{ model?: string; effort?: string }>({ model: who.model && who.model.id, effort: who.effort });
-  const model = found && modelOf(found.models, pick.model);
+  const [got, setFound] = React.useState<IClaudeFound | undefined>();
+  // 저장해 둔 키를 쓸 때는 늘 지금 키의 것으로(그 사이 다른 창에서 키를 바꿨어도 옛 키로 저장하지 않게)
+  const found = other ? got : who.key && who.models.length ? { key: who.key, models: who.models } : undefined;
+  const [pick, setPick] = React.useState<{ model?: string; line?: string; effort?: string }>({ model: who.model && who.model.id, line: who.model && who.model.line, effort: who.effort });
+  const model = found && modelOf(found.models, pick.model, pick.line);
   const effort = effortOf(model, pick.effort);
   const busy = !!who.busy && who.busy !== 'look';
   const check = async (): Promise<void> => {
@@ -134,7 +136,7 @@ function ClaudeSetup({ who, ask }: { who: IClaudeUse; ask: AskFn }): React.React
           <label className={css.aiLab} htmlFor={`${id}m`}>
             모델
           </label>
-          <select id={`${id}m`} value={model ? model.id : ''} disabled={busy || !found} style={{ width: '100%' }} onChange={(e) => setPick({ model: e.target.value, effort: pick.effort })}>
+          <select id={`${id}m`} value={model ? model.id : ''} disabled={busy || !found} style={{ width: '100%' }} onChange={(e) => setPick({ model: e.target.value, line: ((found ? found.models : []).filter((m) => m.id === e.target.value)[0] || {}).line, effort: pick.effort })}>
             {!found && <option value="">키를 먼저 확인해 주세요</option>}
             {(found ? found.models : []).map((m) => (
               <option key={m.id} value={m.id}>
@@ -153,7 +155,7 @@ function ClaudeSetup({ who, ask }: { who: IClaudeUse; ask: AskFn }): React.React
             <>
               <span className={`${css.seg} ${css.segWide}`} role="group" aria-label="노력">
                 {(model ? model.efforts : Object.keys(EFFORTS)).map((x) => (
-                  <button key={x} type="button" aria-pressed={!!model && x === effort} disabled={busy || !model} onClick={() => setPick({ model: model && model.id, effort: x })}>
+                  <button key={x} type="button" aria-pressed={!!model && x === effort} disabled={busy || !model} onClick={() => setPick({ model: model && model.id, line: model && model.line, effort: x })}>
                     {EFFORTS[x] || x}
                   </button>
                 ))}
