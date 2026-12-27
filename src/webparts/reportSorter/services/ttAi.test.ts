@@ -597,11 +597,12 @@ describe('자료를 읽다가 나온 물음', () => {
 
   it('어느 과목이 쓰는지 안 적힌 과학실에 모든 과목을 넣지 않고, 고르면 다시 묻지 않고 바로 넣는다', () => {
     const raw = rawOf(['함께|과학실|-|2|5', `질문|${Q}|통합과학만; 통합과학, 물리학`]);
+    const ID = 'room|과학실|통합과학만;통합과학, 물리학';
     const r = build(raw);
     expect(r.conds).toEqual([]);
-    expect(r.asks).toEqual([{ id: 'room|과학실', text: Q, options: ['통합과학만', '통합과학, 물리학'] }]);
+    expect(r.asks).toEqual([{ id: ID, text: Q, options: ['통합과학만', '통합과학, 물리학'] }]);
     const rooms = (i: number): ITtDraft['rooms'] => {
-      const x = build(raw, { 'room|과학실': i });
+      const x = build(raw, { [ID]: i });
       return applyAi(emptyDraft(), x, aiDefaults(x)).rooms;
     };
     expect(rooms(0)).toEqual([{ name: '과학실', subs: ['통합과학'], max: 2 }]);
@@ -640,6 +641,34 @@ describe('자료를 읽다가 나온 물음', () => {
     expect(r.asks.map((x) => x.options)).toEqual([['다온빛', '이 부탁은 빼기']]);
     expect(build(rawOf([], ['질문|어느 선생님인가요?|-'])).cant.length).toBe(1);
   });
+  it('고를 것을 글로 적어도 과목을 모두 찾고, 알 수 없는 말이 섞이면 짐작하지 않고 다시 묻는다', () => {
+    const pick = (opts: string, i: number): string[] => {
+      const raw = rawOf(['함께|과학실|-|2|5', `질문|${Q}|${opts}`]);
+      const x = build(raw, { [build(raw).asks[0].id]: i });
+      return x.conds.map((c) => c.text);
+    };
+    expect(pick('통합과학만; 통합과학과 물리학 모두', 1)).toEqual(['과학실(통합과학, 물리학), 같은 시간에 2개 반까지']);
+    expect(pick('통합과학만; 물리학만; 둘 다', 2)).toEqual(['과학실(통합과학, 물리학), 같은 시간에 2개 반까지']);
+    // 하나씩만 적어 오면 모두 고르는 것을 붙인다
+    const one = build(rawOf(['함께|과학실|-|2|5', `질문|${Q}|통합과학; 물리학`]));
+    expect(one.asks[0].options).toEqual(['통합과학', '물리학', '모두']);
+    expect(pick('통합과학; 물리학', 2)).toEqual(['과학실(통합과학, 물리학), 같은 시간에 2개 반까지']);
+    const odd = build(rawOf(['함께|과학실|-|2|5', `질문|${Q}|통합과학; 실험이 있는 과목`]));
+    expect([odd.conds, odd.cant, odd.asks]).toEqual([[], [], [{ id: `q|${Q}`, text: Q, options: ['통합과학', '실험이 있는 과목'], again: true }]]);
+  });
+  it('물음에 답해 다시 정한 것이 자료에서 읽은 것을 이긴다', () => {
+    const texts = (from: string, said: string): string[] => build(rawOf([from], [said])).conds.map((c) => c.text);
+    expect(texts('함께|과학실|통합과학|2|5', '함께|과학실|통합과학|3|x')).toEqual(['과학실(통합과학), 같은 시간에 3개 반까지']);
+    expect(texts('정해진|동아리|금 5|-|5', '정해진|동아리|목 7|-|x')).toEqual(['동아리, 목 7교시(모든 반)']);
+    expect(texts('나옴|나래솔|월·수|3', '나옴|나래솔|월·화|x')).toEqual(['나래솔 선생님, 월·화 하루 종일에만 나옴']);
+    expect(texts('규칙|하루최대|5|5', '규칙|하루최대|4|x')).toEqual(['모든 선생님, 하루에 많아도 4시간']);
+    // 비우는 시간은 여러 군데일 수 있어 더한다
+    expect(texts('정해진|비움|금 5|-|5', '정해진|비움|목 7|-|x').join()).toMatch(/목 7교시.*금 5교시/);
+  });
+  it('과목을 안 적은 이어서·피하기는 체크를 끄고, 통계 같은 과목은 합계로 보지 않는다', () => {
+    expect(build(rawOf(['이어서|-|-|-|-|5', '피하기|-|-|매일 1|5'])).conds.every((c) => !!c.doubt)).toBe(true);
+    expect(build(rawOf(['질문|가온누리 선생님의 확률과 통계는 이동 수업인가요?|이동 수업; 반 수업'])).asks.length).toBe(1);
+  });
   it('이름 칸을 합쳐 줄마다 같은 이름이 되풀이되는 표도 한 선생님을 두 덩이로 가르지 않는다', () => {
     const l = [['성명', '학년', '과목', '1반', '계']];
     for (let i = 0; i < 90; i++) l.push([`가온${Math.floor(i / 3)}`, '1', `아주 긴 과목 이름 ${i} 가나다라마바사`, '3', '9']);
@@ -659,9 +688,20 @@ describe('자료를 읽다가 나온 물음', () => {
     expect(asked[1].split('(여기부터 읽는다)')[1]).not.toContain('나온빛');
     expect(buildAi(emptyDraft(), ok, [sheet(l)]).teachers.map((x) => [x.t, x.doubts.length])).toEqual('가나다라마바사'.split('').map((x) => [`${x}온빛`, 0]));
     asked.length = 0;
+    // 코파일럿도 덤으로 묻는 것이 끊겨 앞의 답을 잃지 않는다
+    const cop = await askTt({ ask: async (t) => (asked.push(t), asked.length === 1 ? [line(2), line(3), '끝'].join('\n') : Promise.reject(new GraphError(0, 'x', 'network'))), draft: emptyDraft(), sheets: [sheet(l)], wish: '' });
+    expect([asked.length, cop.got.length, cop.why]).toEqual([2, 1, undefined]);
+    asked.length = 0;
     const no = await run(async () => Promise.reject(new TtAiError('busy')));
     expect([asked.length, no.failed, no.why]).toEqual([2, [], undefined]);
     const r = buildAi(emptyDraft(), no, [sheet(l)]);
     expect([r.teachers.length, r.notes.join()]).toEqual([2, expect.stringContaining('쓰지 않은 줄')]);
+  });
+  it('이름 칸이 빈 줄만 띄엄띄엄 빠뜨렸으면 다른 분의 수업이 되지 않게 다시 묻지 않고 알리기만 한다', async () => {
+    const l = [['성명', '학년', '과목', '1반', '2반'], ['가온누리', '1', '국어', '3', '3'], ['', '2', '문학', '3', '3'], ['나래솔', '1', '수학', '3', '3'], ['', '2', '기하', '3', '3'], ['다온빛', '1', '영어', '3', '3'], ['', '2', '독해', '3', '3']];
+    let n = 0;
+    const raw = await askTt({ by: 'claude', ask: async () => (n++, [2, 4, 6].map((k) => `시수|${l[k - 1][0]}|1|${l[k - 1][2]}|1,2|3|-|-|${k}`).concat('끝').join('\n')), draft: emptyDraft(), sheets: [sheet(l)], wish: '' });
+    expect(n).toBe(1);
+    expect(buildAi(emptyDraft(), raw, [sheet(l)]).notes.join()).toContain('3, 5, 7번째 줄');
   });
 });
