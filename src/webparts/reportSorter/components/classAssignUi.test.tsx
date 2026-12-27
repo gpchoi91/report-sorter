@@ -487,4 +487,28 @@ describe('자동으로 나누기, 고치기, 저장, 엑셀', () => {
     await wait(1700);
     expect(mockBox.file!.saved.map((x) => [x.name, !!x.fixed])).toEqual([['다른 창에서 바꾼 이름', true], ['둘', false]]);
   });
+  it('이어서 할 때 저장한 것이 20개를 넘으면 지우지 않고 멈추며, 다시 불러오면 적던 점수 칸도 비운다', async () => {
+    const one = (i: number): ICaFile['saved'][0] => ({ id: `s${i}`, name: `저장 ${i}`, at: '', draft: demoDraft(80) });
+    const many = Array.from({ length: 19 }, (_, i) => one(i));
+    const base = demoDraft(80);
+    const cell = (): HTMLInputElement => document.querySelector('input[inputmode="decimal"]') as HTMLInputElement;
+    mockBox.file = { ...file({ ...base, list: base.list.map((x, i) => (i ? x : { ...x, sc: {} })) }), saved: many };
+    await show(pupils());
+    setDown(true);
+    await press('점수 적어 넣기');
+    await type(cell(), '88');
+    await act(async () => cell().dispatchEvent(new FocusEvent('focusout', { bubbles: true })));
+    await wait(1700);
+    act(() => root.unmount());
+    document.body.innerHTML = '';
+    setDown(false);
+    mockBox.file = { ...mockBox.file!, saved: many.concat([one(30), one(31)]).slice(-20) };
+    await show(pupils());
+    await until(() => buttons('그때 것으로 이어서 하기').length > 0);
+    await press('점수 적어 넣기');
+    expect(cell().value).toBe('');
+    await press('그때 것으로 이어서 하기');
+    await wait(1700);
+    expect(mockBox.file!.saved.length).toBe(20);
+  });
 });

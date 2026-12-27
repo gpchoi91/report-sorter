@@ -49,6 +49,10 @@ export default function ClassAssignView(props: { data: IAppData; graph: Graph; c
   const [aiOpen, setAiOpen] = React.useState(false);
   const [wish, setWish] = React.useState('');
   const [fixWish, setFixWish] = React.useState('');
+  /** 자료를 통째로 바꾼 횟수(첫 화면의 적던 칸을 새로 그리게) */
+  const [epoch, setEpoch] = React.useState(0);
+  /** 이어서 하기로 가져온 것이 아직 저장되지 않음 */
+  const taken = React.useRef(false);
   /** 저장한 반 배정 화면에서 받을 것. undefined면 그 화면이 아님 */
   const [shelf, setShelf] = React.useState<string | undefined>();
   const [wiping, setWiping] = React.useState(false);
@@ -83,6 +87,8 @@ export default function ClassAssignView(props: { data: IAppData; graph: Graph; c
         try {
           await store.save(f);
           based(f);
+          if (taken.current) left = undefined;
+          flag(taken, false);
         } catch (e) {
           flag(dirty, true);
           if (isStoreConflict(e)) {
@@ -136,7 +142,9 @@ export default function ClassAssignView(props: { data: IAppData; graph: Graph; c
       dirty.current = false;
       now.current = f;
       base.current = f;
+      taken.current = false;
       setFile(f);
+      setEpoch((x) => x + 1);
       setUndo([]);
       setSaving('saved');
       setMsg(undefined);
@@ -324,20 +332,28 @@ export default function ClassAssignView(props: { data: IAppData; graph: Graph; c
     const l = was.file;
     const old = was.base ? was.base.saved : [];
     const by = (x: ICaSaved[], id: string): ICaSaved | undefined => x.filter((s) => s.id === id)[0];
-    changeFile((f) => {
-      // 그 사이 다른 창에서 바꾸지 않은 것은 그때 고친 대로(이름, 확정, 지움까지), 바뀐 것은 지금 저장된 대로
-      const rest = f.saved.reduce((x: ICaSaved[], s) => {
-        const calm = by(old, s.id) && same(by(old, s.id), s);
-        const mine = calm ? by(l.saved, s.id) : s;
-        return mine ? x.concat(mine) : x;
-      }, []);
-      const saved = l.saved.filter((s) => !by(f.saved, s.id) && !by(old, s.id)).concat(rest).slice(0, SAVED_MAX);
-      return { v: 1, now: l.now, saved, ...(l.from && saved.some((s) => s.id === l.from) ? { from: l.from } : {}) };
-    });
+    const f = now.current;
+    if (!f) return;
+    // 그 사이 다른 창에서 바꾸지 않은 것은 그때 고친 대로(이름, 확정, 지움까지), 바뀐 것은 지금 저장된 대로
+    const rest = f.saved.reduce((x: ICaSaved[], s) => {
+      const calm = by(old, s.id) && same(by(old, s.id), s);
+      const mine = calm ? by(l.saved, s.id) : s;
+      return mine ? x.concat(mine) : x;
+    }, []);
+    const saved = l.saved.filter((s) => !by(f.saved, s.id) && !by(old, s.id)).concat(rest);
+    if (saved.length > SAVED_MAX) {
+      toShelf('now');
+      full();
+      return;
+    }
+    changeFile(() => ({ v: 1, now: l.now, saved, ...(l.from && saved.some((s) => s.id === l.from) ? { from: l.from } : {}) }));
     setUndo([]);
     setWish('');
     setFixWish('');
-    forget();
+    // 남겨 둔 것은 저장이 된 뒤에 치운다
+    flag(taken, true);
+    setLost(undefined);
+    setEpoch((x) => x + 1);
     go(l.now.at ? 3 : 0);
   };
   const start = async (grade: 1 | 2 | 3): Promise<void> => {
@@ -525,7 +541,7 @@ export default function ClassAssignView(props: { data: IAppData; graph: Graph; c
         <>
           {step === 0 && (
             <>
-              <CaStudents key={draft.grade} draft={draft} change={change} ask={ask} students={props.data.students || []} toGrade={(g) => void start(g)} />
+              <CaStudents key={`${epoch}|${draft.grade}`} draft={draft} change={change} ask={ask} students={props.data.students || []} toGrade={(g) => void start(g)} />
               <div className={tt.foot}>
                 <span className={tt.push}>{next(1, !draft.list.length)}</span>
               </div>

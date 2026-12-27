@@ -219,7 +219,11 @@ function markOdd(l: ICaToken[], odd: ICaMasked['odd'], off: (i: number) => boole
   let part: ICaToken[] = [];
   let gone = false;
   const close = (): void => {
-    if (gone || part.some((t) => t.kind === 'cut' && !t.why)) {
+    // 뺀 까닭에만 나오는 학생이 뒤의 부탁에 붙어 보일 수 있다('갑은 을 때문에 … 병이랑 같은 반')
+    const near = part.filter((t, i) => !!t.n && part.slice(i + 1).filter((x) => x.kind !== 'gap' && !(x.kind === 'ok' && PART.test(x.t)))[0]?.why);
+    const mixed = near.length > 0 && part.some((t) => !!t.n && part.indexOf(t) > part.indexOf(near[near.length - 1]) && near.every((x) => x.n !== t.n));
+    const only = part.some((t) => t.kind === 'cut') && !part.some((t) => !!t.n);
+    if (gone || mixed || only || part.some((t) => t.kind === 'cut' && !t.why)) {
       if (part.some((t) => !!t.n)) part.forEach((t) => t.n && (odd[t.n] = true));
       else alone = true;
     }
@@ -238,7 +242,13 @@ function markOdd(l: ICaToken[], odd: ICaMasked['odd'], off: (i: number) => boole
 export function oddNow(m: ICaMasked, off: { [at: string]: boolean }): ICaMasked['odd'] {
   const odd = { ...m.odd };
   // 제목이나 뒷말('… 학생들은 곤란합니다')에서 뺀 말은 모든 학생에게 걸릴 수 있다
-  if (m.lines.map((l, i) => markOdd(l, odd, (j) => !!off[`${i}-${j}`])).some((x) => x)) m.who.forEach((w) => (odd[w.n] = true));
+  const alone = m.lines.map((l, i) => markOdd(l, odd, (j) => !!off[`${i}-${j}`])).some((x) => x);
+  if (alone) m.who.forEach((w) => (odd[w.n] = true));
+  // 이름만 적은 줄은 다른 줄의 말을 따르므로, 어디든 다시 볼 것이 있으면 함께 본다
+  else if (Object.keys(odd).length)
+    m.lines.forEach((l, i) => {
+      if (!l.some((t, j) => t.kind === 'ok' && !off[`${i}-${j}`] && WAY.test(` ${t.t} `))) l.forEach((t) => t.n && (odd[t.n] = true));
+    });
   return odd;
 }
 /** 모르는 말이 든 까닭 절은 아는 말까지 함께 뺀다('같이 있으면 너무 떠들어서' 전체) */
@@ -247,6 +257,13 @@ function cutCauses(l: ICaToken[]): ICaToken[] {
   // '안 지훈이'처럼 띄어 쓴 성이 아는 말과 같으면 뒤의 모르는 말과 함께 뺀다
   out.forEach((t, i) => {
     if (t.kind === 'ok' && /^[안한명두네외소]$/.test(t.t) && out[i + 1] && !out[i + 1].t.trim() && out[i + 2] && out[i + 2].kind === 'cut' && HANGUL.test(out[i + 2].t)) t.kind = 'cut';
+  });
+  // '피해'는 '피해 주세요'일 때만 피하라는 말이다(학교폭력 피해일 수 있다). '안 좋다'는 까닭이다
+  const word = (i: number): ICaToken | undefined => out.slice(i + 1).filter((t) => t.t.trim())[0];
+  out.forEach((t, i) => {
+    const n = word(i);
+    if (t.kind === 'ok' && t.t === '피해' && !(n && /^(?:주|줘)/.test(n.t))) t.kind = 'cut';
+    if (t.kind === 'ok' && t.t === '안' && n && n.kind === 'ok' && /^좋/.test(n.t)) t.kind = n.kind = 'cut';
   });
   let from = 0;
   const close = (to: number, cause: boolean): void => {
@@ -265,7 +282,7 @@ function cutCauses(l: ICaToken[]): ICaToken[] {
   };
   out.forEach((t, i) => {
     if (t.kind === 'gap' && /[.!?]/.test(t.t)) close(i + 1, false);
-    else if ((t.kind === 'cut' || t.kind === 'ok') && CAUSE.test(t.t) && !NOT_CAUSE.test(t.t)) close(i + 1, true);
+    else if (t.kind === 'cut' && CAUSE.test(t.t) && !NOT_CAUSE.test(t.t)) close(i + 1, true);
   });
   close(out.length, false);
   return out;

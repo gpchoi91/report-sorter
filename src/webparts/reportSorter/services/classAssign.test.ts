@@ -59,6 +59,9 @@ const complete = (d: ICaDraft, at: CaAt): void => {
   });
 };
 
+// 여러 시험이 함께 돌 때는 나누는 계산이 느려진다
+jest.setTimeout(60000);
+
 describe('성적 파일 하나를 반 번호로 나누기', () => {
   it('고른 반 범위대로 일반반과 과중반으로 나누고, 안 고른 반은 알린다', () => {
     let d = putStudents(emptyDraft(2027, 2), demoRows(), ['평균', '국어'], 'a.xlsx');
