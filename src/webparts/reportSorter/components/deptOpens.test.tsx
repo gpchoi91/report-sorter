@@ -185,6 +185,8 @@ describe('부서의 자주 쓰는 기능과 담당자용 기능', () => {
     await rest();
     expect([saved.length, writes]).toEqual([0, 1]);
     expect(text()).toContain('저장했습니다');
+    // 아직 안 열린 체크가 있으면 열지 않았다고 함께 알린다
+    expect(text()).toContain('담당자용 기능은 열지 않았습니다');
   });
   it('여는 것은 저장되고 부서 파일만 못 쓰면 그렇게 알린다', async () => {
     await show('admin@x', base(), true);
@@ -195,6 +197,10 @@ describe('부서의 자주 쓰는 기능과 담당자용 기능', () => {
     expect(now.deptSpaces!.d1.opens).toEqual(['ttMake']);
     expect(text()).toContain('저장하지 못했습니다');
     expect(text()).toContain('열고 닫은 것은 이미 저장됐습니다');
+    failDoc = false;
+    await toggle('수업·분반 조회');
+    await click(SAVE);
+    expect(text()).not.toContain('열고 닫은 것은 이미 저장됐습니다');
   });
   it('연 기능이 나중에 모두 사용이 돼도 부서 관리자에게는 잠겨 있다(빼도 안 빠지는 체크를 보이지 않게)', async () => {
     await show('head@x', base(['ttMake', 'training']), false);
