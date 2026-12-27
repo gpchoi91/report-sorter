@@ -24,10 +24,14 @@ const BENCH = 2;
 const HOT = 20;
 const WARM = [8, 5];
 const COLD = 0.22;
-/** 지금 시간표에서 조금만 고칠 때(말로 고치기): 처음 온도, 다시 데울 때의 온도, 자리가 달라진 수업 하나의 벌점 */
-const NEAR_HOT = 4;
-const NEAR_WARM = [3, 2];
+/**
+ * 지금 시간표에서 조금만 고칠 때(말로 고치기): 자리가 달라진 수업 하나의 벌점.
+ * 온도가 높으면 상관없는 수업까지 흩어지므로 식은 채로 시작하고, 못 넣은 수업이 늘었을 때만 데운다
+ */
 const W_MOVED = 1.2;
+const NEAR_HOT = 0.7;
+const NEAR_COOL = [0.5, 0.7];
+const NEAR_WARM = [4, 2.5];
 
 export interface ITtProgress {
   /** 못 넣은 시간(지금까지 가장 좋은 것) */
@@ -106,6 +110,9 @@ export class TtSolver {
   private was?: (string | undefined)[][];
   /** 칸마다 따로 볼 벌점(피할 시간, 옮긴 수업)이 있는가 */
   private spots = false;
+  /** 조금만 고치기: 못 넣은 수업이 처음 시간표보다 늘었는가, 처음 시간표의 못 넣은 시간 */
+  private stuck = false;
+  private miss0 = 0;
 
   /** ms = 다 합쳐 이만큼 돌고 끝낸다(다 맞으면 일찍 끝남). start를 주면 그 시간표에서 되도록 적게 옮긴다 */
   constructor(private d: ITtDraft, ms: number, seed: number = 1, start?: ITtPlan) {
@@ -248,6 +255,7 @@ export class TtSolver {
     });
     if (start) {
       this.spots = true;
+      this.miss0 = start.miss.reduce((a, m) => a + m.n, 0);
       this.was = this.cls.map((c) => {
         const row = start.cells[clsKey(c.g, c.c)] || {};
         return this.slots.map((s) => row[s]);
@@ -485,16 +493,25 @@ export class TtSolver {
     this.put(y, b, 1);
   }
   /** 여러 칸을 한꺼번에 옮긴다(from[n]의 수업 → to[n]). 합반이 걸리면 함께 하는 반도 같은 칸들을 옮긴다 */
-  private multi(i: number, from: number[], to: number[], T: number): void {
+  private multi(i: number, from: number[], to: number[], T: number, chain: boolean = false): void {
     const set = [i];
     const ts: number[] = [];
-    for (let n = 0; n < set.length; n++)
+    for (let n = 0; n < set.length; n++) {
+      // 사슬은 다른 학년 반까지 갈 수 있다: 정해진 수업·묶음 칸에 닿으면 그만둔다
+      if (chain) {
+        const g = this.gr[this.gradeOf[set[n]]];
+        for (const s of from) if (g.fixed[s] || g.at[s] >= 0) return;
+      }
       for (const s of from) {
         const l = this.cls[set[n]].cell[s];
         if (!l) continue;
-        if (ts.indexOf(l.t) < 0) ts.push(l.t);
+        if (ts.indexOf(l.t) < 0) {
+          ts.push(l.t);
+          if (chain) for (let k = 0; k < this.cls.length; k++) if (set.indexOf(k) < 0 && from.some((f) => this.has(k, f, l.t))) set.push(k);
+        }
         if (l.grp) for (const m of l.grp) if (set.indexOf(m) < 0) set.push(m);
       }
+    }
     const qs: number[] = [];
     for (const s of from) if (s < this.S && qs.indexOf(this.dayOf[s]) < 0) qs.push(this.dayOf[s]);
     const ev = (): number => {
@@ -527,6 +544,20 @@ export class TtSolver {
     const now = ev();
     if (now <= was || this.rnd() < Math.exp((was - now) / T)) this.cost += now - was;
     else go(to, from);
+  }
+  private has(k: number, s: number, t: number): boolean {
+    const l = this.cls[k].cell[s];
+    return !!l && l.t === t;
+  }
+  /**
+   * 조금만 고치기: 한 반의 두 칸을 맞바꾸고, 그래서 겹치게 되는 선생님의 다른 반도 같은 두 칸을 맞바꾼다.
+   * 겹침을 거치지 않으므로 식은 온도에서도 몇 반만 움직여 조건을 맞춘다
+   */
+  private chainMove(T: number): void {
+    const i = Math.floor(this.rnd() * this.cls.length);
+    const a = Math.floor(this.rnd() * this.S);
+    const b = Math.floor(this.rnd() * this.S);
+    if (a !== b && this.cls[i].cell[a]) this.multi(i, [a, b], [b, a], T, true);
   }
   /** 이어서 하는 두 시간을 통째로 다른 두 칸으로(그 칸의 수업은 이쪽으로) */
   private pairMove(T: number): void {
@@ -658,15 +689,17 @@ export class TtSolver {
       if (r !== this.round) {
         this.round = r;
         this.restore();
+        this.stuck = !!this.was && this.progress().miss > this.miss0;
       }
       const f = inFirst ? spent / long : ((spent - long) % short) / short;
-      const warm = this.was ? NEAR_WARM : WARM;
+      const warm = !this.was ? WARM : this.stuck ? NEAR_WARM : NEAR_COOL;
       const hot = inFirst ? (this.was ? NEAR_HOT : HOT) : warm[(r - 1) % warm.length];
       const T = hot * Math.pow(COLD / hot, Math.min(1, f));
       for (let n = 0; n < 4000; n++) {
         if (n % 50 === 0) this.gradeMove(T);
         else if (this.pairGr.length && n % 50 === 25) this.gradePairMove(T);
         else if (this.pairCls.length && n % 5 === 1) this.pairMove(T);
+        else if (this.was && n % 4 === 2) this.chainMove(T);
         else this.classMove(T);
         if (this.cost < this.best - 1e-6) this.keep();
       }

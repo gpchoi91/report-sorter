@@ -1,9 +1,11 @@
 import { IAppSettings } from './config';
-import { applyOp, cleanDept, clearOldNotices, confirmDuty, deptBadge, deptSpaces, dutyCounts, dutyState, emptyDept, idsByName, isDeptManager, isDeptMember, mergeDutyRows, myDeptSpaces, myDutyRow, openableDept, resetConfirms, sortNotices, syncDutyRows, validId, withDeptIds, IDutyRow } from './deptSpace';
+import { applyOp, cleanDept, clearOldNotices, confirmDuty, deptBadge, deptSpaces, dutyCounts, dutyState, emptyDept, idsByName, isDeptManager, isDeptMember, mergeDutyRows, deptOpens, openedByDept, myDeptSpaces, myDutyRow, openableDept, resetConfirms, sortNotices, syncDutyRows, validId, withDeptIds, IDutyRow } from './deptSpace';
 import { roleRows } from './roles';
 import { YEAR_STEPS } from './yearChecklist';
 import { FEATURE_TABS } from './guides';
 import { managerFeature } from './handover';
+import { applyGuard, guardSnapshot, guardSummary, guardDiffLines, mergeGuard, adoptableGuard } from './roleGuard';
+import { parseRoleRecord } from './adminRecord';
 
 const settings = (more: Partial<IAppSettings> = {}): IAppSettings => ({
   deptGroups: [
@@ -48,6 +50,59 @@ describe('부서 공간 목록·권한', () => {
   it('__proto__ 같은 키를 부서 설정으로 읽지 않는다', () => {
     const s = settings({ deptGroups: [{ id: 'dabc', name: 'a', people: [] }], deptSpaces: JSON.parse('{"__proto__":{"on":true}}') });
     expect(deptSpaces(s)[0].on).toBe(false);
+  });
+});
+
+describe('부서에 넣은 담당자용 기능은 그 부서 선생님께 열린다', () => {
+  const open = (opens: unknown, more: Partial<IAppSettings> = {}, on = true): IAppSettings =>
+    settings({ deptSpaces: { dabc: { on, managers: [{ name: '최부장', email: 'choi@s.kr' }], opens } as never, dinfo: { on: true } }, ...more });
+  const can = (s: IAppSettings, mail: string, key = 'ttMake'): boolean => openedByDept(s, key, { mail });
+  it('그 부서 인원과 부서 관리자만, 넣은 기능만', () => {
+    const s = open(['ttMake']);
+    expect(['kim@s.kr', 'lee@s.kr', 'CHOI@s.kr'].map((m) => can(s, m))).toEqual([true, true, true]);
+    expect(['park@s.kr', 'x@s.kr', '', '김교무'].map((m) => can(s, m))).toEqual([false, false, false, false]);
+    expect(can(s, 'kim@s.kr', 'duty')).toBe(false);
+    expect(openedByDept(s, 'ttMake', { mail: '', userPrincipalName: 'Kim@s.kr' })).toBe(true);
+    expect(openedByDept(s, 'ttMake', { mail: 'other@s.kr', userPrincipalName: 'kim@s.kr' })).toBe(true);
+  });
+  it('두 부서에 든 분은 어느 한 곳에만 넣어도 열리고, 그 부서에서 빠지면 닫힌다', () => {
+    const both = [
+      { id: 'dabc', name: '교무부', people: [{ name: '김교무', email: 'kim@s.kr' }] },
+      { id: 'dinfo', name: '교육정보부', people: [{ name: '김교무', email: 'kim@s.kr' }, { name: '박정보', email: 'park@s.kr' }] }
+    ];
+    expect([can(open(['ttMake'], { deptGroups: both }), 'kim@s.kr'), can(open(['ttMake'], { deptGroups: both }), 'park@s.kr')]).toEqual([true, false]);
+    expect(can(open(['ttMake'], { deptGroups: [{ ...both[0], people: [] }, both[1]] }), 'kim@s.kr')).toBe(false);
+  });
+  it('부서에서 기능을 빼거나 부서 공간을 끄면 닫히고, M365 관리센터와 모르는 기능·깨진 값은 열리지 않는다', () => {
+    expect(can(open([]), 'kim@s.kr')).toBe(false);
+    expect(can(open(['ttMake'], {}, false), 'kim@s.kr')).toBe(false);
+    expect(['m365', 'admin', 'enrollment'].map((k) => can(open(['m365', 'admin', 'enrollment']), 'kim@s.kr', k))).toEqual([false, false, false]);
+    expect(can(open('ttMake'), 'kim@s.kr')).toBe(false);
+    expect(deptOpens(open(['ttMake', 'ttMake', 'm365', 'duty', 3]), 'dabc')).toEqual(['duty', 'ttMake']);
+  });
+  it('권한 보호를 시작했으면 관리자가 저장한 것만 연다(설정 파일을 직접 고친 것은 버림)', () => {
+    const base = open([]);
+    const g = guardSnapshot(base);
+    expect(g.deptOpens).toBeUndefined();
+    expect(can(applyGuard(open(['ttMake']), g), 'kim@s.kr')).toBe(false);
+    const g2 = mergeGuard(g, guardSnapshot(base), guardSnapshot(open(['ttMake'])));
+    expect(g2.deptOpens).toEqual({ dabc: ['ttMake'] });
+    expect(can(applyGuard(open(['ttMake', 'duty']), g2), 'kim@s.kr')).toBe(true);
+    expect(can(applyGuard(open(['ttMake', 'duty']), g2), 'kim@s.kr', 'duty')).toBe(false);
+    // 다른 관리자가 그사이 더한 것은 남고 내가 뺀 것만 빠진다
+    expect(mergeGuard({ ...g2, deptOpens: { dabc: ['duty', 'ttMake'] } }, guardSnapshot(open(['ttMake'])), guardSnapshot(base)).deptOpens).toEqual({ dabc: ['duty'] });
+    expect(mergeGuard(g2, guardSnapshot(open(['ttMake'])), guardSnapshot(base)).deptOpens).toBeUndefined();
+    // 관계없는 칸을 저장해도 그대로
+    expect(mergeGuard(g2, guardSnapshot(open(['ttMake'])), guardSnapshot(open(['ttMake'], { homonyms: [{ name: '가', email: 'a@s.kr' }] }))).deptOpens).toEqual({ dabc: ['ttMake'] });
+  });
+  it('보호값 파일을 읽고, 확인 창에 부서 이름으로 보이고, 믿지 못한 파일에서는 둘 다 있는 것만 받는다', () => {
+    const s = open(['ttMake']);
+    const rec = parseRoleRecord(JSON.parse('{"v":2,"roles":{"admins":[]},"guard":{"deptOpens":{"dabc":["ttMake",3],"__proto__":["x"],"none":[]}}}'));
+    expect(rec && rec.guard && rec.guard.deptOpens).toEqual({ dabc: ['ttMake'] });
+    expect(guardSummary(s).join('\n')).toContain('부서 선생님께 연 담당자용 기능: 교무부(ttMake)');
+    expect(guardDiffLines(s, guardSnapshot(open([]))).join('\n')).toContain('교무부에 ttMake 더함');
+    expect(adoptableGuard(open(['ttMake', 'duty']), guardSnapshot(s), []).guard.deptOpens).toEqual({ dabc: ['ttMake'] });
+    expect(adoptableGuard(s, guardSnapshot(open([])), []).guard.deptOpens).toBeUndefined();
   });
 });
 

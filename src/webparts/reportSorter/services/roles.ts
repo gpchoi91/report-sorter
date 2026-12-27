@@ -61,7 +61,7 @@ export function roleRows(config: IAppConfig, data: Pick<IAppData, 'settings'>): 
     {
       key: 'ttMake.managers',
       role: '시간표 짜기 담당자',
-      desc: '🧩 시간표 짜기 타일이 보이는 선생님입니다(관리자는 늘 씀). 한 분도, 두세 분도 넣을 수 있습니다. 초안은 저마다 자기 원드라이브에 저장되어 서로 보이지 않습니다.',
+      desc: '🧩 시간표 짜기 타일이 보이는 선생님입니다(관리자는 늘 씀). 한 분도, 두세 분도 넣을 수 있습니다. 한 부서 모두에게 열려면 부서 공간 › 부서 관리의 자주 쓰는 기능에서 체크합니다. 초안은 저마다 자기 원드라이브에 저장되어 서로 보이지 않습니다.',
       list: ttManagers(data.settings),
       // '관리자만'으로 저장돼 있으면 담당자를 넣어도 안 보이므로 함께 연다
       apply: (s: IAppSettings, l: IPerson[]): IAppSettings => {
