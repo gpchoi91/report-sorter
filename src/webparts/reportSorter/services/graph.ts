@@ -848,6 +848,21 @@ export class Graph {
     return answer;
   }
 
+  /**
+   * 내 계정에 Microsoft 365 Copilot 라이선스가 있는지(읽기만). 읽지 못하면 undefined.
+   * Copilot이 403으로 거절했을 때 라이선스가 없는 것인지 권한이 없는 것인지 가리는 데 쓴다
+   */
+  public async hasCopilotLicense(): Promise<boolean | undefined> {
+    try {
+      const r = await this.call<{ value: { skuPartNumber?: string; servicePlans?: { servicePlanName?: string; provisioningStatus?: string }[] }[] }>('GET', '/me/licenseDetails?$select=skuPartNumber,servicePlans');
+      return r.value.some(
+        (x) => /365_copilot/i.test(x.skuPartNumber || '') || (x.servicePlans || []).some((p) => /^M365_COPILOT_(BUSINESS_CHAT|APPS)/i.test(p.servicePlanName || '') && p.provisioningStatus !== 'Disabled')
+      );
+    } catch {
+      return undefined;
+    }
+  }
+
   // ---------- 사용자·채팅 ----------
 
   public async me(): Promise<{ id: string; displayName: string; mail?: string; userPrincipalName: string }> {

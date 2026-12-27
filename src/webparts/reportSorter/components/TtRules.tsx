@@ -213,6 +213,22 @@ export function TtRules(props: { draft: ITtDraft; change: TtChange; ask: (messag
             </button>
           </div>
         </div>
+        {(draft.avoid || []).length > 0 && (
+          <div className={css.card}>
+            <h3 style={{ marginBottom: 8 }}>과목이 피할 시간</h3>
+            {(draft.avoid || []).map((a, i) => (
+              <div key={`${a.g}${a.sub}`} className={css.row}>
+                <b>
+                  {a.g}학년 {a.sub}
+                </b>
+                <span>{slotsText(draft, a.slots)}</span>
+                <button type="button" className={`${css.text} ${css.push}`} aria-label={`${a.g}학년 ${a.sub} 피할 시간 지우기`} onClick={() => change((d) => ({ ...d, avoid: (d.avoid || []).filter((_, k) => k !== i) }))}>
+                  지우기
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
         <div className={css.card}>
           <h3 style={{ marginBottom: 8 }}>
             함께 움직이는 선택과목 <span className={css.muted}>시수에서 채웠습니다</span>

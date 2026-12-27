@@ -1,4 +1,4 @@
-// 시간표 짜기(관리자만). 이 화면을 열 때만 받게 앱 공통 모양(ReportSorter.module.scss)과 따로 둔다. 색은 앱의 --rs-* 변수를 쓴다.
+// 시간표 짜기(관리자와 담당자만). 이 화면을 열 때만 받게 앱 공통 모양(ReportSorter.module.scss)과 따로 둔다. 색은 앱의 --rs-* 변수를 쓴다.
 .tt {
   --tt-pick: #d97b1c;
   --tt-pick-soft: #fff1df;
@@ -35,7 +35,10 @@
 
 .cols { display: grid; grid-template-columns: minmax(0, 1fr) 280px; gap: 14px; align-items: start; }
 .colsHalf { grid-template-columns: minmax(0, 11fr) minmax(0, 13fr); }
-.colsFix { grid-template-columns: minmax(0, 1fr) 340px; }
+.colsFix { grid-template-columns: minmax(0, 1fr) 360px; }
+.colsAi { margin-bottom: 14px; }
+// 코파일럿 칸을 접었을 때는 직접 넣기도 한 줄로
+.handRow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; p { margin: 0 auto 0 0; } .wide { width: auto; margin: 0; min-height: 40px; } }
 .side { display: grid; gap: 14px; min-width: 0; }
 .card { background: var(--rs-card); border: 1px solid var(--rs-border); border-radius: 14px; padding: 16px; min-width: 0; }
 .cardPick { border: 2px solid var(--tt-pick); }
@@ -61,13 +64,14 @@
 // 옆으로 미는 표(칸 폭은 좁히지 않음)
 .scroll { overflow: auto; max-width: 100%; }
 .tall { max-height: 70vh; }
-.hours { width: 100%; min-width: 640px; border-collapse: collapse; th { text-align: left; background: var(--rs-sub); font-size: 13px; padding: 9px 10px; } td { padding: 9px 10px; border-top: 1px solid var(--rs-line); vertical-align: middle; } td:first-child { white-space: nowrap; font-weight: 700; } }
+.hours { width: 100%; min-width: 640px; border-collapse: collapse; th { text-align: left; background: var(--rs-sub); font-size: 13px; padding: 9px 10px; white-space: nowrap; } td { padding: 9px 10px; border-top: 1px solid var(--rs-line); vertical-align: middle; } td:first-child { white-space: nowrap; font-weight: 700; } }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .chip { display: inline-flex; align-items: center; gap: 4px; padding: 3px 9px; border-radius: 9px; border: 1px solid var(--rs-border); background: var(--rs-sub); font-size: 13px; }
 .chipBlk { background: var(--rs-accent-soft); }
 .bar { display: flex; align-items: center; gap: 9px; white-space: nowrap; i { width: 90px; height: 8px; border-radius: 9px; background: var(--rs-border); overflow: hidden; } i::before { content: ''; display: block; height: 100%; width: var(--w); background: var(--rs-accent); } }
 .edit { border: 2px solid var(--rs-accent); border-radius: 12px; padding: 4px 14px 12px; background: var(--rs-card); }
 .job { display: grid; gap: 8px; padding: 12px 0; border-bottom: 1px solid var(--rs-line); }
+.okTag, .badTag { white-space: nowrap; }
 .okTag { background: var(--rs-ok-soft); color: var(--rs-ok); font-weight: 600; font-size: 13px; padding: 2px 10px; border-radius: 99px; }
 .badTag { background: var(--rs-bad-soft); color: var(--rs-bad); font-weight: 600; font-size: 13px; padding: 2px 10px; border-radius: 99px; }
 
@@ -89,6 +93,7 @@
 .wGood.wGood { border: 2px solid var(--rs-ok); background: var(--rs-ok-soft); span, small { color: var(--rs-ok); } }
 .wWarn.wWarn { border: 2px dashed var(--rs-warn); background: var(--rs-warn-soft); small { color: var(--rs-warn); } }
 .wBad.wBad { background: var(--rs-bad-soft); border-color: transparent; span, small { color: var(--rs-bad); } }
+.wNew.wNew { border: 2px solid var(--rs-ok); background: var(--rs-ok-soft); }
 .wTo.wTo { outline: 3px solid var(--rs-ok); outline-offset: -3px; }
 
 .all { border-collapse: separate; border-spacing: 0; font-size: 12px; th, td { border-right: 1px solid var(--rs-grid); border-bottom: 1px solid var(--rs-grid); text-align: center; padding: 3px 2px; min-width: 46px; box-sizing: border-box; height: 38px; line-height: 1.3; }
@@ -109,6 +114,31 @@
 .foot { display: flex; align-items: center; gap: 10px; margin-top: 16px; flex-wrap: wrap; }
 .list { margin: 6px 0 0; padding-left: 18px; font-size: 14px; line-height: 1.6; }
 
+// 코파일럿으로 채우기·말로 고치기
+.ai { background: var(--rs-accent-soft); border: 1.5px solid var(--rs-accent); border-radius: 14px; padding: 16px; min-width: 0; }
+.aiBtn.aiBtn { background: #6b4fd3; border-color: #6b4fd3; color: #fff; min-height: 42px; }
+.aiTag { background: var(--rs-card); color: var(--rs-accent); font-size: 13px; font-weight: 600; padding: 3px 10px; border-radius: 99px; }
+.aiLab { display: block; font-weight: 700; margin: 14px 0 6px; }
+.aiNote { background: var(--rs-card); border-radius: 10px; padding: 9px 12px; margin: 14px 0 0; font-size: 13px; color: var(--rs-muted); }
+.aiErr { background: var(--rs-card); border: 1.5px solid var(--rs-bad); border-radius: 12px; padding: 14px; margin-top: 12px; b { font-size: 16px; } }
+.aiAsk { background: var(--rs-warn-soft); border: 1px solid var(--rs-warn); border-radius: 12px; padding: 12px 14px; }
+.drop { border: 2px dashed var(--rs-accent); border-radius: 12px; background: var(--rs-card); padding: 14px; text-align: center; }
+.dropOn { background: var(--rs-accent-soft); }
+.dropBtn { display: block; width: 100%; min-height: 38px; border: 0; background: none; font-weight: 600; font-size: 15px; }
+.files { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; margin-top: 10px; }
+.file { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; text-align: left; background: var(--rs-sub); border: 1px solid var(--rs-border); border-radius: 9px; padding: 3px 4px 3px 11px; font-size: 13px; font-weight: 600; button { flex: none; width: 32px; height: 32px; border: 0; background: none; } }
+.fileBad { border-color: var(--rs-bad); color: var(--rs-bad); }
+.wish { display: block; width: 100%; box-sizing: border-box; font: inherit; font-size: 14px; line-height: 1.6; padding: 10px 12px; margin-top: 8px; border-radius: 10px; border: 1px solid var(--rs-muted); background: var(--rs-card); color: var(--rs-text); resize: vertical; }
+.ex { min-height: 32px; padding: 3px 11px; border-radius: 99px; border: 1px solid var(--rs-accent); background: var(--rs-card); color: var(--rs-accent) !important; font-size: 13px; }
+.check { width: 20px; height: 20px; flex: none; margin: 0; accent-color: #6b4fd3; cursor: pointer; }
+.checkBox { display: inline-grid; place-items: center; width: 40px; height: 40px; margin: -6px; cursor: pointer; }
+.noteOk, .noteWarn { margin-top: 10px; padding: 10px 12px; border-radius: 10px; font-weight: 600; font-size: 14px; }
+.noteOk { background: var(--rs-ok-soft); color: var(--rs-ok); }
+.noteWarn { background: var(--rs-warn-soft); color: var(--rs-warn); }
+.warnTag { background: var(--rs-warn-soft); color: var(--rs-warn); font-weight: 600; font-size: 13px; padding: 2px 10px; border-radius: 99px; }
+.warnText { color: var(--rs-warn); font-size: 13px; margin-top: 4px; }
+.wait { opacity: .6; pointer-events: none; }
+
 @media (max-width: 900px) {
   .cols, .colsHalf, .colsFix { grid-template-columns: minmax(0, 1fr); }
   // 좁은 화면에서는 바꾸기 창이 표 아래로 밀려 안 보이므로 화면 아래에 띄운다
@@ -119,4 +149,6 @@
   .step { flex-direction: column; justify-content: center; gap: 3px; padding: 7px 3px; font-size: 12px; text-align: center; min-height: 60px; }
   .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .card { padding: 12px; }
+  // 시수 고치는 칸은 표를 밀어도 화면 폭 안에 머문다
+  .edit { position: sticky; left: 0; width: calc(100vw - 64px); box-sizing: border-box; }
 }

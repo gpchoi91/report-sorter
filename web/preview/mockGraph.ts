@@ -1,6 +1,7 @@
 import { DEFAULT_CONFIG } from '../../src/webparts/reportSorter/services/config';
 import { buildPlanBook } from '../../src/webparts/reportSorter/services/ttBook';
 import { demoDouble } from '../../src/webparts/reportSorter/services/ttDemo';
+import { fakeCopilot } from '../../src/webparts/reportSorter/services/ttAiDemo';
 import { TtSolver } from '../../src/webparts/reportSorter/services/ttSolve';
 import { createLogWorkbook, loadExcelJS, loadWorkbook, sheetToRows } from '../../src/webparts/reportSorter/services/excelSplit';
 import { colName, rangeStart } from '../../src/webparts/reportSorter/services/enrollment';
@@ -509,11 +510,33 @@ function m365Route(u: string): Response | undefined {
   return undefined;
 }
 
+/** 흉내 코파일럿. ?copilot=nolic(라이선스 없음) 403 403lic 429 long(답이 끊김) bad(엉뚱한 답) */
+async function copilotRoute(u: string, mode: string, raw: unknown): Promise<Response | undefined> {
+  if (/^\/me\/licenseDetails/.test(u)) return json({ value: mode === '403' ? [{ skuPartNumber: 'Microsoft_365_Copilot', servicePlans: [] }] : [{ skuPartNumber: 'STANDARDWOFFPACK_FACULTY', servicePlans: [] }] });
+  if (!/^\/copilot\//.test(u)) return undefined;
+  if (mode.slice(0, 3) === '403') return json({ error: { code: 'Forbidden', message: '{"error":{"code":"Unauthorized","message":"Required scopes = [Sites.Read.All, Mail.Read]"}}' } }, 403);
+  if (mode === '429') return json({ error: { code: 'TooManyRequests', message: 'Too many requests' } }, 400);
+  if (/conversations$/.test(u)) return json({ id: 'conv' });
+  await new Promise((r) => setTimeout(r, 700));
+  const text = JSON.parse(String(raw)).message.text as string;
+  const answer =
+    mode === 'nolic'
+      ? "Sorry, it looks like you don't have a valid license to use this feature. Please check with your administrator. {\"error\":{\"code\":\"Unauthorized\",\"innerError\":{\"request-id\":\"0000\"}}}"
+      : mode === 'bad'
+        ? '죄송합니다. 무엇을 도와드릴까요?'
+        : mode === 'long'
+          ? fakeCopilot(text).split('\n').slice(0, 30).join('\n')
+          : fakeCopilot(text);
+  return json({ messages: [{ text }, { text: answer }] });
+}
+
 export async function route(url: string, method: string, roster: ArrayBuffer, q: URLSearchParams, rawBody?: unknown): Promise<Response> {
   const u = decodeURIComponent(url.replace(/^https:\/\/graph\.microsoft\.com\/(v1\.0|beta)/, ''));
   if (q.get('log')) console.log('URL ' + u);
   await new Promise((r) => setTimeout(r, 30));
   if (q.get('fail') === 'all') return json({ error: { code: 'accessDenied', message: 'Access denied' } }, 403);
+  const ai = await copilotRoute(u, q.get('copilot') || 'ok', rawBody);
+  if (ai) return ai;
   const seat = await seatRoute(u, method, rawBody);
   if (seat) return seat;
   const memo = memoryFile(u, method, rawBody);

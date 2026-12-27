@@ -120,7 +120,7 @@ export function handoverFacts(o: IHandoverFactsInput): { label: string; value: s
     },
     {
       label: '시간표 짜기 초안',
-      value: `짜는 관리자 본인 OneDrive의 ‘${SAVED_DIR}/시간표 짜기.json’에만 있음. 계정이 지워지면 함께 없어지니, 떠나기 전에 시간표 짜기 › 고치고 받기에서 엑셀로 받아 새 관리자에게 넘김`
+      value: `짜는 분(관리자나 담당자) 본인 OneDrive의 ‘${SAVED_DIR}/시간표 짜기.json’에만 있음. 계정이 지워지면 함께 없어지니, 떠나기 전에 시간표 짜기 › 고치고 받기에서 엑셀로 받아 이어서 맡을 분께 넘김`
     },
     {
       label: '학교 자료 폴더',

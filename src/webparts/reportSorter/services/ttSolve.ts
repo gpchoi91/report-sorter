@@ -1,4 +1,4 @@
-import { ITtDraft, ITtMiss, ITtPlan, allSlots, blockPerDay, blocksOf, canPair, clsKey, draftSum, fixedAt, gradesOf, isJoin, pairsOf, perDay, slotOf } from './ttMake';
+import { ITtDraft, ITtMiss, ITtPlan, allSlots, avoidOf, blockPerDay, blocksOf, canPair, clsKey, draftSum, fixedAt, gradesOf, isJoin, pairsOf, perDay, slotOf } from './ttMake';
 
 /**
  * 시간표 짜기 풀이: 자리를 하나씩 맞바꾸며 겹침을 줄여 가는 방법(담금질).
@@ -24,6 +24,10 @@ const BENCH = 2;
 const HOT = 20;
 const WARM = [8, 5];
 const COLD = 0.22;
+/** 지금 시간표에서 조금만 고칠 때(말로 고치기): 처음 온도, 다시 데울 때의 온도, 자리가 달라진 수업 하나의 벌점 */
+const NEAR_HOT = 4;
+const NEAR_WARM = [3, 2];
+const W_MOVED = 1.2;
 
 export interface ITtProgress {
   /** 못 넣은 시간(지금까지 가장 좋은 것) */
@@ -45,6 +49,8 @@ interface ILesson {
   grp?: number[];
   /** 선생님 자리를 차지하는 것으로 셀 반인가(합반은 첫 반만) */
   lead: boolean;
+  /** 이 과목이 피할 칸(1이면 넣지 않음) */
+  av?: Uint8Array;
 }
 interface IPair {
   job: string;
@@ -96,9 +102,13 @@ export class TtSolver {
   private spent = 0;
   private total: number;
   private round = 0;
+  /** 조금만 고치기: 반마다 원래 있던 수업(칸 → 수업 id). 없으면 처음부터 짜기 */
+  private was?: (string | undefined)[][];
+  /** 칸마다 따로 볼 벌점(피할 시간, 옮긴 수업)이 있는가 */
+  private spots = false;
 
-  /** ms = 다 합쳐 이만큼 돌고 끝낸다(다 맞으면 일찍 끝남) */
-  constructor(private d: ITtDraft, ms: number, seed: number = 1) {
+  /** ms = 다 합쳐 이만큼 돌고 끝낸다(다 맞으면 일찍 끝남). start를 주면 그 시간표에서 되도록 적게 옮긴다 */
+  constructor(private d: ITtDraft, ms: number, seed: number = 1, start?: ITtPlan) {
     this.total = ms;
     this.rnd = rng(seed);
     this.slots = allSlots(d);
@@ -152,7 +162,16 @@ export class TtSolver {
         for (let n = 0; n < x.h; n++) list.push(i);
       });
       if (list.length > open.length) throw new Error(`${g}학년 선택과목 묶음이 넣을 수 있는 칸보다 많습니다.`);
-      this.shuffle(open.slice()).slice(0, list.length).forEach((s, i) => (at[s] = list[i]));
+      if (start) {
+        // 묶음은 있던 칸에 그대로, 새로 생긴 시간만 남은 칸에
+        const rest: number[] = [];
+        blocks.forEach((x, i) => {
+          const had = (start.blocks[`${g}${x.b}`] || []).map((s) => this.slots.indexOf(s)).filter((s) => s >= 0 && !fixed[s] && at[s] < 0).slice(0, x.h);
+          had.forEach((s) => (at[s] = i));
+          for (let n = had.length; n < x.h; n++) rest.push(i);
+        });
+        this.shuffle(open.filter((s) => at[s] < 0)).slice(0, rest.length).forEach((s, i) => (at[s] = rest[i]));
+      } else this.shuffle(open.slice()).slice(0, list.length).forEach((s, i) => (at[s] = list[i]));
       const from = this.cls.length;
       const free = open.filter((s) => at[s] < 0);
       /** 반마다 넣을 수업과 과목 */
@@ -170,10 +189,16 @@ export class TtSolver {
         const t = tOf(j.t);
         const pair = pairsOf(j);
         this.hours[t] += j.h * (grp ? 1 : cls.length);
+        const avs = avoidOf(d, j);
+        const av = avs.length ? new Uint8Array(this.S) : undefined;
+        if (av) {
+          this.slots.forEach((s, i) => avs.indexOf(s) >= 0 && (av[i] = 1));
+          this.spots = true;
+        }
         const mk = (c: number): ILesson => {
           const o = own[c - 1];
           if (o.ks.indexOf(j.sub) < 0) o.ks.push(j.sub);
-          return { t, k: o.ks.indexOf(j.sub), r: roomOf(j.sub), job: j.id, pr: pair > 0, grp, lead: !grp || c === cls[0] };
+          return { t, k: o.ks.indexOf(j.sub), r: roomOf(j.sub), job: j.id, pr: pair > 0, grp, lead: !grp || c === cls[0], av };
         };
         cls.forEach((c) => pair && own[c - 1].pairs.push({ job: j.id, n: pair }));
         if (!grp) {
@@ -182,8 +207,10 @@ export class TtSolver {
           });
           return;
         }
+        const had = start ? cls.map((c) => start.cells[clsKey(g, c)] || {}) : [];
+        const back = start ? free.map((s, k) => (had.every((row) => row[this.slots[s]] === j.id) ? k : -1)).filter((k) => k >= 0) : [];
         for (let x = 0; x < j.h; x++) {
-          let k = Math.floor(this.rnd() * free.length);
+          let k = x < back.length ? back[x] : Math.floor(this.rnd() * free.length);
           for (let tries = 0; tries < free.length && cls.some((c) => !!joint[c - 1][k]); tries++) k = (k + 1) % free.length;
           if (!free.length || cls.some((c) => !!joint[c - 1][k])) k = free.length + jointN++;
           cls.forEach((c) => (joint[c - 1][k] = mk(c)));
@@ -195,8 +222,16 @@ export class TtSolver {
         const cell: (ILesson | null)[] = new Array(this.S + bench).fill(null);
         const spot = (k: number): number => (k < free.length ? free[k] : this.S + k - free.length);
         Object.keys(joint[i]).forEach((k) => (cell[spot(Number(k))] = joint[i][Number(k)]));
+        const had = start && start.cells[clsKey(g, i + 1)];
+        const left = !had
+          ? o.lessons
+          : o.lessons.filter((l) => {
+              const s = free.find((f) => !cell[f] && had[this.slots[f]] === l.job);
+              if (s !== undefined) cell[s] = l;
+              return s === undefined;
+            });
         let k = 0;
-        this.shuffle(o.lessons).forEach((l) => {
+        this.shuffle(left).forEach((l) => {
           while (cell[spot(k)]) k++;
           cell[spot(k)] = l;
         });
@@ -211,6 +246,13 @@ export class TtSolver {
       this.capFirst[t] = Math.ceil(h * nf);
       this.capLast[t] = Math.ceil(h * nf);
     });
+    if (start) {
+      this.spots = true;
+      this.was = this.cls.map((c) => {
+        const row = start.cells[clsKey(c.g, c.c)] || {};
+        return this.slots.map((s) => row[s]);
+      });
+    }
     this.fill();
     this.cost = this.full();
     this.keep();
@@ -341,6 +383,13 @@ export class TtSolver {
     for (let s = this.S; s < cell.length; s++) if (cell[s]) c += W_BENCH;
     return c;
   }
+  /** 그 과목이 피할 칸에 든 것, 조금만 고치기에서 원래와 달라진 것 */
+  private costSpot(i: number, s: number): number {
+    if (s >= this.S) return 0;
+    const l = this.cls[i].cell[s];
+    if (!l) return 0;
+    return (l.av && l.av[s] ? W_NO : 0) + (this.was && l.job !== this.was[i][s] ? W_MOVED : 0);
+  }
   private costRoom(s: number): number {
     if (s >= this.S) return 0;
     let c = 0;
@@ -377,7 +426,10 @@ export class TtSolver {
       c += this.costBench(i) + this.costPair(i);
     });
     this.gr.forEach((g) => (c += this.costBlocks(g)));
-    for (let s = 0; s < this.S; s++) c += this.costRoom(s);
+    for (let s = 0; s < this.S; s++) {
+      c += this.costRoom(s);
+      if (this.spots) for (let i = 0; i < this.cls.length; i++) c += this.costSpot(i, s);
+    }
     return c;
   }
 
@@ -410,6 +462,7 @@ export class TtSolver {
       c += this.costEven(x.t) + (y2 >= 0 ? this.costEven(y2) : 0);
       if (room) c += this.costRoom(a) + this.costRoom(b);
       if (bench) c += this.costBench(i);
+      if (this.spots) c += this.costSpot(i, a) + this.costSpot(i, b);
       return c;
     };
     const was = ev();
@@ -449,6 +502,7 @@ export class TtSolver {
       for (const k of set) {
         for (const q of qs) c += this.costCD(k, q);
         c += this.costPair(k) + this.costBench(k);
+        if (this.spots) for (const s of from) c += this.costSpot(k, s);
       }
       for (const t of ts) {
         for (const q of qs) c += this.costTD(t, q);
@@ -539,6 +593,7 @@ export class TtSolver {
         // 하루 안에서 바꾸면 하루 횟수는 이어서 하는 수업이 있을 때만 달라진다
         if (!one || this.cls[i].pairs.length) for (const q of qs) c += this.costCD(i, q);
         c += this.costPair(i);
+        if (this.spots) for (const w of swaps) c += this.costSpot(i, w[0]) + this.costSpot(i, w[1]);
       }
       return c;
     };
@@ -605,7 +660,8 @@ export class TtSolver {
         this.restore();
       }
       const f = inFirst ? spent / long : ((spent - long) % short) / short;
-      const hot = inFirst ? HOT : WARM[(r - 1) % WARM.length];
+      const warm = this.was ? NEAR_WARM : WARM;
+      const hot = inFirst ? (this.was ? NEAR_HOT : HOT) : warm[(r - 1) % warm.length];
       const T = hot * Math.pow(COLD / hot, Math.min(1, f));
       for (let n = 0; n < 4000; n++) {
         if (n % 50 === 0) this.gradeMove(T);
@@ -666,7 +722,7 @@ export class TtSolver {
       const row: { [slot: string]: string } = (cells[clsKey(c.g, c.c)] = {});
       this.bestCells[i].forEach((l, s) => {
         if (!l) return;
-        const ok = l.lead ? s < this.S && !taken[l.t][s] : joint[`${l.job} ${s}`];
+        const ok = l.lead ? s < this.S && !taken[l.t][s] && !(l.av && l.av[s]) : joint[`${l.job} ${s}`];
         if (l.grp && l.lead) joint[`${l.job} ${s}`] = ok;
         if (!ok) {
           if (l.lead) drop(l.job, c.c);
