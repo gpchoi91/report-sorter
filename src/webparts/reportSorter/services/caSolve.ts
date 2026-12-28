@@ -1,7 +1,7 @@
-import { CaAt, ICaDraft, METHODS, Method, Pair, SIDES, SIDE_NAME, Side, WEIGHT, broken, carePairs, classesOf, levels, namePairs, namesakes, shownName, byKey, sideOf, sidePairs } from './classAssign';
+import { CaAt, ICaDraft, METHODS, Method, Pair, SIDES, SIDE_NAME, Side, WEIGHT, broken, carePairs, classesOf, levels, namePairs, namesakes, sideOf, sidePairs, skipWeight, skipped } from './classAssign';
 
 /**
- * 반 배정 계산: 세 가지 방법(지그재그, 구간별, 자동 맞춤). 일반반과 과중반은 서로 섞지 않고 따로 푼다.
+ * 반 배정 계산: 세 가지 방법(지그재그, 구간별, 자동 맞춤). 일반반과 과중반(새 3학년은 직업반도)은 서로 섞지 않고 따로 푼다.
  * 늘 두 학생의 반을 맞바꾸기만 하므로 반 인원은 처음 나눈 그대로(많아야 한 명 차이)이다.
  * 1순위를 하나라도 지키지 못한 결과는 돌려주지 않는다(끝에서 broken으로 다시 확인).
  * 이름이 같은 학생은 저절로 나눈다. 반 수보다 많거나 1순위와 얽혀 다 나눌 수 없으면 가장 많이 나눈 결과를 쓰고, 못 나눈 쌍은 report가 알린다.
@@ -22,7 +22,9 @@ export class CaStuckError extends Error {
   constructor(
     public side: Side,
     /** 걸린 학생 */
-    public ks: string[]
+    public ks: string[],
+    /** 못 지킨 쌍 */
+    public pairs: Pair[] = []
   ) {
     super(`${SIDE_NAME[side]}에서 1순위를 모두 지키는 배치를 찾지 못했습니다.`);
     Object.setPrototypeOf(this, CaStuckError.prototype);
@@ -47,7 +49,7 @@ interface IIn {
 type Pair2 = [number, number];
 
 /** plain이면 이름이 같은 학생을 보지 않는다(1순위를 먼저 풀 때) */
-function inputOf(d: ICaDraft, side: Side, plain = false): IIn {
+function inputOf(d: ICaDraft, side: Side, plain = false, never: Pair[] = []): IIn {
   const l = sideOf(d, side);
   const at: { [k: string]: number } = Object.create(null);
   l.forEach((s, i) => (at[s.k] = i));
@@ -60,6 +62,10 @@ function inputOf(d: ICaDraft, side: Side, plain = false): IIn {
       adj[b].push({ j: a, w });
     });
   put(sidePairs(d, 1), WEIGHT[1]);
+  // 담당자가 안 된다고 한 쌍은 막혔을 때도 맨 나중에 어긴다
+  put(never, WEIGHT[1] * 4);
+  // 예외로 고른 쌍도 분리할 수 있으면 분리한다
+  put(skipped(d), skipWeight(d));
   if (!plain) put(namePairs(d), WEIGHT.name);
   put(sidePairs(d, 2), WEIGHT[2]);
   put(sidePairs(d, 3), -WEIGHT[3]);
@@ -198,13 +204,13 @@ export interface ICaSolved {
 }
 const rest = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
 /** 세 가지 방법으로 나눈다. 나눌 수 있는 자료인지는 stops로 먼저 본다 */
-export async function solveAll(d: ICaDraft, seed: number, on: (ratio: number) => void = () => undefined, stopped: () => boolean = () => false): Promise<ICaSolved | undefined> {
+export async function solveAll(d: ICaDraft, seed: number, on: (ratio: number) => void = () => undefined, stopped: () => boolean = () => false, never: Pair[] = []): Promise<ICaSolved | undefined> {
   const out: { [m in Method]: CaAt } = { zig: {}, band: {}, auto: {} };
   const used = SIDES.filter((s) => sideOf(d, s).length > 0);
   const total = used.length * METHODS.length;
   let done = 0;
   for (const side of used) {
-    const x = inputOf(d, side);
+    const x = inputOf(d, side, false, never);
     const cls = classesOf(d, side);
     const l = sideOf(d, side);
     for (const m of METHODS) {
@@ -223,9 +229,9 @@ export async function solveAll(d: ICaDraft, seed: number, on: (ratio: number) =>
         const start = c;
         c = mustKeep(x, start, rnd);
         // 이름이 같은 학생 때문에 1순위를 못 푸는 일이 없게, 이름은 빼고 한 번 더
-        if (x.names.length && badOnes(x, c).length) c = mustKeep(inputOf(d, side, true), start, rnd);
+        if (x.names.length && badOnes(x, c).length) c = mustKeep(inputOf(d, side, true, never), start, rnd);
         const bad = badOnes(x, c);
-        if (bad.length) throw new CaStuckError(side, bad.reduce((q: string[], [a, b]) => q.concat([a, b].map((i) => l[i].k).filter((k) => q.indexOf(k) < 0)), []));
+        if (bad.length) throw new CaStuckError(side, bad.reduce((q: string[], [a, b]) => q.concat([a, b].map((i) => l[i].k).filter((k) => q.indexOf(k) < 0)), []), bad.map(([a, b]): Pair => [l[a].k, l[b].k]));
       }
       c = partNames(x, c, rnd);
       l.forEach((s, i) => (out[m][s.k] = cls[c[i]]));
@@ -252,5 +258,3 @@ function costHere(x: IIn, c: number[]): number {
   cnt.forEach((b) => b.forEach((n) => (cost += (WEIGHT.band * n * n) / 2)));
   return cost;
 }
-/** 걸린 학생 이름들(화면에 보일 글) */
-export const stuckNames = (d: ICaDraft, e: CaStuckError): string => e.ks.map((k) => shownName(d, byKey(d)[k])).join(', ');

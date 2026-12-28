@@ -1,7 +1,7 @@
 import * as React from 'react';
 import css from './ClassAssign.module.scss';
 import tt from './TtMake.module.scss';
-import { ICaBad, ICaDraft, ICaReport, METHODS, METHOD_NAME, Method, SIDES, Side, byKey, crossTogether, dropPair, rangeText, report, shownName, sideOf } from '../services/classAssign';
+import { ICaBad, ICaDraft, ICaReport, METHODS, METHOD_NAME, Method, SIDES, SIDE_NAME, Side, byKey, crossTogether, dropPair, jobAlone, rangeText, report, shownName, sideOf } from '../services/classAssign';
 import { comparePrompt, plainAnswer } from '../services/caAi';
 import { CaChange, SideTag, Win, edge, fine, gapText, point } from './CaParts';
 import { ICaAiAll, settingUp } from './CaAiFill';
@@ -14,12 +14,19 @@ const ABOUT: { [m in Method]: string } = {
   auto: '성적과 1·2·3순위를 한꺼번에 놓고 가장 고른 배치를 찾습니다.'
 };
 const BANDS = ['상위 20%', '20~40%', '40~60%', '60~80%', '하위 20%'];
-const usedSides = (d: ICaDraft): Side[] => SIDES.filter((s) => sideOf(d, s).length > 0);
+/** 견줄 쪽. 한 반뿐인 직업반은 나누는 것이 아니라 넣지 않는다 */
+const usedSides = (d: ICaDraft): Side[] => SIDES.filter((s) => sideOf(d, s).length > 0 && !jobAlone(d, s));
+const apartText = (l: Side[]): string => (l.length > 1 ? `${l.map((s) => SIDE_NAME[s]).join(l.length === 2 ? '과 ' : ', ')}을 따로 나누고, ` : '');
+const secOf = (s: Side): string => (s === 'g' ? css.secG : s === 's' ? css.secS : css.secJ);
+/** 1순위 칸의 글: 담당자가 고른 예외가 있으면 그 말고 */
+const firstText = (x: ICaReport): string => (x.kept[1].n !== x.kept[1].of ? '못 지킴' : x.skips ? `✓ 예외 ${x.skips.length}쌍 말고 지킴` : x.kept[1].of ? '✓ 모두 지킴' : '없음');
 const pairs = (x: { n: number; of: number }): string => (x.of ? `${x.of}쌍 중 ${x.n}쌍` : '없음');
 
 export interface ICompare extends ICaAiAll {
   draft: ICaDraft;
   running?: number;
+  /** 1순위를 가장 적게 어기는 안을 찾는 중 */
+  hunting?: boolean;
   run: () => void;
   stop: () => void;
   stale: boolean;
@@ -34,7 +41,7 @@ export function CaCompare(p: ICompare): React.ReactElement {
   if (running !== undefined)
     return (
       <div className={`${tt.card} ${tt.none}`} role="status">
-        <b className={tt.big}>세 가지 방법으로 나누는 중입니다</b>
+        <b className={tt.big}>{p.hunting ? '1순위를 가장 적게 어기는 안을 찾는 중입니다' : '세 가지 방법으로 나누는 중입니다'}</b>
         <div className={tt.prog} style={{ maxWidth: 420, margin: '16px auto' }}>
           <i style={{ width: `${Math.round(running * 100)}%` }} />
         </div>
@@ -47,7 +54,7 @@ export function CaCompare(p: ICompare): React.ReactElement {
     return (
       <div className={`${tt.card} ${tt.none}`}>
         <b className={tt.big}>{draft.plans ? '학생이나 분리·같은 반을 고쳤습니다. 다시 나눠 주세요.' : '세 가지 방법으로 한꺼번에 나눠 봅니다'}</b>
-        <p>일반반과 과중반을 따로 나누고, 1·2·3순위는 세 방법 모두 똑같이 지키게 맞춥니다. 몇 초면 됩니다.</p>
+        <p>{apartText(usedSides(draft))}1·2·3순위는 세 방법 모두 똑같이 지키게 맞춥니다. 몇 초면 됩니다.</p>
         <button type="button" className={`${tt.btn} ${tt.pri}`} style={{ marginTop: 14, minHeight: 46, padding: '8px 28px' }} onClick={p.run}>
           {draft.plans ? '다시 나누기' : '자동으로 나누기'}
         </button>
@@ -65,15 +72,26 @@ function Three(p: ICompare & { more: () => void }): React.ReactElement {
   }, [draft, plans]);
   const sides = usedSides(draft);
   const cross = crossTogether(draft).length;
+  if (!sides.length)
+    return (
+      <>
+        <Extra draft={draft} r={r.auto} />
+        <p className={tt.muted}>한 반뿐이라 견줄 것이 없습니다.</p>
+        <div className={tt.foot}>
+          <span className={tt.push}>{p.next}</span>
+        </div>
+      </>
+    );
   return (
     <>
       <div className={css.head}>
         <h3>세 가지 방법으로 나눠 봤습니다</h3>
-        <span className={tt.muted}>일반반과 과중반을 따로 나누고, 1·2·3순위는 똑같이 지키게 맞춥니다.</span>
+        <span className={tt.muted}>{apartText(sides)}1·2·3순위는 똑같이 지키게 맞춥니다.</span>
         <button type="button" className={`${tt.btn} ${tt.push}`} onClick={p.run}>
           🔄 모두 다시 나누기
         </button>
       </div>
+      <Extra draft={draft} r={r[draft.method || 'auto']} />
       <div className={css.three}>
         {METHODS.map((m) => {
           const on = draft.method === m;
@@ -97,7 +115,7 @@ function Three(p: ICompare & { more: () => void }): React.ReactElement {
               <dl>
                 <div>
                   <dt>1순위 반드시 분리</dt>
-                  <dd className={css.okText}>{x.kept[1].n === x.kept[1].of ? (x.kept[1].of ? '✓ 모두 지킴' : '없음') : '못 지킴'}</dd>
+                  <dd className={css.okText}>{firstText(x)}</dd>
                 </div>
                 <div>
                   <dt>2순위 되도록 분리</dt>
@@ -129,9 +147,9 @@ function Three(p: ICompare & { more: () => void }): React.ReactElement {
           );
         })}
       </div>
-      {cross > 0 && <p className={tt.warnText}>일반반과 과중반에 걸친 같은 반 묶음 {cross}쌍은 될 수 없어 세지 않았습니다.</p>}
+      {cross > 0 && <p className={tt.warnText}>일반반, 과중반처럼 서로 다른 쪽에 걸친 같은 반 묶음 {cross}쌍은 될 수 없어 세지 않았습니다.</p>}
       <div className={tt.card}>
-        <b>반마다 견줘 보기</b> <span className={tt.muted}>상위와 하위는 일반반 전체, 과중반 전체에서 각각 20% 안에 드는 학생 수입니다.</span>
+        <b>반마다 견줘 보기</b> <span className={tt.muted}>상위와 하위는 {sides.map((s) => `${SIDE_NAME[s]} 전체`).join(', ')}에서 {sides.length > 1 ? '각각 ' : ''}20% 안에 드는 학생 수입니다.</span>
         <div className={tt.scroll} style={{ marginTop: 10 }}>
           <table className={css.wide}>
             <thead>
@@ -157,7 +175,7 @@ function Three(p: ICompare & { more: () => void }): React.ReactElement {
               {sides.map((s) => (
                 <React.Fragment key={s}>
                   <tr>
-                    <td colSpan={16} className={s === 'g' ? css.secG : css.secS}>
+                    <td colSpan={16} className={secOf(s)}>
                       <SideTag s={s} /> <span className={tt.muted}>{rangeText(draft, s)}끼리 견줌</span>
                     </td>
                   </tr>
@@ -204,6 +222,29 @@ function Three(p: ICompare & { more: () => void }): React.ReactElement {
         <span className={tt.push}>{p.next}</span>
       </div>
     </>
+  );
+}
+
+/** 견주기에 넣지 않은 것: 담당자가 고른 1순위 예외와, 한 반뿐인 직업반 */
+function Extra({ draft, r }: { draft: ICaDraft; r: ICaReport }): React.ReactElement | null {
+  const m = byKey(draft);
+  const at = draft.at || {};
+  const name = (k: string): string => shownName(draft, m[k]);
+  const job = jobAlone(draft, 'j') ? sideOf(draft, 'j').length : 0;
+  if (!r.skips && !job) return null;
+  return (
+    <div className={css.extra}>
+      {r.skips && (
+        <p className={tt.noteWarn} style={{ margin: 0 }}>
+          <b>1순위 예외로 고르신 쌍:</b> {r.skips.map((x) => `${name(x.a)}, ${name(x.b)} (${at[x.a] === at[x.b] ? `같은 ${at[x.a]}반` : '다른 반이 됨'})`).join(' / ')}. 나머지 1순위는 모두 지켰습니다.
+        </p>
+      )}
+      {job > 0 && (
+        <p className={css.info} style={{ margin: 0 }}>
+          <SideTag s="j" /> {job}명은 새 {rangeText(draft, 'j')}에 따로 넣었습니다.{usedSides(draft).length > 0 ? ' 아래 견주기에는 넣지 않았습니다.' : ''}
+        </p>
+      )}
+    </div>
   );
 }
 
@@ -268,10 +309,11 @@ function Detail(p: ICompare & { back: () => void }): React.ReactElement {
   const sides = usedSides(draft);
   return (
     <>
+      <Extra draft={draft} r={r} />
       <div className={css.stats}>
         {sides.map((s) => (
           <div key={s} className={tt.card}>
-            <span className={tt.muted}>{s === 'g' ? '일반반' : '과중반'} 평균 차이</span>
+            <span className={tt.muted}>{SIDE_NAME[s]} 평균 차이</span>
             <b>{gapText(draft, r.gap[s])}</b>
             <span className={tt.muted}>
               {rangeText(draft, s)}, {sideOf(draft, s).length}명
@@ -280,8 +322,8 @@ function Detail(p: ICompare & { back: () => void }): React.ReactElement {
         ))}
         <div className={tt.card}>
           <span className={tt.muted}>1순위 반드시 분리</span>
-          <b className={css.okText}>{r.kept[1].of ? (r.kept[1].n === r.kept[1].of ? '✓ 모두 지킴' : '못 지킴') : '없음'}</b>
-          <span className={tt.muted}>{r.kept[1].of}쌍</span>
+          <b className={css.okText}>{firstText(r)}</b>
+          <span className={tt.muted}>{r.skips ? `예외 말고 ${r.kept[1].of}쌍` : `${r.kept[1].of}쌍`}</span>
         </div>
         {([2, 3] as const).map((k) => (
           <div key={k} className={tt.card}>
@@ -306,7 +348,7 @@ function Detail(p: ICompare & { back: () => void }): React.ReactElement {
             ))}
           </div>
           <p className={tt.muted} style={{ margin: '0 0 8px' }}>
-            막대 속 숫자는 학생 수입니다. 일반반과 과중반을 따로 셉니다.
+            막대 속 숫자는 학생 수입니다.{sides.length > 1 ? ` ${sides.map((s) => SIDE_NAME[s]).join(', ')}을 따로 셉니다.` : ''}
           </p>
           <div className={tt.scroll}>
             <table className={css.bandRow}>
@@ -324,7 +366,7 @@ function Detail(p: ICompare & { back: () => void }): React.ReactElement {
                 {sides.map((s) => (
                   <React.Fragment key={s}>
                     <tr>
-                      <td colSpan={6} className={s === 'g' ? css.secG : css.secS}>
+                      <td colSpan={6} className={secOf(s)}>
                         <SideTag s={s} /> {r.gap[s] !== undefined && `반 평균 차이 ${gapText(draft, r.gap[s])}`}
                       </td>
                     </tr>
@@ -356,7 +398,7 @@ function Detail(p: ICompare & { back: () => void }): React.ReactElement {
         </div>
         <div className={tt.side}>
           <div className={tt.card}>
-            <h3>{r.miss.length ? `못 지킨 것 ${r.miss.length}가지` : '모두 지켰습니다'}</h3>
+            <h3>{r.miss.length ? `못 지킨 것 ${r.miss.length}가지` : r.skips ? '예외로 고르신 쌍 말고 모두 지켰습니다' : '모두 지켰습니다'}</h3>
             <ul className={css.sum}>
               {r.miss.slice(0, 30).map((x) => (
                 <li key={`${x.rank}${x.a}${x.b}`} style={{ gridTemplateColumns: 'auto minmax(0, 1fr)' }}>
@@ -372,7 +414,7 @@ function Detail(p: ICompare & { back: () => void }): React.ReactElement {
           </div>
           <div className={tt.card}>
             <h3>지키는 차례</h3>
-            <p style={{ margin: '6px 0 0' }}>1순위는 하나라도 어기면 결과를 내놓지 않습니다. 그다음 이름이 같은 학생을 서로 다른 반에 넣습니다. 인원과 성적을 고르게 맞추면서 2순위, 3순위를 차례로 지킵니다.</p>
+            <p style={{ margin: '6px 0 0' }}>1순위는 {r.skips ? '담당자가 예외로 고른 쌍 말고는 ' : ''}하나라도 어기면 결과를 내놓지 않습니다. 그다음 이름이 같은 학생을 서로 다른 반에 넣습니다. 인원과 성적을 고르게 맞추면서 2순위, 3순위를 차례로 지킵니다.</p>
           </div>
           <button type="button" className={`${tt.btn} ${tt.wide}`} style={{ marginTop: 0 }} onClick={p.back}>
             ← 세 가지 방법 견주기
@@ -411,7 +453,7 @@ export function CaStop(p: { draft: ICaDraft; bad: ICaBad[]; change: CaChange; cl
           <div className={tt.line} style={{ marginTop: 10 }}>
             {x.kind === 'clique' && (
               <>
-                <span style={{ flex: '1 1 240px' }}>꼭 분리하지 않아도 되는 쌍을 2순위로 옮기거나 반 수를 바꿔 주세요.</span>
+                <span style={{ flex: '1 1 240px' }}>다른 것을 먼저 고치면 1순위를 가장 적게 어기는 안을 보여 드립니다. 직접 고쳐도 됩니다.</span>
                 <button type="button" className={tt.btn} onClick={() => p.toStep(1)}>
                   이 묶음 고치기
                 </button>

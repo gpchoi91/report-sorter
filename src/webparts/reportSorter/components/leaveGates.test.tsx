@@ -278,6 +278,7 @@ const READS = '읽거나 내려받기만 해, 떠나도 잃는 결과가 없음'
 const CHILD = '실제 일을 하는 자식 화면이 스스로 문을 겸';
 const NO_GATE: { [part: string]: string } = {
   'CaSaved.CaSaved': READS,
+  'CaJob.CaJob': READS,
   'CaStudents.CaStudents': READS,
   'HomeroomView.HomeroomView': READS,
   'LookupView.RollbookButton': READS,

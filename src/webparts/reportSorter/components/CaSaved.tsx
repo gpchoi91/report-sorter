@@ -163,7 +163,7 @@ export function CaSaved(p: ISavedStep): React.ReactElement {
           <input type="checkbox" checked readOnly disabled aria-label="새 반 명단" />
           <b>새 반 명단</b>
           <span className={`${tt.muted} ${css.full}`} style={{ gridColumn: 2 }}>
-            일반반과 과중반을 한 엑셀에 모읍니다. 전체 한 장과 반마다 한 장이고, 한 줄에 구학번, 이름, 신학번이 나란히 나옵니다. 관리의 '새 학년도 바꾸기'에 그대로 넣을 수 있습니다.
+            {l.some((d) => d.list.some((s) => s.side === 'j')) ? '일반반, 과중반, 직업반을' : '일반반과 과중반을'} 한 엑셀에 모읍니다. 전체 한 장과 반마다 한 장이고, 한 줄에 구학번, 이름, 신학번이 나란히 나옵니다. 관리의 '새 학년도 바꾸기'에 그대로 넣을 수 있습니다.
           </span>
         </div>
         {l.some((d) => !!d.col) && (

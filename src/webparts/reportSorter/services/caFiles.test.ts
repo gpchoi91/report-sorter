@@ -2,10 +2,12 @@ jest.mock('uuid', () => ({ v4: () => `u${Math.random().toString(16).slice(2)}` }
 import { TextDecoder as TD, TextEncoder as TE } from 'util';
 import { apartRows, bookName, buildCaBook, hasScores } from './caBook';
 import { demoCsv, demoDraft, demoRows } from './caDemo';
+import { putJob, putScores } from './caJob';
+import { offers } from './caLeast';
 import { readCaFile, readCaSheets } from './caRead';
 import { solveAll } from './caSolve';
 import { CaStore, ICaFile, emptyFile } from './caStore';
-import { ICaDraft, byKey, emptyDraft, numbered, pairsOf, putStudents, report, setSide, wipeDraft, nextYear } from './classAssign';
+import { ICaDraft, addGroup, byKey, emptyDraft, numbered, pairsOf, putStudents, report, setFrom, setSide, sideOf, wipeDraft, nextYear } from './classAssign';
 import { loadExcelJS, loadWorkbook, sheetToRows } from './excelSplit';
 import { Graph, GraphError } from './graph';
 import { checkGraphUrl } from './graphRule.testkit';
@@ -218,6 +220,40 @@ describe('새 반 엑셀', () => {
     // 반 시트의 학생을 모두 더하면 전체와 같다
     const each = wb.worksheets.slice(1).reduce((l: string[], w) => l.concat(sheetToRows(w).slice(2).map((r) => r[2])), []);
     expect(each.slice().sort()).toEqual(want.map((x) => x.id).sort());
+  });
+  it('직업반과 1순위 예외: 명단 엑셀을 읽고, 담당자용에만 예외가 보이며, 새 학년도 바꾸기가 3-11까지 읽는다', async () => {
+    const rows = demoRows(262, 10, 2);
+    // 명단은 학번과 이름만
+    const ExcelJS = await loadExcelJS();
+    const book = new ExcelJS.Workbook();
+    const w = book.addWorksheet('직업반 명단');
+    w.addRow(['학번', '이름']);
+    const jobs = rows.filter((_, i) => i % 23 === 0);
+    jobs.forEach((r) => w.addRow([Number(r.id), r.name]));
+    const got = await readCaFile(file('직업반.xlsx', (await book.xlsx.writeBuffer()) as ArrayBuffer), 2);
+    expect(got.rows.map((r) => [r.id, r.name])).toEqual(jobs.map((r) => [r.id, r.name]));
+    expect(got.bad).toEqual([]);
+    let d = putScores(emptyDraft(2027, 3), rows, ['평균', '국어'], 'a');
+    d = putJob(setFrom(setFrom(d, 'g', { from: 1, to: 8 }), 's', { from: 9, to: 10 }), got.rows, 'b');
+    const three = sideOf(d, 's').slice(0, 3).map((x) => x.k);
+    const two = sideOf(d, 'j').slice(0, 2).map((x) => x.k);
+    d = addGroup(addGroup(d, 1, three), 1, two);
+    const o = (await offers(d, [], 5))!.list[0];
+    d = { ...d, skip: o.pairs, at: o.at.auto };
+    const plain = await loadWorkbook('a.xlsx', await buildCaBook([d]));
+    expect(plain.worksheets.map((x) => x.name).slice(-1)).toEqual(['11반']);
+    const { list, issues } = readStudents(sheetToRows(plain.getWorksheet('학생')!));
+    expect(issues).toEqual([]);
+    expect(list.filter((x) => x.id.slice(0, 3) === '311').map((x) => x.name)).toEqual(jobs.map((r) => r.name).sort((a, b) => a.localeCompare(b, 'ko')));
+    const text = plain.worksheets.map((x) => sheetToRows(x).map((r) => r.join('|')).join('\n')).join('\n');
+    expect(text).not.toMatch(/예외|순위|분리|평균/);
+    const full = await loadWorkbook('a.xlsx', await buildCaBook([d], { full: true }));
+    const parts = sheetToRows(full.getWorksheet('분리한 학생')!).slice(2);
+    expect(parts.filter((x) => /담당자가 예외로 고른/.test(x[4])).length).toBe(2);
+    const body = sheetToRows(full.getWorksheet('반별 성적')!).slice(2);
+    expect(body.filter((x) => x[0] === '직업반').map((x) => [x[1], Number(x[2])])).toEqual([['11반', jobs.length]]);
+    // 직업반 점수는 일반반 전체에 섞이지 않는다
+    expect(Number(body.filter((x) => x[0] === '일반반' && x[1] === '전체')[0][2])).toBe(sideOf(d, 'g').length);
   });
   it('담당자용에는 반별 성적과 분리한 학생이 더 있고, 새 학년도 바꾸기는 그 시트를 명단으로 읽지 않는다', async () => {
     const base = demoDraft();
