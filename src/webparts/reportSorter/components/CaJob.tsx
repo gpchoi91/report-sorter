@@ -17,7 +17,7 @@ const WHY: { [k in JobOddKind]: string } = {
   out: '지금 직업반에 없습니다.'
 };
 /** 명단에 점수 칸이 없는 것은 당연하므로 점수 얘기는 알리지 않는다 */
-const useful = (r: ICaRead): string[] => r.notes.filter((x) => !/점수/.test(x));
+const useful = (r: ICaRead): string[] => r.notes.filter((x) => !/점수|학번을 알 수 없는/.test(x));
 const plain = (x: string): string => (/^머리글 줄/.test(x) ? "머리글 줄(학번, 이름)을 찾지 못했습니다. 첫 줄에 '학번'과 '이름'을 적어 주세요." : x.replace('학번이나 점수가 없습니다', '학번이 없습니다').replace('학번도 점수도 없어', '학번이 없어'));
 
 /** 새 3학년 직업반: 명단 엑셀(학번, 이름)을 따로 올리면 그 학생만 따로 둔다(사용자 2026-12-28) */
@@ -67,7 +67,7 @@ export function CaJob(p: { draft: ICaDraft; change: CaChange; ask: CaAsk; /** �
   const clear = async (): Promise<void> => {
     const next = dropJob(draft);
     const gone = draft.list.length - next.list.length;
-    const pairs = brokenOff(draft, next).length > 0;
+    const pairs = JSON.stringify(draft.groups) !== JSON.stringify(next.groups);
     if (!(await p.ask(`직업반을 없앨까요?\n직업반 학생은 원래 있던 쪽으로 돌아갑니다.${gone ? ` 성적 엑셀에 없이 명단을 보고 넣은 ${gone}명은 ${pairs ? '분리나 같은 반 묶음에서도 ' : ''}빠집니다.` : ''}`, '없애기'))) return;
     change(dropJob);
     setRead(undefined);

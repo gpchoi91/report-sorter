@@ -2,7 +2,7 @@ import * as React from 'react';
 import css from './ClassAssign.module.scss';
 import tt from './TtMake.module.scss';
 import { ICaDraft, RANKS, RANK_NAME, Rank, byKey, shownName } from '../services/classAssign';
-import { ICaAiFill, ICaMasked, ICaWho, applyFill, fillPrompt, maskForAi, oddNow, readFill, sentText } from '../services/caAi';
+import { ICaAiFill, ICaMasked, ICaWho, applyFill, fillPrompt, hiddenAt, maskForAi, oddNow, peopleOf, readFill, sentText } from '../services/caAi';
 import { IAppConfig, IAppData } from '../services/config';
 import { Graph } from '../services/graph';
 import { CaAsk, CaChange } from './CaParts';
@@ -33,32 +33,42 @@ export function Who(p: { draft: ICaDraft; w: ICaWho; pick: { [n: number]: string
     </select>
   );
 }
-/** AI에 실제로 가는 글. 낱말을 눌러 더 지울 수 있고, 뺀 말을 되살릴 수는 없다(까닭이나 이름이 나가지 않게) */
+/** AI에 실제로 가는 글. 낱말을 눌러 더 지울 수 있다. 뺀 말은 되살릴 수 없고, 이름으로 보여 가려 둔 말만 눌러서 보낼 수 있다 */
 export function MaskView(p: { m: ICaMasked; busy?: boolean; off: { [at: string]: boolean }; set: (at: string, off: boolean) => void }): React.ReactElement {
+  const some = (f: (t: ICaMasked['lines'][0][0], at: string) => boolean): boolean => p.m.lines.some((l, i) => l.some((t, j) => f(t, `${i}-${j}`)));
+  const gone = some((t, at) => hiddenAt(t, p.off[at]));
+  const maybe = some((t, at) => t.kind === 'maybe' && hiddenAt(t, p.off[at]));
   return (
-    <div className={css.mask}>
-      {p.m.lines.map((l, i) => (
-        <div key={i}>
-          {l.map((t, j) => {
-            const at = `${i}-${j}`;
-            if (t.kind === 'gap') return <span key={at}>{t.t}</span>;
-            if (t.kind === 'cut')
+    <>
+      <div className={css.mask}>
+        {p.m.lines.map((l, i) => (
+          <div key={i}>
+            {l.map((t, j) => {
+              const at = `${i}-${j}`;
+              if (t.kind === 'gap') return <span key={at}>{t.t}</span>;
+              if (t.kind === 'cut')
+                return (
+                  <span key={at} className={css.cut} title="보내지 않는 말">
+                    {t.t}
+                  </span>
+                );
+              const off = hiddenAt(t, p.off[at]);
               return (
-                <span key={at} className={css.cut} title="보내지 않는 말">
-                  {t.t}
-                </span>
+                <button key={at} type="button" disabled={p.busy} aria-pressed={off} title={off ? (t.kind === 'maybe' ? '이름으로 보여 가렸습니다. 이름이 아니면 눌러서 보내기' : '다시 보내기') : '눌러서 지우기'} className={off ? `${css.cut} ${t.kind === 'maybe' ? css.maybe : ''}` : t.kind === 'stu' ? css.stu : ''} onClick={() => p.set(at, !off)}>
+                  {t.kind === 'stu' ? `학생${t.n}` : t.t}
+                </button>
               );
-            const off = !!p.off[at];
-            return (
-              <button key={at} type="button" disabled={p.busy} aria-pressed={off} title={off ? '다시 보내기' : '눌러서 지우기'} className={off ? css.cut : t.kind === 'stu' ? css.stu : ''} onClick={() => p.set(at, !off)}>
-                {t.kind === 'stu' ? `학생${t.n}` : t.t}
-              </button>
-            );
-          })}
-          {!l.length && ' '}
-        </div>
-      ))}
-    </div>
+            })}
+            {!l.length && ' '}
+          </div>
+        ))}
+      </div>
+      {gone && (
+        <p className={css.maskNote}>
+          <span className={css.cut}>줄 그은 말</span>은 AI에 보내지 않습니다.{maybe && ' 밑에 점선이 있는 말은 이름으로 보여 가린 것이니, 이름이 아니면 눌러서 보내세요.'}
+        </p>
+      )}
+    </>
   );
 }
 
@@ -69,7 +79,8 @@ interface IGot {
 /** 2. 분리와 같은 반을 AI로 채우기. 적은 글은 이 화면에만 있고 저장하지 않는다 */
 export function CaAiFill(p: ICaAiAll & { draft: ICaDraft; change: CaChange; wish: string; setWish: (t: string) => void; close: (text?: string) => void }): React.ReactElement {
   const { draft, ai, wish } = p;
-  const m = React.useMemo(() => maskForAi(wish, draft), [wish, draft]);
+  const people = peopleOf(p.data);
+  const m = React.useMemo(() => maskForAi(wish, draft, people), [wish, draft, people]);
   const [off, setOff] = React.useState<{ [at: string]: boolean }>({});
   const [got, setGot] = React.useState<IGot | undefined>();
   const [on, setOn] = React.useState<{ [id: string]: boolean }>({});
@@ -151,7 +162,7 @@ export function CaAiFill(p: ICaAiAll & { draft: ICaDraft; change: CaChange; wish
                   ✨ 확인했으니 보내기
                 </button>
                 <span className={tt.muted}>
-                  {wish.trim() && !some ? '글에서 넣어 둔 학생의 이름을 찾지 못했습니다. 이름을 성까지 적어 주세요.' : '이름은 번호로 바꾸고, 분리와 같은 반을 뜻하는 말만 보냅니다. 줄이 그어진 말은 보내지 않습니다.'}
+                  {wish.trim() && !some ? '글에서 넣어 둔 학생의 이름을 찾지 못했습니다. 이름을 성까지 적어 주세요.' : '이름은 번호로 바꾸고, 나머지 말은 적은 그대로 보냅니다. 남은 이름이 있거나 보내고 싶지 않은 말은 눌러서 지워 주세요.'}
                 </span>
               </div>
             )}
@@ -204,13 +215,16 @@ export function CaAiFill(p: ICaAiAll & { draft: ICaDraft; change: CaChange; wish
           <h3>AI에 보내는 것과 보내지 않는 것</h3>
           <div className={css.ok3}>
             <div>
-              <span className={tt.okTag}>보냄</span> 번호로 바꾼 학생, 분리인지 같은 반인지
+              <span className={tt.okTag}>보냄</span> 적은 말 그대로(까닭도 적었으면 함께), 학생은 번호로
             </div>
             <div>
               <span className={tt.okTag}>보냄</span> 결과를 물어볼 때만 반별 평균과 학생 수(상위·하위 20% 포함), 지킨 쌍의 수
             </div>
             <div>
-              <span className={tt.badTag}>안 보냄</span> 이름, 학번, 학생 점수, 까닭, 따로 챙길 학생 표시
+              <span className={tt.badTag}>안 보냄</span> 건강, 학교폭력, 가정 사정 같은 민감한 말
+            </div>
+            <div>
+              <span className={tt.badTag}>안 보냄</span> 학생과 선생님 이름, 학번, 전화번호, 점수, 따로 챙길 학생 표시
             </div>
           </div>
         </div>

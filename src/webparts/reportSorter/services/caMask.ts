@@ -1,0 +1,482 @@
+import { ICaDraft, ICaStudent } from './classAssign';
+import type { IAppData } from './config';
+
+/**
+ * 담당자가 적은 글에서 AI(코파일럿, 클로드)에 보내지 않을 것을 가린다.
+ * 사용자 2026-12-28 "그냥 일반적인 말 다 가도록 해줘": 평소 말은 모두 보내고 아래 것만 가린다.
+ * - 이 배정의 학생 이름과 학번은 번호(학생1, 학생2 …)로 바꾼다.
+ * - 앱에 있는 다른 학년 학생과 선생님 이름, 학번·수험 번호·전화번호 같은 긴 숫자, 점수와 등급은 뺀다.
+ * - 병이나 건강, 학교폭력, 가정 사정처럼 민감한 말은 뺀다(SENSITIVE).
+ * - 명단에 없지만 이름으로 보이는 말은 가려 두고, 이름이 아니면 담당자가 눌러서 보낸다.
+ * 뺀 자리에는 (뺌)이라고만 적어, AI가 짐작해 채우지 않게 한다.
+ */
+export interface ICaToken {
+  /** 화면에 보일 글(원래 글) */
+  t: string;
+  /** stu = 학생 번호로 바뀜, ok = 그대로 보냄, cut = 빼고 보냄, maybe = 이름으로 보여 가려 둠(담당자가 눌러서 보낼 수 있음), gap = 빈칸과 문장 부호 */
+  kind: 'stu' | 'ok' | 'cut' | 'maybe' | 'gap';
+  /** 학생 번호 */
+  n?: number;
+  /** 사람 이름이라 뺐음(민감한 말이나 숫자가 아님) */
+  name?: boolean;
+}
+export interface ICaWho {
+  n: number;
+  /** 이 번호가 뜻하는 학생(이름이 같으면 여럿) */
+  ks: string[];
+  /** 성 없이 적었거나 같은 이름이 여럿이라 확인이 필요함 */
+  unsure?: boolean;
+}
+export interface ICaMasked {
+  lines: ICaToken[][];
+  who: ICaWho[];
+  /** 이름으로 보이는 말이나 셋 넘는 학생의 민감한 까닭을 뺀 문장에 나온 학생: 분리인지 같은 반인지 담당자가 꼭 봐야 한다 */
+  odd: { [n: number]: boolean };
+}
+/** 담당자가 누른 것('줄-차례'). true = 더 지움, false = 이름으로 보여 가린 말을 보냄 */
+export type CaOff = { [at: string]: boolean };
+/** 보내지 않는 말인지 */
+export const hiddenAt = (t: ICaToken, off: boolean | undefined): boolean => t.kind === 'cut' || (t.kind === 'maybe' ? off !== false : t.kind !== 'gap' && !!off);
+
+/** 뺀 말이 있던 자리 */
+const GONE = '(뺌)';
+const W = (s: string): string[] => s.split(/\s+/).filter((x) => !!x);
+const setOf = (l: string[]): { [w: string]: boolean } => {
+  const m: { [w: string]: boolean } = Object.create(null);
+  l.forEach((w) => (m[w] = true));
+  return m;
+};
+/** 부탁할 때 흔히 쓰는 말. 성을 뺀 이름이 이 말과 같으면(예: '모두') 이름인지 알 수 없어 가려 두고 담당자가 고르게 한다 */
+const COMMON = setOf(
+  W(`
+학생 학생은 학생이 학생을 학생입니다 학생이에요 학생과 학생이랑 학생들 학생들은 학생들이 학생들을 친구 친구는 친구랑 친구와 친구들 친구들은 둘 둘은 둘이 둘을 둘도 셋 셋은 셋이 셋을 넷 넷은 넷이 넷을 다섯 두 세 네 명 서로 서로는 모두 전부 각각 각자 이들은 다 같은 다른 다르게 한 반 반은 반이
+반을 반에 반에서 반으로 반도 반만 반이면 반이어야 반이었으면 반끼리 학급 학급에 학급으로 한반 한반에 한반으로 옆반 일반반 과중반 일반반은 과중반은 직업반 직업반은 직업반이 직업반을 직업반에 직업반으로 순위 순위로 순위는 꼭 절대 절대로 반드시 무조건 되도록 되도록이면 가능하면 가능한 가급적 웬만하면 좀
+제발 그리고 또 또는 및 대신 말고 아닌 빼고 안 못 더 수 있으면 있게 있도록 있어야 있어도 없게 없도록 떼 떼고 떼는 떼면 떼어 떼어서 떼서 떼기 떼야 떼어야 떼줘 떼어줘 떼주세요 떼어주세요 떼놓고 떼어놓고 떼놓아 떼어놓아 떼어놔 떼놔 떼놓기 떼어놓기 떼놓으면 떼어놓으면 떼어놔야 뗍니다 뗄 떼어놓아야
+떼어놔줘 떼어놔주세요 떼어놓아주세요 떼어주시면 떼주시면 떼어주면 떼어주셨으면 떨어져 떨어져야 떨어지게 떨어지면 떨어지도록 떨어진 떨어뜨려 떨어뜨려서 떨어트려 떨어트려서 떨어뜨리고 떨어뜨리면 떨어트리면 떨어뜨려야 떨어뜨리기 떨어뜨려주세요 떨어트려주세요 떨어뜨려줘 분리 분리하고 분리해 분리해야 분리하면
+분리해서 분리되게 분리되도록 분리시켜 분리시켜야 분리시키고 분리시키면 분리해줘 분리해주세요 분리시켜주세요 분리를 분리하기 분리할 분리하는 분리한 분리했으면 분리하도록 분리하게 분리하세요 분리하여 분리합니다 분리해요 분리해주시면 분리해주면 분리해주셨으면 분리해줬으면 분리해주시기 분리해놓고 분리해두면 분리해놔
+분리해둬 분리시켜줘 분리시켜서 분리시키기 분리시킬 분리시켰으면 분리시켜주시면 분리시켜주셨으면 분리되면 분리되어야 분리돼야 분리됐으면 분리되었으면 분리되고 분리된 분리로 분리가 분리는 분리도 분리요 분리하지 분리하지말고 분리하지마 분리하지마세요 분리되지 분반 분반해 분반하면 갈라 갈라서 갈라놓고 갈라놓아
+갈라주세요 갈라줘 나눠 나눠서 나누고 나누면 나누어 나눠야 나눠주세요 나눠줘 붙어 붙여 붙여서 붙이고 붙이면 붙이기 붙여야 붙여주세요 붙여줘 붙여주시면 붙여두면 붙여놓으면 함께 같이 함께하게 함께하면 두고 두면 두지 두기 두어 두어야 둬 둬야 둬줘 두세요 두지마 두지마세요 두어주세요 놓고 놓아 놓아야
+놓으면 놓지 놔 놔야 놔줘 놔주세요 놓아주세요 놓아줘 넣고 넣어 넣어서 넣으면 넣지 넣어야 넣어주세요 넣어줘 넣어주시면 넣지마세요 넣기 있어선 있으면안 있지 있지않게 묶어 묶어서 묶고 묶으면 묶어주세요 묶어줘 옮겨 옮겨서 옮기고 옮기면 옮기기 옮겨야 옮겨주세요 옮겨줘 바꿔 바꿔서 바꾸고 바꾸면 바꾸기
+바꿔주세요 바꿔줘 바꾸어 맞바꿔 맞바꿔주세요 배정 배정해 배정하고 배정하면 배정해주세요 배정해줘 배치 배치해 배치하고 배치하면 배치해주세요 배치해줘 보내 보내주세요 보내줘 가게 가야 하고 하면 하지 하게 하기 하는 하도록 해 해서 해야 해요 해줘 해주세요 해주시면 해주면 합니다 했으면 하지말고 하지마
+하지마세요 할 되면 되게 되고 되지 되어야 돼 돼야 돼요 됩니다 되는 되는데 안되고 안되게 안되면 안돼 안돼요 안됩니다 않게 않도록 않으면 않아야 않았으면 말아 말아야 말아주세요 말아줘 마세요 주세요 주시면 주면 줘 줘요 주시기 주십시오 주셨으면 줬으면 좋겠습니다 좋겠어요 좋겠어 좋겠다 좋겠네요 좋아요
+좋습니다 좋을 것 거 게 같아요 같습니다 같아 싶어요 싶습니다 바랍니다 바라요 부탁 부탁해요 부탁드려요 부탁드립니다 부탁합니다 부탁해 원해요 원합니다 예요 이에요 입니다 요 외 금지 금지해 금지해주세요 금지로 불가 불가능 안됨 안됨요 됨 제외 제외해 제외하고 제외해주세요 피해 피해서 피하고 피하게 피하기
+피하면 피하도록 피해야 피해주세요 피해줘 따로 따로따로 따로요 떨어지지 떼지 떼지말고 떼지마세요 붙이지 붙이지말고 붙지 섞이지 만나지 아니면 아니라 아니고 아니게 아니어도 아니어야 아니도록 아닌데 않아도 않고 안되도록 안되니 하니까 되니까 안되니까 같은반 같은반이 같은반에 같은반은 같은반으로 같은반이면
+같은반이어야 다른반 다른반이 다른반에 다른반으로 다른반이면 다른반이어야 합반 X x 될 안될 안될것 안될거 안될꺼 안될듯 될까 될까요 될지 될듯 될듯해 될것 될거 듯 듯해 듯해요 듯합니다 듯싶어 듯싶어요 것같아 것같아요 것같습니다 것같은데 거같아 거같아요 거같습니다 거같은데 꺼같아 같애 같애요 같은데
+같은데요 같네 같네요 같다 같음 꺼 걸 되겠어 되겠어요 되겠습니다 되겠는데 되겠는데요 되겠네 되겠네요 되겠다 되겠지 안되겠어 안되겠어요 안되겠습니다 안되겠는데 안되겠네 안되겠네요 안되겠다 안된다 안되는 안되지 안되는데 된다 됐으면 되었으면 되나 되나요 되네요 낫겠어 낫겠어요 낫겠습니다 낫겠다 낫겠네
+낫겠네요 낫지 좋을것 좋을거 좋을듯 좋을듯해 좋을듯해요 좋을까 좋을까요 좋겠는데 좋겠는데요 좋겠네 좋겠습니다만 않을 않는 않는게 않겠어 않겠습니다 말자 말았으면 빼 빼줘 빼줘요 빼주세요 빼주시면 빼주십시오 빼줬으면 빼줄래 빼줄래요 빼야 빼면 빼기 빼는 빼는게 빼자 빼도 빼라 뺐으면 뺄 빼고싶어 빼고싶어요
+옮겼으면 옮길 옮기는 옮기는게 옮겨라 옮겨도 옮겨줄래 옮겨줄래요 옮기자 옮겨줬으면 옮겨주시면 바꿀 바꿨으면 바꾸는 바꾸는게 바꿔야 바꿔도 바꾸자 바꿔줄래 바꿔줄래요 바꿔줬으면 바꿔주시면 맞바꾸기 맞바꾸고 맞바꾸면 맞바꿔줘 맞바꿔줘요 교체 교체해 교체해줘 교체해주세요 교환 교환해 교환해줘 교환해주세요 이동
+이동해 이동해줘 이동해주세요 이동하고 이동하면 이동시켜 이동시켜줘 이동시켜주세요 이동했으면 보내고 보내면 보냈으면 보내야 보낼 보내자 보내기 보내는 보내는게 보내줬으면 보내주시면 보내줄래 넣는 넣는게 넣을 넣었으면 넣자 넣어줬으면 넣어줄래 뒀으면 두었으면 두는 두는게 두자 둘까 놓는 놓는게 놔둬 놔두고
+놔두면 놔두지 있는 있는게 있을 있기 있지말고 있었으면 있으면안돼 있으면안돼요 있으면안됨 없는 없으면 없었으면 갔으면 가면 가지 가도록 갈 가는게 가능 가능할까 가능할까요 가능한지 가능해 가능해요 가능한가요 해줄래 해줄래요 해줄 해주라 해줘라 해줬으면 해주셨으면 해주고 해주실 해도 하자 하는게 하는것 할까
+할까요 할게요 싶은데 싶네요 싶다 싶은데요 혹시 그냥 일단 우선 먼저 이왕이면 바로 아예 조금 정말 진짜 아무 아무반 아무반이나 아무데나 아무데도 어디든 어느 어떤 반이든 상관없이 필요 필요해 필요해요 필요합니다 필요가 다른데 다른데로 다른곳 다른곳으로 딴 딴반 딴반으로 데 데로 곳 곳에 곳으로 쪽 쪽으로
+원래 원래대로 그대로 얘는 걔는 얘를 걔를 얘랑 걔랑 두명 두명을 자리 자리를 바꿔치기
+`)
+);
+/** 이름으로도 쓰지만 보통은 이름이 아닌 말. 이름처럼 쓴 자리(학생 옆, '지원이랑')가 아니면 그대로 보낸다 */
+const PLAIN = setOf(
+  W(`
+지원 정도 우주 사랑 보람 소원 정의 이유 하나 상호 인성 태양 성원 지운 채운 정한 진성 상원 재원 지상 지형 무진 서원 경호 태우는 지우는 재우는 어려운 두려운 고마운 사나운 다운 진주 수정 성실 온유 은총 이해 우리 사이 미리 아이 이상 이하 이후 이전 이번 다시 진짜 정리 기준 정원 인원 성적 시도 이동 자리 가지 유지 보호 도움 고민 우선 지금 이제 현재 주로 서로 전부 전체 일부 조금 자주 여기 저기 거기 어디 언제 이름 아래 가운데 중간 다음 처음 마음 기분 노력 관심 관계 이야기 말씀 의견 생각 부모 아버지 어머니 친구 형제 선배 후배 담임 교사 학생 학교 학년 학기 수업 시간 교실 동아리 자습 체육 음악 미술 과학 수학 영어 국어 사회 역사 물리 화학 생명 지구 기초 심화 선택 과목 내신 수능 모의 진로 진학 대학 상황 문제 경우 이런 그런 저런 어떤 무슨 모든 여러 다른 같은 가장 제일 아주 매우 너무 정말 거의 항상 계속 자꾸 가끔 아직 이미 벌써 먼저 나중 최근 작년 올해 내년 오늘 어제 내일 아침 점심 저녁 하지 하면 해도 하자 보다 나도 저도 가도 이라 이어 이유 유난 조용 활발 성격 태도 분위기 성향 정신 집중 방해 소음 장난 대화 말투 도우 조심 주의 신경 배려 안정 안전 사고 위해 위한 대해 대한 통해 가능 불가 필요 중요 원래 새로 바로 아예 혹시 만약 차라리 오히려 특히 역시 물론 사실 거의 약간 한번 두번 하루 주일 이주 한주 한명 한반 전원 전학 전입 전출 복학 휴학 자퇴 남자 여자 남학생 여학생 반장 부장 회장 임원 주번 당번 조장 모둠 조원 짝꿍 옆자리 앞자리 뒷자리 창가 복도 화장실 매점 급식 기숙사 통학 버스 지하철 거리 동네 아파트 중학교 초등학교 고등학교 출신 인문 자연 예체능 이과 문과 과중 일반 직업 특성 신청 안내 확인 결과 배정 배치 편성 구성 조정 조절 비율 균형 차이 평균 최고 최저 상위 하위 중위 우수 부진 미달 향상 하락 유의 인정 인사 감사 부탁 요청 요구 희망 원하 원해 선호 기피 회피 주기 주고 보내 보고 두고 놓고 서로서로
+`)
+);
+/** 흔한 이름(성을 뺀 것). 이 뒤나 앞에 성과 토씨가 붙은 말은 명단에 없어도 이름으로 본다 */
+const GIVEN = setOf(
+  W(`
+민준 서준 도윤 예준 시우 하준 지호 주원 지후 준우 준서 건우 도현 현우 지훈 우진 선우 서진 유준 연우 은우 시윤 승우 민재 현준 윤우 승현 준혁 지환 승민 시후 민성 진우 지우 유찬 수호 이준 정우 민규 준영 승준 은찬 윤호 지안 민우 예성 지원 동현 재윤 한결 시현 태윤 지한 윤재 성민 민찬 규민 재민 태민 현수 재원 성현 지성 태현 민석 준수 재현 우빈 도훈 동하 성준 승윤 민호 승호 성우 지율 태양 도경 찬영 경민 상민 상현 재영 재훈 재호 재혁 재성 동훈 동욱 동건 동민 동윤 동규 영훈 영민 영호 영재 영준 정훈 정민 정현 정호 정환 정빈 종현 종민 종혁 진호 진혁 진서 진영 진수 진성 창민 창현 창훈 태훈 태호 태영 태우 태준 태경 태원 태수 형준 형우 형진 현민 현성 현석 현빈 현진 현호 현서 현규 혁준 호준 호진 홍준 효준 효민 효재 휘성 희준 희찬 희성 광민 광호 규현 규빈 규성 기현 기범 기훈 기태 경수 경훈 경호 강민 강현 강준 건호 건희 건영 관우 근우 근호 길동 나훈 남준 남규 다빈 다훈 대현 대호 대성 도연 도영 도원 도균 도은 두현 라온 명진 명호 무진 문수 문성 미르 민국 민기 민서 민수 민영 민욱 민철 민혁 민형 범준 범수 병준 병호 병훈 보현 봉준 상우 상욱 상원 상윤 상준 상진 상호 상훈 서원 서호 서우 서윤 석현 석준 석진 선호 선빈 성빈 성원 성윤 성재 성진 성철 성호 성훈 성환 세준 세훈 세현 세민 세진 소울 송현 수민 수빈 수현 수혁 수환 순호 승기 승빈 승원 승재 승주 승찬 승철 승훈 승환 시온 시원 시환 시영 신우 신영 연준 연호 영진 영수 영우 영찬 영환 예찬 예훈 예빈 완우 용준 용현 용호 용진 용훈 우석 우성 우재 우찬 우혁 우현 원준 원빈 원재 원호 유빈 유민 유성 유진 유현 윤성 윤서 윤찬 윤수 은성 은호 은재 은혁 인호 인우 인서 인성 인준 일우 재빈 재석 재승 재용 재욱 재우 재준 재진 재하 재형 재환 정욱 정윤 정재 정준 정한 정혁 제민 제현 종원 종우 종훈 주안 주영 주완 주찬 주혁 주현 주형 주호 주환 준모 준민 준상 준성 준식 준용 준원 준태 준하 준현 준형 준호 준환 준희 지민 지범 지빈 지상 지석 지섭 지수 지승 지완 지용 지욱 지운 지윤 지은 지혁 지현 지형 지홍 진규 진욱 진환 찬민 찬우 찬혁 찬호 찬희 창우 창준 채민 채운 채원 철민 철수 철우 충현 태성 태균 태빈 태규 태건 태림 태인 하람 하민 하빈 하진 하윤 하율 하늘 한빈 한별 한솔 한준 한울 해성 해준 해찬 형민 형석 형욱 형주 형찬 혜성 호영 호연 화평 환희 훈민 희수 희민 희원 희재
+서연 서윤 지아 하은 민지 수아 채원 지유 다은 은서 예은 수빈 소율 예린 하린 소윤 예원 지은 유나 가은 윤아 수연 나은 서영 서현 유진 채은 다인 예서 수진 지영 은지 은영 미경 미영 영희 현정 현주 현아 혜진 혜원 혜린 보라 보미 하니 나연 나현 다연 다현 세은 세아 아린 아영 유림 은비 은채 은혜 정은 정아 정연 주희 지혜 진아 진희 태희 하영 효진 희진 솔길
+`)
+);
+/** 이름에 흔히 쓰는 글자. 성 뒤에 이 글자 둘이 오면(홍길동) 흔한 이름이 아니어도 이름으로 본다 */
+const NAMING = setOf(Array.from('강건경규근기나남다도동라람래려령로리린마명모미민바범별병보빈빛산상새서석선설섬성세소솔송수슬승시신아안애양언여연영예오온완용우욱운웅원월유윤율은을이인일자재정제조종주준중지진찬창채천철초춘태하한해향현형혜호홍화환효훈휘희길덕만식열택환광구국권균학혁협필탁균란룡숙순옥옹'));
+/** 그중 토씨나 말끝으로도 쓰는 글자('기본은', '정해서')라 이름 끝 글자로만 보지 않는다 */
+const ENDING = setOf(Array.from('은이인로도만해서라지자나기고시한여려면아의을식성하예'));
+/** 이름처럼 생긴 세 글자 낱말 */
+const WORD3 = setOf(
+  W(`
+차라리 한동안 가려진 갈라진 기다린 사라진 부서진 모자란 정해진 전해진 변해진 강해진 심해진 진지한 가로수 가로채 가솔린 가오리 감마선 경호원 고용주 공로상 공산주 구미호 구설수 구세주 국정원 국제선 기나길 기다리 기하학 노하우 도화선 동서양 동영상 모성애 모양새 목도리 목소리 민주주 방조제 변호인 복강경 부동산 빈자리 사다리 사이다 사형수 상승세 상한선 선보일 소유주 시원시 안보리 안식일 여신상 오소리 온종일 우월주 원자재 유람선 유산균 유산소 유인원 유조선 유태인
+이나마 이슬람 이재민 인도주 장신구 전국구 제국주 조선소 조종석 좌우명 지나오 지나온 하소연 하수구 한국학 승조원 기다려 고구마 지하철 연구원 연구소 연구진 남자애 여자애 옥수수 방송국 공화국 경제학 심리학 선진국 도우미 원주민 우수상 장려상 연수원 모바일 예산안 고시원 주유소 우주선 손수건 진미채 은하수 양로원 전기세 추기경 모조리 고아원 문학상 도다리 우수수 예정일 현미경 유일신 신인상 오솔길 최강국 경영학 유리창 지도원 정수리 문화재 문화원 문화제 지리학 성리학 경영진 인원수 국제중 정보국 정보원 여학생 원로원 이상향 변화구 손재주 여성상 은연중 천리마 지하수 전화국 전화선 조리원 정보학 구성원 지지리 유명세 지휘소 모서리 천동설 지동설 지구상 전전긍 이중주 인구수 인구학 임원진 임상학 손아래 위아래 미리미
+주연상 조연상 지도안 연월일 기지국 배수구 봉우리 봉오리 유리병 진동수 양다리 백일홍 노을빛 최종일 최종안 조정안 기준안 기준선 전자동 반자동 도시민 구성안 제조일 제철소 조리실 한세상 한평생 지리산 한라산 남산길 전교조 연예인 원산지 주인공 공부방 조용조 하나하 이리저 여기저 한우리 새소리 성소수 국영수 전용선 지정석 우선주 신경원 정중동 안정세 이제야 정신병 조현병 성인병 임원수 인원제 정원수 정원제 오로지 구만리 조조영
+`)
+);
+/** 뒤에 토씨나 '하다'가 붙으면 이름처럼 보이는 두 글자 낱말('가정은', '이동하는') */
+const WORD2 = setOf(
+  W(`
+가정 감정 고정 공정 구정 국정 규정 기정 단정 도정 동정 부정 사정 상정 선정 설정 성정 시정 심정 엄정 여정 예정 왕정 우정 원정 정정 제정 지정 진정 천정 추정 표정 한정 함정 가동 감동 공동 구동 기동 노동 목재 박동 반동 방재 변동 부동 부재 서재 석재 소동 소재 시동 연동 연재 우동 유동 이동 인재 전동 제동 제재 주동 주재 진동 천재 태동 표준 정보 홍보 양보 국보 전보 제보 유보 예보 형제 자제 남자
+`)
+);
+/** 병이나 건강, 학교폭력, 가정 사정처럼 밖으로 나가면 안 되는 말(낱말에 들어 있으면 그 낱말을 뺀다) */
+const SENSITIVE = new RegExp(
+  W(`
+우울 불안장애 공황 조현 자폐 장애 발달지연 adhd 틱증상 정신과 정신병 정신질 정신적 심리 상담실 상담교사 심리상담 위클래스 위센터 치료 진단 투약 복용 입원 퇴원 수술 병원 질환 질병 지병 투병 난치병 희귀 당뇨 천식 뇌전증 간질 알레르기 알러지 아토피 백혈 심장 강박 거식 폭식 불면증 난독 난청 청각 휠체어 건강 아프 아파(?!트) 아픈 아팠 자살 특수교육 특수학급 특수반 도움반 통합학급
+폭력 폭행 학폭 피해자 피해학생 괴롭 왕따 따돌 은따 성추행 성폭 성희롱 성범죄 협박 갈취 때리 때려 때렸 때린 스토킹 경찰 고소장 소송 재판 징계 선도위 퇴학 강전 소년원 보호관찰 범죄 도벽 훔치 훔쳤 훔친 도박 마약 흡연 담배
+이혼 재혼 한부모 조손 편모 다문화 탈북 새터민 난민 국적 입양 보육원 보호시설 기초생활 기초수급 수급 차상위 저소득 가난 형편 파산 실직 사망 돌아가셔 돌아가신 돌아가셨 장례 학대(?!회|학|로|표|비|상) 방임 가정사 가정환경 가정형편 가정불화 종교 교회 성당 임신 동성애 성전환 성소수
+`).join('|'),
+  'i'
+);
+/** 앞뒤 말과 붙여 보아야 하는 민감한 말 */
+const SENSITIVE_WORD = /^(?:약을|약도|약은|암이|암으로|특수|발달|가정(?:이|에|의|인|에서|이라|이라서)|자퇴|증상.*|(?:가해|자해|음주|고소|절도|편부|별거(?!나|든|아|없|는|야|라)).*|(?!물병|꽃병|유리병|보병|사병|기병|상병|젖병).+병(?:이|을|은|도|으로|이라|이라서)?)$/;
+const DIGIT = /\d/;
+const HANGUL = /[가-힣]/;
+/** 그대로 보내는 숫자: 두 자리까지의 반, 명, 순위 같은 것과 학년도 */
+const NUMBER = /^(?:\d{1,2}(?!\d)(?![.,:]\d)(?!점|등(?!분)|등급|급)|20\d\d(?=학년도|년))/;
+/** 학생 이름 바로 뒤에 붙는 말 */
+const PART = /^(?:학생|군|님|씨)?(?:이)?(?:들)?(?:이랑|랑|하고|과|와|은|는|이|가|을|를|도|의|에게|한테|만|끼리|이는|이가|이를|이도|이와|이하고|네|에게서|한테서|부터|까지|밖에|보다|처럼|같은|같이|같아서|말고|빼고|대신|때문에|때문|이나|이든|든|이라|라|이라서|라서|이면|이고|고|인데|이며|야|이야|요|이요|입니다|임|이에요|예요)?(?:는|도|만|은)?$/;
+/** 성을 뺀 이름 뒤에 붙는 말(보통 낱말과 헷갈리지 않게 좁게 본다) */
+const SHORT = /^(?:학생|군|님)?(?:이)?(?:들)?(?:이랑|랑|하고|과|와|은|는|이|가|을|를|도|의|에게|한테|만|끼리|이는|이가|이를|이도|이와|이하고|네|말고|빼고|때문에|보다|처럼|대신)?(?:는|도|만|은)?$/;
+const ID = /(?<!\d)[1-3]\d{4}(?!\d)/g;
+const esc = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const bare = (n: string): string => n.normalize('NFC').replace(/\s/g, '');
+
+interface IHit {
+  a: number;
+  b: number;
+  ks: string[];
+  unsure?: boolean;
+}
+interface INames {
+  full: { [n: string]: string[] };
+  given: { [n: string]: string[] };
+  fullRe: [string, RegExp][];
+  givenRe: [string, RegExp][];
+}
+interface IIndex extends INames {
+  byId: { [id: string]: string[] };
+}
+const SURNAME = /(?:^|[^가-힣\d])(?:[김이박최정강조윤장임한오서신권황안송류유홍전고문양손배백허남심노하곽성차주우구민진지엄채원천방공현함변염여추도소석선설마길연위표명기반왕금옥육인맹제모탁국어은편용예경봉사부가복태목형피두감음빈동온호범좌팽승간상시갈단견당]|남궁|황보|제갈|사공|선우|서문|독고)\s{1,2}$/;
+const SURNAMES = '김이박최정강조윤장임한오서신권황안송류유홍전고문양손배백허남심노하곽성차주우구민진지엄채원천방공현함변염여추도소석선설마길연위표명기반왕금옥육인맹제모탁국어은편용예경봉사부가복태목형피두감음빈동온호범좌팽승간상시갈단견당';
+/** 이름 글자 사이에 넣은 빈칸이나 점, 줄표 */
+const SEP = '[\\s.·_-]{0,2}';
+function namesOf(l: { name: string; k: string }[]): INames {
+  const full: INames['full'] = Object.create(null);
+  const given: INames['given'] = Object.create(null);
+  l.forEach((s) => {
+    const n = bare(s.name);
+    if (n.length > 1) full[n] = (full[n] || []).concat(s.k);
+    // 두 글자 넘는 한글 이름에서 성을 뺀 것(이름만 부르는 경우)
+    if (/^[가-힣]{3,4}$/.test(n)) {
+      const g = n.slice(n.length === 4 ? 2 : 1);
+      given[g] = (given[g] || []).concat(s.k);
+    }
+  });
+  const list = (x: string[], spaced: boolean): [string, RegExp][] =>
+    x.sort((a, b) => b.length - a.length).map((n) => [n, new RegExp(spaced && n.length > 2 && /^[가-힣A-Za-z]+$/.test(n) ? Array.from(n).map(esc).join(SEP) : esc(n), 'g')]);
+  return { full, given, fullRe: list(Object.keys(full), true), givenRe: list(Object.keys(given).filter((n) => !COMMON[n] && !full[n]), false) };
+}
+/** 학생 명단에서 한 번만 만든다(글자를 적을 때마다 다시 만들지 않게) */
+const indexes = new WeakMap<ICaStudent[], IIndex>();
+function indexOf(d: ICaDraft): IIndex {
+  const was = indexes.get(d.list);
+  if (was) return was;
+  const byId: IIndex['byId'] = Object.create(null);
+  d.list.forEach((s) => s.id && (byId[s.id] = (byId[s.id] || []).concat(s.k)));
+  const out: IIndex = { byId, ...namesOf(d.list) };
+  indexes.set(d.list, out);
+  return out;
+}
+/** 이 배정 밖의 사람(다른 학년 학생, 선생님) 이름 */
+const others = new WeakMap<string[], INames>();
+function othersOf(l: string[]): INames {
+  const was = others.get(l);
+  if (was) return was;
+  const out = namesOf(l.map((name) => ({ name, k: '' })));
+  others.set(l, out);
+  return out;
+}
+const LETTER = /[가-힣A-Za-z]/;
+/** 이름이 나온 자리를 찾는다. short = 성을 뺀 이름 */
+function scan(text: string, names: [string, RegExp][], of: { [n: string]: string[] }, short: boolean, hits: IHit[]): void {
+  const flat = text.replace(/[\s.·_-]/g, '');
+  const free = (a: number, b: number): boolean => !hits.some((h) => a < h.b && b > h.a);
+  names.forEach(([n, re]) => {
+    if (flat.indexOf(n) < 0 && text.indexOf(n) < 0) return;
+    re.lastIndex = 0;
+    let q: RegExpExecArray | null;
+    while ((q = re.exec(text))) {
+      const a = q.index;
+      const b = a + q[0].length;
+      const head = text.slice(0, a);
+      const part = (/^[가-힣A-Za-z]*/.exec(text.slice(b)) || [''])[0];
+      if (LETTER.test(text.charAt(a - 1)) && !(!short && /(?:\d\s*반|학생|\d\s*번)$/.test(head))) continue;
+      // '박 하늘'처럼 성을 띄어 쓴 다른 학생이면 넘긴다
+      if (short && SURNAME.test(head)) continue;
+      // 이름 뒤에 다른 글자가 이어지면(김민수 → 김민수정) 다른 사람일 수 있어 넘긴다(그 낱말은 뒤에서 통째로 가린다)
+      if (!(short ? SHORT : PART).test(part) || !free(a, b)) continue;
+      // 두 글자 이름에 한 글자가 붙으면(김도은) 세 글자 이름일 수도 있다
+      const unsure = short || of[n].length > 1 || (n.length === 2 && part.length === 1);
+      hits.push({ a, b, ks: of[n], ...(unsure ? { unsure: true } : {}) });
+    }
+  });
+}
+function findStudents(text: string, x: IIndex): IHit[] {
+  if (!text.trim()) return [];
+  const hits: IHit[] = [];
+  let m: RegExpExecArray | null;
+  ID.lastIndex = 0;
+  while ((m = ID.exec(text))) if (x.byId[m[0]]) hits.push({ a: m.index, b: m.index + 5, ks: x.byId[m[0]] });
+  scan(text, x.fullRe, x.full, false, hits);
+  scan(text, x.givenRe, x.given, true, hits);
+  hits.sort((p, q) => p.a - q.a);
+  // '10102 류솔길', '류솔길(10102)'은 한 학생
+  const out: IHit[] = [];
+  hits.forEach((h) => {
+    const p = out[out.length - 1];
+    const gap = p ? text.slice(p.b, h.a) : '';
+    const both = p ? p.ks.filter((k) => h.ks.indexOf(k) >= 0) : [];
+    if (p && /^[\s(,/]{0,2}$/.test(gap) && both.length && gap.indexOf('\n') < 0) {
+      p.b = /^\s*\(/.test(gap) && text.charAt(h.b) === ')' ? h.b + 1 : h.b;
+      p.ks = both;
+      if (both.length === 1) delete p.unsure;
+    } else out.push({ ...h });
+  });
+  return out;
+}
+
+const GAP = '\\s.,!?~:;()[\\]{}·/&+\\-↔→\'"‘’“”…';
+const TOKENS = new RegExp(`\\d+(?:[.,:]\\d+)*[^${GAP}]*|[${GAP}]+|[^${GAP}]+`, 'g');
+const IS_GAP = new RegExp(`^[${GAP}]+$`);
+const MAIL = /[^\s]+@[^\s]+|https?:\/\/\S+|www\.\S+/g;
+/** 전화번호, 1-2-13 같은 학년·반·번호 */
+const DASHED = /(?<!\d)\d{1,4}\s*[-.]\s*\d{1,4}\s*[-.]\s*\d{1,4}(?!\d)|(?<!\d)\d{2,4}\s*-\s*\d{3,4}(?!\d)/g;
+
+/** 앱의 학생 정보에 있는 사람들(모든 학년 학생, 담임, 수업 선생님)의 이름. 이 배정의 학생은 따로 번호로 바꾸므로 겹쳐도 된다 */
+const known = new WeakMap<IAppData, string[]>();
+export function peopleOf(data: IAppData): string[] {
+  const was = known.get(data);
+  if (was) return was;
+  const m: { [n: string]: boolean } = Object.create(null);
+  const add = (x?: string): void =>
+    (x || '').split(/[,·/]/).forEach((y) => {
+      const n = bare(y.replace(/\(.*?\)/g, '')).replace(/^([가-힣]{2,})[A-Za-z\d]+$/, '$1');
+      if (n.length > 1 && LETTER.test(n)) m[n] = true;
+    });
+  (data.students || []).forEach((s) => add(s.name));
+  (data.homerooms || []).forEach((h) => add(h.teacherName));
+  const t = data.timetable;
+  if (t) {
+    (t.courses || []).forEach((c) => add(c.teacher));
+    (t.students || []).forEach((s) => (add(s.name), add(s.formalName)));
+  }
+  const out = Object.keys(m);
+  known.set(data, out);
+  return out;
+}
+
+/** 담당자가 적은 글을 AI에 보낼 수 있는 글로 바꾼다. people = 이 배정 밖의 사람 이름(다른 학년 학생, 선생님) */
+export function maskForAi(input: string, d: ICaDraft, people: string[] = []): ICaMasked {
+  const who: ICaWho[] = [];
+  const mine = indexOf(d);
+  const rest = othersOf(people);
+  const numberOf = (h: IHit): number => {
+    const key = h.ks.slice().sort().join();
+    const old = who.filter((w) => w.ks.slice().sort().join() === key)[0];
+    if (old) {
+      if (h.unsure) old.unsure = true;
+      return old.n;
+    }
+    who.push({ n: who.length + 1, ks: h.ks, ...(h.unsure ? { unsure: true } : {}) });
+    return who.length;
+  };
+  const longNames = Object.keys(mine.full).concat(Object.keys(rest.full)).filter((n) => n.length > 2);
+  const lines = input
+    .normalize('NFC')
+    .replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
+    .replace(/[\u200b-\u200d\u2060\ufeff]/g, '')
+    .replace(/\r/g, '')
+    .split('\n')
+    .map((line) => {
+      // 줄 앞의 목록 번호는 뺀다('1. 가, 나 분리')
+      const text = line.replace(/^\s*(?:\(?\d{1,2}[.)](?!\d)|[①-⑳•▶○●■□*-])\s*/, '');
+      const hits = findStudents(text, mine);
+      const taken = hits.slice();
+      const add = (a: number, b: number): void => {
+        if (!taken.some((h) => a < h.b && b > h.a)) taken.push({ a, b, ks: [] });
+      };
+      [MAIL, DASHED].forEach((re) => {
+        re.lastIndex = 0;
+        let q: RegExpExecArray | null;
+        while ((q = re.exec(text))) add(q.index, q.index + q[0].length);
+      });
+      const plain = taken.length;
+      scan(text, rest.fullRe, rest.full, false, taken);
+      const out: ICaToken[] = [];
+      let pos = 0;
+      const put = (t: string): void => (t.match(TOKENS) || []).forEach((x) => out.push({ t: x, kind: IS_GAP.test(x) ? 'gap' : 'ok' }));
+      taken
+        .map((h, i) => ({ h, i }))
+        .sort((p, q) => p.h.a - q.h.a)
+        .forEach(({ h, i }) => {
+          put(text.slice(pos, h.a));
+          const t = text.slice(h.a, h.b);
+          if (i < hits.length) out.push({ t, kind: 'stu', n: numberOf(h) });
+          else {
+            const n = bare(t.replace(/[.·_-]/g, ''));
+            // 두 글자 이름이 보통 낱말과 같으면 담당자가 고른다
+            out.push(i < plain ? { t, kind: 'cut' } : { t, kind: COMMON[n] || PLAIN[n] ? 'maybe' : 'cut', name: true });
+          }
+          pos = h.b;
+        });
+      put(text.slice(pos));
+      return hide(out, mine, rest, longNames);
+    });
+  const m: ICaMasked = { lines, who, odd: {} };
+  return { ...m, odd: oddNow(m, {}) };
+}
+/** 사람 사이를 잇는 말 */
+const JOIN = /(?:이랑|랑|하고|와|과)$/;
+/** 이름 다음에 오는 부르는 말 */
+const TITLE = /^(?:학생|군|양|님|씨|쌤|샘|선생님|선생|담임|부장)(?:님)?(?:이랑|랑|하고|과|와|은|는|이|가|을|를|도|의|에게|한테|만|께|께서)?$/;
+/** 토씨를 떼어 본 줄기들(긴 토씨부터) */
+const stems = (x: string): string[] => {
+  const out: string[] = [];
+  for (let i = 2; i <= Math.min(4, x.length); i++) if ((i > 2 ? PART : SHORT).test(x.slice(i))) out.push(x.slice(0, i));
+  return out;
+};
+/** 명단에 없는 사람 이름으로 보이는지. near = 이름이 올 자리(다른 학생과 이어짐, 뒤에 '학생'·'선생님') */
+function looksName(x: string, near: boolean): boolean {
+  if (/^[A-Z][a-z]{2,}[가-힣]*$/.test(x)) return true;
+  if (!/^[가-힣○]+$/.test(x) || COMMON[x] || PLAIN[x]) return false;
+  // 김군, 박모군, 이○○, 최선생님
+  if (/^[김이박최정강조윤임한오서신권황안송류유홍문손배백허심노]군(?:이랑|이|은|을|도|의|에게|한테|만|과)?$/.test(x)) return true;
+  if (new RegExp(`^[${SURNAMES}](?:모군|모양|모씨|씨|쌤|샘|선생님?|○+)(?:이랑|랑|하고|과|와|은|는|이|가|을|를|도|의|에게|한테|만)?$`).test(x) && !/^(?:한씨|성씨|양씨|고모양|이모양|한모양)/.test(x)) return true;
+  // '노을쌤', '홍길동선생님'(국어쌤, 담임선생님은 이름이 아니다)
+  const call = /^([가-힣]{2,4}?)(?:쌤|샘|선생님?)(?:들)?(?:이랑|랑|하고|과|와|은|는|이|가|을|를|도|의|에게|한테|께|께서|만)?$/.exec(x);
+  if (call && !COMMON[call[1]] && !PLAIN[call[1]] && !WORD2[call[1]] && !/^(?:보건|기술|한문|윤리|지리|정보|사서|교과|교무실?|학년부?|학생부|학원|옆반|부담임|전담임|원어민|일본어|중국어|새담임|다른반|부장|교감|교장|남자|여자|기간제|.+반)$/.test(call[1])) return true;
+  return stems(x).some((s) => {
+    const tail = x.slice(s.length);
+    if (COMMON[s]) return false;
+    if (s.length === 2) {
+      // '지훈이랑', '지훈이는'처럼 이름에만 붙는 토씨
+      const called = (s.charCodeAt(1) - 0xac00) % 28 > 0 && /^이(?:는|가|를|도|랑|와|하고|한테|네)/.test(tail);
+      return !!GIVEN[s] && (called || near || !PLAIN[s]);
+    }
+    // 두 글자 낱말에 토씨가 붙은 것('정도가')은 이름이 아니다
+    const two = s.slice(0, 2);
+    if (PLAIN[s] || ((COMMON[two] || PLAIN[two] || WORD2[two]) && (SHORT.test(x.slice(2)) || /^(?:하[가-힣]|라서?$|예요$)/.test(x.slice(2))))) return false;
+    if (SURNAMES.indexOf(s.charAt(0)) < 0 && !SURNAME.test(`${two} `)) return false;
+    if (WORD3[s]) return false;
+    if (GIVEN[s.slice(-2)]) return true;
+    if (s.length !== 3) return false;
+    if (near && tail !== '') return true;
+    const [a, b] = [s.charAt(1), s.charAt(2)];
+    if (!NAMING[a] || !NAMING[b]) return false;
+    // '홍길동은', '정해진이랑'. 끝 글자가 토씨일 수 있으면 사람에게만 붙는 말이 뒤에 있을 때만
+    return !ENDING[b] || ('이인자기식서지라로도하예'.indexOf(b) < 0 && /^(?:이랑|랑|한테|에게|학생|군|님|씨|이는|이가|이를|이도|이와|이하고|이한테)/.test(tail));
+  });
+}
+/** 이름, 숫자, 민감한 말을 가린다 */
+function hide(l: ICaToken[], mine: IIndex, rest: INames, longNames: string[]): ICaToken[] {
+  const next = (i: number): number => {
+    for (let j = i + 1; j < l.length; j++) if (l[j].kind !== 'gap') return j;
+    return -1;
+  };
+  const prev = (i: number): number => {
+    for (let j = i - 1; j >= 0; j--) if (l[j].kind !== 'gap') return j;
+    return -1;
+  };
+  const person = (t: ICaToken | undefined): boolean => !!t && (t.kind === 'stu' || !!t.name);
+  l.forEach((t, i) => {
+    if (t.kind !== 'ok') return;
+    const x = t.t;
+    const p = l[prev(i)];
+    const q = l[next(i)];
+    const right = i > 0 && l[i - 1].kind !== 'gap';
+    // 이름 바로 뒤에 붙은 토씨
+    if (right && person(l[i - 1]) && PART.test(x)) return;
+    if (DIGIT.test(x)) {
+      const n = NUMBER.exec(x);
+      // 'N반 N번'은 누구인지 알 수 있다
+      if (!n || DIGIT.test(x.slice(n[0].length)) || (/^\d+번(?!째)/.test(x) && !!p && /^\d+반/.test(p.t))) t.kind = 'cut';
+      return;
+    }
+    const n = bare(x);
+    if (longNames.some((y) => n.indexOf(y) >= 0)) {
+      t.kind = 'cut';
+      t.name = true;
+      return;
+    }
+    if (n === '피해' || /^피해(?:를|가|는|라|로|입|주|당)/.test(n)) {
+      // '피해 주세요'일 때만 피하라는 말이다(학교폭력 피해일 수 있다)
+      const ask = !!q && /^(?:주세요|주시면|주시고|주시기|주십시오|주셨으면|줘|줘요|줬으면)$/.test(q.t) && !(p && /(?:에게|한테|께)$/.test(p.t));
+      if (!(n === '피해' && ask) && !/^피해(?:주세요|주시면|줘|줘요)$/.test(n)) t.kind = 'cut';
+      return;
+    }
+    // '학부모 상담'처럼 학교에서 늘 하는 상담은 그대로 보낸다
+    if (/^상담/.test(n) && !(p && /(?:학부모|부모님?|어머님?|어머니|아버님?|진로|진학|입시|담임|선생님|전화|성적|학기초|방문)$/.test(p.t))) {
+      t.kind = 'cut';
+      return;
+    }
+    // '별거 아니에요'
+    if (n === '별거' && q && /^(?:아니|아닌|없|있)/.test(q.t)) return;
+    if (SENSITIVE.test(n) || SENSITIVE_WORD.test(n)) {
+      t.kind = 'cut';
+      return;
+    }
+    // 앞의 학생과 '이랑'·쉼표로 이어졌거나, 뒤에 학생이나 부르는 말이 오면 이름이 올 자리다
+    if (x === '나은' && p && /^(?:더|좀|조금|훨씬|제일|가장)$/.test(p.t)) return;
+    const link = i > 1 && l[i - 1].kind === 'gap' && !!p && ((person(p) && /[,·/]/.test(l[i - 1].t)) || (p.kind === 'ok' && person(l[prev(i) - 1]) && JOIN.test(p.t)));
+    const lead = !!q && next(i) > i + 1 && ((person(q) && (JOIN.test(x) || /[,·/]/.test(l[i + 1].t))) || TITLE.test(q.t));
+    const near = link || lead;
+    const parts = stems(x);
+    const ordinary = !!COMMON[x] || !!PLAIN[x];
+    if (
+      // 이 배정 학생의 이름과 같은 보통 낱말('모두'), 성을 띄어 쓴 이름, 이름으로 시작하는 말
+      parts.some((y) => mine.given[y]) ||
+      (!ordinary && Object.keys(mine.given).some((g) => g.length > 1 && !COMMON[g] && !PLAIN[g] && n.indexOf(g) === 0)) ||
+      parts.some((y) => rest.given[y] && !COMMON[y] && (near || !PLAIN[y])) ||
+      (!ordinary && parts.some((y) => y.length === 2 && (mine.full[y] || rest.full[y]))) ||
+      looksName(x, near)
+    ) {
+      Object.assign(t, { kind: 'maybe', name: true });
+      // 띄어 쓴 성도 함께 가린다('안 지훈이')
+      if (p && p.kind === 'ok' && p.t.length === 1 && SURNAMES.indexOf(p.t) >= 0 && !(prev(i) > 0 && l[prev(i) - 1].kind !== 'gap')) Object.assign(p, { kind: 'maybe', name: true });
+    }
+  });
+  return l;
+}
+/** 이름으로 보이는 말을 뺐거나 담당자가 더 지운 문장의 학생: 뜻이 바뀌었을 수 있어 다시 확인한다 */
+export function oddNow(m: ICaMasked, off: CaOff): ICaMasked['odd'] {
+  const odd: ICaMasked['odd'] = {};
+  m.lines.forEach((line, i) => {
+    let here: number[] = [];
+    let gone = false;
+    let why = false;
+    const close = (): void => {
+      // 민감한 까닭을 뺐는데 학생이 셋 이상이면 누구와 누구 이야기인지 달라질 수 있다
+      if (gone || (why && here.filter((n, k) => here.indexOf(n) === k).length > 2)) (here.length ? here : m.who.map((w) => w.n)).forEach((n) => (odd[n] = true));
+      here = [];
+      gone = false;
+      why = false;
+    };
+    line.forEach((t, j) => {
+      if (t.kind === 'stu') here.push(t.n!);
+      if ((t.name && hiddenAt(t, off[`${i}-${j}`])) || (t.kind !== 'cut' && t.kind !== 'maybe' && hiddenAt(t, off[`${i}-${j}`]))) gone = true;
+      if (t.kind === 'cut' && !t.name && !DIGIT.test(t.t)) why = true;
+      if (t.kind === 'gap' && /[.!?]/.test(t.t)) close();
+    });
+    close();
+  });
+  return odd;
+}
+/** 학생 번호 말고 부탁하는 말이 남아 있는지(없으면 AI가 할 일을 알 수 없다) */
+export const hasAsk = (m: ICaMasked, off: CaOff = {}): boolean =>
+  m.lines.some((l, i) => l.some((t, j) => (t.kind === 'ok' || t.kind === 'maybe') && !hiddenAt(t, off[`${i}-${j}`]) && !(j > 0 && l[j - 1].kind !== 'gap' && PART.test(t.t)) && (HANGUL.test(t.t) || DIGIT.test(t.t))));
+/** 실제로 보내는 글 */
+export function sentText(m: ICaMasked, off: CaOff = {}): string {
+  return m.lines
+    .map((l, i) => {
+      let out = '';
+      l.forEach((t, j) => {
+        const cut = hiddenAt(t, off[`${i}-${j}`]);
+        const add = cut ? GONE : t.kind === 'stu' ? `학생${t.n}` : t.t;
+        // 번호 바로 뒤에 숫자나 다른 번호가 붙지 않게(학생1 2반이 학생12반이 되지 않게)
+        out += `${/학생\d+$/.test(out) && /^(?:\d|학생)/.test(add) ? ' ' : ''}${cut ? ` ${add} ` : add}`;
+      });
+      return out
+        .replace(/\s+/g, ' ')
+        .replace(/\(뺌\)(?:[\s,·/]*\(뺌\))+/g, GONE)
+        .replace(/\s+([.,!?])/g, '$1')
+        .replace(/([,.!?])(?:\s*[,.])+/g, '$1')
+        .replace(/\(\s*\)/g, '')
+        .trim();
+    })
+    .filter((l) => /학생\d|[가-힣]/.test(l))
+    .join('\n');
+}

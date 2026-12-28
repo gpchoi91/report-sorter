@@ -217,8 +217,9 @@ describe('분리·같은 반 배정, AI로 채우기', () => {
     await press('✨ 확인했으니 보내기');
     await until(() => page().indexOf('정리한 것입니다') >= 0);
     expect(mockBox.asks.length).toBe(1);
-    for (const x of [c.name, e.name, c.name.slice(1), c.id!, '싸워', '작년']) expect(mockBox.asks[0].split('[글]')[1]).not.toContain(x);
-    expect(mockBox.asks[0]).toContain('학생1');
+    for (const x of [c.name, e.name, c.name.slice(1), c.id!]) expect(mockBox.asks[0].split('[글]')[1]).not.toContain(x);
+    // 평소 말로 적은 까닭은 그대로 간다(사용자 요청 2026-12-28)
+    expect(mockBox.asks[0]).toContain('학생1랑 학생2는 작년에 크게 싸워서 꼭 떼어 주세요.');
     await press('체크한 1묶음 넣기');
     await wait(1700);
     expect(draft().groups[1]).toEqual([[a.k, b.k], [c.k, e.k]].map((g) => expect.arrayContaining(g)));
@@ -307,10 +308,34 @@ describe('자동으로 나누기, 고치기, 저장, 엑셀', () => {
     await press('✨ 확인했으니 보내기');
     await until(() => page().indexOf('이렇게 바꿉니다') >= 0);
     expect(mockBox.asks[0]).not.toContain(s.name);
+    expect(mockBox.asks[0]).toContain('다른 반으로 옮겨 주세요');
     await press('바꾸기');
     await wait(1700);
     expect(draft().at![s.k]).not.toBe(d.at![s.k]);
     expect(broken(draft(), draft().at!)).toEqual([]);
+  });
+  it('말로 고치기: 어떻게 할지 적은 말이 없으면 보기를 보여 주고 못 보내게 하고, 이름으로 보여 가린 말은 눌러야 간다', async () => {
+    mockBox.file = file(demoDraft());
+    await show(pupils());
+    await solve();
+    await press('다음: 고치고 받기 →');
+    const s = sideOf(demoDraft(), 'g')[0];
+    const write = (t: string): Promise<void> => type(document.querySelector('textarea[aria-label="고치고 싶은 것"]') as HTMLTextAreaElement, t);
+    const send = (): HTMLButtonElement => buttons('✨ 확인했으니 보내기')[0] as HTMLButtonElement;
+    await write(s.name);
+    expect(page()).toContain('어떻게 할지 적은 말이 없습니다');
+    expect(page()).toContain('○○○을 3반으로 옮겨 줘');
+    expect(send().disabled).toBe(true);
+    await write(`${s.name}은 1반 안될거 같아 다른 반으로`);
+    expect(page()).not.toContain('줄 그은 말');
+    expect(send().disabled).toBe(false);
+    await write(`${s.name}은 홍길동이랑 다른 반으로`);
+    expect(page()).toContain('줄 그은 말은 AI에 보내지 않습니다.');
+    const odd = buttons('홍길동이랑')[0];
+    expect(odd.getAttribute('aria-pressed')).toBe('true');
+    await press('홍길동이랑');
+    expect(buttons('홍길동이랑')[0].getAttribute('aria-pressed')).toBe('false');
+    expect(page()).not.toContain('줄 그은 말');
   });
   it('1순위를 지킬 수 없으면 나누지 않고 누구 때문인지와 고치는 길을 보여 준다', async () => {
     const d = demoDraft();
@@ -437,7 +462,8 @@ describe('자동으로 나누기, 고치기, 저장, 엑셀', () => {
     const [a, b] = sideOf(draft(), 'g');
     await press(/^\d?✓?분리·같은 반 배정$/);
     await press('코파일럿이나 클로드 쓰기');
-    await type(document.querySelector('textarea') as HTMLTextAreaElement, `${a.name}이랑 ${b.name}은 같은 반 곤란`);
+    await type(document.querySelector('textarea') as HTMLTextAreaElement, `${a.name}이랑 ${b.name}, 홍길동이랑 분리`);
+    expect(page()).toContain('줄 그은 말은 AI에 보내지 않습니다. 밑에 점선이 있는 말은 이름으로 보여 가린 것이니');
     await press('✨ 확인했으니 보내기');
     await until(() => page().indexOf('보내지 않은 말이 있는 문장입니다') >= 0);
     expect(buttons('체크한 0묶음 넣기')[0].disabled).toBe(true);
@@ -465,7 +491,7 @@ describe('자동으로 나누기, 고치기, 저장, 엑셀', () => {
     mockBox.file = file(d);
     await show(pupils());
     await press('점수 적어 넣기');
-    const box = (): HTMLInputElement => document.querySelector('input[aria-label^="가온별"]') as HTMLInputElement;
+    const box = (): HTMLInputElement => document.querySelector('input[aria-label^="가온별"]:not([type="checkbox"])') as HTMLInputElement;
     await type(box(), '80');
     await act(async () => void box().dispatchEvent(new FocusEvent('focusout', { bubbles: true })));
     await wait(1700);

@@ -390,7 +390,9 @@ function SideCard(p: IProps & { side: Side }): React.ReactElement {
 /** 학생 표: 처음에는 넷만, 펼치면 모두. 고른 학생은 다른 쪽으로 옮기거나 뺀다 */
 function Table(p: IProps & { l: ICaStudent[]; side?: Side; all?: boolean }): React.ReactElement {
   const { draft, change, l } = p;
-  const [open, setOpen] = React.useState(!!p.all);
+  const [more, setOpen] = React.useState(!!p.all);
+  // 네 명까지는 접을 것이 없으니 바로 고를 수 있게 한다
+  const open = more || l.length <= 4;
   const [on, setOn] = React.useState<string[]>([]);
   const picked = on.filter((k) => l.some((s) => s.k === k));
   const shown = open ? l : l.slice(0, 4);

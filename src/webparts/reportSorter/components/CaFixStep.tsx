@@ -2,7 +2,7 @@ import * as React from 'react';
 import css from './ClassAssign.module.scss';
 import tt from './TtMake.module.scss';
 import { CaAt, ICaDraft, RANKS, Rank, SIDES, SIDE_NAME, Side, bestPartner, broken, byKey, canPart, clashes, classesOf, moveTargets, moved, nameClashes, namesakes, newNames, newSkips, numbered, oneClass, rangeText, report, scoreOf, shownName, sideOf, swapped } from '../services/classAssign';
-import { CaFixKind, ICaAiFix, ICaMasked, fixPrompt, maskForAi, oddNow, readFix, sentText } from '../services/caAi';
+import { CaFixKind, ICaAiFix, ICaMasked, fixPrompt, hasAsk, maskForAi, oddNow, peopleOf, readFix, sentText } from '../services/caAi';
 import { planFix, softChange } from '../services/caFix';
 import { ICaAiAll, MaskView, Who, settingUp } from './CaAiFill';
 import { edge, fine, gapText, point } from './CaParts';
@@ -310,12 +310,15 @@ const ASK: { [k in CaFixKind]: (c?: number) => string } = {
 /** 말로 고치기: AI는 부탁을 정리만 하고, 누구와 바꿀지는 자동 계산이 정한다 */
 function Say(p: IFixStep & { hide: boolean; at: CaAt; name: (k: string) => string }): React.ReactElement {
   const { draft, ai, at, wish } = p;
-  const mask = React.useMemo(() => maskForAi(wish, draft), [wish, draft]);
+  const people = peopleOf(p.data);
+  const mask = React.useMemo(() => maskForAi(wish, draft, people), [wish, draft, people]);
   const [off, setOff] = React.useState<{ [x: string]: boolean }>({});
   const [got, setGot] = React.useState<{ fix: ICaAiFix; m: ICaMasked; at: CaAt; odd: ICaMasked['odd'] } | undefined>();
   const [pick, setPick] = React.useState<{ [n: number]: string }>({});
   const text = sentText(mask, off);
-  const some = /학생\d/.test(text);
+  const named = /학생\d/.test(text);
+  const asked = hasAsk(mask, off);
+  const some = named && asked;
   const live = got && got.at === at ? got : undefined;
   const plan = React.useMemo(() => (live ? planFix(draft, at, live.fix.asks, pick, p.hide) : undefined), [live, draft, at, pick, p.hide]);
   const twins = live ? live.fix.asks.reduce((l: ICaMasked['who'], x) => l.concat(x.who.filter((w) => w.ks.length > 1 && l.indexOf(w) < 0)), []) : [];
@@ -374,7 +377,7 @@ function Say(p: IFixStep & { hide: boolean; at: CaAt; name: (k: string) => strin
               </button>
             )
           )}
-          {!live && <p className={tt.muted} style={{ marginBottom: 0 }}>{wish.trim() && !some ? '글에서 학생 이름을 찾지 못했습니다. 이름을 성까지 적어 주세요.' : '이름은 번호로 바꿔 보냅니다. 바꾸기 전에 자동 계산이 1순위를 지키는지, 이름이 같은 학생이 한 반이 되지 않는지 다시 확인합니다.'}</p>}
+          {!live && <p className={tt.muted} style={{ marginBottom: 0 }}>{wish.trim() && !named ? '글에서 학생 이름을 찾지 못했습니다. 이름을 성까지 적어 주세요.' : wish.trim() && !asked ? "어떻게 할지 적은 말이 없습니다. 이렇게 적어 주세요. 보기: '○○○은 1반 말고 다른 반으로', '○○○을 3반으로 옮겨 줘', '○○○이랑 ○○○ 바꿔 줘'" : '이름은 번호로 바꾸고, 나머지 말은 적은 그대로 보냅니다. 남은 이름이 있거나 보내고 싶지 않은 말은 눌러서 지워 주세요. 바꾸기 전에 자동 계산이 1순위를 지키는지, 이름이 같은 학생이 한 반이 되지 않는지 다시 확인합니다.'}</p>}
           {live && plan && (
             <div className={tt.card} style={{ marginTop: 10 }}>
               {twins.map((w) => (

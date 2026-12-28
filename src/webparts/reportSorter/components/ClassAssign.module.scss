@@ -80,6 +80,8 @@
   button { border: 0; background: none; padding: 0; border-radius: 4px; } button:hover { background: var(--rs-sub); } }
 .mask .stu.stu { background: var(--rs-accent-soft); color: var(--rs-accent); border-radius: 5px; padding: 1px 5px; font-weight: 700; }
 .mask .cut.cut { color: var(--rs-bad); text-decoration: line-through; }
+.mask .maybe.maybe { border-bottom: 2px dotted var(--rs-bad); }
+.maskNote { margin: 6px 0 0; font-size: 13px; color: var(--rs-muted); line-height: 1.5; .cut { color: var(--rs-bad); text-decoration: line-through; } }
 .ok3 { display: grid; gap: 0; margin: 10px 0 0; > div { display: flex; gap: 10px; align-items: center; padding: 9px 0; border-top: 1px solid var(--rs-line); font-size: 14px; } }
 .aiItem { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 8px 10px; align-items: center; padding: 8px 0; border-top: 1px solid var(--rs-line); select { min-height: 34px; } }
 
