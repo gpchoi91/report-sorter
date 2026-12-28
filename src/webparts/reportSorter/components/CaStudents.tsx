@@ -394,6 +394,10 @@ function Table(p: IProps & { l: ICaStudent[]; side?: Side; all?: boolean }): Rea
   const few = p.side === 'j' && l.length <= 4;
   const [more, setOpen] = React.useState(!!p.all || few);
   const open = more || few;
+  // 넷에서 다섯으로 늘어도 고르던 것이 접히지 않게 펼친 채로 둔다
+  React.useEffect(() => {
+    if (few) setOpen(true);
+  }, [few]);
   const [on, setOn] = React.useState<string[]>([]);
   const picked = on.filter((k) => l.some((s) => s.k === k));
   const shown = open ? l : l.slice(0, 4);

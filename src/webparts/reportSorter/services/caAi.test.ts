@@ -145,7 +145,7 @@ describe('AI에 보내기 전에 가리기', () => {
   it('명단에 있는 이름이 보통 낱말과 같아도 나가지 않는다', () => {
     const d = putStudents(draft(), [{ name: '유모두', id: '10888', sc: {} }], [], undefined, true);
     expect(sent('모두 솔길이 떼어 주세요', d)).not.toContain('모두');
-    expect(sent('하니 솔길이 떼어 주세요')).not.toContain('하니');
+    expect(sent('민준 솔길이 떼어 주세요')).not.toContain('민준');
   });
   it('띄어 쓴 성, 두 글자 이름, 이름 뒤의 숫자', () => {
     expect(sent('류미르은 안 지훈이랑 같은 반')).toBe('학생1은 (뺌) 같은 반');

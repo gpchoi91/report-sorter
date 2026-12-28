@@ -73,6 +73,8 @@ export function MaskView(p: { m: ICaMasked; busy?: boolean; off: CaOff; set: (at
 }
 
 interface IGot {
+  /** 보낼 때 뺀 말이 있던 문장의 학생 */
+  odd: ICaMasked['odd'];
   fill: ICaAiFill;
   name: string;
 }
@@ -94,7 +96,7 @@ export function CaAiFill(p: ICaAiAll & { draft: ICaDraft; change: CaChange; wish
   const send = async (): Promise<void> => {
     const r = await ai.ask(fillPrompt(text), (a, by) => readFill(a, m, by));
     if (!r) return;
-    setGot({ fill: r, name: ai.name });
+    setGot({ fill: r, name: ai.name, odd: unclear });
     setRank({});
     setPick({});
     // 확실하지 않은 것은 체크를 꺼 둔다
@@ -162,7 +164,7 @@ export function CaAiFill(p: ICaAiAll & { draft: ICaDraft; change: CaChange; wish
                   ✨ 확인했으니 보내기
                 </button>
                 <span className={tt.muted}>
-                  {wish.trim() && !some ? m.who.length ? '학생을 모두 지웠습니다. 지운 번호를 다시 누르면 보낼 수 있습니다.' : '글에서 넣어 둔 학생의 이름을 찾지 못했습니다. 이름을 성까지, 다른 말과 띄어서 적어 주세요.' : '이름은 번호로 바꾸고, 줄 그은 말 말고는 적은 그대로 보냅니다. 남은 이름이 있거나 보내고 싶지 않은 말은 눌러서 지워 주세요.'}
+                  {wish.trim() && !some ? m.who.length ? '학생을 모두 지웠습니다. 지운 번호를 다시 누르면 보낼 수 있습니다.' : '글에서 넣어 둔 학생의 이름을 찾지 못했습니다. 이름을 성까지, 다른 말과 띄어서 적어 주세요.' : '이름은 번호로 바꾸고, 줄 그은 말 말고는 적은 그대로 보냅니다. 남은 이름이나 민감한 말이 있으면 눌러서 지워 주세요.'}
                 </span>
               </div>
             )}
@@ -186,7 +188,7 @@ export function CaAiFill(p: ICaAiAll & { draft: ICaDraft; change: CaChange; wish
                       ))}
                       {x.ask && <span className={tt.warnText}> 분리인지 같은 반인지 정해 주세요.</span>}
                       {!x.ask && odd.length > 0 && <span className={tt.warnText}> 이 학생이 맞는지 봐 주세요.</span>}
-                      {!x.ask && !odd.length && x.who.some((w) => unclear[w.n]) && <span className={tt.warnText}> 보내지 않은 말이 있는 문장입니다. 적은 글과 맞는지 봐 주세요.</span>}
+                      {!x.ask && !odd.length && x.who.some((w) => got.odd[w.n]) && <span className={tt.warnText}> 보내지 않은 말이 있는 문장입니다. 적은 글과 맞는지 봐 주세요.</span>}
                     </span>
                     <select aria-label="순위" value={rank[x.id] || (x.ask ? '' : x.rank)} onChange={(e) => (setRank({ ...rank, [x.id]: Number(e.target.value) as Rank }), setOn({ ...on, [x.id]: true }))}>
                       {x.ask && !rank[x.id] && <option value="">고르기</option>}
