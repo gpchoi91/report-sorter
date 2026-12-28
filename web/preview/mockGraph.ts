@@ -218,21 +218,27 @@ const MEMORY: { [name: string]: string } = {
     links: ['ttMake', 'rooms', 'lookup']
   })
 };
+/** 저장할 때마다 바뀌는 판 번호 */
+let deptTag = 0;
 function memoryFile(u: string, method: string, raw: unknown): Response | undefined {
   // 저장하기 전에 판(eTag)과 함께 읽는 길: 파일 항목 → 항목 번호로 내용
   const item = /부서 공간\/([a-z0-9]+)\.json(?!:\/content)/.exec(decodeURIComponent(u));
   const byId = /\/items\/dept~([a-z0-9]+)\/content/.exec(u);
   const id = item ? item[1] : byId ? byId[1] : '';
   const kept = id ? MEMORY[`부서 공간/${id}.json`] : undefined;
+  const text = (): string => (typeof raw === 'string' ? raw : raw instanceof ArrayBuffer ? new TextDecoder().decode(raw) : ArrayBuffer.isView(raw) ? new TextDecoder().decode(raw as Uint8Array) : '');
+  const itemJson = (t: string): Response => json({ id: `dept~${id}`, name: `${id}.json`, size: new TextEncoder().encode(t).byteLength, eTag: `${++deptTag}` });
+  if (method === 'PUT' && byId) {
+    MEMORY[`부서 공간/${id}.json`] = text();
+    return itemJson(text());
+  }
   if (method === 'GET' && kept !== undefined) {
-    const buf = new TextEncoder().encode(kept);
-    return item ? json({ id: `dept~${id}`, name: `${id}.json`, size: buf.byteLength, eTag: `${kept.length}` }) : new Response(buf, { status: 200, headers: { 'Content-Type': 'application/octet-stream' } });
+    return item ? itemJson(kept) : new Response(new TextEncoder().encode(kept), { status: 200, headers: { 'Content-Type': 'application/octet-stream' } });
   }
   const m = /(새 학년도 체크리스트[^:/]*\.json|부서 공간\/[a-z0-9]+\.json):\/content/.exec(decodeURIComponent(u));
   if (!m) return undefined;
   if (method === 'PUT') {
-    MEMORY[m[1]] =
-      typeof raw === 'string' ? raw : raw instanceof ArrayBuffer ? new TextDecoder().decode(raw) : ArrayBuffer.isView(raw) ? new TextDecoder().decode(raw as Uint8Array) : '';
+    MEMORY[m[1]] = text();
     return json({ id: m[1], name: m[1] });
   }
   if (MEMORY[m[1]] === undefined) return json({ error: { code: 'itemNotFound', message: 'not found' } }, 404);

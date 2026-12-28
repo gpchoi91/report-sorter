@@ -18,8 +18,9 @@ import ReportSorter from './ReportSorter';
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 let root: Root | undefined;
-/** 모든 요청이 '못 읽음'인 가짜 연결 */
-const graph = new Proxy({}, { get: (_t, k) => (k === 'then' ? undefined : k === 'canAskScopes' ? false : async () => Promise.reject(new Error('시험'))) }) as unknown as Graph;
+/** 부서 파일만 읽히고 나머지 요청은 '못 읽음'인 가짜 연결 */
+const DEPT_DOC = JSON.stringify({ v: 1, notices: [], duties: [], links: ['classAssign', 'schedule'] });
+const graph = new Proxy({}, { get: (_t, k) => (k === 'then' ? undefined : k === 'canAskScopes' ? false : async (_d: string, p?: string) => k === 'download' && String(p).indexOf('부서 공간/dplan.json') >= 0 ? DEPT_DOC : Promise.reject(new Error('시험'))) }) as unknown as Graph;
 const open = async (mail: string, settings: object, feature?: string): Promise<string> => {
   (loadAppData as jest.Mock).mockResolvedValue({
     driveId: 'd', rosterDriveId: 'd', homerooms: [], students: [], settingsLoc: { driveId: 'd', path: 'p' },
@@ -69,7 +70,15 @@ describe.each(['production', 'test'] as const)('반 배정: 관리자와 담당�
       act(() => root!.unmount());
       document.body.innerHTML = '';
     }
-    await open('teacher@x', s);
+    // 부서 공간 처음 화면: 함께 등록한 다른 기능은 바로 보이고, 반 배정은 담당자에게만 보인다
+    const spot = await open('teacher@x', s, 'dept:dplan');
+    expect(spot).toContain('업무 분장');
+    expect(spot).toContain('시간표 확인');
+    expect(spot).not.toContain('반 배정');
+    act(() => root!.unmount());
+    document.body.innerHTML = '';
+    sessionStorage.clear();
+    expect(await open('teacher@x', { ...s, classAssign: { managers: [{ name: '봄가람', email: 'teacher@x' }] } }, 'dept:dplan')).toContain('반 배정');
   });
   it('다른 선생님은 바로가기로도, 설정이 모두 사용으로 저장돼 있어도 열리지 않고 처음 화면에 타일도 없다', async () => {
     const text = await open('teacher@x', settings({ mode: 'all' }), 'classAssign');
