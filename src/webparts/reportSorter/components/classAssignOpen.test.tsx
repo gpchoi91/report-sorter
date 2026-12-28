@@ -10,7 +10,7 @@ jest.mock('../services/config', () => ({ ...jest.requireActual('../services/conf
 import * as React from 'react';
 import { createRoot, Root } from 'react-dom/client';
 import { act } from 'react-dom/test-utils';
-import { CLASS_ASSIGN_LIVE, DEFAULT_CONFIG, IAppSettings, loadAppData } from '../services/config';
+import { DEFAULT_CONFIG, IAppSettings, loadAppData } from '../services/config';
 import { setAppEnv } from '../services/env';
 import type { Graph } from '../services/graph';
 import ReportSorter from './ReportSorter';
@@ -36,17 +36,19 @@ const open = async (mail: string, settings: object, feature?: string): Promise<s
 };
 const settings = (tt?: object): IAppSettings => ({ admins: [{ name: '하늘빛', email: 'admin@x' }], features: tt ? { classAssign: tt } : {} }) as unknown as IAppSettings;
 
-describe('반 배정: 관리자와 담당자만', () => {
+describe.each(['production', 'test'] as const)('반 배정: 관리자와 담당자만(%s)', (env) => {
   beforeEach(() => {
     sessionStorage.clear();
-    setAppEnv('test');
+    setAppEnv(env);
   });
   afterEach(() => {
     act(() => root!.unmount());
     document.body.innerHTML = '';
   });
-  it('관리자는 바로가기로 열린다', async () => {
+  it('관리자는 바로가기로 열리고 처음 화면에 타일이 있다', async () => {
     expect(await open('admin@x', settings(), 'classAssign')).toContain('반 배정 화면');
+    act(() => root!.unmount());
+    expect(await open('admin@x', settings())).toContain('반 배정');
   });
   it('담당자로 넣은 선생님께는 타일이 보이고 바로가기로도 열린다', async () => {
     const s = { ...settings(), classAssign: { managers: [{ name: '봄가람', email: 'Teacher@x' }] } };
@@ -68,13 +70,6 @@ describe('반 배정: 관리자와 담당자만', () => {
       document.body.innerHTML = '';
     }
     await open('teacher@x', s);
-  });
-  it('운영에 올리라고 하시기 전에는 운영에서 관리자에게도 보이지 않는다', async () => {
-    if (CLASS_ASSIGN_LIVE) return;
-    setAppEnv('production');
-    expect(await open('admin@x', settings(), 'classAssign')).not.toContain('반 배정 화면');
-    act(() => root!.unmount());
-    expect(await open('admin@x', settings())).not.toContain('반 배정');
   });
   it('다른 선생님은 바로가기로도, 설정이 모두 사용으로 저장돼 있어도 열리지 않고 처음 화면에 타일도 없다', async () => {
     const text = await open('teacher@x', settings({ mode: 'all' }), 'classAssign');

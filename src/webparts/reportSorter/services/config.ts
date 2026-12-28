@@ -1769,8 +1769,8 @@ export const FEATURE_NO_ALL = ['m365', 'ttMake', 'classAssign'];
 
 /** 시간표 짜기를 운영에 열었는가. false면 테스트 주소에서만 보인다(운영에 올리라고 하시면 true로) */
 export const TT_MAKE_LIVE: boolean = true;
-/** 반 배정을 운영에 열었는가. false면 테스트 주소에서만 보인다(운영에 올리라고 하시면 true로) */
-export const CLASS_ASSIGN_LIVE: boolean = false;
+/** 반 배정을 운영에 열었는가(2026-12-28 엶). false면 테스트 주소에서만 보인다. 열려도 관리자와 담당자만 쓴다 */
+export const CLASS_ASSIGN_LIVE: boolean = true;
 /** 아직 운영에 열지 않은 기능인가(기능 목록·도움말에서 뺌) */
 export const notYetLive = (key: string): boolean => ((key === 'ttMake' && !TT_MAKE_LIVE) || (key === 'classAssign' && !CLASS_ASSIGN_LIVE)) && !isTestEnv();
 
