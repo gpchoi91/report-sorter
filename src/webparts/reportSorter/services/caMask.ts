@@ -130,7 +130,7 @@ const SPOKEN = /^(?:이?네(?:가|랑|는)?|이?라서|이?라|(?:이고|이?고
 const DIGIT = /\d/;
 const HANGUL = /[가-힣]/;
 /** 그대로 보내는 숫자: 반, 명, 순위, 날짜처럼 무엇을 세는지 바로 뒤에 적은 두 자리까지의 수와 학년도. 나머지(점수, 등급, 번호, 전화번호)는 뺀다 */
-const UNIT = '(?:반|명|학년|학기|순위|월|일(?!등|거|걸|것|듯|지|까|텐|때)|번째|주|시|분(?!의)|층|교시|년|개|가지|쪽|조|차|회|달|지망)';
+const UNIT = '(?:반|명|학년|학기|순위|월|일(?!등|거|걸|것|듯|지|까(?!지)|텐|때)|번째|주|시|분(?!의)|층|교시|년|개|가지|쪽|조|차|회|달|지망|자리|인(?!데|가|걸|지|거|것|듯|줄|만))';
 const NUMBER = new RegExp(`^(?:(?:신|구|새|제|일반|과중|직업|약|총|딱|한|최대|최소|지금|현재|옆|앞|뒤)?\\d{1,2}(?:[,.:·~]\\d{1,2})*${UNIT}|(?:중|고|초)[1-6](?!\\d)|20[23]\\d(?:학년도|년)|1:1)`);
 /** 숫자 없이 적은 성적 */
 const RANKED = /^(?:[A-Ea-e]|[일이삼사오육칠팔구])등급|^[A-E]\+?$|^(?:전교|반에서)?(?:[일이삼]|꼴)등(?:$|[은이을도만인으])|^(?:백|만|빵|영)점|^[일이삼사오육칠팔구]?십[일이삼사오육칠팔구]?[점등]|^(?:꼴찌|최하위)/;
@@ -215,7 +215,7 @@ const NOT_LETTER = new RegExp('[^\\p{L}\\p{N}]', 'gu');
 /** 이름 바로 앞에 붙여 쓰는 말('1반류미르', '2학년류미르', '3반의류미르') */
 const BEFORE = /(?:\d\s*반의?|학생|\d\s*번째?|\d\s*학년|(?:저희|우리|옆|과중|일반|직업)반|전학생|반장)$/;
 /** '지훈이랑', '지훈이는'처럼 받침 있는 이름에만 붙는 토씨 */
-const called = (n: string, part: string): boolean => (n.charCodeAt(n.length - 1) - 0xac00) % 28 > 0 && /^이(?:는|가|를|도|랑|와|하고|한테|네)/.test(part);
+const called = (n: string, part: string): boolean => (n.charCodeAt(n.length - 1) - 0xac00) % 28 > 0 && /^이(?:는|가|를|도|랑|와|하고|한테|한텐|에게|네|나|까지|부터|라도|만|보다|처럼|마저|조차|야)/.test(part);
 /** 이름이 나온 자리를 찾는다. short = 성을 뺀 이름 */
 function scan(text: string, names: [string, RegExp][], of: { [n: string]: string[] }, short: boolean, hits: IHit[]): void {
   const flat = text.replace(NOT_LETTER, '').toLowerCase();
@@ -319,7 +319,7 @@ export function maskForAi(input: string, d: ICaDraft, people: string[] = []): IC
     .map((o) => Object.keys(o))
     .concat([mine.full, rest.full].map((o) => Object.keys(o).filter((y) => y.length === 2)))
     .reduce((a, b) => a.concat(b), [])
-    .filter((g) => g.length > 1 && !COMMON[g] && !PLAIN[g] && !WORD2[g]);
+    .filter((g) => g.length > 1 && !COMMON[g] && !WORD2[g]);
   const lines = input
     .normalize('NFC')
     .replace(/[\uff01-\uff5e]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
@@ -422,7 +422,7 @@ function hide(l: ICaToken[], mine: IIndex, rest: INames, longNames: string[], he
     for (let j = i - 1; j >= 0; j--) if (l[j].kind !== 'gap') return j;
     return -1;
   };
-  const starts = (x: string): boolean => heads.some((g) => x.indexOf(g) === 0 && !DERIVED.test(x.slice(g.length)));
+  const starts = (x: string): boolean => heads.some((g) => x.indexOf(g) === 0 && (PLAIN[g] ? called(g, x.slice(g.length)) : !DERIVED.test(x.slice(g.length))));
   const person = (t: ICaToken | undefined): boolean => !!t && (t.kind === 'stu' || !!t.name);
   l.forEach((t, i) => {
     if (t.kind !== 'ok') return;
@@ -452,7 +452,16 @@ function hide(l: ICaToken[], mine: IIndex, rest: INames, longNames: string[], he
       // 성적이나 번호를 적은 자리('평균 85인데', '내신 2.5,3반으로')와 소수, 스물 넘는 수가 앞에 온 목록은 반 번호가 아니다
       const marked = !!p && l[prev(i)].t === p.t && MARKS.test(p.t);
       const first = Number((/\d+/.exec(x) || ['0'])[0]);
-      if ((marked && !/^\d{1,2}(?:반|학년|순위|명|번째)/.test(x)) || (/^\d+[,.:·~]\d/.test(x) && !/^1:1/.test(x) && (first > 20 || /^\d+\.\d+(?![\d,.·~]*반)/.test(x) || /^\d+\.\d+,/.test(x)))) {
+      const people = /^\d{1,2}(?:[,·~]\d{1,2})*(?:명|인(?!데|가|걸|지|거|것|듯|줄|만)|일(?!등|거|걸|것|듯|지|까(?!지)|텐|때))/.test(x);
+      if (
+        (marked && /^\d+인$/.test(x) && !!q && /^(?:학생|걸|것|거|듯|데|줄|애|아이|친구|점)/.test(q.t)) ||
+        // '내신 2,3반으로'의 앞 숫자는 등급일 수 있다
+        (marked && /^\d{1,2}(?:[,.]\d{1,2})+/.test(x)) ||
+        (people && first > 40) ||
+        // '85일 거예요', '3일 때'의 '일'은 날이 아니다
+        (/^\d+일$/.test(x) && (first > 31 || (!!q && /^(?:거|것|걸|겁|듯|때|텐|수도)/.test(q.t)))) ||
+        (/^\d+[,.:·~]\d/.test(x) && !/^1:1/.test(x) && ((first > 20 && !people) || /^\d+\.\d+(?![\d,.·~]*반)/.test(x) || /^\d+\.\d+,/.test(x)))
+      ) {
         t.kind = 'cut';
         return;
       }
@@ -471,9 +480,9 @@ function hide(l: ICaToken[], mine: IIndex, rest: INames, longNames: string[], he
       // '3번 반'(1반 3번처럼 반과 번호를 적은 것은 아님)
       const beside = i + 2 < l.length && next(i) === i + 2 && /^\s+$/.test(l[i + 1].t);
       const nth = beside && first <= 12 && /^\d{1,2}번$/.test(x) && !!q && COUNTED.test(q.t) && /^반/.test(q.t) && !(p && /반(?:의|에서|에)?$/.test(p.t));
-      const fine = nth || (j > i && (COUNTED.test(l[j].t) || /^\d{1,2}반/.test(l[j].t)) && Number(/\d+/.exec(x)![0]) <= 20 && !(p && MARKS.test(p.t)));
+      const fine = nth || (j > i && (COUNTED.test(l[j].t) || /^\d{1,2}(?:반|명|순위)/.test(l[j].t)) && first <= (/^(?:\d{1,2})?명/.test(l[j].t) ? 40 : 20) && !(p && MARKS.test(p.t) && !/[~·-]/.test(l[i + 1].t)));
       // '3번 싸웠어요'처럼 몇 번인지 적은 것
-      const times = beside && /^\d번(?:이나)?$/.test(x) && !!q && /^(?:싸[우웠워]|다투|다퉜|다퉈|다툰|말다툼|말싸움|넘게|이상(?!하|해|한)|부탁했|얘기했|말했|전화했)/.test(q.t) && !(p && /반(?:의|에서|에)?$/.test(p.t));
+      const times = beside && /^\d번(?:이나)?$/.test(x) && !!q && /^(?:싸[우웠워]|다투|다퉜|다퉈|다툰|말다툼|말싸움|넘게|이상(?!하|해|한)|부탁했|얘기했|말했|전화[했하])/.test(q.t) && !(p && /반(?:의|에서|에)?$/.test(p.t));
       if (!fine && !times) t.kind = 'cut';
       return;
     }
@@ -549,7 +558,7 @@ export function oddNow(m: ICaMasked, off: CaOff): ICaMasked['odd'] {
         // 피하라는 말, 반 번호, 붙여 쓴 부탁('학폭분리')일 수 있는 것을 뺐으면 뜻이 뒤집힐 수 있다
         if (/^피해|\d반|분리|떼|붙|따로|같은|같이|함께|갈라|나눠|옮|바꿔/.test(t.t)) gone = true;
         if (!DIGIT.test(t.t)) why = true;
-        else if (line[j + 2] && COUNTED.test(line[j + 2].t)) gone = true;
+        else if (line[j + 2] && (COUNTED.test(line[j + 2].t) || /^\d{1,2}(?:[,·~]\d{1,2})*(?:$|반|순위|명)/.test(line[j + 2].t))) gone = true;
       }
       if (t.kind === 'gap' && /[.!?]/.test(t.t)) close();
     });
