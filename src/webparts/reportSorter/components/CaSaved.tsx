@@ -1,7 +1,7 @@
 import * as React from 'react';
 import css from './ClassAssign.module.scss';
 import tt from './TtMake.module.scss';
-import { bookName, buildCaBook } from '../services/caBook';
+import { bookName, buildCaBook, hasScores } from '../services/caBook';
 import { ICaSaved, caWhere } from '../services/caStore';
 import { ICaDraft, SIDES, SIDE_NAME, broken, draftTitle, numbered, rangeText, scoreOf } from '../services/classAssign';
 import { audit } from '../services/audit';
@@ -221,9 +221,9 @@ export function CaSaved(p: ISavedStep): React.ReactElement {
             </button>
             <p className={tt.muted} style={{ margin: '4px 0 0' }}>
               {rich
-                ? `명단에 ${l.some((d) => !d.wiped && !!d.col) ? "'반별 성적'(평균, 최고점, 최저점)과 " : ''}'분리한 학생'(반드시 분리, 되도록 분리, 이름이 같은 학생) 시트를 더합니다. 다른 선생님께는 나눠 주지 마세요.`
+                ? `명단에 ${l.some(hasScores) ? "'반별 성적'(평균, 최고점, 최저점)과 " : ''}'분리한 학생'(반드시 분리, 되도록 분리, 이름이 같은 학생) 시트를 더합니다. 다른 선생님께는 나눠 주지 마세요.`
                 : '성적과 분리 목록을 지워 담당자용에 더 넣을 것이 없습니다.'}
-              {rich && gone.length > 0 && ` ${gone.join(', ')}은 성적과 분리 목록을 지워 두 시트에 나오지 않습니다.`}
+              {rich && gone.length > 0 && ` ${gone.join(', ')}은 성적과 분리 목록을 지워 새로 더한 시트에 나오지 않습니다.`}
             </p>
             <p className={tt.muted} style={{ margin: '8px 0 0' }}>
               같은 반(3순위)과 따로 챙길 학생 표시는 어느 엑셀에도 넣지 않습니다.

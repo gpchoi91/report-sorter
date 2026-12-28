@@ -1,6 +1,6 @@
 jest.mock('uuid', () => ({ v4: () => `u${Math.random().toString(16).slice(2)}` }));
 import { TextDecoder as TD, TextEncoder as TE } from 'util';
-import { apartRows, bookName, buildCaBook } from './caBook';
+import { apartRows, bookName, buildCaBook, hasScores } from './caBook';
 import { demoCsv, demoDraft, demoRows } from './caDemo';
 import { readCaFile, readCaSheets } from './caRead';
 import { solveAll } from './caSolve';
@@ -294,6 +294,13 @@ describe('새 반 엑셀', () => {
     expect(only.who.split(', ').length).toBe(3);
     g.slice(0, 2).forEach((k) => expect(only.who).not.toContain(m[k].id!));
     expect(only.ok).toBe(true);
+    // 일부러 둔 학생과 같은 반이 된 학생이 있으면 '모두 다른 반'이라고 적지 않는다
+    const at = { ...five.at! };
+    at[g[2]] = at[g[0]];
+    expect(apartRows({ ...five, at })).toEqual([]);
+    // 점수 칸은 있어도 점수가 하나도 없으면 '반별 성적'을 넣지 않는다
+    expect(hasScores(five)).toBe(true);
+    expect(hasScores({ ...five, list: five.list.map((x) => ({ ...x, sc: {} })) })).toBe(false);
   });
   it('담당자용: 점수가 없거나, 등급이거나, 분리할 학생이 없거나, 목록을 지웠거나, 여러 학년이어도 만든다', async () => {
     const book = async (l: ICaDraft[]): Promise<Awaited<ReturnType<typeof loadWorkbook>>> => loadWorkbook('a.xlsx', await buildCaBook(l, { full: true, scores: true }));

@@ -40,6 +40,9 @@ const paint = (s: ExcelJSType.Worksheet, head: number, widths: number[]): void =
   });
 };
 
+/** '반별 성적'에 넣을 점수가 하나라도 있는지 */
+export const hasScores = (d: ICaDraft): boolean => !d.wiped && !!d.col && d.list.some((x) => scoreOf(d, x) !== undefined);
+
 export interface ICaApartRow {
   kind: '1순위 반드시 분리' | '2순위 되도록 분리' | '이름이 같은 학생';
   side: string;
@@ -85,11 +88,14 @@ export function apartRows(d: ICaDraft): ICaApartRow[] {
   return d.groups[1]
     .map((g) => row('1순위 반드시 분리', g, () => '다시 나눠 주세요.'))
     .concat(
-      d.groups[2].map((g) => row('2순위 되도록 분리', g, (over) => (over ? '한 묶음의 학생이 반 수보다 많아 모두 분리할 수는 없습니다.' : '다른 조건과 성적을 함께 맞추다 보니 같은 반이 되었습니다.'))),
-      namesakes(d).map((x) =>
-        // 일부러 같은 반에 둔 학생은 넣지 않는다
-        row('이름이 같은 학생', x.ks.filter((k) => !x.together.some((p) => p.indexOf(k) >= 0)), (over) => (over ? '이름이 같은 학생이 반 수보다 많아 모두 분리할 수는 없습니다.' : '다른 조건과 함께 맞추지 못했거나, 이름을 보지 않고 나눈 결과입니다.'))
-      )
+      d.groups[2].map((g) => row('2순위 되도록 분리', g, (over) => (over ? '한 묶음의 학생이 반 수보다 많아 모두 분리할 수는 없습니다.' : '다른 조건과 성적을 함께 맞추거나 손으로 옮기면서 같은 반이 되었습니다.'))),
+      namesakes(d).map((x) => {
+        // 일부러 같은 반에 둔 학생은 넣지 않는다. 그 학생과 같은 반이 된 학생이 있으면 '모두 다른 반'이 사실과 달라지니 줄을 빼고 화면에서만 알린다
+        const kept = x.ks.filter((k) => x.together.some((p) => p.indexOf(k) >= 0));
+        const rest = x.ks.filter((k) => kept.indexOf(k) < 0);
+        if (rest.some((k) => kept.some((o) => at[o] !== undefined && at[o] === at[k]))) return undefined;
+        return row('이름이 같은 학생', rest, (over) => (over ? '이름이 같은 학생이 반 수보다 많아 모두 분리할 수는 없습니다.' : '다른 조건과 함께 맞추지 못했거나, 이름을 보지 않고 나눈 결과입니다.'));
+      })
     )
     .filter((x): x is ICaApartRow => !!x);
 }
@@ -151,13 +157,13 @@ export async function buildCaBook(l: ICaDraft[], opts: ICaBookOpts = {}): Promis
       c.alignment = { vertical: 'middle', wrapText: true };
       w.getRow(1).height = 24;
     };
-    const low = kept.filter((x) => x.d.low && x.d.col);
-    if (kept.some((x) => !!x.d.col)) {
+    const low = kept.filter((x) => x.d.low && hasScores(x.d));
+    if (kept.some((x) => hasScores(x.d))) {
       const head = (many ? ['학년'] : []).concat(['일반반·과중반', '새 반', '학생 수', '평균', '최고점', '최저점']);
       const w = wb.addWorksheet('반별 성적', { views: [{ state: 'frozen', ySplit: 2 }], pageSetup: { paperSize: 9, fitToPage: true, fitToWidth: 1, fitToHeight: 0 } });
       w.addRow([]);
       w.addRow(head);
-      kept.forEach(({ d }) => scoreRows(d).forEach((x) => w.addRow(grade(d).concat(x))));
+      kept.filter((x) => hasScores(x.d)).forEach(({ d }) => scoreRows(d).forEach((x) => w.addRow(grade(d).concat(x))));
       paint(w, 2, (many ? [11] : []).concat([14, 14, 9, 10, 10, 10]));
       w.eachRow((r, i) => {
         if (i < 3) return;
