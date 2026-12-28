@@ -760,7 +760,7 @@ describe('새 3학년 직업반', () => {
     await upload(demoCsv(three()));
     await ranges();
     await put(list(jobs));
-    expect(page()).toContain(`명단의 ${jobs.length}명을 모두 직업반에 넣었습니다`);
+    expect(page()).toContain(`명단에서 읽은 ${jobs.length}명을 모두 직업반에 넣었습니다`);
     await wait(1700);
     expect(sideOf(draft(), 'j').length).toBe(jobs.length);
     expect(draft().range.j).toEqual({ from: 11, to: 11 });
@@ -788,7 +788,7 @@ describe('새 3학년 직업반', () => {
     expect(page()).toContain('학번은 같은데 이름이 다릅니다');
     await press(/학생입니다$/);
     await press('점수 없이 직업반에 넣기');
-    expect(page()).toContain('명단의 3명을 모두 직업반에 넣었습니다');
+    expect(page()).toContain('명단에서 읽은 3명을 모두 직업반에 넣었습니다');
     await wait(1700);
     expect(sideOf(draft(), 'j').length).toBe(3);
     await press('직업반 없애기');

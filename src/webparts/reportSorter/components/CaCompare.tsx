@@ -16,6 +16,7 @@ const ABOUT: { [m in Method]: string } = {
 const BANDS = ['상위 20%', '20~40%', '40~60%', '60~80%', '하위 20%'];
 /** 견줄 쪽. 한 반뿐인 직업반은 나누는 것이 아니라 넣지 않는다 */
 const usedSides = (d: ICaDraft): Side[] => SIDES.filter((s) => sideOf(d, s).length > 0 && !jobAlone(d, s));
+const apartText = (l: Side[]): string => (l.length > 1 ? `${l.map((s) => SIDE_NAME[s]).join(l.length === 2 ? '과 ' : ', ')}을 따로 나누고, ` : '');
 const secOf = (s: Side): string => (s === 'g' ? css.secG : s === 's' ? css.secS : css.secJ);
 /** 1순위 칸의 글: 담당자가 고른 예외가 있으면 그 말고 */
 const firstText = (x: ICaReport): string => (x.kept[1].n !== x.kept[1].of ? '못 지킴' : x.skips ? `✓ 예외 ${x.skips.length}쌍 말고 지킴` : x.kept[1].of ? '✓ 모두 지킴' : '없음');
@@ -53,7 +54,7 @@ export function CaCompare(p: ICompare): React.ReactElement {
     return (
       <div className={`${tt.card} ${tt.none}`}>
         <b className={tt.big}>{draft.plans ? '학생이나 분리·같은 반을 고쳤습니다. 다시 나눠 주세요.' : '세 가지 방법으로 한꺼번에 나눠 봅니다'}</b>
-        <p>일반반과 과중반을 따로 나누고, 1·2·3순위는 세 방법 모두 똑같이 지키게 맞춥니다. 몇 초면 됩니다.</p>
+        <p>{apartText(usedSides(draft))}1·2·3순위는 세 방법 모두 똑같이 지키게 맞춥니다. 몇 초면 됩니다.</p>
         <button type="button" className={`${tt.btn} ${tt.pri}`} style={{ marginTop: 14, minHeight: 46, padding: '8px 28px' }} onClick={p.run}>
           {draft.plans ? '다시 나누기' : '자동으로 나누기'}
         </button>
@@ -85,7 +86,7 @@ function Three(p: ICompare & { more: () => void }): React.ReactElement {
     <>
       <div className={css.head}>
         <h3>세 가지 방법으로 나눠 봤습니다</h3>
-        <span className={tt.muted}>일반반과 과중반을 따로 나누고, 1·2·3순위는 똑같이 지키게 맞춥니다.</span>
+        <span className={tt.muted}>{apartText(sides)}1·2·3순위는 똑같이 지키게 맞춥니다.</span>
         <button type="button" className={`${tt.btn} ${tt.push}`} onClick={p.run}>
           🔄 모두 다시 나누기
         </button>

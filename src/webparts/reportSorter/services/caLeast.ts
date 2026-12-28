@@ -163,7 +163,7 @@ export async function offers(d: ICaDraft, never: Pair[], seed: number, on: (rati
     // 반 인원 때문에 더 걸리는 쌍이 있으면 그 쌍까지 더해 한두 번 더 해 본다
     for (let t = 0; t < 3; t++) {
       try {
-        const got = await solveAll({ ...d, skip: pairs }, seed + i, (x) => on((i + x) / r.plans.length), stopped);
+        const got = await solveAll({ ...d, skip: pairs }, seed + i, (x) => on((i + x) / r.plans.length), stopped, never);
         if (!got) return undefined;
         // 세 방법 어디에서도 같은 반이 되지 않은 쌍은 예외로 둘 까닭이 없다
         const need = pairs.filter(([a, b]) => METHODS.some((m) => got.at[m][a] === got.at[m][b]));
@@ -178,5 +178,6 @@ export async function offers(d: ICaDraft, never: Pair[], seed: number, on: (rati
     }
   }
   const ids = list.map((x) => x.pairs.map(([a, b]) => pairKey(a, b)).sort().join());
-  return { list: list.filter((_, i) => ids.indexOf(ids[i]) === i), sure, blocked: !list.length && never.length > 0 };
+  const least = Math.min(...list.map((x) => x.pairs.length));
+  return { list: list.filter((x, i) => ids.indexOf(ids[i]) === i && x.pairs.length === least), sure, blocked: false };
 }

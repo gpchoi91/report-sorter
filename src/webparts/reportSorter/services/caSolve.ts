@@ -49,7 +49,7 @@ interface IIn {
 type Pair2 = [number, number];
 
 /** plain이면 이름이 같은 학생을 보지 않는다(1순위를 먼저 풀 때) */
-function inputOf(d: ICaDraft, side: Side, plain = false): IIn {
+function inputOf(d: ICaDraft, side: Side, plain = false, never: Pair[] = []): IIn {
   const l = sideOf(d, side);
   const at: { [k: string]: number } = Object.create(null);
   l.forEach((s, i) => (at[s.k] = i));
@@ -62,6 +62,8 @@ function inputOf(d: ICaDraft, side: Side, plain = false): IIn {
       adj[b].push({ j: a, w });
     });
   put(sidePairs(d, 1), WEIGHT[1]);
+  // 담당자가 안 된다고 한 쌍은 막혔을 때도 맨 나중에 어긴다
+  put(never, WEIGHT[1] * 4);
   // 예외로 고른 쌍도 분리할 수 있으면 분리한다
   put(skipped(d), skipWeight(d));
   if (!plain) put(namePairs(d), WEIGHT.name);
@@ -202,13 +204,13 @@ export interface ICaSolved {
 }
 const rest = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
 /** 세 가지 방법으로 나눈다. 나눌 수 있는 자료인지는 stops로 먼저 본다 */
-export async function solveAll(d: ICaDraft, seed: number, on: (ratio: number) => void = () => undefined, stopped: () => boolean = () => false): Promise<ICaSolved | undefined> {
+export async function solveAll(d: ICaDraft, seed: number, on: (ratio: number) => void = () => undefined, stopped: () => boolean = () => false, never: Pair[] = []): Promise<ICaSolved | undefined> {
   const out: { [m in Method]: CaAt } = { zig: {}, band: {}, auto: {} };
   const used = SIDES.filter((s) => sideOf(d, s).length > 0);
   const total = used.length * METHODS.length;
   let done = 0;
   for (const side of used) {
-    const x = inputOf(d, side);
+    const x = inputOf(d, side, false, never);
     const cls = classesOf(d, side);
     const l = sideOf(d, side);
     for (const m of METHODS) {
@@ -227,7 +229,7 @@ export async function solveAll(d: ICaDraft, seed: number, on: (ratio: number) =>
         const start = c;
         c = mustKeep(x, start, rnd);
         // 이름이 같은 학생 때문에 1순위를 못 푸는 일이 없게, 이름은 빼고 한 번 더
-        if (x.names.length && badOnes(x, c).length) c = mustKeep(inputOf(d, side, true), start, rnd);
+        if (x.names.length && badOnes(x, c).length) c = mustKeep(inputOf(d, side, true, never), start, rnd);
         const bad = badOnes(x, c);
         if (bad.length) throw new CaStuckError(side, bad.reduce((q: string[], [a, b]) => q.concat([a, b].map((i) => l[i].k).filter((k) => q.indexOf(k) < 0)), []), bad.map(([a, b]): Pair => [l[a].k, l[b].k]));
       }

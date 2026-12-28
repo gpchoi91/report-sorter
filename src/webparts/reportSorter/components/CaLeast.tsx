@@ -66,13 +66,13 @@ export function CaLeast(p: ILeast & { busy: boolean; again: (never: Pair[]) => v
       {base.length > 0 && (
         <div className={css.bad}>
           <div className={css.head}>
-            <SideTag s={side(base[0])} />
             <b>한 반이라 분리할 수 없는 1순위</b>
           </div>
           <ul className={css.pairs}>
             {base.map((x) => (
               <li key={pairKey(x[0], x[1])}>
                 <span>
+                  <SideTag s={side(x)} />{' '}
                   <b>
                     {name(x[0])}, {name(x[1])}
                   </b>{' '}
@@ -87,12 +87,13 @@ export function CaLeast(p: ILeast & { busy: boolean; again: (never: Pair[]) => v
         <>
           {list.length > 0 && (
             <p style={{ margin: '12px 0 10px' }}>
+              {never.length > 0 ? '안 된다고 하신 쌍을 빼고, ' : ''}
               {p.sure ? '1순위를 가장 적게 어기는 안입니다.' : '찾은 것 가운데 1순위를 가장 적게 어기는 안입니다.'} 어쩔 수 없이 같은 반이 되는 학생을 보고 하나를 골라 주세요. <b>고르기 전에는 저장되지도, 엑셀로 나가지도 않습니다.</b>
             </p>
           )}
-          {p.blocked && (
+          {!list.length && (
             <p className={tt.warnText} role="alert">
-              안 된다고 하신 쌍을 모두 빼고는 나눌 방법이 없습니다. 안 되는 쌍을 하나 지우거나 1순위를 직접 고쳐 주세요.
+              {p.blocked ? '안 된다고 하신 쌍을 모두 빼고는 나눌 방법이 없습니다.' : '안 된다고 하신 쌍을 빼고 나눌 수 있는 안을 찾지 못했습니다.'} 안 되는 쌍을 하나 지우거나 1순위를 직접 고쳐 주세요.
             </p>
           )}
           {never.length > 0 && (

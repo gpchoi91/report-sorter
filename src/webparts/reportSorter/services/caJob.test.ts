@@ -130,10 +130,25 @@ describe('새 3학년 직업반', () => {
     expect(none.list).toEqual(own.list);
     // 손으로 직업반에 보낸 학생은 명단을 바꿔도 그대로다
     const hand = d.list.filter((s) => s.id === b.id)[0].k;
-    const next = putJob(setSide(d, [hand], 'j'), [{ id: '20999', name: '없는이', sc: {} }], 'y');
+    const next = putJob(setSide(d, [hand], 'j'), [{ id: '20998', name: '딴이름', sc: {} }], 'y');
     expect(sideOf(next, 'j').map((s) => s.id)).toEqual([b.id]);
     expect(next.list.length).toBe(own.list.length);
     expect(next.list.filter((s) => s.id === a.id)[0].side).toBe('s');
+  });
+  it('이름이 같은 학생을 점수 없이 더해도 이미 정한 줄은 그대로다', () => {
+    const l = [{ id: '20101', name: '문하늘', sc: { 평균: 1 } }, { id: '20102', name: '문바다', sc: { 평균: 2 } }];
+    let d = putJob(putScores(emptyDraft(2027, 3), l, ['평균'], 'a'), [{ name: '문하늘', sc: {} }, { name: '문하늘', sc: {} }], 'x');
+    expect(jobOdds(d).map((x) => [x.i, x.kind])).toEqual([[1, 'twice']]);
+    d = addJob(d, 1);
+    expect(jobOdds(d)).toEqual([]);
+    expect(sideOf(d, 'j').length).toBe(2);
+    expect(sideOf(putJob(d, [{ id: '20102', name: '문바다', sc: {} }], 'y'), 'j').map((s) => s.name)).toEqual(['문바다']);
+    // 명단을 고쳐 다시 올려도 그대로 있는 학생은 1순위가 이어진다
+    let e = addJob(putJob(d, [{ id: '20999', name: '문가온', sc: {} }, { id: '20102', name: '문바다', sc: {} }], 'z'), 0);
+    e = addGroup(e, 1, sideOf(e, 'j').map((s) => s.k));
+    const again = putJob(e, [{ id: '20102', name: '문바다', sc: {} }, { id: '20999', name: '문가온', sc: {} }], 'w');
+    expect(again.groups[1]).toEqual(e.groups[1]);
+    expect(jobOdds(again)).toEqual([]);
   });
   it('직업반에서 학생을 빼면 명단에서도 빠진다', () => {
     const d = putJob(base(), some, 'x');

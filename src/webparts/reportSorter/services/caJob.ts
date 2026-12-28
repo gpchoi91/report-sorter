@@ -64,7 +64,15 @@ function into(d: ICaDraft, ks: string[]): ICaDraft {
   const was: { [k: string]: Side } = Object.create(null);
   d.list.forEach((s) => s.own && s.side && s.side !== 'j' && (was[s.k] = s.side));
   const next = setSide(d, ks, 'j');
-  return { ...next, list: next.list.map((s) => (ks.indexOf(s.k) >= 0 && was[s.k] ? { ...s, was: was[s.k] } : s)) };
+  return {
+    ...next,
+    list: next.list.map((s) => {
+      if (ks.indexOf(s.k) < 0) return s;
+      const x: ICaStudent = { ...s, was: was[s.k] };
+      if (!x.was) delete x.was;
+      return x;
+    })
+  };
 }
 /** 직업반 학생들을 되돌린다: 명단에만 있던 학생은 빼고, 따로 정했던 학생은 그쪽으로, 나머지는 반 번호대로 */
 function back(d: ICaDraft, ks: string[]): ICaDraft {
@@ -105,9 +113,12 @@ export function putJob(d: ICaDraft, rows: ICaIn[], file: string, first?: ICaRang
       const k = `${r.id}|${bare(r.name)}`;
       return !r.id || (!seen[k] && (seen[k] = true));
     });
+  // 새 명단에도 그대로 있는, 명단에만 있던 학생은 1순위 같은 것이 사라지지 않게 그대로 둔다
+  const stay = (s: ICaStudent): boolean => !!s.added && l.some((r) => same(r, s) && r.id === s.id);
   const old = findAll(d)
-    .filter((x) => x.hit)
-    .map((x) => x.hit!.k);
+    .map((x) => x.hit)
+    .filter((s): s is ICaStudent => !!s && !stay(s))
+    .map((s) => s.k);
   const next = { ...back(d, old), job: { file, rows: l } };
   return send(setRange(next, 'j', d.range.j || first || { from: JOB_FIRST, to: JOB_FIRST }), false);
 }
@@ -140,5 +151,8 @@ export function addJob(d: ICaDraft, i: number): ICaDraft {
   if (!r) return d;
   const k = nextKey(d)(0);
   const s: ICaStudent = { k, name: r.name, sc: {}, ...(r.id ? { id: r.id } : {}), ...(r.cls ? { cls: r.cls } : {}), added: true };
-  return into(setRow(tidyCols({ ...d, list: d.list.concat(s) }), i, { ...r, k }), [k]);
+  // 이름이 같은 학생이 늘어도 이미 정해진 줄이 흔들리지 않게 누구인지 적어 둔다
+  const all = findAll(d);
+  const rows = d.job!.rows.map((x, n) => (n === i ? { ...r, k } : all[n].hit ? { ...x, k: all[n].hit!.k } : x));
+  return into(tidyCols({ ...d, list: d.list.concat(s), job: { ...d.job!, rows } }), [k]);
 }

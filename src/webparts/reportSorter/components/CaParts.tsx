@@ -2,7 +2,7 @@ import * as React from 'react';
 import { FocusTrapZone } from '@fluentui/react';
 import css from './ClassAssign.module.scss';
 import tt from './TtMake.module.scss';
-import { ICaDraft, ICaStudent, SIDES, SIDE_NAME, Side, byKey, shownName, sideOf } from '../services/classAssign';
+import { ICaDraft, ICaStudent, RANKS, SIDES, SIDE_NAME, Side, byKey, pairsOf, shownName, sideOf } from '../services/classAssign';
 
 /** 반 배정 화면들이 함께 쓰는 작은 부품 */
 export type CaChange = (fn: (d: ICaDraft) => ICaDraft) => void;
@@ -14,6 +14,16 @@ export const point = (x: number | undefined, n = 1): string => (x === undefined 
 export const fine = (d: ICaDraft): number => (d.low ? 2 : 1);
 export const gapText = (d: ICaDraft, x: number | undefined): string => (x === undefined ? '점수 없음' : `${point(x, fine(d))}${d.low ? '' : '점'}`);
 export const edge = (d: ICaDraft, x: number | undefined): string => (x === undefined ? '-' : d.low ? point(x) : String(Math.round(x)));
+/** 학생을 바꿔 넣으면서 사라진 쌍 */
+export function brokenOff(a: ICaDraft, b: ICaDraft): string[] {
+  const m = byKey(a);
+  const has = byKey(b);
+  const care = a.care.filter((k) => m[k] && !has[k]).map((k) => `따로 챙길 학생 ${shownName(a, m[k])}`);
+  // 직업반 명단으로 간 학생은 따로 정한 것이 아니고, 명단에서 다시 묻는다
+  const listed = (s: ICaStudent): boolean => s.side === 'j' && !!a.job && a.job.rows.some((r) => r.name === s.name);
+  const own = a.list.filter((s) => s.own && !has[s.k] && !listed(s)).map((s) => `${s.side ? SIDE_NAME[s.side] : '한쪽'}으로 따로 정한 학생 ${shownName(a, s)}`);
+  return RANKS.reduce((l: string[], r) => l.concat(pairsOf(a.groups[r]).filter(([x, y]) => (!has[x] || !has[y]) && m[x] && m[y]).map(([x, y]) => `${r}순위 ${shownName(a, m[x])}, ${shownName(a, m[y])}`)), []).concat(care, own);
+}
 /** 엑셀에 적힌 그대로의 점수 */
 export const score = (x: number | undefined): string => (x === undefined ? '' : String(x));
 

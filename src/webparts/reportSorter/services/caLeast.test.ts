@@ -76,6 +76,20 @@ describe('1순위를 가장 적게 어기는 안', () => {
       METHODS.forEach((m) => expect(broken({ ...d, skip: o.pairs }, o.at[m])).toEqual([]));
     });
   }, 20000);
+  it('반 인원 때문에 막혀도, 안 된다고 한 쌍 말고 다른 안을 찾는다', async () => {
+    const n = 12;
+    const names = demoDraft();
+    let d: ICaDraft = { ...names, groups: { 1: [], 2: [], 3: [] }, care: [], list: names.list.filter((s) => s.side === 's').slice(0, n) };
+    const k = d.list.map((s) => s.k);
+    for (let i = 1; i <= 7; i++) d = addGroup(d, 1, [k[0], k[i]]);
+    const no: Pair[] = [];
+    for (let t = 0; t < 4; t++) {
+      const r = (await offers(d, no, 1))!;
+      expect(r.list.length).toBeGreaterThan(0);
+      no.forEach((x) => expect(ids(r.list[0].pairs)).not.toContain(pairKey(x[0], x[1])));
+      no.push(r.list[0].pairs[0]);
+    }
+  }, 30000);
   it('얽힌 학생에 한 쌍씩 더 이어진 학생이 많아도 안을 셋 보여 준다', () => {
     const d0 = demoDraft();
     const used = d0.groups[1].concat(d0.groups[2], d0.groups[3]).reduce((l: string[], g) => l.concat(g), []);
