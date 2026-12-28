@@ -272,9 +272,11 @@ describe('자동으로 나누기, 고치기, 저장, 엑셀', () => {
     await press('💾 저장하기');
     expect(page()).toContain('저장했습니다');
     expect(mockBox.file!.saved.length).toBe(1);
-    await press('엑셀 내려받기');
+    await press('📊 나눠 줄 명단 받기');
     expect(mockBox.books.length).toBe(1);
-    expect(mockBox.books[0][1]).toEqual({ scores: false });
+    expect(mockBox.books[0][1]).toEqual({ scores: false, full: false });
+    await press('🔒 담당자용 받기');
+    expect(mockBox.books[1][1]).toEqual({ scores: false, full: true });
     await press('확정');
     await press('열어서 고치기');
     expect(page()).toContain('옮길 학생을 누르세요');
@@ -286,6 +288,10 @@ describe('자동으로 나누기, 고치기, 저장, 엑셀', () => {
     expect(left).not.toContain('평균');
     expect(mockBox.file!.saved[0].draft.groups).toEqual({ 1: [], 2: [], 3: [] });
     expect(mockBox.file!.saved[0].draft.care).toEqual([]);
+    // 지운 것은 나눠 줄 명단만 받을 수 있다
+    await press('📊 엑셀');
+    expect(buttons('🔒 담당자용 받기')[0].disabled).toBe(true);
+    expect(buttons('📊 나눠 줄 명단 받기')[0].disabled).toBe(false);
     // 사용 기록에는 무엇을 했는지와 몇 명인지만
     for (const c of (audit as jest.Mock).mock.calls) for (const x of d.list) expect(JSON.stringify(c)).not.toContain(x.name);
   });

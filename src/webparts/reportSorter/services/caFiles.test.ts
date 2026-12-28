@@ -1,11 +1,11 @@
 jest.mock('uuid', () => ({ v4: () => `u${Math.random().toString(16).slice(2)}` }));
 import { TextDecoder as TD, TextEncoder as TE } from 'util';
-import { buildCaBook } from './caBook';
+import { apartRows, bookName, buildCaBook } from './caBook';
 import { demoCsv, demoDraft, demoRows } from './caDemo';
 import { readCaFile, readCaSheets } from './caRead';
 import { solveAll } from './caSolve';
 import { CaStore, ICaFile, emptyFile } from './caStore';
-import { ICaDraft, emptyDraft, numbered, putStudents, setSide, wipeDraft, nextYear } from './classAssign';
+import { ICaDraft, byKey, emptyDraft, numbered, pairsOf, putStudents, report, setSide, wipeDraft, nextYear } from './classAssign';
 import { loadExcelJS, loadWorkbook, sheetToRows } from './excelSplit';
 import { Graph, GraphError } from './graph';
 import { checkGraphUrl } from './graphRule.testkit';
@@ -218,6 +218,84 @@ describe('새 반 엑셀', () => {
     // 반 시트의 학생을 모두 더하면 전체와 같다
     const each = wb.worksheets.slice(1).reduce((l: string[], w) => l.concat(sheetToRows(w).slice(2).map((r) => r[2])), []);
     expect(each.slice().sort()).toEqual(want.map((x) => x.id).sort());
+  });
+  it('담당자용에는 반별 성적과 분리한 학생이 더 있고, 새 학년도 바꾸기는 그 시트를 명단으로 읽지 않는다', async () => {
+    const base = demoDraft();
+    const ks = base.list.filter((s) => s.side === 'g').map((s) => s.k);
+    const twin = [ks[4], ks[30]];
+    const d = await done({ ...base, careHow: 'apart', list: base.list.map((s) => (twin.indexOf(s.k) >= 0 ? { ...s, name: '문하늘' } : s)) });
+    const plain = await loadWorkbook('a.xlsx', await buildCaBook([d]));
+    const wb = await loadWorkbook('a.xlsx', await buildCaBook([d], { full: true }));
+    const names = plain.worksheets.map((w) => w.name);
+    expect(wb.worksheets.map((w) => w.name)).toEqual(['학생', '반별 성적', '분리한 학생'].concat(names.slice(1)));
+    expect(wb.worksheets.map((w) => detectKind(sheetToRows(w), w.name))).toEqual(['student'].concat(Array(12).fill(undefined)));
+    // 명단 시트는 나눠 줄 명단과 똑같다
+    names.forEach((n) => expect(sheetToRows(wb.getWorksheet(n)!)).toEqual(sheetToRows(plain.getWorksheet(n)!)));
+    expect(readStudents(sheetToRows(wb.getWorksheet('학생')!)).issues).toEqual([]);
+    // 반별 성적: 화면의 숫자와 같다
+    const r = report(d, d.at!);
+    const s = wb.getWorksheet('반별 성적')!;
+    expect(s.getRow(2).values).toEqual([undefined, '일반반·과중반', '새 반', '학생 수', '평균', '최고점', '최저점']);
+    const body = sheetToRows(s).slice(2);
+    expect(body.length).toBe(10 + 2 * 2);
+    r.rows.forEach((x, i) => {
+      const row = body.filter((y) => y[1] === `${x.c}반`)[0];
+      expect(Number(row[2])).toBe(x.n);
+      expect(Number(row[3])).toBeCloseTo(x.mean!, 1);
+      expect([Number(row[4]), Number(row[5])]).toEqual([x.best, x.worst]);
+      expect(i).toBeLessThan(10);
+    });
+    const g = body.filter((y) => y[0] === '일반반' && y[1] === '전체')[0];
+    const v = d.list.filter((x) => x.side === 'g').map((x) => x.sc['평균']);
+    expect([Number(g[2]), Number(g[4]), Number(g[5])]).toEqual([v.length, Math.max(...v), Math.min(...v)]);
+    // 분리한 학생: 1순위, 2순위, 이름이 같은 학생
+    const parts = apartRows(d);
+    expect(parts.length).toBe(d.groups[1].length + d.groups[2].length + 1);
+    expect(sheetToRows(wb.getWorksheet('분리한 학생')!).slice(2).map((x) => x.slice(0, 4))).toEqual(parts.map((x) => [x.kind, x.side, x.who, x.result]));
+    const m = byKey(d);
+    const [a, b] = d.groups[1][0];
+    expect(parts[0]).toMatchObject({ kind: '1순위 반드시 분리', ok: true, result: '모두 다른 반', why: '' });
+    expect(parts[0].who).toBe(`${m[a].name}(${m[a].id}) ${d.at![a]}반, ${m[b].name}(${m[b].id}) ${d.at![b]}반`);
+    expect(parts[parts.length - 1]).toMatchObject({ kind: '이름이 같은 학생', side: '일반반', ok: true });
+    // 같은 반(3순위)과 따로 챙길 학생은 담당자용에도 없다
+    const text = ['반별 성적', '분리한 학생'].map((n) => sheetToRows(wb.getWorksheet(n)!).map((x) => x.join('|')).join('\n')).join('\n');
+    expect(text).not.toMatch(/3순위|챙길|함께/);
+    d.groups[3].concat([d.care]).forEach((l) => l.filter((k) => !pairsOf(d.groups[1].concat(d.groups[2], [twin])).some((p) => p.indexOf(k) >= 0)).forEach((k) => expect(text).not.toContain(m[k].id!)));
+    expect(bookName([d], true)).toBe('2027학년도 2학년 새 반 명단(담당자용).xlsx');
+    expect(bookName([d])).toBe('2027학년도 2학년 새 반 명단.xlsx');
+  });
+  it('담당자용: 못 지킨 2순위와 이름은 누가 몇 반에 같이 있는지와 까닭이 나온다', async () => {
+    const base = demoDraft(60);
+    const s = base.list.filter((x) => x.side === 's').map((x) => x.k);
+    const d = await done({ ...base, groups: { 1: [], 2: [s.slice(0, 3)], 3: [] }, list: base.list.map((x) => (s.slice(3, 6).indexOf(x.k) >= 0 ? { ...x, name: '문가온' } : x)) });
+    const [two, name] = apartRows(d);
+    expect(two).toMatchObject({ kind: '2순위 되도록 분리', side: '과중반', ok: false });
+    expect(two.result).toMatch(/^\S+\(\d{5}\), \S+\(\d{5}\) 같은 (9|10)반$/);
+    expect(two.why).toContain('과중반은 2개라');
+    expect(name).toMatchObject({ kind: '이름이 같은 학생', ok: false });
+    expect(name.why).toContain('이름이 같은 학생이 3명인데');
+    // 두 명을 일부러 같은 반에 두면 그렇게 적는다
+    const e = await done({ ...d, at: undefined, groups: { 1: [], 2: [], 3: [s.slice(3, 5)] } });
+    expect(apartRows(e)).toEqual([expect.objectContaining({ ok: true, result: '같은 반에 두기로 한 학생 말고는 모두 다른 반' })]);
+  });
+  it('담당자용: 점수가 없거나, 등급이거나, 분리할 학생이 없거나, 목록을 지웠거나, 여러 학년이어도 만든다', async () => {
+    const book = async (l: ICaDraft[]): Promise<Awaited<ReturnType<typeof loadWorkbook>>> => loadWorkbook('a.xlsx', await buildCaBook(l, { full: true, scores: true }));
+    const base = await done({ ...demoDraft(60), groups: { 1: [], 2: [], 3: [] } });
+    const none = await book([{ ...base, col: '' }]);
+    expect(none.worksheets.map((w) => w.name).slice(0, 3)).toEqual(['학생', '분리한 학생', '1반']);
+    expect(sheetToRows(none.getWorksheet('분리한 학생')!)[2][0]).toBe('분리한 학생이 없습니다.');
+    const low = sheetToRows((await book([{ ...base, low: true }])).getWorksheet('반별 성적')!);
+    expect(low[0][0]).toContain('낮을수록 잘한 점수');
+    expect(Number(low[2][4])).toBeLessThan(Number(low[2][5]));
+    const gone = wipeDraft(base);
+    expect((await book([gone])).worksheets.map((w) => w.name)[1]).toBe('1반');
+    const third = { ...(await done(demoDraft(100, 8))), grade: 3 as const };
+    const wb = await book([third, base]);
+    expect(wb.worksheets.map((w) => detectKind(sheetToRows(w), w.name)).filter((x) => !!x)).toEqual(['student']);
+    const rows = sheetToRows(wb.getWorksheet('반별 성적')!);
+    expect(rows[1][0]).toBe('학년');
+    expect(Array.from(new Set(rows.slice(2).map((x) => x[0])))).toEqual(['새 2학년', '새 3학년']);
+    expect(sheetToRows((await book([third, gone])).getWorksheet('분리한 학생')!).slice(2).every((x) => x[0] === '새 3학년')).toBe(true);
   });
   it('켰을 때만 점수 칸이 생긴다', async () => {
     const wb = await loadWorkbook('a.xlsx', await buildCaBook([await done(demoDraft(60))], { scores: true }));
