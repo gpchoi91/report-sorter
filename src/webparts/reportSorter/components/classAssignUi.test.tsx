@@ -702,6 +702,10 @@ describe('1순위를 모두 지킬 수 없을 때', () => {
     await press('고른 안으로 나누기');
     expect(page()).toContain('1순위 예외로 고르신 쌍');
     expect(page()).toContain('✓ 예외 1쌍 말고 지킴');
+    await press('고른 결과 자세히 보기');
+    expect(Array.from(document.querySelectorAll('h3')).map((h) => h.textContent)).not.toContain('모두 지켰습니다');
+    await press(/^\d?✓?분리·같은 반 배정$/);
+    await press(/^\d?✓?자동으로 나누기$/);
     expect(page()).not.toContain('못 지킴');
     await wait(1700);
     const now = draft();
@@ -736,7 +740,10 @@ describe('1순위를 모두 지킬 수 없을 때', () => {
     await press('이 둘은 안 돼요');
     await until(() => radios().length === 1 && !no()[0].disabled);
     await press('이 둘은 안 돼요');
-    await until(() => page().indexOf('방법이 없습니다') >= 0);
+    await until(() => page().indexOf('나눌 방법이 없습니다') >= 0);
+    // 안 된다고 한 쌍을 다시 내놓지 않고, 초점이 창 안에 남아 Esc가 이어진다
+    expect(radios().length).toBe(0);
+    expect(document.querySelector('[role="dialog"]')!.contains(document.activeElement)).toBe(true);
     await act(async () => (document.querySelector('button[aria-label$=" 지우기"][aria-label^="안 됨"]') as HTMLButtonElement).click());
     await until(() => page().indexOf('방법이 없습니다') < 0);
   });
@@ -790,12 +797,28 @@ describe('새 3학년 직업반', () => {
     expect(draft().job).toBeUndefined();
     expect(sideOf(draft(), 'j')).toEqual([]);
   });
+  it('성적 엑셀을 직업반 칸에 잘못 넣으면 먼저 묻고, 그만두면 그대로다', async () => {
+    await show(pupils(three()));
+    await press('새 3학년 (지금 2학년)');
+    await upload(demoCsv(three()));
+    await ranges();
+    await put(demoCsv(three()));
+    expect(page()).toContain('직업반 명단이 맞나요?');
+    await press('취소');
+    await wait(1700);
+    expect(draft().job).toBeUndefined();
+    expect(sideOf(draft(), 'j')).toEqual([]);
+    // 머리글이 없는 엑셀에는 점수 이야기를 하지 않는다
+    await put('문하늘\n문바다');
+    expect(page()).toContain("첫 줄에 '학번'과 '이름'을 적어 주세요");
+  });
   it('새 1·2학년에는 직업반 칸이 없다', async () => {
     await show(pupils());
     for (const t of ['새 2학년 (지금 1학년)', '새 1학년 (신입생)']) {
       await press(t);
       expect(document.querySelector('input[aria-label="직업반 명단 엑셀"]')).toBeNull();
-      expect(page()).not.toContain('직업반');
+      // 위의 쓰는 법 글에는 새 3학년 이야기로 나온다
+      expect(Array.from(document.querySelectorAll('h3')).map((h) => h.textContent)).not.toContain('직업반');
     }
   });
 });

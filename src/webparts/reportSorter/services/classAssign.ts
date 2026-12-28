@@ -39,6 +39,10 @@ export interface ICaStudent {
   side?: Side;
   /** 담당자가 이 학생만 따로 정함(반 범위를 바꿔도 그대로) */
   own?: boolean;
+  /** 직업반 명단으로 옮기기 전에 담당자가 따로 정해 둔 쪽 */
+  was?: Side;
+  /** 성적 엑셀에 없는데 직업반 명단을 보고 더한 학생 */
+  added?: boolean;
   /** 점수 칸 이름 → 점수 */
   sc: { [col: string]: number };
 }
@@ -46,6 +50,10 @@ export interface ICaStudent {
 export interface ICaJobRow {
   id?: string;
   name: string;
+  /** 학번이 없을 때의 지금 반 */
+  cls?: number;
+  /** 담당자가 고른 학생(학번으로 이을 수 없을 때) */
+  k?: string;
 }
 export interface ICaJob {
   file: string;
@@ -359,7 +367,7 @@ const inOf = (r: ICaIn, was?: ICaStudent): Pick<ICaStudent, 'id' | 'exam' | 'cls
   const cls = r.cls || (was && was.cls);
   return { ...(id ? { id } : {}), ...(exam ? { exam } : {}), ...(cls ? { cls } : {}) };
 };
-const nextKey = (d: ICaDraft): ((n: number) => string) => {
+export const nextKey = (d: ICaDraft): ((n: number) => string) => {
   const top = d.list.reduce((m, s) => Math.max(m, Number(s.k.slice(1)) || 0), 0);
   // 지운 학생의 열쇠를 다시 쓰지 않게 묶음과 결과에 남은 것도 본다
   const more = Object.keys(d.at || {}).concat(d.care, ...d.groups[1], ...d.groups[2], ...d.groups[3]);
@@ -474,7 +482,7 @@ export function putStudents(d: ICaDraft, rows: ICaIn[], cols: string[], file?: s
     const hit = x && !used[x.k] ? x : undefined;
     const k = hit ? hit.k : key(n++);
     used[k] = true;
-    return { ...(hit && hit.own ? { own: true, side: hit.side } : {}), k, name: r.name, sc: { ...(keep && hit ? hit.sc : {}), ...r.sc }, ...inOf(r, keep ? hit : undefined) };
+    return { ...(hit && hit.own ? { own: true, side: hit.side } : {}), ...(hit && hit.was ? { was: hit.was } : {}), k, name: r.name, sc: { ...(keep && hit ? hit.sc : {}), ...r.sc }, ...inOf(r, keep ? hit : undefined) };
   });
   const files = file ? (keep ? d.files.filter((f) => f !== file).concat(file) : [file]) : keep ? d.files : [];
   if (!keep) {
@@ -850,12 +858,14 @@ export function newNames(d: ICaDraft, a: CaAt, b: CaAt): Pair[] {
 /** 이 바꿈으로 새로 같은 반이 되는, 1순위 예외로 고른 쌍 */
 export const newSkips = (d: ICaDraft, a: CaAt, b: CaAt): Pair[] => skipped(d).filter(([x, y]) => a[x] !== a[y] && b[x] !== undefined && b[x] === b[y]);
 /** 배치의 나쁜 정도(작을수록 좋음): 1순위, 1순위 예외, 이름이 같은 학생, 2순위, 3순위, 따로 챙길 학생, 반 평균 차이, 구간 치우침 */
+/** 예외로 고른 쌍이 같은 반일 때의 값. 모두 더해도 1순위 한 쌍보다 작아야 예외가 아닌 1순위를 대신 어기지 않는다 */
+export const skipWeight = (d: ICaDraft): number => Math.min(WEIGHT.skip, (WEIGHT[1] * 0.8) / Math.max(1, skipped(d).length));
 export function costOf(d: ICaDraft, at: CaAt, side: Side): number {
   const m = byKey(d);
   const here = ([a]: Pair): boolean => m[a].side === side;
   const same = ([a, b]: Pair): boolean => at[a] === at[b];
   let cost = WEIGHT[1] * sidePairs(d, 1).filter((p) => here(p) && same(p)).length;
-  cost += WEIGHT.skip * skipped(d).filter((p) => here(p) && same(p)).length;
+  cost += skipWeight(d) * skipped(d).filter((p) => here(p) && same(p)).length;
   cost += WEIGHT.name * nameClashes(d, at).filter(here).length;
   cost += WEIGHT[2] * sidePairs(d, 2).filter((p) => here(p) && same(p)).length;
   cost += WEIGHT[3] * sidePairs(d, 3).filter((p) => here(p) && !same(p)).length;
@@ -953,7 +963,7 @@ export function readDraft(x: unknown): ICaDraft | undefined {
     seen[text(o.k)] = true;
     const sc: { [c: string]: number } = {};
     if (isObj(o.sc)) Object.keys(o.sc).forEach((c) => typeof (o.sc as Record<string, unknown>)[c] === 'number' && isFinite((o.sc as Record<string, number>)[c]) && (sc[c] = (o.sc as Record<string, number>)[c]));
-    d.list.push({ k: text(o.k), name: text(o.name), sc, ...(o.side === 'g' || o.side === 's' || (o.side === 'j' && d.grade === JOB_GRADE) ? { side: o.side as Side } : {}), ...(o.own === true ? { own: true } : {}), ...(intIn(o.cls, 1, MAX_CLS) ? { cls: o.cls } : {}), ...(text(o.id) ? { id: text(o.id) } : {}), ...(text(o.exam) ? { exam: text(o.exam) } : {}) });
+    d.list.push({ k: text(o.k), name: text(o.name), sc, ...(o.side === 'g' || o.side === 's' || (o.side === 'j' && d.grade === JOB_GRADE) ? { side: o.side as Side } : {}), ...(o.own === true ? { own: true } : {}), ...(d.grade === JOB_GRADE && (o.was === 'g' || o.was === 's') ? { was: o.was as Side } : {}), ...(d.grade === JOB_GRADE && o.added === true ? { added: true } : {}), ...(intIn(o.cls, 1, MAX_CLS) ? { cls: o.cls } : {}), ...(text(o.id) ? { id: text(o.id) } : {}), ...(text(o.exam) ? { exam: text(o.exam) } : {}) });
   }
   (['from', 'range'] as const).forEach((f) => {
     const o = isObj(x[f]) ? (x[f] as Record<string, unknown>) : {};
@@ -973,7 +983,7 @@ export function readDraft(x: unknown): ICaDraft | undefined {
   if (x.careHow === 'same' || x.careHow === 'apart') d.careHow = x.careHow;
   if (Array.isArray(x.skip)) d.skip = x.skip.map(keys).filter((l): l is Pair => l.length === 2);
   if (isObj(x.job) && Array.isArray(x.job.rows) && d.grade === JOB_GRADE)
-    d.job = { file: text(x.job.file), rows: x.job.rows.filter((r): r is Record<string, unknown> => isObj(r) && !!text(r.name)).map((r) => ({ name: text(r.name), ...(text(r.id) ? { id: text(r.id) } : {}) })) };
+    d.job = { file: text(x.job.file), rows: x.job.rows.filter((r): r is Record<string, unknown> => isObj(r) && !!text(r.name)).map((r) => ({ name: text(r.name), ...(text(r.id) ? { id: text(r.id) } : {}), ...(intIn(r.cls, 1, MAX_CLS) ? { cls: r.cls } : {}), ...(seen[text(r.k)] ? { k: text(r.k) } : {}) })) };
   d.cols = Array.isArray(x.cols) ? uniq(x.cols.filter((c): c is string => typeof c === 'string' && !!c)) : [];
   d.col = d.cols.indexOf(text(x.col)) >= 0 ? text(x.col) : '';
   if (typeof x.low === 'boolean') d.low = x.low;

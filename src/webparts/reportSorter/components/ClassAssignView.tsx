@@ -257,7 +257,7 @@ export default function ClassAssignView(props: { data: IAppData; graph: Graph; c
     if (free) {
       setOffer(undefined);
       accept(d, free);
-    } else if (r.list.length) setOffer({ draft: d, sum: draftSum(d), never, ...r });
+    } else if (r.list.length || never.length) setOffer({ draft: d, sum: draftSum(d), never, ...r });
     else tell('1순위가 서로 많이 얽혀 있어 나눌 수 있는 안을 찾지 못했습니다. 꼭 분리하지 않아도 되는 쌍을 2순위로 옮기거나 반 수를 바꿔 주세요.', MessageBarType.warning);
   };
   const run = async (): Promise<void> => {
@@ -310,6 +310,7 @@ export default function ClassAssignView(props: { data: IAppData; graph: Graph; c
     try {
       await hunt(offer.draft, never, mind);
     } catch {
+      if (mind()) setOffer(undefined);
       if (mind()) tell('안을 다시 찾지 못했습니다. 다시 한 번 눌러 주세요.', MessageBarType.error);
     } finally {
       if (mind()) {
@@ -701,9 +702,10 @@ export default function ClassAssignView(props: { data: IAppData; graph: Graph; c
             change(fn);
             // 고친 뒤 남은 것만 다시 보인다
             const rest = now.current ? stops(now.current.now) : [];
-            setBad(rest.length ? rest : undefined);
             // 1순위끼리 얽힌 것만 남았으면 이어서 가장 적게 어기는 안을 찾는다
-            if (rest.length && rest.every((x) => x.kind === 'clique')) void run();
+            const tight = rest.length > 0 && rest.every((x) => x.kind === 'clique');
+            setBad(rest.length && !tight ? rest : undefined);
+            if (tight) void run();
           }}
           close={() => setBad(undefined)}
           toStep={go}

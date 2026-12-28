@@ -46,6 +46,8 @@
 .tall { max-height: 420px; overflow: auto; margin-top: 10px; }
 .sum { display: grid; gap: 8px; margin: 10px 0 0; padding: 0; list-style: none; li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 10px; align-items: center; padding: 8px 0 0; border-top: 1px solid var(--rs-line); } p { grid-column: 1 / -1; margin: 0; font-size: 14px; line-height: 1.7; } }
 
+.odds { > li > span:last-child > button { max-width: 100%; white-space: normal; text-align: left; line-height: 1.4; } }
+
 .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .chip { display: inline-flex; align-items: stretch; max-width: 100%; border-radius: 11px; border: 1.5px solid; font-size: 14px;
   > button { border: 0; background: none; min-height: 36px; text-align: left; }
@@ -123,6 +125,7 @@
 .danger { border-color: var(--rs-bad) !important; color: var(--rs-bad) !important; }
 
 @media (max-width: 900px) {
+  .odds > li { grid-template-columns: minmax(0, 1fr); }
   .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .three { grid-template-columns: minmax(0, 1fr); .way > p { min-height: 0; } }
 }

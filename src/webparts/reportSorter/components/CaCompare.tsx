@@ -71,6 +71,16 @@ function Three(p: ICompare & { more: () => void }): React.ReactElement {
   }, [draft, plans]);
   const sides = usedSides(draft);
   const cross = crossTogether(draft).length;
+  if (!sides.length)
+    return (
+      <>
+        <Extra draft={draft} r={r.auto} />
+        <p className={tt.muted}>한 반뿐이라 견줄 것이 없습니다.</p>
+        <div className={tt.foot}>
+          <span className={tt.push}>{p.next}</span>
+        </div>
+      </>
+    );
   return (
     <>
       <div className={css.head}>
@@ -138,7 +148,7 @@ function Three(p: ICompare & { more: () => void }): React.ReactElement {
       </div>
       {cross > 0 && <p className={tt.warnText}>일반반, 과중반처럼 서로 다른 쪽에 걸친 같은 반 묶음 {cross}쌍은 될 수 없어 세지 않았습니다.</p>}
       <div className={tt.card}>
-        <b>반마다 견줘 보기</b> <span className={tt.muted}>상위와 하위는 일반반 전체, 과중반 전체에서 각각 20% 안에 드는 학생 수입니다.</span>
+        <b>반마다 견줘 보기</b> <span className={tt.muted}>상위와 하위는 {sides.map((s) => `${SIDE_NAME[s]} 전체`).join(', ')}에서 {sides.length > 1 ? '각각 ' : ''}20% 안에 드는 학생 수입니다.</span>
         <div className={tt.scroll} style={{ marginTop: 10 }}>
           <table className={css.wide}>
             <thead>
@@ -225,12 +235,12 @@ function Extra({ draft, r }: { draft: ICaDraft; r: ICaReport }): React.ReactElem
     <div className={css.extra}>
       {r.skips && (
         <p className={tt.noteWarn} style={{ margin: 0 }}>
-          <b>1순위 예외로 고르신 쌍:</b> {r.skips.map((x) => `${name(x.a)}, ${name(x.b)} (${x.same ? `같은 ${at[x.a]}반` : '다른 반이 됨'})`).join(' / ')}. 나머지 1순위는 모두 지켰습니다.
+          <b>1순위 예외로 고르신 쌍:</b> {r.skips.map((x) => `${name(x.a)}, ${name(x.b)} (${at[x.a] === at[x.b] ? `같은 ${at[x.a]}반` : '다른 반이 됨'})`).join(' / ')}. 나머지 1순위는 모두 지켰습니다.
         </p>
       )}
       {job > 0 && (
         <p className={css.info} style={{ margin: 0 }}>
-          <SideTag s="j" /> {job}명은 새 {rangeText(draft, 'j')}에 따로 넣었습니다. 아래 견주기에는 넣지 않았습니다.
+          <SideTag s="j" /> {job}명은 새 {rangeText(draft, 'j')}에 따로 넣었습니다.{usedSides(draft).length > 0 ? ' 아래 견주기에는 넣지 않았습니다.' : ''}
         </p>
       )}
     </div>
@@ -312,7 +322,7 @@ function Detail(p: ICompare & { back: () => void }): React.ReactElement {
         <div className={tt.card}>
           <span className={tt.muted}>1순위 반드시 분리</span>
           <b className={css.okText}>{firstText(r)}</b>
-          <span className={tt.muted}>{r.kept[1].of}쌍</span>
+          <span className={tt.muted}>{r.skips ? `예외 말고 ${r.kept[1].of}쌍` : `${r.kept[1].of}쌍`}</span>
         </div>
         {([2, 3] as const).map((k) => (
           <div key={k} className={tt.card}>
@@ -337,7 +347,7 @@ function Detail(p: ICompare & { back: () => void }): React.ReactElement {
             ))}
           </div>
           <p className={tt.muted} style={{ margin: '0 0 8px' }}>
-            막대 속 숫자는 학생 수입니다. 일반반과 과중반을 따로 셉니다.
+            막대 속 숫자는 학생 수입니다.{sides.length > 1 ? ` ${sides.map((s) => SIDE_NAME[s]).join(', ')}을 따로 셉니다.` : ''}
           </p>
           <div className={tt.scroll}>
             <table className={css.bandRow}>
@@ -387,7 +397,7 @@ function Detail(p: ICompare & { back: () => void }): React.ReactElement {
         </div>
         <div className={tt.side}>
           <div className={tt.card}>
-            <h3>{r.miss.length ? `못 지킨 것 ${r.miss.length}가지` : '모두 지켰습니다'}</h3>
+            <h3>{r.miss.length ? `못 지킨 것 ${r.miss.length}가지` : r.skips ? '예외로 고르신 쌍 말고 모두 지켰습니다' : '모두 지켰습니다'}</h3>
             <ul className={css.sum}>
               {r.miss.slice(0, 30).map((x) => (
                 <li key={`${x.rank}${x.a}${x.b}`} style={{ gridTemplateColumns: 'auto minmax(0, 1fr)' }}>

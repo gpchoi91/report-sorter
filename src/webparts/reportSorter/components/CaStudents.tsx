@@ -33,7 +33,7 @@ import {
   namesakes,
   twins
 } from '../services/classAssign';
-import { putScores } from '../services/caJob';
+import { dropBoth, putScores } from '../services/caJob';
 import { CA_ACCEPT, ICaRead, readCaFile } from '../services/caRead';
 import { IStudent } from '../services/classify';
 import { CertReadError } from '../services/volunteerCert';
@@ -414,7 +414,7 @@ function Table(p: IProps & { l: ICaStudent[]; side?: Side; all?: boolean }): Rea
   };
   const drop = async (): Promise<void> => {
     if (!(await p.ask(`고른 학생 ${picked.length}명을 뺄까요?\n이 학생이 든 분리와 같은 반 묶음에서도 빠집니다.`, '빼기'))) return;
-    change((d) => dropStudents(d, picked));
+    change((d) => dropBoth(d, picked));
     setOn([]);
   };
   const own = l.filter((s) => picked.indexOf(s.k) >= 0 && s.own).length > 0;

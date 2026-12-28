@@ -11,11 +11,14 @@ const WHY: { [k in JobOddKind]: string } = {
   none: '성적 엑셀에 없는 학생입니다.',
   name: '학번은 같은데 이름이 다릅니다.',
   id: '이름은 같은데 학번이 다릅니다.',
-  many: '학번이 없고 이름이 같은 학생이 여럿입니다.',
+  cls: '이름은 같은데 반이 다릅니다.',
+  many: '이름이 같은 학생이 여럿이라 누구인지 알 수 없습니다.',
+  twice: '같은 이름이 명단에 두 번 있는데 성적 엑셀에는 한 명뿐입니다.',
   out: '직업반에서 빼셨습니다.'
 };
 /** 명단에 점수 칸이 없는 것은 당연하므로 점수 얘기는 알리지 않는다 */
 const useful = (r: ICaRead): string[] => r.notes.filter((x) => !/점수/.test(x));
+const plain = (x: string): string => (/^머리글 줄/.test(x) ? "머리글 줄(학번, 이름)을 찾지 못했습니다. 첫 줄에 '학번'과 '이름'을 적어 주세요." : x.replace('학번이나 점수가 없습니다', '학번이 없습니다').replace('학번도 점수도 없어', '학번이 없어'));
 
 /** 새 3학년 직업반: 명단 엑셀(학번, 이름)을 따로 올리면 그 학생만 따로 둔다(사용자 2026-12-28) */
 export function CaJob(p: { draft: ICaDraft; change: CaChange; ask: CaAsk; /** 앞서 저장한 새 3학년 배정의 직업반 */ first?: ICaRange; range: (value: ICaRange | undefined, set: (r: ICaRange | undefined) => void) => React.ReactNode; table: React.ReactNode }): React.ReactElement {
@@ -26,6 +29,8 @@ export function CaJob(p: { draft: ICaDraft; change: CaChange; ask: CaAsk; /** �
   const [over, setOver] = React.useState(false);
   const pick = React.useRef<HTMLInputElement>(null);
   const live = React.useRef(true);
+  const now = React.useRef(draft);
+  now.current = draft;
   React.useEffect(() => {
     live.current = true;
     return () => {
@@ -44,8 +49,14 @@ export function CaJob(p: { draft: ICaDraft; change: CaChange; ask: CaAsk; /** �
     try {
       const r = await readCaFile(files[0], JOB_GRADE - 1);
       if (!live.current) return;
+      const size = now.current.list.length;
+      // 성적 엑셀을 여기에 잘못 넣으면 모두 직업반이 되므로 먼저 묻는다
+      if (r.rows.length && (r.cols.length > 0 || (size > 0 && r.rows.length * 2 > size))) {
+        const ok = await p.ask(`${r.cols.length > 0 ? '점수가 함께 든 엑셀입니다.' : '지금 학생의 절반이 넘는 명단입니다.'} 직업반 명단이 맞나요?\n넣으면 이 엑셀의 ${r.rows.length}명을 모두 직업반으로 보냅니다.`, '직업반 명단이 맞습니다');
+        if (!live.current || !ok) return;
+      }
       if (r.rows.length) change((d) => (d.grade === JOB_GRADE ? putJob(d, r.rows, files[0].name, p.first) : d));
-      setRead({ n: r.rows.length, bad: r.bad, notes: useful(r) });
+      setRead({ n: r.rows.length, bad: r.bad.map(plain).concat(!r.rows.length && now.current.job ? ['앞서 올린 명단을 그대로 두었습니다.'] : []), notes: useful(r) });
     } catch (e) {
       if (live.current) setErr(e instanceof CertReadError ? e.message : '엑셀을 읽지 못했습니다. 파일을 다시 저장해 올려 주세요.');
     } finally {
@@ -158,7 +169,7 @@ function Odds({ odds, change, n }: { odds: IJobOdd[]; change: CaChange; n: numbe
       <b>
         명단 {n}명 가운데 {odds.length}명은 아직 직업반에 넣지 않았습니다. 한 명씩 정해 주세요.
       </b>
-      <ul className={css.sum}>
+      <ul className={`${css.sum} ${css.odds}`}>
         {odds.map((x) => (
           <li key={`${x.i}|${x.row.id || ''}|${x.row.name}`}>
             <span>
@@ -174,7 +185,7 @@ function Odds({ odds, change, n }: { odds: IJobOdd[]; change: CaChange; n: numbe
                   {x.kind === 'out' ? '다시 직업반에 넣기' : `성적 엑셀의 ${s.id || (oldClass(s) ? `${oldClass(s)}반` : '')} ${s.name} 학생입니다`}
                 </button>
               ))}
-              {x.kind === 'none' && (
+              {(x.kind === 'none' || x.kind === 'twice') && (
                 <button type="button" className={tt.btn} onClick={() => change((d) => addJob(d, x.i))}>
                   점수 없이 직업반에 넣기
                 </button>

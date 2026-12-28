@@ -60,6 +60,32 @@ describe('1순위를 가장 적게 어기는 안', () => {
       expect(r.plans[0].length).toBe(pairs(Math.ceil(n / 2)) + pairs(Math.floor(n / 2)));
     });
   });
+  it('안 된다고 한 쌍 때문에 어기는 쌍이 늘어도 그 쌍을 다시 내놓지 않는다', async () => {
+    const d0 = demoDraft();
+    const used = d0.groups[1].concat(d0.groups[2], d0.groups[3]).reduce((l: string[], g) => l.concat(g), []);
+    const [a, b, ...rest] = sideOf(d0, 's').map((s) => s.k).filter((k) => used.indexOf(k) < 0);
+    let d = addGroup(d0, 1, [a, b]);
+    rest.slice(0, 4).forEach((k) => (d = addGroup(addGroup(d, 1, [a, k]), 1, [b, k])));
+    expect((await offers(d, [], 1))!.list[0].pairs.length).toBe(1);
+    const r = (await offers(d, [[a, b]], 1))!;
+    expect(r.blocked).toBe(false);
+    expect(r.sure).toBe(true);
+    r.list.forEach((o) => {
+      expect(o.pairs.length).toBe(4);
+      expect(ids(o.pairs)).not.toContain(pairKey(a, b));
+      METHODS.forEach((m) => expect(broken({ ...d, skip: o.pairs }, o.at[m])).toEqual([]));
+    });
+  }, 20000);
+  it('얽힌 학생에 한 쌍씩 더 이어진 학생이 많아도 안을 셋 보여 준다', () => {
+    const d0 = demoDraft();
+    const used = d0.groups[1].concat(d0.groups[2], d0.groups[3]).reduce((l: string[], g) => l.concat(g), []);
+    const l = sideOf(d0, 'g').map((s) => s.k).filter((k) => used.indexOf(k) < 0);
+    let d = addGroup(d0, 1, l.slice(0, 9));
+    l.slice(9, 25).forEach((k, i) => (d = addGroup(d, 1, [l[i % 9], k])));
+    const r = leastSkips(d);
+    expect(r.sure).toBe(true);
+    expect(r.plans.map((x) => x.length)).toEqual([1, 1, 1]);
+  });
   it('예외가 없으면 나누기는 그대로 멈춘다', async () => {
     const { d } = tight();
     await expect(solveAll(d, 1)).rejects.toBeInstanceOf(CaStuckError);

@@ -28,7 +28,13 @@ export function CaLeast(p: ILeast & { busy: boolean; again: (never: Pair[]) => v
   const base = list.length ? list[0].pairs.filter(forced) : [];
   const only = list.length > 0 && list.every((o) => o.pairs.every(forced));
   const [on, setOn] = React.useState<number | undefined>();
-  React.useEffect(() => setOn(undefined), [list]);
+  const top = React.useRef<HTMLDivElement>(null);
+  React.useEffect(() => {
+    setOn(undefined);
+    // 누른 단추가 사라지면 창으로 초점을 돌려 놓는다(Esc와 화면 읽기가 이어지게)
+    const box = top.current && (top.current.closest('[role="dialog"]') as HTMLElement | null);
+    if (box && !box.contains(document.activeElement)) box.focus();
+  }, [list]);
   const why = stops(draft).filter((x) => x.kind === 'clique' && !(x.side && oneClass(draft, x.side)));
   const pick = only ? list[0] : on === undefined ? undefined : list[on];
   return (
@@ -50,6 +56,7 @@ export function CaLeast(p: ILeast & { busy: boolean; again: (never: Pair[]) => v
         </>
       }
     >
+      <div ref={top} />
       {why.map((x) => (
         <p key={x.side} style={{ margin: '0 0 6px' }}>
           {x.text}.
@@ -78,12 +85,14 @@ export function CaLeast(p: ILeast & { busy: boolean; again: (never: Pair[]) => v
       )}
       {!only && (
         <>
-          <p style={{ margin: '12px 0 10px' }}>
-            {p.sure ? '1순위를 가장 적게 어기는 안입니다.' : '찾은 것 가운데 1순위를 가장 적게 어기는 안입니다.'} 어쩔 수 없이 같은 반이 되는 학생을 보고 하나를 골라 주세요. <b>고르기 전에는 저장되지도, 엑셀로 나가지도 않습니다.</b>
-          </p>
+          {list.length > 0 && (
+            <p style={{ margin: '12px 0 10px' }}>
+              {p.sure ? '1순위를 가장 적게 어기는 안입니다.' : '찾은 것 가운데 1순위를 가장 적게 어기는 안입니다.'} 어쩔 수 없이 같은 반이 되는 학생을 보고 하나를 골라 주세요. <b>고르기 전에는 저장되지도, 엑셀로 나가지도 않습니다.</b>
+            </p>
+          )}
           {p.blocked && (
             <p className={tt.warnText} role="alert">
-              안 된다고 하신 쌍을 모두 빼고는 방법이 없습니다. 안 되는 쌍을 지우거나 1순위를 직접 고쳐 주세요.
+              안 된다고 하신 쌍을 모두 빼고는 나눌 방법이 없습니다. 안 되는 쌍을 하나 지우거나 1순위를 직접 고쳐 주세요.
             </p>
           )}
           {never.length > 0 && (
@@ -131,9 +140,16 @@ export function CaLeast(p: ILeast & { busy: boolean; again: (never: Pair[]) => v
               );
             })}
           </div>
-          <p className={tt.muted} style={{ margin: '10px 0 0' }}>
-            새 반은 자동 맞춤 결과입니다. 다른 방법을 고르면 반 번호는 달라질 수 있습니다. 꼭 분리해야 하는 쌍이 보이면 '이 둘은 안 돼요'를 눌러 다른 안을 찾으세요. 고른 쌍만 예외가 되고 나머지 1순위는 그대로 지킵니다.
-          </p>
+          {p.busy && (
+            <p className={tt.muted} role="status" style={{ margin: '10px 0 0' }}>
+              다른 안을 찾는 중입니다...
+            </p>
+          )}
+          {list.length > 0 && (
+            <p className={tt.muted} style={{ margin: '10px 0 0' }}>
+              새 반은 자동 맞춤 결과입니다. 다른 방법을 고르면 반 번호는 달라질 수 있습니다. 꼭 분리해야 하는 쌍이 보이면 '이 둘은 안 돼요'를 눌러 다른 안을 찾으세요. 고른 쌍만 예외가 되고 나머지 1순위는 그대로 지킵니다.
+            </p>
+          )}
         </>
       )}
     </Win>

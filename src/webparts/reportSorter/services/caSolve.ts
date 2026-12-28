@@ -1,4 +1,4 @@
-import { CaAt, ICaDraft, METHODS, Method, Pair, SIDES, SIDE_NAME, Side, WEIGHT, broken, carePairs, classesOf, levels, namePairs, namesakes, sideOf, sidePairs, skipped } from './classAssign';
+import { CaAt, ICaDraft, METHODS, Method, Pair, SIDES, SIDE_NAME, Side, WEIGHT, broken, carePairs, classesOf, levels, namePairs, namesakes, sideOf, sidePairs, skipWeight, skipped } from './classAssign';
 
 /**
  * 반 배정 계산: 세 가지 방법(지그재그, 구간별, 자동 맞춤). 일반반과 과중반(새 3학년은 직업반도)은 서로 섞지 않고 따로 푼다.
@@ -63,7 +63,7 @@ function inputOf(d: ICaDraft, side: Side, plain = false): IIn {
     });
   put(sidePairs(d, 1), WEIGHT[1]);
   // 예외로 고른 쌍도 분리할 수 있으면 분리한다
-  put(skipped(d), WEIGHT.skip);
+  put(skipped(d), skipWeight(d));
   if (!plain) put(namePairs(d), WEIGHT.name);
   put(sidePairs(d, 2), WEIGHT[2]);
   put(sidePairs(d, 3), -WEIGHT[3]);

@@ -20,7 +20,19 @@ const STEPS = 300000;
 const SETS = 60;
 
 /** 1순위로 이어진 묶음 하나를 k개 반에: 같은 반이 되는 쌍의 값이 가장 작은 나누기들 */
-function leastOf(ks: string[], pairs: Pair[], k: number, cost: (p: Pair) => number): { cost: number; sets: Pair[][]; sure: boolean } {
+function leastOf(all: string[], every: Pair[], k: number, cost: (p: Pair) => number): { cost: number; sets: Pair[][]; sure: boolean } {
+  // 이어진 학생이 반 수보다 적은 학생은 언제나 빈 반이 있어 어길 일이 없다. 되풀이해 빼면 정말 얽힌 학생만 남는다
+  let ks = all;
+  let pairs = every;
+  for (;;) {
+    const n: { [x: string]: number } = Object.create(null);
+    pairs.forEach(([a, b]) => ((n[a] = (n[a] || 0) + 1), (n[b] = (n[b] || 0) + 1)));
+    const left = ks.filter((x) => (n[x] || 0) >= k);
+    if (left.length === ks.length) break;
+    ks = left;
+    pairs = pairs.filter(([a, b]) => left.indexOf(a) >= 0 && left.indexOf(b) >= 0);
+  }
+  if (!ks.length) return { cost: 0, sets: [[]], sure: true };
   const adj: { [x: string]: { o: string; w: number }[] } = Object.create(null);
   pairs.forEach((p) => {
     const w = cost(p);
@@ -41,7 +53,7 @@ function leastOf(ks: string[], pairs: Pair[], k: number, cost: (p: Pair) => numb
   let seen: { [s: string]: boolean } = Object.create(null);
   let steps = STEPS;
   const put = (i: number, used: number, now: number): void => {
-    if (steps-- <= 0 || now > best || (now === best && sets.length >= SETS)) return;
+    if (steps-- <= 0 || best === 0 || now > best || (now === best && sets.length >= SETS)) return;
     if (i === order.length) {
       if (now < best) {
         best = now;
@@ -141,6 +153,9 @@ export interface ICaOffer {
 /** 안마다 실제로 나눠 본다(새 반을 보여 주려고, 그리고 정말 되는지 확인하려고). 안 되는 안은 뺀다 */
 export async function offers(d: ICaDraft, never: Pair[], seed: number, on: (ratio: number) => void = () => undefined, stopped: () => boolean = () => false): Promise<{ list: ICaOffer[]; sure: boolean; blocked: boolean } | undefined> {
   const r = leastSkips(d, never);
+  // 안 된다고 한 쌍을 다시 내놓지 않는다
+  if (r.blocked) return { list: [], sure: r.sure, blocked: true };
+  const no = never.map(([a, b]) => pairKey(a, b));
   const list: ICaOffer[] = [];
   let { sure } = r;
   for (let i = 0; i < r.plans.length; i++) {
@@ -156,11 +171,12 @@ export async function offers(d: ICaDraft, never: Pair[], seed: number, on: (rati
         break;
       } catch (e) {
         if (!(e instanceof CaStuckError) || !e.pairs.length) throw e;
-        pairs = pairs.concat(e.pairs);
         sure = false;
+        if (e.pairs.some(([a, b]) => no.indexOf(pairKey(a, b)) >= 0)) break;
+        pairs = pairs.concat(e.pairs);
       }
     }
   }
   const ids = list.map((x) => x.pairs.map(([a, b]) => pairKey(a, b)).sort().join());
-  return { list: list.filter((_, i) => ids.indexOf(ids[i]) === i), sure, blocked: r.blocked };
+  return { list: list.filter((_, i) => ids.indexOf(ids[i]) === i), sure, blocked: !list.length && never.length > 0 };
 }

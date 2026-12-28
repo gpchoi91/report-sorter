@@ -1,5 +1,5 @@
 import { demoRows } from './caDemo';
-import { addJob, dropJob, dropJobRow, jobOdds, pickJob, putJob, putScores } from './caJob';
+import { addJob, dropBoth, dropJob, dropJobRow, jobOdds, pickJob, putJob, putScores } from './caJob';
 import { ICaDraft, addGroup, broken, classesOf, draftSum, emptyDraft, jobAlone, numbered, overlaps, readDraft, report, setFrom, setRange, setSide, sideOf, stops } from './classAssign';
 import { offers } from './caLeast';
 import { solveAll } from './caSolve';
@@ -88,6 +88,58 @@ describe('새 3학년 직업반', () => {
     const two = readDraft({ ...JSON.parse(JSON.stringify(d)), grade: 2 })!;
     expect(sideOf(two, 'j')).toEqual([]);
     expect(two.job).toBeUndefined();
+  });
+  it('학번이 없는 명단은 반까지 보고, 같은 이름 두 줄을 하나로 합치지 않는다', () => {
+    const [a, b, c] = rows();
+    const l = rows().map((r) => (r.id === b.id ? { ...r, name: a.name } : r));
+    const d0 = putScores(emptyDraft(2027, 3), l, ['평균'], 'a');
+    const cls = (x: { id?: string }): number => Number(x.id!.slice(1, 3));
+    // 반이 다르면 넣지 않고 묻는다
+    let d = putJob(d0, [{ name: c.name, cls: cls(c) === 7 ? 8 : 7, sc: {} }], 'x');
+    expect(jobOdds(d).map((x) => x.kind)).toEqual(['cls']);
+    expect(sideOf(d, 'j')).toEqual([]);
+    // 이름이 같은 두 학생: 한 줄씩 고르고, 이미 고른 학생은 다시 나오지 않는다
+    d = putJob(d0, [{ name: a.name, sc: {} }, { name: a.name, sc: {} }], 'x');
+    expect(jobOdds(d).map((x) => [x.kind, x.who.length])).toEqual([['many', 2], ['many', 2]]);
+    d = pickJob(d, 0, jobOdds(d)[0].who[0]);
+    expect(jobOdds(d).map((x) => [x.i, x.who.length])).toEqual([[1, 1]]);
+    d = pickJob(d, 1, jobOdds(d)[0].who[0]);
+    expect(jobOdds(d)).toEqual([]);
+    expect(sideOf(d, 'j').map((s) => s.id).sort()).toEqual([a.id, b.id].sort());
+    // 성적 엑셀에 한 명뿐인데 두 번 적혀 있으면 알린다
+    expect(jobOdds(putJob(d0, [{ name: c.name, sc: {} }, { id: c.id, name: c.name, sc: {} }], 'x')).map((x) => [x.i, x.kind])).toEqual([[0, 'twice']]);
+  });
+  it('성적 엑셀에 학번이 없어도 고른 학생은 정해진 것으로 남는다', () => {
+    const l = [1, 2, 3].map((n) => ({ name: n < 3 ? '문하늘' : '문바다', cls: 1, sc: { 평균: 50 + n } }));
+    let d = putJob(putScores(emptyDraft(2027, 3), l, ['평균'], 'a'), [{ id: '20101', name: '문하늘', sc: {} }], 'x');
+    expect(jobOdds(d).map((x) => x.kind)).toEqual(['many']);
+    d = pickJob(d, 0, jobOdds(d)[0].who[1]);
+    expect(jobOdds(d)).toEqual([]);
+    const back = readDraft(JSON.parse(JSON.stringify(d)))!;
+    expect(back.job).toEqual(d.job);
+    expect(jobOdds(back)).toEqual([]);
+  });
+  it('직업반을 없애거나 명단을 바꾸면 명단에만 있던 학생은 빠지고, 따로 정한 학생은 그쪽으로 돌아간다', () => {
+    const [a, b] = rows();
+    const own = setSide(base(), [base().list.filter((s) => s.id === a.id)[0].k], 's');
+    let d = putJob(own, [{ id: a.id, name: a.name, sc: {} }, { id: '20999', name: '없는이', sc: {} }], 'x');
+    d = addJob(d, 1);
+    expect(sideOf(d, 'j').length).toBe(2);
+    expect(readDraft(JSON.parse(JSON.stringify(d)))!.list).toEqual(d.list);
+    const none = dropJob(d);
+    expect(none.list).toEqual(own.list);
+    // 손으로 직업반에 보낸 학생은 명단을 바꿔도 그대로다
+    const hand = d.list.filter((s) => s.id === b.id)[0].k;
+    const next = putJob(setSide(d, [hand], 'j'), [{ id: '20999', name: '없는이', sc: {} }], 'y');
+    expect(sideOf(next, 'j').map((s) => s.id)).toEqual([b.id]);
+    expect(next.list.length).toBe(own.list.length);
+    expect(next.list.filter((s) => s.id === a.id)[0].side).toBe('s');
+  });
+  it('직업반에서 학생을 빼면 명단에서도 빠진다', () => {
+    const d = putJob(base(), some, 'x');
+    const next = dropBoth(d, [sideOf(d, 'j')[0].k]);
+    expect(jobOdds(next)).toEqual([]);
+    expect(next.job!.rows.length).toBe(some.length - 1);
   });
   it('한 반이면 그 안의 1순위는 분리할 수 없는 쌍으로 보여 주고, 확인하면 나눈다', async () => {
     let d = putJob(base(), some, 'x');
