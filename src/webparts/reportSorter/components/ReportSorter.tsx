@@ -223,7 +223,7 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
     icon: '🏫',
     title: '반 배정',
     who: '관리자·담당자',
-    desc: '새 학년 학생을 일반반과 과중반으로 따로, 성적이 고르게 나눕니다. 떼어 놓을 학생과 함께 둘 학생을 지키고, 손으로 고친 뒤 새 학번이 든 엑셀로 받습니다.',
+    desc: '새 학년 학생을 일반반과 과중반으로 따로, 성적이 고르게 나눕니다. 분리할 학생과 같은 반에 둘 학생을 지키고, 손으로 고친 뒤 새 학번이 든 엑셀로 받습니다.',
     color: '#3d6fa8',
     managersOnly: true
   },

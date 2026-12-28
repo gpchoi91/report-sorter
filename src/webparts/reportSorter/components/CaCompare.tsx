@@ -46,7 +46,7 @@ export function CaCompare(p: ICompare): React.ReactElement {
   if (!draft.plans || p.stale)
     return (
       <div className={`${tt.card} ${tt.none}`}>
-        <b className={tt.big}>{draft.plans ? '학생이나 떼기를 고쳤습니다. 다시 나눠 주세요.' : '세 가지 방법으로 한꺼번에 나눠 봅니다'}</b>
+        <b className={tt.big}>{draft.plans ? '학생이나 분리·같은 반을 고쳤습니다. 다시 나눠 주세요.' : '세 가지 방법으로 한꺼번에 나눠 봅니다'}</b>
         <p>일반반과 과중반을 따로 나누고, 1·2·3순위는 세 방법 모두 똑같이 지키게 맞춥니다. 몇 초면 됩니다.</p>
         <button type="button" className={`${tt.btn} ${tt.pri}`} style={{ marginTop: 14, minHeight: 46, padding: '8px 28px' }} onClick={p.run}>
           {draft.plans ? '다시 나누기' : '자동으로 나누기'}
@@ -96,17 +96,23 @@ function Three(p: ICompare & { more: () => void }): React.ReactElement {
               </div>
               <dl>
                 <div>
-                  <dt>1순위 꼭 떼어 놓기</dt>
+                  <dt>1순위 반드시 분리</dt>
                   <dd className={css.okText}>{x.kept[1].n === x.kept[1].of ? (x.kept[1].of ? '✓ 모두 지킴' : '없음') : '못 지킴'}</dd>
                 </div>
                 <div>
-                  <dt>2순위 되도록 떼어 놓기</dt>
+                  <dt>2순위 되도록 분리</dt>
                   <dd>{pairs(x.kept[2])}</dd>
                 </div>
                 <div>
-                  <dt>3순위 함께 두기</dt>
+                  <dt>3순위 같은 반</dt>
                   <dd>{pairs(x.kept[3])}</dd>
                 </div>
+                {x.names && (
+                  <div>
+                    <dt>이름이 같은 학생</dt>
+                    <dd className={x.names.n === x.names.of ? css.okText : undefined}>{x.names.n === x.names.of ? '✓ 모두 다른 반' : pairs(x.names)}</dd>
+                  </div>
+                )}
                 {x.care && (
                   <div>
                     <dt>따로 챙길 학생</dt>
@@ -123,7 +129,7 @@ function Three(p: ICompare & { more: () => void }): React.ReactElement {
           );
         })}
       </div>
-      {cross > 0 && <p className={tt.warnText}>일반반과 과중반에 걸친 함께 두기 {cross}쌍은 될 수 없어 세지 않았습니다.</p>}
+      {cross > 0 && <p className={tt.warnText}>일반반과 과중반에 걸친 같은 반 묶음 {cross}쌍은 될 수 없어 세지 않았습니다.</p>}
       <div className={tt.card}>
         <b>반마다 견줘 보기</b> <span className={tt.muted}>상위와 하위는 일반반 전체, 과중반 전체에서 각각 20% 안에 드는 학생 수입니다.</span>
         <div className={tt.scroll} style={{ marginTop: 10 }}>
@@ -273,13 +279,13 @@ function Detail(p: ICompare & { back: () => void }): React.ReactElement {
           </div>
         ))}
         <div className={tt.card}>
-          <span className={tt.muted}>1순위 꼭 떼어 놓기</span>
+          <span className={tt.muted}>1순위 반드시 분리</span>
           <b className={css.okText}>{r.kept[1].of ? (r.kept[1].n === r.kept[1].of ? '✓ 모두 지킴' : '못 지킴') : '없음'}</b>
           <span className={tt.muted}>{r.kept[1].of}쌍</span>
         </div>
         {([2, 3] as const).map((k) => (
           <div key={k} className={tt.card}>
-            <span className={tt.muted}>{k === 2 ? '2순위 되도록 떼어 놓기' : '3순위 함께 두기'}</span>
+            <span className={tt.muted}>{k === 2 ? '2순위 되도록 분리' : '3순위 같은 반'}</span>
             <b>{r.kept[k].of ? `${r.kept[k].n}/${r.kept[k].of}쌍` : '없음'}</b>
             <span className={tt.muted}>지킴</span>
           </div>
@@ -354,7 +360,7 @@ function Detail(p: ICompare & { back: () => void }): React.ReactElement {
             <ul className={css.sum}>
               {r.miss.slice(0, 30).map((x) => (
                 <li key={`${x.rank}${x.a}${x.b}`} style={{ gridTemplateColumns: 'auto minmax(0, 1fr)' }}>
-                  {x.rank === 'care' ? <span className={tt.aiTag}>챙길 학생</span> : <span className={RANK_CSS[x.rank]}>{x.rank}순위</span>}
+                  {x.rank === 'care' ? <span className={tt.aiTag}>챙길 학생</span> : x.rank === 'name' ? <span className={tt.aiTag}>같은 이름</span> : <span className={RANK_CSS[x.rank]}>{x.rank}순위</span>}
                   <b>
                     {name(x.a)}, {name(x.b)}
                   </b>
@@ -366,7 +372,7 @@ function Detail(p: ICompare & { back: () => void }): React.ReactElement {
           </div>
           <div className={tt.card}>
             <h3>지키는 차례</h3>
-            <p style={{ margin: '6px 0 0' }}>1순위는 하나라도 어기면 결과를 내놓지 않습니다. 인원과 성적을 고르게 맞추면서 2순위, 3순위를 차례로 지킵니다.</p>
+            <p style={{ margin: '6px 0 0' }}>1순위는 하나라도 어기면 결과를 내놓지 않습니다. 그다음 이름이 같은 학생을 서로 다른 반에 넣습니다. 인원과 성적을 고르게 맞추면서 2순위, 3순위를 차례로 지킵니다.</p>
           </div>
           <button type="button" className={`${tt.btn} ${tt.wide}`} style={{ marginTop: 0 }} onClick={p.back}>
             ← 세 가지 방법 견주기
@@ -405,7 +411,7 @@ export function CaStop(p: { draft: ICaDraft; bad: ICaBad[]; change: CaChange; cl
           <div className={tt.line} style={{ marginTop: 10 }}>
             {x.kind === 'clique' && (
               <>
-                <span style={{ flex: '1 1 240px' }}>꼭 떼지 않아도 되는 쌍을 2순위로 옮기거나 반 수를 바꿔 주세요.</span>
+                <span style={{ flex: '1 1 240px' }}>꼭 분리하지 않아도 되는 쌍을 2순위로 옮기거나 반 수를 바꿔 주세요.</span>
                 <button type="button" className={tt.btn} onClick={() => p.toStep(1)}>
                   이 묶음 고치기
                 </button>
@@ -415,10 +421,10 @@ export function CaStop(p: { draft: ICaDraft; bad: ICaBad[]; change: CaChange; cl
               <>
                 <span style={{ flex: '1 1 160px' }}>어느 쪽이 맞나요?</span>
                 <button type="button" className={tt.btn} onClick={() => change((d) => dropPair(d, 3, x.ks![0], x.ks![1]))}>
-                  떼기만 남기기
+                  분리만 남기기
                 </button>
                 <button type="button" className={tt.btn} onClick={() => change((d) => dropPair(d, 1, x.ks![0], x.ks![1]))}>
-                  함께 두기만 남기기
+                  같은 반만 남기기
                 </button>
               </>
             )}

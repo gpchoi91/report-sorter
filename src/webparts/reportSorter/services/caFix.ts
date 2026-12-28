@@ -1,4 +1,4 @@
-import { CaAt, ICaDraft, SIDE_NAME, bestPartner, broken, byKey, clashes, classesOf, moveTargets, rangeText, shownName, sidePairs, pairKey, swapped } from './classAssign';
+import { CaAt, ICaDraft, Pair, SIDE_NAME, bestPartner, broken, byKey, canPart, clashes, classesOf, moveTargets, namePairs, newNames, rangeText, shownName, sidePairs, pairKey, swapped } from './classAssign';
 import { ICaFixAsk } from './caAi';
 
 /**
@@ -17,6 +17,8 @@ export interface ICaFixPlan {
   steps: ICaStep[];
   /** 못 한 것과 까닭 */
   fails: string[];
+  /** 바꾸기 전에 알릴 것 */
+  notes?: string[];
 }
 export function planFix(d: ICaDraft, start: CaAt, asks: ICaFixAsk[], pick: { [n: number]: string } = {}, hide = false): ICaFixPlan {
   const m = byKey(d);
@@ -31,6 +33,12 @@ export function planFix(d: ICaDraft, start: CaAt, asks: ICaFixAsk[], pick: { [n:
   };
   const one: { [p: string]: boolean } = Object.create(null);
   sidePairs(d, 1).forEach(([a, b]) => (one[pairKey(a, b)] = true));
+  /** 이름이 같아 서로 다른 반에 두는 쌍 */
+  const alone: { [p: string]: boolean } = Object.create(null);
+  const pairs = namePairs(d).filter(([a]) => canPart(d, a));
+  pairs.forEach(([a, b]) => (alone[pairKey(a, b)] = true));
+  const rule = pairs.length ? '1순위를 지키고 이름이 같은 학생을 서로 다른 반에 두면서' : '1순위를 지키며';
+  const twin = (x: CaAt, y: CaAt): Pair[] => newNames(d, x, y).filter(([a]) => canPart(d, a));
   /** a를 반들 가운데 가장 알맞은 곳으로. 앞에서 한 부탁(keep)은 깨지 않는다 */
   const send = (a: string, cls: number[], keep: (x: CaAt) => boolean): boolean => {
     let best: { b: string; cost: number } | undefined;
@@ -60,8 +68,8 @@ export function planFix(d: ICaDraft, start: CaAt, asks: ICaFixAsk[], pick: { [n:
       }
       const goal = q.kind === '옮기기' ? (x: CaAt): boolean => x[a] === c : c ? (x: CaAt): boolean => x[a] !== c : (x: CaAt): boolean => x[a] !== start[a];
       if (goal(at)) {
-        // 반을 말하지 않은 '다른 반으로'가 앞의 부탁으로 이미 되었으면 알릴 것이 없다
-        if (c) fails.push(q.kind === '옮기기' ? `${name(a)} 학생은 이미 ${c}반입니다.` : `${name(a)} 학생은 이미 ${c}반이 아닙니다(지금 ${at[a]}반).`);
+        // 앞의 부탁으로 이미 되었거나, 반을 말하지 않은 '다른 반으로'이면 알릴 것이 없다
+        if (c && goal(start)) fails.push(q.kind === '옮기기' ? `${name(a)} 학생은 이미 ${c}반입니다.` : `${name(a)} 학생은 이미 ${c}반이 아닙니다(지금 ${at[a]}반).`);
         done.push(goal);
         return;
       }
@@ -69,7 +77,11 @@ export function planFix(d: ICaDraft, start: CaAt, asks: ICaFixAsk[], pick: { [n:
       if (send(a, to, (x) => goal(x) && keepAll(x))) done.push(goal);
       else {
         const bad = moveTargets(d, at, a).filter((x) => to.indexOf(x.c) >= 0 && x.state === 'no');
-        fails.push(bad.length === to.length && to.length === 1 ? `${name(a)} 학생은 ${to[0]}반으로 옮길 수 없습니다. 1순위로 떼어야 하는 ${hide ? '' : `${names(bad[0].ks)} `}학생이 있습니다.` : `${name(a)} 학생을 1순위를 지키며 옮길 자리가 없습니다.`);
+        fails.push(
+          bad.length === to.length && to.length === 1
+            ? `${name(a)} 학생은 ${to[0]}반으로 옮길 수 없습니다. ${bad[0].names ? '이름이 같은' : '1순위로 분리해야 하는'} ${hide && !bad[0].names ? '' : `${names(bad[0].ks)} `}학생이 있습니다.`
+            : `${name(a)} 학생을 ${rule} 옮길 자리가 없습니다.`
+        );
       }
       return;
     }
@@ -86,6 +98,7 @@ export function planFix(d: ICaDraft, start: CaAt, asks: ICaFixAsk[], pick: { [n:
         const next = swapped(at, a, b);
         const bad = clashes(d, next, 1, [a, b]);
         if (bad.length) fails.push(`${names([a, b])} 학생을 바꾸면 1순위인 ${hide ? '' : `${names(bad[0])} `}학생이 같은 반이 됩니다.`);
+        else if (twin(at, next).length) fails.push(`${names([a, b])} 학생을 바꾸면 이름이 같은 ${names(twin(at, next)[0])} 학생이 같은 반이 됩니다.`);
         else if (!keepAll(next)) fails.push(`${names([a, b])} 학생을 바꾸면 앞에서 부탁하신 것과 어긋납니다.`);
         else {
           swap(a, b);
@@ -104,19 +117,21 @@ export function planFix(d: ICaDraft, start: CaAt, asks: ICaFixAsk[], pick: { [n:
           const goal = (z: CaAt): boolean => z[x] !== z[y];
           const ok = (z: CaAt): boolean => goal(z) && keepAll(z);
           if (goal(at) || send(y, near.filter((c) => c !== at[y]), ok) || send(x, near.filter((c) => c !== at[x]), ok)) done.push(goal);
-          else fails.push(`${names([x, y])} 학생을 1순위를 지키며 뗄 자리가 없습니다.`);
+          else fails.push(`${names([x, y])} 학생을 ${rule} 분리할 자리가 없습니다.`);
         } else {
           const goal = (z: CaAt): boolean => z[x] === z[y];
           const ok = (z: CaAt): boolean => goal(z) && keepAll(z);
-          if (one[pairKey(x, y)]) fails.push(`${names([x, y])} 학생은 1순위로 떼어야 해서 함께 둘 수 없습니다.`);
+          if (one[pairKey(x, y)]) fails.push(`${names([x, y])} 학생은 1순위로 분리해야 해서 같은 반에 둘 수 없습니다.`);
+          else if (!goal(at) && alone[pairKey(x, y)]) fails.push(`${names([x, y])} 학생은 이름이 같아 서로 다른 반에 둡니다. 같은 반에 두려면 2번 화면의 3순위(같은 반)에 넣고 다시 나눠 주세요.`);
           else if (goal(at) || send(y, [at[x]], ok) || send(x, [at[y]], ok)) done.push(goal);
-          else fails.push(`${names([x, y])} 학생을 1순위를 지키며 함께 둘 자리가 없습니다.`);
+          else fails.push(`${names([x, y])} 학생을 ${rule} 같은 반에 둘 자리가 없습니다.`);
         }
       }
   });
   // 마지막 확인: 하나라도 어긋나면 아무것도 바꾸지 않는다
   if (broken(d, at).length) return { at: start, steps: [], fails: ['1순위를 지키며 바꿀 수 없어 그대로 두었습니다.'] };
-  return { at, steps, fails };
+  const notes = newNames(d, start, at).map(([a, b]) => `이름이 같은 ${names([a, b])} 학생이 같은 ${at[a]}반이 됩니다.`);
+  return { at, steps, fails, ...(notes.length ? { notes } : {}) };
 }
 /** 이 바꿈으로 새로 생기는 2순위·3순위 못 지킴의 수 변화(음수면 나아짐) */
 export function softChange(d: ICaDraft, a: CaAt, b: CaAt): { 2: number; 3: number } {

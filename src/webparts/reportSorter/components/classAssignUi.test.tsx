@@ -32,7 +32,7 @@ import { createRoot, Root } from 'react-dom/client';
 import { act } from 'react-dom/test-utils';
 import { audit } from '../services/audit';
 import { demoCsv, demoDraft, demoRows, fakeCaAi } from '../services/caDemo';
-import { ICaDraft, addGroup, broken, emptyDraft, putStudents, setFrom, sideOf } from '../services/classAssign';
+import { ICaDraft, addGroup, broken, emptyDraft, pairsOf, putStudents, setFrom, sideOf } from '../services/classAssign';
 import { DEFAULT_CONFIG, IAppData } from '../services/config';
 import type { Graph } from '../services/graph';
 import ClassAssignView from './ClassAssignView';
@@ -195,14 +195,14 @@ describe('학생과 성적', () => {
   });
 });
 
-describe('떼기와 함께 두기, AI로 채우기', () => {
+describe('분리·같은 반 배정, AI로 채우기', () => {
   it('이름을 눌러 넣고, AI에는 번호로 바꾼 글만 가고, 체크한 것만 들어간다', async () => {
     let d = putStudents(emptyDraft(2027, 2), demoRows(), ['평균', '국어'], '지어낸 성적.csv');
     d = setFrom(setFrom(d, 'g', { from: 1, to: 8 }), 's', { from: 9, to: 10 });
     mockBox.file = file(d);
     await show(pupils());
     const [a, b, c, e] = sideOf(d, 'g');
-    await press(/^\d?✓?떼기와 함께 두기$/);
+    await press(/^\d?✓?분리·같은 반 배정$/);
     await press('＋ 학생 고르기');
     // 고른 학생이 나올 자리는 처음부터 있다(누를 때 목록이 밀리지 않게)
     expect(page()).toContain('고른 학생이 여기에 나옵니다.');
@@ -228,7 +228,7 @@ describe('떼기와 함께 두기, AI로 채우기', () => {
   it('AI가 멈추면 까닭을 알리고 적은 글이 남는다', async () => {
     mockBox.file = file(demoDraft());
     await show(pupils(), async () => Promise.reject(new Error('x')));
-    await press(/^\d?✓?떼기와 함께 두기$/);
+    await press(/^\d?✓?분리·같은 반 배정$/);
     await press('코파일럿이나 클로드 쓰기');
     const [a, b] = sideOf(draft(), 'g');
     await type(document.querySelector('textarea') as HTMLTextAreaElement, `${a.name} ${b.name} 떼기`);
@@ -272,20 +272,26 @@ describe('자동으로 나누기, 고치기, 저장, 엑셀', () => {
     await press('💾 저장하기');
     expect(page()).toContain('저장했습니다');
     expect(mockBox.file!.saved.length).toBe(1);
-    await press('엑셀 내려받기');
+    await press('📊 나눠 줄 명단 받기');
     expect(mockBox.books.length).toBe(1);
-    expect(mockBox.books[0][1]).toEqual({ scores: false });
+    expect(mockBox.books[0][1]).toEqual({ scores: false, full: false });
+    await press('🔒 담당자용 받기');
+    expect(mockBox.books[1][1]).toEqual({ scores: false, full: true });
     await press('확정');
     await press('열어서 고치기');
     expect(page()).toContain('옮길 학생을 누르세요');
     await press(/^💾 저장한 반 배정/);
-    await press('🗑️ 다 끝났으면 성적과 떼기 목록 지우기');
+    await press('🗑️ 다 끝났으면 성적과 분리 목록 지우기');
     await press('지우기', buttons('지우기').length - 1);
     await until(() => mockBox.wiped === 1);
     const left = JSON.stringify(mockBox.file);
     expect(left).not.toContain('평균');
     expect(mockBox.file!.saved[0].draft.groups).toEqual({ 1: [], 2: [], 3: [] });
     expect(mockBox.file!.saved[0].draft.care).toEqual([]);
+    // 지운 것은 나눠 줄 명단만 받을 수 있다
+    await press('📊 엑셀');
+    expect(buttons('🔒 담당자용 받기')[0].disabled).toBe(true);
+    expect(buttons('📊 나눠 줄 명단 받기')[0].disabled).toBe(false);
     // 사용 기록에는 무엇을 했는지와 몇 명인지만
     for (const c of (audit as jest.Mock).mock.calls) for (const x of d.list) expect(JSON.stringify(c)).not.toContain(x.name);
   });
@@ -315,16 +321,16 @@ describe('자동으로 나누기, 고치기, 저장, 엑셀', () => {
     await press(/^자동으로 나누기$/);
     expect(page()).toContain('1순위를 모두 지킬 수 없어 나누지 않았습니다');
     expect(page()).toContain(s[0].name);
-    await press('떼기만 남기기');
+    await press('분리만 남기기');
     await press('이 묶음 고치기');
-    expect(page()).toContain('꼭 떼어 놓기');
+    expect(page()).toContain('반드시 분리');
     expect(draft().at).toBeUndefined();
   });
   it('나눈 뒤 학생이나 떼기를 고치면 다시 나누라고 한다', async () => {
     mockBox.file = file(demoDraft());
     await show(pupils());
     await solve();
-    await press(/^\d?✓?떼기와 함께 두기$/);
+    await press(/^\d?✓?분리·같은 반 배정$/);
     await act(async () => (document.querySelector('button[aria-label$="묶음 지우기"]') as HTMLButtonElement).click());
     await press(/^\d?✓?자동으로 나누기$/);
     expect(page()).toContain('다시 나눠 주세요');
@@ -369,7 +375,7 @@ describe('자동으로 나누기, 고치기, 저장, 엑셀', () => {
     await wait(100);
     let free: () => void = () => undefined;
     mockBox.hold = new Promise<void>((resolve) => (free = resolve));
-    await press('🗑️ 다 끝났으면 성적과 떼기 목록 지우기');
+    await press('🗑️ 다 끝났으면 성적과 분리 목록 지우기');
     await press('지우기', buttons('지우기').length - 1);
     const before = JSON.stringify(mockBox.file);
     expect(buttons('확정')[0].matches(':disabled')).toBe(true);
@@ -411,14 +417,14 @@ describe('자동으로 나누기, 고치기, 저장, 엑셀', () => {
     let fail: (e: Error) => void = () => undefined;
     await show(pupils(), () => new Promise((_resolve, reject) => (fail = reject)));
     const [a, b] = sideOf(draft(), 'g');
-    await press(/^\d?✓?떼기와 함께 두기$/);
+    await press(/^\d?✓?분리·같은 반 배정$/);
     await press('코파일럿이나 클로드 쓰기');
     await type(document.querySelector('textarea') as HTMLTextAreaElement, `${a.name}이랑 ${b.name} 떼기`);
     await press('✨ 확인했으니 보내기');
     expect(page()).toContain('정리하는 중');
     await press(/^\d?✓?학생과 성적$/);
     await act(async () => fail(new Error('x')));
-    await press(/^\d?✓?떼기와 함께 두기$/);
+    await press(/^\d?✓?분리·같은 반 배정$/);
     await press('코파일럿이나 클로드 쓰기');
     expect(page()).not.toContain('정리하는 중');
     expect(page()).not.toContain('답하지 못했습니다');
@@ -427,7 +433,7 @@ describe('자동으로 나누기, 고치기, 저장, 엑셀', () => {
     mockBox.file = file(demoDraft());
     await show(pupils());
     const [a, b] = sideOf(draft(), 'g');
-    await press(/^\d?✓?떼기와 함께 두기$/);
+    await press(/^\d?✓?분리·같은 반 배정$/);
     await press('코파일럿이나 클로드 쓰기');
     await type(document.querySelector('textarea') as HTMLTextAreaElement, `${a.name}이랑 ${b.name}은 같은 반 곤란`);
     await press('✨ 확인했으니 보내기');
@@ -446,7 +452,7 @@ describe('자동으로 나누기, 고치기, 저장, 엑셀', () => {
     await solve();
     await press('다음: 고치고 받기 →');
     await press('💾 저장하기');
-    await press('🗑️ 다 끝났으면 성적과 떼기 목록 지우기');
+    await press('🗑️ 다 끝났으면 성적과 분리 목록 지우기');
     await press('지우기', buttons('지우기').length - 1);
     await until(() => mockBox.wiped === 1);
     expect(buttons('그때 것으로 이어서 하기').length).toBe(0);
@@ -542,5 +548,119 @@ describe('자동으로 나누기, 고치기, 저장, 엑셀', () => {
     expect(JSON.stringify(range())).toBe(was);
     expect(mockBox.file!.now.range.s!.to).toBe(12);
     expect(mockBox.file!.saved.map((x) => [x.name, x.draft.range.g!.to, x.draft.range.s!.to])).toEqual([['지난번에 저장하지 못한 것', 8, 11], ['지난번에 저장하지 못한 것', 7, 10]]);
+  });
+});
+
+describe('이름이 같은 학생', () => {
+  const twinRows = (): ReturnType<typeof demoRows> => {
+    const rows = demoRows();
+    const g = rows.filter((r) => Number(r.id!.slice(1, 3)) < 9);
+    [g[4], g[97]].forEach((r) => (r.name = '문하늘'));
+    [g[33], g[88], g[171]].forEach((r) => (r.name = '문가온'));
+    return rows;
+  };
+  const twinDraft = (): ICaDraft => {
+    const names: { [id: string]: string } = {};
+    twinRows().forEach((r) => (names[r.id!] = r.name));
+    const d = demoDraft();
+    return { ...d, list: d.list.map((s) => ({ ...s, name: names[s.id!] })) };
+  };
+  const cell = (t: RegExp): HTMLButtonElement[] => Array.from(document.querySelectorAll('li button')).filter((b) => t.test(b.textContent || '')) as HTMLButtonElement[];
+
+  it('엑셀을 넣으면 누구인지 알리고, 분리 칸에 저절로 들어가며, 나눈 결과에 모두 다른 반이라고 나온다', async () => {
+    await show(pupils(twinRows()));
+    await press('새 2학년 (지금 1학년)');
+    await upload(demoCsv(twinRows()));
+    expect(page()).not.toContain('문하늘 2명');
+    await ranges();
+    expect(page()).toContain('이름이 같은 학생은 저절로 서로 다른 반에 넣습니다: 문하늘 2명(일반반), 문가온 3명(일반반)');
+    expect(page()).not.toContain('두 번 넣은 것이 아닌지');
+    await press(/^\d?✓?분리·같은 반 배정$/);
+    const auto = document.querySelector('[aria-label="이름이 같은 학생"]') as HTMLElement;
+    expect(auto.closest('section')!.getAttribute('aria-label')).toBe('반드시 분리');
+    expect(auto.textContent).toContain('자동이름이 같은 학생2묶음');
+    expect(auto.textContent).toMatch(/문하늘\(\d{5}\)↔문하늘\(\d{5}\)/);
+    // 지우거나 고치는 단추는 없다
+    expect(auto.querySelectorAll('button').length).toBe(0);
+    await solve();
+    expect(page().split('✓ 모두 다른 반').length).toBe(4);
+    expect(page()).not.toMatch(/떼기|떼어|함께 두기/);
+  });
+  it('손으로 옮겨 같은 반이 되면 바꾸기가 눌리지 않고 까닭이 나오며, 다른 반으로는 옮겨진다', async () => {
+    mockBox.file = file(twinDraft());
+    await show(pupils(twinRows()));
+    await solve();
+    await press('다음: 고치고 받기 →');
+    const at = (): { [k: string]: number } => draft().at!;
+    const now = (k: string): string => draft().list.filter((x) => x.k === k)[0].id!;
+    await act(async () => cell(/^문하늘/)[0].click());
+    const mate = cell(/^문하늘/).filter((b) => b.getAttribute('aria-pressed') !== 'true')[0];
+    const box = mate.closest('ul')!.parentElement!;
+    expect(box.textContent).toContain('못 옮김: 이름이 같음');
+    const other = cell(/.*/).filter((b) => box.contains(b) && !/문하늘|문가온|순위/.test(b.textContent || ''))[0];
+    await act(async () => other.click());
+    expect(page()).toMatch(/바꿀 수 없습니다\. 이름이 같은 문하늘\(\d{5}\), 문하늘\(\d{5}\) 학생이 같은 반이 됩니다/);
+    expect(page()).not.toContain('1순위는 그대로 지킵니다');
+    expect(buttons('바꾸기')[0].disabled).toBe(true);
+    await press(/만 옮기기$/);
+    expect(buttons('옮기기')[0].disabled).toBe(true);
+    await press('취소');
+    // 이름이 같은 그 학생과 자리를 맞바꾸는 것은 된다
+    const again = cell(/^문하늘/).filter((b) => b.getAttribute('aria-pressed') !== 'true')[0];
+    const two = twinDraft().list.filter((x) => x.name === '문하늘').map((x) => x.k);
+    await wait(1700);
+    const was = two.map((k) => at()[k]);
+    await act(async () => again.click());
+    expect(buttons('바꾸기')[0].disabled).toBe(false);
+    await press('바꾸기');
+    await wait(1700);
+    expect(two.map((k) => at()[k])).toEqual(was.slice().reverse());
+    // 이름이 같은 학생이 없는 반으로는 옮겨진다
+    await act(async () => cell(/^문하늘/)[0].click());
+    const me = cell(/^문하늘/).filter((b) => b.getAttribute('aria-pressed') === 'true')[0];
+    const free = Array.from(document.querySelectorAll('button')).filter((b) => /^\d+반 .*옮길 수 있음$/.test((b.textContent || '').trim()))[0];
+    const goal = Number(/^(\d+)반/.exec(free.textContent!.trim())![1]);
+    const mine = two.filter((k) => me.textContent!.indexOf(now(k)) >= 0)[0];
+    await act(async () => free.click());
+    expect(buttons('바꾸기')[0].disabled).toBe(false);
+    await press('바꾸기');
+    await wait(1700);
+    expect(at()[mine]).toBe(goal);
+  });
+  it('반 수보다 많거나 같은 반에 두기로 한 이름은 화면마다 그렇게 알린다', async () => {
+    const d = twinDraft();
+    const s = d.list.filter((x) => x.side === 's').slice(0, 3).map((x) => x.k);
+    const pair = d.list.filter((x) => x.name === '문하늘').map((x) => x.k);
+    const many = { ...d, list: d.list.map((x) => (s.indexOf(x.k) >= 0 ? { ...x, name: '문슬기' } : x)) };
+    mockBox.file = file(addGroup(many, 3, pair));
+    await show(pupils(twinRows()));
+    expect(page()).toContain('서로 다른 반에 넣습니다: 문가온 3명(일반반), 문슬기 3명(과중반). 이 가운데 문슬기 3명(과중반)은 반 수보다 많아');
+    await press(/^\d?✓?분리·같은 반 배정$/);
+    const auto = (document.querySelector('[aria-label="이름이 같은 학생"]') as HTMLElement).textContent!;
+    expect(auto).toContain('과중반은 2개 반인데 문슬기 학생이 3명이라');
+    expect(auto).toMatch(/문하늘\(\d{5}\)\+문하늘/);
+    expect(auto).toMatch(/문하늘\(\d{5}\), 문하늘\(\d{5}\) 학생은 같은 반에 두기로 하셔서 나누지 않습니다/);
+    await solve();
+    await press('다음: 고치고 받기 →');
+    expect(page()).toContain('이름이 같은 학생이 반 수보다 많아 되도록 흩어 넣은 것입니다');
+    expect(buttons('💾 저장하기')[0].disabled).toBe(false);
+  });
+  it('이름을 나누지 않던 때의 결과를 열면 알리기만 하고 저장은 막지 않는다', async () => {
+    const d = twinDraft();
+    mockBox.file = file(d);
+    await show(pupils(twinRows()));
+    await solve();
+    await press('다음: 고치고 받기 →');
+    await wait(1700);
+    const now = draft();
+    const [a, b] = now.list.filter((x) => x.name === '문하늘').map((x) => x.k);
+    const c = now.list.filter((x) => now.at![x.k] === now.at![a] && x.k !== a && !pairsOf([1, 2, 3].reduce((l: string[][], r) => l.concat(now.groups[r as 1]), [])).some((p) => p.indexOf(x.k) >= 0) && x.name !== '문가온')[0].k;
+    act(() => root.unmount());
+    document.body.innerHTML = '';
+    mockBox.file = file({ ...now, at: { ...now.at!, [b]: now.at![a], [c]: now.at![b] } });
+    await show(pupils(twinRows()));
+    await press(/^\d?✓?고치고 받기$/);
+    expect(page()).toContain('이름이 같은 학생이 같은 반에 있습니다');
+    expect(buttons('💾 저장하기')[0].disabled).toBe(false);
   });
 });

@@ -75,7 +75,7 @@ export function roleRows(config: IAppConfig, data: Pick<IAppData, 'settings'>): 
           {
             key: 'classAssign.managers',
             role: '반 배정 담당자',
-            desc: '🏫 반 배정 타일이 보이는 선생님입니다(관리자는 늘 씀). 학생 성적과 떼어 놓을 학생을 다루므로 꼭 필요한 분만 넣습니다. 부서 공간의 자주 쓰는 기능에 넣어도 담당자가 아니면 열리지 않습니다. 넣은 자료는 저마다 자기 원드라이브에 저장되어 서로 보이지 않습니다.',
+            desc: '🏫 반 배정 타일이 보이는 선생님입니다(관리자는 늘 씀). 학생 성적과 분리할 학생을 다루므로 꼭 필요한 분만 넣습니다. 부서 공간의 자주 쓰는 기능에 넣어도 담당자가 아니면 열리지 않습니다. 넣은 자료는 저마다 자기 원드라이브에 저장되어 서로 보이지 않습니다.',
             list: caManagers(data.settings),
             // '관리자만'으로 저장돼 있으면 담당자를 넣어도 안 보이므로 함께 연다
             apply: (s: IAppSettings, l: IPerson[]): IAppSettings => {

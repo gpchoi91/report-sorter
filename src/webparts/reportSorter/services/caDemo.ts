@@ -24,7 +24,7 @@ export function demoRows(n = 262, classes = 10, grade = 1, seed = 7): ICaIn[] {
     return { name: names[i], sc: { 평균: avg, 국어: kor }, ...(grade ? { id: `${grade}${`0${c}`.slice(-2)}${`0${num}`.slice(-2)}` } : { exam: `0${1000 + i}`.slice(-4) }) };
   }).sort((a, b) => (a.id || a.exam || '').localeCompare(b.id || b.exam || ''));
 }
-/** 새 2학년: 1~8반은 일반반, 9~10반은 과중반. 떼기와 함께 두기까지 넣은 것 */
+/** 새 2학년: 1~8반은 일반반, 9~10반은 과중반. 분리·같은 반 배정까지 넣은 것 */
 export function demoDraft(n = 262, seed = 7): ICaDraft {
   let d = putStudents(emptyDraft(2027, 2), demoRows(n, 10, 1, seed), ['평균', '국어'], '지어낸 성적.xlsx');
   d = setFrom(setFrom(d, 'g', { from: 1, to: 8 }), 's', { from: 9, to: 10 });
@@ -53,7 +53,7 @@ export function fakeCaAi(prompt: string): string | undefined {
     return fill
       .split(/[\n.]/)
       .filter((l) => nums(l).length > 1)
-      .map((l) => `${/꼭|절대|반드시|분리/.test(l) ? '꼭떼기' : /떼|떨어/.test(l) ? '되도록떼기' : /같은|함께|붙여/.test(l) ? '함께' : '모름'}|${nums(l).join(',')}`)
+      .map((l) => `${/꼭|절대|반드시/.test(l) || (/분리/.test(l) && !/되도록|가능하면|좋겠/.test(l)) ? '꼭떼기' : /떼|떨어|분리/.test(l) ? '되도록떼기' : /같은|함께|붙여/.test(l) ? '함께' : '모름'}|${nums(l).join(',')}`)
       .concat('끝')
       .join('\n');
   if (say !== undefined)

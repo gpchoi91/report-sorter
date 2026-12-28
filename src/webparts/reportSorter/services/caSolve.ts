@@ -1,9 +1,10 @@
-import { CaAt, ICaDraft, METHODS, Method, Pair, SIDES, SIDE_NAME, Side, WEIGHT, broken, carePairs, classesOf, levels, shownName, byKey, sideOf, sidePairs } from './classAssign';
+import { CaAt, ICaDraft, METHODS, Method, Pair, SIDES, SIDE_NAME, Side, WEIGHT, broken, carePairs, classesOf, levels, namePairs, namesakes, shownName, byKey, sideOf, sidePairs } from './classAssign';
 
 /**
  * 반 배정 계산: 세 가지 방법(지그재그, 구간별, 자동 맞춤). 일반반과 과중반은 서로 섞지 않고 따로 푼다.
  * 늘 두 학생의 반을 맞바꾸기만 하므로 반 인원은 처음 나눈 그대로(많아야 한 명 차이)이다.
  * 1순위를 하나라도 지키지 못한 결과는 돌려주지 않는다(끝에서 broken으로 다시 확인).
+ * 이름이 같은 학생은 저절로 나눈다. 반 수보다 많거나 1순위와 얽혀 다 나눌 수 없으면 가장 많이 나눈 결과를 쓰고, 못 나눈 쌍은 report가 알린다.
  */
 export type CaRandom = () => number;
 export function randomFrom(seed: number): CaRandom {
@@ -37,12 +38,16 @@ interface IIn {
   /** 관계: [상대, 같은 반이면 더할 값] */
   adj: { j: number; w: number }[][];
   one: Pair2[];
+  /** 이름이 같은 쌍과, 아무리 해도 같은 반이 될 수밖에 없는 쌍의 수 */
+  names: Pair2[];
+  least: number;
   /** 잘하는 학생부터의 차례 */
   order: number[];
 }
 type Pair2 = [number, number];
 
-function inputOf(d: ICaDraft, side: Side): IIn {
+/** plain이면 이름이 같은 학생을 보지 않는다(1순위를 먼저 풀 때) */
+function inputOf(d: ICaDraft, side: Side, plain = false): IIn {
   const l = sideOf(d, side);
   const at: { [k: string]: number } = Object.create(null);
   l.forEach((s, i) => (at[s.k] = i));
@@ -55,10 +60,15 @@ function inputOf(d: ICaDraft, side: Side): IIn {
       adj[b].push({ j: a, w });
     });
   put(sidePairs(d, 1), WEIGHT[1]);
+  if (!plain) put(namePairs(d), WEIGHT.name);
   put(sidePairs(d, 2), WEIGHT[2]);
   put(sidePairs(d, 3), -WEIGHT[3]);
   put(carePairs(d), d.careHow === 'same' ? -WEIGHT.care : WEIGHT.care);
-  return { n: l.length, k: classesOf(d, side).length, v, band, adj, one: here(sidePairs(d, 1)), order: l.map((_, i) => i).sort((a, b) => v[b] - v[a] || a - b) };
+  const k = classesOf(d, side).length;
+  const least = namesakes(d)
+    .filter((x) => x.side === side)
+    .reduce((sum, x) => sum + x.least, 0);
+  return { n: l.length, k, v, band, adj, one: here(sidePairs(d, 1)), names: here(namePairs(d)), least, order: l.map((_, i) => i).sort((a, b) => v[b] - v[a] || a - b) };
 }
 /** 학생 i가 반 k에 있을 때의 관계 값(skip은 자리를 바꾸는 상대라 뺌) */
 const rel = (x: IIn, c: number[], i: number, k: number, skip: number): number => {
@@ -68,6 +78,7 @@ const rel = (x: IIn, c: number[], i: number, k: number, skip: number): number =>
 };
 const change = (x: IIn, c: number[], a: number, b: number): number => rel(x, c, a, c[b], b) - rel(x, c, a, c[a], -1) + rel(x, c, b, c[a], a) - rel(x, c, b, c[b], -1);
 const badOnes = (x: IIn, c: number[]): Pair2[] => x.one.filter(([a, b]) => c[a] === c[b]);
+const badNames = (x: IIn, c: number[]): number => x.names.filter(([a, b]) => c[a] === c[b]).length;
 
 /** 성적순으로 1반부터 끝 반까지, 다음 줄은 거꾸로 */
 function zigzag(x: IIn): number[] {
@@ -171,6 +182,16 @@ function mustKeep(x: IIn, c: number[], rnd: CaRandom): number[] {
   }
   return at;
 }
+/** 이름이 같은 학생을 더 떼어 본다. 1순위가 깨지거나 나아지지 않은 것은 쓰지 않는다 */
+function partNames(x: IIn, c: number[], rnd: CaRandom): number[] {
+  let best = c;
+  for (let t = 0; t < 6 && badNames(x, best) > x.least; t++) {
+    const at = anneal(x, best, rnd, 60000, 2 + t * 10);
+    repair(x, at, false);
+    if (!badOnes(x, at).length && badNames(x, at) < badNames(x, best)) best = at;
+  }
+  return best;
+}
 
 export interface ICaSolved {
   at: { [m in Method]: CaAt };
@@ -199,10 +220,14 @@ export async function solveAll(d: ICaDraft, seed: number, on: (ratio: number) =>
         c = costHere(x, a) <= costHere(x, b) ? a : b;
       } else repair(x, c, m === 'band');
       if (badOnes(x, c).length) {
-        c = mustKeep(x, c, rnd);
+        const start = c;
+        c = mustKeep(x, start, rnd);
+        // 이름이 같은 학생 때문에 1순위를 못 푸는 일이 없게, 이름은 빼고 한 번 더
+        if (x.names.length && badOnes(x, c).length) c = mustKeep(inputOf(d, side, true), start, rnd);
         const bad = badOnes(x, c);
         if (bad.length) throw new CaStuckError(side, bad.reduce((q: string[], [a, b]) => q.concat([a, b].map((i) => l[i].k).filter((k) => q.indexOf(k) < 0)), []));
       }
+      c = partNames(x, c, rnd);
       l.forEach((s, i) => (out[m][s.k] = cls[c[i]]));
       on(++done / total);
     }

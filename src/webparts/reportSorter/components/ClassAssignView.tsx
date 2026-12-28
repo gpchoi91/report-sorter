@@ -24,7 +24,7 @@ import { useCloseGuard, useLeaveGuard } from './useLeaveGuard';
 
 const SAVE_MS = 1500;
 const UNDO_MAX = 30;
-const STEPS = ['학생과 성적', '떼기와 함께 두기', '자동으로 나누기', '고치고 받기'];
+const STEPS = ['학생과 성적', '분리·같은 반 배정', '자동으로 나누기', '고치고 받기'];
 /** 화면을 떠날 때 보낸 저장. 바로 다시 열면 이것이 끝난 뒤에 읽는다 */
 let flushing: Promise<void> | undefined;
 /** 떠난 뒤 저장이 안 된 것. 다시 열었을 때 이어서 할지 묻고, 고르시거나 지울 때까지 남겨 둔다 */
@@ -34,7 +34,7 @@ const flag = (r: React.MutableRefObject<boolean>, v: boolean): void => {
 };
 const same = (a: unknown, b: unknown): boolean => a === b || JSON.stringify(a) === JSON.stringify(b);
 
-/** 반 배정(담당자와 관리자만): 학생과 성적 → 떼기와 함께 두기 → 자동으로 나누기 → 고치고 받기 */
+/** 반 배정(담당자와 관리자만): 학생과 성적 → 분리·같은 반 배정 → 자동으로 나누기 → 고치고 받기 */
 export default function ClassAssignView(props: { data: IAppData; graph: Graph; config: IAppConfig; dark?: boolean }): React.ReactElement {
   const store = React.useMemo(() => new CaStore(props.graph), [props.graph]);
   const [file, setFile] = React.useState<ICaFile | undefined>();
@@ -71,7 +71,7 @@ export default function ClassAssignView(props: { data: IAppData; graph: Graph; c
   const saveBusy = React.useRef<Promise<void> | undefined>();
   const stuck = React.useRef(false);
   const timer = React.useRef<ReturnType<typeof setTimeout> | undefined>();
-  /** 성적과 떼기 목록을 지우는 동안은 고치지도 저장하지도 않는다(지운 것이 다시 저장되지 않게) */
+  /** 성적과 분리 목록을 지우는 동안은 고치지도 저장하지도 않는다(지운 것이 다시 저장되지 않게) */
   const wipeOn = React.useRef(false);
   const based = (f: ICaFile): void => {
     base.current = f;
@@ -249,7 +249,7 @@ export default function ClassAssignView(props: { data: IAppData; graph: Graph; c
       audit('classAssign', '반 나눔', d.list.length);
     } catch (e) {
       if (!mind()) return;
-      if (e instanceof CaStuckError) tell(`${e.message} 1순위가 서로 얽혀 있습니다. 꼭 떼지 않아도 되는 쌍을 2순위로 옮기거나 반 수를 바꿔 주세요. 걸린 학생: ${stuckNames(d, e)}`, MessageBarType.warning);
+      if (e instanceof CaStuckError) tell(`${e.message} 1순위가 서로 얽혀 있습니다. 꼭 분리하지 않아도 되는 쌍을 2순위로 옮기거나 반 수를 바꿔 주세요. 걸린 학생: ${stuckNames(d, e)}`, MessageBarType.warning);
       else tell('나누지 못했습니다. 다시 한 번 눌러 주세요.', MessageBarType.error);
     } finally {
       if (mind()) setRunning(undefined);
@@ -409,9 +409,9 @@ export default function ClassAssignView(props: { data: IAppData; graph: Graph; c
     const lose = file.saved.length - l.length;
     if (
       !(await ask(
-        `저장한 반 배정 ${l.length}개에서 성적, 떼기, 함께 두기, 따로 챙길 학생 표시를 지우고 새 반 명단만 남깁니다. 되돌릴 수 없습니다.${loosework ? '\n• 지금 하던 것은 저장하지 않아 모두 지워집니다.' : ''}${lose ? `\n• 다 나누지 않고 저장한 ${lose}개는 모두 지워집니다.` : ''}`,
+        `저장한 반 배정 ${l.length}개에서 성적, 분리, 같은 반, 따로 챙길 학생 표시를 지우고 새 반 명단만 남깁니다. 되돌릴 수 없습니다.${loosework ? '\n• 지금 하던 것은 저장하지 않아 모두 지워집니다.' : ''}${lose ? `\n• 다 나누지 않고 저장한 ${lose}개는 모두 지워집니다.` : ''}`,
         '지우기',
-        { title: '성적과 떼기 목록을 지울까요?', danger: true }
+        { title: '성적과 분리 목록을 지울까요?', danger: true }
       ))
     )
       return;
@@ -439,13 +439,13 @@ export default function ClassAssignView(props: { data: IAppData; graph: Graph; c
       setShelf(next.saved[0] ? next.saved[0].id : 'now');
       tell(
         how === 'again'
-          ? "성적과 떼기 목록은 지웠습니다. 남긴 반 명단을 아직 제자리에 저장하지 못했습니다. 위의 '다시 저장'을 눌러 주세요."
+          ? "성적과 분리 목록은 지웠습니다. 남긴 반 명단을 아직 제자리에 저장하지 못했습니다. 위의 '다시 저장'을 눌러 주세요."
           : how === 'gone'
-          ? '성적과 떼기 목록을 지우고 반 명단만 남겼습니다. 원드라이브의 지난 버전에서도 지웠습니다.'
-          : '성적과 떼기 목록을 지우고 반 명단만 남겼습니다. 다만 원드라이브의 지난 버전에는 남아 있을 수 있습니다. 원드라이브에서 반 배정 파일의 버전 기록을 열어 지난 버전을 지워 주세요.',
+          ? '성적과 분리 목록을 지우고 반 명단만 남겼습니다. 원드라이브의 지난 버전에서도 지웠습니다.'
+          : '성적과 분리 목록을 지우고 반 명단만 남겼습니다. 다만 원드라이브의 지난 버전에는 남아 있을 수 있습니다. 원드라이브에서 반 배정 파일의 버전 기록을 열어 지난 버전을 지워 주세요.',
         how === 'gone' ? MessageBarType.success : MessageBarType.warning
       );
-      audit('classAssign', '성적과 떼기 목록 지움');
+      audit('classAssign', '성적과 분리 목록 지움');
     } catch (e) {
       if (!live.current) return;
       if (isStoreConflict(e)) {

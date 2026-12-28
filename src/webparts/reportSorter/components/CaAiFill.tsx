@@ -66,7 +66,7 @@ interface IGot {
   fill: ICaAiFill;
   name: string;
 }
-/** 2. 떼기와 함께 두기를 AI로 채우기. 적은 글은 이 화면에만 있고 저장하지 않는다 */
+/** 2. 분리와 같은 반을 AI로 채우기. 적은 글은 이 화면에만 있고 저장하지 않는다 */
 export function CaAiFill(p: ICaAiAll & { draft: ICaDraft; change: CaChange; wish: string; setWish: (t: string) => void; close: (text?: string) => void }): React.ReactElement {
   const { draft, ai, wish } = p;
   const m = React.useMemo(() => maskForAi(wish, draft), [wish, draft]);
@@ -122,7 +122,7 @@ export function CaAiFill(p: ICaAiAll & { draft: ICaDraft; change: CaChange; wish
                   maxLength={6000}
                   value={wish}
                   disabled={!!ai.busy}
-                  placeholder={'보기: 1반 ○○○이랑 3반 ○○○은 꼭 떼어 주세요.\n○○○는 ○○○랑 같은 반이면 좋겠어요.'}
+                  placeholder={'보기: 1반 ○○○이랑 3반 ○○○은 꼭 분리해 주세요.\n○○○는 ○○○랑 같은 반이면 좋겠어요.'}
                   onChange={(e) => {
                     p.setWish(e.target.value);
                     setOff({});
@@ -151,7 +151,7 @@ export function CaAiFill(p: ICaAiAll & { draft: ICaDraft; change: CaChange; wish
                   ✨ 확인했으니 보내기
                 </button>
                 <span className={tt.muted}>
-                  {wish.trim() && !some ? '글에서 넣어 둔 학생의 이름을 찾지 못했습니다. 이름을 성까지 적어 주세요.' : '이름은 번호로 바꾸고, 떼기와 함께 두기를 뜻하는 말만 보냅니다. 줄이 그어진 말은 보내지 않습니다.'}
+                  {wish.trim() && !some ? '글에서 넣어 둔 학생의 이름을 찾지 못했습니다. 이름을 성까지 적어 주세요.' : '이름은 번호로 바꾸고, 분리와 같은 반을 뜻하는 말만 보냅니다. 줄이 그어진 말은 보내지 않습니다.'}
                 </span>
               </div>
             )}
@@ -159,7 +159,7 @@ export function CaAiFill(p: ICaAiAll & { draft: ICaDraft; change: CaChange; wish
         )}
         {got && !ai.busy && (
           <div className={tt.card} style={{ marginTop: 14 }}>
-            <b>{got.fill.items.length ? `${got.name}이 정리한 것입니다. 맞는 것만 체크해 넣어 주세요.`.replace('클로드이', '클로드가') : '떼거나 함께 둘 학생을 찾지 못했습니다. 누구를 어떻게 할지 조금 더 분명히 적어 주세요.'}</b>
+            <b>{got.fill.items.length ? `${got.name}이 정리한 것입니다. 맞는 것만 체크해 넣어 주세요.`.replace('클로드이', '클로드가') : '분리하거나 같은 반에 둘 학생을 찾지 못했습니다. 누구를 어떻게 할지 조금 더 분명히 적어 주세요.'}</b>
             <div style={{ marginTop: 8 }}>
               {got.fill.items.map((x) => {
                 const odd = x.who.filter((w) => w.unsure);
@@ -173,7 +173,7 @@ export function CaAiFill(p: ICaAiAll & { draft: ICaDraft; change: CaChange; wish
                           <Who draft={draft} w={w} pick={pick} set={(n, k) => setPick({ ...pick, [n]: k })} />
                         </React.Fragment>
                       ))}
-                      {x.ask && <span className={tt.warnText}> 떼는 것인지 함께 두는 것인지 정해 주세요.</span>}
+                      {x.ask && <span className={tt.warnText}> 분리인지 같은 반인지 정해 주세요.</span>}
                       {!x.ask && odd.length > 0 && <span className={tt.warnText}> 이 학생이 맞는지 봐 주세요.</span>}
                       {!x.ask && !odd.length && x.who.some((w) => unclear[w.n]) && <span className={tt.warnText}> 보내지 않은 말이 있는 문장입니다. 적은 글과 맞는지 봐 주세요.</span>}
                     </span>
@@ -204,7 +204,7 @@ export function CaAiFill(p: ICaAiAll & { draft: ICaDraft; change: CaChange; wish
           <h3>AI에 보내는 것과 보내지 않는 것</h3>
           <div className={css.ok3}>
             <div>
-              <span className={tt.okTag}>보냄</span> 번호로 바꾼 학생, 떼기인지 함께 두기인지
+              <span className={tt.okTag}>보냄</span> 번호로 바꾼 학생, 분리인지 같은 반인지
             </div>
             <div>
               <span className={tt.okTag}>보냄</span> 결과를 물어볼 때만 반별 평균과 학생 수(상위·하위 20% 포함), 지킨 쌍의 수

@@ -1714,7 +1714,7 @@ export const DEFAULT_FEATURE: { [key: string]: IFeatureState } = {
   teamsWork: { mode: 'admin', hide: true },
   // 시간표 짜기는 관리자와 담당자만(사용자 요청 2026-12-27, 담당자가 없으면 관리자만)
   ttMake: { mode: 'managers' },
-  // 반 배정은 관리자와 담당자만(성적과 떼기 목록이 들어 있어 부서에 넣어도 열리지 않음, 2026-12-28)
+  // 반 배정은 관리자와 담당자만(성적과 분리 목록이 들어 있어 부서에 넣어도 열리지 않음, 2026-12-28)
   classAssign: { mode: 'managers' },
   // M365 간편 관리센터는 관리자·담당자만(사용자 요청 2026-12-11, '모두 사용'은 고를 수 없음)
   m365: { mode: 'managers' }
