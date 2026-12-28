@@ -156,6 +156,19 @@ describe('AI에 보내기 전에 가리기: 평소 말은 그대로', () => {
     });
     expect(bad).toEqual([]);
   });
+  it('명단에 있는 이름을 짧게 부르거나 붙여 써도 나가지 않고, 보통 말은 그대로 간다', () => {
+    const d = draft(['김도윤', '이서준', '강산', '남궁솔길', '정우주', '임보람']);
+    const go = (t: string): string => sentText(maskForAi(t, d));
+    expect(go('하위권 학생이 6반에 많아서 상위권 학생을 고르게 나눠 주세요')).toBe('하위권 학생이 6반에 많아서 상위권 학생을 고르게 나눠 주세요');
+    expect(go('도윤이 말고 우주로 해 주세요')).toBe('학생1이 말고 (뺌) 해 주세요');
+    expect(go('도윤이 말고 보람이로 해 주세요')).toBe('학생1이 말고 (뺌) 해 주세요');
+    expect(maskForAi('도윤, 산 분리', d).odd).toEqual({ 1: true });
+    ['도윤, 산 분리', '산, 도윤 분리', '남궁이랑 도윤은 따로', '도윤동생서준이 1반', '도윤학생서준학생 분리'].forEach((t) => expect([t, /산|남궁|서준/.test(go(t))]).toEqual([t, false]));
+    expect(go('산이 가까운 1층 반으로')).not.toContain('학생');
+    ['도윤이만이라도', '김도윤만이라도', '도윤이라도', '도윤이까지도'].forEach((t) => expect([t, go(`${t} 3반으로 빼 주세요`)]).toEqual([t, expect.stringMatching(/^학생1.* 3반으로 빼 주세요$/)]));
+    // 선생님일 수 있는 '도윤쌤'은 학생으로 바꾸지 않는다
+    expect(go('도윤쌤 반으로 서준이 보내 주세요')).toBe('(뺌) 반으로 학생1이 보내 주세요');
+  });
   it('번호만 남으면 부탁하는 말이 없다고 안다', () => {
     const ask = (t: string): boolean => hasAsk(maskForAi(t, draft()));
     ['류미르', '류미르랑 권솔길', '류미르는', '류미르 우울증', '홍길동이랑 류미르', '1반 류미르', '류미르 학생', ''].forEach((t) => expect([t, ask(t)]).toEqual([t, false]));

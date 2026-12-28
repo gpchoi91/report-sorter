@@ -2,6 +2,7 @@ import { demoRows } from './caDemo';
 import { addJob, dropBoth, dropJob, dropJobRow, jobOdds, pickJob, putJob, putScores } from './caJob';
 import { ICaDraft, addGroup, broken, classesOf, draftSum, emptyDraft, jobAlone, numbered, overlaps, readDraft, report, setFrom, setRange, setSide, sideOf, stops } from './classAssign';
 import { offers } from './caLeast';
+import { planFix } from './caFix';
 import { solveAll } from './caSolve';
 
 const rows = (): ReturnType<typeof demoRows> => demoRows(262, 10, 2);
@@ -12,6 +13,14 @@ const base = (): ICaDraft => {
 const some = rows().filter((_, i) => i % 23 === 0).map((r) => ({ id: r.id, name: r.name, sc: {} }));
 
 describe('새 3학년 직업반', () => {
+  it('한 반뿐인 직업반 학생을 말로 옮기거나 분리해 달라고 하면 까닭을 바로 알린다', async () => {
+    const d = putJob(base(), some, '직업반.xlsx');
+    const at = (await solveAll(d, 3))!.at.auto;
+    const [a, b] = sideOf(d, 'j').map((s) => s.k);
+    const why = (kind: '빼기' | '떼기', ...ks: string[]): string => planFix(d, at, [{ kind, who: ks.map((k, i) => ({ n: i + 1, ks: [k] })) }]).fails.join();
+    expect(why('빼기', a)).toMatch(/^직업반은 한 반이라 .* 학생을 옮길 곳이 없습니다\.$/);
+    expect(why('떼기', a, b)).toMatch(/^직업반은 한 반이라 .* 학생을 분리할 수 없습니다\.$/);
+  });
   it('명단의 학생만 직업반으로 가고 새 반은 11반, 나머지 계산에서는 빠진다', async () => {
     const d = putJob(base(), some, '직업반.xlsx');
     expect(sideOf(d, 'j').map((s) => s.name).sort()).toEqual(some.map((r) => r.name).sort());

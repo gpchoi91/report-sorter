@@ -80,7 +80,9 @@ export function planFix(d: ICaDraft, start: CaAt, asks: ICaFixAsk[], pick: { [n:
         fails.push(
           bad.length === to.length && to.length === 1
             ? `${name(a)} 학생은 ${to[0]}반으로 옮길 수 없습니다. ${bad[0].names ? '이름이 같은' : '1순위로 분리해야 하는'} ${hide && !bad[0].names ? '' : `${names(bad[0].ks)} `}학생이 있습니다.`
-            : `${name(a)} 학생을 ${rule} 옮길 자리가 없습니다.`
+            : all.length === 1
+              ? `${SIDE_NAME[side]}은 한 반이라 ${name(a)} 학생을 옮길 곳이 없습니다.`
+              : `${name(a)} 학생을 ${rule} 옮길 자리가 없습니다.`
         );
       }
       return;
@@ -117,7 +119,7 @@ export function planFix(d: ICaDraft, start: CaAt, asks: ICaFixAsk[], pick: { [n:
           const goal = (z: CaAt): boolean => z[x] !== z[y];
           const ok = (z: CaAt): boolean => goal(z) && keepAll(z);
           if (goal(at) || send(y, near.filter((c) => c !== at[y]), ok) || send(x, near.filter((c) => c !== at[x]), ok)) done.push(goal);
-          else fails.push(`${names([x, y])} 학생을 ${rule} 분리할 자리가 없습니다.`);
+          else fails.push(near.length === 1 ? `${SIDE_NAME[m[x].side!]}은 한 반이라 ${names([x, y])} 학생을 분리할 수 없습니다.` : `${names([x, y])} 학생을 ${rule} 분리할 자리가 없습니다.`);
         } else {
           const goal = (z: CaAt): boolean => z[x] === z[y];
           const ok = (z: CaAt): boolean => goal(z) && keepAll(z);
