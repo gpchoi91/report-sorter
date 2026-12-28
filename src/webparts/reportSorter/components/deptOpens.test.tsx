@@ -1,7 +1,7 @@
 /**
  * @jest-environment jsdom
  */
-/** 부서 공간의 '자주 쓰는 기능': 담당자용 기능을 넣으면 그 부서 선생님께 열린다. 이름은 지어낸 값 */
+/** 부서 공간의 '자주 쓰는 기능': 넣은 기능은 부서 처음 화면에 바로 보이고, 담당자용 기능을 넣으면 그 부서 선생님께 열린다. 이름은 지어낸 값 */
 jest.setTimeout(60000);
 let file: { [k: string]: unknown } = {};
 let writes = 0;
@@ -80,7 +80,7 @@ const show = async (mail: string, s: IAppSettings, admin: boolean): Promise<void
         data={data}
         dept={deptSpaces(settings)[0]}
         admin={admin}
-        features={FEATURES.map((f) => ({ ...f, icon: '', color: '#000' }))}
+        features={FEATURES.map((f) => ({ ...f, icon: '', color: '#000', desc: `${f.title} 설명` }))}
         canOpen={can}
         onOpenFeature={(k) => opened.push(k)}
         onSettings={setSettings}
@@ -104,6 +104,8 @@ const tick = (title: string): HTMLInputElement =>
 const toggle = async (title: string): Promise<void> => {
   await act(async () => tick(title).click());
 };
+/** 부서 처음 화면의 타일 이름(순서대로) */
+const tiles = (): string[] => (Array.prototype.slice.call(document.querySelectorAll('button h2')) as HTMLElement[]).map((x) => x.textContent || '');
 const SAVE = /^처음 화면 설정 저장/;
 const text = (): string => document.body.textContent || '';
 
@@ -212,7 +214,7 @@ describe('부서의 자주 쓰는 기능과 담당자용 기능', () => {
   it('부서 파일에만 적힌 담당자용 기능은 선생님께 안 보이고, 관리자에게는 저장하면 열린다고 알린다', async () => {
     file = { links: ['ttMake'] };
     await show('member@x', base(), false);
-    expect(text()).not.toContain('자주 쓰는 기능');
+    expect(text()).not.toContain('시간표 짜기');
     act(() => root!.unmount());
     document.body.innerHTML = '';
     await show('admin@x', base(), true);
@@ -222,11 +224,63 @@ describe('부서의 자주 쓰는 기능과 담당자용 기능', () => {
     expect(now.deptSpaces!.d1.opens).toEqual(['ttMake']);
     expect(text()).not.toContain('아직 부서 선생님께 열리지 않았습니다');
   });
-  it('부서 선생님은 자주 쓰는 기능에서 연다', async () => {
+  it('넣은 기능은 부서 처음 화면에 바로 보이고 한 번 눌러 열린다', async () => {
+    file = { links: ['lookup'] };
     await show('member@x', base(['ttMake']), false);
-    await click(/자주 쓰는 기능/);
+    expect(tiles()).toEqual(['부서 공지', '업무 분장', '수업·분반 조회', '시간표 짜기']);
+    expect(text()).toContain('시간표 짜기 설명');
+    expect(text()).not.toContain('자주 쓰는 기능');
     await click(/^시간표 짜기/);
     expect(opened).toEqual(['ttMake']);
+  });
+  it('부서 관리자에게도 바로 보이고 부서 관리는 늘 맨 끝이다', async () => {
+    file = { links: ['lookup'] };
+    await show('head@x', base(['ttMake']), false);
+    expect(tiles()).toEqual(['부서 공지', '업무 분장', '수업·분반 조회', '시간표 짜기', '가상기획부 관리']);
+  });
+  it('관리에서 저장하면 부서 처음 화면에 바로 보이고, 빼면 바로 사라진다', async () => {
+    await show('head@x', base(), false);
+    await click(/가상기획부 관리/);
+    await toggle('수업·분반 조회');
+    await click(SAVE);
+    await click(/^← 가상기획부 처음/);
+    expect(tiles()).toContain('수업·분반 조회');
+    await click(/가상기획부 관리/);
+    await toggle('수업·분반 조회');
+    await click(SAVE);
+    await click(/^← 가상기획부 처음/);
+    expect(tiles()).toEqual(['부서 공지', '업무 분장', '가상기획부 관리']);
+  });
+  it('열 수 없는 기능은 넣어 두어도 부서 처음 화면에 보이지 않는다', async () => {
+    file = { links: ['m365', 'training', 'ttMake', 'noSuch', 'lookup'] };
+    await show('member@x', base(), false);
+    expect(tiles()).toEqual(['부서 공지', '업무 분장', '수업·분반 조회']);
+  });
+  it('보일 기능에서 자주 쓰는 기능을 꺼 둔 부서는 그대로 안 보이고, 관리 화면에서 까닭을 알린다', async () => {
+    file = { links: ['lookup'], hidden: { links: true } };
+    await show('member@x', base(['ttMake']), false);
+    expect(tiles()).toEqual(['부서 공지', '업무 분장']);
+    act(() => root!.unmount());
+    document.body.innerHTML = '';
+    await show('head@x', base(['ttMake']), false);
+    await click(/가상기획부 관리/);
+    expect(text()).toContain('꺼 두어 보이지 않습니다');
+    await toggle('🔗 자주 쓰는 기능');
+    expect(text()).not.toContain('꺼 두어 보이지 않습니다');
+    await click(SAVE);
+    await click(/^← 가상기획부 처음/);
+    expect(tiles()).toEqual(['부서 공지', '업무 분장', '수업·분반 조회', '시간표 짜기', '가상기획부 관리']);
+  });
+  it('공지와 업무 분장을 꺼도 넣은 기능이 있으면 ‘보일 기능이 없습니다’라고 하지 않는다', async () => {
+    file = { links: ['lookup'], hidden: { notice: true, duties: true } };
+    await show('member@x', base(), false);
+    expect(tiles()).toEqual(['수업·분반 조회']);
+    expect(text()).not.toContain('보일 기능이 없습니다');
+    act(() => root!.unmount());
+    document.body.innerHTML = '';
+    file = { hidden: { notice: true, duties: true } };
+    await show('member@x', base(), false);
+    expect(text()).toContain('보일 기능이 없습니다');
   });
   it('학교 설정을 저장하지 못하면 알리고 부서 파일도 바꾸지 않는다', async () => {
     await show('admin@x', base(), true);

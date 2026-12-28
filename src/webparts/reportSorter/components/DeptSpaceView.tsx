@@ -46,6 +46,8 @@ export interface IDeptLinkable {
   key: string;
   icon: string;
   title: string;
+  /** 처음 화면 타일과 같은 설명 글 */
+  desc?: string;
   color: string;
   /** 지금 누구에게 연 기능인지(⚙️ 관리 › 기능 켜기·끄기) */
   mode?: FeatureMode;
@@ -70,7 +72,9 @@ interface IProps {
   onDirty?: (dirty: boolean) => void;
 }
 
-type Page = 'home' | DeptTile | 'manage';
+/** 눌러 들어가는 부서 화면('자주 쓰는 기능'은 따로 들어가지 않고 처음 화면에 바로 보인다, 2.4.39) */
+type DeptPage = Exclude<DeptTile, 'links'>;
+type Page = 'home' | DeptPage | 'manage';
 
 /** 단어 중간에서 줄이 바뀌지 않게(긴 글) */
 const KW: React.CSSProperties = { whiteSpace: 'pre-wrap', wordBreak: 'keep-all', overflowWrap: 'break-word' };
@@ -113,7 +117,7 @@ const withOpens = (doc: IDeptData | undefined, opens: string[]): string[] => {
   return l.concat(opens.filter((k) => l.indexOf(k) < 0));
 };
 
-/** 부서 공간: 부서 안 미니 처음 화면 + 부서 공지·업무 분장·자주 쓰는 기능·부서 관리 */
+/** 부서 공간: 부서 안 미니 처음 화면(부서 공지·업무 분장·등록한 기능·부서 관리 타일) */
 export function DeptSpaceView(props: IProps): React.ReactElement {
   const { graph, data, dept } = props;
   const myMail = lower(data.me.mail || data.me.userPrincipalName);
@@ -289,8 +293,13 @@ export function DeptSpaceView(props: IProps): React.ReactElement {
   };
 
   const shown = (k: DeptTile): boolean => !(doc && doc.hidden && doc.hidden[k]);
-  const links = withOpens(doc, opens).filter((k) => props.features.some((f) => f.key === k) && props.canOpen(k));
-  const tiles = DEPT_TILES.filter((t) => shown(t.key) && (t.key !== 'links' || links.length > 0));
+  const tiles = DEPT_TILES.filter((t): t is typeof t & { key: DeptPage } => t.key !== 'links' && shown(t.key));
+  /** 부서에 등록한 기능 가운데 지금 내가 열 수 있는 것: 처음 화면에 바로 타일로 보인다 */
+  const links = shown('links')
+    ? withOpens(doc, opens)
+        .map((k) => props.features.find((f) => f.key === k))
+        .filter((f): f is IDeptLinkable => !!f && props.canOpen(f.key))
+    : [];
 
   const title = (icon: string, t: string): React.ReactElement => (
     <div className={styles.groupRow} style={{ marginBottom: 8 }}>
@@ -365,7 +374,16 @@ export function DeptSpaceView(props: IProps): React.ReactElement {
                   {t.icon}
                 </div>
                 <h2>{t.title}</h2>
-                <p>{tileSummary(t.key, doc, myMail, links.length)}</p>
+                <p>{tileSummary(t.key, doc, myMail)}</p>
+              </button>
+            ))}
+            {links.map((f) => (
+              <button key={f.key} type="button" className={styles.roleCard} style={tileVars(f.color)} onClick={() => props.onOpenFeature(f.key)}>
+                <div className={styles.icon} aria-hidden="true">
+                  {f.icon}
+                </div>
+                <h2>{f.title}</h2>
+                {f.desc && <p>{f.desc}</p>}
               </button>
             ))}
             {canManage && (
@@ -379,7 +397,7 @@ export function DeptSpaceView(props: IProps): React.ReactElement {
               </button>
             )}
           </div>
-          {!tiles.length && !canManage && <p className={styles.muted}>아직 이 부서 공간에 보일 기능이 없습니다. 부서 관리자에게 알려 주세요.</p>}
+          {!tiles.length && !links.length && !canManage && <p className={styles.muted}>아직 이 부서 공간에 보일 기능이 없습니다. 부서 관리자에게 알려 주세요.</p>}
         </>
       )}
       {doc && page === 'notice' && (
@@ -392,24 +410,6 @@ export function DeptSpaceView(props: IProps): React.ReactElement {
         <>
           {title('📋', '업무 분장')}
           <DutiesPage doc={doc} canManage={canManage} busy={busy} myMail={myMail} save={save} />
-        </>
-      )}
-      {doc && page === 'links' && (
-        <>
-          {title('🔗', '자주 쓰는 기능')}
-          <div className={styles.roleGrid}>
-            {links.map((k) => {
-              const f = props.features.find((x) => x.key === k) as IDeptLinkable;
-              return (
-                <button key={k} type="button" className={styles.roleCard} style={tileVars(f.color)} onClick={() => props.onOpenFeature(k)}>
-                  <div className={styles.icon} aria-hidden="true">
-                    {f.icon}
-                  </div>
-                  <h2>{f.title}</h2>
-                </button>
-              );
-            })}
-          </div>
         </>
       )}
       {doc && page === 'manage' && canManage && (
@@ -428,18 +428,15 @@ export function DeptSpaceView(props: IProps): React.ReactElement {
   );
 }
 
-function tileSummary(k: DeptTile, doc: IDeptData, myMail: string, linkCount: number): string {
+function tileSummary(k: DeptPage, doc: IDeptData, myMail: string): string {
   if (k === 'notice') {
     const n = doc.notices.length;
     return n ? `공지 ${n}개 · 최근: ${sortNotices(doc.notices)[0].title || '(제목 없음)'}` : '아직 공지가 없습니다.';
   }
-  if (k === 'duties') {
-    const mine = myDutyRow(doc.duties, myMail);
-    if (!mine) return doc.duties.length ? `부서 선생님 ${doc.duties.length}명의 업무를 봅니다.` : '아직 업무 분장 표가 없습니다.';
-    const st = dutyState(mine);
-    return st === 'todo' ? '내 업무를 확인해 주세요.' : st === 'changed' ? '내 업무가 바뀌었습니다. 다시 확인해 주세요.' : st === 'ok' ? '내 업무를 확인했습니다 ✔' : '내 업무가 아직 비어 있습니다.';
-  }
-  return `자주 쓰는 기능 ${linkCount}개`;
+  const mine = myDutyRow(doc.duties, myMail);
+  if (!mine) return doc.duties.length ? `부서 선생님 ${doc.duties.length}명의 업무를 봅니다.` : '아직 업무 분장 표가 없습니다.';
+  const st = dutyState(mine);
+  return st === 'todo' ? '내 업무를 확인해 주세요.' : st === 'changed' ? '내 업무가 바뀌었습니다. 다시 확인해 주세요.' : st === 'ok' ? '내 업무를 확인했습니다 ✔' : '내 업무가 아직 비어 있습니다.';
 }
 
 /** 부서 처음 화면 맨 위: 고정한 공지(글은 자르지 않음) */
@@ -785,7 +782,8 @@ function ManagePage(p: {
       </div>
       <div style={{ margin: '10px 0 4px' }}>
         <b>🔗 자주 쓰는 기능</b>
-        <span className={styles.muted}> — 체크한 기능은 이 부서 선생님 모두가 부서 공간에서 엽니다.</span>
+        <span className={styles.muted}> — 체크한 기능은 부서 공간 처음 화면에 바로 보이고, 이 부서 선생님 모두가 눌러서 엽니다.</span>
+        {hidden.links && <div className={styles.muted}>지금은 위 ‘보일 기능’에서 꺼 두어 보이지 않습니다.</div>}
       </div>
       <div className={styles.todayPick}>
         {p.features.map((f) => (

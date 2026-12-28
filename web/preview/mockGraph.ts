@@ -202,17 +202,43 @@ const SETTINGS = {
     { id: 'dgyomu', name: '교무부', people: [{ name: '김하늘', email: 't0@school.kr' }, { name: '정새봄', email: 't3@school.kr' }, { name: '최가상', email: ME.mail }] },
     { id: 'dinfo', name: '교육정보부', people: [{ name: '박구름', email: 't2@school.kr' }, { name: '최가상', email: ME.mail }] }
   ],
-  deptSpaces: { dgyomu: { on: true, icon: '📘', managers: [{ name: '최가상', email: ME.mail }] }, dinfo: { on: true, icon: '💻' } }
+  deptSpaces: { dgyomu: { on: true, icon: '📘', managers: [{ name: '최가상', email: ME.mail }], opens: ['ttMake'] }, dinfo: { on: true, icon: '💻' } }
 };
 
-/** 새 학년도 체크리스트 미리보기: 기록 파일을 메모리에 저장했다 돌려준다 */
-const MEMORY: { [name: string]: string } = {};
+/** 새 학년도 체크리스트·부서 공간 미리보기: 기록 파일을 메모리에 저장했다 돌려준다 */
+const MEMORY: { [name: string]: string } = {
+  // 부서 공간에 기능을 등록해 둔 부서(담당자용 기능은 위 deptSpaces의 opens)
+  '부서 공간/dgyomu.json': JSON.stringify({
+    v: 1,
+    notices: [{ id: 'n1', title: '2월 시간표 짜기 일정', body: '2월 둘째 주까지 과목별 시수를 알려 주세요.', by: '최가상', email: ME.mail, at: '2026-12-22T01:00:00.000Z' }],
+    duties: [
+      { id: 'r1', name: '김하늘', email: 't0@school.kr', work: '시간표' },
+      { id: 'r2', name: '정새봄', email: 't3@school.kr', work: '수업 변경 안내' }
+    ],
+    links: ['ttMake', 'rooms', 'lookup']
+  })
+};
+/** 저장할 때마다 바뀌는 판 번호 */
+let deptTag = 0;
 function memoryFile(u: string, method: string, raw: unknown): Response | undefined {
+  // 저장하기 전에 판(eTag)과 함께 읽는 길: 파일 항목 → 항목 번호로 내용
+  const item = /부서 공간\/([a-z0-9]+)\.json(?!:\/content)/.exec(decodeURIComponent(u));
+  const byId = /\/items\/dept~([a-z0-9]+)\/content/.exec(u);
+  const id = item ? item[1] : byId ? byId[1] : '';
+  const kept = id ? MEMORY[`부서 공간/${id}.json`] : undefined;
+  const text = (): string => (typeof raw === 'string' ? raw : raw instanceof ArrayBuffer ? new TextDecoder().decode(raw) : ArrayBuffer.isView(raw) ? new TextDecoder().decode(raw as Uint8Array) : '');
+  const itemJson = (t: string): Response => json({ id: `dept~${id}`, name: `${id}.json`, size: new TextEncoder().encode(t).byteLength, eTag: `${++deptTag}` });
+  if (method === 'PUT' && byId) {
+    MEMORY[`부서 공간/${id}.json`] = text();
+    return itemJson(text());
+  }
+  if (method === 'GET' && kept !== undefined) {
+    return item ? itemJson(kept) : new Response(new TextEncoder().encode(kept), { status: 200, headers: { 'Content-Type': 'application/octet-stream' } });
+  }
   const m = /(새 학년도 체크리스트[^:/]*\.json|부서 공간\/[a-z0-9]+\.json):\/content/.exec(decodeURIComponent(u));
   if (!m) return undefined;
   if (method === 'PUT') {
-    MEMORY[m[1]] =
-      typeof raw === 'string' ? raw : raw instanceof ArrayBuffer ? new TextDecoder().decode(raw) : ArrayBuffer.isView(raw) ? new TextDecoder().decode(raw as Uint8Array) : '';
+    MEMORY[m[1]] = text();
     return json({ id: m[1], name: m[1] });
   }
   if (MEMORY[m[1]] === undefined) return json({ error: { code: 'itemNotFound', message: 'not found' } }, 404);
