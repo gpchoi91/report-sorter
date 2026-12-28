@@ -9,6 +9,7 @@ import {
   bigClique,
   broken,
   byKey,
+  canPart,
   checkRoster,
   clashes,
   classesOf,
@@ -20,6 +21,12 @@ import {
   loose,
   looseClasses,
   moveTargets,
+  nameClashes,
+  nameKey,
+  namePairs,
+  nameTogether,
+  namesakes,
+  newNames,
   nextYear,
   numbered,
   oldClass,
@@ -204,7 +211,7 @@ describe('세 가지 방법으로 나누기', () => {
     // 지킬 수 없게 만든 함께 두기 한 쌍만 못 지키고, 까닭에 세 학생이 모두 나온다
     expect(auto.kept[3]).toEqual({ n: 6, of: 7 });
     expect(auto.miss.length).toBe(1);
-    expect(auto.miss[0].why).toContain('그 두 학생은 1순위로 떼어야 합니다');
+    expect(auto.miss[0].why).toContain('그 두 학생은 1순위로 분리해야 합니다');
     auto.rows.forEach((x) => expect(Math.max(...x.bands) - Math.min(...x.bands)).toBeLessThanOrEqual(3));
   });
   it('여러 번, 여러 모양으로 해도 1순위를 어기거나 학생이 빠지지 않는다', async () => {
@@ -356,5 +363,123 @@ describe('고치기와 새 학번', () => {
     expect(setGroup(e, 2, 0, [b, a]).groups[2].length).toBe(1);
     const sc = { '국어 원점수': 90, '국어 과목평균': 61.2, 총점: 300 };
     expect(putStudents(emptyDraft(2027, 2), [{ id: '10101', name: '가온별', sc }], Object.keys(sc)).col).toBe('총점');
+  });
+});
+
+describe('이름이 같은 학생은 저절로 다른 반', () => {
+  /** 일반반(g)이나 과중반(s)의 i번째 학생들 이름을 바꾼다 */
+  const rename = (d: ICaDraft, side: 'g' | 's', at: number[], name: string): ICaDraft => {
+    const ks = sideOf(d, side).map((s) => s.k);
+    const hit = at.map((i) => ks[i]);
+    return { ...d, list: d.list.map((s) => (hit.indexOf(s.k) >= 0 ? { ...s, name } : s)) };
+  };
+  const ksOf = (d: ICaDraft, name: string): string[] => d.list.filter((s) => s.name === name).map((s) => s.k);
+  const twin = (n = 262, seed = 7): ICaDraft => rename(rename(rename(demoDraft(n, seed), 'g', [4, 30], '문하늘'), 'g', [8, 21, 40], '문가온'), 's', [2, 9], '문슬기');
+
+  it('띄어쓰기와 뒤에 붙인 구분 글자는 같은 이름으로 보고, 일반반과 과중반은 따로 센다', () => {
+    ['문하늘', '문 하늘', '문하늘A', '문하늘b', '문하늘2', '문하늘(가)', '문하늘'.normalize('NFD')].forEach((x) => expect(nameKey(x)).toBe('문하늘'));
+    expect(nameKey('문하늘별')).not.toBe('문하늘');
+    expect(nameKey('Kim A')).toBe(nameKey('KimA'));
+    const d = rename(rename(demoDraft(), 'g', [3], '문하늘'), 's', [3], '문하늘');
+    expect(namesakes(d)).toEqual([]);
+    expect(namePairs(twin()).length).toBe(1 + 3 + 1);
+  });
+  it('세 가지 방법 모두 다른 반에 넣고, 1순위와 인원도 그대로 지킨다', async () => {
+    for (let t = 0; t < 8; t++) {
+      const d = twin(90 + t * 24, t + 3);
+      const r = (await solveAll(d, t))!;
+      METHODS.forEach((m) => {
+        complete(d, r.at[m]);
+        expect(nameClashes(d, r.at[m])).toEqual([]);
+        expect(report(d, r.at[m]).names).toEqual({ n: 5, of: 5 });
+      });
+    }
+    expect(report(demoDraft(), (await solveAll(demoDraft(), 1))!.at.auto).names).toBeUndefined();
+  }, 60000);
+  it('이름이 같은 학생이 많아도(다섯 이름에 여덟 명씩) 모두 다른 반에 넣는다', async () => {
+    let d = demoDraft();
+    '가나다라마'.split('').forEach((x, i) => (d = rename(d, 'g', Array.from({ length: 8 }, (_, j) => i + j * 23), `문${x}람`)));
+    const r = (await solveAll(d, 5))!;
+    METHODS.forEach((m) => {
+      complete(d, r.at[m]);
+      expect(nameClashes(d, r.at[m])).toEqual([]);
+    });
+  }, 60000);
+  it('반 수보다 많으면 고르게 흩고, 까닭을 알리고, 손으로 옮기는 것은 막지 않는다', async () => {
+    const d = rename(demoDraft(), 's', [0, 5, 10, 15, 20], '문하늘');
+    const r = (await solveAll(d, 2))!;
+    const ks = ksOf(d, '문하늘');
+    expect(canPart(d, ks[0])).toBe(false);
+    METHODS.forEach((m) => {
+      complete(d, r.at[m]);
+      expect([9, 10].map((c) => ks.filter((k) => r.at[m][k] === c).length).sort()).toEqual([2, 3]);
+    });
+    const x = report(d, r.at.auto);
+    expect(x.names).toEqual({ n: 6, of: 10 });
+    expect(x.miss.filter((q) => q.rank === 'name')[0].why).toContain('이름이 같은 학생이 5명인데 과중반은 2개라');
+    const to = moveTargets(d, r.at.auto, ks[0]).filter((q) => q.state !== 'me')[0];
+    expect(to.state).toBe('warn');
+    expect(to.names!.length).toBeGreaterThan(0);
+  });
+  it('1순위와 얽혀 다 가를 수 없으면 1순위를 지키고 알린다', async () => {
+    // 두 반에 서로 1순위인 갑·을, 병·정. 갑과 병, 을과 정 가운데 한쪽만 갈라진다
+    let d = small('가1 나1 다1 라2 마2 바2 사3 아4'.split(' '), [1, 2, 3, 4]);
+    const k = sideOf(d, 'g').map((s) => s.k);
+    d = addGroup(addGroup(d, 1, [k[0], k[1]]), 1, [k[1], k[2]]);
+    d = rename(d, 'g', [0, 2], '문하늘');
+    const r = (await solveAll(d, 1))!;
+    METHODS.forEach((m) => {
+      complete(d, r.at[m]);
+      expect(nameClashes(d, r.at[m]).length).toBe(1);
+      expect(report(d, r.at[m]).miss.filter((x) => x.rank === 'name')[0].why).toContain('1순위와 얽혀');
+    });
+  });
+  it('같은 반(3순위)이나 따로 챙길 학생으로 같은 반에 두기로 한 두 학생은 나누지 않는다', async () => {
+    const base = rename({ ...demoDraft(), groups: { 1: [], 2: [], 3: [] }, care: [] }, 'g', [4, 30], '문하늘');
+    const ks = ksOf(base, '문하늘');
+    const d = addGroup(base, 3, ks);
+    expect(namePairs(d)).toEqual([]);
+    expect(nameTogether(d).length).toBe(1);
+    const r = (await solveAll(d, 4))!;
+    expect(r.at.auto[ks[0]]).toBe(r.at.auto[ks[1]]);
+    expect(report(d, r.at.auto).names).toBeUndefined();
+    expect(namePairs({ ...base, care: ks, careHow: 'same' })).toEqual([]);
+    expect(namePairs({ ...base, care: ks, careHow: 'apart' }).length).toBe(1);
+  });
+  it('이름이 같은 두 학생을 한 학생과 같은 반에 두려 하면 한쪽만 된다고 알린다', async () => {
+    let d = rename({ ...demoDraft(), groups: { 1: [], 2: [], 3: [] }, care: [] }, 'g', [4, 30], '문하늘');
+    const ks = ksOf(d, '문하늘');
+    const c = sideOf(d, 'g')[50].k;
+    d = addGroup(addGroup(d, 3, [ks[0], c]), 3, [ks[1], c]);
+    const r = (await solveAll(d, 4))!;
+    expect(nameClashes(d, r.at.auto)).toEqual([]);
+    expect(report(d, r.at.auto).miss[0].why).toContain('이름이 같아 분리합니다');
+  });
+  it('손으로 옮길 때 이름이 같은 학생이 있는 반은 막고, 바꾸기 좋은 학생도 그 규칙으로 찾는다', async () => {
+    const d = twin();
+    const at = (await solveAll(d, 9))!.at.auto;
+    const [a, b] = ksOf(d, '문하늘');
+    const t = moveTargets(d, at, a).filter((x) => x.c === at[b])[0];
+    expect(t.state).toBe('no');
+    if (t.names) expect(t.names).toEqual([b]);
+    // 그 반에서는 이름이 같은 그 학생과 맞바꾸는 것만 된다
+    const p = bestPartner(d, at, a, at[b]);
+    if (p) expect(p.b).toBe(b);
+    // 남이 옮겨 와서 이름이 겹치는 것도 막는다: a의 반 학생을 b의 반 학생과 바꿀 때 a가 끌려가는 일은 없다
+    sideOf(d, 'g').slice(0, 30).forEach((s) => {
+      moveTargets(d, at, s.k).filter((x) => x.state === 'ok' || x.state === 'warn').forEach((x) => {
+        const q = bestPartner(d, at, s.k, x.c);
+        if (q) expect(newNames(d, at, swapped(at, s.k, q.b))).toEqual([]);
+      });
+    });
+  });
+  it('이름을 떼지 않던 때 저장한 결과도 그대로 열리고, 겹친 쌍만 알 수 있다', async () => {
+    const d = twin();
+    const at = { ...(await solveAll(demoDraft(), 11))!.at.auto };
+    const [a, b] = ksOf(d, '문하늘');
+    at[b] = at[a];
+    const back = readDraft(JSON.parse(JSON.stringify({ ...d, at })));
+    expect(broken(back!, at)).toEqual([]);
+    expect(nameClashes(back!, at).some((x) => x.indexOf(a) >= 0 && x.indexOf(b) >= 0)).toBe(true);
   });
 });

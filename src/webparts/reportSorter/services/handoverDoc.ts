@@ -128,7 +128,7 @@ export function handoverFacts(o: IHandoverFactsInput): { label: string; value: s
       : [
           {
             label: '반 배정 자료',
-            value: `맡은 분(관리자나 담당자) 본인 OneDrive의 ‘${SAVED_DIR}/반 배정.json’에만 있음(학생 성적과 떼어 놓을 학생이 들어 있어 다른 곳에 옮기지 않음). 넘길 때는 새 반 명단 엑셀만 넘기고, 다 끝나면 저장한 반 배정 › 성적과 떼기 목록 지우기를 누름`
+            value: `맡은 분(관리자나 담당자) 본인 OneDrive의 ‘${SAVED_DIR}/반 배정.json’에만 있음(학생 성적과 분리할 학생이 들어 있어 다른 곳에 옮기지 않음). 넘길 때는 새 반 명단 엑셀만 넘기고, 다 끝나면 저장한 반 배정 › 성적과 분리 목록 지우기를 누름`
           }
         ]),
     {

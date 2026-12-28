@@ -138,14 +138,14 @@ export function CaSaved(p: ISavedStep): React.ReactElement {
           </button>
         )}
         <div className={tt.aiNote} style={{ background: 'var(--rs-sub)' }}>
-          <b style={{ color: 'var(--rs-text)' }}>🔒 담당자 본인 원드라이브에 저장됩니다.</b> 저장한 담당자만 열 수 있습니다. 성적과 떼기 목록도 함께 저장되어 이어서 고칠 수 있습니다.
+          <b style={{ color: 'var(--rs-text)' }}>🔒 담당자 본인 원드라이브에 저장됩니다.</b> 저장한 담당자만 열 수 있습니다. 성적과 분리 목록도 함께 저장되어 이어서 고칠 수 있습니다.
           <br />
           {caWhere()}
         </div>
         {(p.saved.some((s) => !s.draft.wiped) || p.now.list.length > 0) && (
           <div className={tt.line} style={{ marginTop: 12 }}>
             <button type="button" className={`${tt.btn} ${css.danger}`} disabled={p.busy} onClick={p.wipe}>
-              🗑️ 다 끝났으면 성적과 떼기 목록 지우기
+              🗑️ 다 끝났으면 성적과 분리 목록 지우기
             </button>
             <span className={tt.muted}>저장한 반 명단만 남습니다.</span>
           </div>
@@ -173,7 +173,7 @@ export function CaSaved(p: ISavedStep): React.ReactElement {
           </label>
         )}
         <p className={tt.noteWarn} style={{ fontWeight: 400 }}>
-          떼기, 함께 두기, 따로 챙길 학생 표시는 엑셀에 넣지 않습니다.
+          분리, 같은 반, 따로 챙길 학생 표시는 엑셀에 넣지 않습니다.
         </p>
         {ok ? (
           <>

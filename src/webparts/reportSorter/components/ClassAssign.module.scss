@@ -50,6 +50,10 @@
 .chip2 { background: var(--ca-r2-soft); border-color: var(--ca-r2-line); }
 .chip3 { background: var(--ca-r3-soft); border-color: var(--ca-r3-line); }
 .chip4 { background: var(--rs-accent-soft); border-color: var(--rs-accent); }
+.chip5 { align-items: center; flex-wrap: wrap; gap: 3px 7px; min-height: 36px; padding: 4px 12px 4px 9px; box-sizing: border-box; font-weight: 600; background: var(--rs-sub); border-color: var(--rs-grid); }
+.auto { flex: none; padding: 1px 8px; border-radius: 7px; font-size: 12px; font-weight: 700; white-space: nowrap; background: var(--rs-accent-soft); color: var(--rs-accent); }
+.alike { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--rs-line); }
+.info { margin: 10px 0 0; padding: 10px 12px; border-radius: 10px; font-size: 14px; background: var(--rs-accent-soft); }
 .radios { display: grid; gap: 2px; border: 0; margin: 12px 0 0; padding: 12px 0 0; border-top: 1px solid var(--rs-line); legend { float: left; font-weight: 700; margin-bottom: 4px; } label { clear: both; display: flex; align-items: center; gap: 9px; min-height: 36px; cursor: pointer; } input { width: 18px; height: 18px; accent-color: #5b5fc7; margin: 0; } }
 
 // 창(학생 고르기, 1순위를 지킬 수 없을 때)

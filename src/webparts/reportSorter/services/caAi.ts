@@ -507,10 +507,10 @@ export function comparePrompt(d: ICaDraft, r: { [m in Method]: ICaReport }): str
     });
     // 반올림한 평균끼리 빼면 화면의 차이와 달라지므로 차이도 적어 준다
     const gaps = SIDES.filter((s) => x.gap[s] !== undefined && x.rows.filter((q) => q.side === s).every((q) => q.bands.reduce((a, n) => a + n, 0) >= FEW)).map((s) => `${SIDE_NAME[s]} 반 평균 차이 ${x.gap[s]!.toFixed(d.low ? 2 : 1)}`);
-    return `[${METHOD_NAME[m]}]\n${rows.concat(gaps).join('\n')}\n2순위(되도록 떼기) ${x.kept[2].of}쌍 가운데 ${x.kept[2].n}쌍 지킴, 3순위(함께 두기) ${x.kept[3].of}쌍 가운데 ${x.kept[3].n}쌍 지킴`;
+    return `[${METHOD_NAME[m]}]\n${rows.concat(gaps).join('\n')}\n2순위(되도록 분리) ${x.kept[2].of}쌍 가운데 ${x.kept[2].n}쌍 지킴, 3순위(같은 반) ${x.kept[3].of}쌍 가운데 ${x.kept[3].n}쌍 지킴${x.names ? `, 이름이 같은 학생 ${x.names.of}쌍 가운데 ${x.names.n}쌍이 서로 다른 반` : ''}`;
   };
   return `너는 한국 고등학교에서 새 학년 반을 나누는 담당 선생님을 돕는 도우미다. 세 가지 방법으로 나눈 결과를 견주어 어느 것이 더 고른지 말해 준다.
-- 일반반과 과중반은 따로 나눈 것이므로 일반반끼리, 과중반끼리만 견준다. 1순위(꼭 떼기)는 셋 다 모두 지켰다.
+- 일반반과 과중반은 따로 나눈 것이므로 일반반끼리, 과중반끼리만 견준다. 1순위(반드시 분리)는 셋 다 모두 지켰다.
 - ${d.low ? '점수는 등급처럼 낮을수록 잘하는 것이다.' : '점수는 높을수록 잘하는 것이다.'}
 - 평균 차이는 적어 준 값을 그대로 쓰고 다시 계산하지 않는다.
 - 세 문장 안으로, 쉬운 우리말 존댓말로 적는다. 표나 굵은 글씨, 인사말은 쓰지 않는다. 마지막에 고르는 것은 선생님이 한다.

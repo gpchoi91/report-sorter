@@ -1,7 +1,7 @@
 import * as React from 'react';
 import css from './ClassAssign.module.scss';
 import tt from './TtMake.module.scss';
-import { CareHow, ICaDraft, RANKS, RANK_NAME, Rank, Side, addGroup, byKey, crossTogether, dropGroup, dropPair, setGroup, shownName } from '../services/classAssign';
+import { CareHow, ICaDraft, RANKS, RANK_NAME, Rank, Side, addGroup, byKey, crossTogether, dropGroup, dropPair, nameTogether, namesakes, setGroup, shownName, classesOf, SIDE_NAME } from '../services/classAssign';
 import { CaChange, PickStudents, SideTag } from './CaParts';
 
 const HINT: { [r in Rank]: string } = {
@@ -19,7 +19,7 @@ export function sidesIn(d: ICaDraft, ks: string[]): Side[] {
   return (['g', 's'] as Side[]).filter((s) => ks.some((k) => m[k] && m[k].side === s));
 }
 
-/** 2. 떼기와 함께 두기 */
+/** 2. 분리·같은 반 배정 */
 export function CaPairs(p: { draft: ICaDraft; change: CaChange; toAi: () => void; next: React.ReactNode }): React.ReactElement {
   const { draft, change } = p;
   const m = byKey(draft);
@@ -27,6 +27,8 @@ export function CaPairs(p: { draft: ICaDraft; change: CaChange; toAi: () => void
   const [open, setOpen] = React.useState<{ r: Rank; i?: number } | 'care' | undefined>();
   const [more, setMore] = React.useState<{ [r: number]: boolean }>({});
   const cross = crossTogether(draft);
+  const alike = namesakes(draft);
+  const mates = nameTogether(draft);
   return (
     <div className={tt.cols}>
       <div className={tt.stack}>
@@ -73,6 +75,48 @@ export function CaPairs(p: { draft: ICaDraft; change: CaChange; toAi: () => void
                   {more[r] ? '접기' : `${l.length - SHOW}묶음 더 보기`}
                 </button>
               )}
+              {r === 1 && alike.length > 0 && (
+                <div role="group" aria-label="이름이 같은 학생" className={css.alike}>
+                  <div className={css.head}>
+                    <span className={css.auto}>자동</span>
+                    <b>이름이 같은 학생</b>
+                    <span className={tt.muted}>{alike.length}묶음</span>
+                  </div>
+                  <p style={{ margin: '6px 0 0' }} className={tt.muted}>
+                    고르지 않아도 저절로 서로 다른 반에 넣습니다.
+                  </p>
+                  <div className={css.chips}>
+                    {(more[0] ? alike : alike.slice(0, SHOW)).map((x) => (
+                      <span key={x.ks.join()} className={`${css.chip} ${css.chip5}`}>
+                        <SideTag s={x.side} />
+                        {x.ks.map((k, n) => (
+                          <React.Fragment key={k}>
+                            {n > 0 && <i>↔</i>}
+                            <span>{name(k)}</span>
+                          </React.Fragment>
+                        ))}
+                      </span>
+                    ))}
+                  </div>
+                  {alike.length > SHOW && (
+                    <button type="button" className={tt.link} aria-expanded={!!more[0]} onClick={() => setMore({ ...more, 0: !more[0] })}>
+                      {more[0] ? '접기' : `${alike.length - SHOW}묶음 더 보기`}
+                    </button>
+                  )}
+                  {alike
+                    .filter((x) => classesOf(draft, x.side).length > 0 && x.ks.length > classesOf(draft, x.side).length)
+                    .map((x) => (
+                      <p key={x.ks[0]} className={tt.warnText}>
+                        {SIDE_NAME[x.side]}은 {classesOf(draft, x.side).length}개 반인데 {m[x.ks[0]].name} 학생이 {x.ks.length}명이라 모두 다른 반에 넣을 수는 없습니다. 되도록 흩어 넣습니다.
+                      </p>
+                    ))}
+                  {mates.map(([a, b]) => (
+                    <p key={`${a}${b}`} className={tt.warnText}>
+                      {name(a)}, {name(b)} 학생은 같은 반에 두기로 하셔서 나누지 않습니다.
+                    </p>
+                  ))}
+                </div>
+              )}
             </section>
           );
         })}
@@ -80,16 +124,16 @@ export function CaPairs(p: { draft: ICaDraft; change: CaChange; toAi: () => void
           const [g, s] = m[a].side === 'g' ? [a, b] : [b, a];
           return (
             <div key={`${a}${b}`} className={`${tt.card} ${tt.warn}`}>
-              ⚠️ <b>{name(g)}</b>(일반반), <b>{name(s)}</b>(과중반) 학생은 함께 둘 수 없습니다. 늘 서로 다른 반이 됩니다.{' '}
+              ⚠️ <b>{name(g)}</b>(일반반), <b>{name(s)}</b>(과중반) 학생은 같은 반에 둘 수 없습니다. 늘 서로 다른 반이 됩니다.{' '}
               <button type="button" className={tt.link} onClick={() => change((d) => dropPair(d, 3, a, b))}>
-                함께 두기에서 빼기
+                같은 반에서 빼기
               </button>
             </div>
           );
         })}
         <div className={tt.card}>
-          <p style={{ margin: 0 }}>일반반 학생과 과중반 학생은 저절로 떨어지므로 떼기에 넣지 않아도 됩니다.</p>
-          <p style={{ margin: '4px 0 0' }}>✏️ 까닭을 적는 칸은 두지 않았습니다. 누구를 떼고 붙일지만 저장합니다.</p>
+          <p style={{ margin: 0 }}>일반반 학생과 과중반 학생은 저절로 다른 반이 되므로 분리에 넣지 않아도 됩니다.</p>
+          <p style={{ margin: '4px 0 0' }}>✏️ 까닭을 적는 칸은 두지 않았습니다. 누구를 분리하고 같은 반에 둘지만 저장합니다.</p>
         </div>
       </div>
       <div className={tt.side}>
@@ -158,7 +202,7 @@ export function CaPairs(p: { draft: ICaDraft; change: CaChange; toAi: () => void
         <PickStudents
           draft={draft}
           title={`${open.r}순위 ${RANK_NAME[open.r]}`}
-          hint={open.r === 3 ? '함께 둘 학생을 두 명 이상 고릅니다.' : '서로 떼어 놓을 학생을 두 명 이상 고릅니다. ' + (open.r === 1 ? '고른 학생은 모두 서로 다른 반이 됩니다.' : '되도록 서로 다른 반이 되게 맞춥니다.')}
+          hint={open.r === 3 ? '같은 반에 둘 학생을 두 명 이상 고릅니다.' : '서로 분리할 학생을 두 명 이상 고릅니다. ' + (open.r === 1 ? '고른 학생은 모두 서로 다른 반이 됩니다.' : '되도록 서로 다른 반이 되게 맞춥니다.')}
           start={open.i === undefined ? [] : draft.groups[open.r][open.i] || []}
           min={2}
           ok={open.i === undefined ? '넣기' : '고치기'}

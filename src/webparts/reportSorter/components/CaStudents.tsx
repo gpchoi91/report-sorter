@@ -29,6 +29,7 @@ import {
   setSide,
   shownName,
   sideOf,
+  namesakes,
   twins
 } from '../services/classAssign';
 import { CA_ACCEPT, ICaRead, readCaFile } from '../services/caRead';
@@ -97,7 +98,7 @@ export function CaStudents(p: IProps): React.ReactElement {
       let keep = false;
       if (r.rows.length && now.current.list.length) {
         let stop = false;
-        const fresh = await p.ask(`이미 넣은 학생이 ${now.current.list.length}명 있습니다. 새 엑셀에는 ${r.rows.length}명이 있습니다.\n• 새 엑셀로 바꾸기: 새 엑셀에 없는 학생은 빠집니다.\n• 더하기: 지금 학생은 그대로 두고 점수를 채우며, 없는 학생을 더합니다.\n같은 학생의 떼기와 함께 두기는 어느 쪽이든 이어집니다.`, '새 엑셀로 바꾸기', { cancelText: '더하기', title: '엑셀을 어떻게 넣을까요?', onDismiss: () => (stop = true) });
+        const fresh = await p.ask(`이미 넣은 학생이 ${now.current.list.length}명 있습니다. 새 엑셀에는 ${r.rows.length}명이 있습니다.\n• 새 엑셀로 바꾸기: 새 엑셀에 없는 학생은 빠집니다.\n• 더하기: 지금 학생은 그대로 두고 점수를 채우며, 없는 학생을 더합니다.\n같은 학생의 분리·같은 반 배정는 어느 쪽이든 이어집니다.`, '새 엑셀로 바꾸기', { cancelText: '더하기', title: '엑셀을 어떻게 넣을까요?', onDismiss: () => (stop = true) });
         if (stop || !live.current || now.current.grade !== grade) return;
         keep = !fresh;
       }
@@ -118,6 +119,8 @@ export function CaStudents(p: IProps): React.ReactElement {
   };
   const dup = dupes(draft);
   const same = twins(draft);
+  const alike = namesakes(draft);
+  const named = byKey(draft);
   const free = loose(draft);
   const blank = draft.list.filter((s) => scoreOf(draft, s) === undefined);
   const scored = draft.list.length > 0 && !!draft.col;
@@ -236,6 +239,15 @@ export function CaStudents(p: IProps): React.ReactElement {
               이름이 같은 학생이 있습니다: {same.map((l) => `${l[0].name} ${l.length}명`).join(', ')}. 두 번 넣은 것이 아닌지 봐 주세요.
             </p>
           )}
+          {alike.length > 0 && (
+            <p className={css.info}>
+              이름이 같은 학생은 저절로 서로 다른 반에 넣습니다:{' '}
+              <b>
+                {alike.slice(0, 10).map((x) => `${named[x.ks[0]].name} ${x.ks.length}명(${SIDE_NAME[x.side]})`).join(', ')}
+                {alike.length > 10 && ` 외 ${alike.length - 10}가지`}
+              </b>
+            </p>
+          )}
           {draft.grade !== 1 && <Roster {...p} />}
           <div className={css.two}>
             <div className={tt.card}>
@@ -263,7 +275,7 @@ export function CaStudents(p: IProps): React.ReactElement {
                   </span>
                 </div>
               </div>
-              {!scored && <p className={tt.warnText}>점수가 없어 성적은 보지 않고 인원과 떼기, 함께 두기만 맞춥니다.</p>}
+              {!scored && <p className={tt.warnText}>점수가 없어 성적은 보지 않고 인원과 분리, 같은 반만 맞춥니다.</p>}
               {scored && (blank.length > 0 || typed.some((x) => x.indexOf(`${draft.col}|`) === 0)) && <Blank key={`${round}|${draft.col}`} draft={draft} change={change} l={draft.list.filter((s) => scoreOf(draft, s) === undefined || typed.indexOf(`${draft.col}|${s.k}`) >= 0)} n={blank.length} done={(k) => setTyped((x) => x.concat(`${draft.col}|${k}`))} />}
             </div>
             <div className={`${tt.card} ${css.slot}`}>
@@ -383,7 +395,7 @@ function Table(p: IProps & { l: ICaStudent[]; side?: Side; all?: boolean }): Rea
     setOn([]);
   };
   const drop = async (): Promise<void> => {
-    if (!(await p.ask(`고른 학생 ${picked.length}명을 뺄까요?\n이 학생이 든 떼기와 함께 두기에서도 빠집니다.`, '빼기'))) return;
+    if (!(await p.ask(`고른 학생 ${picked.length}명을 뺄까요?\n이 학생이 든 분리와 같은 반 묶음에서도 빠집니다.`, '빼기'))) return;
     change((d) => dropStudents(d, picked));
     setOn([]);
   };

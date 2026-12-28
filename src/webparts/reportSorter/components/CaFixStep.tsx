@@ -1,7 +1,7 @@
 import * as React from 'react';
 import css from './ClassAssign.module.scss';
 import tt from './TtMake.module.scss';
-import { CaAt, ICaDraft, RANKS, Rank, SIDES, SIDE_NAME, Side, bestPartner, broken, byKey, clashes, classesOf, moveTargets, moved, numbered, rangeText, report, scoreOf, shownName, sideOf, swapped } from '../services/classAssign';
+import { CaAt, ICaDraft, RANKS, Rank, SIDES, SIDE_NAME, Side, bestPartner, broken, byKey, canPart, clashes, classesOf, moveTargets, moved, nameClashes, newNames, numbered, rangeText, report, scoreOf, shownName, sideOf, swapped } from '../services/classAssign';
 import { CaFixKind, ICaAiFix, ICaMasked, fixPrompt, maskForAi, oddNow, readFix, sentText } from '../services/caAi';
 import { planFix, softChange } from '../services/caFix';
 import { ICaAiAll, MaskView, Who, settingUp } from './CaAiFill';
@@ -33,6 +33,7 @@ export function CaFixStep(p: IFixStep): React.ReactElement {
   const m = React.useMemo(() => byKey(draft), [draft]);
   const name = (k: string): string => (m[k] ? shownName(draft, m[k]) : '');
   const bad = React.useMemo(() => broken(draft, at), [draft, at]);
+  const alike = React.useMemo(() => (draft.wiped ? [] : nameClashes(draft, at)), [draft, at]);
   const r = React.useMemo(() => report(draft, at), [draft, at]);
   const inClass = React.useMemo(() => {
     const o: { [c: number]: string[] } = {};
@@ -75,7 +76,7 @@ export function CaFixStep(p: IFixStep): React.ReactElement {
     <>
       {p.stale && (
         <div className={`${tt.card} ${tt.warn}`} style={{ marginBottom: 14 }}>
-          <b>학생이나 떼기를 고친 뒤 다시 나누지 않았습니다.</b> 아래는 고치기 전에 나눈 결과입니다.{' '}
+          <b>학생이나 분리·같은 반을 고친 뒤 다시 나누지 않았습니다.</b> 아래는 고치기 전에 나눈 결과입니다.{' '}
           <button type="button" className={tt.btn} onClick={p.toPlan}>
             3. 자동으로 나누기로 가기
           </button>
@@ -89,6 +90,12 @@ export function CaFixStep(p: IFixStep): React.ReactElement {
               <li key={x}>{x}</li>
             ))}
           </ul>
+        </div>
+      )}
+      {!p.stale && alike.length > 0 && (
+        <div className={tt.noteWarn} style={{ marginBottom: 14 }}>
+          이름이 같은 학생이 같은 반에 있습니다: {alike.slice(0, 10).map(([x, y]) => `${at[x]}반 ${name(x)}, ${name(y)}`).join(' / ')}
+          {alike.length > 10 && ` 외 ${alike.length - 10}쌍`}. {alike.some(([x]) => canPart(draft, x)) ? '한 학생을 다른 반으로 옮기거나 다시 나눠 주세요. 이대로 저장할 수도 있습니다.' : '반 수보다 이름이 같은 학생이 많아 되도록 흩어 넣은 것입니다.'}
         </div>
       )}
       <div className={tt.cols} style={{ gridTemplateColumns: undefined }}>
@@ -117,7 +124,7 @@ export function CaFixStep(p: IFixStep): React.ReactElement {
               const row = r.rows.filter((x) => x.c === c && x.side === side)[0];
               const t = to.filter((x) => x.c === c)[0];
               const tone = !t ? '' : t.state === 'me' ? css.me : t.state === 'ok' ? css.go : t.state === 'warn' ? css.poor : css.no;
-              const say = !t ? '' : t.state === 'me' ? '고른 학생의 반' : t.state === 'ok' ? '옮길 수 있음' : `${t.state === 'warn' ? (hide ? '되도록 피하기' : '2순위에 안 맞음') : '못 옮김'}${hide ? '' : `: ${t.state === 'no' ? '1순위 ' : ''}${t.ks.map(name).join(', ')}`}`;
+              const say = !t ? '' : t.state === 'me' ? '고른 학생의 반' : t.state === 'ok' ? '옮길 수 있음' : t.names ? `${t.state === 'no' ? '못 옮김: 이름이 같음' : '이름이 같은 학생이 있음'}${hide || t.names.length === t.ks.length ? '' : ', 2순위에도 안 맞음'}` : `${t.state === 'warn' ? (hide ? '되도록 피하기' : '2순위에 안 맞음') : '못 옮김'}${hide ? '' : `: ${t.state === 'no' ? '1순위 ' : ''}${t.ks.map(name).join(', ')}`}`;
               const Head = sel && t && t.state !== 'me' ? 'button' : 'div';
               return (
                 <div key={c} className={`${css.cls} ${tone}`}>
@@ -198,6 +205,8 @@ function Swap(p: { draft: ICaDraft; at: CaAt; a: string; b: { k?: string; c: num
   const who = b.k ? [a, b.k] : [a];
   const bad = clashes(draft, next, 1, who);
   const soft = softChange(draft, at, next);
+  const alike = newNames(draft, at, next);
+  const stop = bad.length > 0 || alike.some(([x]) => canPart(draft, x));
   const was = report(draft, at);
   const now = report(draft, next);
   const mean = (r: typeof was, c: number): string => {
@@ -238,18 +247,24 @@ function Swap(p: { draft: ICaDraft; at: CaAt; a: string; b: { k?: string; c: num
       </table>
       <p style={{ margin: 0, fontSize: 14 }}>
         {was.gap[side] !== undefined && `${SIDE_NAME[side]} 평균 차이: 지금 ${gapText(draft, was.gap[side])}, 바꾸면 ${gapText(draft, now.gap[side])}. `}
-        {!bad.length && '1순위는 그대로 지킵니다.'}
+        {!stop && '1순위는 그대로 지킵니다.'}
       </p>
       {bad.length > 0 && (
         <p className={tt.badText} role="alert">
-          바꿀 수 없습니다. 1순위로 떼어야 하는 {p.hide ? '학생이' : `${bad.map((x) => x.map(name).join(', ')).join(' / ')} 학생이`} 같은 반이 됩니다.
+          바꿀 수 없습니다. 1순위로 분리해야 하는 {p.hide ? '학생이' : `${bad.map((x) => x.map(name).join(', ')).join(' / ')} 학생이`} 같은 반이 됩니다.
         </p>
       )}
-      {!bad.length && soft[2] > 0 && <p className={tt.warnText}>2순위(되도록 떼기) {soft[2]}쌍이 같은 반이 됩니다.</p>}
-      {!bad.length && soft[3] > 0 && <p className={tt.warnText}>3순위(함께 두기) {soft[3]}쌍이 떨어집니다.</p>}
-      {!b.k && !bad.length && <p className={tt.warnText}>두 반의 인원이 달라집니다.</p>}
+      {!bad.length &&
+        alike.map(([x, y]) => (
+          <p key={`${x}${y}`} className={canPart(draft, x) ? tt.badText : tt.warnText} role={canPart(draft, x) ? 'alert' : undefined}>
+            {canPart(draft, x) && '바꿀 수 없습니다. '}이름이 같은 {name(x)}, {name(y)} 학생이 같은 반이 됩니다.
+          </p>
+        ))}
+      {!stop && soft[2] > 0 && <p className={tt.warnText}>2순위(되도록 분리) {soft[2]}쌍이 같은 반이 됩니다.</p>}
+      {!stop && soft[3] > 0 && <p className={tt.warnText}>3순위(같은 반) {soft[3]}쌍이 다른 반이 됩니다.</p>}
+      {!b.k && !stop && <p className={tt.warnText}>두 반의 인원이 달라집니다.</p>}
       <div className={tt.line} style={{ marginTop: 10 }}>
-        <button type="button" className={`${tt.btn} ${tt.pri}`} disabled={bad.length > 0} onClick={() => p.done(next)}>
+        <button type="button" className={`${tt.btn} ${tt.pri}`} disabled={stop} onClick={() => p.done(next)}>
           {b.k ? '바꾸기' : '옮기기'}
         </button>
         <button type="button" className={tt.btn} onClick={p.close}>
@@ -269,8 +284,8 @@ const ASK: { [k in CaFixKind]: (c?: number) => string } = {
   옮기기: (c) => `${c}반으로 옮기기`,
   빼기: (c) => (c ? `${c}반이 아닌 반으로` : '다른 반으로'),
   맞바꾸기: () => '서로 바꾸기',
-  떼기: () => '서로 다른 반으로 떼기',
-  함께: () => '같은 반으로 함께 두기'
+  떼기: () => '서로 다른 반으로 분리하기',
+  함께: () => '같은 반에 두기'
 };
 /** 말로 고치기: AI는 부탁을 정리만 하고, 누구와 바꿀지는 자동 계산이 정한다 */
 function Say(p: IFixStep & { hide: boolean; at: CaAt; name: (k: string) => string }): React.ReactElement {
@@ -339,7 +354,7 @@ function Say(p: IFixStep & { hide: boolean; at: CaAt; name: (k: string) => strin
               </button>
             )
           )}
-          {!live && <p className={tt.muted} style={{ marginBottom: 0 }}>{wish.trim() && !some ? '글에서 학생 이름을 찾지 못했습니다. 이름을 성까지 적어 주세요.' : '이름은 번호로 바꿔 보냅니다. 바꾸기 전에 자동 계산이 1순위를 다시 확인합니다.'}</p>}
+          {!live && <p className={tt.muted} style={{ marginBottom: 0 }}>{wish.trim() && !some ? '글에서 학생 이름을 찾지 못했습니다. 이름을 성까지 적어 주세요.' : '이름은 번호로 바꿔 보냅니다. 바꾸기 전에 자동 계산이 1순위와 이름이 같은 학생을 다시 확인합니다.'}</p>}
           {live && plan && (
             <div className={tt.card} style={{ marginTop: 10 }}>
               {twins.map((w) => (
@@ -372,7 +387,7 @@ function Say(p: IFixStep & { hide: boolean; at: CaAt; name: (k: string) => strin
                   </ul>
                 </>
               )}
-              {plan.fails.concat(live.fix.cant.map((x) => real(x, live.m))).map((x) => (
+              {plan.fails.concat(plan.notes || [], live.fix.cant.map((x) => real(x, live.m))).map((x) => (
                 <p key={x} className={tt.warnText}>
                   {x}
                 </p>

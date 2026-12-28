@@ -213,7 +213,7 @@ describe('새 반 엑셀', () => {
     expect(list.map((x) => [x.id, x.name, x.raw['구학번']])).toEqual(want.map((x) => [x.id, x.s.name, x.s.id]));
     // 점수, 떼기, 표시는 어디에도 없다
     const text = wb.worksheets.map((w) => sheetToRows(w).map((r) => r.join('|')).join('\n')).join('\n');
-    expect(text).not.toMatch(/점수|평균|순위|떼|함께|챙길/);
+    expect(text).not.toMatch(/점수|평균|순위|떼|함께|분리|같은 반|챙길/);
     expect(text).not.toMatch(/\d\.\d/);
     // 반 시트의 학생을 모두 더하면 전체와 같다
     const each = wb.worksheets.slice(1).reduce((l: string[], w) => l.concat(sheetToRows(w).slice(2).map((r) => r[2])), []);
