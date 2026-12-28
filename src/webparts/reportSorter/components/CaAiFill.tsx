@@ -66,7 +66,7 @@ interface IGot {
   fill: ICaAiFill;
   name: string;
 }
-/** 2. 분리·같은 반 배정를 AI로 채우기. 적은 글은 이 화면에만 있고 저장하지 않는다 */
+/** 2. 분리와 같은 반을 AI로 채우기. 적은 글은 이 화면에만 있고 저장하지 않는다 */
 export function CaAiFill(p: ICaAiAll & { draft: ICaDraft; change: CaChange; wish: string; setWish: (t: string) => void; close: (text?: string) => void }): React.ReactElement {
   const { draft, ai, wish } = p;
   const m = React.useMemo(() => maskForAi(wish, draft), [wish, draft]);

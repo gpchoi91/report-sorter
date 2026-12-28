@@ -1,7 +1,7 @@
 import * as React from 'react';
 import css from './ClassAssign.module.scss';
 import tt from './TtMake.module.scss';
-import { CaAt, ICaDraft, RANKS, Rank, SIDES, SIDE_NAME, Side, bestPartner, broken, byKey, canPart, clashes, classesOf, moveTargets, moved, nameClashes, newNames, numbered, rangeText, report, scoreOf, shownName, sideOf, swapped } from '../services/classAssign';
+import { CaAt, ICaDraft, RANKS, Rank, SIDES, SIDE_NAME, Side, bestPartner, broken, byKey, canPart, clashes, classesOf, moveTargets, moved, nameClashes, namesakes, newNames, numbered, rangeText, report, scoreOf, shownName, sideOf, swapped } from '../services/classAssign';
 import { CaFixKind, ICaAiFix, ICaMasked, fixPrompt, maskForAi, oddNow, readFix, sentText } from '../services/caAi';
 import { planFix, softChange } from '../services/caFix';
 import { ICaAiAll, MaskView, Who, settingUp } from './CaAiFill';
@@ -95,7 +95,7 @@ export function CaFixStep(p: IFixStep): React.ReactElement {
       {!p.stale && alike.length > 0 && (
         <div className={tt.noteWarn} style={{ marginBottom: 14 }}>
           이름이 같은 학생이 같은 반에 있습니다: {alike.slice(0, 10).map(([x, y]) => `${at[x]}반 ${name(x)}, ${name(y)}`).join(' / ')}
-          {alike.length > 10 && ` 외 ${alike.length - 10}쌍`}. {alike.some(([x]) => canPart(draft, x)) ? '한 학생을 다른 반으로 옮기거나 다시 나눠 주세요. 이대로 저장할 수도 있습니다.' : '반 수보다 이름이 같은 학생이 많아 되도록 흩어 넣은 것입니다.'}
+          {alike.length > 10 && ` 외 ${alike.length - 10}쌍`}. {alike.some(([x]) => canPart(draft, x)) ? '한 학생을 다른 반으로 옮기거나 다시 나눠 주세요. 이대로 저장할 수도 있습니다.' : alike.length > namesakes(draft).reduce((n, x) => n + x.least, 0) ? '이름이 같은 학생이 반 수보다 많지만, 다시 나누면 더 고르게 흩어질 수 있습니다. 이대로 저장할 수도 있습니다.' : '이름이 같은 학생이 반 수보다 많아 되도록 흩어 넣은 것입니다.'}
         </div>
       )}
       <div className={tt.cols} style={{ gridTemplateColumns: undefined }}>
@@ -354,7 +354,7 @@ function Say(p: IFixStep & { hide: boolean; at: CaAt; name: (k: string) => strin
               </button>
             )
           )}
-          {!live && <p className={tt.muted} style={{ marginBottom: 0 }}>{wish.trim() && !some ? '글에서 학생 이름을 찾지 못했습니다. 이름을 성까지 적어 주세요.' : '이름은 번호로 바꿔 보냅니다. 바꾸기 전에 자동 계산이 1순위와 이름이 같은 학생을 다시 확인합니다.'}</p>}
+          {!live && <p className={tt.muted} style={{ marginBottom: 0 }}>{wish.trim() && !some ? '글에서 학생 이름을 찾지 못했습니다. 이름을 성까지 적어 주세요.' : '이름은 번호로 바꿔 보냅니다. 바꾸기 전에 자동 계산이 1순위를 지키는지, 이름이 같은 학생이 한 반이 되지 않는지 다시 확인합니다.'}</p>}
           {live && plan && (
             <div className={tt.card} style={{ marginTop: 10 }}>
               {twins.map((w) => (

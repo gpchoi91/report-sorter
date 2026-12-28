@@ -98,7 +98,7 @@ export function CaStudents(p: IProps): React.ReactElement {
       let keep = false;
       if (r.rows.length && now.current.list.length) {
         let stop = false;
-        const fresh = await p.ask(`이미 넣은 학생이 ${now.current.list.length}명 있습니다. 새 엑셀에는 ${r.rows.length}명이 있습니다.\n• 새 엑셀로 바꾸기: 새 엑셀에 없는 학생은 빠집니다.\n• 더하기: 지금 학생은 그대로 두고 점수를 채우며, 없는 학생을 더합니다.\n같은 학생의 분리·같은 반 배정는 어느 쪽이든 이어집니다.`, '새 엑셀로 바꾸기', { cancelText: '더하기', title: '엑셀을 어떻게 넣을까요?', onDismiss: () => (stop = true) });
+        const fresh = await p.ask(`이미 넣은 학생이 ${now.current.list.length}명 있습니다. 새 엑셀에는 ${r.rows.length}명이 있습니다.\n• 새 엑셀로 바꾸기: 새 엑셀에 없는 학생은 빠집니다.\n• 더하기: 지금 학생은 그대로 두고 점수를 채우며, 없는 학생을 더합니다.\n같은 학생의 분리·같은 반 배정은 어느 쪽이든 이어집니다.`, '새 엑셀로 바꾸기', { cancelText: '더하기', title: '엑셀을 어떻게 넣을까요?', onDismiss: () => (stop = true) });
         if (stop || !live.current || now.current.grade !== grade) return;
         keep = !fresh;
       }
@@ -119,8 +119,10 @@ export function CaStudents(p: IProps): React.ReactElement {
   };
   const dup = dupes(draft);
   const same = twins(draft);
-  const alike = namesakes(draft);
-  const named = byKey(draft);
+  // 같은 반에 두기로 하신 학생만 있는 이름은 뺀다
+  const alike = namesakes(draft).filter((x) => x.apart.length > 0);
+  const many = alike.filter((x) => !x.fits);
+  const alikeText = (l: typeof alike): string => l.map((x) => `${x.name} ${x.ks.length}명(${SIDE_NAME[x.side]})`).join(', ');
   const free = loose(draft);
   const blank = draft.list.filter((s) => scoreOf(draft, s) === undefined);
   const scored = draft.list.length > 0 && !!draft.col;
@@ -241,11 +243,9 @@ export function CaStudents(p: IProps): React.ReactElement {
           )}
           {alike.length > 0 && (
             <p className={css.info}>
-              이름이 같은 학생은 저절로 서로 다른 반에 넣습니다:{' '}
-              <b>
-                {alike.slice(0, 10).map((x) => `${named[x.ks[0]].name} ${x.ks.length}명(${SIDE_NAME[x.side]})`).join(', ')}
-                {alike.length > 10 && ` 외 ${alike.length - 10}가지`}
-              </b>
+              이름이 같은 학생은 저절로 서로 다른 반에 넣습니다: <b>{alikeText(alike.slice(0, 10))}</b>
+              {alike.length > 10 && ` 외 ${alike.length - 10}가지`}
+              {many.length > 0 && `. 이 가운데 ${alikeText(many.slice(0, 10))}은 반 수보다 많아 되도록 고르게 흩어 넣습니다.`}
             </p>
           )}
           {draft.grade !== 1 && <Roster {...p} />}

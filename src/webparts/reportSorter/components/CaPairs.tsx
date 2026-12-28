@@ -91,7 +91,7 @@ export function CaPairs(p: { draft: ICaDraft; change: CaChange; toAi: () => void
                         <SideTag s={x.side} />
                         {x.ks.map((k, n) => (
                           <React.Fragment key={k}>
-                            {n > 0 && <i>↔</i>}
+                            {n > 0 && <i>{x.together.some((p) => p.indexOf(x.ks[n - 1]) >= 0 && p.indexOf(k) >= 0) ? '+' : '↔'}</i>}
                             <span>{name(k)}</span>
                           </React.Fragment>
                         ))}
@@ -104,10 +104,10 @@ export function CaPairs(p: { draft: ICaDraft; change: CaChange; toAi: () => void
                     </button>
                   )}
                   {alike
-                    .filter((x) => classesOf(draft, x.side).length > 0 && x.ks.length > classesOf(draft, x.side).length)
+                    .filter((x) => !x.fits)
                     .map((x) => (
                       <p key={x.ks[0]} className={tt.warnText}>
-                        {SIDE_NAME[x.side]}은 {classesOf(draft, x.side).length}개 반인데 {m[x.ks[0]].name} 학생이 {x.ks.length}명이라 모두 다른 반에 넣을 수는 없습니다. 되도록 흩어 넣습니다.
+                        {SIDE_NAME[x.side]}은 {classesOf(draft, x.side).length}개 반인데 {x.name} 학생이 {x.ks.length}명이라 모두 다른 반에 넣을 수는 없습니다. 되도록 흩어 넣습니다.
                       </p>
                     ))}
                   {mates.map(([a, b]) => (

@@ -446,6 +446,25 @@ describe('이름이 같은 학생은 저절로 다른 반', () => {
     expect(namePairs({ ...base, care: ks, careHow: 'same' })).toEqual([]);
     expect(namePairs({ ...base, care: ks, careHow: 'apart' }).length).toBe(1);
   });
+  it('세 명 가운데 두 명만 같은 반에 두기로 하면, 반이 둘이어도 나머지 한 명을 나눌 수 있는 것으로 본다', async () => {
+    const base = rename({ ...demoDraft(), groups: { 1: [], 2: [], 3: [] }, care: [] }, 's', [0, 5, 10], '문하늘');
+    const [a, b, c] = ksOf(base, '문하늘');
+    expect(namesakes(base)[0]).toMatchObject({ name: '문하늘', fits: false, least: 1 });
+    [addGroup(base, 3, [a, b]), { ...base, care: [a, b], careHow: 'same' as const }].forEach((d) => {
+      expect(namesakes(d)[0]).toMatchObject({ fits: true, least: 0, together: [[a, b]] });
+      expect(canPart(d, c)).toBe(true);
+    });
+    const d = addGroup(base, 3, [a, b]);
+    const at = (await solveAll(d, 6))!.at.auto;
+    expect(at[a]).toBe(at[b]);
+    expect(nameClashes(d, at)).toEqual([]);
+    expect(moveTargets(d, at, c).filter((x) => x.c === at[a])[0]).toMatchObject({ state: 'no' });
+    expect(bestPartner(d, at, c, at[a])).toBeUndefined();
+  });
+  it('뒤에 붙인 글자가 달라도 같은 이름으로 묶고, 알릴 때는 붙인 글자를 뺀다', () => {
+    const d = rename(rename(rename(demoDraft(), 'g', [3], '문하늘A'), 'g', [40], '문하늘-2'), 'g', [70], '문하늘Ｂ');
+    expect(namesakes(d).map((x) => [x.name, x.ks.length])).toEqual([['문하늘', 3]]);
+  });
   it('이름이 같은 두 학생을 한 학생과 같은 반에 두려 하면 한쪽만 된다고 알린다', async () => {
     let d = rename({ ...demoDraft(), groups: { 1: [], 2: [], 3: [] }, care: [] }, 'g', [4, 30], '문하늘');
     const ks = ksOf(d, '문하늘');

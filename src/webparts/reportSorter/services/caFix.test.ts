@@ -82,6 +82,8 @@ describe('말로 고치기: 부탁을 자리 바꿈으로', () => {
     const m = ask({ kind: '옮기기', who: who(a), c: now[b] });
     expect(nameClashes(two, m.at)).toEqual([]);
     expect(m.at[b]).toBe(now[a]);
+    // 앞의 부탁으로 이미 된 것은 못 한 것처럼 알리지 않는다
+    expect(planFix(two, now, [{ kind: '옮기기', who: who(a), c: now[b] }, { kind: '옮기기', who: who(b), c: now[a] }]).fails).toEqual([]);
     // 같은 반에 두기로 넣어 둔 쌍은 된다
     const mate = addGroup(two, 3, [a, b]);
     const ok = planFix(mate, now, [{ kind: '함께', who: who(a, b) }]);

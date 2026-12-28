@@ -129,7 +129,7 @@ export function pairsOf(groups: string[][]): Pair[] {
   );
   return out;
 }
-/** 같은 쪽(일반반끼리, 과중반끼리)인 쌍만. 다른 쪽은 저절로 떨어진다 */
+/** 같은 쪽(일반반끼리, 과중반끼리)인 쌍만. 다른 쪽은 저절로 다른 반이 된다 */
 export function sidePairs(d: ICaDraft, r: Rank): Pair[] {
   const m = byKey(d);
   return pairsOf(d.groups[r]).filter(([a, b]) => m[a] && m[b] && !!m[a].side && m[a].side === m[b].side);
@@ -147,38 +147,86 @@ export function carePairs(d: ICaDraft): Pair[] {
 
 // ---------------------------------------------------------------- 이름이 같은 학생
 
-/** 이름을 견줄 때의 꼴: 띄어쓰기와, 같은 이름을 가르려고 뒤에 붙인 글자(김하늘A, 김하늘2, 김하늘(가))를 뺀다 */
-export const nameKey = (n: string): string => bare(n.normalize('NFC')).replace(/^([가-힣]{2,})(?:[A-Za-z]|\d{1,2}|[(（][^)）]{1,8}[)）])$/, '$1');
-/** 같은 쪽(일반반끼리, 과중반끼리)에 있는 이름이 같은 학생들. 다른 쪽은 저절로 떨어진다 */
-export function namesakes(d: ICaDraft): { side: Side; ks: string[] }[] {
-  const out: { side: Side; ks: string[] }[] = [];
+/** 이름을 견줄 때의 꼴: 띄어쓰기와, 같은 이름을 가르려고 뒤에 붙인 글자(김하늘A, 김하늘2, 김하늘-1, 김하늘(가))를 뺀다 */
+export const nameKey = (n: string): string =>
+  n
+    .normalize('NFKC')
+    .replace(/\s/g, '')
+    .replace(/^([가-힣]{2,})(?:[-_.·]?(?:[A-Za-z]|\d{1,2})|\([^)]{1,8}\))$/, '$1');
+export interface ICaNamesake {
+  side: Side;
+  /** 뒤에 붙인 글자를 뺀 이름 */
+  name: string;
+  ks: string[];
+  /** 저절로 나누는 쌍(같은 반에 두기로 한 쌍은 뺌) */
+  apart: Pair[];
+  /** 담당자가 같은 반에 두기로 해서 나누지 않는 쌍 */
+  together: Pair[];
+  /** 모두 다른 반에 넣을 수 있는지(반 수보다 많지 않은지) */
+  fits: boolean;
+  /** 아무리 해도 같은 반이 될 수밖에 없는 쌍의 가장 적은 수 */
+  least: number;
+}
+/** 이 쌍들을 모두 다른 반에 넣을 수 있는지: 앞에서부터 하나씩 빈 반에 넣어 본다 */
+function fitsIn(ks: string[], apart: Pair[], k: number): boolean {
+  if (ks.length <= k || !apart.length) return true;
+  const no: { [x: string]: string[] } = Object.create(null);
+  apart.forEach(([a, b]) => ((no[a] = (no[a] || []).concat(b)), (no[b] = (no[b] || []).concat(a))));
+  const at: { [x: string]: number } = Object.create(null);
+  let left = 20000;
+  const put = (i: number, used: number): boolean => {
+    if (i === ks.length) return true;
+    if (left-- < 0) return false;
+    for (let c = 0; c < Math.min(k, used + 1); c++) {
+      if ((no[ks[i]] || []).some((x) => at[x] === c)) continue;
+      at[ks[i]] = c;
+      if (put(i + 1, Math.max(used, c + 1))) return true;
+      delete at[ks[i]];
+    }
+    return false;
+  };
+  return put(0, 0);
+}
+/** n명을 k개 반에 흩어도 같은 반이 되는 쌍의 가장 적은 수 */
+const spread = (n: number, k: number): number => {
+  const q = Math.floor(n / k);
+  const r = n % k;
+  return (r * (q + 1) * q + (k - r) * q * (q - 1)) / 2;
+};
+/** 자료는 고칠 때마다 새로 만들므로, 한 번 찾은 것은 그 자료에 달아 둔다 */
+const alikeOf = new WeakMap<ICaDraft, ICaNamesake[]>();
+/** 같은 쪽(일반반끼리, 과중반끼리)에 있는 이름이 같은 학생들. 다른 쪽은 저절로 다른 반이 된다 */
+export function namesakes(d: ICaDraft): ICaNamesake[] {
+  const had = alikeOf.get(d);
+  if (had) return had;
+  // 담당자가 일부러 같은 반에 두기로 한 쌍: 3순위(같은 반)에 넣었거나, 따로 챙길 학생을 같은 반에 두기로 함
+  const keep: { [p: string]: boolean } = Object.create(null);
+  pairsOf(d.groups[3].concat(d.careHow === 'same' ? [d.care] : [])).forEach(([a, b]) => (keep[pairKey(a, b)] = true));
+  const out: ICaNamesake[] = [];
   SIDES.forEach((side) => {
+    const k = classesOf(d, side).length;
     const m: { [n: string]: string[] } = Object.create(null);
-    sideOf(d, side).forEach((s) => (m[nameKey(s.name)] = (m[nameKey(s.name)] || []).concat(s.k)));
-    Object.keys(m).forEach((n) => m[n].length > 1 && out.push({ side, ks: m[n] }));
+    sideOf(d, side).forEach((s) => {
+      const n = nameKey(s.name);
+      m[n] = (m[n] || []).concat(s.k);
+    });
+    Object.keys(m).forEach((name) => {
+      const ks = m[name];
+      if (ks.length < 2) return;
+      const all = pairsOf([ks]);
+      const apart = all.filter(([a, b]) => !keep[pairKey(a, b)]);
+      const together = all.filter(([a, b]) => keep[pairKey(a, b)]);
+      const fits = !k || fitsIn(ks, apart, k);
+      out.push({ side, name, ks, apart, together, fits, least: fits ? 0 : Math.max(1, spread(ks.length, k) - together.length) });
+    });
   });
+  alikeOf.set(d, out);
   return out;
 }
-/** 담당자가 일부러 같은 반에 두기로 한 쌍: 함께 두기에 넣었거나, 따로 챙길 학생을 같은 반에 두기로 함 */
-function wantedTogether(d: ICaDraft): { [p: string]: boolean } {
-  const m: { [p: string]: boolean } = Object.create(null);
-  pairsOf(d.groups[3].concat(d.careHow === 'same' ? [d.care] : [])).forEach(([a, b]) => (m[pairKey(a, b)] = true));
-  return m;
-}
-/** 저절로 떼는 이름이 같은 쌍(함께 두기로 한 쌍은 뺌) */
-export function namePairs(d: ICaDraft): Pair[] {
-  const l = namesakes(d);
-  if (!l.length) return [];
-  const keep = wantedTogether(d);
-  return pairsOf(l.map((x) => x.ks)).filter(([a, b]) => !keep[pairKey(a, b)]);
-}
-/** 이름이 같지만 담당자가 함께 두기로 해서 떼지 않는 쌍 */
-export function nameTogether(d: ICaDraft): Pair[] {
-  const l = namesakes(d);
-  if (!l.length) return [];
-  const keep = wantedTogether(d);
-  return pairsOf(l.map((x) => x.ks)).filter(([a, b]) => keep[pairKey(a, b)]);
-}
+/** 저절로 나누는, 이름이 같은 쌍 */
+export const namePairs = (d: ICaDraft): Pair[] => namesakes(d).reduce((l: Pair[], x) => l.concat(x.apart), []);
+/** 이름이 같지만 담당자가 같은 반에 두기로 해서 나누지 않는 쌍 */
+export const nameTogether = (d: ICaDraft): Pair[] => namesakes(d).reduce((l: Pair[], x) => l.concat(x.together), []);
 
 /** 나누기에 쓰인 자료의 지문: 이것이 달라지면 앞서 나눈 결과는 옛것 */
 export function draftSum(d: ICaDraft): string {
@@ -355,7 +403,7 @@ export function looseClasses(d: ICaDraft): { c?: number; n: number; both: boolea
 }
 /**
  * 엑셀이나 명단에서 읽은 학생을 넣는다. keep이면 이미 있는 학생은 그대로 두고 점수를 채우며 없는 학생을 더하고, 아니면 모두 바꾼다.
- * 어느 쪽이든 같은 학생은 떼기·함께 두기와 표시를 이어 간다
+ * 어느 쪽이든 같은 학생은 분리·같은 반와 표시를 이어 간다
  */
 export function putStudents(d: ICaDraft, rows: ICaIn[], cols: string[], file?: string, keep?: boolean): ICaDraft {
   const find = matcher(d.list, rows);
@@ -617,7 +665,7 @@ export function report(d: ICaDraft, at: CaAt): ICaReport {
     const side = m[a].side!;
     const n = namesakes(d).filter((x) => x.ks.indexOf(a) >= 0)[0].ks.length;
     const k = classesOf(d, side).length;
-    miss.push({ rank: 'name', a, b, why: n > k ? `이름이 같은 학생이 ${n}명인데 ${SIDE_NAME[side]}은 ${k}개라 모두 분리할 수는 없습니다.` : '이름이 같은데 같은 반입니다. 다시 나누거나 한 학생을 옮겨 주세요. 다시 나눠도 같으면 1순위와 얽혀 분리할 수 없는 것입니다.' });
+    miss.push({ rank: 'name', a, b, why: !canPart(d, a) ? `이름이 같은 학생이 ${n}명인데 ${SIDE_NAME[side]}은 ${k}개라 모두 분리할 수는 없습니다.` : '이름이 같은데 같은 반입니다. 다시 나누거나 한 학생을 옮겨 주세요. 다시 나눠도 같으면 1순위와 얽혀 분리할 수 없는 것입니다.' });
   });
   const cp = carePairs(d);
   const badCare = cp.filter(([a, b]) => (d.careHow === 'same' ? !same(a, b) : same(a, b)));
@@ -715,10 +763,10 @@ export function clashes(d: ICaDraft, at: CaAt, r: 1 | 2, ks: string[]): Pair[] {
 }
 /** 이 배치에서 같은 반이 된, 이름이 같은 쌍 */
 export const nameClashes = (d: ICaDraft, at: CaAt): Pair[] => namePairs(d).filter(([a, b]) => at[a] !== undefined && at[a] === at[b]);
-/** 이름이 같은 학생 수가 반 수를 넘지 않아 모두 다른 반에 넣을 수 있는지 */
+/** 이 학생과 이름이 같은 학생들을 모두 다른 반에 넣을 수 있는지 */
 export function canPart(d: ICaDraft, k: string): boolean {
   const g = namesakes(d).filter((x) => x.ks.indexOf(k) >= 0)[0];
-  return !!g && g.ks.length <= classesOf(d, g.side).length;
+  return !!g && g.fits;
 }
 /** 이 바꿈으로 새로 같은 반이 되는, 이름이 같은 쌍 */
 export function newNames(d: ICaDraft, a: CaAt, b: CaAt): Pair[] {
@@ -808,7 +856,7 @@ export function numbered(d: ICaDraft, at: CaAt): ICaNumbered[] {
   return out;
 }
 
-/** 성적, 떼기 목록, 함께 두기, 따로 챙길 표시를 지우고 반 명단만 남긴다 */
+/** 성적, 분리 목록, 같은 반, 따로 챙길 표시를 지우고 반 명단만 남긴다 */
 export function wipeDraft(d: ICaDraft): ICaDraft {
   return { v: 1, year: d.year, grade: d.grade, from: d.from, range: d.range, files: [], cols: [], col: '', groups: { 1: [], 2: [], 3: [] }, care: [], careHow: 'none', list: d.list.map((s) => ({ ...s, sc: {} })), ...(d.at ? { at: d.at } : {}), wiped: true };
 }

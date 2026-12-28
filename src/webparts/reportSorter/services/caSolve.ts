@@ -1,10 +1,10 @@
-import { CaAt, ICaDraft, METHODS, Method, Pair, SIDES, SIDE_NAME, Side, WEIGHT, broken, carePairs, classesOf, levels, namePairs, nameTogether, namesakes, shownName, byKey, sideOf, sidePairs } from './classAssign';
+import { CaAt, ICaDraft, METHODS, Method, Pair, SIDES, SIDE_NAME, Side, WEIGHT, broken, carePairs, classesOf, levels, namePairs, namesakes, shownName, byKey, sideOf, sidePairs } from './classAssign';
 
 /**
  * 반 배정 계산: 세 가지 방법(지그재그, 구간별, 자동 맞춤). 일반반과 과중반은 서로 섞지 않고 따로 푼다.
  * 늘 두 학생의 반을 맞바꾸기만 하므로 반 인원은 처음 나눈 그대로(많아야 한 명 차이)이다.
  * 1순위를 하나라도 지키지 못한 결과는 돌려주지 않는다(끝에서 broken으로 다시 확인).
- * 이름이 같은 학생은 저절로 뗀다. 반 수보다 많거나 1순위와 얽혀 다 뗄 수 없으면 가장 많이 뗀 결과를 쓰고, 못 뗀 쌍은 report가 알린다.
+ * 이름이 같은 학생은 저절로 나눈다. 반 수보다 많거나 1순위와 얽혀 다 나눌 수 없으면 가장 많이 나눈 결과를 쓰고, 못 나눈 쌍은 report가 알린다.
  */
 export type CaRandom = () => number;
 export function randomFrom(seed: number): CaRandom {
@@ -46,12 +46,6 @@ interface IIn {
 }
 type Pair2 = [number, number];
 
-/** n명을 k개 반에 흩어도 같은 반이 되는 쌍의 가장 적은 수 */
-const spread = (n: number, k: number): number => {
-  const q = Math.floor(n / k);
-  const r = n % k;
-  return (r * (q + 1) * q + (k - r) * q * (q - 1)) / 2;
-};
 /** plain이면 이름이 같은 학생을 보지 않는다(1순위를 먼저 풀 때) */
 function inputOf(d: ICaDraft, side: Side, plain = false): IIn {
   const l = sideOf(d, side);
@@ -73,7 +67,7 @@ function inputOf(d: ICaDraft, side: Side, plain = false): IIn {
   const k = classesOf(d, side).length;
   const least = namesakes(d)
     .filter((x) => x.side === side)
-    .reduce((sum, x) => sum + Math.max(0, spread(x.ks.length, k) - nameTogether(d).filter(([a, b]) => x.ks.indexOf(a) >= 0 && x.ks.indexOf(b) >= 0).length), 0);
+    .reduce((sum, x) => sum + x.least, 0);
   return { n: l.length, k, v, band, adj, one: here(sidePairs(d, 1)), names: here(namePairs(d)), least, order: l.map((_, i) => i).sort((a, b) => v[b] - v[a] || a - b) };
 }
 /** 학생 i가 반 k에 있을 때의 관계 값(skip은 자리를 바꾸는 상대라 뺌) */

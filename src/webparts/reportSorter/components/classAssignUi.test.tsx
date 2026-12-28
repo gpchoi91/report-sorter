@@ -609,6 +609,24 @@ describe('이름이 같은 학생', () => {
     await wait(1700);
     expect(two.map((k) => at()[k])).toEqual(was.slice().reverse());
   });
+  it('반 수보다 많거나 같은 반에 두기로 한 이름은 화면마다 그렇게 알린다', async () => {
+    const d = twinDraft();
+    const s = d.list.filter((x) => x.side === 's').slice(0, 3).map((x) => x.k);
+    const pair = d.list.filter((x) => x.name === '문하늘').map((x) => x.k);
+    const many = { ...d, list: d.list.map((x) => (s.indexOf(x.k) >= 0 ? { ...x, name: '문슬기' } : x)) };
+    mockBox.file = file(addGroup(many, 3, pair));
+    await show(pupils(twinRows()));
+    expect(page()).toContain('서로 다른 반에 넣습니다: 문가온 3명(일반반), 문슬기 3명(과중반). 이 가운데 문슬기 3명(과중반)은 반 수보다 많아');
+    await press(/^\d?✓?분리·같은 반 배정$/);
+    const auto = (document.querySelector('[aria-label="이름이 같은 학생"]') as HTMLElement).textContent!;
+    expect(auto).toContain('과중반은 2개 반인데 문슬기 학생이 3명이라');
+    expect(auto).toMatch(/문하늘\(\d{5}\)\+문하늘/);
+    expect(auto).toMatch(/문하늘\(\d{5}\), 문하늘\(\d{5}\) 학생은 같은 반에 두기로 하셔서 나누지 않습니다/);
+    await solve();
+    await press('다음: 고치고 받기 →');
+    expect(page()).toContain('이름이 같은 학생이 반 수보다 많아 되도록 흩어 넣은 것입니다');
+    expect(buttons('💾 저장하기')[0].disabled).toBe(false);
+  });
   it('이름을 나누지 않던 때의 결과를 열면 알리기만 하고 저장은 막지 않는다', async () => {
     const d = twinDraft();
     mockBox.file = file(d);
