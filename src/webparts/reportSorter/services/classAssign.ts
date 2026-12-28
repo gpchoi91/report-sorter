@@ -403,7 +403,7 @@ export function looseClasses(d: ICaDraft): { c?: number; n: number; both: boolea
 }
 /**
  * 엑셀이나 명단에서 읽은 학생을 넣는다. keep이면 이미 있는 학생은 그대로 두고 점수를 채우며 없는 학생을 더하고, 아니면 모두 바꾼다.
- * 어느 쪽이든 같은 학생은 분리·같은 반와 표시를 이어 간다
+ * 어느 쪽이든 같은 학생은 분리·같은 반과 표시를 이어 간다
  */
 export function putStudents(d: ICaDraft, rows: ICaIn[], cols: string[], file?: string, keep?: boolean): ICaDraft {
   const find = matcher(d.list, rows);

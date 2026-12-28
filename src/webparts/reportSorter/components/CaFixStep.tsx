@@ -95,7 +95,7 @@ export function CaFixStep(p: IFixStep): React.ReactElement {
       {!p.stale && alike.length > 0 && (
         <div className={tt.noteWarn} style={{ marginBottom: 14 }}>
           이름이 같은 학생이 같은 반에 있습니다: {alike.slice(0, 10).map(([x, y]) => `${at[x]}반 ${name(x)}, ${name(y)}`).join(' / ')}
-          {alike.length > 10 && ` 외 ${alike.length - 10}쌍`}. {alike.some(([x]) => canPart(draft, x)) ? '한 학생을 다른 반으로 옮기거나 다시 나눠 주세요. 이대로 저장할 수도 있습니다.' : alike.length > namesakes(draft).reduce((n, x) => n + x.least, 0) ? '이름이 같은 학생이 반 수보다 많지만, 다시 나누면 더 고르게 흩어질 수 있습니다. 이대로 저장할 수도 있습니다.' : '이름이 같은 학생이 반 수보다 많아 되도록 흩어 넣은 것입니다.'}
+          {alike.length > 10 && ` 외 ${alike.length - 10}쌍`}. {alike.some(([x]) => canPart(draft, x)) ? '한 학생을 다른 반으로 옮기거나 다시 나눠 주세요. 다시 나눠도 같으면 1순위와 얽혀 분리할 수 없는 것입니다. 이대로 저장할 수도 있습니다.' : alike.length > namesakes(draft).reduce((n, x) => n + x.least, 0) ? '이름이 같은 학생이 반 수보다 많아 모두 분리할 수는 없습니다. 손으로 옮긴 뒤라면 다시 나눠 더 흩을 수 있습니다. 이대로 저장할 수도 있습니다.' : '이름이 같은 학생이 반 수보다 많아 되도록 흩어 넣은 것입니다.'}
         </div>
       )}
       <div className={tt.cols} style={{ gridTemplateColumns: undefined }}>

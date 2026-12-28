@@ -126,14 +126,14 @@ export function CaPairs(p: { draft: ICaDraft; change: CaChange; toAi: () => void
             <div key={`${a}${b}`} className={`${tt.card} ${tt.warn}`}>
               ⚠️ <b>{name(g)}</b>(일반반), <b>{name(s)}</b>(과중반) 학생은 같은 반에 둘 수 없습니다. 늘 서로 다른 반이 됩니다.{' '}
               <button type="button" className={tt.link} onClick={() => change((d) => dropPair(d, 3, a, b))}>
-                같은 반에서 빼기
+                3순위에서 빼기
               </button>
             </div>
           );
         })}
         <div className={tt.card}>
           <p style={{ margin: 0 }}>일반반 학생과 과중반 학생은 저절로 다른 반이 되므로 분리에 넣지 않아도 됩니다.</p>
-          <p style={{ margin: '4px 0 0' }}>✏️ 까닭을 적는 칸은 두지 않았습니다. 누구를 분리하고 같은 반에 둘지만 저장합니다.</p>
+          <p style={{ margin: '4px 0 0' }}>✏️ 까닭을 적는 칸은 두지 않았습니다. 누구를 분리하고 누구를 같은 반에 둘지만 저장합니다.</p>
         </div>
       </div>
       <div className={tt.side}>
