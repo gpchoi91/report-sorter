@@ -395,7 +395,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   const clearDeptDirty = (): void => {
     deptDirty.current = false;
   };
-  /** 부서 공간의 '자주 쓰는 기능'으로 연 기능: 돌아갈 부서 */
+  /** 부서 공간에 등록한 기능으로 연 기능: 돌아갈 부서 */
   const [backDept, setBackDept] = React.useState<string | undefined>();
   const setDeptOpen = (id: string | undefined): void => {
     setDeptOpenRaw(id);
@@ -926,7 +926,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
               data={data}
               dept={dept}
               admin={admin}
-              features={ordered.filter((f) => f.key !== 'admin').map((f) => ({ key: f.key, icon: f.icon, title: f.title, color: f.color, mode: featureState(data.settings, f.key).mode }))}
+              features={ordered.filter((f) => f.key !== 'admin').map((f) => ({ key: f.key, icon: f.icon, title: f.title, desc: f.desc, color: f.color, mode: featureState(data.settings, f.key).mode }))}
               canOpen={canUse}
               onSettings={(settings) => setData((d) => (d ? { ...d, settings } : d))}
               onDirty={(d) => {

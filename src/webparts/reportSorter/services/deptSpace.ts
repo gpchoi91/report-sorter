@@ -151,7 +151,7 @@ export type DeptTile = 'notice' | 'duties' | 'links';
 export const DEPT_TILES: { key: DeptTile; icon: string; title: string; desc: string }[] = [
   { key: 'notice', icon: '📢', title: '부서 공지', desc: '부서 선생님께 알릴 일을 올리고 봅니다.' },
   { key: 'duties', icon: '📋', title: '업무 분장', desc: '부서 선생님별로 맡은 업무를 보고, 내 업무를 확인했다고 표시합니다.' },
-  { key: 'links', icon: '🔗', title: '자주 쓰는 기능', desc: '부서에서 자주 쓰는 앱 기능으로 바로 갑니다.' }
+  { key: 'links', icon: '🔗', title: '자주 쓰는 기능', desc: '부서에 등록한 앱 기능이 부서 처음 화면에 바로 보입니다.' }
 ];
 
 export interface IDeptNotice {
