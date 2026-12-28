@@ -1,12 +1,17 @@
 /**
- * 반 배정(담당자와 관리자만): 새 학년 학생을 일반반과 과중반(과학 중점반)으로 따로 나눈다.
- * 1순위(반드시 분리)는 한 쌍이라도 어기면 결과로 쓰지 않는다. 2순위(되도록 분리)와 3순위(같은 반)는 성적을 고르게 맞추며 되도록 지킨다.
+ * 반 배정(담당자와 관리자만): 새 학년 학생을 일반반과 과중반(과학 중점반)으로 따로 나눈다. 새 3학년은 명단으로 올린 직업반을 또 따로 둔다.
+ * 1순위(반드시 분리)는 한 쌍이라도 어기면 결과로 쓰지 않는다. 다 지킬 수 없을 때 담당자가 직접 고른 쌍(skip)만 예외이다. 2순위(되도록 분리)와 3순위(같은 반)는 성적을 고르게 맞추며 되도록 지킨다.
  * 이 파일은 자료의 모양과 검사만 맡고, 나누는 계산은 caSolve.ts에 있다.
  * 까닭을 적는 칸은 일부러 두지 않았다(누구를 떼고 붙일지만 저장).
  */
-export type Side = 'g' | 's';
-export const SIDES: Side[] = ['g', 's'];
-export const SIDE_NAME: { [s in Side]: string } = { g: '일반반', s: '과중반' };
+export type Side = 'g' | 's' | 'j';
+export const SIDES: Side[] = ['g', 's', 'j'];
+/** 지금 반 번호로 나뉘는 쪽. 직업반(j)은 명단으로만 들어간다 */
+export const MAIN: Side[] = ['g', 's'];
+export const SIDE_NAME: { [s in Side]: string } = { g: '일반반', s: '과중반', j: '직업반' };
+/** 직업반을 두는 새 학년과, 새 반의 처음 값(사용자 2026-12-28 '보통 3-11반'. 화면에서 바꿀 수 있다) */
+export const JOB_GRADE = 3;
+export const JOB_FIRST = 11;
 export type Rank = 1 | 2 | 3;
 export const RANKS: Rank[] = [1, 2, 3];
 export const RANK_NAME: { [r in Rank]: string } = { 1: '반드시 분리', 2: '되도록 분리', 3: '같은 반' };
@@ -16,8 +21,8 @@ export const METHOD_NAME: { [m in Method]: string } = { zig: '지그재그', ban
 /** 따로 챙길 학생들을 어떻게 둘지. none = 아직 안 정함(표시만 해 둠) */
 export type CareHow = 'same' | 'apart' | 'none';
 export const MAX_CLS = 20;
-/** 배치의 나쁜 정도를 재는 무게: 1·2·3순위, 이름이 같은 학생, 따로 챙길 학생, 반 평균, 성적 구간 */
-export const WEIGHT = { 1: 10000, name: 2000, 2: 40, 3: 25, care: 200, mean: 0.02, band: 6 };
+/** 배치의 나쁜 정도를 재는 무게: 1·2·3순위, 1순위 예외, 이름이 같은 학생, 따로 챙길 학생, 반 평균, 성적 구간 */
+export const WEIGHT = { 1: 10000, skip: 4000, name: 2000, 2: 40, 3: 25, care: 200, mean: 0.02, band: 6 };
 export const round4 = (x: number): number => Math.round(x * 10000) / 10000;
 
 export interface ICaStudent {
@@ -36,6 +41,15 @@ export interface ICaStudent {
   own?: boolean;
   /** 점수 칸 이름 → 점수 */
   sc: { [col: string]: number };
+}
+/** 직업반 명단의 한 줄 */
+export interface ICaJobRow {
+  id?: string;
+  name: string;
+}
+export interface ICaJob {
+  file: string;
+  rows: ICaJobRow[];
 }
 export interface ICaRange {
   from: number;
@@ -65,6 +79,10 @@ export interface ICaDraft {
   groups: { [r in Rank]: string[][] };
   care: string[];
   careHow: CareHow;
+  /** 1순위를 모두 지킬 수 없을 때, 같은 반이 되어도 된다고 담당자가 직접 고른 쌍. 1순위에서 빠진 쌍은 여기서도 빠진다(tidySkip) */
+  skip?: Pair[];
+  /** 올린 직업반 명단(새 3학년만). 성적 엑셀을 나중에 넣어도 맞춰 보게 남긴다 */
+  job?: ICaJob;
   /** 세 가지 방법의 결과와 그때의 자료 지문 */
   plans?: { sum: string; at: { [m in Method]: CaAt } };
   /** 고른 결과(손으로 고친 것 포함) */
@@ -94,6 +112,10 @@ export const loose = (d: ICaDraft): ICaStudent[] => d.list.filter((x) => !x.side
 const numbersIn = (r: ICaRange | undefined): number[] => (r && r.to >= r.from ? Array.from({ length: r.to - r.from + 1 }, (_, i) => r.from + i) : []);
 /** 새 반 번호들 */
 export const classesOf = (d: ICaDraft, s: Side): number[] => numbersIn(d.range[s]);
+/** 한 반뿐이라 그 안에서는 누구도 분리할 수 없는 쪽(보통 직업반) */
+export const oneClass = (d: ICaDraft, s: Side): boolean => classesOf(d, s).length === 1;
+/** 한 반뿐인 직업반: 나눌 것이 없어 견주기와 반 평균 차이에 넣지 않는다 */
+export const jobAlone = (d: ICaDraft, s: Side): boolean => s === 'j' && oneClass(d, s);
 export const spanText = (r: ICaRange | undefined): string => (!r ? '' : r.from === r.to ? `${r.from}반` : `${r.from}~${r.to}반`);
 export const rangeText = (d: ICaDraft, s: Side): string => spanText(d.range[s]);
 /** 나눌 때 보는 점수. 없으면 undefined */
@@ -129,12 +151,40 @@ export function pairsOf(groups: string[][]): Pair[] {
   );
   return out;
 }
-/** 같은 쪽(일반반끼리, 과중반끼리)인 쌍만. 다른 쪽은 저절로 다른 반이 된다 */
-export function sidePairs(d: ICaDraft, r: Rank): Pair[] {
+const sameSide = (d: ICaDraft, l: Pair[]): Pair[] => {
   const m = byKey(d);
-  return pairsOf(d.groups[r]).filter(([a, b]) => m[a] && m[b] && !!m[a].side && m[a].side === m[b].side);
+  return l.filter(([a, b]) => m[a] && m[b] && !!m[a].side && m[a].side === m[b].side);
+};
+const keysOf = (l: Pair[]): { [p: string]: boolean } => {
+  const o: { [p: string]: boolean } = Object.create(null);
+  l.forEach(([a, b]) => (o[pairKey(a, b)] = true));
+  return o;
+};
+/** 담당자가 1순위 예외로 고른 쌍(지금도 1순위이고 같은 쪽인 것만) */
+export function skipped(d: ICaDraft): Pair[] {
+  if (!d.skip || !d.skip.length) return [];
+  const on = keysOf(d.skip);
+  return sameSide(d, pairsOf(d.groups[1])).filter(([a, b]) => on[pairKey(a, b)]);
 }
-/** 일반반과 과중반 학생을 함께 두기로 넣은 쌍(될 수 없음) */
+/** 1순위에서 빠진 쌍은 예외에서도 뺀다(나중에 다시 1순위로 넣었을 때 앞의 예외가 살아나지 않게) */
+export function tidySkip(d: ICaDraft): ICaDraft {
+  if (!d.skip) return d;
+  const l = skipped(d);
+  if (l.length && l.length === d.skip.length) return d;
+  const next = { ...d, skip: l };
+  if (!l.length) delete (next as ICaDraft).skip;
+  return next;
+}
+/** 예외 하나를 푼다(다시 반드시 분리) */
+export const unskip = (d: ICaDraft, a: string, b: string): ICaDraft => tidySkip({ ...d, skip: (d.skip || []).filter(([x, y]) => pairKey(x, y) !== pairKey(a, b)) });
+/** 같은 쪽(일반반끼리, 과중반끼리)인 쌍만. 다른 쪽은 저절로 다른 반이 된다. 1순위는 예외로 고른 쌍을 뺀 것 */
+export function sidePairs(d: ICaDraft, r: Rank): Pair[] {
+  const l = sameSide(d, pairsOf(d.groups[r]));
+  if (r !== 1 || !d.skip) return l;
+  const off = keysOf(d.skip);
+  return l.filter(([a, b]) => !off[pairKey(a, b)]);
+}
+/** 서로 다른 쪽 학생을 함께 두기로 넣은 쌍(될 수 없음) */
 export function crossTogether(d: ICaDraft): Pair[] {
   const m = byKey(d);
   return pairsOf(d.groups[3]).filter(([a, b]) => m[a] && m[b] && !!m[a].side && !!m[b].side && m[a].side !== m[b].side);
@@ -202,8 +252,9 @@ export function namesakes(d: ICaDraft): ICaNamesake[] {
   // 담당자가 일부러 같은 반에 두기로 한 쌍: 3순위(같은 반)에 넣었거나, 따로 챙길 학생을 같은 반에 두기로 함
   const keep: { [p: string]: boolean } = Object.create(null);
   pairsOf(d.groups[3].concat(d.careHow === 'same' ? [d.care] : [])).forEach(([a, b]) => (keep[pairKey(a, b)] = true));
-  // 1순위로도 넣은 쌍은 1순위가 이긴다
+  // 1순위로도 넣은 쌍은 1순위가 이긴다. 1순위 예외로 고른 쌍은 이름이 같아도 같은 반이 될 수 있다
   pairsOf(d.groups[1]).forEach(([a, b]) => delete keep[pairKey(a, b)]);
+  skipped(d).forEach(([a, b]) => (keep[pairKey(a, b)] = true));
   const out: ICaNamesake[] = [];
   SIDES.forEach((side) => {
     const k = classesOf(d, side).length;
@@ -232,7 +283,9 @@ export const nameTogether = (d: ICaDraft): Pair[] => namesakes(d).reduce((l: Pai
 
 /** 나누기에 쓰인 자료의 지문: 이것이 달라지면 앞서 나눈 결과는 옛것 */
 export function draftSum(d: ICaDraft): string {
-  const text = JSON.stringify([
+  const skip = skipped(d);
+  const job = d.list.some((s) => s.side === 'j');
+  const all: unknown[] = [
     d.range.g ? [d.range.g.from, d.range.g.to] : 0,
     d.range.s ? [d.range.s.from, d.range.s.to] : 0,
     d.list.map((s) => [s.k, s.side || '', scoreOf(d, s) === undefined ? null : scoreOf(d, s)]),
@@ -242,7 +295,11 @@ export function draftSum(d: ICaDraft): string {
     d.groups[3],
     d.careHow === 'none' ? [] : d.care,
     d.careHow
-  ]);
+  ];
+  // 직업반과 예외가 없으면 예전에 저장한 지문과 같아야 한다
+  if (job) all.push(d.range.j ? [d.range.j.from, d.range.j.to] : 0);
+  if (skip.length) all.push(skip.map(([a, b]) => pairKey(a, b)).sort());
+  const text = JSON.stringify(all);
   let h = 5381;
   for (let i = 0; i < text.length; i++) h = ((h * 33) ^ text.charCodeAt(i)) >>> 0;
   return `${text.length}.${h}`;
@@ -351,7 +408,7 @@ export const pickCol = (d: ICaDraft, col: string): ICaDraft => ({ ...d, col, low
 /** 지금 반 번호로 어느 쪽인지. 두 쪽에 다 들거나 어느 쪽에도 없으면 undefined(짐작해 넣지 않는다) */
 export function sideByClass(d: Pick<ICaDraft, 'from'>, c: number | undefined): Side | undefined {
   if (c === undefined) return undefined;
-  const l = SIDES.filter((s) => numbersIn(d.from[s]).indexOf(c) >= 0);
+  const l = MAIN.filter((s) => numbersIn(d.from[s]).indexOf(c) >= 0);
   return l.length === 1 ? l[0] : undefined;
 }
 /** 반 범위대로 학생을 다시 나눈다(담당자가 따로 정한 학생은 그대로) */
@@ -401,7 +458,7 @@ export function looseClasses(d: ICaDraft): { c?: number; n: number; both: boolea
   return Object.keys(m)
     .map(Number)
     .sort((a, b) => a - b)
-    .map((c) => ({ ...(c ? { c } : {}), n: m[c], both: SIDES.every((s) => numbersIn(d.from[s]).indexOf(c) >= 0) }));
+    .map((c) => ({ ...(c ? { c } : {}), n: m[c], both: MAIN.every((s) => numbersIn(d.from[s]).indexOf(c) >= 0) }));
 }
 /**
  * 엑셀이나 명단에서 읽은 학생을 넣는다. keep이면 이미 있는 학생은 그대로 두고 점수를 채우며 없는 학생을 더하고, 아니면 모두 바꾼다.
@@ -507,8 +564,18 @@ export function bigClique(keys: string[], pairs: Pair[], max: number): string[] 
 }
 /** 학번의 번호는 두 자리 */
 const MAX_NUM = 99;
-/** 일반반과 과중반에 모두 들어 있는 새 반 번호 */
-const overlap = (d: ICaDraft): number[] => (SIDES.every((s) => sideOf(d, s).length > 0) ? classesOf(d, 'g').filter((c) => classesOf(d, 's').indexOf(c) >= 0) : []);
+/** 두 쪽에 모두 들어 있는 새 반 번호(학생이 있는 쪽끼리만). 비었으면 겹치지 않음 */
+export function overlaps(d: ICaDraft): string[] {
+  const used = SIDES.filter((s) => sideOf(d, s).length > 0);
+  const out: string[] = [];
+  used.forEach((a, i) =>
+    used.slice(i + 1).forEach((b) => {
+      const l = classesOf(d, a).filter((c) => classesOf(d, b).indexOf(c) >= 0);
+      if (l.length) out.push(`새 ${l.map((c) => `${c}반`).join(', ')}이 ${SIDE_NAME[a]}과 ${SIDE_NAME[b]}에 모두 들어 있습니다.`);
+    })
+  );
+  return out;
+}
 /** 이대로는 나눌 수 없는 까닭들(비었으면 나눌 수 있음) */
 export function stops(d: ICaDraft): ICaBad[] {
   const out: ICaBad[] = [];
@@ -523,19 +590,16 @@ export function stops(d: ICaDraft): ICaBad[] {
     else if (n < cls.length) out.push({ kind: 'few', side: s, text: `${SIDE_NAME[s]} 학생이 ${n}명인데 반은 ${cls.length}개입니다.` });
     else if (n > cls.length * MAX_NUM) out.push({ kind: 'few', side: s, text: `${SIDE_NAME[s]} 학생 ${n}명을 ${cls.length}개 반으로 나누면 번호가 두 자리를 넘습니다. 반 수를 늘려 주세요.` });
   });
-  if (used.length === 2 && !out.length) {
-    const both = overlap(d);
-    if (both.length) out.push({ kind: 'range', text: `새 ${both.map((c) => `${c}반`).join(', ')}이 일반반과 과중반에 모두 들어 있습니다.` });
-  }
+  if (!out.length) overlaps(d).forEach((text) => out.push({ kind: 'range', text }));
   dupes(d).forEach(({ a, b }) => out.push({ kind: 'dup', ks: [a.k, b.k], text: a.name === b.name ? `${a.name}(${a.id || a.exam}) 학생이 두 번 들어 있습니다.` : `${a.name}, ${b.name} 학생의 번호가 같습니다(${a.id && a.id === b.id ? a.id : a.exam}).` }));
   if (out.length) return out;
   used.forEach((s) => {
     const k = classesOf(d, s).length;
     const l = bigClique(sideOf(d, s).map((x) => x.k), sidePairs(d, 1).filter(([a]) => byKey(d)[a].side === s), k);
-    if (l) out.push({ kind: 'clique', side: s, ks: l, text: `서로 모두 분리해야 하는 ${SIDE_NAME[s]} 학생이 ${l.length}명인데 ${SIDE_NAME[s]}은 ${k}개입니다` });
+    if (l) out.push({ kind: 'clique', side: s, ks: l, text: k === 1 ? `${SIDE_NAME[s]}은 한 반이라 1순위 학생을 분리할 수 없습니다` : `서로 모두 분리해야 하는 ${SIDE_NAME[s]} 학생이 ${l.length}명인데 ${SIDE_NAME[s]}은 ${k}개입니다` });
   });
-  const one: { [k: string]: boolean } = Object.create(null);
-  sidePairs(d, 1).forEach(([a, b]) => (one[pairKey(a, b)] = true));
+  // 예외로 고른 쌍이라도 두 순위에 함께 넣은 것은 잘못 넣은 것이다
+  const one = keysOf(pairsOf(d.groups[1]));
   sidePairs(d, 3).forEach(([a, b]) => one[pairKey(a, b)] && out.push({ kind: 'clash', ks: [a, b], text: '같은 두 학생을 분리와 같은 반에 모두 넣었습니다' }));
   return out;
 }
@@ -609,6 +673,8 @@ export interface ICaReport {
   care?: { n: number; of: number };
   /** 이름이 같은 쌍 가운데 다른 반이 된 쌍 */
   names?: { n: number; of: number };
+  /** 담당자가 1순위 예외로 고른 쌍과, 그 쌍이 같은 반이 되었는지(없으면 비움) */
+  skips?: { a: string; b: string; same: boolean }[];
   miss: ICaMiss[];
 }
 /** 성적 구간(0 = 상위 20% … 4 = 하위 20%): 일반반과 과중반을 따로, 점수 있는 학생만 */
@@ -645,7 +711,7 @@ export function report(d: ICaDraft, at: CaAt): ICaReport {
       return { side, c, n: cl.length, bands, ...(sc.length ? { mean: sc.reduce((a, x) => a + x, 0) / sc.length, best: d.low ? lo : hi, worst: d.low ? hi : lo } : {}) };
     });
     const means = mine.map((r) => r.mean).filter((x): x is number => x !== undefined);
-    if (means.length) gap[side] = Math.max(...means) - Math.min(...means);
+    if (means.length && !jobAlone(d, side)) gap[side] = Math.max(...means) - Math.min(...means);
     rows.push(...mine);
   });
   const miss: ICaMiss[] = [];
@@ -667,14 +733,15 @@ export function report(d: ICaDraft, at: CaAt): ICaReport {
     const side = m[a].side!;
     const n = namesakes(d).filter((x) => x.ks.indexOf(a) >= 0)[0].ks.length;
     const k = classesOf(d, side).length;
-    miss.push({ rank: 'name', a, b, why: !canPart(d, a) ? `이름이 같은 학생이 ${n}명인데 ${SIDE_NAME[side]}은 ${k}개라 모두 분리할 수는 없습니다.` : '이름이 같은데 같은 반입니다. 다시 나누거나 한 학생을 옮겨 주세요. 다시 나눠도 같으면 1순위와 얽혀 분리할 수 없는 것입니다.' });
+    miss.push({ rank: 'name', a, b, why: k === 1 ? `${SIDE_NAME[side]}은 한 반이라 분리할 수 없습니다.` : !canPart(d, a) ? `이름이 같은 학생이 ${n}명인데 ${SIDE_NAME[side]}은 ${k}개라 모두 분리할 수는 없습니다.` : '이름이 같은데 같은 반입니다. 다시 나누거나 한 학생을 옮겨 주세요. 다시 나눠도 같으면 1순위와 얽혀 분리할 수 없는 것입니다.' });
   });
   const cp = carePairs(d);
   const badCare = cp.filter(([a, b]) => (d.careHow === 'same' ? !same(a, b) : same(a, b)));
   badCare.forEach(([a, b]) =>
-    miss.push({ rank: 'care', a, b, why: d.careHow === 'same' ? (apart[pairKey(a, b)] ? '1순위로 분리해야 하는 두 학생이라 같은 반에 둘 수 없습니다.' : `1순위를 지키고 ${np.length ? '이름이 같은 학생을 분리하며 ' : ''}성적을 맞추느라 같은 반에 두지 못했습니다.`) : '반 수보다 따로 챙길 학생이 많거나, 성적을 맞추느라 분리하지 못했습니다.' })
+    miss.push({ rank: 'care', a, b, why: d.careHow === 'same' ? (apart[pairKey(a, b)] ? '1순위로 분리해야 하는 두 학생이라 같은 반에 둘 수 없습니다.' : `1순위를 지키고 ${np.length ? '이름이 같은 학생을 분리하며 ' : ''}성적을 맞추느라 같은 반에 두지 못했습니다.`) : oneClass(d, m[a].side!) ? `${SIDE_NAME[m[a].side!]}은 한 반이라 분리할 수 없습니다.` : '반 수보다 따로 챙길 학생이 많거나, 성적을 맞추느라 분리하지 못했습니다.' })
   );
-  return { rows, gap, kept, miss, ...(cp.length ? { care: { n: cp.length - badCare.length, of: cp.length } } : {}), ...(np.length ? { names: { n: np.length - badName.length, of: np.length } } : {}) };
+  const skips = skipped(d).map(([a, b]) => ({ a, b, same: same(a, b) }));
+  return { rows, gap, kept, miss, ...(skips.length ? { skips } : {}), ...(cp.length ? { care: { n: cp.length - badCare.length, of: cp.length } } : {}), ...(np.length ? { names: { n: np.length - badName.length, of: np.length } } : {}) };
 }
 function whyMissed(d: ICaDraft, r: Rank, a: string, b: string, name: (k: string) => string, apart: { [k: string]: boolean }): string {
   if (r === 1) return '반드시 분리해야 하는데 같은 반입니다.';
@@ -684,6 +751,7 @@ function whyMissed(d: ICaDraft, r: Rank, a: string, b: string, name: (k: string)
     const side = m[a].side!;
     const n = g.filter((k) => m[k] && m[k].side === side).length;
     const k = classesOf(d, side).length;
+    if (k === 1) return `${SIDE_NAME[side]}은 한 반이라 분리할 수 없습니다.`;
     if (n > k) return `한 묶음이 ${n}명인데 ${SIDE_NAME[side]}은 ${k}개라 모두 분리할 수는 없습니다.`;
     if (pairsOf(d.groups[3]).some(([x, y]) => pairKey(x, y) === pairKey(a, b))) return '2순위와 3순위에 모두 들어 있습니다.';
     return '1순위를 지키고 성적을 맞추느라 분리하지 못했습니다.';
@@ -705,7 +773,7 @@ function whyMissed(d: ICaDraft, r: Rank, a: string, b: string, name: (k: string)
   return '1순위와 2순위를 지키고 성적을 맞추느라 같은 반에 두지 못했습니다.';
 }
 
-/** 결과가 온전한지: 모든 학생이 자기 쪽 반에 한 번씩, 1순위는 모두 지킴. 비었으면 온전함 */
+/** 결과가 온전한지: 모든 학생이 자기 쪽 반에 한 번씩, 1순위는 담당자가 고른 예외 말고 모두 지킴. 비었으면 온전함 */
 export function broken(d: ICaDraft, at: CaAt): string[] {
   const m = byKey(d);
   const out: string[] = [];
@@ -715,15 +783,15 @@ export function broken(d: ICaDraft, at: CaAt): string[] {
   if (lost.length) out.push(`아직 반이 없는 학생이 ${lost.length}명 있습니다: ${few(lost.map((s) => name(s.k)))}`);
   const odd = d.list.filter((s) => at[s.k] !== undefined && (!s.side || classesOf(d, s.side).indexOf(at[s.k]) < 0));
   if (odd.length) out.push(`반 범위 밖에 있는 학생이 ${odd.length}명 있습니다: ${few(odd.map((s) => name(s.k)))}`);
-  const both = overlap(d);
-  if (both.length) out.push(`새 ${both.map((c) => `${c}반`).join(', ')}이 일반반과 과중반에 모두 들어 있습니다.`);
+  out.push(...overlaps(d));
   const size: { [c: number]: number } = {};
   d.list.forEach((s) => at[s.k] !== undefined && (size[at[s.k]] = (size[at[s.k]] || 0) + 1));
   Object.keys(size).forEach((c) => size[Number(c)] > MAX_NUM && out.push(`${c}반이 ${size[Number(c)]}명이라 번호가 두 자리를 넘습니다.`));
   dupes(d).forEach((x) => out.push(`${x.a.name}(${x.a.id || x.a.exam}) 학생이 두 번 들어 있습니다.`));
-  // 쪽을 가리지 않고 모두 본다
+  // 쪽을 가리지 않고 모두 본다. 예외는 담당자가 고른 쌍뿐이다
+  const free = keysOf(skipped(d));
   pairsOf(d.groups[1])
-    .filter(([a, b]) => !!m[a] && !!m[b] && at[a] !== undefined && at[a] === at[b])
+    .filter(([a, b]) => !free[pairKey(a, b)] && !!m[a] && !!m[b] && at[a] !== undefined && at[a] === at[b])
     .forEach(([a, b]) => out.push(`1순위인 ${name(a)}, ${name(b)} 학생이 같은 ${at[a]}반입니다.`));
   return out;
 }
@@ -738,6 +806,8 @@ export interface ICaMoveTo {
   ks: string[];
   /** 그 가운데 이름이 같은 학생 */
   names?: string[];
+  /** 그 가운데 1순위 예외로 고른 상대 */
+  skips?: string[];
 }
 const mates = (pairs: Pair[], k: string): string[] => pairs.filter((p) => p[0] === k || p[1] === k).map((p) => (p[0] === k ? p[1] : p[0]));
 export function moveTargets(d: ICaDraft, at: CaAt, k: string): ICaMoveTo[] {
@@ -746,14 +816,16 @@ export function moveTargets(d: ICaDraft, at: CaAt, k: string): ICaMoveTo[] {
   const no = mates(sidePairs(d, 1), k);
   const soft = mates(sidePairs(d, 2), k);
   const alike = mates(namePairs(d), k);
+  const free = mates(skipped(d), k);
   return classesOf(d, s.side).map((c): ICaMoveTo => {
     if (at[k] === c) return { c, state: 'me', ks: [] };
     const bad = no.filter((x) => at[x] === c);
     if (bad.length) return { c, state: 'no', ks: bad };
     const names = alike.filter((x) => at[x] === c);
     if (names.length && canPart(d, k)) return { c, state: 'no', ks: names, names };
-    const poor = uniq(names.concat(soft.filter((x) => at[x] === c)));
-    return poor.length ? { c, state: 'warn', ks: poor, ...(names.length ? { names } : {}) } : { c, state: 'ok', ks: [] };
+    const skips = free.filter((x) => at[x] === c);
+    const poor = uniq(skips.concat(names, soft.filter((x) => at[x] === c)));
+    return poor.length ? { c, state: 'warn', ks: poor, ...(names.length ? { names } : {}), ...(skips.length ? { skips } : {}) } : { c, state: 'ok', ks: [] };
   });
 }
 /** 두 학생의 반을 바꾸거나(b), 한 학생만 옮긴다(c) */
@@ -775,12 +847,15 @@ export function newNames(d: ICaDraft, a: CaAt, b: CaAt): Pair[] {
   const was = nameClashes(d, a).map(([x, y]) => pairKey(x, y));
   return nameClashes(d, b).filter(([x, y]) => was.indexOf(pairKey(x, y)) < 0);
 }
-/** 배치의 나쁜 정도(작을수록 좋음): 1순위, 이름이 같은 학생, 2순위, 3순위, 따로 챙길 학생, 반 평균 차이, 구간 치우침 */
+/** 이 바꿈으로 새로 같은 반이 되는, 1순위 예외로 고른 쌍 */
+export const newSkips = (d: ICaDraft, a: CaAt, b: CaAt): Pair[] => skipped(d).filter(([x, y]) => a[x] !== a[y] && b[x] !== undefined && b[x] === b[y]);
+/** 배치의 나쁜 정도(작을수록 좋음): 1순위, 1순위 예외, 이름이 같은 학생, 2순위, 3순위, 따로 챙길 학생, 반 평균 차이, 구간 치우침 */
 export function costOf(d: ICaDraft, at: CaAt, side: Side): number {
   const m = byKey(d);
   const here = ([a]: Pair): boolean => m[a].side === side;
   const same = ([a, b]: Pair): boolean => at[a] === at[b];
   let cost = WEIGHT[1] * sidePairs(d, 1).filter((p) => here(p) && same(p)).length;
+  cost += WEIGHT.skip * skipped(d).filter((p) => here(p) && same(p)).length;
   cost += WEIGHT.name * nameClashes(d, at).filter(here).length;
   cost += WEIGHT[2] * sidePairs(d, 2).filter((p) => here(p) && same(p)).length;
   cost += WEIGHT[3] * sidePairs(d, 3).filter((p) => here(p) && !same(p)).length;
@@ -878,7 +953,7 @@ export function readDraft(x: unknown): ICaDraft | undefined {
     seen[text(o.k)] = true;
     const sc: { [c: string]: number } = {};
     if (isObj(o.sc)) Object.keys(o.sc).forEach((c) => typeof (o.sc as Record<string, unknown>)[c] === 'number' && isFinite((o.sc as Record<string, number>)[c]) && (sc[c] = (o.sc as Record<string, number>)[c]));
-    d.list.push({ k: text(o.k), name: text(o.name), sc, ...(o.side === 'g' || o.side === 's' ? { side: o.side } : {}), ...(o.own === true ? { own: true } : {}), ...(intIn(o.cls, 1, MAX_CLS) ? { cls: o.cls } : {}), ...(text(o.id) ? { id: text(o.id) } : {}), ...(text(o.exam) ? { exam: text(o.exam) } : {}) });
+    d.list.push({ k: text(o.k), name: text(o.name), sc, ...(o.side === 'g' || o.side === 's' || (o.side === 'j' && d.grade === JOB_GRADE) ? { side: o.side as Side } : {}), ...(o.own === true ? { own: true } : {}), ...(intIn(o.cls, 1, MAX_CLS) ? { cls: o.cls } : {}), ...(text(o.id) ? { id: text(o.id) } : {}), ...(text(o.exam) ? { exam: text(o.exam) } : {}) });
   }
   (['from', 'range'] as const).forEach((f) => {
     const o = isObj(x[f]) ? (x[f] as Record<string, unknown>) : {};
@@ -896,6 +971,9 @@ export function readDraft(x: unknown): ICaDraft | undefined {
   });
   d.care = keys(x.care);
   if (x.careHow === 'same' || x.careHow === 'apart') d.careHow = x.careHow;
+  if (Array.isArray(x.skip)) d.skip = x.skip.map(keys).filter((l): l is Pair => l.length === 2);
+  if (isObj(x.job) && Array.isArray(x.job.rows) && d.grade === JOB_GRADE)
+    d.job = { file: text(x.job.file), rows: x.job.rows.filter((r): r is Record<string, unknown> => isObj(r) && !!text(r.name)).map((r) => ({ name: text(r.name), ...(text(r.id) ? { id: text(r.id) } : {}) })) };
   d.cols = Array.isArray(x.cols) ? uniq(x.cols.filter((c): c is string => typeof c === 'string' && !!c)) : [];
   d.col = d.cols.indexOf(text(x.col)) >= 0 ? text(x.col) : '';
   if (typeof x.low === 'boolean') d.low = x.low;
@@ -914,5 +992,5 @@ export function readDraft(x: unknown): ICaDraft | undefined {
   if (METHODS.indexOf(x.method as Method) >= 0) d.method = x.method as Method;
   if (intIn(x.edited, 1, 1e6)) d.edited = x.edited;
   if (x.wiped === true) d.wiped = true;
-  return d;
+  return tidySkip(d);
 }

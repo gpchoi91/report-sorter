@@ -1,7 +1,7 @@
 import * as React from 'react';
 import css from './ClassAssign.module.scss';
 import tt from './TtMake.module.scss';
-import { CaAt, ICaDraft, RANKS, Rank, SIDES, SIDE_NAME, Side, bestPartner, broken, byKey, canPart, clashes, classesOf, moveTargets, moved, nameClashes, namesakes, newNames, numbered, rangeText, report, scoreOf, shownName, sideOf, swapped } from '../services/classAssign';
+import { CaAt, ICaDraft, RANKS, Rank, SIDES, SIDE_NAME, Side, bestPartner, broken, byKey, canPart, clashes, classesOf, moveTargets, moved, nameClashes, namesakes, newNames, newSkips, numbered, oneClass, rangeText, report, scoreOf, shownName, sideOf, swapped } from '../services/classAssign';
 import { CaFixKind, ICaAiFix, ICaMasked, fixPrompt, maskForAi, oddNow, readFix, sentText } from '../services/caAi';
 import { planFix, softChange } from '../services/caFix';
 import { ICaAiAll, MaskView, Who, settingUp } from './CaAiFill';
@@ -33,7 +33,10 @@ export function CaFixStep(p: IFixStep): React.ReactElement {
   const m = React.useMemo(() => byKey(draft), [draft]);
   const name = (k: string): string => (m[k] ? shownName(draft, m[k]) : '');
   const bad = React.useMemo(() => broken(draft, at), [draft, at]);
-  const alike = React.useMemo(() => (draft.wiped ? [] : nameClashes(draft, at)), [draft, at]);
+  const twins = React.useMemo(() => (draft.wiped ? [] : nameClashes(draft, at)), [draft, at]);
+  // 한 반뿐인 쪽(직업반)은 옮길 곳이 없어 따로 알린다
+  const alone = twins.filter(([x]) => oneClass(draft, m[x].side!));
+  const alike = twins.filter(([x]) => !oneClass(draft, m[x].side!));
   const r = React.useMemo(() => report(draft, at), [draft, at]);
   const inClass = React.useMemo(() => {
     const o: { [c: number]: string[] } = {};
@@ -95,13 +98,24 @@ export function CaFixStep(p: IFixStep): React.ReactElement {
       {!p.stale && alike.length > 0 && (
         <div className={tt.noteWarn} style={{ marginBottom: 14 }}>
           이름이 같은 학생이 같은 반에 있습니다: {alike.slice(0, 10).map(([x, y]) => `${at[x]}반 ${name(x)}, ${name(y)}`).join(' / ')}
-          {alike.length > 10 && ` 외 ${alike.length - 10}쌍`}. {alike.some(([x]) => canPart(draft, x)) ? '한 학생을 다른 반으로 옮기거나 다시 나눠 주세요. 다시 나눠도 같으면 1순위와 얽혀 분리할 수 없는 것입니다. 이대로 저장할 수도 있습니다.' : alike.length > namesakes(draft).reduce((n, x) => n + x.least, 0) ? '이름이 같은 학생이 반 수보다 많아 모두 분리할 수는 없습니다. 손으로 옮긴 뒤라면 다시 나눠 더 흩을 수 있습니다. 이대로 저장할 수도 있습니다.' : '이름이 같은 학생이 반 수보다 많아 되도록 흩어 넣은 것입니다.'}
+          {alike.length > 10 && ` 외 ${alike.length - 10}쌍`}. {alike.some(([x]) => canPart(draft, x)) ? '한 학생을 다른 반으로 옮기거나 다시 나눠 주세요. 다시 나눠도 같으면 1순위와 얽혀 분리할 수 없는 것입니다. 이대로 저장할 수도 있습니다.' : alike.length > namesakes(draft).filter((x) => !oneClass(draft, x.side)).reduce((n, x) => n + x.least, 0) ? '이름이 같은 학생이 반 수보다 많아 모두 분리할 수는 없습니다. 손으로 옮긴 뒤라면 다시 나눠 더 흩을 수 있습니다. 이대로 저장할 수도 있습니다.' : '이름이 같은 학생이 반 수보다 많아 되도록 흩어 넣은 것입니다.'}
+        </div>
+      )}
+      {!p.stale && r.skips && r.skips.some((x) => x.same) && (
+        <div className={tt.noteWarn} style={{ marginBottom: 14 }}>
+          1순위 예외로 고르신 학생이 같은 반에 있습니다: {hide ? `${r.skips.filter((x) => x.same).length}쌍` : r.skips.filter((x) => x.same).map((x) => `${at[x.a]}반 ${name(x.a)}, ${name(x.b)}`).join(' / ')}
+        </div>
+      )}
+      {!p.stale && alone.length > 0 && (
+        <div className={tt.noteWarn} style={{ marginBottom: 14 }}>
+          한 반뿐이라 이름이 같은 학생이 함께 있습니다: {alone.slice(0, 10).map(([x, y]) => `${at[x]}반 ${name(x)}, ${name(y)}`).join(' / ')}
+          {alone.length > 10 && ` 외 ${alone.length - 10}쌍`}
         </div>
       )}
       <div className={tt.cols} style={{ gridTemplateColumns: undefined }}>
         <div className={tt.card}>
           <div className={css.head}>
-            <h3>{sel ? '초록색 반으로 옮길 수 있습니다' : '옮길 학생을 누르세요'}</h3>
+            <h3>{cls.length === 1 ? `${SIDE_NAME[side]}은 한 반이라 옮길 곳이 없습니다` : sel ? '초록색 반으로 옮길 수 있습니다' : '옮길 학생을 누르세요'}</h3>
             <span className={tt.push} />
             {used.length > 1 && (
               <span className={tt.seg}>
@@ -117,14 +131,14 @@ export function CaFixStep(p: IFixStep): React.ReactElement {
             </button>
           </div>
           <p className={tt.muted} style={{ margin: '6px 0 0' }}>
-            {SIDE_NAME[side]} 학생은 {SIDE_NAME[side]} 안에서만 옮깁니다. {sel ? '고른 학생의 반이 맨 앞에 나오고, 옆으로 밀면 나머지 반이 보입니다.' : '반마다 이름 가나다순입니다.'}
+            {cls.length === 1 ? `다른 쪽으로 보낼 학생이 있으면 '학생과 성적'에서 고친 뒤 다시 나눕니다.` : `${SIDE_NAME[side]} 학생은 ${SIDE_NAME[side]} 안에서만 옮깁니다.`} {sel ? '고른 학생의 반이 맨 앞에 나오고, 옆으로 밀면 나머지 반이 보입니다.' : '반마다 이름 가나다순입니다.'}
           </p>
           <div className={css.classes} ref={box} tabIndex={0} role="group" aria-label={`${SIDE_NAME[side]} 반마다 학생`}>
             {order.map((c) => {
               const row = r.rows.filter((x) => x.c === c && x.side === side)[0];
               const t = to.filter((x) => x.c === c)[0];
               const tone = !t ? '' : t.state === 'me' ? css.me : t.state === 'ok' ? css.go : t.state === 'warn' ? css.poor : css.no;
-              const say = !t ? '' : t.state === 'me' ? '고른 학생의 반' : t.state === 'ok' ? '옮길 수 있음' : t.names ? `${t.state === 'no' ? '못 옮김: 이름이 같음' : '이름이 같은 학생이 있음'}${hide || t.names.length === t.ks.length ? '' : ', 2순위에도 안 맞음'}` : `${t.state === 'warn' ? (hide ? '되도록 피하기' : '2순위에 안 맞음') : '못 옮김'}${hide ? '' : `: ${t.state === 'no' ? '1순위 ' : ''}${t.ks.map(name).join(', ')}`}`;
+              const say = !t ? '' : t.state === 'me' ? '고른 학생의 반' : t.state === 'ok' ? '옮길 수 있음' : t.skips ? `1순위 예외 학생이 있음${hide ? '' : `: ${t.skips.map(name).join(', ')}`}` : t.names ? `${t.state === 'no' ? '못 옮김: 이름이 같음' : '이름이 같은 학생이 있음'}${hide || t.names.length === t.ks.length ? '' : ', 2순위에도 안 맞음'}` : `${t.state === 'warn' ? (hide ? '되도록 피하기' : '2순위에 안 맞음') : '못 옮김'}${hide ? '' : `: ${t.state === 'no' ? '1순위 ' : ''}${t.ks.map(name).join(', ')}`}`;
               const Head = sel && t && t.state !== 'me' ? 'button' : 'div';
               return (
                 <div key={c} className={`${css.cls} ${tone}`}>
@@ -206,6 +220,7 @@ function Swap(p: { draft: ICaDraft; at: CaAt; a: string; b: { k?: string; c: num
   const bad = clashes(draft, next, 1, who);
   const soft = softChange(draft, at, next);
   const alike = newNames(draft, at, next);
+  const free = newSkips(draft, at, next);
   const stop = bad.length > 0 || alike.some(([x]) => canPart(draft, x));
   const was = report(draft, at);
   const now = report(draft, next);
@@ -247,13 +262,18 @@ function Swap(p: { draft: ICaDraft; at: CaAt; a: string; b: { k?: string; c: num
       </table>
       <p style={{ margin: 0, fontSize: 14 }}>
         {was.gap[side] !== undefined && `${SIDE_NAME[side]} 평균 차이: 지금 ${gapText(draft, was.gap[side])}, 바꾸면 ${gapText(draft, now.gap[side])}. `}
-        {!stop && '1순위는 그대로 지킵니다.'}
+        {!stop && !free.length && '1순위는 그대로 지킵니다.'}
       </p>
       {bad.length > 0 && (
         <p className={tt.badText} role="alert">
           바꿀 수 없습니다. 1순위로 분리해야 하는 {p.hide ? '학생이' : `${bad.map((x) => x.map(name).join(', ')).join(' / ')} 학생이`} 같은 반이 됩니다.
         </p>
       )}
+      {!stop && free.map(([x, y]) => (
+        <p key={`${x}${y}`} className={tt.warnText}>
+          1순위 예외로 고르신 {p.hide ? '두' : `${name(x)}, ${name(y)}`} 학생이 같은 반이 됩니다.
+        </p>
+      ))}
       {!bad.length &&
         alike.map(([x, y]) => (
           <p key={`${x}${y}`} className={canPart(draft, x) ? tt.badText : tt.warnText} role={canPart(draft, x) ? 'alert' : undefined}>

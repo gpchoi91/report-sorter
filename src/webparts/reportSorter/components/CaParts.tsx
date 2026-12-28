@@ -8,7 +8,7 @@ import { ICaDraft, ICaStudent, SIDES, SIDE_NAME, Side, byKey, shownName, sideOf 
 export type CaChange = (fn: (d: ICaDraft) => ICaDraft) => void;
 export type CaAsk = (message: string, okText?: string, opts?: { cancelText?: string; title?: string; danger?: boolean; safe?: boolean; onDismiss?: () => void }) => Promise<boolean>;
 
-export const SideTag = ({ s }: { s: Side }): React.ReactElement => <span className={`${css.tag} ${s === 'g' ? css.tagG : css.tagS}`}>{SIDE_NAME[s]}</span>;
+export const SideTag = ({ s }: { s: Side }): React.ReactElement => <span className={`${css.tag} ${s === 'g' ? css.tagG : s === 's' ? css.tagS : css.tagJ}`}>{SIDE_NAME[s]}</span>;
 export const point = (x: number | undefined, n = 1): string => (x === undefined ? '-' : x.toFixed(n));
 /** 등급이나 석차는 차이가 작아 두 자리까지, 점수는 한 자리까지 보인다 */
 export const fine = (d: ICaDraft): number => (d.low ? 2 : 1);

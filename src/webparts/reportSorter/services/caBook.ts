@@ -1,5 +1,5 @@
 import type * as ExcelJSType from 'exceljs';
-import { ICaDraft, ICaNumbered, SIDES, SIDE_NAME, byKey, classesOf, namesakes, numbered, report, scoreOf, sideOf } from './classAssign';
+import { ICaDraft, ICaNumbered, SIDES, SIDE_NAME, byKey, classesOf, jobAlone, namesakes, numbered, oneClass, pairKey, pairsOf, report, scoreOf, sideOf, skipped } from './classAssign';
 import { loadExcelJS } from './excelSplit';
 import { toArrayBuffer } from './graph';
 
@@ -64,6 +64,7 @@ export function apartRows(d: ICaDraft): ICaApartRow[] {
     const no = m[k].id || m[k].exam;
     return `${m[k].name}${no ? `(${no})` : ''}`;
   };
+  const free = skipped(d).map(([a, b]) => pairKey(a, b));
   const row = (kind: ICaApartRow['kind'], all: string[], why: (over: boolean) => string): ICaApartRow | undefined => {
     const ks = all.filter((k) => m[k] && at[k] !== undefined);
     if (ks.length < 2) return undefined;
@@ -82,7 +83,13 @@ export function apartRows(d: ICaDraft): ICaApartRow[] {
       who: ks.map((k) => `${who(k)} ${at[k]}반`).join(', '),
       ok: !bad.length,
       result: bad.length ? bad.map((c) => `같은 ${c}반: ${by[c].map(who).join(', ')}`).join(' / ') : '모두 다른 반',
-      why: bad.length ? why(over) : ''
+      why: !bad.length
+        ? ''
+        : kind === '1순위 반드시 분리' && bad.every((c) => pairsOf([by[c]]).every(([a, b]) => free.indexOf(pairKey(a, b)) >= 0))
+        ? '1순위를 모두 지킬 수 없어 담당자가 예외로 고른 학생입니다.'
+        : bad.every((c) => oneClass(d, m[by[c][0]].side!))
+        ? `${SIDE_NAME[m[by[bad[0]][0]].side!]}은 한 반이라 분리할 수 없습니다.`
+        : why(over)
     };
   };
   return d.groups[1]
@@ -114,7 +121,8 @@ function scoreRows(d: ICaDraft): Cell[][] {
     const [top, end] = v.length ? (d.low ? [Math.min(...v), Math.max(...v)] : [Math.max(...v), Math.min(...v)]) : [undefined, undefined];
     return out.concat(
       l.map((x): Cell[] => [SIDE_NAME[s], `${x.c}반`, x.n, cell(x.mean), cell(x.best), cell(x.worst)]),
-      [[SIDE_NAME[s], '전체', sideOf(d, s).length, cell(v.length ? v.reduce((a, b) => a + b, 0) / v.length : undefined), cell(top), cell(end)]],
+      // 한 반뿐인 직업반은 전체와 차이가 따로 없다
+      jobAlone(d, s) ? [] : [[SIDE_NAME[s], '전체', sideOf(d, s).length, cell(v.length ? v.reduce((a, b) => a + b, 0) / v.length : undefined), cell(top), cell(end)]],
       // 위에 적힌 평균끼리의 차이와 어긋나 보이지 않게, 적은 값으로 센다
       r.gap[s] === undefined ? [] : [[SIDE_NAME[s], '반 평균 차이', '', round2(Math.max(...means) - Math.min(...means)), '', '']]
     );
@@ -148,6 +156,7 @@ export async function buildCaBook(l: ICaDraft[], opts: ICaBookOpts = {}): Promis
     // 성적과 분리 목록을 지운 것은 넣을 것이 없다
     const kept = all.filter((x) => !x.d.wiped);
     const many = all.length > 1;
+    const sideHead = all.some((x) => sideOf(x.d, 'j').length > 0) ? '일반·과중·직업반' : '일반반·과중반';
     const grade = (d: ICaDraft): Cell[] => (many ? [`새 ${d.grade}학년`] : []);
     const title = (w: ExcelJSType.Worksheet, t: string, n: number): void => {
       w.mergeCells(1, 1, 1, n);
@@ -159,7 +168,7 @@ export async function buildCaBook(l: ICaDraft[], opts: ICaBookOpts = {}): Promis
     };
     const low = kept.filter((x) => x.d.low && hasScores(x.d));
     if (kept.some((x) => hasScores(x.d))) {
-      const head = (many ? ['학년'] : []).concat(['일반반·과중반', '새 반', '학생 수', '평균', '최고점', '최저점']);
+      const head = (many ? ['학년'] : []).concat([sideHead, '새 반', '학생 수', '평균', '최고점', '최저점']);
       const w = wb.addWorksheet('반별 성적', { views: [{ state: 'frozen', ySplit: 2 }], pageSetup: { paperSize: 9, fitToPage: true, fitToWidth: 1, fitToHeight: 0 } });
       w.addRow([]);
       w.addRow(head);
@@ -178,7 +187,7 @@ export async function buildCaBook(l: ICaDraft[], opts: ICaBookOpts = {}): Promis
       title(w, `담당자용: 반별 성적${low.length ? ` (${many ? `새 ${low.map((x) => x.d.grade).join('·')}학년은 ` : ''}낮을수록 잘한 점수)` : ''}`, head.length);
     }
     if (kept.length) {
-      const head = (many ? ['학년'] : []).concat(['구분', '일반반·과중반', '분리한 학생과 새 반', '결과', '못 지킨 까닭']);
+      const head = (many ? ['학년'] : []).concat(['구분', sideHead, '분리한 학생과 새 반', '결과', '못 지킨 까닭']);
       const w = wb.addWorksheet('분리한 학생', { views: [{ state: 'frozen', ySplit: 2 }], pageSetup: { paperSize: 9, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 } });
       w.addRow([]);
       w.addRow(head);

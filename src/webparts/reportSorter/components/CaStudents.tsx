@@ -5,6 +5,8 @@ import {
   ICaDraft,
   ICaRange,
   ICaStudent,
+  JOB_GRADE,
+  MAIN,
   MAX_CLS,
   RANKS,
   SIDES,
@@ -15,13 +17,12 @@ import {
   classesOf,
   dropStudents,
   dupes,
-
+  jobAlone,
   loose,
   looseClasses,
   oldClass,
   pairsOf,
   pickCol,
-  putStudents,
   scoreOf,
   setFrom,
   setRange,
@@ -32,10 +33,12 @@ import {
   namesakes,
   twins
 } from '../services/classAssign';
+import { putScores } from '../services/caJob';
 import { CA_ACCEPT, ICaRead, readCaFile } from '../services/caRead';
 import { IStudent } from '../services/classify';
 import { CertReadError } from '../services/volunteerCert';
 import { studentId } from '../services/newYear';
+import { CaJob } from './CaJob';
 import { CaAsk, CaChange, SideTag, score } from './CaParts';
 
 interface IProps {
@@ -45,6 +48,8 @@ interface IProps {
   /** 앱에 있는 지금 학생들 */
   students: IStudent[];
   toGrade: (g: 1 | 2 | 3) => void;
+  /** 앞서 저장한 새 3학년 배정의 직업반(새 반의 처음 값) */
+  jobFirst?: ICaRange;
 }
 const GRADES: { g: 1 | 2 | 3; text: string }[] = [
   { g: 1, text: '새 1학년 (신입생)' },
@@ -104,8 +109,8 @@ export function CaStudents(p: IProps): React.ReactElement {
       }
       let gone: string[] = [];
       if (r.rows.length) {
-        gone = brokenOff(now.current, putStudents(now.current, r.rows, r.cols, f.name, keep));
-        change((d) => putStudents(d, r.rows, r.cols, f.name, keep));
+        gone = brokenOff(now.current, putScores(now.current, r.rows, r.cols, f.name, keep));
+        change((d) => putScores(d, r.rows, r.cols, f.name, keep));
       }
       setRead({ r, gone });
       setTyped([]);
@@ -120,11 +125,12 @@ export function CaStudents(p: IProps): React.ReactElement {
   const dup = dupes(draft);
   const same = twins(draft);
   // 같은 반에 두기로 하신 학생만 있는 이름은 뺀다
-  const alike = namesakes(draft).filter((x) => x.apart.length > 0);
+  const alike = namesakes(draft).filter((x) => x.apart.length > 0 && !jobAlone(draft, x.side));
   const many = alike.filter((x) => !x.fits);
   const alikeText = (l: typeof alike): string => l.map((x) => `${x.name} ${x.ks.length}명(${SIDE_NAME[x.side]})`).join(', ');
   const free = loose(draft);
-  const blank = draft.list.filter((s) => scoreOf(draft, s) === undefined);
+  // 한 반뿐인 직업반은 성적을 보지 않는다
+  const blank = draft.list.filter((s) => scoreOf(draft, s) === undefined && !(s.side && jobAlone(draft, s.side)));
   const scored = draft.list.length > 0 && !!draft.col;
   return (
     <>
@@ -207,12 +213,24 @@ export function CaStudents(p: IProps): React.ReactElement {
       </div>
 
       {draft.list.length > 0 && (
+        <div className={css.two}>
+          {MAIN.map((s) => (
+            <SideCard key={s} side={s} {...p} />
+          ))}
+        </div>
+      )}
+      {draft.grade === JOB_GRADE && (
+        <CaJob
+          draft={draft}
+          change={change}
+          ask={p.ask}
+          first={p.jobFirst}
+          range={(value, set) => <Range value={value} label="직업반 새 반" onChange={set} />}
+          table={sideOf(draft, 'j').length > 0 && <Table {...p} l={sideOf(draft, 'j')} side="j" />}
+        />
+      )}
+      {draft.list.length > 0 && (
         <>
-          <div className={css.two}>
-            {SIDES.map((s) => (
-              <SideCard key={s} side={s} {...p} />
-            ))}
-          </div>
           {free.length > 0 && <Loose {...p} free={free} />}
           {dup.length > 0 && (
             <div className={`${tt.card} ${tt.warn}`} style={{ marginBottom: 14 }}>
@@ -276,7 +294,7 @@ export function CaStudents(p: IProps): React.ReactElement {
                 </div>
               </div>
               {!scored && <p className={tt.warnText}>점수가 없어 성적은 보지 않고 인원과 분리, 같은 반만 맞춥니다.</p>}
-              {scored && (blank.length > 0 || typed.some((x) => x.indexOf(`${draft.col}|`) === 0)) && <Blank key={`${round}|${draft.col}`} draft={draft} change={change} l={draft.list.filter((s) => scoreOf(draft, s) === undefined || typed.indexOf(`${draft.col}|${s.k}`) >= 0)} n={blank.length} done={(k) => setTyped((x) => x.concat(`${draft.col}|${k}`))} />}
+              {scored && (blank.length > 0 || typed.some((x) => x.indexOf(`${draft.col}|`) === 0)) && <Blank key={`${round}|${draft.col}`} draft={draft} change={change} l={draft.list.filter((s) => blank.indexOf(s) >= 0 || typed.indexOf(`${draft.col}|${s.k}`) >= 0)} n={blank.length} done={(k) => setTyped((x) => x.concat(`${draft.col}|${k}`))} />}
             </div>
             <div className={`${tt.card} ${css.slot}`}>
               <b>📚 선택 과목</b>
@@ -427,7 +445,7 @@ function Table(p: IProps & { l: ICaStudent[]; side?: Side; all?: boolean }): Rea
                 )}
                 <td>{s.id || s.exam || '없음'}</td>
                 <td>
-                  <b>{s.name}</b> {s.own && !!oldClass(s) && <span className={tt.muted}>따로 정함</span>}
+                  <b>{s.name}</b> {s.own && !!oldClass(s) && p.side !== 'j' && <span className={tt.muted}>따로 정함</span>}
                 </td>
                 {classes && <td>{oldClass(s) ? `${oldClass(s)}반` : ''}</td>}
                 <td>{score(scoreOf(draft, s)) || <span className={tt.warnText}>없음</span>}</td>
@@ -445,7 +463,7 @@ function Table(p: IProps & { l: ICaStudent[]; side?: Side; all?: boolean }): Rea
         <div className={tt.line} style={{ marginTop: 8 }}>
           {picked.length ? <span>{picked.length}명을</span> : <span className={tt.muted}>학생을 체크하면 다른 쪽으로 옮기거나 뺄 수 있습니다.</span>}
           {picked.length > 0 &&
-            SIDES.filter((s) => s !== p.side).map((s) => (
+            (draft.job ? SIDES : MAIN).filter((s) => s !== p.side).map((s) => (
               <button key={s} type="button" className={tt.btn} onClick={() => move(s)}>
                 {SIDE_NAME[s]}으로
               </button>

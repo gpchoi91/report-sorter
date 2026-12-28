@@ -4,8 +4,9 @@ import css from './ClassAssign.module.scss';
 import tt from './TtMake.module.scss';
 import { audit } from '../services/audit';
 import { CaStore, ICaFile, ICaSaved, SAVED_MAX, caWhere, emptyFile } from '../services/caStore';
-import { CaStuckError, solveAll, stuckNames } from '../services/caSolve';
-import { CaAt, ICaBad, ICaDraft, METHOD_NAME, Method, broken, draftSum, draftTitle, emptyDraft, gradeName, isEmpty, nextYear, stops, wipeDraft } from '../services/classAssign';
+import { CaStuckError, solveAll } from '../services/caSolve';
+import { ICaOffer, mustBreak, offers } from '../services/caLeast';
+import { CaAt, ICaBad, ICaDraft, JOB_GRADE, METHODS, METHOD_NAME, Method, Pair, broken, draftSum, draftTitle, emptyDraft, gradeName, isEmpty, nextYear, skipped, stops, tidySkip, wipeDraft } from '../services/classAssign';
 import { IAppConfig, IAppData } from '../services/config';
 import { Graph, friendlyError } from '../services/graph';
 import { josa } from '../services/roleGuard';
@@ -13,6 +14,7 @@ import { isStoreConflict } from '../services/store';
 import { CaAiFill } from './CaAiFill';
 import { CaCompare, CaStop } from './CaCompare';
 import { CaFixStep } from './CaFixStep';
+import { CaLeast, ILeast } from './CaLeast';
 import { CaPairs } from './CaPairs';
 import { CaSaved } from './CaSaved';
 import { CaStudents } from './CaStudents';
@@ -45,6 +47,10 @@ export default function ClassAssignView(props: { data: IAppData; graph: Graph; c
   const [saving, setSaving] = React.useState<'saved' | 'wait' | 'busy' | 'bad' | 'conflict'>('saved');
   const [running, setRunning] = React.useState<number | undefined>();
   const [bad, setBad] = React.useState<ICaBad[] | undefined>();
+  /** 1순위를 가장 적게 어기는 안을 찾는 중 */
+  const [hunting, setHunting] = React.useState(false);
+  /** 찾은 안들. 담당자가 고르기 전에는 여기에만 있고 초안에 넣지 않는다 */
+  const [offer, setOffer] = React.useState<(ILeast & { sum: string }) | undefined>();
   const [undo, setUndo] = React.useState<CaAt[]>([]);
   const [aiOpen, setAiOpen] = React.useState(false);
   const [wish, setWish] = React.useState('');
@@ -125,7 +131,7 @@ export default function ClassAssignView(props: { data: IAppData; graph: Graph; c
     timer.current = setTimeout(() => void saveRef.current(), SAVE_MS);
   }, []);
   const change = React.useCallback((fn: (d: ICaDraft) => ICaDraft): void => changeFile((f) => {
-    const d = fn(f.now);
+    const d = tidySkip(fn(f.now));
     return d === f.now ? f : { ...f, now: d };
   }), [changeFile]);
 
@@ -149,6 +155,7 @@ export default function ClassAssignView(props: { data: IAppData; graph: Graph; c
       setSaving('saved');
       setMsg(undefined);
       setBad(undefined);
+      setOffer(undefined);
       setShelf(undefined);
       setStep((s) => (s === 3 && !f.now.at ? 0 : s));
     } catch (e) {
@@ -200,6 +207,7 @@ export default function ClassAssignView(props: { data: IAppData; graph: Graph; c
   };
   const toShelf = (id: string): void => {
     leave();
+    setOffer(undefined);
     setShelf(id);
     toTop();
   };
@@ -209,6 +217,7 @@ export default function ClassAssignView(props: { data: IAppData; graph: Graph; c
     setShelf(undefined);
     setAiOpen(false);
     setBad(undefined);
+    setOffer(undefined);
     toTop();
   };
   const tell = (text: string, type: MessageBarType = MessageBarType.success): void => setMsg({ text, type });
@@ -225,13 +234,39 @@ export default function ClassAssignView(props: { data: IAppData; graph: Graph; c
 
   const stop = (): void => {
     turn.current++;
+    setHunting(false);
     setRunning(undefined);
   };
+  /** 고른 안(또는 예외 없이 나뉜 것)을 초안에 넣는다 */
+  const accept = (d: ICaDraft, o: ICaOffer): void => {
+    change((x) => {
+      if (draftSum(x) !== draftSum(d)) return x;
+      const next: ICaDraft = { ...x, skip: o.pairs };
+      if (!o.pairs.length) delete next.skip;
+      return { ...next, plans: { sum: draftSum(next), at: o.at }, at: o.at.auto, method: 'auto', edited: undefined };
+    });
+    setUndo([]);
+    audit('classAssign', o.pairs.length ? '1순위 예외를 두고 반 나눔' : '반 나눔', d.list.length);
+  };
+  /** 1순위를 가장 적게 어기는 안을 찾아 창에 보여 준다. never = 담당자가 안 된다고 한 쌍 */
+  const hunt = async (d: ICaDraft, never: Pair[], mind: () => boolean): Promise<void> => {
+    setHunting(true);
+    const r = await offers(d, never, Math.floor(Math.random() * 1e9), (x) => mind() && setRunning(x), () => !mind());
+    if (!r || !mind()) return;
+    const free = r.list.filter((o) => !o.pairs.length)[0];
+    if (free) {
+      setOffer(undefined);
+      accept(d, free);
+    } else if (r.list.length) setOffer({ draft: d, sum: draftSum(d), never, ...r });
+    else tell('1순위가 서로 많이 얽혀 있어 나눌 수 있는 안을 찾지 못했습니다. 꼭 분리하지 않아도 되는 쌍을 2순위로 옮기거나 반 수를 바꿔 주세요.', MessageBarType.warning);
+  };
   const run = async (): Promise<void> => {
-    if (running !== undefined) return;
-    const d = draft;
+    if (running !== undefined || !now.current) return;
+    const d = now.current.now;
     const why = stops(d);
-    if (why.length) {
+    // 1순위끼리 얽힌 것만 남았으면 가장 적게 어기는 안을 보여 준다. 나머지는 먼저 고쳐야 한다
+    const tight = why.length > 0 && why.every((x) => x.kind === 'clique');
+    if (why.length && !tight) {
       setBad(why);
       return;
     }
@@ -240,20 +275,52 @@ export default function ClassAssignView(props: { data: IAppData; graph: Graph; c
     const mind = (): boolean => live.current && mine === turn.current;
     setMsg(undefined);
     setBad(undefined);
+    setOffer(undefined);
+    setHunting(tight);
     setRunning(0);
     try {
-      const r = await solveAll(d, Math.floor(Math.random() * 1e9), (x) => mind() && setRunning(x), () => !mind());
-      if (!r || !mind()) return;
-      change((x) => ({ ...x, plans: { sum: draftSum(d), at: r.at }, at: r.at.auto, method: 'auto', edited: undefined }));
-      setUndo([]);
-      audit('classAssign', '반 나눔', d.list.length);
-    } catch (e) {
-      if (!mind()) return;
-      if (e instanceof CaStuckError) tell(`${e.message} 1순위가 서로 얽혀 있습니다. 꼭 분리하지 않아도 되는 쌍을 2순위로 옮기거나 반 수를 바꿔 주세요. 걸린 학생: ${stuckNames(d, e)}`, MessageBarType.warning);
-      else tell('나누지 못했습니다. 다시 한 번 눌러 주세요.', MessageBarType.error);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      if (tight || mustBreak(d)) {
+        await hunt(d, [], mind);
+        return;
+      }
+      try {
+        const r = await solveAll(d, Math.floor(Math.random() * 1e9), (x) => mind() && setRunning(x), () => !mind());
+        // 앞서 고른 예외 가운데 이제 모두 다른 반이 된 쌍은 다시 반드시 분리로 돌린다
+        if (r && mind()) accept(d, { pairs: skipped(d).filter(([a, b]) => METHODS.some((m) => r.at[m][a] === r.at[m][b])), at: r.at });
+      } catch (e) {
+        if (!(e instanceof CaStuckError)) throw e;
+        if (mind()) await hunt(d, [], mind);
+      }
+    } catch {
+      if (mind()) tell('나누지 못했습니다. 다시 한 번 눌러 주세요.', MessageBarType.error);
     } finally {
-      if (mind()) setRunning(undefined);
+      if (mind()) {
+        setRunning(undefined);
+        setHunting(false);
+      }
     }
+  };
+  /** 안 되는 쌍을 더하거나 지우고 다시 찾는다(창은 그대로 둔다) */
+  const again = async (never: Pair[]): Promise<void> => {
+    if (!offer || running !== undefined) return;
+    const mine = ++turn.current;
+    const mind = (): boolean => live.current && mine === turn.current;
+    setRunning(0);
+    try {
+      await hunt(offer.draft, never, mind);
+    } catch {
+      if (mind()) tell('안을 다시 찾지 못했습니다. 다시 한 번 눌러 주세요.', MessageBarType.error);
+    } finally {
+      if (mind()) {
+        setRunning(undefined);
+        setHunting(false);
+      }
+    }
+  };
+  const closeOffer = (): void => {
+    stop();
+    setOffer(undefined);
   };
   const choose = async (m: Method): Promise<void> => {
     if (!draft.plans || draft.method === m) return;
@@ -548,7 +615,7 @@ export default function ClassAssignView(props: { data: IAppData; graph: Graph; c
         <>
           {step === 0 && (
             <>
-              <CaStudents key={`${epoch}|${draft.grade}`} draft={draft} change={change} ask={ask} students={props.data.students || []} toGrade={(g) => void start(g)} />
+              <CaStudents key={`${epoch}|${draft.grade}`} draft={draft} change={change} ask={ask} students={props.data.students || []} toGrade={(g) => void start(g)} jobFirst={file.saved.map((s) => (s.draft.grade === JOB_GRADE ? s.draft.range.j : undefined)).filter((r) => !!r)[0]} />
               <div className={tt.foot}>
                 <span className={tt.push}>{next(1, !draft.list.length)}</span>
               </div>
@@ -578,7 +645,7 @@ export default function ClassAssignView(props: { data: IAppData; graph: Graph; c
             (!draft.list.length ? (
               <Empty text="학생을 먼저 넣어 주세요." go={() => go(0)} to={STEPS[0]} />
             ) : (
-              <CaCompare {...all} draft={draft} running={running} run={() => void run()} stop={stop} stale={stale} choose={(m) => void choose(m)} toTop={toTop} next={next(3, !draft.at)} />
+              <CaCompare {...all} draft={draft} running={running} hunting={hunting} run={() => void run()} stop={stop} stale={stale} choose={(m) => void choose(m)} toTop={toTop} next={next(3, !draft.at)} />
             ))}
           {step === 3 &&
             (!draft.at ? (
@@ -607,6 +674,25 @@ export default function ClassAssignView(props: { data: IAppData; graph: Graph; c
             ))}
         </>
       )}
+      {offer && (
+        <CaLeast
+          {...offer}
+          busy={running !== undefined}
+          again={(l) => void again(l)}
+          choose={(o) => {
+            const d = offer.draft;
+            setOffer(undefined);
+            if (!now.current || draftSum(now.current.now) !== offer.sum) {
+              tell('그 사이 넣은 내용이 바뀌었습니다. 다시 나눠 주세요.', MessageBarType.warning);
+              return;
+            }
+            accept(d, o);
+            tell(`고르신 1순위 ${o.pairs.length}쌍만 예외로 두고 나눴습니다. 나머지 1순위는 모두 지켰습니다.`);
+          }}
+          edit={() => (closeOffer(), go(1))}
+          close={closeOffer}
+        />
+      )}
       {bad && (
         <CaStop
           draft={draft}
@@ -614,8 +700,10 @@ export default function ClassAssignView(props: { data: IAppData; graph: Graph; c
           change={(fn) => {
             change(fn);
             // 고친 뒤 남은 것만 다시 보인다
-            const left = now.current ? stops(now.current.now) : [];
-            setBad(left.length ? left : undefined);
+            const rest = now.current ? stops(now.current.now) : [];
+            setBad(rest.length ? rest : undefined);
+            // 1순위끼리 얽힌 것만 남았으면 이어서 가장 적게 어기는 안을 찾는다
+            if (rest.length && rest.every((x) => x.kind === 'clique')) void run();
           }}
           close={() => setBad(undefined)}
           toStep={go}

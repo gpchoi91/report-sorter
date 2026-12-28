@@ -1,4 +1,4 @@
-import { CaAt, ICaDraft, Pair, SIDE_NAME, bestPartner, broken, byKey, canPart, clashes, classesOf, moveTargets, namePairs, newNames, rangeText, shownName, sidePairs, pairKey, swapped } from './classAssign';
+import { CaAt, ICaDraft, Pair, SIDE_NAME, bestPartner, broken, byKey, canPart, clashes, classesOf, moveTargets, namePairs, newNames, newSkips, rangeText, shownName, sidePairs, pairKey, swapped, uniq } from './classAssign';
 import { ICaFixAsk } from './caAi';
 
 /**
@@ -88,7 +88,7 @@ export function planFix(d: ICaDraft, start: CaAt, asks: ICaFixAsk[], pick: { [n:
     if (ks.some((k) => m[k].side !== side)) {
       // 떼기는 이미 떨어져 있는 쌍을 건너뛰고 같은 쪽끼리만 본다
       if (q.kind !== '떼기') {
-        fails.push(`${names(ks)} 학생은 일반반과 과중반으로 나뉘어 있어 할 수 없습니다.`);
+        fails.push(`${names(ks)} 학생은 ${uniq(ks.map((k) => SIDE_NAME[m[k].side!])).join('과 ')}으로 나뉘어 있어 할 수 없습니다.`);
         return;
       }
     }
@@ -130,7 +130,9 @@ export function planFix(d: ICaDraft, start: CaAt, asks: ICaFixAsk[], pick: { [n:
   });
   // 마지막 확인: 하나라도 어긋나면 아무것도 바꾸지 않는다
   if (broken(d, at).length) return { at: start, steps: [], fails: ['1순위를 지키며 바꿀 수 없어 그대로 두었습니다.'] };
-  const notes = newNames(d, start, at).map(([a, b]) => `이름이 같은 ${names([a, b])} 학생이 같은 ${at[a]}반이 됩니다.`);
+  const notes = newSkips(d, start, at)
+    .map(([a, b]) => `${hide ? '1순위 예외로 고르신 두' : `1순위 예외로 고르신 ${names([a, b])}`} 학생이 같은 ${at[a]}반이 됩니다.`)
+    .concat(newNames(d, start, at).map(([a, b]) => `이름이 같은 ${names([a, b])} 학생이 같은 ${at[a]}반이 됩니다.`));
   return { at, steps, fails, ...(notes.length ? { notes } : {}) };
 }
 /** 이 바꿈으로 새로 생기는 2순위·3순위 못 지킴의 수 변화(음수면 나아짐) */
