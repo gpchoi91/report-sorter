@@ -136,6 +136,7 @@ describe('지도 당번 화면(동작)', () => {
     });
     root = undefined;
     document.body.innerHTML = '';
+    jest.useRealTimers();
   });
   const render = async (el: React.ReactElement): Promise<void> => {
     const r = createRoot(host);
@@ -608,6 +609,8 @@ describe('지도 당번 화면(동작)', () => {
   }, 30000);
 
   it('R2C-3 당번 정하기: 표와 같은 칸은 적어 둔 칸으로 남지 않아, 그사이 다른 분이 바꾼 당번을 옛 이름으로 되돌리지 않는다', async () => {
+    // 표는 이번 달로 열린다. 시험이 도는 달에 따라 표가 달라지지 않게 오늘을 정해 둔다(makeCtx의 today와 같은 날)
+    jest.useFakeTimers({ now: new Date('2026-12-14T03:00:00.000Z'), doNotFake: ['nextTick', 'setImmediate', 'clearImmediate', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'queueMicrotask', 'requestAnimationFrame', 'cancelAnimationFrame', 'requestIdleCallback', 'cancelIdleCallback', 'hrtime', 'performance'] });
     // 저장을 시작할 때 적혀 있던 칸은 바뀌지 않았어도 뺀다
     expect(draftAfterSave({ d1: { a: '가나', b: '다라', c: '바사' } }, { d1: { a: '가나', b: '다라 ', c: '마바' } })).toEqual({ d1: { c: '바사' } });
     const days = [day('2026-12-21', { '지도 1': '가나', '지도 2': '다라' })];

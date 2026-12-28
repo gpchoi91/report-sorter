@@ -107,6 +107,8 @@ const field = (label: string): HTMLInputElement => {
 const log = (): IAttend[] => readAttendRows(((detail.others || []).filter((x) => x.name === '출결')[0] || { rows: [] }).rows).list;
 
 beforeEach(async () => {
+  // '마지막 날' 칸은 오늘로 채워진다. 시험이 도는 날에 따라 날수가 달라지지 않게 오늘을 정해 둔다
+  jest.useFakeTimers({ now: new Date('2026-12-27T03:00:00.000Z'), doNotFake: ['nextTick', 'setImmediate', 'clearImmediate', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'queueMicrotask', 'requestAnimationFrame', 'cancelAnimationFrame', 'requestIdleCallback', 'cancelIdleCallback', 'hrtime', 'performance'] });
   chats = [];
   files = [];
   over = {};
@@ -136,6 +138,7 @@ afterEach(() => {
   act(() => root.unmount());
   document.body.innerHTML = '';
   jest.restoreAllMocks();
+  jest.useRealTimers();
 });
 
 it('질병 조퇴: 서류를 받고, 기록을 남기고, 5교시부터의 선생님께만 사유 없이 알린다', async () => {
