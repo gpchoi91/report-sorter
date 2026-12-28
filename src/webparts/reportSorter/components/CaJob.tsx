@@ -14,7 +14,7 @@ const WHY: { [k in JobOddKind]: string } = {
   cls: '이름은 같은데 반이 다릅니다.',
   many: '이름이 같은 학생이 여럿이라 누구인지 알 수 없습니다.',
   twice: '같은 이름이 명단에 두 번 있는데 성적 엑셀에는 한 명뿐입니다.',
-  out: '직업반에서 빼셨습니다.'
+  out: '지금 직업반에 없습니다.'
 };
 /** 명단에 점수 칸이 없는 것은 당연하므로 점수 얘기는 알리지 않는다 */
 const useful = (r: ICaRead): string[] => r.notes.filter((x) => !/점수/.test(x));
@@ -65,8 +65,10 @@ export function CaJob(p: { draft: ICaDraft; change: CaChange; ask: CaAsk; /** �
     }
   };
   const clear = async (): Promise<void> => {
-    const gone = draft.list.length - dropJob(draft).list.length;
-    if (!(await p.ask(`직업반을 없앨까요?\n직업반 학생은 원래 있던 쪽으로 돌아갑니다.${gone ? ` 성적 엑셀에 없이 명단을 보고 넣은 ${gone}명은 빠집니다.` : ''}`, '없애기'))) return;
+    const next = dropJob(draft);
+    const gone = draft.list.length - next.list.length;
+    const pairs = brokenOff(draft, next).length > 0;
+    if (!(await p.ask(`직업반을 없앨까요?\n직업반 학생은 원래 있던 쪽으로 돌아갑니다.${gone ? ` 성적 엑셀에 없이 명단을 보고 넣은 ${gone}명은 ${pairs ? '분리나 같은 반 묶음에서도 ' : ''}빠집니다.` : ''}`, '없애기'))) return;
     change(dropJob);
     setRead(undefined);
   };
@@ -184,7 +186,7 @@ function Odds({ odds, change, n }: { odds: IJobOdd[]; change: CaChange; n: numbe
             <span className={tt.line}>
               {x.who.slice(0, 6).map((s) => (
                 <button key={s.k} type="button" className={tt.btn} onClick={() => change((d) => pickJob(d, x.i, s))}>
-                  {x.kind === 'out' ? '다시 직업반에 넣기' : `성적 엑셀의 ${s.id || (oldClass(s) ? `${oldClass(s)}반` : '')} ${s.name} 학생입니다`}
+                  {x.kind === 'out' ? '다시 직업반에 넣기' : `${s.added ? '앞서 넣은' : '성적 엑셀의'} ${s.id || (oldClass(s) ? `${oldClass(s)}반` : '')} ${s.name} 학생입니다`}
                 </button>
               ))}
               {x.kind !== 'out' && x.kind !== 'name' && (

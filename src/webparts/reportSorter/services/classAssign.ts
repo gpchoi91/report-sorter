@@ -39,8 +39,10 @@ export interface ICaStudent {
   side?: Side;
   /** 담당자가 이 학생만 따로 정함(반 범위를 바꿔도 그대로) */
   own?: boolean;
-  /** 직업반 명단으로 옮기기 전에 담당자가 따로 정해 둔 쪽 */
+  /** 직업반으로 옮기기 전에 담당자가 따로 정해 둔 쪽 */
   was?: Side;
+  /** 직업반 명단을 보고 직업반으로 보낸 학생(손으로 보낸 학생이 아님) */
+  listed?: boolean;
   /** 성적 엑셀에 없는데 직업반 명단을 보고 더한 학생 */
   added?: boolean;
   /** 점수 칸 이름 → 점수 */
@@ -453,6 +455,14 @@ export function setSide(d: ICaDraft, ks: string[], side: Side | undefined): ICaD
   const list = d.list.map((s) => {
     if (ks.indexOf(s.k) < 0) return s;
     const next: ICaStudent = { ...s };
+    // 직업반으로 보내면 따로 정해 두었던 쪽을 적어 두고, 직업반에서 나오면 지운다
+    if (side === 'j') {
+      if (s.side !== 'j') delete next.was;
+      if (s.own && s.side && s.side !== 'j') next.was = s.side;
+    } else {
+      delete next.was;
+      delete next.listed;
+    }
     if (side) return { ...next, side, own: true };
     delete next.own;
     return next;
@@ -482,7 +492,7 @@ export function putStudents(d: ICaDraft, rows: ICaIn[], cols: string[], file?: s
     const hit = x && !used[x.k] ? x : undefined;
     const k = hit ? hit.k : key(n++);
     used[k] = true;
-    return { ...(hit && hit.own ? { own: true, side: hit.side } : {}), ...(hit && hit.was ? { was: hit.was } : {}), k, name: r.name, sc: { ...(keep && hit ? hit.sc : {}), ...r.sc }, ...inOf(r, keep ? hit : undefined) };
+    return { ...(hit && hit.own ? { own: true, side: hit.side } : {}), ...(hit && hit.was ? { was: hit.was } : {}), ...(hit && hit.listed ? { listed: true } : {}), k, name: r.name, sc: { ...(keep && hit ? hit.sc : {}), ...r.sc }, ...inOf(r, keep ? hit : undefined) };
   });
   const files = file ? (keep ? d.files.filter((f) => f !== file).concat(file) : [file]) : keep ? d.files : [];
   if (!keep) {
@@ -963,7 +973,7 @@ export function readDraft(x: unknown): ICaDraft | undefined {
     seen[text(o.k)] = true;
     const sc: { [c: string]: number } = {};
     if (isObj(o.sc)) Object.keys(o.sc).forEach((c) => typeof (o.sc as Record<string, unknown>)[c] === 'number' && isFinite((o.sc as Record<string, number>)[c]) && (sc[c] = (o.sc as Record<string, number>)[c]));
-    d.list.push({ k: text(o.k), name: text(o.name), sc, ...(o.side === 'g' || o.side === 's' || (o.side === 'j' && d.grade === JOB_GRADE) ? { side: o.side as Side } : {}), ...(o.own === true ? { own: true } : {}), ...(d.grade === JOB_GRADE && (o.was === 'g' || o.was === 's') ? { was: o.was as Side } : {}), ...(d.grade === JOB_GRADE && o.added === true ? { added: true } : {}), ...(intIn(o.cls, 1, MAX_CLS) ? { cls: o.cls } : {}), ...(text(o.id) ? { id: text(o.id) } : {}), ...(text(o.exam) ? { exam: text(o.exam) } : {}) });
+    d.list.push({ k: text(o.k), name: text(o.name), sc, ...(o.side === 'g' || o.side === 's' || (o.side === 'j' && d.grade === JOB_GRADE) ? { side: o.side as Side } : {}), ...(o.own === true ? { own: true } : {}), ...(d.grade === JOB_GRADE && (o.was === 'g' || o.was === 's') ? { was: o.was as Side } : {}), ...(d.grade === JOB_GRADE && o.added === true ? { added: true } : {}), ...(d.grade === JOB_GRADE && o.listed === true ? { listed: true } : {}), ...(intIn(o.cls, 1, MAX_CLS) ? { cls: o.cls } : {}), ...(text(o.id) ? { id: text(o.id) } : {}), ...(text(o.exam) ? { exam: text(o.exam) } : {}) });
   }
   (['from', 'range'] as const).forEach((f) => {
     const o = isObj(x[f]) ? (x[f] as Record<string, unknown>) : {};

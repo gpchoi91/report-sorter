@@ -20,7 +20,7 @@ export function brokenOff(a: ICaDraft, b: ICaDraft): string[] {
   const has = byKey(b);
   const care = a.care.filter((k) => m[k] && !has[k]).map((k) => `따로 챙길 학생 ${shownName(a, m[k])}`);
   // 직업반 명단으로 간 학생은 따로 정한 것이 아니고, 명단에서 다시 묻는다
-  const listed = (s: ICaStudent): boolean => s.side === 'j' && !!a.job && a.job.rows.some((r) => r.name === s.name);
+  const listed = (s: ICaStudent): boolean => s.side === 'j' && !!a.job && a.job.rows.some((r) => r.name.replace(/\s/g, '') === s.name.replace(/\s/g, ''));
   const own = a.list.filter((s) => s.own && !has[s.k] && !listed(s)).map((s) => `${s.side ? SIDE_NAME[s.side] : '한쪽'}으로 따로 정한 학생 ${shownName(a, s)}`);
   return RANKS.reduce((l: string[], r) => l.concat(pairsOf(a.groups[r]).filter(([x, y]) => (!has[x] || !has[y]) && m[x] && m[y]).map(([x, y]) => `${r}순위 ${shownName(a, m[x])}, ${shownName(a, m[y])}`)), []).concat(care, own);
 }

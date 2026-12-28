@@ -150,6 +150,29 @@ describe('새 3학년 직업반', () => {
     expect(again.groups[1]).toEqual(e.groups[1]);
     expect(jobOdds(again)).toEqual([]);
   });
+  it('명단을 바꾸면 앞 명단에만 있던 학생이 남지 않고, 손으로 옮긴 학생은 원래 쪽으로 돌아간다', () => {
+    const l = [{ id: '20101', name: '문하늘', sc: { 평균: 1 } }, { id: '20102', name: '문바다', sc: { 평균: 2 } }];
+    const d0 = setFrom(putScores(emptyDraft(2027, 3), l, ['평균'], 'a'), 'g', { from: 1, to: 8 });
+    const names = (d: ICaDraft): string[] => sideOf(d, 'j').map((s) => s.name);
+    const one = addJob(putJob(d0, [{ name: '없는이', cls: 3, sc: {} }], 'x'), 0);
+    expect(names(one)).toEqual(['없는이']);
+    // 반이 다르면 다른 학생이다
+    const five = putJob(one, [{ name: '없는이', cls: 5, sc: {} }], 'y');
+    expect(names(five)).toEqual([]);
+    expect(jobOdds(five).map((x) => [x.kind, x.who.length])).toEqual([['none', 0]]);
+    expect(names(putJob(one, [{ id: '20102', name: '문바다', sc: {} }], 'y'))).toEqual(['문바다']);
+    expect(names(putJob(one, [{ name: '없는이', cls: 3, sc: {} }], 'y'))).toEqual(['없는이']);
+    // 두 명을 더했다가 한 명만 남은 명단, 성적 엑셀에 있는 학생이 먼저
+    const two = addJob(putJob(d0, [{ name: '문하늘', sc: {} }, { name: '문하늘', sc: {} }], 'x'), 1);
+    expect(sideOf(two, 'j').length).toBe(2);
+    expect(sideOf(putJob(two, [{ name: '문하늘', sc: {} }], 'y'), 'j').map((s) => s.id)).toEqual(['20101']);
+    // 손으로 과중반, 그다음 직업반으로 보낸 학생
+    const k = d0.list[0].k;
+    const hand = setSide(setSide(d0, [k], 's'), [k], 'j');
+    expect(dropJob(hand).list[0]).toEqual(setSide(d0, [k], 's').list[0]);
+    const twice = setSide(setSide(putJob(setSide(d0, [k], 's'), [{ id: '20101', name: '문하늘', sc: {} }], 'x'), [k], 'g'), [k], 'j');
+    expect(dropJob(twice).list[0].side).toBe('g');
+  });
   it('직업반에서 학생을 빼면 명단에서도 빠진다', () => {
     const d = putJob(base(), some, 'x');
     const next = dropBoth(d, [sideOf(d, 'j')[0].k]);

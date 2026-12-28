@@ -135,13 +135,14 @@ export function leastSkips(d: ICaDraft, never: Pair[] = [], max = PLAN_MAX): ICa
     if (x.k === 1) return [x.pairs];
     const r = leastOf(x.ks, x.pairs, x.k, cost);
     sure = sure && r.sure;
-    if (r.cost >= NEVER / 2) blocked = true;
+    // 끝까지 따져 본 것이 아니면 방법이 없다고 하지 않는다
+    if (r.sure && r.cost >= NEVER / 2) blocked = true;
     return r.sets;
   });
   const plans: Pair[][] = [];
   const most = Math.max(1, ...got.map((l) => l.length));
   for (let i = 0; i < most && plans.length < max; i++) plans.push(got.reduce((l: Pair[], x) => l.concat(x[i % x.length] || []), []));
-  return { plans, sure, blocked };
+  return { plans: blocked ? plans : plans.filter((l) => !l.some(([a, b]) => no[pairKey(a, b)])), sure, blocked };
 }
 
 export interface ICaOffer {

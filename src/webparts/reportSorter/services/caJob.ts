@@ -1,4 +1,4 @@
-import { ICaDraft, ICaIn, ICaJobRow, ICaRange, ICaStudent, JOB_FIRST, Side, dropStudents, nextKey, oldClass, putStudents, setRange, setSide, tidyCols } from './classAssign';
+import { ICaDraft, ICaIn, ICaJobRow, ICaRange, ICaStudent, JOB_FIRST, dropStudents, nextKey, oldClass, putStudents, setRange, setSide, tidyCols } from './classAssign';
 
 /**
  * 새 3학년 직업반(사용자 2026-12-28): 학번과 이름만 든 명단 엑셀을 따로 올리면, 성적 엑셀의 학생과 맞춰 직업반으로 보낸다.
@@ -7,7 +7,7 @@ import { ICaDraft, ICaIn, ICaJobRow, ICaRange, ICaStudent, JOB_FIRST, Side, drop
 const bare = (n: string): string => n.normalize('NFC').replace(/\s/g, '');
 const same = (a: { name: string }, b: { name: string }): boolean => bare(a.name) === bare(b.name);
 
-/** none = 성적 엑셀에 없음, name = 학번은 같은데 이름이 다름, id = 이름은 같은데 학번이 다름, cls = 이름은 같은데 반이 다름, many = 같은 이름이 여럿이라 누구인지 모름, twice = 다른 줄이 이미 그 학생임, out = 담당자가 직업반에서 뺌 */
+/** none = 성적 엑셀에 없음, name = 학번은 같은데 이름이 다름, id = 이름은 같은데 학번이 다름, cls = 이름은 같은데 반이 다름, many = 같은 이름이 여럿이라 누구인지 모름, twice = 다른 줄이 이미 그 학생임, out = 그 학생이 지금 직업반에 없음(담당자가 뺐거나 이제 한 명으로 정해짐) */
 export type JobOddKind = 'none' | 'name' | 'id' | 'cls' | 'many' | 'twice' | 'out';
 export interface IJobOdd {
   /** 명단의 몇 번째 줄 */
@@ -58,25 +58,14 @@ export function jobOdds(d: ICaDraft): IJobOdd[] {
   const { rows } = d.job;
   return findAll(d).reduce((l: IJobOdd[], { hit, kind, who }, i) => (hit && hit.side === 'j' ? l : l.concat({ i, row: rows[i], kind, who })), []);
 }
-/** 학생들을 직업반으로. 담당자가 따로 정한 쪽은 적어 두었다가 직업반을 없앨 때 되돌린다 */
+/** 명단을 보고 직업반으로 보낸다 */
 function into(d: ICaDraft, ks: string[]): ICaDraft {
   if (!ks.length) return d;
-  const was: { [k: string]: Side } = Object.create(null);
-  d.list.forEach((s) => s.own && s.side && s.side !== 'j' && (was[s.k] = s.side));
   const next = setSide(d, ks, 'j');
-  return {
-    ...next,
-    list: next.list.map((s) => {
-      if (ks.indexOf(s.k) < 0) return s;
-      const x: ICaStudent = { ...s, was: was[s.k] };
-      if (!x.was) delete x.was;
-      return x;
-    })
-  };
+  return { ...next, list: next.list.map((s) => (ks.indexOf(s.k) >= 0 ? { ...s, listed: true } : s)) };
 }
 /** 직업반 학생들을 되돌린다: 명단에만 있던 학생은 빼고, 따로 정했던 학생은 그쪽으로, 나머지는 반 번호대로 */
-function back(d: ICaDraft, ks: string[]): ICaDraft {
-  const l = d.list.filter((s) => s.side === 'j' && ks.indexOf(s.k) >= 0);
+function back(d: ICaDraft, l: ICaStudent[]): ICaDraft {
   const ghost = l.filter((s) => s.added && !Object.keys(s.sc).length);
   let next = dropStudents(d, ghost.map((s) => s.k));
   const rest = l.filter((s) => ghost.indexOf(s) < 0);
@@ -84,15 +73,7 @@ function back(d: ICaDraft, ks: string[]): ICaDraft {
     const some = rest.filter((s) => s.was === side).map((s) => s.k);
     if (some.length) next = setSide(next, some, side);
   });
-  return {
-    ...next,
-    list: next.list.map((s) => {
-      if (!s.was || s.side === 'j') return s;
-      const x = { ...s };
-      delete x.was;
-      return x;
-    })
-  };
+  return next;
 }
 /** 명단에 맞는 학생을 직업반으로. fresh면 담당자가 따로 정한 학생은 건드리지 않는다(성적 엑셀을 다시 넣었을 때) */
 const send = (d: ICaDraft, fresh: boolean): ICaDraft =>
@@ -113,18 +94,26 @@ export function putJob(d: ICaDraft, rows: ICaIn[], file: string, first?: ICaRang
       const k = `${r.id}|${bare(r.name)}`;
       return !r.id || (!seen[k] && (seen[k] = true));
     });
-  // 새 명단에도 그대로 있는, 명단에만 있던 학생은 1순위 같은 것이 사라지지 않게 그대로 둔다
-  const stay = (s: ICaStudent): boolean => !!s.added && l.some((r) => same(r, s) && r.id === s.id);
-  const old = findAll(d)
-    .map((x) => x.hit)
-    .filter((s): s is ICaStudent => !!s && !stay(s))
-    .map((s) => s.k);
-  const next = { ...back(d, old), job: { file, rows: l } };
+  // 성적 엑셀에 없어 명단만 보고 넣었던 학생이 새 명단에도 있으면 1순위 같은 것이 사라지지 않게 그대로 둔다.
+  // 이름이 같은 진짜 학생이 있으면 그 학생이 먼저다
+  const placed = d.list.filter((s) => s.side === 'j' && s.listed);
+  const kept: { [k: string]: boolean } = Object.create(null);
+  placed
+    .filter((s) => s.added && !Object.keys(s.sc).length)
+    .forEach((s) => {
+      const alike = l.filter((r) => same(r, s) && r.id === s.id && r.cls === s.cls);
+      const real = d.list.filter((x) => !x.added && same(x, s) && (s.id ? x.id === s.id : !s.cls || !oldClass(x) || oldClass(x) === s.cls)).length;
+      const free = alike.slice(real).filter((r) => !r.k)[0];
+      if (!free) return;
+      free.k = s.k;
+      kept[s.k] = true;
+    });
+  const next = { ...back(d, placed.filter((s) => !kept[s.k])), job: { file, rows: l } };
   return send(setRange(next, 'j', d.range.j || first || { from: JOB_FIRST, to: JOB_FIRST }), false);
 }
 /** 직업반을 없앤다 */
 export function dropJob(d: ICaDraft): ICaDraft {
-  const next = setRange(back(d, d.list.filter((s) => s.side === 'j').map((s) => s.k)), 'j', undefined);
+  const next = setRange(back(d, d.list.filter((s) => s.side === 'j')), 'j', undefined);
   delete next.job;
   return next;
 }
