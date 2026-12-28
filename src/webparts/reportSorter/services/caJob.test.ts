@@ -173,6 +173,18 @@ describe('새 3학년 직업반', () => {
     const twice = setSide(setSide(putJob(setSide(d0, [k], 's'), [{ id: '20101', name: '문하늘', sc: {} }], 'x'), [k], 'g'), [k], 'j');
     expect(dropJob(twice).list[0].side).toBe('g');
   });
+  it('이름만으로 맞춘 학생은, 성적 엑셀을 더해 같은 이름이 생기면 되돌리고 다시 고르게 한다', () => {
+    const one = putScores(emptyDraft(2027, 3), [{ id: '20106', name: '윤아라', sc: { 평균: 70 } }, { id: '20107', name: '가온별', sc: { 평균: 60 } }], ['평균'], 'a.xlsx');
+    const d = putJob(setFrom(one, 'g', { from: 1, to: 8 }), [{ name: '윤아라', sc: {} }, { name: '가온별', sc: {} }], '직업반.xlsx');
+    expect(sideOf(d, 'j').length).toBe(2);
+    const two = putScores(d, [{ id: '20904', name: '윤아라', sc: { 평균: 80 } }], ['평균'], 'b.xlsx', true);
+    expect(sideOf(two, 'j').map((s) => s.name)).toEqual(['가온별']);
+    expect(jobOdds(two).map((x) => [x.kind, x.who.length])).toEqual([['many', 2]]);
+    const right = two.list.filter((s) => s.id === '20904')[0];
+    const done = pickJob(two, jobOdds(two)[0].i, right);
+    expect(sideOf(done, 'j').map((s) => s.id).sort()).toEqual(['20107', '20904']);
+    expect(jobOdds(done)).toEqual([]);
+  });
   it('직업반에서 학생을 빼면 명단에서도 빠진다', () => {
     const d = putJob(base(), some, 'x');
     const next = dropBoth(d, [sideOf(d, 'j')[0].k]);

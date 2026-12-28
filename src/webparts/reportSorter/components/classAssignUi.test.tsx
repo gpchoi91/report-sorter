@@ -327,7 +327,7 @@ describe('자동으로 나누기, 고치기, 저장, 엑셀', () => {
     expect(page()).toContain('○○○을 3반으로 옮겨 줘');
     expect(send().disabled).toBe(true);
     await write(`${s.name}은 1반 안될거 같아 다른 반으로`);
-    expect(page()).not.toContain('줄 그은 말');
+    expect(page()).not.toContain('줄 그은 말은 AI에');
     expect(send().disabled).toBe(false);
     await write(`${s.name}은 홍길동이랑 다른 반으로`);
     expect(page()).toContain('줄 그은 말은 AI에 보내지 않습니다.');
@@ -335,7 +335,7 @@ describe('자동으로 나누기, 고치기, 저장, 엑셀', () => {
     expect(odd.getAttribute('aria-pressed')).toBe('true');
     await press('홍길동이랑');
     expect(buttons('홍길동이랑')[0].getAttribute('aria-pressed')).toBe('false');
-    expect(page()).not.toContain('줄 그은 말');
+    expect(page()).not.toContain('줄 그은 말은 AI에');
   });
   it('1순위를 지킬 수 없으면 나누지 않고 누구 때문인지와 고치는 길을 보여 준다', async () => {
     const d = demoDraft();

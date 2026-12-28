@@ -9,6 +9,7 @@ import { ICaOffer, mustBreak, offers } from '../services/caLeast';
 import { CaAt, ICaBad, ICaDraft, JOB_GRADE, METHODS, METHOD_NAME, Method, Pair, broken, draftSum, draftTitle, emptyDraft, gradeName, isEmpty, nextYear, skipped, stops, tidySkip, wipeDraft } from '../services/classAssign';
 import { IAppConfig, IAppData } from '../services/config';
 import { Graph, friendlyError } from '../services/graph';
+import { CaOff } from '../services/caMask';
 import { josa } from '../services/roleGuard';
 import { isStoreConflict } from '../services/store';
 import { CaAiFill } from './CaAiFill';
@@ -55,6 +56,8 @@ export default function ClassAssignView(props: { data: IAppData; graph: Graph; c
   const [aiOpen, setAiOpen] = React.useState(false);
   const [wish, setWish] = React.useState('');
   const [fixWish, setFixWish] = React.useState('');
+  /** AI에 보낼 글에서 눌러 지우거나 되살린 말. 닫았다 열어도 남고, 학생이나 앱 자료가 바뀌면 낱말 자리가 달라질 수 있어 버린다 */
+  const [marks, setMarks] = React.useState<{ of: unknown[]; wish: CaOff; fix: CaOff }>({ of: [], wish: {}, fix: {} });
   /** 자료를 통째로 바꾼 횟수(첫 화면의 적던 칸을 새로 그리게) */
   const [epoch, setEpoch] = React.useState(0);
   /** 이어서 하기로 가져온 것이 아직 저장되지 않음 */
@@ -527,6 +530,8 @@ export default function ClassAssignView(props: { data: IAppData; graph: Graph; c
   };
 
   const done = [draft.list.length > 0 && !stops(draft).some((x) => x.kind !== 'clique' && x.kind !== 'clash'), !!draft.plans, !!draft.plans && !stale, !!mineSaved && !loosework];
+  const of = [draft.list, props.data];
+  const marked = marks.of.every((x, i) => x === of[i]) && marks.of.length ? marks : { of, wish: {}, fix: {} };
   const all = { graph: props.graph, config: props.config, data: props.data, ai, ask };
   const next = (n: number, off?: boolean): React.ReactElement => (
     <button type="button" className={`${tt.btn} ${tt.pri} ${n === 2 ? tt.wide : ''}`} style={{ minHeight: 48, padding: '8px 24px', marginTop: 0 }} disabled={off} onClick={() => go(n)}>
@@ -632,6 +637,8 @@ export default function ClassAssignView(props: { data: IAppData; graph: Graph; c
                 change={change}
                 wish={wish}
                 setWish={setWish}
+                off={marked.wish}
+                setOff={(x) => setMarks({ ...marked, wish: x })}
                 close={(t) => {
                   setAiOpen(false);
                   leave();
@@ -671,6 +678,8 @@ export default function ClassAssignView(props: { data: IAppData; graph: Graph; c
                 toPlan={() => go(2)}
                 wish={fixWish}
                 setWish={setFixWish}
+                off={marked.fix}
+                setOff={(x) => setMarks({ ...marked, fix: x })}
               />
             ))}
         </>

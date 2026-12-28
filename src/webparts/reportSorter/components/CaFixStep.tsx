@@ -2,7 +2,7 @@ import * as React from 'react';
 import css from './ClassAssign.module.scss';
 import tt from './TtMake.module.scss';
 import { CaAt, ICaDraft, RANKS, Rank, SIDES, SIDE_NAME, Side, bestPartner, broken, byKey, canPart, clashes, classesOf, moveTargets, moved, nameClashes, namesakes, newNames, newSkips, numbered, oneClass, rangeText, report, scoreOf, shownName, sideOf, swapped } from '../services/classAssign';
-import { CaFixKind, ICaAiFix, ICaMasked, fixPrompt, hasAsk, maskForAi, oddNow, peopleOf, readFix, sentText } from '../services/caAi';
+import { CaFixKind, CaOff, ICaAiFix, ICaMasked, fixPrompt, hasAsk, maskForAi, oddNow, peopleOf, readFix, sentText } from '../services/caAi';
 import { planFix, softChange } from '../services/caFix';
 import { ICaAiAll, MaskView, Who, settingUp } from './CaAiFill';
 import { edge, fine, gapText, point } from './CaParts';
@@ -19,6 +19,8 @@ export interface IFixStep extends ICaAiAll {
   toPlan: () => void;
   wish: string;
   setWish: (t: string) => void;
+  off: CaOff;
+  setOff: (x: CaOff) => void;
 }
 /** 4. 고치고 받기: 학생을 고르면 옮길 수 있는 반이 보이고, 두 학생을 맞바꾼다 */
 export function CaFixStep(p: IFixStep): React.ReactElement {
@@ -312,7 +314,7 @@ function Say(p: IFixStep & { hide: boolean; at: CaAt; name: (k: string) => strin
   const { draft, ai, at, wish } = p;
   const people = peopleOf(p.data);
   const mask = React.useMemo(() => maskForAi(wish, draft, people), [wish, draft, people]);
-  const [off, setOff] = React.useState<{ [x: string]: boolean }>({});
+  const { off, setOff } = p;
   const [got, setGot] = React.useState<{ fix: ICaAiFix; m: ICaMasked; at: CaAt; odd: ICaMasked['odd'] } | undefined>();
   const [pick, setPick] = React.useState<{ [n: number]: string }>({});
   const text = sentText(mask, off);
@@ -377,7 +379,7 @@ function Say(p: IFixStep & { hide: boolean; at: CaAt; name: (k: string) => strin
               </button>
             )
           )}
-          {!live && <p className={tt.muted} style={{ marginBottom: 0 }}>{wish.trim() && !named ? '글에서 학생 이름을 찾지 못했습니다. 이름을 성까지 적어 주세요.' : wish.trim() && !asked ? "어떻게 할지 적은 말이 없습니다. 이렇게 적어 주세요. 보기: '○○○은 1반 말고 다른 반으로', '○○○을 3반으로 옮겨 줘', '○○○이랑 ○○○ 바꿔 줘'" : '이름은 번호로 바꾸고, 나머지 말은 적은 그대로 보냅니다. 남은 이름이 있거나 보내고 싶지 않은 말은 눌러서 지워 주세요. 바꾸기 전에 자동 계산이 1순위를 지키는지, 이름이 같은 학생이 한 반이 되지 않는지 다시 확인합니다.'}</p>}
+          {!live && <p className={tt.muted} style={{ marginBottom: 0 }}>{wish.trim() && !named ? mask.who.length ? '학생을 모두 지웠습니다. 지운 번호를 다시 누르면 보낼 수 있습니다.' : '글에서 학생 이름을 찾지 못했습니다. 이름을 성까지, 다른 말과 띄어서 적어 주세요.' : wish.trim() && !asked ? "어떻게 할지 적은 말이 없습니다. 이렇게 적어 주세요. 보기: '○○○은 1반 말고 다른 반으로', '○○○을 3반으로 옮겨 줘', '○○○이랑 ○○○ 바꿔 줘'" : '이름은 번호로 바꾸고, 줄 그은 말 말고는 적은 그대로 보냅니다. 남은 이름이 있거나 보내고 싶지 않은 말은 눌러서 지워 주세요. 바꾸기 전에 자동 계산이 1순위를 지키는지, 이름이 같은 학생이 한 반이 되지 않는지 다시 확인합니다.'}</p>}
           {live && plan && (
             <div className={tt.card} style={{ marginTop: 10 }}>
               {twins.map((w) => (

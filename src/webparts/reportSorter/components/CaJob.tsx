@@ -67,8 +67,9 @@ export function CaJob(p: { draft: ICaDraft; change: CaChange; ask: CaAsk; /** �
   const clear = async (): Promise<void> => {
     const next = dropJob(draft);
     const gone = draft.list.length - next.list.length;
+    const care = draft.care.length !== next.care.length;
     const pairs = JSON.stringify(draft.groups) !== JSON.stringify(next.groups);
-    if (!(await p.ask(`직업반을 없앨까요?\n직업반 학생은 원래 있던 쪽으로 돌아갑니다.${gone ? ` 성적 엑셀에 없이 명단을 보고 넣은 ${gone}명은 ${pairs ? '분리나 같은 반 묶음에서도 ' : ''}빠집니다.` : ''}`, '없애기'))) return;
+    if (!(await p.ask(`직업반을 없앨까요?\n직업반 학생은 원래 있던 쪽으로 돌아갑니다.${gone ? ` 성적 엑셀에 없이 명단을 보고 넣은 ${gone}명은 ${pairs ? '분리나 같은 반 묶음에서도 ' : ''}빠집니다.${care ? ' 따로 챙길 학생 표시도 지워집니다.' : ''}` : ''}`, '없애기'))) return;
     change(dropJob);
     setRead(undefined);
   };

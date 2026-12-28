@@ -2,7 +2,7 @@ import * as React from 'react';
 import css from './ClassAssign.module.scss';
 import tt from './TtMake.module.scss';
 import { ICaDraft, RANKS, RANK_NAME, Rank, byKey, shownName } from '../services/classAssign';
-import { ICaAiFill, ICaMasked, ICaWho, applyFill, fillPrompt, hiddenAt, maskForAi, oddNow, peopleOf, readFill, sentText } from '../services/caAi';
+import { CaOff, ICaAiFill, ICaMasked, ICaWho, applyFill, fillPrompt, hiddenAt, maskForAi, oddNow, peopleOf, readFill, sentText } from '../services/caAi';
 import { IAppConfig, IAppData } from '../services/config';
 import { Graph } from '../services/graph';
 import { CaAsk, CaChange } from './CaParts';
@@ -34,7 +34,7 @@ export function Who(p: { draft: ICaDraft; w: ICaWho; pick: { [n: number]: string
   );
 }
 /** AI에 실제로 가는 글. 낱말을 눌러 더 지울 수 있다. 뺀 말은 되살릴 수 없고, 이름으로 보여 가려 둔 말만 눌러서 보낼 수 있다 */
-export function MaskView(p: { m: ICaMasked; busy?: boolean; off: { [at: string]: boolean }; set: (at: string, off: boolean) => void }): React.ReactElement {
+export function MaskView(p: { m: ICaMasked; busy?: boolean; off: CaOff; set: (at: string, off: boolean) => void }): React.ReactElement {
   const some = (f: (t: ICaMasked['lines'][0][0], at: string) => boolean): boolean => p.m.lines.some((l, i) => l.some((t, j) => f(t, `${i}-${j}`)));
   const gone = some((t, at) => hiddenAt(t, p.off[at]));
   const maybe = some((t, at) => t.kind === 'maybe' && hiddenAt(t, p.off[at]));
@@ -77,11 +77,11 @@ interface IGot {
   name: string;
 }
 /** 2. 분리와 같은 반을 AI로 채우기. 적은 글은 이 화면에만 있고 저장하지 않는다 */
-export function CaAiFill(p: ICaAiAll & { draft: ICaDraft; change: CaChange; wish: string; setWish: (t: string) => void; close: (text?: string) => void }): React.ReactElement {
+export function CaAiFill(p: ICaAiAll & { draft: ICaDraft; change: CaChange; wish: string; setWish: (t: string) => void; off: CaOff; setOff: (x: CaOff) => void; close: (text?: string) => void }): React.ReactElement {
   const { draft, ai, wish } = p;
   const people = peopleOf(p.data);
   const m = React.useMemo(() => maskForAi(wish, draft, people), [wish, draft, people]);
-  const [off, setOff] = React.useState<{ [at: string]: boolean }>({});
+  const { off, setOff } = p;
   const [got, setGot] = React.useState<IGot | undefined>();
   const [on, setOn] = React.useState<{ [id: string]: boolean }>({});
   const [rank, setRank] = React.useState<{ [id: string]: Rank }>({});
@@ -162,7 +162,7 @@ export function CaAiFill(p: ICaAiAll & { draft: ICaDraft; change: CaChange; wish
                   ✨ 확인했으니 보내기
                 </button>
                 <span className={tt.muted}>
-                  {wish.trim() && !some ? '글에서 넣어 둔 학생의 이름을 찾지 못했습니다. 이름을 성까지 적어 주세요.' : '이름은 번호로 바꾸고, 나머지 말은 적은 그대로 보냅니다. 남은 이름이 있거나 보내고 싶지 않은 말은 눌러서 지워 주세요.'}
+                  {wish.trim() && !some ? m.who.length ? '학생을 모두 지웠습니다. 지운 번호를 다시 누르면 보낼 수 있습니다.' : '글에서 넣어 둔 학생의 이름을 찾지 못했습니다. 이름을 성까지, 다른 말과 띄어서 적어 주세요.' : '이름은 번호로 바꾸고, 줄 그은 말 말고는 적은 그대로 보냅니다. 남은 이름이 있거나 보내고 싶지 않은 말은 눌러서 지워 주세요.'}
                 </span>
               </div>
             )}

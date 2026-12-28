@@ -121,7 +121,11 @@ export function dropJob(d: ICaDraft): ICaDraft {
 export function putScores(d: ICaDraft, rows: ICaIn[], cols: string[], file?: string, keep?: boolean): ICaDraft {
   // 모두 바꿀 때는 학번 없이 골라 둔 것을 믿지 않고 다시 고르게 한다
   const job = d.job && !keep ? { ...d.job, rows: d.job.rows.map(({ name, id, cls }): ICaJobRow => ({ name, ...(id ? { id } : {}), ...(cls ? { cls } : {}) })) } : d.job;
-  return send(putStudents(job ? { ...d, job } : d, rows, cols, file, keep), true);
+  const next = send(putStudents(job ? { ...d, job } : d, rows, cols, file, keep), true);
+  // 이름만으로 맞춰 둔 학생이 이제 누구인지 알 수 없게 됐으면(같은 이름이 더 들어옴) 되돌리고 다시 고르게 한다
+  const sure: { [k: string]: boolean } = Object.create(null);
+  findAll(next).forEach((x) => x.hit && (sure[x.hit.k] = true));
+  return back(next, next.list.filter((s) => s.side === 'j' && s.listed && !sure[s.k]));
 }
 /** 학생을 뺀다. 직업반 명단에 있던 학생이면 명단에서도 뺀다 */
 export function dropBoth(d: ICaDraft, ks: string[]): ICaDraft {
