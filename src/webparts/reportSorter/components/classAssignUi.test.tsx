@@ -586,6 +586,7 @@ describe('이름이 같은 학생', () => {
     await solve();
     await press('다음: 고치고 받기 →');
     const at = (): { [k: string]: number } => draft().at!;
+    const now = (k: string): string => draft().list.filter((x) => x.k === k)[0].id!;
     await act(async () => cell(/^문하늘/)[0].click());
     const mate = cell(/^문하늘/).filter((b) => b.getAttribute('aria-pressed') !== 'true')[0];
     const box = mate.closest('ul')!.parentElement!;
@@ -608,6 +609,17 @@ describe('이름이 같은 학생', () => {
     await press('바꾸기');
     await wait(1700);
     expect(two.map((k) => at()[k])).toEqual(was.slice().reverse());
+    // 이름이 같은 학생이 없는 반으로는 옮겨진다
+    await act(async () => cell(/^문하늘/)[0].click());
+    const me = cell(/^문하늘/).filter((b) => b.getAttribute('aria-pressed') === 'true')[0];
+    const free = Array.from(document.querySelectorAll('button')).filter((b) => /^\d+반 .*옮길 수 있음$/.test((b.textContent || '').trim()))[0];
+    const goal = Number(/^(\d+)반/.exec(free.textContent!.trim())![1]);
+    const mine = two.filter((k) => me.textContent!.indexOf(now(k)) >= 0)[0];
+    await act(async () => free.click());
+    expect(buttons('바꾸기')[0].disabled).toBe(false);
+    await press('바꾸기');
+    await wait(1700);
+    expect(at()[mine]).toBe(goal);
   });
   it('반 수보다 많거나 같은 반에 두기로 한 이름은 화면마다 그렇게 알린다', async () => {
     const d = twinDraft();

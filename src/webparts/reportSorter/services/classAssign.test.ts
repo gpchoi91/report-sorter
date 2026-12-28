@@ -445,6 +445,8 @@ describe('이름이 같은 학생은 저절로 다른 반', () => {
     expect(report(d, r.at.auto).names).toBeUndefined();
     expect(namePairs({ ...base, care: ks, careHow: 'same' })).toEqual([]);
     expect(namePairs({ ...base, care: ks, careHow: 'apart' }).length).toBe(1);
+    // 1순위로도 넣었으면 1순위가 이긴다
+    expect(namesakes(addGroup({ ...base, care: ks, careHow: 'same' }, 1, ks))[0]).toMatchObject({ apart: [ks], together: [] });
   });
   it('세 명 가운데 두 명만 같은 반에 두기로 하면, 반이 둘이어도 나머지 한 명을 나눌 수 있는 것으로 본다', async () => {
     const base = rename({ ...demoDraft(), groups: { 1: [], 2: [], 3: [] }, care: [] }, 's', [0, 5, 10], '문하늘');

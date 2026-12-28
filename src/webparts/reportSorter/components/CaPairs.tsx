@@ -82,9 +82,11 @@ export function CaPairs(p: { draft: ICaDraft; change: CaChange; toAi: () => void
                     <b>이름이 같은 학생</b>
                     <span className={tt.muted}>{alike.length}묶음</span>
                   </div>
-                  <p style={{ margin: '6px 0 0' }} className={tt.muted}>
-                    고르지 않아도 저절로 서로 다른 반에 넣습니다.
-                  </p>
+                  {alike.some((x) => x.apart.length > 0) && (
+                    <p style={{ margin: '6px 0 0' }} className={tt.muted}>
+                      고르지 않아도 저절로 서로 다른 반에 넣습니다.
+                    </p>
+                  )}
                   <div className={css.chips}>
                     {(more[0] ? alike : alike.slice(0, SHOW)).map((x) => (
                       <span key={x.ks.join()} className={`${css.chip} ${css.chip5}`}>

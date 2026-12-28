@@ -53,7 +53,7 @@ export function fakeCaAi(prompt: string): string | undefined {
     return fill
       .split(/[\n.]/)
       .filter((l) => nums(l).length > 1)
-      .map((l) => `${/꼭|절대|반드시|분리/.test(l) ? '꼭떼기' : /떼|떨어/.test(l) ? '되도록떼기' : /같은|함께|붙여/.test(l) ? '함께' : '모름'}|${nums(l).join(',')}`)
+      .map((l) => `${/꼭|절대|반드시/.test(l) || (/분리/.test(l) && !/되도록|가능하면|좋겠/.test(l)) ? '꼭떼기' : /떼|떨어|분리/.test(l) ? '되도록떼기' : /같은|함께|붙여/.test(l) ? '함께' : '모름'}|${nums(l).join(',')}`)
       .concat('끝')
       .join('\n');
   if (say !== undefined)

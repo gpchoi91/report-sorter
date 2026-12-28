@@ -202,6 +202,8 @@ export function namesakes(d: ICaDraft): ICaNamesake[] {
   // 담당자가 일부러 같은 반에 두기로 한 쌍: 3순위(같은 반)에 넣었거나, 따로 챙길 학생을 같은 반에 두기로 함
   const keep: { [p: string]: boolean } = Object.create(null);
   pairsOf(d.groups[3].concat(d.careHow === 'same' ? [d.care] : [])).forEach(([a, b]) => (keep[pairKey(a, b)] = true));
+  // 1순위로도 넣은 쌍은 1순위가 이긴다
+  pairsOf(d.groups[1]).forEach(([a, b]) => delete keep[pairKey(a, b)]);
   const out: ICaNamesake[] = [];
   SIDES.forEach((side) => {
     const k = classesOf(d, side).length;
