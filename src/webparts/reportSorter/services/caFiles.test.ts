@@ -270,13 +270,30 @@ describe('새 반 엑셀', () => {
     const d = await done({ ...base, groups: { 1: [], 2: [s.slice(0, 3)], 3: [] }, list: base.list.map((x) => (s.slice(3, 6).indexOf(x.k) >= 0 ? { ...x, name: '문가온' } : x)) });
     const [two, name] = apartRows(d);
     expect(two).toMatchObject({ kind: '2순위 되도록 분리', side: '과중반', ok: false });
-    expect(two.result).toMatch(/^\S+\(\d{5}\), \S+\(\d{5}\) 같은 (9|10)반$/);
-    expect(two.why).toContain('과중반은 2개라');
+    expect(two.result).toMatch(/^같은 (9|10)반: \S+\(\d{5}\), \S+\(\d{5}\)$/);
+    expect(two.why).toContain('반 수보다 많아');
     expect(name).toMatchObject({ kind: '이름이 같은 학생', ok: false });
-    expect(name.why).toContain('이름이 같은 학생이 3명인데');
-    // 두 명을 일부러 같은 반에 두면 그렇게 적는다
-    const e = await done({ ...d, at: undefined, groups: { 1: [], 2: [], 3: [s.slice(3, 5)] } });
-    expect(apartRows(e)).toEqual([expect.objectContaining({ ok: true, result: '같은 반에 두기로 한 학생 말고는 모두 다른 반' })]);
+    expect(name.why).toContain('이름이 같은 학생이 반 수보다 많아');
+  });
+  it('담당자용에도 같은 반(3순위)과 따로 챙길 학생은 글이나 까닭으로 드러나지 않는다', async () => {
+    const base = demoDraft(60);
+    const s = base.list.filter((x) => x.side === 's').map((x) => x.k);
+    const [a, b, c] = s;
+    // 2순위이면서 3순위인 쌍: 1순위 때문에 같은 반이 될 수밖에 없다
+    const both = apartRows(await done({ ...base, groups: { 1: [[a, c], [b, c]], 2: [[a, b]], 3: [[a, b]] }, care: [] }));
+    expect(both[2]).toMatchObject({ kind: '2순위 되도록 분리', ok: false });
+    expect(JSON.stringify(both)).not.toMatch(/3순위|챙길|두기로/);
+    // 이름이 같은 네 명 가운데 셋을 따로 챙길 학생으로 같은 반에 둠: 줄이 없다
+    const g = base.list.filter((x) => x.side === 'g').map((x) => x.k);
+    const four = { ...base, groups: { 1: [], 2: [], 3: [] }, care: g.slice(0, 3), careHow: 'same' as const, list: base.list.map((x) => (g.slice(0, 4).indexOf(x.k) >= 0 ? { ...x, name: '문하늘' } : x)) };
+    expect(apartRows(await done(four))).toEqual([]);
+    // 다섯 명 가운데 둘만 같은 반에 두면 나머지 셋만 적는다
+    const five = await done({ ...four, care: [], groups: { 1: [], 2: [], 3: [g.slice(0, 2)] }, list: base.list.map((x) => (g.slice(0, 5).indexOf(x.k) >= 0 ? { ...x, name: '문하늘' } : x)) });
+    const [only] = apartRows(five);
+    const m = byKey(five);
+    expect(only.who.split(', ').length).toBe(3);
+    g.slice(0, 2).forEach((k) => expect(only.who).not.toContain(m[k].id!));
+    expect(only.ok).toBe(true);
   });
   it('담당자용: 점수가 없거나, 등급이거나, 분리할 학생이 없거나, 목록을 지웠거나, 여러 학년이어도 만든다', async () => {
     const book = async (l: ICaDraft[]): Promise<Awaited<ReturnType<typeof loadWorkbook>>> => loadWorkbook('a.xlsx', await buildCaBook(l, { full: true, scores: true }));

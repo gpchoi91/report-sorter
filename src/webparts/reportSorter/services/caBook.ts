@@ -1,5 +1,5 @@
 import type * as ExcelJSType from 'exceljs';
-import { ICaDraft, ICaNumbered, Pair, SIDES, SIDE_NAME, byKey, classesOf, namesakes, numbered, pairKey, pairsOf, report, scoreOf, sideOf } from './classAssign';
+import { ICaDraft, ICaNumbered, SIDES, SIDE_NAME, byKey, classesOf, namesakes, numbered, report, scoreOf, sideOf } from './classAssign';
 import { loadExcelJS } from './excelSplit';
 import { toArrayBuffer } from './graph';
 
@@ -50,7 +50,10 @@ export interface ICaApartRow {
   result: string;
   why: string;
 }
-/** 분리한 묶음마다 누가 몇 반이 되었고 지켰는지 */
+/**
+ * 분리한 묶음마다 누가 몇 반이 되었고 지켰는지.
+ * 같은 반(3순위)이나 따로 챙길 학생으로 묶은 것이 글이나 빠진 까닭으로 드러나지 않게, 화면의 까닭(report)을 옮기지 않고 여기서 따로 적는다.
+ */
 export function apartRows(d: ICaDraft): ICaApartRow[] {
   const at = d.at || {};
   const m = byKey(d);
@@ -58,13 +61,16 @@ export function apartRows(d: ICaDraft): ICaApartRow[] {
     const no = m[k].id || m[k].exam;
     return `${m[k].name}${no ? `(${no})` : ''}`;
   };
-  const why: { [p: string]: string } = Object.create(null);
-  report(d, at).miss.forEach((x) => x.rank !== 'care' && x.rank !== 3 && (why[`${x.rank}${pairKey(x.a, x.b)}`] = x.why));
-  const row = (kind: ICaApartRow['kind'], rank: string, all: string[], pairs: Pair[]): ICaApartRow | undefined => {
+  const row = (kind: ICaApartRow['kind'], all: string[], why: (over: boolean) => string): ICaApartRow | undefined => {
     const ks = all.filter((k) => m[k] && at[k] !== undefined);
     if (ks.length < 2) return undefined;
-    const bad = pairs.filter(([a, b]) => at[a] !== undefined && at[a] === at[b]);
-    const loose = bad.length ? 0 : pairsOf([ks]).filter(([a, b]) => at[a] === at[b]).length;
+    const by: { [c: number]: string[] } = {};
+    ks.forEach((k) => (by[at[k]] = (by[at[k]] || []).concat(k)));
+    const bad = Object.keys(by)
+      .map(Number)
+      .filter((c) => by[c].length > 1);
+    // 쪽마다 반 수보다 많으면 모두 나눌 수 없다
+    const over = SIDES.some((s) => ks.filter((k) => m[k].side === s).length > classesOf(d, s).length);
     return {
       kind,
       side: SIDES.filter((s) => ks.some((k) => m[k].side === s))
@@ -72,17 +78,18 @@ export function apartRows(d: ICaDraft): ICaApartRow[] {
         .join(', '),
       who: ks.map((k) => `${who(k)} ${at[k]}반`).join(', '),
       ok: !bad.length,
-      result: bad.length ? bad.map(([a, b]) => `${who(a)}, ${who(b)} 같은 ${at[a]}반`).join(' / ') : loose ? '같은 반에 두기로 한 학생 말고는 모두 다른 반' : '모두 다른 반',
-      why: Array.from(new Set(bad.map(([a, b]) => why[`${rank}${pairKey(a, b)}`] || '').filter((x) => !!x))).join(' / ')
+      result: bad.length ? bad.map((c) => `같은 ${c}반: ${by[c].map(who).join(', ')}`).join(' / ') : '모두 다른 반',
+      why: bad.length ? why(over) : ''
     };
   };
   return d.groups[1]
-    .map((g) => row('1순위 반드시 분리', '1', g, pairsOf([g])))
+    .map((g) => row('1순위 반드시 분리', g, () => '다시 나눠 주세요.'))
     .concat(
-      d.groups[2].map((g) => row('2순위 되도록 분리', '2', g, pairsOf([g]))),
-      namesakes(d)
-        .filter((x) => x.apart.length > 0)
-        .map((x) => row('이름이 같은 학생', 'name', x.ks, x.apart))
+      d.groups[2].map((g) => row('2순위 되도록 분리', g, (over) => (over ? '한 묶음의 학생이 반 수보다 많아 모두 분리할 수는 없습니다.' : '다른 조건과 성적을 함께 맞추다 보니 같은 반이 되었습니다.'))),
+      namesakes(d).map((x) =>
+        // 일부러 같은 반에 둔 학생은 넣지 않는다
+        row('이름이 같은 학생', x.ks.filter((k) => !x.together.some((p) => p.indexOf(k) >= 0)), (over) => (over ? '이름이 같은 학생이 반 수보다 많아 모두 분리할 수는 없습니다.' : '다른 조건과 함께 맞추지 못했거나, 이름을 보지 않고 나눈 결과입니다.'))
+      )
     )
     .filter((x): x is ICaApartRow => !!x);
 }
@@ -97,11 +104,13 @@ function scoreRows(d: ICaDraft): Cell[][] {
     const v = sideOf(d, s)
       .map((x) => scoreOf(d, x))
       .filter((x): x is number => x !== undefined);
+    const means = l.filter((x) => x.mean !== undefined).map((x) => round2(x.mean!));
     const [top, end] = v.length ? (d.low ? [Math.min(...v), Math.max(...v)] : [Math.max(...v), Math.min(...v)]) : [undefined, undefined];
     return out.concat(
       l.map((x): Cell[] => [SIDE_NAME[s], `${x.c}반`, x.n, cell(x.mean), cell(x.best), cell(x.worst)]),
       [[SIDE_NAME[s], '전체', sideOf(d, s).length, cell(v.length ? v.reduce((a, b) => a + b, 0) / v.length : undefined), cell(top), cell(end)]],
-      r.gap[s] === undefined ? [] : [[SIDE_NAME[s], '반 평균 차이', '', cell(r.gap[s]), '', '']]
+      // 위에 적힌 평균끼리의 차이와 어긋나 보이지 않게, 적은 값으로 센다
+      r.gap[s] === undefined ? [] : [[SIDE_NAME[s], '반 평균 차이', '', round2(Math.max(...means) - Math.min(...means)), '', '']]
     );
   }, []);
 }
@@ -148,12 +157,12 @@ export async function buildCaBook(l: ICaDraft[], opts: ICaBookOpts = {}): Promis
       const w = wb.addWorksheet('반별 성적', { views: [{ state: 'frozen', ySplit: 2 }], pageSetup: { paperSize: 9, fitToPage: true, fitToWidth: 1, fitToHeight: 0 } });
       w.addRow([]);
       w.addRow(head);
-      kept.forEach(({ d }) => d.col && scoreRows(d).forEach((x) => w.addRow(grade(d).concat(x))));
+      kept.forEach(({ d }) => scoreRows(d).forEach((x) => w.addRow(grade(d).concat(x))));
       paint(w, 2, (many ? [11] : []).concat([14, 14, 9, 10, 10, 10]));
       w.eachRow((r, i) => {
         if (i < 3) return;
         const n = many ? 1 : 0;
-        [4, 5, 6].forEach((c) => (r.getCell(c + n).numFmt = c === 4 ? '0.00' : '0.##'));
+        r.getCell(4 + n).numFmt = '0.00';
         if (['전체', '반 평균 차이'].indexOf(String(r.getCell(2 + n).value)) >= 0)
           r.eachCell({ includeEmpty: true }, (c) => {
             c.font = BOLD;
@@ -186,7 +195,7 @@ export async function buildCaBook(l: ICaDraft[], opts: ICaBookOpts = {}): Promis
           x.alignment = { horizontal: 'left', vertical: 'middle', wrapText: true };
           lines = Math.max(lines, Math.ceil((wide(String(x.value || '')) * 1.1) / widths[c + n - 1]));
         });
-        r.height = 6 + lines * 15;
+        r.height = Math.min(400, 6 + lines * 15);
         r.getCell(4 + n).font = { ...BOLD, color: { argb: ok ? 'FF0E7A3D' : 'FFB3263E' } };
       });
       title(w, '담당자용: 분리한 학생이 들어 있으니 다른 선생님께 나눠 주지 마세요.', head.length);
