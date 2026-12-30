@@ -691,7 +691,7 @@ export function AdminAccounts(props: IProps): React.ReactElement {
               <Issues list={plan.issues} />
               {(plan.keptBlank > 0 || blankClears) && (
                 <div style={{ marginTop: 8 }}>
-                  <div style={blankClears ? { background: 'var(--rs-warn-soft)', padding: '6px 8px', borderRadius: 6 } : undefined}>
+                  <div style={blankClears ? { background: 'var(--rs-warn-soft)', padding: '6px 8px', borderRadius: 14 } : undefined}>
                     <Checkbox label="빈 칸은 지우기" checked={blankClears} disabled={!!busy} onChange={(_, v) => setBlankClears(!!v)} />
                     <div className={styles.muted} style={{ fontSize: 12, marginLeft: 28, wordBreak: 'keep-all' }}>
                       {blankClears
@@ -972,7 +972,7 @@ export function AdminAccounts(props: IProps): React.ReactElement {
               </div>
             )}
             {removals(picked).length > 0 && (
-              <div id="acct-remove-box" style={{ background: 'var(--rs-warn-soft)', padding: '6px 8px', borderRadius: 6, margin: '6px 0' }}>
+              <div id="acct-remove-box" style={{ background: 'var(--rs-warn-soft)', padding: '6px 8px', borderRadius: 14, margin: '6px 0' }}>
                 <b>빠지는 것</b>
                 <ul style={{ margin: '2px 0 6px', paddingLeft: 18 }}>
                   {removals(picked).map((x) => (

@@ -190,7 +190,7 @@ export function HomonymsTab(props: IProps): React.ReactElement {
       {!groups.length && <p>시간표·명단에 괄호만 다른 같은 이름 선생님이 없습니다. 따로 할 일이 없습니다.</p>}
       <div style={{ display: 'flex', flexDirection: 'column', gap: 12, marginTop: 8 }}>
         {groups.map((g) => (
-          <section key={g.base} style={{ border: '1px solid var(--rs-border)', borderRadius: 10, padding: '10px 12px' }} aria-label={`${g.base} 선생님 묶음`}>
+          <section key={g.base} style={{ border: '1px solid var(--rs-border)', borderRadius: 18, padding: '10px 12px' }} aria-label={`${g.base} 선생님 묶음`}>
             <div style={{ fontWeight: 700, marginBottom: 6 }}>
               {g.base}{' '}
               <span className={styles.muted} style={{ fontWeight: 400 }}>

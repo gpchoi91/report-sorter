@@ -4,6 +4,7 @@
  * (운영 빌드에는 들어가지 않는다: vite build는 web/index.html만 만든다)
  */
 import * as React from 'react';
+import '../fonts.css';
 import { createRoot } from 'react-dom/client';
 import { initializeIcons } from '@fluentui/react';
 import ReportSorter from '../../src/webparts/reportSorter/components/ReportSorter';
@@ -22,7 +23,7 @@ const q = new URLSearchParams(window.location.search);
 // ?env=test: 테스트 주소처럼(아직 운영에 열지 않은 기능이 보임)
 if (q.get('env') === 'test') setAppEnv('test');
 const dark = q.get('dark') === '1';
-document.body.style.background = dark ? '#1f1f1f' : '#f5f5f5';
+document.body.style.background = dark ? '#1d2342' : '#eef6fe';
 
 (async () => {
   const roster = await rosterXlsx();

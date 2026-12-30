@@ -1,0 +1,11 @@
+/*
+ * 구름 송아지(2.4.40) 글꼴. 바깥 주소에서 받지 않고 앱에 함께 담는다.
+ * - 나눔스퀘어라운드(네이버, SIL OFL 1.1)
+ * - Cloud Emoji: Fluent Emoji(마이크로소프트, MIT)에서 앱에 쓰는 그림만 골라 묶은 색 글꼴.
+ *   색 그림 글꼴(CBDT)을 모르는 브라우저(아이폰·아이패드)는 이 줄을 건너뛰고 그 기기의 이모지를 쓴다.
+ * 만드는 방법과 저작권은 web/fonts/README.md
+ */
+@font-face { font-family: 'NanumSquareRound'; font-weight: 400; font-display: swap; src: url('./fonts/NanumSquareRoundR.woff2') format('woff2'); }
+@font-face { font-family: 'NanumSquareRound'; font-weight: 700; font-display: swap; src: url('./fonts/NanumSquareRoundB.woff2') format('woff2'); }
+@font-face { font-family: 'NanumSquareRound'; font-weight: 800; font-display: swap; src: url('./fonts/NanumSquareRoundEB.woff2') format('woff2'); }
+@font-face { font-family: 'Cloud Emoji'; font-display: swap; src: url('./fonts/CloudEmoji.woff2') format('woff2') tech(color-CBDT); }

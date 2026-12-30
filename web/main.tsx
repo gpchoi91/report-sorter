@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { createRoot } from 'react-dom/client';
-import { DefaultButton, initializeIcons, MessageBar, MessageBarType, PrimaryButton, Spinner } from '@fluentui/react';
+import { DefaultButton, IButtonStyles, initializeIcons, MessageBar, MessageBarType, PrimaryButton, Spinner } from '@fluentui/react';
 import ReportSorter, { ROLE_KEY } from '../src/webparts/reportSorter/components/ReportSorter';
 import { flushUserData } from '../src/webparts/reportSorter/services/store';
 
@@ -18,6 +18,8 @@ import { ExternalButton, ExternalLinkCatcher } from '../src/webparts/reportSorte
 import { copyText } from '../src/webparts/reportSorter/components/Confirm';
 import { setCertReaders } from '../src/webparts/reportSorter/services/volunteerCert';
 import { setClaude } from '../src/webparts/reportSorter/services/claudeEngine';
+import { CloudCalf } from '../src/webparts/reportSorter/components/CloudCalf';
+import './fonts.css';
 import { setTtWorker } from '../src/webparts/reportSorter/services/ttRun';
 
 // 테스트 주소(…/staging/)는 VITE_APP_ENV=test 로 빌드한다(.github/workflows/pages.yml)
@@ -43,6 +45,13 @@ const WEB_URL = new URL('./', window.location.href).href.split('?')[0] + (ONLY ?
 /** 테스트 환경은 보고서 폴더·예약 알림 목록과 통합 자료('01. 학교 자료(테스트)')를 따로 쓴다(API와 같은 envConfig) */
 const CONFIG: IAppConfig = envConfig();
 
+/** 로그인 화면은 앱 테마 밖이라 단추 모양만 앱과 맞춘다(2.4.40) */
+const LOGIN_BUTTON: IButtonStyles = {
+  root: { minWidth: 160, height: 48, borderRadius: 999, border: 0, background: '#336fbb', fontSize: 16 },
+  rootHovered: { background: '#28609f' },
+  rootPressed: { background: '#1f4c80' },
+  label: { fontFamily: 'inherit', fontWeight: 700 }
+};
 const KIND_TEXT: Record<IGuardLog['kind'], string> = { redirect: '나에게로', blocked: '막음', skipped: '건너뜀' };
 
 /** 테스트 환경 표시 띠: 무엇을 나에게 돌렸는지·막았는지 보여 준다 */
@@ -125,8 +134,8 @@ function App(): React.ReactElement {
   React.useEffect(() => (provider ? provider.onConsentNotice(setConsentNote) : undefined), [provider]);
 
   React.useEffect(() => {
-    document.body.style.background = dark ? '#1f1f1f' : '#f5f5f5';
-    document.body.style.color = dark ? '#ffffff' : '#242424';
+    document.body.style.background = dark ? '#1d2342' : '#eef6fe';
+    document.body.style.color = dark ? '#f2f5ff' : '#33405e';
   }, [dark]);
 
   React.useEffect(() => {
@@ -229,8 +238,11 @@ function App(): React.ReactElement {
             {notice}
           </MessageBar>
         )}
+        <div style={{ width: 200, margin: '0 auto', '--rs-calf-1': '#ffffff', '--rs-calf-2': '#d5e8fb' } as React.CSSProperties} aria-hidden="true">
+          <CloudCalf />
+        </div>
         <p>학교 Microsoft 계정으로 로그인해 주세요.</p>
-        <PrimaryButton text="로그인" onClick={login} />
+        <PrimaryButton text="로그인" onClick={login} styles={LOGIN_BUTTON} />
       </div>
     );
   const signOut = async (): Promise<void> => {
