@@ -606,7 +606,7 @@ function AllowGroups(p: { d: ReturnType<typeof runnerDeps>; cfg: IRunnerConfig; 
           {groups && (
             <>
               <TextField ariaLabel="메일 그룹 이름·주소로 찾기" placeholder="이름·주소로 찾기" value={q} onChange={(_, v) => setQ(v || '')} styles={{ root: { maxWidth: 360 } }} />
-              <div role="group" aria-label="바꿔도 되는 메일 그룹 고르기" style={{ maxHeight: 320, overflowY: 'auto', margin: '6px 0', border: '1px solid var(--rs-grid, #ddd)', borderRadius: 6, padding: 6 }}>
+              <div role="group" aria-label="바꿔도 되는 메일 그룹 고르기" style={{ maxHeight: 320, overflowY: 'auto', margin: '6px 0', border: '1px solid var(--rs-grid, #ddd)', borderRadius: 14, padding: 6 }}>
                 {missing.map((m) => (
                   <div key={m} style={{ display: 'flex', gap: 6, alignItems: 'flex-start', padding: '3px 0', wordBreak: 'keep-all' }}>
                     <Checkbox checked={!!pick[m]} disabled={!!busy} onChange={(_, v) => setPick({ ...pick, [m]: !!v })} ariaLabel={`목록에 없는 그룹 ${m}`} />

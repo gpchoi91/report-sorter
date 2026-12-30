@@ -69,7 +69,7 @@ describe('화면 규칙', () => {
       return scss.slice(at, scss.indexOf('\n}', at));
     };
     const sel = block('.app :global(.ms-Pivot-link.is-selected),\n');
-    expect(sel).toMatch(/background: var\(--rs-accent\);/);
+    expect(sel).toMatch(/background: var\(--rs-solid\);/);
     expect(sel).toMatch(/font-weight: 700;/);
     expect(scss).toMatch(/\.dark :global\(\.ms-Pivot-link\.is-selected\)/);
     expect(scss).toMatch(/@media \(forced-colors: active\)\s*\{\s*\.app :global\(\.ms-Pivot-link\.is-selected\)/);
@@ -77,9 +77,9 @@ describe('화면 규칙', () => {
     const link = block('.app :global(.ms-Pivot-link),\n');
     expect(link).toMatch(/white-space: normal;/);
     expect(scss).not.toMatch(/ms-Pivot[^{]*\{[^}]*(text-overflow|ellipsis)/);
-    // 어두운 모드 선택 탭은 다른 선택 단추와 같은 진한 보라 + 흰 글씨
+    // 어두운 모드 선택 탭은 다른 선택 단추와 같은 진한 파랑(--rs-solid) + 흰 글씨
     const dark = block('.dark :global(.ms-Pivot-link.is-selected),\n');
-    expect(dark).toMatch(/background: #5b5fc7;/);
+    expect(dark).toMatch(/background: var\(--rs-solid\);/);
     expect(dark).toMatch(/color: #fff;/);
     // 탭 테두리 색 변수가 있음(바탕 대비 3:1 이상으로 고른 값)
     expect(scss).toMatch(/\.app \{ --rs-tab-line: #[0-9a-f]{6}; \}/);

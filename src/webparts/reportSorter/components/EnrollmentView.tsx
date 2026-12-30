@@ -1230,11 +1230,11 @@ function InputTab(
                 {...dropProps}
                 title="그림을 끌어다 놓으면 배경 이미지가 됩니다"
                 style={{
-                  outline: imgOver ? '2px dashed #5b5fc7' : undefined,
-                  background: image ? `center / cover no-repeat url(${image.dataUrl})` : 'linear-gradient(135deg,#7f85f5,#5b5fc7)',
+                  outline: imgOver ? '2px dashed #28609f' : undefined,
+                  background: image ? `center / cover no-repeat url(${image.dataUrl})` : 'linear-gradient(135deg,#3872b8,#28609f)',
                   color: '#fff',
                   textShadow: image ? '0 1px 4px rgba(0,0,0,.7)' : undefined,
-                  borderRadius: 6,
+                  borderRadius: 14,
                   padding: '28px 14px',
                   fontWeight: 700,
                   fontSize: 18,

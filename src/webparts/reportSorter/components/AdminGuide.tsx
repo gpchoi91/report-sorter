@@ -349,7 +349,7 @@ export function AdminAutomation({ graph, config }: IProps): React.ReactElement {
       )}
 
       <h4>흐름 구조</h4>
-      <pre style={{ whiteSpace: 'pre', overflowX: 'auto', fontSize: 12, lineHeight: 1.5, padding: 10, background: 'var(--rs-sub)', borderRadius: 6 }}>{FLOW_TREE}</pre>
+      <pre style={{ whiteSpace: 'pre', overflowX: 'auto', fontSize: 12, lineHeight: 1.5, padding: 10, background: 'var(--rs-sub)', borderRadius: 14 }}>{FLOW_TREE}</pre>
 
       <h4>붙여 넣을 식</h4>
       <p className={styles.muted}>

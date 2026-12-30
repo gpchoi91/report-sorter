@@ -369,7 +369,7 @@ export function DeptSpaceView(props: IProps): React.ReactElement {
           <PinnedNotices doc={doc} onMore={() => go('notice')} show={shown('notice')} />
           <div className={styles.roleGrid}>
             {tiles.map((t) => (
-              <button key={t.key} type="button" className={styles.roleCard} style={tileVars('#3f6fb5')} onClick={() => go(t.key)}>
+              <button key={t.key} type="button" className={styles.roleCard} style={tileVars('#27639f')} onClick={() => go(t.key)}>
                 <div className={styles.icon} aria-hidden="true">
                   {t.icon}
                 </div>
@@ -387,7 +387,7 @@ export function DeptSpaceView(props: IProps): React.ReactElement {
               </button>
             ))}
             {canManage && (
-              <button type="button" className={styles.roleCard} style={tileVars('#4a5668')} onClick={() => go('manage')}>
+              <button type="button" className={styles.roleCard} style={tileVars('#6349b0')} onClick={() => go('manage')}>
                 <div className={styles.icon} aria-hidden="true">
                   ⚙️
                 </div>

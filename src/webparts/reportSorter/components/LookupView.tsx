@@ -72,13 +72,13 @@ type Tab = 'student' | 'class' | 'course' | 'club' | 'grid' | 'status' | 'overvi
  * 글자는 옅은 바탕 위에서 4.5:1 이상(라이트는 한 단계 어둡게, 다크는 흰색과 섞어 밝게).
  */
 const BLOCK_COLORS: { [b: string]: [string, string, string] } = {
-  A: ['#4a4eb5', '#bdbfe9', '#5b5fc7'],
+  A: ['#4a4eb5', '#cdcff2', '#5b5fc7'],
   B: ['#08693a', '#9fd8bc', '#0f9d58'],
   C: ['#924600', '#f0c99b', '#d97706'],
   D: ['#a03409', '#e7b39e', '#c2410c'],
   E: ['#0c6580', '#9cd3e0', '#0891b2'],
-  F: ['#7e22ce', '#d4adf7', '#9333ea'],
-  G: ['#ab1553', '#e5a3be', '#be185d'],
+  F: ['#7e22ce', '#dfc3fa', '#9333ea'],
+  G: ['#ab1553', '#eebad0', '#be185d'],
   H: ['#3d640b', '#b8cb9f', '#4d7c0f']
 };
 const BLOCK_GRAY: [string, string, string] = ['#5f5d5b', '#d0cfcf', '#8a8886'];

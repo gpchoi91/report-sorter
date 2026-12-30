@@ -499,7 +499,7 @@ function Loose(p: IProps & { free: ICaStudent[] }): React.ReactElement {
       )}
       {some.filter((x) => x.both).length > 0 && <p style={{ margin: '6px 0 0' }}>{some.filter((x) => x.both).map((x) => `${x.c}반(${x.n}명)`).join(', ')}은 일반반과 과중반에 모두 고른 반입니다. 한쪽만 되게 고쳐 주세요.</p>}
       {none && <p style={{ margin: '6px 0 0' }}>{none.n}명은 엑셀에 반 번호가 없습니다. 아래에서 체크해 일반반이나 과중반으로 보내 주세요.</p>}
-      <div style={{ background: 'var(--rs-card)', borderRadius: 10, padding: '0 10px 10px', marginTop: 10 }}>
+      <div style={{ background: 'var(--rs-card)', borderRadius: 18, padding: '0 10px 10px', marginTop: 10 }}>
         <Table {...p} l={free} all />
       </div>
     </div>

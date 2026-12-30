@@ -42,6 +42,7 @@ import { cleanKeys, homeOrder, nextMyOrder, tileSizeOf } from '../services/homeT
 import { FeedbackButton } from './Feedback';
 import { LOGO_URI } from './logo';
 import { tileVars } from './tint';
+import { CloudBank, CloudCalf, CloudSky } from './CloudCalf';
 import { AskHelperLink, Guide, GuideContext, HelpToggle, Rich } from './Guide';
 import { isoDate } from '../services/dates';
 import { featureName } from '../services/guides';
@@ -84,7 +85,7 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
     title: '선생님께 채팅 보내기',
     who: '모든 선생님',
     desc: '부서·담임·부장 묶음으로 선생님을 골라 메시지와 파일을 한 분씩 1:1 Teams 채팅으로 보냅니다. 한 선생님과 주고받은 대화를 보며 바로 답할 수도 있습니다.',
-    color: '#2f5fc0'
+    color: '#27639f'
   },
   {
     key: 'classChange',
@@ -92,7 +93,7 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
     title: '수업 변경·시험 감독 안내',
     who: '수업 변경·시험 감독 담당 선생님(관리자가 지정)',
     desc: '보강·수업변경 엑셀을 올리면 시간표가 바뀌는 선생님과 담임 선생님께 1:1 채팅으로 알리고, 당일 아침에 다시 알려 줍니다. 시험 감독 알림 탭에서는 감독배정표로 시험 날 아침 감독 채팅을 보냅니다.',
-    color: '#6a45c4',
+    color: '#6349b0',
     managersOnly: true
   },
   {
@@ -101,7 +102,7 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
     title: '보고서 올리기',
     who: '활동을 진행한 선생님',
     desc: '학생 보고서(hwp, hwpx, 엑셀, zip, 폴더)를 올리면 반별로 나눠 저장하고 담임 선생님께 알려 줍니다.',
-    color: '#0c7a86'
+    color: '#24704d'
   },
   {
     key: 'volunteer',
@@ -109,7 +110,7 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
     title: '봉사활동 기록하기',
     who: '봉사활동을 맡은 선생님',
     desc: '봉사활동 내용과 학생을 올리면 담임 선생님께 나이스에 넣을 내용을 알려 줍니다. 확인서(hwp, hwpx, PDF, 사진)를 올려 채울 수도 있습니다.',
-    color: '#a14a5e'
+    color: '#a93a62'
   },
   {
     key: 'homeroom',
@@ -117,7 +118,7 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
     title: '보고서 확인하기',
     who: '담임 선생님',
     desc: '우리 반 학생이 낸 보고서를 활동별로 보고, 누가 냈는지 확인하고, zip으로 내려받습니다.',
-    color: '#1f7a4d'
+    color: '#27639f'
   },
   {
     key: 'myclass',
@@ -125,7 +126,7 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
     title: '우리 반',
     who: '담임 선생님',
     desc: '우리 반 시간표·학생 정보·수업 선생님을 보고, 결석·조퇴·전출·전학을 그 시간 선생님께 알립니다. 전출·전학 학생의 세특 작성도 함께 부탁합니다.',
-    color: '#2d7f5e'
+    color: '#7d5a00'
   },
   {
     key: 'lookup',
@@ -133,7 +134,7 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
     title: '수업·분반 조회',
     who: '모든 선생님',
     desc: '학생별 시간표, 반별 수업, 분반(이동반) 명단을 찾아보고 학생 이름·MS 계정을 한 번에 복사합니다.',
-    color: '#b0480f'
+    color: '#a44a22'
   },
   {
     key: 'schedule',
@@ -141,7 +142,7 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
     title: '시간표 확인',
     who: '모든 선생님',
     desc: '선생님별·반별 주간 시간표를 봅니다. 강의실이나 선생님 이름을 누르면 그 시간표로 넘어갑니다.',
-    color: '#a8337a'
+    color: '#6349b0'
   },
   {
     key: 'enrollment',
@@ -149,7 +150,7 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
     title: '학적변동',
     who: '모든 선생님(입력은 담당 선생님)',
     desc: '전입·전출·자퇴 등 학적변동 학생을 반·이름으로 찾아보고, 학년별·학급별 인원 변화를 확인합니다.',
-    color: '#4d7a12'
+    color: '#7d5a00'
   },
   {
     key: 'duty',
@@ -157,7 +158,7 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
     title: '지도 당번',
     who: '모든 선생님(정하기·처리는 담당 선생님)',
     desc: '경건반 감독·중식지도·아침 정문지도 당번을 확인하고, 사정이 생기면 변경을 요청합니다. 담당자가 수락하면 당번표가 바뀝니다.',
-    color: '#8a6200',
+    color: '#a44a22',
     managersOnly: true
   },
   {
@@ -166,7 +167,7 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
     title: '회람 확인',
     who: '모든 선생님',
     desc: '공문·안내를 회람으로 돌리고 누가 읽고 확인했는지 한눈에 봅니다. 확인하지 않은 선생님께만 다시 알립니다.',
-    color: '#b3333f'
+    color: '#a93a62'
   },
   {
     key: 'rooms',
@@ -174,7 +175,7 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
     title: '특별실 예약',
     who: '모든 선생님',
     desc: '과학실·컴퓨터실 같은 특별실을 요일·교시로 예약합니다. 먼저 잡은 칸은 다른 선생님이 잡을 수 없습니다.',
-    color: '#1d6f99'
+    color: '#24704d'
   },
   {
     key: 'survey',
@@ -182,7 +183,7 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
     title: '설문 결과 모으기',
     who: '설문을 받은 선생님',
     desc: 'Forms 응답 엑셀을 올리면 반별로 나눠 담임 선생님께 보내고, 반마다 아직 응답하지 않은 학생을 알려 줍니다.',
-    color: '#8c4bb8'
+    color: '#6349b0'
   },
   {
     key: 'teamsWork',
@@ -190,7 +191,7 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
     title: '팀즈 과제에서 가져오기',
     who: '활동을 진행한 선생님',
     desc: '팀즈 수업 팀 과제로 받은 학생 보고서를 내려받지 않고 바로 반별로 나눠 담임 선생님께 보냅니다.',
-    color: '#0c7a86'
+    color: '#27639f'
   },
   {
     key: 'training',
@@ -198,7 +199,7 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
     title: '연수증 제출',
     who: '모든 선생님(연수 등록은 부서 담당자)',
     desc: '부서에서 안내한 필수·선택 연수를 확인하고 연수증(PDF)을 올립니다. 담당자는 선생님별 제출 현황을 보고 안 낸 분께 알립니다.',
-    color: '#7a4fa3'
+    color: '#7d5a00'
   },
   {
     key: 'm365',
@@ -206,7 +207,7 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
     title: 'M365 간편 관리센터',
     who: '관리자·담당자',
     desc: '학교 Microsoft 365 계정을 골라 그룹·라이선스·연락처·관리자·비밀번호·로그인을 한 번에 바꾸고, 계정과 그룹을 만듭니다. 바꾸기 전 값은 기록에 남아 되돌릴 수 있습니다.',
-    color: '#2b6f6a',
+    color: '#24704d',
     managersOnly: true
   },
   {
@@ -215,7 +216,7 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
     title: '시간표 짜기',
     who: '관리자·담당자',
     desc: '선생님별 수업 시수와 조건을 넣으면 새 학기 시간표를 자동으로 짜고, 손으로 고친 뒤 엑셀로 받습니다. 지금 쓰는 시간표는 바뀌지 않습니다.',
-    color: '#5b5fc7',
+    color: '#6349b0',
     managersOnly: true
   },
   {
@@ -224,7 +225,7 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
     title: '반 배정',
     who: '관리자·담당자',
     desc: '새 학년 학생을 일반반과 과중반으로 따로, 성적이 고르게 나눕니다. 분리할 학생과 같은 반에 둘 학생을 지키고, 손으로 고친 뒤 새 학번이 든 엑셀로 받습니다.',
-    color: '#3d6fa8',
+    color: '#27639f',
     managersOnly: true
   },
   {
@@ -233,7 +234,7 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
     title: '관리',
     who: '관리자',
     desc: '담당자·권한, 기능 켜기·끄기, 선생님 명단, 파일 연결, 사용 기록, 처음 화면 공지를 한곳에서 관리합니다.',
-    color: '#4a5668',
+    color: '#6349b0',
     managersOnly: true
   }
 ];
@@ -247,42 +248,70 @@ FEATURES.forEach((f) => (FEATURE_TITLES[f.key] = f.title));
 
 /** 앱 안 Fluent 부품 공통 모양(테마로 한 번에): 대화상자 단추 줄 */
 const APP_COMPONENT_STYLES = { DialogFooter: { styles: dialogFooterStyles } };
+/** 앱 바깥 층(대화상자·펼침 목록)에도 앱과 같은 글꼴·둥글기(2.4.40) */
+const APP_FONT = { fontFamily: "'Cloud Emoji', 'NanumSquareRound', 'Pretendard', 'Segoe UI', 'Malgun Gothic', 'Apple SD Gothic Neo', sans-serif" };
+const APP_EFFECTS = { roundedCorner2: '14px', roundedCorner4: '18px', roundedCorner6: '22px' };
 
 // Teams 다크 테마에 맞춘 Fluent UI 색
 const darkTheme: Theme = createTheme({
   isInverted: true,
   palette: {
-    themePrimary: '#7f85f5',
-    themeLighterAlt: '#05050a',
-    themeLighter: '#141527',
-    themeLight: '#262849',
-    themeTertiary: '#4c5093',
-    themeSecondary: '#7075d8',
-    themeDarkAlt: '#8c91f6',
-    themeDark: '#9da1f7',
-    themeDarker: '#b6b9f9',
-    neutralLighterAlt: '#2e2e2e',
-    neutralLighter: '#363636',
-    neutralLight: '#444444',
-    neutralQuaternaryAlt: '#4d4d4d',
-    neutralQuaternary: '#545454',
-    neutralTertiaryAlt: '#727272',
-    neutralTertiary: '#c8c8c8',
-    neutralSecondary: '#d0d0d0',
-    neutralPrimaryAlt: '#dadada',
-    neutralPrimary: '#ffffff',
-    neutralDark: '#f4f4f4',
-    black: '#f8f8f8',
-    white: '#2a2b33'
+    themePrimary: '#a9ccff',
+    themeLighterAlt: '#1f2747',
+    themeLighter: '#323d6b',
+    themeLight: '#3a4781',
+    themeTertiary: '#6f8fc4',
+    themeSecondary: '#93b9f0',
+    themeDarkAlt: '#b8d5ff',
+    themeDark: '#c7deff',
+    themeDarker: '#dbe9ff',
+    neutralLighterAlt: '#303a65',
+    neutralLighter: '#39446f',
+    neutralLight: '#46527f',
+    neutralQuaternaryAlt: '#4f5b88',
+    neutralQuaternary: '#5a6694',
+    neutralTertiaryAlt: '#7682ad',
+    neutralTertiary: '#bdc6e3',
+    neutralSecondary: '#ccd4ee',
+    neutralPrimaryAlt: '#dfe5f8',
+    neutralPrimary: '#f2f5ff',
+    neutralDark: '#f7f9ff',
+    black: '#ffffff',
+    white: '#2c355d'
   },
-  // 단추·입력 칸 모서리를 앱 카드와 맞춰 둥글게
-  effects: { roundedCorner2: '8px', roundedCorner4: '10px', roundedCorner6: '12px' },
-  // 대화상자 단추 글자가 단어 중간에서 끊기지 않게(dialogStyles.ts)
+  semanticColors: { inputBorder: '#8391bd', smallInputBorder: '#8391bd', inputBorderHovered: '#a9ccff' },
+  defaultFontStyle: APP_FONT,
+  effects: APP_EFFECTS,
   components: APP_COMPONENT_STYLES
 });
 const lightTheme: Theme = createTheme({
-  palette: { themePrimary: '#5b5fc7', themeDarkAlt: '#4f52b2', themeDark: '#444791', themeLighterAlt: '#f7f7fd', themeLighter: '#eef0fc' },
-  effects: { roundedCorner2: '8px', roundedCorner4: '10px', roundedCorner6: '12px' },
+  palette: {
+    themePrimary: '#336fbb',
+    themeLighterAlt: '#f4f9ff',
+    themeLighter: '#e4f0fd',
+    themeLight: '#c9dff7',
+    themeTertiary: '#8fb8e6',
+    themeSecondary: '#4a82c9',
+    themeDarkAlt: '#2c63a9',
+    themeDark: '#28609f',
+    themeDarker: '#1f4c80',
+    neutralLighterAlt: '#f6faff',
+    neutralLighter: '#eff5fc',
+    neutralLight: '#e1ebf6',
+    neutralQuaternaryAlt: '#d3e1f0',
+    neutralQuaternary: '#c7d7e9',
+    neutralTertiaryAlt: '#bccde1',
+    neutralTertiary: '#8b9ab4',
+    neutralSecondary: '#56627f',
+    neutralPrimaryAlt: '#404d6b',
+    neutralPrimary: '#33405e',
+    neutralDark: '#26314c',
+    black: '#1b2540'
+  },
+  // 입력칸 테두리는 흰 바탕과 3:1, 링크 글자는 옅은 하늘 바탕에서도 4.5:1 이상
+  semanticColors: { inputBorder: '#7f97b5', smallInputBorder: '#7f97b5', inputBorderHovered: '#336fbb', link: '#28609f', linkHovered: '#1f4c80' },
+  defaultFontStyle: APP_FONT,
+  effects: APP_EFFECTS,
   components: APP_COMPONENT_STYLES
 });
 /** 괄호 바로 뒤 조사가 다음 줄로 떨어지지 않게(예: '폴더)를') 글자 잇기 표시를 넣는다 */
@@ -718,7 +747,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   // 처음 화면 타일 줄: 기능 → 부서 공간 → ⚙️ 관리(늘 끝)
   const gridTiles = [
     ...shownTiles.filter((f) => f.key !== 'admin'),
-    ...deptTiles.map((d) => ({ key: `dept:${d.id}` as Role, icon: d.icon, title: d.name, who: '부서 공간', desc: deptDesc(d.id, d.name), color: '#3f6fb5' })),
+    ...deptTiles.map((d) => ({ key: `dept:${d.id}` as Role, icon: d.icon, title: d.name, who: '부서 공간', desc: deptDesc(d.id, d.name), color: '#27639f' })),
     ...shownTiles.filter((f) => f.key === 'admin')
   ];
   const dragTiles = shownTiles.filter((f) => f.key !== 'admin');
@@ -844,6 +873,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
     <ThemeProvider theme={props.isDarkTheme ? darkTheme : lightTheme} style={{ background: 'transparent' }}>
       <GuideContext.Provider value={guideCtx}>
       <div className={`${styles.app} ${props.isDarkTheme ? styles.dark : ''}`} data-rs-app="">
+        <CloudSky night={props.isDarkTheme} className={styles.sky} />
         <header className={styles.banner}>
           {only ? (
             // 전용 앱: 처음 화면이 없으므로 누르는 단추가 아니라 이름표
@@ -962,7 +992,11 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
         {data && !role && !dept && !weeklyOpen && !(deptOpen && school.status === 'loading') && (
           <ViewBoundary onHome={load}>
             <div className={styles.welcome}>
-              <div>
+              <CloudBank className={styles.cloudBank} />
+              <div className={styles.calf}>
+                <CloudCalf sleep={props.isDarkTheme} />
+              </div>
+              <div className={styles.welcomeText}>
                 <h2>안녕하세요, {shortName(data.me.displayName)} 선생님 👋</h2>
                 <p className={styles.muted}>
                   무엇을 하시겠습니까?
@@ -972,7 +1006,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
               <div className={styles.welcomeBtns}>
                 <button
                   type="button"
-                  className={styles.folderBtn}
+                  className={`${styles.folderBtn} ${styles.cloudMain}`}
                   onClick={() => {
                     setDeptOpen(undefined);
                     setWeeklyOpen(true);

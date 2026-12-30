@@ -1125,7 +1125,7 @@ export function NewYearTab(props: IProps): React.ReactElement {
       )}
 
       {last && (
-        <div style={{ marginBottom: 12, padding: 12, border: '1px solid var(--rs-grid, #d6d6e7)', borderRadius: 8 }}>
+        <div style={{ marginBottom: 12, padding: 12, border: '1px solid var(--rs-grid, #d6d6e7)', borderRadius: 14 }}>
           <b>마지막으로 바꾼 것</b>: {isoDate(new Date(last.at))} {last.by} · {last.year}학년도 · {last.parts.join(', ') || '없음'}
           <div className={styles.muted}>
             보관본:{' '}

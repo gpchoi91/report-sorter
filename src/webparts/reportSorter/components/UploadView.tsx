@@ -73,7 +73,7 @@ const UNASSIGNED = '-';
 const STEPS = ['활동 정보', '파일 선택', '분류 확인', '완료'];
 const WORK_STEPS = ['가져올 곳', '과제 고르기', '확인하고 보내기', '완료'];
 /** 활동 묶음마다 다른 색 */
-const ACT_COLORS = ['#5b5fc7', '#0f9d58', '#e8710a', '#c239b3', '#0078d4', '#b4009e'];
+const ACT_COLORS = ['#336fbb', '#24704d', '#a44a22', '#a93a62', '#6349b0', '#7d5a00'];
 
 function studentText(s: IStudent | IStudentRef): string {
   const n = (s as IStudent).name;
