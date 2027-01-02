@@ -35,7 +35,7 @@ const SHOW_FIRST = 8;
 // Fluent styles는 lineHeight 숫자에 px를 붙인다. 배수는 꼭 글자로(팀 이름이 잘리지 않게)
 const dropStyles: Partial<IDropdownStyles> = {
   root: { maxWidth: 560 },
-  title: { height: 'auto', minHeight: 32, lineHeight: '1.4', paddingTop: 5, paddingBottom: 5, whiteSpace: 'normal' },
+  title: ['rsWrap', { height: 'auto', minHeight: 32, lineHeight: '1.4', paddingTop: 5, paddingBottom: 5, whiteSpace: 'normal' }],
   dropdownItem: { height: 'auto', minHeight: 36, paddingTop: 6, paddingBottom: 6 },
   dropdownItemSelected: { height: 'auto', minHeight: 36, paddingTop: 6, paddingBottom: 6 },
   dropdownOptionText: { whiteSpace: 'normal', wordBreak: 'keep-all', overflowWrap: 'anywhere', lineHeight: '1.4' }

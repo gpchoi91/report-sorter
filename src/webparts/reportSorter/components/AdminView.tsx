@@ -6,6 +6,7 @@ import { hasTarget as hasCalTarget, readSchoolCalendar } from '../services/acade
 import {
   DefaultButton,
   Dropdown,
+  IDropdownStyles,
   Link,
   MessageBar,
   MessageBarType,
@@ -146,15 +147,15 @@ import { AdminStudentAccounts } from './AdminStudentAccounts';
 import { clearScheduleCache } from '../services/scheduleSource';
 import { FEATURE_NAME } from '../services/featureLabels';
 /** 선택 칸 글자가 잘리지 않게(줄바꿈) */
-const WRAP_DROPDOWN = {
+const WRAP_DROPDOWN: Partial<IDropdownStyles> = {
   root: { width: 190 },
-  title: { whiteSpace: 'normal', height: 'auto', minHeight: 32, lineHeight: 18, paddingTop: 6, paddingBottom: 6 },
+  title: ['rsWrap', { whiteSpace: 'normal', height: 'auto', minHeight: 32, lineHeight: 18, paddingTop: 6, paddingBottom: 6 }],
   dropdownItem: { whiteSpace: 'normal', height: 'auto', minHeight: 36, lineHeight: 18, paddingTop: 6, paddingBottom: 6 },
   dropdownItemSelected: { whiteSpace: 'normal', height: 'auto', minHeight: 36, lineHeight: 18, paddingTop: 6, paddingBottom: 6 },
   dropdownOptionText: { whiteSpace: 'normal', overflow: 'visible' },
   caretDownWrapper: { height: '100%', display: 'flex', alignItems: 'center' },
   callout: { maxWidth: 320 }
-} as const;
+};
 
 interface IProps {
   data: IAppData;

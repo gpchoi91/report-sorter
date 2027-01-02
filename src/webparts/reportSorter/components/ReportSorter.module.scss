@@ -2441,14 +2441,14 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
   .eaCards td[data-label]::before { content: attr(data-label); display: block; font-size: 12px; color: var(--rs-muted); margin-top: 4px; }
 }
 /* 학적변동 계정: 반 그룹·라이선스 선택 값이 … 으로 잘리지 않게 줄바꿈 */
-.eaCards :global(.ms-Dropdown-title), .mcTask :global(.ms-Dropdown-title) { white-space: normal; height: auto; min-height: 32px; overflow: visible; text-overflow: clip; line-height: 1.3; padding: 4px 28px 4px 8px; word-break: keep-all; overflow-wrap: anywhere; }
+.eaCards :global(.ms-Dropdown-title), .mcTask :global(.ms-Dropdown-title) { white-space: normal; height: auto; min-height: 32px; overflow: visible; text-overflow: clip; display: flex; align-items: center; line-height: 1.3; padding: 4px 28px 4px 8px; word-break: keep-all; overflow-wrap: anywhere; }
 .mcTask :global(.ms-ChoiceField-field), .mcTask :global(.ms-ChoiceFieldLabel) { word-break: keep-all; overflow-wrap: anywhere; white-space: normal; }
 /* 학적변동 계정 새 모양(1.90.0): 위 목록 + 아래 칸 */
 .eaPwBar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; border: 1px solid var(--rs-border); border-radius: 18px; padding: 8px 12px; background: var(--rs-card); margin-bottom: 6px; }
 .eaList tbody tr { cursor: pointer; }
 .eaList tr.eaSel td { background: var(--rs-accent-soft) !important; }
 .eaList tr.eaSel td:first-child { box-shadow: inset 3px 0 var(--rs-accent); }
-.eaRadio { width: 16px; height: 16px; accent-color: var(--rs-accent); cursor: pointer; }
+.eaRadio { flex: none; margin: 0; width: 16px; height: 16px; accent-color: var(--rs-accent); cursor: pointer; }
 .eaBadge { display: inline-block; padding: 1px 8px; border-radius: 18px; font-size: 12px; font-weight: 600; white-space: nowrap; }
 .eaNew { background: var(--rs-ok-soft); color: var(--rs-ok); }
 .eaBlk { background: var(--rs-bad-soft); color: var(--rs-bad); }
@@ -2474,7 +2474,7 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
 .eaPickLab { display: flex; align-items: center; gap: 8px; padding: 8px 10px; min-height: 36px; cursor: pointer; white-space: nowrap; }
 .eaNo { font-variant-numeric: tabular-nums; }
 .eaNoWrap { white-space: nowrap; }
-.eaPanel :global(.ms-Dropdown-title) { white-space: normal; height: auto; min-height: 32px; overflow: visible; text-overflow: clip; line-height: 1.3; padding: 4px 28px 4px 8px; word-break: keep-all; overflow-wrap: anywhere; }
+.eaPanel :global(.ms-Dropdown-title) { white-space: normal; height: auto; min-height: 32px; overflow: visible; text-overflow: clip; display: flex; align-items: center; line-height: 1.3; padding: 4px 28px 4px 8px; word-break: keep-all; overflow-wrap: anywhere; }
 .eaPanel :global(.ms-ChoiceField-field), .eaPanel :global(.ms-ChoiceFieldLabel) { word-break: keep-all; white-space: normal; }
 @media (max-width: 600px) {
   .eaSpacer { display: none; }
@@ -2582,7 +2582,7 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
   border-collapse: collapse; width: 100%; font-size: 13px;
   th, td { border-bottom: 1px solid var(--rs-border); padding: 6px 8px; text-align: left; vertical-align: middle; overflow-wrap: break-word; }
 }
-.wpOrderBtns { white-space: nowrap; span { display: inline-block; min-width: 20px; } }
+.wpOrderBtns { white-space: nowrap; > span:first-child { display: inline-block; min-width: 20px; } }
 .wpBanner {
   position: relative; margin: 8px 0; min-height: 90px; border: 2px dashed var(--rs-border); border-radius: 18px;
   display: flex; align-items: center; justify-content: center; overflow: hidden; text-align: center; padding: 6px;
@@ -2620,7 +2620,7 @@ a.pollCardBtn, button.pollCardBtn { color: var(--rs-text); background: var(--rs-
 .wpAiHead { font-size: 13px; font-weight: 700; color: var(--rs-accent); }
 .wpAiText { white-space: pre-wrap; line-height: 1.55; }
 .wpAiBtns { display: flex; flex-wrap: wrap; gap: 6px; }
-.wpPrimary { background: var(--rs-solid); color: #fff; border-color: var(--rs-accent); font-weight: 700; &:hover:not(:disabled) { filter: brightness(1.08); } }
+.wpPrimary.wpPrimary { background: var(--rs-solid); color: #fff !important; border-color: var(--rs-accent); font-weight: 700; &:hover:not(:disabled) { filter: brightness(1.08); } }
 .wpAddRow { display: flex; flex-direction: column; gap: 6px; padding-left: 86px; }
 @media (max-width: 640px) { .wpAddRow { padding-left: 0; } }
 .wpAddList { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
@@ -3228,7 +3228,7 @@ a.navBtn { display: inline-block; line-height: 28px; }
 .dark .calf { --rs-calf-1: #7484bd; --rs-calf-2: #4b588f; }
 .welcomeBtns { justify-content: flex-start; gap: 10px; }
 .folderBtn {
-  min-height: 42px; padding: 8px 20px; border: 0; border-radius: 999px; font-weight: 700; box-shadow: var(--rs-puff);
+  justify-content: center; min-height: 42px; padding: 8px 20px; border: 0; border-radius: 999px; font-family: inherit; font-size: 14px; font-weight: 700; box-shadow: var(--rs-puff);
   &:hover:not(:disabled):not([aria-disabled='true']) { background: var(--rs-accent-soft); }
   &:focus-visible { outline: 2px solid var(--rs-accent); outline-offset: 2px; }
 }
@@ -3374,9 +3374,26 @@ a.navBtn { display: inline-block; line-height: 28px; }
 // 여러 개 고르기 칸은 하나 고르기(동그라미)와 헷갈리지 않게 네모로
 :global(.ms-Checkbox-checkbox) { border-radius: 7px; }
 @media (min-width: 900px) { .table .segment { flex-wrap: nowrap; } }
+// 앞뒤로 넘기는 작은 단추(◀ ▶): 2.4.40까지 모양 규칙이 없어 브라우저 기본 회색 네모로 보였음
+.tinyBtn:not(:global(.ms-Button)) {
+  display: inline-flex; align-items: center; justify-content: center; min-width: 32px; min-height: 32px; padding: 0 8px; border: 0; border-radius: 999px;
+  background: var(--rs-card); color: var(--rs-text); font: inherit; font-size: 13px; line-height: 1; box-shadow: var(--rs-puff); cursor: pointer;
+  &:hover:not(:disabled) { background: var(--rs-accent-soft); }
+  &:disabled { opacity: .5; cursor: default; box-shadow: none; }
+}
+// 스위치 글은 스위치 가운데 높이에
+:global(.ms-Toggle-innerContainer) { align-items: center; }
+// 줄이 바뀌는 고르는 칸(rsWrap): 글과 화살표를 칸 가운데 높이에
+:global(.rsWrap.ms-Dropdown-title) { display: flex; align-items: center; + :global(.ms-Dropdown-caretDownWrapper) { display: flex; align-items: center; top: 0; height: 100%; } }
+// 적어서 고르는 칸: 둥근 테두리 밖으로 흰 네모 바탕이 보이지 않게
+:global(.ms-ComboBox) { border-radius: 14px; }
+// 뒤에 붙는 글(@주소)이 둥근 테두리를 가리지 않게
+:global(.ms-TextField-suffix) { border-radius: 0 13px 13px 0; }
+:global(.ms-TextField-prefix) { border-radius: 13px 0 0 13px; }
 // 앱 바깥 층에 뜨는 창
 :global(.ms-Dialog-main) { border-radius: 26px; .muted { color: inherit; opacity: .8; } :global(.ms-MessageBar) { border-radius: 16px; } :global(.ms-Button) { border-radius: 999px; } }
 // 부서 공간 인사말: 송아지 자리가 없으니 낮고 왼쪽부터
+.welcome:not(:has(.calf)) .welcomeBtns { margin-left: 0; }
 .welcome:not(:has(.calf)) { min-height: 0; margin-top: 10px; padding: 22px 28px; @media (max-width: 600px) { padding: 20px 14px; } }
 :global(.ms-Dialog-main) .pickChips button:not(.pickOn) { background: transparent; color: inherit; border-color: currentColor; }
 :global(.ms-Dialog-main) .pickChips button.pickOn { background: #336fbb; color: #ffffff; }
@@ -3614,7 +3631,7 @@ a.navBtn { display: inline-block; line-height: 28px; }
     .pillBtn, .rosterBtn, .volClsBtn, .trChoiceBtn, .todayMore, .todayFold, .dutyBtn, .enBtn, .pollCardBtn, .wpTool, .linkBtn, .seatMini, .orderBtn, .folderBtn { min-height: 44px; }
     .segment button, .viewSwitch button, .seg button, .chips button, .pickChips button { min-height: 44px; }
     .chips button, .pickChips button { padding-left: 14px; padding-right: 14px; font-size: 14px; }
-    .groupRow button:not(.groupX) { min-height: 44px; padding-left: 12px; padding-right: 12px; }
+    .groupChip button:not(.groupX) { min-height: 44px; padding-left: 12px; padding-right: 12px; }
     .tinyBtn { min-width: 44px; min-height: 44px; }
     .roomX { padding: 0 6px; font-size: 13px; }
     .roomPick button, .gradeChips button, .kindRow button, .reqChips button { min-height: 44px; }
@@ -3624,15 +3641,45 @@ a.navBtn { display: inline-block; line-height: 28px; }
     :global(.ms-MessageBar) :global(.ms-Button--icon) { min-width: 44px; min-height: 44px; }
     :global(.ms-Pivot-link) { min-height: 44px; height: 44px; line-height: 44px; }
     :global(.ms-Button):not(:global(.ms-Button--icon)):not(:global(.ms-Pivot-link)):not(:global(.ms-Button--commandBar)) { min-height: 44px; }
-    :global(.ms-ComboBox) { height: 44px; > input { height: 40px; } }
-    :global(.ms-ComboBox) :global(.ms-Button) { min-height: 42px; height: 42px; }
+    :global(.ms-ComboBox) { height: 44px; padding-right: 44px; > input { height: 44px; } }
     :global(.ms-TextField-fieldGroup):not(:has(textarea)), :global(.ms-SearchBox) { height: 44px; }
-    :global(.ms-Dropdown-title), :global(.ms-Dropdown-caretDownWrapper) { height: 44px; line-height: 42px; }
+    :global(.ms-Dropdown-title):not(:global(.rsWrap)), :global(.ms-Dropdown-title):not(:global(.rsWrap)) + :global(.ms-Dropdown-caretDownWrapper) { height: 44px; line-height: 42px; }
+    :global(.rsWrap) { min-height: 44px; }
+    .eaCards, .eaPanel, .mcTask { :global(.ms-Dropdown-title) { height: auto; min-height: 44px; line-height: 1.3; } :global(.ms-Dropdown-caretDownWrapper) { line-height: 42px; } }
+    // 앱이 직접 그리는 글·숫자 칸도 날짜 칸과 같은 높이로
+    :where(input:not([type='checkbox'], [type='radio'], [type='file'], [type='color'], [type='range'], [class*='ms-'])) { min-height: 44px; }
+    // 단추 모양 글(label·a): 글을 가운데에
+    :is(label, a, span):is(.enBtn, .pillBtn) { display: inline-flex; align-items: center; justify-content: center; }
+    .enBtn { padding-left: 12px; padding-right: 12px; }
+    .dmItem, .eaPickLab, .dutyKindChip, .enCheck { min-height: 44px; }
+    .nameGrid button, .wpSymTabs button, .wpAiChips button, .seatPickList button { min-height: 44px; }
+    .wpDot, .wpDotOn { min-height: 44px; min-width: 44px; }
+    .wpSwatch, .photoClose { width: 44px; height: 44px; }
+    .wpSym { width: 44px; height: 44px; }
+    .wpSymGrid { grid-template-columns: repeat(auto-fill, 44px); }
+    .attItem button, .phName, .cellBtn, .roomPickCell, .sbMode label { min-height: 44px; }
+    .ceEmoji button { min-width: 44px; min-height: 44px; }
+    .attItemX { min-width: 44px; }
+    textarea.roomNameInput { min-height: 44px; padding-top: 11px; }
+    :where(label:not([class]):has(> :is(input[type='checkbox'], input[type='radio']))) { display: inline-block; padding: 12px 0; }
+    label.tRow { min-height: 44px; }
+    .dutyKindChip { align-items: center; }
+    .seatStepper { button, span { width: 44px; height: 44px; } }
+    .seatMain, .seatGo { min-height: 44px; }
+    // 좁은 표 안의 작은 것: 그림은 그대로, 눌리는 범위만 넓힘
+    .seatHead, .photoBtn:not(.round), .missCell { position: relative; &::after { content: ''; position: absolute; inset: -8px -2px; } }
+    .selChip button { position: relative; padding: 2px 8px; &::after { content: ''; position: absolute; inset: -14px -4px; } }
+    .chipX { min-width: 44px; min-height: 44px; }
+    :global(.ms-TextField-reveal) { min-width: 44px; height: 42px; position: relative; &::after { content: ''; position: absolute; inset: -1px 0; } }
+    // 글 속의 링크: 줄 높이는 그대로, 눌리는 범위만 넓힘
+    .ylBody :global(.ms-Link) { display: inline; min-height: 0; position: relative; &::after { content: ''; position: absolute; inset: -14px -4px; } }
+    // 스위치는 모양(40×20)을 그대로 두고 눌리는 범위만 44px로 넓힘
+    :global(.ms-Toggle-background) { position: relative; &::after { content: ''; position: absolute; inset: -13px -4px; } }
     input[type='date'], input[type='time'], select { min-height: 44px; }
     .todayFold, .volClsBtn, .enBtn { min-width: 44px; }
     .roomX { min-height: 44px; min-width: 44px; }
     summary { min-height: 44px; display: flex; align-items: center; gap: 6px; }
-    :global(.ms-ComboBox) :global(.ms-Button) { min-width: 44px; min-height: 44px; height: 44px; margin: -1px 0; }
+    :global(.ms-ComboBox) :global(.ms-Button) { top: 0; right: 0; min-width: 44px; min-height: 44px; height: 44px; margin: 0; }
     .folderBtn { min-height: 44px; }
     .deptName, .ceBtn, .brand, .volCheck { min-height: 44px; }
     .ceBtn, .pillBtn { min-width: 44px; }
@@ -3641,7 +3688,7 @@ a.navBtn { display: inline-block; line-height: 28px; }
     :global(.ms-Checkbox-label) { min-height: 44px; min-width: 44px; align-items: center; }
     p > button:global(.ms-Link) { position: relative; &::after { content: ''; position: absolute; inset: -14px 0; } }
     // 표 안의 작은 글 단추는 모양은 그대로, 눌리는 범위만 넓힘
-    .slotRoom:is(button) { position: relative; &::after { content: ''; position: absolute; inset: -9px; } }
+    .slotRoom:is(button), .slotTeacher:is(button) { position: relative; &::after { content: ''; position: absolute; inset: -9px; } }
     // 홀로 있는 네모 체크 칸: 그림은 22px, 누르는 곳은 44px
     input[type='checkbox'][aria-label]:not(:global(.ms-Checkbox) input):not(label input) {
       -webkit-appearance: none; appearance: none; flex: none; width: 44px; height: 44px; margin: 0 -8px 0 -6px; border-radius: 50%; cursor: pointer;
@@ -3650,11 +3697,30 @@ a.navBtn { display: inline-block; line-height: 28px; }
     }
   }
 }
+// 앱 바깥 층에 뜨는 창과 펼침 목록도 손가락 화면에서는 44px
+@media (max-width: 900px), (any-pointer: coarse) {
+  :global(.ms-Dialog-main) {
+    :global(.ms-Button) { min-height: 44px; }
+    :global(.ms-Button--icon) { min-width: 44px; }
+    .selChip button { position: relative; padding: 2px 8px; &::after { content: ''; position: absolute; inset: -14px -4px; } }
+    :global(.ms-TextField-fieldGroup):not(:has(textarea)), :global(.ms-SearchBox) { height: 44px; }
+    :global(.ms-Dropdown-title):not(:global(.rsWrap)), :global(.ms-Dropdown-title):not(:global(.rsWrap)) + :global(.ms-Dropdown-caretDownWrapper) { height: 44px; line-height: 42px; }
+    :global(.rsWrap) { min-height: 44px; }
+    :global(.ms-ComboBox) { height: 44px; padding-right: 44px; > input { height: 44px; } :global(.ms-Button) { top: 0; right: 0; min-width: 44px; height: 44px; margin: 0; } }
+    :global(.ms-Checkbox), :global(.ms-Checkbox-label) { min-height: 44px; align-items: center; }
+    :global(.ms-Toggle-background) { position: relative; &::after { content: ''; position: absolute; inset: -13px -4px; } }
+    :where(input:not([type='checkbox'], [type='radio'], [type='file'], [type='color'], [type='range'], [class*='ms-']), select) { min-height: 44px; }
+  }
+  :global(.ms-Dropdown-item), :global(.ms-ComboBox-option), :global(.ms-ContextualMenu-link) { min-height: 44px; }
+}
 // 마우스로 쓰는 화면: 누르는 곳 28px 이상
 @media (min-width: 901px) and (not (any-pointer: coarse)) {
 .neo {
   .linkBtn, .todayMore, .todayFold, .enBtn, .pillBtn, .tinyBtn, .roomX { min-height: 28px; }
-  .segment button, .seg button, .viewSwitch button, .chips button, .pickChips button, .groupRow button, .volClsBtn, .dutyKindMgrBtn, .rosterBtn, .trMainBtn { min-height: 28px; }
+  .segment button, .seg button, .viewSwitch button, .chips button, .pickChips button, .groupChip button, .volClsBtn, .dutyKindMgrBtn, .rosterBtn, .trMainBtn, .trChoiceBtn, .chipX, .wpTool, .wpSize, .enCheck, .wpDot, .wpDotOn, .wpSymTabs button, .wpAiChips button, .roomPick button, .roomPickCell, .sbMode label, label.tRow { min-height: 28px; }
+  .wpSwatch { width: 28px; height: 28px; }
+  .selChip button { position: relative; &::after { content: ''; position: absolute; inset: -6px -2px; } }
+  .orderBtn { min-width: 28px; min-height: 28px; }
   .volCheck { display: flex; align-items: center; min-height: 28px; }
   .todayFold, .tinyBtn, .roomX { min-width: 28px; }
   .tinyBtn { display: inline-flex; align-items: center; justify-content: center; }
