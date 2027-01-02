@@ -541,7 +541,6 @@ export default function ClassAssignView(props: { data: IAppData; graph: Graph; c
   return (
     <div className={`${tt.tt} ${css.ca} ${props.dark ? `${tt.dark} ${css.dark}` : ''}`}>
       {askEl}
-      <Guide id="classAssign" />
       <div className={tt.top}>
         <span className={tt.icon} aria-hidden="true">
           🏫
@@ -563,6 +562,7 @@ export default function ClassAssignView(props: { data: IAppData; graph: Graph; c
           </button>
         )}
       </div>
+      <Guide id="classAssign" />
       <div ref={top} />
       {saving === 'conflict' && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginBottom: 12 } }} actions={<DefaultButton text="다시 불러오기" onClick={() => void load()} />}>

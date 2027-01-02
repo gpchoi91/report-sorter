@@ -405,7 +405,7 @@ function StudentTab(props: {
   return (
     <>
       <SearchBox
-        placeholder="학번(20103), 학년-반-번호(2-1-3) 또는 이름"
+        aria-label="학생 찾기" placeholder="학번(20103), 학년-반-번호(2-1-3) 또는 이름"
         value={props.query}
         onChange={(_, v) => {
           props.setQuery(v || '');

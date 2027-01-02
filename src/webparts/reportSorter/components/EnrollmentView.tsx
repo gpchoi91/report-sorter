@@ -487,7 +487,7 @@ function StatusTab(props: {
           styles={{ root: { minWidth: 90 } }}
         />
         <div style={{ alignSelf: 'flex-end', minWidth: 160 }}>
-          <SearchBox placeholder="이름·학번 검색" value={q} onChange={(_, v) => setQ(v || '')} />
+          <SearchBox aria-label="이름·학번 검색" placeholder="이름·학번 검색" value={q} onChange={(_, v) => setQ(v || '')} />
         </div>
         <span className={styles.spacer} />
         <span className={styles.muted} style={{ alignSelf: 'flex-end' }}>

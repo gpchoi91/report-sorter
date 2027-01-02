@@ -99,7 +99,9 @@ import {
   guideDraft,
   visibleLines
 } from '../services/guides';
-import { FeaturePivot, GuideText, Rich, useFirstTab, FeatureTitle } from './Guide';
+import { TileFace } from './HomeTiles';
+import { tileVars } from './tint';
+import { FeaturePivot, GuideText, useFirstTab, FeatureTitle } from './Guide';
 import { ExternalFluentLink } from './ExternalLink';
 
 /** 다른 기능 안의 탭으로 옮긴 기능 */
@@ -543,7 +545,7 @@ function FeaturesTab(props: IProps): React.ReactElement {
         잠시 멈출 때 씁니다. 관리자는 회색 타일의 <b>관리자로 열기</b>나 아래 <b>열기 →</b>로 들어갑니다. 적은 안내 문구는 회색 타일에 나옵니다.
       </p>
       <p className={styles.muted}>
-        줄 왼쪽 <b>손잡이</b>를 끌어서 처음 화면 타일 순서를 바꿉니다(위에 있을수록 앞). 모든 선생님 화면에 같은 순서로 보이고(처음 화면에서 <b>↕ 순서 바꾸기</b>로 자기 순서를 정한 선생님은 그 순서가 먼저), ⚙️ 관리 타일은 늘 맨 끝입니다. 기능 <b>이름</b>을 바꾸면 처음 화면 타일과 기능 화면 제목이 바뀝니다(비우면 기본 이름).
+        줄 왼쪽 <b>손잡이</b>를 끌어서 처음 화면 타일 순서를 바꿉니다. 처음 화면은 묶음(수업과 학생, 내 업무, 담당 업무)으로 나뉘어 있어, <b>같은 묶음 안에서</b> 위에 있을수록 앞에 보입니다. 채팅은 늘 맨 위에 따로 있고 ⚙️ 관리는 늘 맨 끝입니다. 처음 화면에서 <b>순서 바꾸기</b>로 자기 순서를 정한 선생님은 그 순서가 먼저입니다. 기능 <b>이름</b>을 바꾸면 처음 화면 타일과 기능 화면 제목이 바뀝니다(비우면 기본 이름).
         {props.defaultOrder && (
           <Link style={{ marginLeft: 8 }} onClick={() => setOrder(props.defaultOrder!.filter((k) => props.features.some((f) => f.key === k)))}>
             기본 순서로
@@ -714,7 +716,9 @@ function FeaturesTab(props: IProps): React.ReactElement {
                 return choiceOf(a) !== choiceOf(draft[k]);
               })
               .map((k) => `features.${k}`);
-            const featureOrder = orderDirty ? rows.map((f) => f.key) : data.settings.featureOrder;
+            // 기본 차례와 같으면 지워 앞으로 바뀌는 기본 차례를 따라가게
+            const keys = rows.map((f) => f.key);
+            const homeOrder = !orderDirty ? data.settings.homeOrder : keys.join() === (props.defaultOrder || []).filter((k) => keys.indexOf(k) >= 0).join() ? undefined : keys;
             const nm = cleanNames();
             const texts = { ...(data.settings.texts || {}) };
             if (namesDirty) {
@@ -725,10 +729,10 @@ function FeaturesTab(props: IProps): React.ReactElement {
               {
                 ...data.settings,
                 features: Object.keys(features).length ? features : undefined,
-                featureOrder,
+                homeOrder,
                 texts: Object.keys(texts).length ? texts : undefined
               },
-              changed[0] || (orderDirty ? 'featureOrder' : namesDirty ? 'names' : 'features'),
+              changed[0] || (orderDirty ? 'homeOrder' : namesDirty ? 'names' : 'features'),
               orderDirty && !changed.length ? '기능 순서' : namesDirty && !changed.length ? '기능 이름' : '기능 켜기·끄기'
             ).catch(() => undefined);
           }}
@@ -822,7 +826,7 @@ function TextsTab(props: IProps): React.ReactElement {
   return (
     <div>
       <p className={styles.muted} style={{ marginTop: 0 }}>
-        처음 화면 타일의 설명, 기능 화면 맨 위 소개 글, 기능을 열면 위에 나오는 💡 안내 상자의 글을 고칩니다(기능 안 탭의 이름·순서는 옆 <b>탭 순서·이름</b>에서 바꿉니다). 필요 없는 줄은 🗑로 지우고, 필요한 줄은 <b>+ 줄 추가</b>로 넣어 주세요. 줄마다 <b>보일 사람</b>을 정하면 관리자나
+        처음 화면 타일의 설명, 기능 화면 맨 위 소개 글, <b>도움말</b>을 누르면 나오는 안내 글을 고칩니다. 안내 글을 고치면 기능 위의 한 줄 안내도 고친 글의 첫 줄로 바뀝니다(기능 안 탭의 이름·순서는 옆 <b>탭 순서·이름</b>에서 바꿉니다). 필요 없는 줄은 🗑로 지우고, 필요한 줄은 <b>+ 줄 추가</b>로 넣어 주세요. 줄마다 <b>보일 사람</b>을 정하면 관리자나
         담당자에게만 보이게 할 수 있습니다. 글 속에서 <b>**이렇게**</b> 별표 두 개로 감싸면 굵게 보입니다. 고치지 않은 글은 앱이 업데이트될 때 새 기본 글로 바뀝니다.
       </p>
       <div className={styles.chatSplit}>
@@ -902,10 +906,10 @@ function TextsTab(props: IProps): React.ReactElement {
               <div className={styles.txTile}>
                 <div style={{ flex: '1 1 260px', minWidth: 0 }}>
                   <TextField
-                    label="쓰는 사람(타일 위 색 글씨, 비우면 안 보임)"
+                    label="쓰는 사람(관리자·담당자라고 적으면 기능 찾기 결과에 ‘담당자’ 표시가 붙음)"
                     value={tile.who || ''}
                     maxLength={TILE_WHO_MAX}
-                    placeholder="(비어 있음: 타일에 안 보임)"
+                    placeholder="(비어 있음)"
                     onChange={(_, v) => setTiles({ ...tiles, [cur.key]: { ...tile, who: v || '' } })}
                   />
                   <TextField
@@ -918,21 +922,8 @@ function TextsTab(props: IProps): React.ReactElement {
                     onChange={(_, v) => setTiles({ ...tiles, [cur.key]: { ...tile, desc: v || '' } })}
                   />
                 </div>
-                <div className={`${styles.roleCard} ${styles.txTilePreview}`} style={{ borderTopColor: info && info.color }} aria-hidden="true">
-                  <div className={styles.icon} style={{ background: info && info.color ? `${info.color}22` : undefined }}>
-                    {cur.icon}
-                  </div>
-                  <h2>{cur.title}</h2>
-                  {tile.who && tile.who.trim() && (
-                    <div className={styles.who} style={{ color: info && info.color }}>
-                      {tile.who}
-                    </div>
-                  )}
-                  {tile.desc && tile.desc.trim() && (
-                    <p>
-                      <Rich text={tile.desc} />
-                    </p>
-                  )}
+                <div className={`${styles.nTile} ${styles.txTilePreview}`} style={tileVars((info && info.color) || '#27639f')} aria-hidden="true">
+                  <TileFace t={{ key: cur.key, icon: cur.icon, title: cur.title, who: tile.who || '', desc: tile.desc || '', color: '' }} />
                 </div>
               </div>
             </div>
@@ -1140,7 +1131,7 @@ function GuideEditor(p: {
   return (
     <div className={styles.txBox}>
       <div className={styles.panelTitle}>
-        💡 안내 상자
+        💡 도움말 글
         <span className={styles.spacer} />
         {changed && (
           <Link onClick={() => p.onChange(guideDraft(def.id))} style={{ fontWeight: 400 }}>
@@ -1209,7 +1200,7 @@ function GuideEditor(p: {
         </div>
         <div className={styles.guideBody}>
           <GuideText intro={draft.intro} lines={shown} foot={draft.foot} ordered={def.ordered} />
-          {!shown.length && !draft.intro.trim() && !draft.foot.trim() && <p className={styles.muted}>이 사람에게는 안내 상자가 보이지 않습니다.</p>}
+          {!shown.length && !draft.intro.trim() && !draft.foot.trim() && <p className={styles.muted}>이 사람에게는 도움말이 보이지 않습니다.</p>}
         </div>
       </div>
     </div>

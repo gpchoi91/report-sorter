@@ -333,6 +333,15 @@ export interface IUserData {
   tileSizePhone?: 'small' | 'large';
   /** 내가 끌어서 정한 처음 화면 타일 순서(관리자 순서 위에 얹음, 없는 기능은 관리자 순서대로 뒤에) */
   myTileOrder?: string[];
+  /** 내가 정한 처음 화면 묶음 순서(묶음 id, services/homeGroups.ts) */
+  myGroupOrder?: string[];
+  /** 내가 다른 묶음으로 옮긴 기능(기능 key → 묶음 id) */
+  myTilePlace?: { [key: string]: string };
+  /** 내가 바꾼 묶음 이름(묶음 id → 이름) */
+  myGroupNames?: { [id: string]: string };
+  /** 글자 크기 배수(고른 적 없으면 보통). 휴대폰은 따로 */
+  textSize?: number;
+  textSizePhone?: number;
   /**
    * 옛 자리: 1:1 대화에서 저장한 메시지. 이 파일은 공용 설정 폴더에 있어 다른 선생님도 열 수 있으므로
    * 지금은 본인 OneDrive 앱 폴더(services/savedMsgs.ts)에 두고, 여기 남은 것은 처음 열 때 옮긴 뒤 지운다. 새로 쓰지 않는다

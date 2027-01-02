@@ -74,6 +74,20 @@ async function seatRoute(u: string, method: string, raw: unknown): Promise<Respo
   return ph ? facePng(Number(ph[1])) : undefined;
 }
 
+/** 내 설정 파일: 이 창에서만 기억한다(새로 고쳐도 남음). ?mine={...}은 처음 값, ?set={...}은 앱 설정에 얹을 값 */
+async function myFile(u: string, method: string, raw: unknown, q: URLSearchParams): Promise<Response | undefined> {
+  if (!/사용자 설정\/[^:/]+\.json|\/items\/mine~set/.test(u)) return undefined;
+  const KEY = 'preview-mine';
+  const now = (): string => sessionStorage.getItem(KEY) || q.get('mine') || '{}';
+  const item = (): Response => json({ id: 'mine~set', name: 'me.json', eTag: `"${now().length}-${now()}"`.replace(/[^\x20-\x7e]/g, '.'), size: new TextEncoder().encode(now()).byteLength, file: {}, parentReference: { driveId: 'd1', path: '/drive/root:/00. 앱 설정(테스트)/사용자 설정' } });
+  if (method === 'PUT') {
+    sessionStorage.setItem(KEY, await new Response(raw as BodyInit).text());
+    return item();
+  }
+  if (method !== 'GET') return json({});
+  return /content/.test(u) ? new Response(now(), { headers: { 'Content-Type': 'application/octet-stream' } }) : item();
+}
+
 /** 가짜 학생 통합 자료(반·담임·학생·수강 시트, 앱이 읽는 지금 모양) */
 export async function rosterXlsx(): Promise<ArrayBuffer> {
   const ExcelJS = await loadExcelJS();
@@ -567,6 +581,8 @@ export async function route(url: string, method: string, roster: ArrayBuffer, q:
   if (q.get('fail') === 'all') return json({ error: { code: 'accessDenied', message: 'Access denied' } }, 403);
   const ai = await copilotRoute(u, q.get('copilot') || 'ok', rawBody);
   if (ai) return ai;
+  const mine = await myFile(u, method, rawBody, q);
+  if (mine) return mine;
   const seat = await seatRoute(u, method, rawBody);
   if (seat) return seat;
   const memo = memoryFile(u, method, rawBody);
@@ -586,7 +602,7 @@ export async function route(url: string, method: string, roster: ArrayBuffer, q:
   if (/^\/sites\/[^/]+:/.test(u)) return json({ id: 'site1' });
   if (/^\/sites\/site1\/drive/.test(u)) return json({ id: 'd1' });
   if (u.indexOf('/shares/') === 0) return json({ id: 'f-parent', webUrl: 'https://example.com/f', parentReference: { driveId: 'd1' } });
-  if (u.indexOf('편의 기능 설정.json:/content') >= 0) return json(SETTINGS);
+  if (u.indexOf('편의 기능 설정.json:/content') >= 0) return json({ ...SETTINGS, ...JSON.parse(q.get('set') || '{}') });
   if (u.indexOf('/items/f-parent:/') === 0 && u.indexOf('/content') < 0)
     return json({ id: 'f-settings', name: '00. 앱 설정', webUrl: 'https://example.com/s', folder: { childCount: 1 } });
   if (/학생 상세 3-2\.xlsx/.test(u)) return /:\/content/.test(u) ? bin(await detailXlsx()) : json({ id: 'det', name: '학생 상세 3-2.xlsx', webUrl: 'https://example.com/d', eTag: '"1"' });
