@@ -2,6 +2,7 @@
 
 ## 시험과 합치기
 
+- 고치는 동안에는 `node scripts/quick-test.cjs`를 쓴다(main과 달라진 파일에 이어진 시험과 타입 검사, 시험 이름을 적으면 그것만). 시험 하나에도 74초 걸리던 `npx heft test`가 10초쯤으로 준다. lint, 웹 묶기, `api/`, `web/`는 보지 않으니 합치기 전에는 아래 점검을 돌린다.
 - 빠른 점검은 `bash scripts/check.sh`, 웹 시험 전체는 `NODE_OPTIONS=--max-old-space-size=8192 npx heft test --clean`. 시험이 많아 기본 메모리로는 다 통과하고도 끝에서 멈춘다.
 - main에는 PR로만 합친다. main에 들어가면 테스트 주소가 바로 바뀌고, 다른 스레드도 main에서 가지를 따기 때문이다.
 - 운영 배포(`release.yml`)는 바뀌는 내용을 보여 드리고 선생님이 하라고 하신 뒤에만 실행하고, 승인 단추는 선생님이 누른다. 학교 선생님들이 바로 쓰는 앱이고, API는 학생 정보와 닿아 있기 때문이다.
