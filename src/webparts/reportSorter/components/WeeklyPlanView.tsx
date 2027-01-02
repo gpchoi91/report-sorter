@@ -1781,7 +1781,7 @@ function Settings(
                 )}
                 {admin && (
                   <td>
-                    <label>
+                    <label className={styles.enCheck} style={{ whiteSpace: 'nowrap' }}>
                       <input type="checkbox" checked={!off[d.id]} onChange={(e) => setOff({ ...off, [d.id]: !e.target.checked })} /> 씀
                     </label>
                   </td>

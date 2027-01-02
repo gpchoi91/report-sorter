@@ -1305,7 +1305,7 @@ function AuExtra(p: { graph: Graph; data: IAppData; allowed: string[]; busy: boo
           options={ROLES.map((r) => ({ key: r.id, text: `${r.name} — ${r.note}` }))}
           onChange={(_, o) => o && write(String(o.key))}
           disabled={p.busy || working || isTestEnv()}
-          styles={{ root: { width: '100%', maxWidth: 420 }, dropdownItem: { height: 'auto', whiteSpace: 'normal' }, title: { whiteSpace: 'normal', height: 'auto' } }}
+          styles={{ root: { width: '100%', maxWidth: 420 }, dropdownItem: { height: 'auto', whiteSpace: 'normal' }, title: ['rsWrap', { whiteSpace: 'normal', height: 'auto', minHeight: 32, lineHeight: 18, paddingTop: 6, paddingBottom: 6 }] }}
         />
         <DefaultButton text="명단으로 목표 다시 쓰기" disabled={p.busy || working || isTestEnv()} onClick={() => write()} />
         {p.canForce && (

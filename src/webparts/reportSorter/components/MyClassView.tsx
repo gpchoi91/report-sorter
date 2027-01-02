@@ -1458,7 +1458,7 @@ function CounselSheet(props: { ctx: IMyClassCtx; s: IClassStudent; renamedFrom?:
       {!loading && mine.length === 0 && <p className={styles.muted}>아직 기록이 없습니다.</p>}
       {mine.map((c, i) => (
         <div key={i} className={styles.section} style={{ padding: '8px 12px', marginBottom: 6 }}>
-          <div className={styles.row} style={{ alignItems: 'center' }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
             <b>{dayLabel(c.date)}</b>
             <span className={styles.tag}>{c.kind || '기타'}</span>
             <span className={styles.muted}>{c.by}</span>

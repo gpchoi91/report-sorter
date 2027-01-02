@@ -608,7 +608,7 @@ export function AdminAcademic(props: IProps): React.ReactElement {
               selectedKey={calId}
               options={cals.map((c) => ({ key: c.id, text: `${c.name}${c.isDefaultCalendar ? ' (기본 일정)' : ''}${c.canEdit === false ? ' — 편집 권한 없음' : ''}`, disabled: c.canEdit === false }))}
               onChange={(_, o) => o && setCalId(String(o.key))}
-              styles={{ root: { minWidth: 240 }, title: { whiteSpace: 'normal', height: 'auto', minHeight: 32 }, dropdownOptionText: { whiteSpace: 'normal', overflow: 'visible' } }}
+              styles={{ root: { minWidth: 240 }, title: ['rsWrap', { whiteSpace: 'normal', height: 'auto', minHeight: 32, lineHeight: 18, paddingTop: 6, paddingBottom: 6 }], dropdownOptionText: { whiteSpace: 'normal', overflow: 'visible' } }}
             />
             <PrimaryButton text="이 일정으로 저장" disabled={busy || !selCal || selCal.canEdit === false} onClick={() => saveTarget()} />
           </div>

@@ -169,7 +169,7 @@ export function GroupChatNote(props: { emails: (string | undefined)[]; me?: stri
 const wrapText: React.CSSProperties = { whiteSpace: 'normal', wordBreak: 'keep-all', overflowWrap: 'anywhere', lineHeight: 1.4 };
 // Fluent styles(merge-styles)는 lineHeight 숫자에 px를 붙인다(1.4 → 1.4px, 글자가 겹치거나 잘림). 배수는 꼭 글자('1.4')로 쓴다
 const teamDropdownStyles: Partial<IDropdownStyles> = {
-  title: { height: 'auto', minHeight: 32, lineHeight: '1.4', paddingTop: 5, paddingBottom: 5, whiteSpace: 'normal' },
+  title: ['rsWrap', { height: 'auto', minHeight: 32, lineHeight: '1.4', paddingTop: 5, paddingBottom: 5, whiteSpace: 'normal' }],
   dropdownItem: { height: 'auto', minHeight: 36, paddingTop: 6, paddingBottom: 6 },
   dropdownItemSelected: { height: 'auto', minHeight: 36, paddingTop: 6, paddingBottom: 6 },
   dropdownOptionText: { whiteSpace: 'normal', wordBreak: 'keep-all', overflowWrap: 'anywhere', lineHeight: '1.4' }
