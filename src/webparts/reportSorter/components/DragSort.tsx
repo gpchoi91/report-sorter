@@ -48,7 +48,7 @@ const GRIP = (
 const THRESHOLD = 6;
 
 /** 가장 가까운 세로 스크롤 부모(없으면 창 전체) */
-function scrollParent(el: HTMLElement | null): HTMLElement | undefined {
+export function scrollParent(el: HTMLElement | null): HTMLElement | undefined {
   for (let n = el ? el.parentElement : null; n && n !== document.body; n = n.parentElement) {
     const oy = window.getComputedStyle(n).overflowY;
     if ((oy === 'auto' || oy === 'scroll') && n.scrollHeight - n.clientHeight > 1) return n;

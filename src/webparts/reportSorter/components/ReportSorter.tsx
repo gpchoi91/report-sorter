@@ -24,6 +24,7 @@ import { MyClassView } from './MyClassView';
 import { LookupView } from './LookupView';
 import { SendChatView } from './SendChatView';
 import { pollIdFromArg } from '../services/poll';
+import { AllMenu, ArrangeGroups, Finder, ITile, MoreMenu, Solo, useTextSize } from './HomeTiles';
 import { isSub, parentOf, subStateKey, subTabState } from '../services/subFeatures';
 import { belongsTo, SINGLE_APPS, singleLink } from '../services/singleApp';
 import { ScheduleView } from './ScheduleView';
@@ -37,13 +38,12 @@ import { TodayCard, TODAY_BOXES } from './TodayCard';
 import { SetukAskBox } from './SetukAskBox';
 import { EnrollTodoBox } from './EnrollTodoBox';
 import { Sheet } from './Sheet';
-import { useDragSort } from './DragSort';
-import { cleanKeys, homeOrder, nextMyOrder, tileSizeOf } from '../services/homeTiles';
+import { cleanKeys, homeOrder, tileSizeOf } from '../services/homeTiles';
+import { HOME_GROUPS, IHomeGroup, IHomePrefs, canMove, cleanGroupNames, cleanPlace, moveTile, schoolOrder } from '../services/homeGroups';
 import { FeedbackButton } from './Feedback';
 import { LOGO_URI } from './logo';
-import { tileVars } from './tint';
 import { CloudBank, CloudCalf, CloudSky } from './CloudCalf';
-import { AskHelperLink, Guide, GuideContext, HelpToggle, Rich } from './Guide';
+import { AskHelperLink, Guide, GuideContext, HelpToggle } from './Guide';
 import { isoDate } from '../services/dates';
 import { featureName } from '../services/guides';
 import { IDeptData, cleanDept, deptBadge, deptFile, myDeptSpaces, openableDept, openedByDept } from '../services/deptSpace';
@@ -66,25 +66,14 @@ type Role = 'chat' | 'classChange' | 'enrollment' | 'upload' | 'homeroom' | 'myc
 
 export const APP_NAME = '대진고 편의 기능';
 
-/** 기능 메뉴. 새 기능은 여기에 한 줄 추가하고 아래 화면 분기만 붙이면 된다 */
-/** '담당 선생님(관리자가 지정)' → 본문과 괄호 설명을 나눠, 괄호 부분은 작게 한 덩어리로(글자가 중간에서 끊겨 내려가지 않게) */
-function WhoChip({ text }: { text: string }): JSX.Element {
-  const m = /^(.*?)\s*\(([^()]+)\)\s*$/.exec(text.trim());
-  return (
-    <div className={styles.who}>
-      {m ? m[1] : text}
-      {m && <span className={styles.whoNote}>{m[2]}</span>}
-    </div>
-  );
-}
-
+/** 기능 메뉴. 새 기능은 여기에 한 줄 추가하고, 묶음은 services/homeGroups.ts에 적고, 아래 화면 분기만 붙이면 된다 */
 const FEATURES: { key: Role; icon: string; title: string; who: string; desc: string; color: string; managersOnly?: boolean }[] = [
   {
     key: 'chat',
     icon: '💬',
     title: '선생님께 채팅 보내기',
     who: '모든 선생님',
-    desc: '부서·담임·부장 묶음으로 선생님을 골라 메시지와 파일을 한 분씩 1:1 Teams 채팅으로 보냅니다. 한 선생님과 주고받은 대화를 보며 바로 답할 수도 있습니다.',
+    desc: '메시지와 파일을 한 분씩',
     color: '#27639f'
   },
   {
@@ -92,7 +81,7 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
     icon: '📅',
     title: '수업 변경·시험 감독 안내',
     who: '수업 변경·시험 감독 담당 선생님(관리자가 지정)',
-    desc: '보강·수업변경 엑셀을 올리면 시간표가 바뀌는 선생님과 담임 선생님께 1:1 채팅으로 알리고, 당일 아침에 다시 알려 줍니다. 시험 감독 알림 탭에서는 감독배정표로 시험 날 아침 감독 채팅을 보냅니다.',
+    desc: '보강·감독을 채팅으로 알림',
     color: '#6349b0',
     managersOnly: true
   },
@@ -101,7 +90,7 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
     icon: '📤',
     title: '보고서 올리기',
     who: '활동을 진행한 선생님',
-    desc: '학생 보고서(hwp, hwpx, 엑셀, zip, 폴더)를 올리면 반별로 나눠 저장하고 담임 선생님께 알려 줍니다.',
+    desc: '반별로 나눠 담임께 전달',
     color: '#24704d'
   },
   {
@@ -109,7 +98,7 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
     icon: '🤝',
     title: '봉사활동 기록하기',
     who: '봉사활동을 맡은 선생님',
-    desc: '봉사활동 내용과 학생을 올리면 담임 선생님께 나이스에 넣을 내용을 알려 줍니다. 확인서(hwp, hwpx, PDF, 사진)를 올려 채울 수도 있습니다.',
+    desc: '나이스에 넣을 내용 알림',
     color: '#a93a62'
   },
   {
@@ -125,7 +114,7 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
     icon: '🏫',
     title: '우리 반',
     who: '담임 선생님',
-    desc: '우리 반 시간표·학생 정보·수업 선생님을 보고, 결석·조퇴·전출·전학을 그 시간 선생님께 알립니다. 전출·전학 학생의 세특 작성도 함께 부탁합니다.',
+    desc: '시간표·학생·출결·보고서',
     color: '#7d5a00'
   },
   {
@@ -133,7 +122,7 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
     icon: '📚',
     title: '수업·분반 조회',
     who: '모든 선생님',
-    desc: '학생별 시간표, 반별 수업, 분반(이동반) 명단을 찾아보고 학생 이름·MS 계정을 한 번에 복사합니다.',
+    desc: '학생 수업과 계정 찾기',
     color: '#a44a22'
   },
   {
@@ -141,7 +130,7 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
     icon: '🗓️',
     title: '시간표 확인',
     who: '모든 선생님',
-    desc: '선생님별·반별 주간 시간표를 봅니다. 강의실이나 선생님 이름을 누르면 그 시간표로 넘어갑니다.',
+    desc: '선생님·반 주간 시간표',
     color: '#6349b0'
   },
   {
@@ -149,7 +138,7 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
     icon: '🗂️',
     title: '학적변동',
     who: '모든 선생님(입력은 담당 선생님)',
-    desc: '전입·전출·자퇴 등 학적변동 학생을 반·이름으로 찾아보고, 학년별·학급별 인원 변화를 확인합니다.',
+    desc: '전입·전출·인원 변화',
     color: '#7d5a00'
   },
   {
@@ -157,7 +146,7 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
     icon: '🦺',
     title: '지도 당번',
     who: '모든 선생님(정하기·처리는 담당 선생님)',
-    desc: '경건반 감독·중식지도·아침 정문지도 당번을 확인하고, 사정이 생기면 변경을 요청합니다. 담당자가 수락하면 당번표가 바뀝니다.',
+    desc: '당번 확인과 변경 요청',
     color: '#a44a22',
     managersOnly: true
   },
@@ -174,7 +163,7 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
     icon: '🔬',
     title: '특별실 예약',
     who: '모든 선생님',
-    desc: '과학실·컴퓨터실 같은 특별실을 요일·교시로 예약합니다. 먼저 잡은 칸은 다른 선생님이 잡을 수 없습니다.',
+    desc: '과학실·컴퓨터실 잡기',
     color: '#24704d'
   },
   {
@@ -198,7 +187,7 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
     icon: '📜',
     title: '연수증 제출',
     who: '모든 선생님(연수 등록은 부서 담당자)',
-    desc: '부서에서 안내한 필수·선택 연수를 확인하고 연수증(PDF)을 올립니다. 담당자는 선생님별 제출 현황을 보고 안 낸 분께 알립니다.',
+    desc: '연수증(PDF) 올리기',
     color: '#7d5a00'
   },
   {
@@ -206,7 +195,7 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
     icon: '🧰',
     title: 'M365 간편 관리센터',
     who: '관리자·담당자',
-    desc: '학교 Microsoft 365 계정을 골라 그룹·라이선스·연락처·관리자·비밀번호·로그인을 한 번에 바꾸고, 계정과 그룹을 만듭니다. 바꾸기 전 값은 기록에 남아 되돌릴 수 있습니다.',
+    desc: '계정과 그룹 바꾸기',
     color: '#24704d',
     managersOnly: true
   },
@@ -215,7 +204,7 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
     icon: '🧩',
     title: '시간표 짜기',
     who: '관리자·담당자',
-    desc: '선생님별 수업 시수와 조건을 넣으면 새 학기 시간표를 자동으로 짜고, 손으로 고친 뒤 엑셀로 받습니다. 지금 쓰는 시간표는 바뀌지 않습니다.',
+    desc: '새 학기 시간표 자동으로',
     color: '#6349b0',
     managersOnly: true
   },
@@ -224,7 +213,7 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
     icon: '🏫',
     title: '반 배정',
     who: '관리자·담당자',
-    desc: '새 학년 학생을 일반반과 과중반으로 따로, 성적이 고르게 나눕니다. 분리할 학생과 같은 반에 둘 학생을 지키고, 손으로 고친 뒤 새 학번이 든 엑셀로 받습니다.',
+    desc: '성적 고르게 반 나누기',
     color: '#27639f',
     managersOnly: true
   },
@@ -233,7 +222,7 @@ const FEATURES: { key: Role; icon: string; title: string; who: string; desc: str
     icon: '⚙️',
     title: '관리',
     who: '관리자',
-    desc: '담당자·권한, 기능 켜기·끄기, 선생님 명단, 파일 연결, 사용 기록, 처음 화면 공지를 한곳에서 관리합니다.',
+    desc: '권한·기능·파일 연결',
     color: '#6349b0',
     managersOnly: true
   }
@@ -314,8 +303,6 @@ const lightTheme: Theme = createTheme({
   effects: APP_EFFECTS,
   components: APP_COMPONENT_STYLES
 });
-/** 괄호 바로 뒤 조사가 다음 줄로 떨어지지 않게(예: '폴더)를') 글자 잇기 표시를 넣는다 */
-const joinParen = (t: string): string => t.replace(/\)(?=[가-힣])/g, ')\u2060');
 
 /** 손가락으로 쓰는 화면(손잡이만 끌림: CSS의 any-pointer: coarse와 같게) */
 const touchUi = (): boolean => {
@@ -495,18 +482,32 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   const [mySettings, setMySettings] = React.useState(false);
   const [tileSize, setTileSize] = React.useState<'small' | 'large'>('large');
   const [myOrder, setMyOrder] = React.useState<string[]>([]);
-  const tileDs = useDragSort();
+  const [myGroups, setMyGroups] = React.useState<string[]>([]);
+  const [myPlace, setMyPlace] = React.useState<{ [key: string]: string }>({});
+  const [myNames, setMyNames] = React.useState<{ [id: string]: string }>({});
+  const saveMyGroups = (next: string[]): void => {
+    // 기본 차례와 같아지면 지운다(부서 공간·그 밖 묶음은 기본이 맨 끝)
+    const base = HOME_GROUPS.map((g) => g.id);
+    const same = next.map((id) => (base.indexOf(id) < 0 ? base.length : base.indexOf(id))).every((n, i, a) => !i || a[i - 1] <= n);
+    setMyGroups(same ? [] : next);
+    userSet('myGroupOrder', next.length && !same ? next : undefined);
+  };
+  const saveMyPlace = (next: { [key: string]: string }): void => {
+    setMyPlace(next);
+    userSet('myTilePlace', Object.keys(next).length ? next : undefined);
+  };
+  const saveMyNames = (next: { [id: string]: string }): void => {
+    setMyNames(next);
+    userSet('myGroupNames', Object.keys(next).length ? next : undefined);
+  };
   // 휴대폰/PC 구분은 화면을 연 때 한 번 정해 그 창에서 끝까지 쓴다(회전·창 크기 바꿈으로 다른 칸에 저장되지 않게)
   const [phone] = React.useState(narrowScreen);
   const arrangeBtnRef = React.useRef<HTMLButtonElement>(null);
   const firstFocus = React.useRef(false);
-  const dragKeysRef = React.useRef('');
   /** 처음 화면 타일을 끌어서 옮기는 중(순서 바꾸기 모드) */
   const [arranging, setArrangingRaw] = React.useState(false);
   /** 순서 바꾸기를 시작할 때의 내 순서(취소하면 되돌림) */
-  const arrangeStart = React.useRef<string[]>([]);
-  /** 순서 바꾸기를 시작할 때 보이던 타일 순서(취소 단추를 보일지 정함) */
-  const arrangeStartShown = React.useRef('');
+  const arrangeStart = React.useRef<{ order: string[]; groups: string[]; place: { [key: string]: string }; names: { [id: string]: string } }>({ order: [], groups: [], place: {}, names: {} });
   /** 키보드로 옮긴 뒤 화면 읽기 프로그램에 알릴 말 */
   const [arrangeSay, setArrangeSay] = React.useState('');
   /** 손상된 내 설정 파일 고치기(R3U-2): 고치는 중·결과(눈에 보이는 한 줄) */
@@ -528,8 +529,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   };
   const setArranging = (on: boolean): void => {
     if (on) {
-      arrangeStart.current = myOrder;
-      arrangeStartShown.current = dragKeysRef.current;
+      arrangeStart.current = { order: myOrder, groups: myGroups, place: myPlace, names: myNames };
     }
     setArrangeSay(on ? (touchUi() ? '순서 바꾸기를 시작했습니다. 타일 오른쪽 손잡이를 끌어 옮기세요.' : '순서 바꾸기를 시작했습니다. 타일을 끌거나 화살표 키로 옮기세요.') : '');
     firstFocus.current = true;
@@ -541,6 +541,9 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
     const sz = userGet(phone ? 'tileSizePhone' : 'tileSize');
     setTileSize(tileSizeOf(sz, phone));
     setMyOrder(cleanKeys(userGet('myTileOrder')));
+    setMyGroups(cleanKeys(userGet('myGroupOrder')));
+    setMyPlace(cleanPlace(userGet('myTilePlace')));
+    setMyNames(cleanGroupNames(userGet('myGroupNames')));
     setMyHidden(cleanKeys(userGet('myHiddenTiles')));
     setTodayHidden(userGet('todayHidden') || []);
     // 옛 '저장한 메시지'(개인 대화 내용)를 공용 설정 폴더에서 본인 OneDrive 앱 폴더로 옮긴다(M-3, 없으면 아무것도 안 함)
@@ -628,6 +631,15 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
   const goHome = async (): Promise<void> => {
     if (await leaveOk()) choose(undefined);
   };
+  const openWeekly = (): void => {
+    setDeptOpen(undefined);
+    setWeeklyOpen(true);
+  };
+  const leaveWeekly = async (): Promise<void> => {
+    if (!(await leaveOk())) return;
+    choose(undefined);
+    openWeekly();
+  };
   const goDept = async (id: string): Promise<void> => {
     if (await leaveOk()) choose(`dept:${id}` as Role);
   };
@@ -706,7 +718,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
     if (!t) return title === f.title ? f : { ...f, title };
     return { ...f, title, who: t.who !== undefined ? t.who : f.who, desc: t.desc !== undefined ? t.desc : f.desc };
   };
-  const ordered = [...orderFeatures(FEATURES.filter((f) => f.key !== 'admin' && !isSub(f.key) && !notYetLive(f.key)), data && data.settings.featureOrder), ...FEATURES.filter((f) => f.key === 'admin')].map(withText);
+  const ordered = [...schoolOrder(FEATURES.filter((f) => f.key !== 'admin' && !isSub(f.key) && !notYetLive(f.key)), data && data.settings.homeOrder), ...FEATURES.filter((f) => f.key === 'admin')].map(withText);
   /** 탭으로 옮긴 기능의 상태: open = 탭이 보이고 씀, paused = 탭에 '점검 중' 안내, hidden = 탭 없음 */
   const subState = (key: string): { state: 'open' | 'paused' | 'hidden'; note?: string } => (data ? subTabState(featureState(data.settings, subStateKey(key)), admin) : { state: 'hidden' });
   // 처음 화면은 관리자 순서 위에 내 순서를 얹는다(⚙️ 관리는 늘 끝)
@@ -736,27 +748,38 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
       live = false;
     };
   }, [onHome, deptIdsKey, data && data.settingsLoc]);
-  const deptDesc = (id: string, name: string): string => {
+  const deptDesc = (id: string): string => {
     const d = deptDocs[id];
     const seen = (userGet('deptSeen') || {})[id];
     const b = d ? deptBadge(d, myMailLower, seen) : undefined;
     const parts = b ? [b.fresh ? `📢 새 공지 ${b.fresh}개` : '', b.confirm ? '📋 내 업무를 확인해 주세요' : ''].filter(Boolean) : [];
-    return parts.length ? parts.join(' · ') : `${name} 선생님만 보는 부서 공지·업무 분장`;
+    return parts.length ? parts.join(' · ') : '부서 공지·업무 분장';
   };
   const backDeptName = backDept && data ? (openableDept(data.settings, backDept, myMailLower, admin) || { name: '' }).name : '';
-  // 처음 화면 타일 줄: 기능 → 부서 공간 → ⚙️ 관리(늘 끝)
-  const gridTiles = [
-    ...shownTiles.filter((f) => f.key !== 'admin'),
-    ...deptTiles.map((d) => ({ key: `dept:${d.id}` as Role, icon: d.icon, title: d.name, who: '부서 공간', desc: deptDesc(d.id, d.name), color: '#27639f' })),
-    ...shownTiles.filter((f) => f.key === 'admin')
+  /** 처음 화면과 전체 메뉴에 보일 타일. 권한은 tileState가 정하고, 묶음은 보이는 자리만 정한다 */
+  const homeTiles: ITile[] = [
+    ...shownTiles.map((f): ITile => {
+      const st = tileState(f);
+      if (st === 'checking') return { ...f, state: 'checking', note: ACCOUNTS_LOADING_MSG };
+      if (st === 'paused') return { ...f, state: 'paused', note: (data && featureState(data.settings, f.key).note) || '관리자가 잠시 이 기능을 멈췄습니다. 곧 다시 열립니다.', adminOpen: adminCanOpen(f.key) };
+      return f;
+    }),
+    ...deptTiles.map((d) => ({ key: `dept:${d.id}`, icon: d.icon, title: d.name, who: '부서 공간', desc: deptDesc(d.id), color: '#27639f' })),
+    { key: 'weekly', icon: '📅', title: '주간 업무 계획', who: '모든 선생님', desc: '확인과 작성', color: '#28609f' }
   ];
-  const dragTiles = shownTiles.filter((f) => f.key !== 'admin');
-  dragKeysRef.current = dragTiles.map((f) => f.key).join();
-  const moveTile = (a: number, b: number): void => {
-    // 옮긴 결과가 학교(관리자) 순서와 같으면 내 순서를 지워 앞으로 관리자 순서를 따라가게
-    const school = ordered.filter((f) => f.key !== 'admin').map((f) => f.key);
-    saveMyOrder(nextMyOrder(fullKeys, dragTiles.map((f) => f.key), a, b, school));
-    if (dragTiles[a]) setArrangeSay(`‘${dragTiles[a].title}’을(를) ${dragTiles.length}개 중 ${b + 1}번째로 옮겼습니다.`);
+  const homePrefs: IHomePrefs = { order: myGroups, place: myPlace, names: myNames };
+  const isMine = myOrder.length > 0 || myGroups.length > 0 || Object.keys(myPlace).length > 0 || Object.keys(myNames).length > 0;
+  const toSchoolOrder = (): void => {
+    saveMyOrder([]);
+    saveMyGroups([]);
+    saveMyPlace({});
+    saveMyNames({});
+  };
+  const dragTiles = shownTiles.filter((f) => canMove(f.key));
+  const moveHome = (groups: IHomeGroup<ITile>[], key: string, to: string, i: number): void => {
+    const next = moveTile(groups, key, to, i, fullKeys, ordered.filter((f) => f.key !== 'admin').map((f) => f.key), myPlace);
+    saveMyOrder(next.order);
+    saveMyPlace(next.place);
   };
   // 옮길 타일이 둘 미만이 되면(관리자 설정·숨김 변경) 순서 바꾸기를 끝낸다
   React.useEffect(() => {
@@ -768,11 +791,8 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
     firstFocus.current = false;
     const t = window.setTimeout(() => {
       if (arranging) {
-        // 휴대폰에서 띠가 화면 맨 아래에 걸리지 않게 띠를 위로 올린다
-        const bar = document.querySelector<HTMLElement>('[data-arrange-bar]');
-        if (bar && bar.getBoundingClientRect().top > window.innerHeight * 0.5) bar.scrollIntoView({ block: 'start', behavior: 'smooth' });
-        const m = document.querySelector<HTMLElement>('[data-grip-index="0"]');
-        const g = m && m.parentElement;
+        // 지금 보이는 묶음의 첫 기능으로(화면이 튀지 않게)
+        const g = Array.from(document.querySelectorAll<HTMLElement>('[data-grip]')).find((x) => x.getBoundingClientRect().top > 180);
         if (g) g.focus({ preventScroll: true });
       } else if (arrangeBtnRef.current) arrangeBtnRef.current.focus({ preventScroll: true });
     }, 0);
@@ -866,15 +886,28 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
       return f && f.color;
     }
   };
+  const size = useTextSize(phone);
+  // 기능 안에서 조금 내리면 맨 위 줄에 지금 기능 이름을 보인다
+  const [stuck, setStuck] = React.useState(false);
+  const [wide, setWide] = React.useState(() => window.innerWidth);
+  React.useEffect(() => {
+    const look = (): void => setStuck(window.scrollY > 60);
+    const fit = (): void => setWide(window.innerWidth);
+    look();
+    window.addEventListener('scroll', look, { passive: true });
+    window.addEventListener('resize', fit);
+    return () => { window.removeEventListener('scroll', look); window.removeEventListener('resize', fit); };
+  }, []);
+  const inside = !!feature || (!!dept && !role) || (weeklyOpen && !role);
   /** 학생 통합 자료가 있어야 하는 기능 */
   const needsRoster = role === 'upload' || role === 'homeroom' || role === 'lookup' || role === 'myclass' || role === 'volunteer';
 
   return (
     <ThemeProvider theme={props.isDarkTheme ? darkTheme : lightTheme} style={{ background: 'transparent' }}>
       <GuideContext.Provider value={guideCtx}>
-      <div className={`${styles.app} ${props.isDarkTheme ? styles.dark : ''}`} data-rs-app="">
+      <div className={`${styles.app} ${props.isDarkTheme ? styles.dark : ''} ${styles.neo} ${size > 1 ? styles.neoBig : ''} ${size > 1 && wide / size < 900 ? styles.neoTight : ''} ${inside && !only ? styles.neoIn : ''}`} data-rs-app="" style={size !== 1 ? ({ zoom: size, '--zoom': size } as React.CSSProperties) : undefined}>
         <CloudSky night={props.isDarkTheme} className={styles.sky} />
-        <header className={styles.banner}>
+        <header className={`${styles.banner} ${stuck ? styles.nStuck : ''}`}>
           {only ? (
             // 전용 앱: 처음 화면이 없으므로 누르는 단추가 아니라 이름표
             <div className={styles.brand} style={{ cursor: 'default' }}>
@@ -889,6 +922,15 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
               </span>
             </div>
           ) : (
+          <>
+          {inside && (
+            <button type="button" className={`${styles.navBtn} ${styles.nBack}`} aria-label="처음 화면으로" onClick={() => goHome()}>
+              ← <span>처음 화면</span>
+            </button>
+          )}
+          {inside && (
+            <span className={styles.nWhere} aria-hidden="true">{feature ? feature.title : dept && !role ? dept.name : '주간 업무 계획'}</span>
+          )}
           <button type="button" className={styles.brand} onClick={() => goHome()} title="처음 화면으로">
             <span className={styles.logo}>
               <img src={LOGO_URI} alt="" />
@@ -898,6 +940,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
               <span className={styles.brandSub}>{feature ? `${feature.icon} ${feature.title}` : dept && !role ? `${dept.icon} ${dept.name}` : weeklyOpen && !role ? '📅 주간 업무 계획' : '선생님 업무를 조금 더 편하게'}</span>
             </span>
           </button>
+          </>
           )}
           <nav className={styles.nav}>
             {feature && !only && backDept && backDeptName && (
@@ -905,26 +948,24 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                 ← {backDeptName}
               </button>
             )}
-            {(feature || (dept && !role) || (weeklyOpen && !role)) && !only && (
-              <button type="button" className={styles.navBtn} onClick={() => goHome()} title="처음 화면으로">
-                ← 처음 화면
-              </button>
-            )}
-            {data && <AskHelperLink />}
-            {data && <HelpToggle />}
-            {only && props.onSignOut && (
-              <button type="button" className={styles.navBtn} onClick={props.onSignOut} title="이 컴퓨터에서 로그아웃합니다(공용 컴퓨터)">
-                🚪 <span className={styles.navText}>로그아웃</span>
-              </button>
-            )}
+            {data && !only && <AllMenu tiles={homeTiles} prefs={homePrefs} onPick={(k) => (k === 'weekly' ? leaveWeekly() : leaveTo(k as Role))} />}
             {data && (
-              <FeedbackButton
-                graph={props.graph}
-                config={props.config}
-                data={data}
-                appName={only ? `${SINGLE_APPS[only].app}(${APP_NAME})` : APP_NAME}
-                feature={feature ? feature.title : only ? SINGLE_APPS[only].title : '처음 화면'}
-              />
+              <MoreMenu phone={phone}>
+                <AskHelperLink />
+                <FeedbackButton
+                  graph={props.graph}
+                  config={props.config}
+                  data={data}
+                  appName={only ? `${SINGLE_APPS[only].app}(${APP_NAME})` : APP_NAME}
+                  feature={feature ? feature.title : only ? SINGLE_APPS[only].title : '처음 화면'}
+                />
+                <HelpToggle />
+                {only && props.onSignOut && (
+                  <button type="button" className={styles.navBtn} onClick={props.onSignOut} title="이 컴퓨터에서 로그아웃합니다(공용 컴퓨터)">
+                    🚪 <span className={styles.navText}>로그아웃</span>
+                  </button>
+                )}
+              </MoreMenu>
             )}
           </nav>
         </header>
@@ -1004,17 +1045,6 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                 </p>
               </div>
               <div className={styles.welcomeBtns}>
-                <button
-                  type="button"
-                  className={`${styles.folderBtn} ${styles.cloudMain}`}
-                  onClick={() => {
-                    setDeptOpen(undefined);
-                    setWeeklyOpen(true);
-                  }}
-                  title="이번 주 부서별 업무 계획을 봅니다. 부장·담당 선생님은 여기서 씁니다"
-                >
-                  📅 주간 업무 계획 확인 및 작성
-                </button>
                 <button type="button" className={styles.folderBtn} onClick={() => setMySettings(true)} title="처음 화면에 보일 기능, 오늘 한눈에 보일 칸, 아침 채팅을 정합니다(나에게만 적용)">
                   ⚙️ 내 설정
                 </button>
@@ -1061,54 +1091,6 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                 <span style={{ whiteSpace: 'pre-wrap', wordBreak: 'keep-all', overflowWrap: 'break-word' }}>📢 {notice.text}</span>
               </MessageBar>
             )}
-            {/* 세특 부탁은 '오늘 한눈에'를 접거나 꺼도 보이게 따로(받았을 때만, 모두 쓰면 사라짐) */}
-            <SetukAskBox graph={props.graph} data={data} myName={myName} />
-            {(canUse('volunteer') || subState('volunteer').state === 'open') && (
-              <VolunteerBox
-                graph={props.graph}
-                config={props.config}
-                data={data}
-                onClass={
-                  canUse('myclass') && subState('volunteer').state === 'open'
-                    ? () => {
-                        choose('myclass');
-                        setClassTab({ key: 'volunteer', n: Date.now() });
-                      }
-                    : undefined
-                }
-                onMine={
-                  canUse('volunteer')
-                    ? () => {
-                        choose('volunteer');
-                        setVolMine(true);
-                      }
-                    : undefined
-                }
-              />
-            )}
-            {(admin || m365Manager) && canUse('m365') && (
-              <EnrollTodoBox
-                graph={props.graph}
-                data={data}
-                enrollLink={fileLink(props.config, data.settings, 'enroll')}
-                onOpen={() => {
-                  choose('m365');
-                  setM365Tab({ key: 'enroll', n: Date.now() });
-                }}
-              />
-            )}
-            <TodayCard
-              graph={props.graph}
-              config={props.config}
-              data={data}
-              myName={myName}
-              showDuty={homeUse('duty')}
-              canOpen={homeUse}
-              hidden={todayHidden}
-              onOpen={(key) => choose(key as Role)}
-              forceOpen={linkFeature === 'today'}
-              onHomonym={onCardHom}
-            />
             {mySettings && (
               <Sheet title="⚙️ 내 설정" onClose={() => setMySettings(false)} width={560}>
                 <p className={styles.muted} style={{ marginTop: 0 }}>
@@ -1123,11 +1105,11 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
                   ))}
                 </div>
                 <p className={styles.muted} style={{ margin: '6px 0 0', fontSize: 13 }}>
-                  순서는 처음 화면의 <b>↕ 순서 바꾸기</b>를 누른 뒤 타일을 끌어서 바꿉니다.
-                  {myOrder.length > 0 && (
+                  순서와 묶음은 처음 화면의 <b>순서 바꾸기</b>에서 바꿉니다.
+                  {isMine && (
                     <>
                       {' '}지금은 내가 정한 순서입니다.{' '}
-                      <Link onClick={() => saveMyOrder([])}>학교 기본 순서로</Link>
+                      <Link onClick={toSchoolOrder}>학교 기본 순서로</Link>
                     </>
                   )}
                 </p>
@@ -1170,168 +1152,146 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
             <span className={styles.srOnly} role="status" aria-live="polite">
               {arrangeSay}
             </span>
-            {dragTiles.length > 0 &&
-              (arranging ? (
-                <div className={styles.arrangeBar} data-arrange-bar="">
-                  <span>
-                    ↕ <span className={styles.arrangeLong}>타일을 </span>끌어서 옮기기 · <b>나에게만</b>
-                    <span className={styles.arrangeKbd}> · 키보드: 타일로 이동한 뒤 화살표 키, Esc는 완료</span>
-                    {deptTiles.length > 0 && <span> · 부서 타일은 기능 타일 뒤에 그대로 있습니다</span>}
-                    {(settingsUnavailable() || !userCanSave() || userSaveFailed()) && <span className={styles.arrangeWarn}> · 지금은 설정을 저장할 수 없어 이 창에서만 유지됩니다</span>}
-                  </span>
-                  <span className={styles.arrangeBtns}>
-                    {myOrder.length > 0 && (
-                      <button type="button" className={`${styles.folderBtn} ${styles.arrangeLong}`} onClick={() => saveMyOrder([])}>
-                        학교 기본 순서로
-                      </button>
-                    )}
-                    {arrangeStartShown.current !== dragKeysRef.current && (
-                      <button type="button" className={styles.folderBtn} onClick={() => { saveMyOrder(arrangeStart.current); setArranging(false); }}>
-                        취소
-                      </button>
-                    )}
-                    <button type="button" className={`${styles.folderBtn} ${styles.arrangeDone}`} onClick={() => setArranging(false)}>
-                      ✓ 완료
-                    </button>
-                  </span>
-                </div>
-              ) : (
-                <div className={styles.tileBar}>
-                  {fixMsg && (
-                    <span className={fixMsg.ok ? styles.fixOk : styles.fixBad} role="status">
-                      {fixMsg.text}
-                    </span>
-                  )}
-                  {userFileBroken() ? (
-                    <span className={styles.arrangeWarn}>
-                      {userSaveProblem()}{' '}
-                      <button type="button" className={styles.linkBtn} disabled={fixBusy} aria-busy={fixBusy} onClick={() => fixUserFile().catch(() => undefined)}>
-                        {fixBusy ? '고치는 중…' : '설정 파일 고치기'}
-                      </button>
-                    </span>
+            <Solo tiles={homeTiles} onPick={arranging ? undefined : (k) => (k === 'weekly' ? openWeekly() : choose(k as Role))} />
+              <div className={styles.nHome}>
+                <div className={styles.nMain}>
+                  {arranging ? (
+                    <ArrangeGroups
+                      tiles={homeTiles}
+                      prefs={homePrefs}
+                      zoom={size}
+                      onGroups={saveMyGroups}
+                      onMove={moveHome}
+                      onName={(id, name) => {
+                        const next = cleanGroupNames({ ...myNames, [id]: name });
+                        if (HOME_GROUPS.some((g) => g.id === id && g.name === next[id])) delete next[id];
+                        saveMyNames(next);
+                      }}
+                      onSay={setArrangeSay}
+                      warn={(settingsUnavailable() || !userCanSave() || userSaveFailed()) && <span className={styles.arrangeWarn}> 지금은 설정을 저장할 수 없어 이 창에서만 유지됩니다.</span>}
+                      buttons={
+                        <>
+                          {isMine && (
+                            <button type="button" className={`${styles.folderBtn} ${styles.arrangeLong}`} onClick={toSchoolOrder}>학교 기본 순서로</button>
+                          )}
+                          {JSON.stringify(arrangeStart.current) !== JSON.stringify({ order: myOrder, groups: myGroups, place: myPlace, names: myNames }) && (
+                            <button
+                              type="button"
+                              className={styles.folderBtn}
+                              onClick={() => {
+                                const was = arrangeStart.current;
+                                saveMyOrder(was.order);
+                                saveMyGroups(was.groups);
+                                saveMyPlace(was.place);
+                                saveMyNames(was.names);
+                                setArranging(false);
+                              }}
+                            >
+                              취소
+                            </button>
+                          )}
+                          <button type="button" className={`${styles.folderBtn} ${styles.arrangeDone}`} onClick={() => setArranging(false)}>✓ 완료</button>
+                        </>
+                      }
+                    />
                   ) : (
-                    (!userCanSave() || userSaveFailed()) && <span className={styles.arrangeWarn}>설정을 저장할 수 없어 이 창에서만 유지됩니다</span>
+                    <Finder
+                      tiles={homeTiles}
+                      small={tileSize === 'small'}
+                      prefs={homePrefs}
+                      onPick={(k) => (k === 'weekly' ? openWeekly() : choose(k as Role))}
+                      bar={
+                        <div className={styles.nBar}>
+                          {fixMsg && (
+                            <span className={fixMsg.ok ? styles.fixOk : styles.fixBad} role="status">
+                              {fixMsg.text}
+                            </span>
+                          )}
+                          {userFileBroken() ? (
+                            <span className={styles.arrangeWarn}>
+                              {userSaveProblem()}{' '}
+                              <button type="button" className={styles.linkBtn} disabled={fixBusy} aria-busy={fixBusy} onClick={() => fixUserFile().catch(() => undefined)}>
+                                {fixBusy ? '고치는 중…' : '설정 파일 고치기'}
+                              </button>
+                            </span>
+                          ) : (
+                            (!userCanSave() || userSaveFailed()) && <span className={styles.arrangeWarn}>설정을 저장할 수 없어 이 창에서만 유지됩니다</span>
+                          )}
+                          {dragTiles.length > 0 && (
+                            <div className={styles.segment} role="group" aria-label="기능 타일 크기">
+                              <button type="button" className={tileSize === 'large' ? styles.segOn : ''} aria-pressed={tileSize === 'large'} onClick={() => changeSize('large')}>설명까지</button>
+                              <button type="button" className={tileSize === 'small' ? styles.segOn : ''} aria-pressed={tileSize === 'small'} onClick={() => changeSize('small')}>이름만</button>
+                            </div>
+                          )}
+                          {dragTiles.length > 1 && (
+                            <button ref={arrangeBtnRef} type="button" className={styles.linkBtn} onClick={() => setArranging(true)} title="기능과 묶음의 순서, 묶음 이름을 바꿉니다(나에게만 적용)">순서 바꾸기</button>
+                          )}
+                        </div>
+                      }
+                    />
                   )}
-                  <div className={styles.segment} role="group" aria-label="기능 타일 크기">
-                    <button type="button" className={tileSize === 'large' ? styles.segOn : ''} aria-pressed={tileSize === 'large'} onClick={() => changeSize('large')}>
-                      ▦ 설명까지
-                    </button>
-                    <button type="button" className={tileSize === 'small' ? styles.segOn : ''} aria-pressed={tileSize === 'small'} onClick={() => changeSize('small')}>
-                      ☰ 이름만
-                    </button>
-                  </div>
-                  <button ref={arrangeBtnRef} type="button" className={styles.folderBtn} onClick={() => setArranging(true)} disabled={dragTiles.length < 2} title={dragTiles.length < 2 ? '옮길 기능이 둘 이상일 때 쓸 수 있습니다' : '타일을 끌어서 내 순서를 정합니다(나에게만 적용)'}>
-                    ↕ 순서 바꾸기
-                  </button>
-                </div>
-              ))}
-            <div className={`${styles.roleGrid} ${tileSize === 'small' ? styles.tilesSmall : ''} ${arranging ? styles.arranging : ''}`}>
-              {arranging &&
-                dragTiles.map((f, i) => (
-                  <div key={f.key} ref={tileDs.rowRef('homeTiles', i)} className={`${styles.roleCard} ${tileState(f) !== 'open' ? styles.paused : ''} ${tileDs.rowClass('homeTiles', i)}`} style={tileState(f) === 'open' ? tileVars(f.color) : undefined}>
-                    <div className={styles.icon} aria-hidden="true">
-                      {f.icon}
-                    </div>
-                    <h2>{f.title}</h2>
-                    {f.who.trim() && tileState(f) === 'open' && <WhoChip text={f.who} />}
-                    {f.desc.trim() && tileState(f) === 'open' && (
-                      <p>
-                        <Rich text={joinParen(f.desc)} />
-                      </p>
-                    )}
-                    {tileDs.handle('homeTiles', i, dragTiles.length, f.title, moveTile, {
-                      grid: true,
-                      className: styles.tileGrip,
-                      children: <span className={styles.tileGripMark} aria-hidden="true" data-grip-index={i}>⠿</span>
-                    })}
-                  </div>
-                ))}
-              {arranging &&
-                shownTiles
-                  .filter((f) => f.key === 'admin')
-                  .map((f) => (
-                    <div key={f.key} className={`${styles.roleCard} ${styles.arrangeFixed}`} title="⚙️ 관리는 늘 맨 끝입니다">
-                      <div className={styles.icon} aria-hidden="true">
-                        {f.icon}
-                      </div>
-                      <h2>{f.title}</h2>
-                      <div className={styles.who}>늘 맨 끝</div>
-                    </div>
-                  ))}
-              {!arranging && gridTiles.map((f) => {
-                if (tileState(f) === 'checking') {
-                  return (
-                    <div key={f.key} className={`${styles.roleCard} ${styles.paused} ${styles.checking}`} aria-disabled="true" aria-busy="true" title={ACCOUNTS_LOADING_MSG}>
-                      <div className={styles.icon}>{f.icon}</div>
-                      <h2>
-                        {f.title}
-                        <span className={styles.smallState}> · 확인 중</span>
-                      </h2>
-                      <div className={styles.who}>⏳ 담당자 확인 중</div>
-                      <p>{ACCOUNTS_LOADING_MSG}</p>
-                    </div>
-                  );
-                }
-                if (tileState(f) === 'paused') {
-                  const st = featureState(data.settings, f.key);
-                  return (
-                    <div key={f.key} className={`${styles.roleCard} ${styles.paused}`} aria-disabled={adminCanOpen(f.key) ? undefined : 'true'} title={`점검 중: ${st.note || '관리자가 잠시 이 기능을 멈췄습니다. 곧 다시 열립니다.'}`}>
-                      <div className={styles.icon}>{f.icon}</div>
-                      <h2>
-                        {f.title}
-                        <span className={styles.smallState}> · 점검 중</span>
-                      </h2>
-                      <div className={styles.who}>🔧 점검 중</div>
-                      <p>{st.note || '관리자가 잠시 이 기능을 멈췄습니다. 곧 다시 열립니다.'}</p>
-                      {adminCanOpen(f.key) && (
-                        <button type="button" className={styles.adminOpen} onClick={() => choose(f.key)}>
-                          🔒 관리자로 열기 →
-                        </button>
-                      )}
-                    </div>
-                  );
-                }
-                return (
-                <button key={f.key} type="button" className={styles.roleCard} style={tileVars(f.color)} onClick={() => choose(f.key)}>
-                  <div className={styles.icon} aria-hidden="true">
-                    {f.icon}
-                  </div>
-                  <h2>{f.title}</h2>
-                  {f.who.trim() && <WhoChip text={f.who} />}
-                  {f.desc.trim() && (
-                    <p>
-                      <Rich text={joinParen(f.desc)} />
+                  <div className={styles.nFoot}>
+                    <Guide id="home" />
+                    <p className={styles.muted}><b>다음 기능 업데이트</b>: {soon.next}</p>
+                    {soon.ask && <p className={styles.muted}>{soon.ask}</p>}
+                    <p className={styles.muted}>
+                      관리자: <b>{effectiveAdmins(props.config, data.settings).map((p) => `${p.name} 선생님`).join(', ')}</b>. 오류나 바라는 점은 맨 위 <b>더 보기</b>의 📮 오류·개선 요청으로 보내 주세요.
                     </p>
-                  )}
-                </button>
-                );
-              })}
-              {!arranging && (
-              <div className={`${styles.roleCard} ${styles.soon}`}>
-                <div className={styles.icon}>🧩</div>
-                <h2>새 기능 준비 중</h2>
-                <p>
-                  <b>다음 기능 업데이트</b>: {soon.next}
-                </p>
-                {soon.ask && <p>{soon.ask}</p>}
-                <p className={styles.adminLine}>
-                  👤 관리자: <b>{effectiveAdmins(props.config, data.settings).map((p) => `${p.name} 선생님`).join(', ')}</b>
-                  <br />
-                  <span className={styles.muted}>오류나 바라는 점은 오른쪽 위 📮 버튼으로 보내 주세요.</span>
-                </p>
-              </div>
-              )}
-            </div>
-            {tileSize === 'small' && !arranging && (
-              <p className={`${styles.muted} ${styles.smallSoon}`}>
-                <span>🧩 다음 기능 업데이트: {soon.next}</span>
-                <span>👤 관리자: {effectiveAdmins(props.config, data.settings).map((p) => `${p.name} 선생님`).join(', ')}</span>
-                <span>오류나 바라는 점은 오른쪽 위 📮 버튼으로</span>
-              </p>
+                  </div>
+                </div>
+                <aside className={`${styles.nSide} ${styles.nTodo}`} aria-label="할 일">
+            {/* 세특 부탁은 '오늘 한눈에'를 접거나 꺼도 보이게 따로(받았을 때만, 모두 쓰면 사라짐) */}
+            <SetukAskBox graph={props.graph} data={data} myName={myName} />
+            {(canUse('volunteer') || subState('volunteer').state === 'open') && (
+              <VolunteerBox
+                graph={props.graph}
+                config={props.config}
+                data={data}
+                onClass={
+                  canUse('myclass') && subState('volunteer').state === 'open'
+                    ? () => {
+                        choose('myclass');
+                        setClassTab({ key: 'volunteer', n: Date.now() });
+                      }
+                    : undefined
+                }
+                onMine={
+                  canUse('volunteer')
+                    ? () => {
+                        choose('volunteer');
+                        setVolMine(true);
+                      }
+                    : undefined
+                }
+              />
             )}
-            <div style={{ marginTop: 16 }}>
-              <Guide id="home" />
-            </div>
+            {(admin || m365Manager) && canUse('m365') && (
+              <EnrollTodoBox
+                graph={props.graph}
+                data={data}
+                enrollLink={fileLink(props.config, data.settings, 'enroll')}
+                onOpen={() => {
+                  choose('m365');
+                  setM365Tab({ key: 'enroll', n: Date.now() });
+                }}
+              />
+            )}
+                </aside>
+                <aside className={styles.nSide} aria-label="오늘 한눈에">
+            <TodayCard
+              graph={props.graph}
+              config={props.config}
+              data={data}
+              myName={myName}
+              showDuty={homeUse('duty')}
+              canOpen={homeUse}
+              hidden={todayHidden}
+              onOpen={(key) => choose(key as Role)}
+              forceOpen={linkFeature === 'today'}
+              onHomonym={onCardHom}
+            />
+                </aside>
+              </div>
           </ViewBoundary>
         )}
 
@@ -1403,7 +1363,7 @@ export default function ReportSorter(props: IReportSorterProps): React.ReactElem
             subFeatures={FEATURES.filter((f) => isSub(f.key)).map((f) => ({ key: f.key, icon: f.icon, title: f.title, parent: FEATURE_TITLES[parentOf(f.key)], parentKey: parentOf(f.key), stateKey: subStateKey(f.key) }))}
             tileDefaults={TILE_DEFAULTS}
             nameDefaults={FEATURE_TITLES}
-            defaultOrder={FEATURES.filter((f) => f.key !== 'admin' && !isSub(f.key) && !notYetLive(f.key)).map((f) => f.key)}
+            defaultOrder={schoolOrder(FEATURES.filter((f) => f.key !== 'admin' && !isSub(f.key) && !notYetLive(f.key))).map((f) => f.key)}
             onOpen={(key) => (adminCanOpen(key) || (isSub(key) && subState(key).state === 'open')) && leaveTo(key as Role)}
             canOpen={canUse}
             onOpenFeature={(key) => (isSub(key) ? subState(key).state === 'open' : canUse(key)) && leaveTo(key as Role)}

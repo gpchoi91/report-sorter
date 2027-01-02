@@ -211,7 +211,7 @@ export function RecipientPicker(p: IProps): React.ReactElement {
     <div className={styles.pickPanel}>
       <div className={styles.panelTitle}>{p.title || '받는 선생님 고르기'}</div>
       <div className={styles.groupRow}>{[{ key: 'all', label: '전체 선생님', icon: '🏫', ids: teachers.map((t) => t.id) }, ...groups].map((g) => groupChip(g))}</div>
-      <SearchBox placeholder="이름·부서·직함으로 찾기" value={query} onChange={(_, v) => setQuery(v || '')} className={styles.pickSearch} />
+      <SearchBox aria-label="받는 선생님 찾기" placeholder="이름·부서·직함으로 찾기" value={query} onChange={(_, v) => setQuery(v || '')} className={styles.pickSearch} />
       {(p.showSubjects || p.saved) && !q && (
         <SlideTabs className={styles.viewSwitch} selected={view} label="목록 보기">
           <button type="button" role="tab" aria-selected={view === 'dept'} className={view === 'dept' ? styles.on : ''} onClick={() => setView('dept')}>

@@ -279,13 +279,15 @@ describe('소스 계약(깨지면 1.65 크기 전환이 어긋남) (S116~S121, �
     expect(tsx).toMatch(/role="group" aria-label="기능 타일 크기"/);
     expect((tsx.match(/aria-pressed=\{tileSize === '(large|small)'\}/g) || []).length).toBe(2);
   });
-  it('S118 이름만에서 점검 중·확인 중 상태 글(smallState)은 기본 숨김, 이름만일 때만 보임', () => {
-    expect(scss).toMatch(/\.smallState \{ display: none; \}/);
-    expect(scss).toMatch(/\.tilesSmall \.smallState \{ display: inline;/);
+  // 2.4.41: 처음 화면이 묶음(HomeTiles)으로 바뀌어 상태 글은 크기와 상관없이 늘 보이고, '새 기능 준비 중'은 맨 아래 한 줄이 됐다
+  it('S118 점검 중·확인 중 상태 글은 이름만일 때도 보인다', () => {
+    const home = SRC('HomeTiles.tsx');
+    expect(home).toMatch(/className=\{styles\.nState\}>\{wait \? '⏳ 담당자 확인 중' : '🔧 점검 중'\}/);
+    expect(home).toMatch(/t\.state \? <OffTile/);
+    expect(scss).toMatch(/\.nTilesSmall \.nTileOff \.nText > \.nState \{ display: block;/);
   });
-  it('S119 이름만에서 새 기능 준비 중 카드는 숨기고 안내 줄(smallSoon)로 대신한다', () => {
-    expect(scss).toMatch(/\.tilesSmall \.roleCard\.soon \{ display: none; \}/);
-    expect(tsx).toMatch(/tileSize === 'small' && !arranging && \(/);
+  it('S119 새 기능 준비 중 안내는 타일 크기와 상관없이 맨 아래에 한 줄로 보인다', () => {
+    expect(tsx).toMatch(/className=\{styles\.nFoot\}>[\s\S]{0,160}\{soon\.next\}/);
   });
   it('S120 휴대폰 판정은 화면을 연 때 한 번(useState 초기값), 이후 resize 감지 없음', () => {
     expect(tsx).toMatch(/const \[phone\] = React\.useState\(narrowScreen\)/);
@@ -339,7 +341,11 @@ describe('1.65 오류 시험에서 찾아 고친 것(회귀)', () => {
     expect(nextMyOrder(school, school, 0, 2, school)).toEqual(['b', 'c', 'a']);
   });
   it('F04(크기 S63) 관리자로 열기 단추가 있는 점검 중 타일은 aria-disabled를 붙이지 않는다', () => {
-    expect(SRC('ReportSorter.tsx')).toMatch(/aria-disabled=\{adminCanOpen\(f\.key\) \? undefined : 'true'\}/);
+    // 2.4.41: 회색 타일은 단추가 아닌 칸(HomeTiles의 OffTile)이고 '관리자로 열기'만 단추다
+    const home = SRC('HomeTiles.tsx');
+    expect(home.slice(home.indexOf('function OffTile'), home.indexOf('function Tiles'))).not.toContain('aria-disabled');
+    expect(home).toMatch(/t\.adminOpen && <button type="button"/);
+    expect(SRC('ReportSorter.tsx')).toMatch(/adminOpen: adminCanOpen\(f\.key\)/);
   });
   it('F05(크기 S82) 고대비에서 선택된 크기 단추는 Highlight로 구분', () => {
     expect(SRC('ReportSorter.module.scss')).toMatch(/\.segment button\.segOn, \.segment button\[aria-pressed="true"\] \{ forced-color-adjust: none; background: Highlight; color: HighlightText; \}/);
@@ -354,7 +360,9 @@ describe('1.65 오류 시험에서 찾아 고친 것(회귀)', () => {
   });
   it('F08(순서 S40) 옮김 안내 말에 전체 개수, 안내 영역은 늘 그려 둔다', () => {
     const t = SRC('ReportSorter.tsx');
-    expect(t).toMatch(/개 중 \$\{b \+ 1\}번째로 옮겼습니다/);
-    expect(t.indexOf('role="status" aria-live="polite"')).toBeLessThan(t.indexOf('(arranging ? ('));
+    // 2.4.41: 옮기는 일은 HomeTiles의 ArrangeGroups가 하고, 어느 묶음으로 갔는지도 함께 말한다
+    expect(SRC('HomeTiles.tsx')).toMatch(/묶음 \$\{n\}개 중 \$\{i \+ 1\}번째로 옮겼습니다/);
+    expect(t.indexOf('role="status" aria-live="polite"')).toBeGreaterThan(0);
+    expect(t.indexOf('role="status" aria-live="polite"')).toBeLessThan(t.indexOf('<ArrangeGroups'));
   });
 });

@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Link, Pivot, PivotItem } from '@fluentui/react';
+import { Pivot, PivotItem } from '@fluentui/react';
 import styles from './ReportSorter.module.scss';
 import { useTabSlide } from './SlideTabs';
 import { useStay } from './useStay';
@@ -9,7 +9,8 @@ import { userGet, userSet } from '../services/store';
 import { tabAfterCheck } from '../services/access';
 import { HELPER_AGENT_LABEL, HELPER_AGENT_OUT, HELPER_AGENT_SHORT, HELPER_AGENT_TITLE, HELPER_AGENT_URL } from '../services/helperAgent';
 import { ExternalLink } from './ExternalLink';
-import { IGuideLine, ITexts, featureIntro, featureName, featureTabs, firstTab, resolveGuide, richParts, visibleLines } from '../services/guides';
+import { Sheet } from './Sheet';
+import { IGuideLine, ITexts, featureIntro, featureName, featureTabs, firstTab, guideHint, resolveGuide, richParts, visibleLines } from '../services/guides';
 
 /** 안내 상자가 알아야 할 것: 관리자가 고친 설명, 관리자인지, 처음 화면에 보이는 기능 */
 export interface IGuideContext {
@@ -56,8 +57,8 @@ export function useHelp(): [boolean, (on: boolean) => void] {
 export function HelpToggle(): React.ReactElement {
   const [on, set] = useHelp();
   return (
-    <button type="button" className={styles.navBtn} onClick={() => set(!on)} title={on ? '안내 상자를 숨깁니다' : '안내 상자를 다시 보여 줍니다'}>
-      {on ? '🙈' : '💡'} <span className={styles.navText}>{on ? '설명 숨기기' : '설명 보기'}</span>
+    <button type="button" className={styles.navBtn} onClick={() => set(!on)} title={on ? '화면마다 나오는 한 줄 안내를 숨깁니다(도움말 단추는 그대로)' : '화면마다 한 줄 안내를 다시 보여 줍니다'}>
+      {on ? '🙈' : '💡'} <span className={styles.navText}>{on ? '한 줄 안내 숨기기' : '한 줄 안내 보기'}</span>
     </button>
   );
 }
@@ -120,17 +121,26 @@ export function GuideText({ intro, lines, foot, ordered }: { intro?: string; lin
 export function Guide({ id, manager, title, children }: IGuideProps): React.ReactElement | null {
   const [on, set] = useHelp();
   const ctx = React.useContext(GuideContext);
-  if (!on) return null;
+  const [full, setFull] = React.useState(false);
   const g = id ? resolveGuide(id, ctx.texts) : undefined;
   const lines = g ? visibleLines(g.lines, { admin: ctx.admin, manager: !!manager, visible: ctx.visible }) : [];
   if (g && !lines.length && !(g.intro || '').trim() && !(g.foot || '').trim()) return null;
   return (
-    <div className={styles.guide} role="note">
-      <div className={styles.guideHead}>
-        <strong>💡 {g ? g.title : title}</strong>
-        <Link onClick={() => set(false)}>숨기기</Link>
-      </div>
-      <div className={styles.guideBody}>{g ? <GuideText intro={g.intro} lines={lines} foot={g.foot} ordered={g.ordered} /> : children}</div>
+    <div className={`${styles.nTip} ${on ? '' : styles.nTipOff}`}>
+      {on && <p>{id ? <Rich text={guideHint(id, lines, ctx.texts)} /> : title}</p>}
+      <button type="button" className={styles.nHelp} aria-haspopup="dialog" onClick={() => setFull(true)}>
+        도움말
+      </button>
+      {on && (
+        <button type="button" className={styles.nTipX} aria-label="한 줄 안내 닫기" title="한 줄 안내 닫기" onClick={() => set(false)}>
+          ✕
+        </button>
+      )}
+      {full && (
+        <Sheet title={g ? g.title : title} onClose={() => setFull(false)} width={680}>
+          <div className={`${styles.guideBody} ${styles.nHelpText}`}>{g ? <GuideText intro={g.intro} lines={lines} foot={g.foot} ordered={g.ordered} /> : children}</div>
+        </Sheet>
+      )}
     </div>
   );
 }

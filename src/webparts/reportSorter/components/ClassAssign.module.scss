@@ -110,7 +110,7 @@
 .classes { display: flex; gap: 10px; overflow-x: auto; padding: 2px 2px 12px; margin-top: 10px; }
 .cls { flex: none; width: 164px; border: 2px solid var(--rs-border); border-radius: 20px; overflow: hidden; background: var(--rs-card);
   > button, > div { display: block; width: 100%; text-align: left; border: 0; padding: 9px 11px; background: var(--rs-sub); font-size: 13px; line-height: 1.5; min-height: 88px; box-sizing: border-box; b { font-size: 16px; } em { display: block; font-style: normal; font-weight: 700; } }
-  ul { list-style: none; margin: 0; padding: 0; } li button { display: flex; align-items: center; gap: 5px; width: 100%; min-height: 32px; padding: 3px 10px; border: 0; border-top: 1px solid var(--rs-line); background: none; text-align: left; font-size: 14px; u { margin-left: auto; text-decoration: none; color: var(--rs-muted); font-size: 13px; } span { padding: 0 5px; font-size: 11px; } }
+  ul { list-style: none; margin: 0; padding: 0; } li button { display: flex; align-items: center; gap: 5px; width: 100%; min-height: 32px; padding: 3px 10px; border: 0; border-top: 1px solid var(--rs-line); background: none; text-align: left; font-size: 14px; u { margin-left: auto; text-decoration: none; color: var(--rs-muted); font-size: 13px; } span { padding: 0 5px; font-size: var(--fs-min, 11px); } }
   li button:hover { background: var(--rs-sub); } }
 .me { border-color: var(--tt-pick); > button, > div { background: var(--tt-pick-soft); em { color: var(--ca-pick); } } }
 .go { border-color: var(--ca-r3-line); > button, > div { background: var(--ca-r3-soft); em { color: var(--ca-r3); } } }
@@ -138,3 +138,4 @@
   .aiItem { grid-template-columns: auto minmax(0, 1fr); select { grid-column: 2; } }
   .saved { grid-template-columns: minmax(0, 1fr); }
 }
+@media (any-pointer: coarse) { .grades button { min-height: 44px; } }

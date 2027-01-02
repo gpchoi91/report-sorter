@@ -429,6 +429,7 @@ export function MyClassView(props: IMyClassProps): React.ReactElement {
     <>
       <FeatureTitle feature="myclass" icon="🏫" name="우리 반" />
       <FeatureIntro feature="myclass" />
+      <Guide id="myclass" />
       {hrNotes.pending.length > 0 && (
         <Spinner size={SpinnerSize.small} label={ACCOUNTS_LOADING_MSG} labelPosition="right" styles={{ root: { justifyContent: 'flex-start', margin: '6px 0' } }} />
       )}
@@ -491,9 +492,6 @@ export function MyClassView(props: IMyClassProps): React.ReactElement {
         {ctx && tab === 'asks' && <MyClassAsks ctx={ctx} />}
         {ctx && tab === 'password' && <MyClassPassword ctx={ctx} />}
         {ctx && tab === 'chat' && <ChatTab ctx={ctx} />}
-      </div>
-      <div style={{ marginTop: 16 }}>
-        <Guide id="myclass" />
       </div>
     </>
   );
@@ -703,6 +701,11 @@ function StudentsTab({ ctx, reload }: { ctx: IMyClassCtx; reload: () => void }):
   // 사진 칸은 반 학생 가운데 한 명이라도 사진이 있을 때만(이름 앞). 검색으로 줄여도 칸이 생겼다 사라지지 않게 반 전체로 정하고,
   // 이름 다른 상세 줄·학생 명단에 없는 줄은 사진을 붙이지 않으니 세지 않는다
   const anyPhoto = !!photo && classPhotoColumn(photo.set.index, photo.ok, ctx.allStudents);
+  // 생년월일·전화 칸은 반에 한 명이라도 값이 있을 때만. 찾기로 줄이기 전의 목록(base)으로 정해 찾는 동안 칸이 들락날락하지 않는다
+  const col = (k: 'birth' | 'phone' | 'parentPhone'): boolean => has && base.some((s) => !!(s[k] || '').trim());
+  const anyBirth = col('birth');
+  const anyPhone = col('phone');
+  const anyParent = col('parentPhone');
   const download = async (): Promise<void> => {
     const sen = students.some((s) => !!s.senAccount);
     const rows = [['번호', '이름', '학번', 'MS 계정', ...(sen ? ['센스쿨 계정'] : []), '생년월일', '학생 전화', '보호자 전화', '동아리', '비고']].concat(
@@ -725,9 +728,11 @@ function StudentsTab({ ctx, reload }: { ctx: IMyClassCtx; reload: () => void }):
   };
   return (
     <>
-      <p className={styles.muted} style={{ marginTop: 0 }}>
-        생년월일·전화가 보이는 화면입니다. 화면을 학생과 함께 볼 때 조심해 주세요.
-      </p>
+      {(anyBirth || anyPhone || anyParent) && (
+        <p className={styles.muted} style={{ marginTop: 0 }}>
+          {[anyBirth && '생년월일', (anyPhone || anyParent) && '전화'].filter(Boolean).join('·')}{anyPhone || anyParent ? '가' : '이'} 보이는 화면입니다. 화면을 학생과 함께 볼 때 조심해 주세요.
+        </p>
+      )}
       {ctx.enrollState === undefined && <Spinner size={SpinnerSize.small} label="학적변동 엑셀에서 전입·전출을 확인하는 중..." labelPosition="right" styles={{ root: { justifyContent: 'flex-start', margin: '4px 0' } }} />}
       {ctx.enrollState === 'noYear' && (
         <p className={styles.muted}>
@@ -832,9 +837,9 @@ function StudentsTab({ ctx, reload }: { ctx: IMyClassCtx; reload: () => void }):
               <th>이름</th>
               <th className={styles.foldAcct}>MS 계정</th>
               {anySen && <th className={styles.foldAcct}>센스쿨 계정</th>}
-              {has && <th>생년월일</th>}
-              {has && <th>학생 전화</th>}
-              {has && <th>보호자 전화</th>}
+              {anyBirth && <th>생년월일</th>}
+              {anyPhone && <th>학생 전화</th>}
+              {anyParent && <th>보호자 전화</th>}
               <th className={styles.foldClub}>동아리(선생님)</th>
               {has && <th className={styles.foldClub}>비고</th>}
               {(has || canEdit) && <th>{has && canEdit ? '상담·고치기' : has ? '상담' : '고치기'}</th>}
@@ -872,9 +877,9 @@ function StudentsTab({ ctx, reload }: { ctx: IMyClassCtx; reload: () => void }):
                   </td>
                   <td className={`${styles.foldAcct} ${styles.acctCell}`}>{s.email ? <AccountText v={s.email} /> : <span className={styles.muted}>—</span>}</td>
                   {anySen && <td className={`${styles.foldAcct} ${styles.senCell}`}>{s.senAccount ? <AccountText v={s.senAccount} /> : <span className={styles.muted}>{BLANK_CELL}</span>}</td>}
-                  {has && <td>{s.birth || <span className={styles.muted}>—</span>}</td>}
-                  {has && <td style={{ whiteSpace: 'nowrap' }}>{s.phone ? <a href={telHref(s.phone)}>{s.phone}</a> : <span className={styles.muted}>—</span>}</td>}
-                  {has && (
+                  {anyBirth && <td>{s.birth || <span className={styles.muted}>—</span>}</td>}
+                  {anyPhone && <td style={{ whiteSpace: 'nowrap' }}>{s.phone ? <a href={telHref(s.phone)}>{s.phone}</a> : <span className={styles.muted}>—</span>}</td>}
+                  {anyParent && (
                     <td style={{ whiteSpace: 'nowrap' }}>{s.parentPhone ? <a href={telHref(s.parentPhone)}>{s.parentPhone}</a> : <span className={styles.muted}>—</span>}</td>
                   )}
                   <td className={`${styles.foldClub} ${styles.clubCell}`}>{myClubs.length ? <ClubText clubs={myClubs} /> : <span className={styles.muted}>—</span>}</td>

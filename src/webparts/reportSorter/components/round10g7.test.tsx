@@ -74,14 +74,19 @@ describe('🤖 도우미에게 묻기 단추', () => {
     expect(spans[2].textContent).toBe('↗');
     const scss = read('components/ReportSorter.module.scss');
     expect(scss).toMatch(/@media \(max-width: 600px\) \{\s*\.navWide \{ display: none; \}/);
-    // 좁은 화면 navText를 다시 보이는 규칙보다 뒤에 있어야 이긴다
-    expect(scss.lastIndexOf('.navWide { display: none; }')).toBeGreaterThan(scss.lastIndexOf('.navText { display: inline;'));
+    // 좁은 화면 navText를 다시 보이는 규칙보다 뒤에 있어야 이긴다(2.4.41의 더 보기 안에서는 둘 다 늘 보여서 뺌)
+    const bar = scss.slice(0, scss.indexOf('// ---------- 더 보기 ----------'));
+    expect(bar.length).toBeGreaterThan(0);
+    expect(bar.lastIndexOf('.navWide { display: none; }')).toBeGreaterThan(bar.lastIndexOf('.navText { display: inline;'));
     expect(scss).toContain('a.navBtn { display: inline-block; text-decoration: none;');
   });
 
-  it("상단 막대에서 '설명 보기' 바로 왼쪽(같은 조건, 웹·SPFx 웹 파트가 같은 화면을 씀)", async () => {
+  it("더 보기에서 '한 줄 안내 보기'보다 먼저(같은 조건, 웹·SPFx 웹 파트가 같은 화면을 씀)", async () => {
     const src = read('components/ReportSorter.tsx');
-    expect(src).toContain('{data && <AskHelperLink />}\n            {data && <HelpToggle />}');
+    // 2.4.41: 둘 다 상단의 '더 보기' 안으로 들어갔다
+    const more = src.slice(src.indexOf('<MoreMenu'), src.indexOf('</MoreMenu>'));
+    expect(more.indexOf('<AskHelperLink />')).toBeGreaterThan(0);
+    expect(more.indexOf('<HelpToggle />')).toBeGreaterThan(more.indexOf('<AskHelperLink />'));
     // 실제로 둘을 그 순서로 그리면 도우미 단추가 앞(왼쪽)
     await mount(
       <nav>
@@ -91,7 +96,7 @@ describe('🤖 도우미에게 묻기 단추', () => {
     );
     const items = Array.from(host.querySelectorAll('nav > *'));
     expect(items[0].tagName).toBe('A');
-    expect(items[1].textContent).toMatch(/설명 (보기|숨기기)/);
+    expect(items[1].textContent).toMatch(/한 줄 안내 (보기|숨기기)/);
     // SPFx 웹 파트도 같은 ReportSorter 화면을 그린다
     expect(read('ReportSorterWebPart.ts')).toContain("import ReportSorter from './components/ReportSorter';");
     // 웹 앱도 같은 화면

@@ -183,3 +183,5 @@
   // 시수 고치는 칸은 표를 밀어도 화면 폭 안에 머문다
   .edit { position: sticky; left: 0; width: calc(100vw - 64px); box-sizing: border-box; }
 }
+
+@media (max-width: 900px), (any-pointer: coarse) { .aiBtn.aiBtn { min-height: 44px; } .dropBtn, .ex, .btn { min-height: 44px; } }

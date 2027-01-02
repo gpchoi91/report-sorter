@@ -248,6 +248,11 @@ export interface IAppSettings {
   features?: { [key: string]: IFeatureState };
   /** 처음 화면 타일 순서(기능 key). 없거나 빠진 기능은 기본 순서대로 뒤에 */
   featureOrder?: string[];
+  /**
+   * 2.4.41부터 쓰는 처음 화면 기능 순서(묶음 안 차례). 없으면 묶음의 기본 차례(services/homeGroups.ts).
+   * featureOrder는 묶음이 없던 때의 순서라 새 화면에는 쓰지 않고 값만 남겨 둔다
+   */
+  homeOrder?: string[];
   /** 받는 선생님 고르기 › 교과별: 관리자가 정한 교과 › 세부 교과 › 선생님. 없으면 교사 시간표로 자동 */
   subjectGroups?: ISubjectSetting[];
   /** 받는 선생님 고르기 › 부서별: 관리자가 정한 부서 › 선생님. 없으면 계정의 부서 */

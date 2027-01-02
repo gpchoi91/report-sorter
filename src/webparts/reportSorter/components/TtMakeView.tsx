@@ -303,7 +303,6 @@ export default function TtMakeView(props: { data: IAppData; graph: Graph; config
   return (
     <div className={`${css.tt} ${props.dark ? css.dark : ''}`}>
       {askEl}
-      <Guide id="ttMake" />
       <div className={css.top}>
         <span className={css.icon} aria-hidden="true">
           🧩
@@ -329,6 +328,7 @@ export default function TtMakeView(props: { data: IAppData; graph: Graph; config
           </button>
         )}
       </div>
+      <Guide id="ttMake" />
       <div ref={top} />
       {saving === 'conflict' && (
         <MessageBar messageBarType={MessageBarType.warning} isMultiline styles={{ root: { marginBottom: 12 } }} actions={<DefaultButton text="다시 불러오기" onClick={() => void load()} />}>
