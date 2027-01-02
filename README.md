@@ -17,6 +17,17 @@ SharePoint `문서/17. 학생보고서/{학년도}/{학년반(담임)}/{활동�
 ## 테스트
 `npm run build` 가 Jest 단위 테스트(`classify.test.ts`)를 함께 실행합니다.
 
+코드를 고치는 동안에는 빠른 시험을 씁니다. 웹 묶기와 lint를 건너뛰고 있는 시험을 그대로 돌리며, 타입 검사를 함께 합니다.
+
+```
+node scripts/quick-test.cjs                 # main과 달라진 파일에 이어진 시험만
+node scripts/quick-test.cjs services/rooms  # 이름에 이 글이 든 시험 파일만
+node scripts/quick-test.cjs --all           # 시험 모두(4분쯤)
+```
+
+한 파일을 고치고 그 시험만 돌리면 `npx heft test`로 74초쯤 걸리던 것이 10초쯤 걸립니다(2027-01-02, 새로 받은 사본에서 첫 번은 40초쯤).
+합치기 전 점검은 그대로 `bash scripts/check.sh`와 `npx heft test --clean`입니다. 빠른 시험은 lint, 웹 묶기, `api/`, `web/`를 보지 않습니다.
+
 ## 운영 / 테스트 환경 (1.58.0~)
 
 | | 주소 | 무엇이 올라가나 | Teams 앱 |
